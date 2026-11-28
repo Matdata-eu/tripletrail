@@ -7,6 +7,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Added
+
+- [Security model](docs/security.md) (#405): what TripleTrail protects (data, credentials, AI keys, backups, logs), its trust boundaries, the attacker cases and what defends each, and the operator's part. The pull request template has a security checklist for changes that add an endpoint, an outbound request, a file option or HTML built from data.
+
 ### Changed
 
 - The spatial index takes half the memory (#393): each tree is now a packed R-tree of 20-byte entries in one vector, instead of an `rstar` tree of about 47 bytes an entry. On OSM Norway the index went from 17.8 MB to 8.5 MB, with the same answers and the same query times; on 4 million boxes building it takes 0.42–0.48 s instead of 0.68–0.77 s. See [the spatial index](docs/spatial-index.md#the-packed-r-tree-393).
