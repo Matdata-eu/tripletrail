@@ -7,6 +7,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Added
+
+- [Security model](docs/security.md) (#405): what TripleTrail protects (data, credentials, AI keys, backups, logs), its trust boundaries, the attacker cases and what defends each, and the operator's part. The pull request template has a security checklist for changes that add an endpoint, an outbound request, a file option or HTML built from data.
+
 ### Fixed
 
 - Every HTML page carries a `Content-Security-Policy` and `Referrer-Policy: same-origin`, not only the web UI's (#404). This covers the describe, Linked Data and OGC API pages built from data and the update's answer. The policy runs no inline script, so a value holding markup or a `javascript:` link cannot run script on the server's origin. Every answer carries `X-Content-Type-Options: nosniff`. See [docs/server.md](docs/server.md#running-it-in-production).
