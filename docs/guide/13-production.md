@@ -13,6 +13,8 @@ section is a starting point; the [server reference](../server.md) has every opti
   if many people share it.
 - Backups on a schedule, kept somewhere else.
 - `/$/ready` for the load balancer, `/$/metrics` for Prometheus.
+- The operator's part of the [security model](../security.md#the-operators-part): host names,
+  the proxy, least privilege for remote sources, and who may read the files and logs.
 
 ## Backups
 
@@ -342,8 +344,20 @@ SELECT ?s ?type WHERE { ?s a ?type }' | grep -o '"executor":"[a-z]*"\|"hints":\[
 ## Monitoring
 
 - `/$/ping` answers while the process lives (liveness); `/$/ready` answers `200` once every
-  dataset is open and indexed (readiness). The Docker image's health check calls `tripletrail
-  health`.
+  dataset is open and indexed (readiness), and `503` before. A script or dashboard that shows
+  the state rather than routing traffic asks `/$/ready?report`, which answers `200` either
+  way, with `ready` in its body. The Docker image's health check calls `tripletrail health`.
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/$/ready?report' | grep -o '"ready":[a-z]*'
+```
+
+<!-- test: output -->
+```text
+"ready":true
+```
+
 - `/$/metrics` is in the Prometheus format: requests, durations, timeouts, triples, cache
   hits and more:
 
@@ -449,11 +463,161 @@ tripletrail serve --location /data --dataset rail \
   --tls-key /etc/letsencrypt/live/kg.example.org/privkey.pem
 ```
 
-## Upgrading TripleTrail
+## Behind a proxy for outgoing calls
 
-A new TripleTrail opens the dataset directories of an older one as they are: install it, restart
-the server, and the next checkpoint writes the files in the new format. Each store keeps its
-format in a `FORMAT` file:
+Some features make the server call out: single sign-on fetches the provider's discovery
+document, signing keys and tokens, `--otlp-endpoint` sends traces, a replica (`--follow`) reads
+its leader, and shapes come from git or go to a forge for review. Those calls connect directly,
+even when `HTTPS_PROXY` is set. Where outgoing traffic must go through a forward proxy, turn
+it on with `--outbound-proxy`: `env` takes `HTTPS_PROXY` (or `ALL_PROXY`, then `HTTP_PROXY`)
+and `NO_PROXY`, or give the proxy's URL. The password of an authenticated proxy (Basic) can
+come from a file or `TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD`, so it is not in the
+configuration:
+
+<!-- test: file proxy-password.txt -->
+```text
+s3cret
+```
+
+<!-- test: run -->
+```sh
+timeout 2 tripletrail serve --bind 127.0.0.1:0 \
+  --outbound-proxy http://svc-tripletrail@proxy.corp.example:8080 \
+  --outbound-proxy-password-file proxy-password.txt \
+  --outbound-no-proxy '.corp.example,10.0.0.0/8' || true
+```
+
+The server says once which proxy it uses, never with the password, and what goes direct:
+
+<!-- test: output contains -->
+```text
+outbound proxy: http://svc-tripletrail:***@proxy.corp.example:8080
+bypassed: localhost, 127.0.0.0/8, ::1, .corp.example, 10.0.0.0/8
+```
+
+HTTPS goes through the proxy in a `CONNECT` tunnel, so TLS still runs from TripleTrail to the
+provider. `--outbound-no-proxy` takes host names and domains (`corp.example`, `.corp.example`
+and `*.corp.example` all match the domain and its subdomains), `*`, IP addresses and CIDR
+ranges, each with an optional `:port`. A mistake in the list stops the server at start:
+
+<!-- test: run fails -->
+```sh
+tripletrail serve --outbound-proxy http://proxy.corp.example:8080 --outbound-no-proxy 10.0.0.0/33
+```
+
+<!-- test: output contains -->
+```text
+--outbound-no-proxy: 10.0.0.0/33 is not a host, domain, IP address or CIDR range
+```
+
+When the proxy cannot be reached, refuses the tunnel or asks for credentials (407), the error
+names the proxy and the host that was asked for. A proxy that needs NTLM or Kerberos, or a
+proxy auto-config (PAC) file, is not supported: run a local helper such as
+[px](https://github.com/genotrance/px) or [cntlm](https://cntlm.sourceforge.net/) that does the
+Windows sign-in, and point `--outbound-proxy` at it. See
+[outbound proxy](../server.md#outbound-proxy) for every setting.
+
+## Upgrading and rolling back
+
+Every release's notes in the [CHANGELOG](../../CHANGELOG.md) start with **Upgrading from** the
+version before: read that first, and the [compatibility policy](../compatibility.md) for what a
+release may change. Then go through four steps: back up, upgrade, check, and, only if the
+check fails, roll back.
+
+### 1. Back up
+
+Take a [store backup](#backups) of each dataset, and wait until it is written:
+
+<!-- test: run -->
+```sh
+T='Authorization: Bearer adm1n'
+task=$(curl -s -X POST -H "$T" 'http://localhost:7878/$/backup/rail_v1?kind=store' \
+  | grep -o '"taskId":"[^"]*"' | cut -d'"' -f4)
+until curl -s -H "$T" "http://localhost:7878/\$/tasks/$task" | grep -q '"success":true'; do
+  sleep 0.2
+done
+ls data/backups | grep '\.store$'
+```
+
+<!-- test: output contains -->
+```text
+rail_v1_
+.store
+```
+
+A store backup is written in the format of the TripleTrail that wrote it, so the version you
+upgrade from can open it again. Note the answer to a query you know, to compare after the
+upgrade:
+
+<!-- test: query rail_v1 -->
+```sparql
+SELECT (COUNT(*) AS ?quads) WHERE { ?s ?p ?o }
+```
+
+<!-- test: output -->
+```text
+quads
+158
+```
+
+Keep the old binary, or the old image tag, until the new version has run for a while.
+
+### 2. Upgrade
+
+Stop the server, replace TripleTrail, and start it again with the same options. With the
+binary, put the new one in place of the old one:
+
+```sh
+mv /usr/local/bin/tripletrail /usr/local/bin/tripletrail-0.2.0
+install -m 755 tripletrail /usr/local/bin/tripletrail
+```
+
+With Docker, change the image tag (a fixed version, not `latest`, so that you know what to go
+back to):
+
+```sh
+# in compose.yaml: image: ghcr.io/matdata-eu/tripletrail:0.3.0
+docker compose pull && docker compose up -d
+```
+
+With Helm, set the chart's image tag:
+
+```sh
+helm upgrade tripletrail deploy/helm/tripletrail --reuse-values --set image.tag=0.3.0
+```
+
+With [read replicas](#read-replicas), upgrade the replicas first and the leader last: a replica
+stops applying the log of a leader newer than itself until it is upgraded too.
+
+### 3. Check
+
+The new TripleTrail opens the dataset directories of the older one as they are, and the next
+checkpoint writes their files in its own format. Check the version, that the server is ready,
+and the answer you noted:
+
+<!-- test: run -->
+```sh
+tripletrail --version
+curl -s http://localhost:7878/\$/ready
+```
+
+<!-- test: output contains -->
+```text
+tripletrail
+```
+
+<!-- test: query rail_v1 -->
+```sparql
+SELECT (COUNT(*) AS ?quads) WHERE { ?s ?p ?o }
+```
+
+<!-- test: output -->
+```text
+quads
+158
+```
+
+Each store keeps its format in a `FORMAT` file:
 
 <!-- test: run -->
 ```sh
@@ -465,8 +629,11 @@ cat data/rail_v1/FORMAT
 1
 ```
 
-Going back is not always possible. An older TripleTrail refuses a store a newer one wrote, before
-it reads or changes anything in it, and says so (here a copy marked as format 2):
+### 4. Roll back
+
+Going back to the older binary on the same directory is not always possible. An older
+TripleTrail refuses a store a newer one wrote, before it reads or changes anything in it, and
+says so (here a copy marked as format 2):
 
 <!-- test: run fails -->
 ```sh
@@ -479,9 +646,39 @@ tripletrail load --location old --dataset rail_v1 network.ttl
 is in format 2, written by a newer TripleTrail
 ```
 
-So take a [store backup](#backups) before an upgrade, and keep the old binary until the new
-one has run for a while. With [read replicas](#read-replicas), upgrade the replicas first and
-the leader last. See [dataset directories](../server.md#dataset-directories).
+So roll back with the backup of step 1. Stop the new server, put its dataset directory aside
+(it holds what was written since the upgrade, should you need it), and put the store backup in
+its place. A store backup is a dataset directory:
+
+<!-- test: run -->
+```sh
+mv data/rail_v1 rail_v1.after-upgrade
+cp -r "data/backups/$(ls data/backups | grep '^rail_v1_.*\.store$' | tail -1)" data/rail_v1
+```
+
+Then start the older binary with the same options (here `tripletrail` again):
+
+<!-- test: serve -->
+```sh
+tripletrail serve --location data --dataset rail_v1 --alias rail=rail_v1 --admin-token adm1n
+```
+
+<!-- test: query rail_v1 -->
+```sparql
+SELECT (COUNT(*) AS ?quads) WHERE { ?s ?p ?o }
+```
+
+<!-- test: output -->
+```text
+quads
+158
+```
+
+Writes made after the backup are not in it. With `--wal-archive`, a store backup restores to
+any moment after it instead (see [restoring to a point in time](../server.md#restoring-to-a-point-in-time)),
+but only with a TripleTrail that reads the archived logs' format. See
+[dataset directories](../server.md#dataset-directories) and
+[upgrading TripleTrail](../server.md#upgrading-tripletrail).
 
 ## Containers
 
@@ -516,8 +713,8 @@ go with it:
 
 ```dockerfile
 FROM debian:bookworm-slim
-COPY --from=ghcr.io/matdata-eu/tripletrail:0.1.0 /usr/local/bin/tripletrail /usr/local/bin/tripletrail
-COPY --from=ghcr.io/matdata-eu/tripletrail:0.1.0 /usr/share/doc/tripletrail /usr/share/doc/tripletrail
+COPY --from=ghcr.io/matdata-eu/tripletrail:0.2.0 /usr/local/bin/tripletrail /usr/local/bin/tripletrail
+COPY --from=ghcr.io/matdata-eu/tripletrail:0.2.0 /usr/share/doc/tripletrail /usr/share/doc/tripletrail
 ```
 
 Pin a version tag rather than `latest`, so a rebuild gets the same command. The image is
@@ -908,6 +1105,20 @@ Pages of an exact name given this way may also change data, like the server's ow
 
 With authentication on ([chapter 12](12-access-control.md)), any name is answered: a page of
 another name has no credentials to use.
+
+The describe, Linked Data and OGC API pages are built from your data. Each of them carries a
+`Content-Security-Policy` that runs no inline script, so a label holding markup stays text:
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -D - -H 'Accept: text/html' \
+  'http://localhost:7878/rail_v1/ogc/collections?f=html' | grep -io '^content-security-policy: default-src [^;]*; script-src [^;]*'
+```
+
+<!-- test: output -->
+```text
+Content-Security-Policy: default-src 'self'; script-src 'self'
+```
 
 ## What you learnt
 
