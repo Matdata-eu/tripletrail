@@ -88,9 +88,11 @@ fn the_map_is_made_before_its_first_request() {
     let facets = get("facets/Station");
     assert_eq!(facets["features"], 2, "{facets}");
     assert_eq!(facets["stale"], true, "{facets}");
+    // The warm-up that request started may already be over (it takes a few ms here): then
+    // this one is answered the new counts, and never a mix marked fresh.
     let both = get("facets?collection=Station&collection=Line");
-    assert_eq!(both["features"], 3, "{both}");
-    assert_eq!(both["stale"], true, "{both}");
+    let expected = if both["stale"] == true { 3 } else { 4 };
+    assert_eq!(both["features"], expected, "{both}");
     let fresh = wait_for(|| {
         let f = get("facets?collection=Station&collection=Line");
         (f["stale"].is_null()).then_some(f)
