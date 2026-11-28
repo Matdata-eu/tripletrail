@@ -36,16 +36,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6a52aad76a94a5fbc50d567bb5be24419801c1fb # nightly
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-fuzz
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
       # The corpus grows across runs: restore the latest, save this run's under a new key.
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
@@ -53,10 +55,13 @@ jobs:
       # The prebuilt cargo-fuzz is a musl binary and would default to its own target.
       - run: cargo fuzz build --target x86_64-unknown-linux-gnu
       - name: Run each target
+        env:
+          EVENT: ${{ github.event_name }}
+          SECONDS_ASKED: ${{ inputs.seconds }}
         run: |
-          case "${{ github.event_name }}" in
+          case "$EVENT" in
             schedule) seconds=1800 ;;
-            workflow_dispatch) seconds="${{ inputs.seconds }}" ;;
+            workflow_dispatch) seconds="$SECONDS_ASKED" ;;
             *) seconds=60 ;;
           esac
           for target in $(cargo fuzz list); do
@@ -67,7 +72,7 @@ jobs:
           done
       - name: Keep the crashing inputs
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fuzz-artifacts
           path: fuzz/artifacts

@@ -23,7 +23,7 @@ on:
     types: [opened, reopened]
   # pull_request_target so that pull requests from forks get the secret too.
   # The job checks out no code, so nothing from the pull request runs.
-  pull_request_target:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] checks out and runs no pull request code
     types: [opened, reopened]
   workflow_dispatch:
 
@@ -48,7 +48,7 @@ jobs:
       - if: env.PROJECT_TOKEN == ''
         run: echo "::notice::PROJECT_TOKEN is not set; nothing added"
       - if: env.PROJECT_TOKEN != ''
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           github-token: ${{ env.PROJECT_TOKEN }}
           script: |
