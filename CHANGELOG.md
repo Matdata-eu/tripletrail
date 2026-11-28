@@ -22,6 +22,10 @@ versions may change the store format and the API; the release notes say how to u
 
 - A spatial join on term ids with more than 64 million candidate pairs (`osm_track_landuse` on OSM Europe: 1.25M tracks, 33M landuse polygons) no longer keeps every polygon it reads, which filled 55 GB and timed out (#340). It splits its probe side along x and sweeps each half again until the candidates fit. On a synthetic set with the cap lowered, it took the same time at 450 MB instead of 3.4 GB. A join on term ids that runs past 5 s logs each step to standard error as it ends (`tripletrail-spatial: slow join, at … s: …`).
 
+### Documentation
+
+- [Upgrading and rolling back](docs/guide/13-production.md#upgrading-and-rolling-back) in the production chapter of the user guide (#432): back up, upgrade with the binary, Docker or Helm, check, and roll back by putting the store backup in place for the older binary. A [compatibility and deprecation policy](docs/compatibility.md) says what counts as public API, that a deprecation lasts at least one minor release before 1.0 and until the next major release from 1.0, and how it is announced; the pull request template asks for it.
+
 ## 0.2.0 - 2026-11-28
 
 Records you can browse and edit from the shapes, **Add data** for any file, map tools (draw an area, measure, a time slider, export and cite), periods for "valid on a day" queries, AI agents over MCP, schema lifting from XSD, JSON Schema, OpenAPI, ASN.1 and PostgreSQL, and a store that takes about a fifth of the space. The id executor is now the default.
