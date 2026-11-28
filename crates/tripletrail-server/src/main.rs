@@ -1433,6 +1433,58 @@ struct ServeArgs {
         value_name = "RATIO"
     )]
     otlp_sample: f64,
+    /// Send the server's own outbound HTTP(S) calls (single sign-on discovery, keys and
+    /// tokens, OTLP export, replication, shapes from git, shape reviews) through a forward
+    /// proxy: `env` for the HTTPS_PROXY, ALL_PROXY or HTTP_PROXY variable, or the proxy's URL
+    /// (`http://proxy.corp:8080`, `http://user@proxy.corp:8080`). Off by default: without it
+    /// those calls connect directly, even when HTTPS_PROXY is set.
+    #[cfg(any(
+        feature = "git",
+        feature = "otel",
+        feature = "replication",
+        feature = "enterprise"
+    ))]
+    #[arg(long, env = "TRIPLETRAIL_OUTBOUND_PROXY", value_name = "env|URL")]
+    outbound_proxy: Option<String>,
+    /// Hosts the outbound proxy is not used for, comma-separated: host names and domains
+    /// (`corp.local` also matches its subdomains), `*`, IP addresses and CIDR ranges
+    /// (`10.0.0.0/8`), each optionally with `:port`. localhost, 127.0.0.0/8 and ::1 always go
+    /// direct. With `--outbound-proxy env` and without this, NO_PROXY.
+    #[cfg(any(
+        feature = "git",
+        feature = "otel",
+        feature = "replication",
+        feature = "enterprise"
+    ))]
+    #[arg(long, env = "TRIPLETRAIL_OUTBOUND_NO_PROXY", value_name = "LIST")]
+    outbound_no_proxy: Option<String>,
+    /// The outbound proxy's password (Basic authentication), instead of one in its URL.
+    #[cfg(any(
+        feature = "git",
+        feature = "otel",
+        feature = "replication",
+        feature = "enterprise"
+    ))]
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD",
+        value_name = "PASSWORD",
+        hide_env_values = true
+    )]
+    outbound_proxy_password: Option<String>,
+    /// A file with the outbound proxy's password (its first line).
+    #[cfg(any(
+        feature = "git",
+        feature = "otel",
+        feature = "replication",
+        feature = "enterprise"
+    ))]
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD_FILE",
+        value_name = "FILE"
+    )]
+    outbound_proxy_password_file: Option<PathBuf>,
     /// Most rows (solutions, or triples of a CONSTRUCT / DESCRIBE) a query may answer. A
     /// request may ask for less with `max-rows=`; a larger result is refused with 413, or cut
     /// to the first rows with `partial=true` (header X-Result-Incomplete).
@@ -2416,6 +2468,34 @@ fn serve(args: ServeArgs) -> Result<()> {
         otlp_headers,
         #[cfg(feature = "otel")]
         otlp_service_name,
+        #[cfg(any(
+            feature = "git",
+            feature = "otel",
+            feature = "replication",
+            feature = "enterprise"
+        ))]
+        outbound_proxy,
+        #[cfg(any(
+            feature = "git",
+            feature = "otel",
+            feature = "replication",
+            feature = "enterprise"
+        ))]
+        outbound_no_proxy,
+        #[cfg(any(
+            feature = "git",
+            feature = "otel",
+            feature = "replication",
+            feature = "enterprise"
+        ))]
+        outbound_proxy_password,
+        #[cfg(any(
+            feature = "git",
+            feature = "otel",
+            feature = "replication",
+            feature = "enterprise"
+        ))]
+        outbound_proxy_password_file,
         #[cfg(feature = "otel")]
         otlp_sample,
         max_rows,
@@ -2465,6 +2545,38 @@ fn serve(args: ServeArgs) -> Result<()> {
         #[cfg(feature = "postgres")]
         fx_graphs,
     } = args;
+    // Before anything that calls out (single sign-on discovery, a leader to follow).
+    #[cfg(any(
+        feature = "git",
+        feature = "otel",
+        feature = "replication",
+        feature = "enterprise"
+    ))]
+    {
+        let password = match outbound_proxy_password_file {
+            Some(path) => Some(
+                std::fs::read_to_string(&path)
+                    .map_err(|e| format!("--outbound-proxy-password-file {}: {e}", path.display()))?
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_owned(),
+            ),
+            None => outbound_proxy_password,
+        };
+        let outbound = tripletrail_server::outbound::Outbound::from_options(
+            &tripletrail_server::outbound::ProxyOptions {
+                proxy: outbound_proxy,
+                no_proxy: outbound_no_proxy,
+                password,
+            },
+            |name| std::env::var(name).ok(),
+        )?;
+        if let Some(o) = &outbound {
+            eprintln!("{}", o.log_line());
+        }
+        tripletrail_server::outbound::install(outbound);
+    }
     #[cfg(feature = "postgres")]
     let database_sources = database_sources(
         &fx_connections,

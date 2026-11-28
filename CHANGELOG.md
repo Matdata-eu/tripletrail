@@ -9,6 +9,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Added
 
+- `--outbound-proxy env|URL` sends the server's own outbound calls through a forward proxy, off by default (#141). Those calls are single sign-on discovery, keys and tokens, OTLP traces, replication, shapes from git, and shape reviews. HTTPS goes through a CONNECT tunnel. Basic credentials can come from the URL, `--outbound-proxy-password` or `--outbound-proxy-password-file`, and are never logged. `--outbound-no-proxy` (or `NO_PROXY` with `env`) takes hosts, domains, `*`, IP addresses and CIDR ranges, each with an optional port. The startup log names the proxy, and errors name it when it fails or answers 407. See [outbound proxy](docs/server.md#outbound-proxy) and [chapter 13](docs/guide/13-production.md#behind-a-proxy-for-outgoing-calls).
 - [Security model](docs/security.md) (#405): what TripleTrail protects (data, credentials, AI keys, backups, logs), its trust boundaries, the attacker cases and what defends each, and the operator's part. The pull request template has a security checklist for changes that add an endpoint, an outbound request, a file option or HTML built from data.
 
 ### Changed
