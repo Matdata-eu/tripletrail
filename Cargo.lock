@@ -4733,7 +4733,7 @@ version = "0.2.0"
 dependencies = [
  "crc32fast",
  "geo",
- "hashbrown 0.16.1",
+ "hashbrown 0.17.1",
  "imbl",
  "libc",
  "memmap2",
