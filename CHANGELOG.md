@@ -125,6 +125,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Changed
 
+- A bulk load of N-Triples or N-Quads hashes the dictionary keys on the parsing threads and looks each one up once a block part, so the one thread that adds them to the dictionary is busy 7.6 s instead of 13.1 s (#419). 20M synthetic RINF-like triples on 4 cores load in 14.5 s instead of 20.7 s (median of 3), with the same store files and peak memory within 4 %. The generator is `crates/tripletrail-store/benches/gen_load.py`.
 - [TripleTrail Enterprise](docs/enterprise.md) and the production guide describe the enterprise image as it is delivered (#391): the public, licence-gated `ghcr.io/matdata-eu/tripletrail-enterprise`, which needs no token to pull and keeps its enterprise features off without a licence that covers them, where they spoke of a private registry.
 - A bulk load's checkpoint writes the dictionary's hash index in order from the heap, a window of at most half of `--memory-limit` at a time, instead of filling a mapped file at random (#232). Loading 400M triples with `--memory-limit 2560M` under a 10 GB memory cap wrote 85 to 99 GB, most of it while the 960 MB index was written; now 22 GB, and the load takes 1,413 s instead of 1,637 to 1,675 s.
 
