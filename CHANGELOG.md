@@ -13,6 +13,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Changed
 
+- The map's facet panel answers at once after a write (#438): until the map is warmed again for the new data, unfiltered facet counts are those of the data before the write, marked `"stale": true`, and such an answer starts the warm-up again in the background instead of waiting for the dataset to keep still for 30 s. On RINF Atlas's eight countries, the first facets of all 31 collections after replacing one country's graph took 29.5 s. On OSM Norway (4 collections), the first request after an insert takes 8 to 11 ms instead of 297 to 342 ms, and the new counts are answered 361 to 512 ms after the write. A warm-up after a write makes the collections for the new data itself, instead of reading the ones answered while they are made again.
 - A bulk load's memory above `--memory-limit` (#241): the `tripletrail` binary's allocator gives freed memory back after 100 ms instead of 1 s (`MIMALLOC_PURGE_DELAY` overrides it). A load of 48.9M triples at `--memory-limit 256M` peaks at 877 instead of up to 1,142 MB and now finishes in a 1 GB cgroup; at 2560M it peaks at 1.13x the limit. `docs/store.md` says what the limit bounds: size a machine or cgroup at the limit plus 1 GB.
 
 ## 0.2.0 - 2026-11-28

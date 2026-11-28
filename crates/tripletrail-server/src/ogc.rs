@@ -1346,6 +1346,33 @@ pub(crate) fn collections_for(
     Ok((collections, version))
 }
 
+/// The collections `reader` reads, made for the data as it is now: unlike [`collections_for`],
+/// never the ones from before a write that are answered while new ones are made (#438). For
+/// the map's warm-up, which keeps counts for the data version the collections were made for.
+pub(crate) fn fresh_collections(
+    state: &State,
+    entry: &Entry,
+    reader: Reader,
+) -> Result<(Collections, Option<DataVersion>), HttpError> {
+    let version = data_version(state, entry);
+    let key = (entry.id, reader);
+    if let Some(version) = version
+        && let Some((made_for, collections)) = COLLECTIONS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|c| c.get(&key))
+        && *made_for == version
+    {
+        return Ok((Arc::clone(collections), Some(version)));
+    }
+    let collections = Arc::new(make_collections(state, entry, reader, &View::default())?);
+    if let Some(version) = version {
+        keep_collections(key, version, &collections);
+    }
+    Ok((collections, version))
+}
+
 fn rebuilding(key: (u64, Reader)) -> bool {
     REBUILDING
         .lock()

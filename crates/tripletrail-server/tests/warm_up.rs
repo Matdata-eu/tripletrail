@@ -6,6 +6,18 @@ use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
 use tripletrail_server::{Options, Server};
 
+/// What `f` answers once it answers something, within 30 s.
+fn wait_for<T>(mut f: impl FnMut() -> Option<T>) -> T {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        if let Some(t) = f() {
+            return t;
+        }
+        assert!(std::time::Instant::now() < until, "not within 30 s");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn the_map_is_made_before_its_first_request() {
     let ttl = "@prefix ex: <http://example.com/> .\n\
@@ -63,7 +75,8 @@ fn the_map_is_made_before_its_first_request() {
     let hubs = get("facets/Station?bbox=0.5,0.5,1.5,1.5");
     assert_eq!(hubs["features"], 1, "{hubs}");
     assert!(asked() > before);
-    // A write makes the kept counts stale: the next request counts again.
+    // A write makes the kept counts stale: the next request is answered them, marked so,
+    // while the map is warmed again in the background (#438); then the new counts.
     store
         .update(
             "INSERT DATA { <http://example.com/s3> a <http://example.com/Station> ; \
@@ -73,7 +86,20 @@ fn the_map_is_made_before_its_first_request() {
         )
         .unwrap();
     let facets = get("facets/Station");
-    assert_eq!(facets["features"], 3, "{facets}");
+    assert_eq!(facets["features"], 2, "{facets}");
+    assert_eq!(facets["stale"], true, "{facets}");
+    let both = get("facets?collection=Station&collection=Line");
+    assert_eq!(both["features"], 3, "{both}");
+    assert_eq!(both["stale"], true, "{both}");
+    let fresh = wait_for(|| {
+        let f = get("facets?collection=Station&collection=Line");
+        (f["stale"].is_null()).then_some(f)
+    });
+    assert_eq!(fresh["features"], 4, "{fresh}");
+    // Filtered counts are never stale: they are counted on the data as it is.
+    let hubs = get("facets/Station?bbox=2.5,2.5,3.5,3.5");
+    assert_eq!(hubs["features"], 1, "{hubs}");
+    assert!(hubs["stale"].is_null(), "{hubs}");
     assert!(
         handle
             .warm_map("nowhere")
