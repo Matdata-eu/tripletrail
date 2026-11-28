@@ -1036,10 +1036,18 @@ fn every_router_arm_is_in_the_route_table() {
             } else {
                 path
             };
+            // Segment by segment the same (`{}` only for `{}`), so that a new literal arm next
+            // to a `{}` one, such as `[id, "new"]` beside `[id, service]`, is not taken for it.
+            let same = |r: &String| {
+                let want: Vec<&str> = r.split('/').filter(|s| !s.is_empty()).collect();
+                let got: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+                match want.split_last() {
+                    Some((&"**", head)) => got.len() >= head.len() && head == &got[..head.len()],
+                    _ => want == got,
+                }
+            };
             assert!(
-                table
-                    .iter()
-                    .any(|r| r != "/**" && tripletrail_server::routes::matches(r, &path)),
+                table.iter().any(|r| r != "/**" && same(r)),
                 "{arm} is routed but not in src/routes.rs: add it there and to the leak suite"
             );
         }
