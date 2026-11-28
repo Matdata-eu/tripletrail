@@ -13,6 +13,8 @@ section is a starting point; the [server reference](../server.md) has every opti
   if many people share it.
 - Backups on a schedule, kept somewhere else.
 - `/$/ready` for the load balancer, `/$/metrics` for Prometheus.
+- The operator's part of the [security model](../security.md#the-operators-part): host names,
+  the proxy, least privilege for remote sources, and who may read the files and logs.
 
 ## Backups
 
@@ -342,8 +344,20 @@ SELECT ?s ?type WHERE { ?s a ?type }' | grep -o '"executor":"[a-z]*"\|"hints":\[
 ## Monitoring
 
 - `/$/ping` answers while the process lives (liveness); `/$/ready` answers `200` once every
-  dataset is open and indexed (readiness). The Docker image's health check calls `tripletrail
-  health`.
+  dataset is open and indexed (readiness), and `503` before. A script or dashboard that shows
+  the state rather than routing traffic asks `/$/ready?report`, which answers `200` either
+  way, with `ready` in its body. The Docker image's health check calls `tripletrail health`.
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/$/ready?report' | grep -o '"ready":[a-z]*'
+```
+
+<!-- test: output -->
+```text
+"ready":true
+```
+
 - `/$/metrics` is in the Prometheus format: requests, durations, timeouts, triples, cache
   hits and more:
 
@@ -512,8 +526,8 @@ go with it:
 
 ```dockerfile
 FROM debian:bookworm-slim
-COPY --from=ghcr.io/matdata-eu/tripletrail:0.1.0 /usr/local/bin/tripletrail /usr/local/bin/tripletrail
-COPY --from=ghcr.io/matdata-eu/tripletrail:0.1.0 /usr/share/doc/tripletrail /usr/share/doc/tripletrail
+COPY --from=ghcr.io/matdata-eu/tripletrail:0.2.0 /usr/local/bin/tripletrail /usr/local/bin/tripletrail
+COPY --from=ghcr.io/matdata-eu/tripletrail:0.2.0 /usr/share/doc/tripletrail /usr/share/doc/tripletrail
 ```
 
 Pin a version tag rather than `latest`, so a rebuild gets the same command. The image is
@@ -571,9 +585,9 @@ check can run it; `--json` prints the same as `GET /$/license` on the running se
 
 A licence never stops the server. In its last 30 days the log warns at start and once a day;
 after it expires, everything keeps working for 30 more days with warnings; after that only the
-enterprise features turn off and the open features keep working. Updates come from Matdata's
-private registry with your subscription's token. [TripleTrail Enterprise](../enterprise.md) has
-the details.
+enterprise features turn off and the open features keep working. The enterprise image,
+`ghcr.io/matdata-eu/tripletrail-enterprise`, is public and needs no token to pull: the licence
+decides what it turns on. [TripleTrail Enterprise](../enterprise.md) has the details.
 
 ### Who changed what: the audit log
 
@@ -850,6 +864,61 @@ Server: TripleTrail
 Every option also works as an environment variable (`TRIPLETRAIL_SITE_NAME`, ...) and as a key
 of the `--config` file. See [the web UI](../server.md#web-ui).
 
+## Browsers and host names
+
+A web page a user opens can send requests to any server the user's browser reaches, also one
+on their own computer or on the company network. TripleTrail stops two ways a page of another
+site could use that.
+
+Changes (updates, uploads, admin requests) sent by a page of another site are refused,
+whatever the user signed in with. Clients that are not browsers, such as curl or scripts, send
+no `Origin` and work as before. To let the pages of your own application change data, list
+its origin with `--cors https://app.example.org`.
+
+<!-- test: serve -->
+```sh
+tripletrail serve --location data --dataset rail_v1
+```
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Origin: https://other.example' \
+  --data-urlencode 'update=INSERT DATA { <urn:a> <urn:b> <urn:c> }' \
+  'http://localhost:7878/rail_v1/update'
+```
+
+<!-- test: output -->
+```text
+403
+```
+
+A server without authentication answers only for its own host names. Otherwise a page could
+give its own name the server's address (DNS rebinding) and read the answers. IP addresses and
+`localhost` always work. When the server listens on loopback (the default), other names are
+refused; when it listens beyond loopback, it warns at start. Give the names it is reached by
+with `--allowed-host`, such as the name a reverse proxy passes on:
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: other.example' \
+  'http://localhost:7878/rail_v1/query?query=ASK%7B%7D'
+```
+
+<!-- test: output -->
+```text
+403
+```
+
+```sh
+tripletrail serve --location data --dataset rail_v1 --allowed-host kg.example.org
+```
+
+Pages of an exact name given this way may also change data, like the server's own. A `*` or
+`.example.org` entry only says which names to answer for: pages of those names may not.
+
+With authentication on ([chapter 12](12-access-control.md)), any name is answered: a page of
+another name has no credentials to use.
+
 ## What you learnt
 
 - Backups are one admin request, run on a schedule; store backups restore fastest.
@@ -864,6 +933,8 @@ of the `--config` file. See [the web UI](../server.md#web-ui).
   its notices and links; `--ui-home`, `--default-dataset`, `--ui-theme` and `--map-view` where
   a new viewer starts, and `--examples` and `--default-query` the queries they start with;
   `--ui-css` adds your own stylesheet.
+- Pages of other sites cannot change data; a server without authentication answers only the
+  names given with `--allowed-host` (besides IP addresses and `localhost`).
 - The enterprise edition is a separate build that reads an offline licence and never stops
   the server when it expires; its audit log records who changed what, in a chain that shows
   tampering.
