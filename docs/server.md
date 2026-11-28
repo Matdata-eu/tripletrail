@@ -117,7 +117,7 @@ how that request runs (#238). Other engines read them as comments.
 |---|---|
 | `#pragma tt.optimizer off` (or `tt.join-order fixed`) | Join the patterns in the written order: no join reordering, and no planning of `EXISTS` patterns. |
 | `#pragma tt.spatial-rewrite off` | Evaluate GeoSPARQL filters and joins as written, without the spatial index. |
-| `#pragma tt.range-rewrite off` | Evaluate numeric range `FILTER`s without the range index. |
+| `#pragma tt.range-rewrite off` | Evaluate numeric, date and date-time range `FILTER`s without the range index. |
 | `#pragma tt.id-rewrites off` | Evaluate counts and rows without the shortcuts on term ids. These shortcuts order their own joins, so a `COUNT` keeps its order under `tt.optimizer off` unless this hint is given too. |
 | `#pragma tt.result-cache off` | The result cache neither answers nor keeps the query. |
 | `#pragma tt.executor ids` (or `spareval`) | Which executor answers the query, over `--executor`: `ids` answers a `SELECT` or `CONSTRUCT` whose pattern runs on term ids straight from the id tables; `spareval` hands it to the evaluator. `/{ds}/explain` says which one did under `executor`. |
@@ -360,7 +360,9 @@ of a newer one.
   `/$/replication`, until it is upgraded too. So upgrade the replicas before the leader.
 
 A change of format that needs more than the next checkpoint will come with a migration command
-and its release notes.
+and its release notes. The steps of an upgrade, and of a rollback from a store backup, are in
+[upgrading and rolling back](guide/13-production.md#upgrading-and-rolling-back); what a release
+may change is in the [compatibility and deprecation policy](compatibility.md).
 
 ## Releasing a new version without downtime
 
@@ -1527,6 +1529,22 @@ does).
   at start. With `--auth-config`, every name is answered.
 - Set `--timeout` so a single query cannot hold a worker for long; queries, updates, routing
   functions and long geo functions stop at the deadline with a 503.
+- Every answer carries `X-Content-Type-Options: nosniff`. Every HTML page carries
+  `Referrer-Policy: same-origin` and a `Content-Security-Policy`, so a value from the data
+  never runs as script on the server's origin, even if a page's escaping slipped. This covers
+  the describe, Linked Data and OGC API pages and the update's answer. The policy allows script
+  only from the server itself and never inline. It allows styles inline, images from anywhere
+  (pictures the data links to), the describe map's tiles from the `--map-tiles` host, and
+  MapLibre's workers from `blob:`:
+
+  ```text
+  default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src * data: blob:;
+  connect-src 'self' https://*.tile.example.org; worker-src 'self' blob:; object-src 'none';
+  frame-ancestors 'self'; base-uri 'self'; form-action 'self'
+  ```
+
+  The web UI, REST API and GraphQL pages keep their own policies. A link on a page built from
+  data is a link only for an `http` or `https` IRI.
 
 ## Authentication
 

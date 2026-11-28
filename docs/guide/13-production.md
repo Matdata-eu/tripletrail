@@ -513,11 +513,107 @@ proxy auto-config (PAC) file, is not supported: run a local helper such as
 Windows sign-in, and point `--outbound-proxy` at it. See
 [outbound proxy](../server.md#outbound-proxy) for every setting.
 
-## Upgrading TripleTrail
+## Upgrading and rolling back
 
-A new TripleTrail opens the dataset directories of an older one as they are: install it, restart
-the server, and the next checkpoint writes the files in the new format. Each store keeps its
-format in a `FORMAT` file:
+Every release's notes in the [CHANGELOG](../../CHANGELOG.md) start with **Upgrading from** the
+version before: read that first, and the [compatibility policy](../compatibility.md) for what a
+release may change. Then go through four steps: back up, upgrade, check, and, only if the
+check fails, roll back.
+
+### 1. Back up
+
+Take a [store backup](#backups) of each dataset, and wait until it is written:
+
+<!-- test: run -->
+```sh
+T='Authorization: Bearer adm1n'
+task=$(curl -s -X POST -H "$T" 'http://localhost:7878/$/backup/rail_v1?kind=store' \
+  | grep -o '"taskId":"[^"]*"' | cut -d'"' -f4)
+until curl -s -H "$T" "http://localhost:7878/\$/tasks/$task" | grep -q '"success":true'; do
+  sleep 0.2
+done
+ls data/backups | grep '\.store$'
+```
+
+<!-- test: output contains -->
+```text
+rail_v1_
+.store
+```
+
+A store backup is written in the format of the TripleTrail that wrote it, so the version you
+upgrade from can open it again. Note the answer to a query you know, to compare after the
+upgrade:
+
+<!-- test: query rail_v1 -->
+```sparql
+SELECT (COUNT(*) AS ?quads) WHERE { ?s ?p ?o }
+```
+
+<!-- test: output -->
+```text
+quads
+158
+```
+
+Keep the old binary, or the old image tag, until the new version has run for a while.
+
+### 2. Upgrade
+
+Stop the server, replace TripleTrail, and start it again with the same options. With the
+binary, put the new one in place of the old one:
+
+```sh
+mv /usr/local/bin/tripletrail /usr/local/bin/tripletrail-0.2.0
+install -m 755 tripletrail /usr/local/bin/tripletrail
+```
+
+With Docker, change the image tag (a fixed version, not `latest`, so that you know what to go
+back to):
+
+```sh
+# in compose.yaml: image: ghcr.io/matdata-eu/tripletrail:0.3.0
+docker compose pull && docker compose up -d
+```
+
+With Helm, set the chart's image tag:
+
+```sh
+helm upgrade tripletrail deploy/helm/tripletrail --reuse-values --set image.tag=0.3.0
+```
+
+With [read replicas](#read-replicas), upgrade the replicas first and the leader last: a replica
+stops applying the log of a leader newer than itself until it is upgraded too.
+
+### 3. Check
+
+The new TripleTrail opens the dataset directories of the older one as they are, and the next
+checkpoint writes their files in its own format. Check the version, that the server is ready,
+and the answer you noted:
+
+<!-- test: run -->
+```sh
+tripletrail --version
+curl -s http://localhost:7878/\$/ready
+```
+
+<!-- test: output contains -->
+```text
+tripletrail
+```
+
+<!-- test: query rail_v1 -->
+```sparql
+SELECT (COUNT(*) AS ?quads) WHERE { ?s ?p ?o }
+```
+
+<!-- test: output -->
+```text
+quads
+158
+```
+
+Each store keeps its format in a `FORMAT` file:
 
 <!-- test: run -->
 ```sh
@@ -529,8 +625,11 @@ cat data/rail_v1/FORMAT
 1
 ```
 
-Going back is not always possible. An older TripleTrail refuses a store a newer one wrote, before
-it reads or changes anything in it, and says so (here a copy marked as format 2):
+### 4. Roll back
+
+Going back to the older binary on the same directory is not always possible. An older
+TripleTrail refuses a store a newer one wrote, before it reads or changes anything in it, and
+says so (here a copy marked as format 2):
 
 <!-- test: run fails -->
 ```sh
@@ -543,9 +642,39 @@ tripletrail load --location old --dataset rail_v1 network.ttl
 is in format 2, written by a newer TripleTrail
 ```
 
-So take a [store backup](#backups) before an upgrade, and keep the old binary until the new
-one has run for a while. With [read replicas](#read-replicas), upgrade the replicas first and
-the leader last. See [dataset directories](../server.md#dataset-directories).
+So roll back with the backup of step 1. Stop the new server, put its dataset directory aside
+(it holds what was written since the upgrade, should you need it), and put the store backup in
+its place. A store backup is a dataset directory:
+
+<!-- test: run -->
+```sh
+mv data/rail_v1 rail_v1.after-upgrade
+cp -r "data/backups/$(ls data/backups | grep '^rail_v1_.*\.store$' | tail -1)" data/rail_v1
+```
+
+Then start the older binary with the same options (here `tripletrail` again):
+
+<!-- test: serve -->
+```sh
+tripletrail serve --location data --dataset rail_v1 --alias rail=rail_v1 --admin-token adm1n
+```
+
+<!-- test: query rail_v1 -->
+```sparql
+SELECT (COUNT(*) AS ?quads) WHERE { ?s ?p ?o }
+```
+
+<!-- test: output -->
+```text
+quads
+158
+```
+
+Writes made after the backup are not in it. With `--wal-archive`, a store backup restores to
+any moment after it instead (see [restoring to a point in time](../server.md#restoring-to-a-point-in-time)),
+but only with a TripleTrail that reads the archived logs' format. See
+[dataset directories](../server.md#dataset-directories) and
+[upgrading TripleTrail](../server.md#upgrading-tripletrail).
 
 ## Containers
 
@@ -972,6 +1101,20 @@ Pages of an exact name given this way may also change data, like the server's ow
 
 With authentication on ([chapter 12](12-access-control.md)), any name is answered: a page of
 another name has no credentials to use.
+
+The describe, Linked Data and OGC API pages are built from your data. Each of them carries a
+`Content-Security-Policy` that runs no inline script, so a label holding markup stays text:
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -D - -H 'Accept: text/html' \
+  'http://localhost:7878/rail_v1/ogc/collections?f=html' | grep -io '^content-security-policy: default-src [^;]*; script-src [^;]*'
+```
+
+<!-- test: output -->
+```text
+Content-Security-Policy: default-src 'self'; script-src 'self'
+```
 
 ## What you learnt
 
