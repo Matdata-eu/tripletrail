@@ -15,9 +15,11 @@
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::sync::Mutex;
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
 use tripletrail_server::auth::{sha256, to_hex};
+use tripletrail_server::routes::{route_of, routes};
 use tripletrail_server::{Options, Server};
 
 const PREFIXES: &str = "@prefix geo: <http://www.opengis.net/ont/geosparql#> .
@@ -60,7 +62,8 @@ fn release() -> String {
          ex:rel0 rdfs:label \"Release label\" . ex:rel2 rdfs:label \"Second label kind\" .\n\
          ex:rel3 ex:part [ ex:name \"blank\" ] .\n\
          ex:rel0 ex:emb \"[1, 0.2]\"^^<http://w3id.org/tripletrail/fn#vector> .\n\
-         ex:rel1 ex:emb \"[0, 1]\"^^<http://w3id.org/tripletrail/fn#vector> .\n}}\n",
+         ex:rel1 ex:emb \"[0, 1]\"^^<http://w3id.org/tripletrail/fn#vector> .\n\
+         <http://data.example/id/rel1> ex:label \"public\" ; ex:same ex:rel1 .\n}}\n",
         features("rel", 24, "")
     )
 }
@@ -79,7 +82,9 @@ fn hidden() -> String {
          ex:sec1 ex:emb \"[1, 0]\"^^<http://w3id.org/tripletrail/fn#vector> .\n\
          ex:rel1 ex:emb \"[1, 0.1]\"^^<http://w3id.org/tripletrail/fn#vector> .\n\
          ex:badg geo:asWKT \"POINT(not a secret\"^^geo:wktLiteral .\n\
-         ex:rel2 ex:n \"not-a-secret-number\"^^xsd:integer .\n}}\n",
+         ex:rel2 ex:n \"not-a-secret-number\"^^xsd:integer .\n\
+         <http://data.example/id/rel1> ex:secret \"about-ld\" .\n\
+         <http://data.example/id/sec> a ex:Secret ; ex:name \"Secret IRI\" .\n}}\n",
         features("dft", 10, ""),
         features("wip", 30, " ex:hiddenprop \"hp\" ; ex:owner ex:p1 ;"),
     )
@@ -121,6 +126,9 @@ fn start(name: &str, policy: &str, union_default_graph: bool, a: &[String], b: &
             threads: 2,
             auth_config: Some(dir.join("guard.json")),
             functions: functions(),
+            // The dataset's own IRIs dereference (Linked Data, #141).
+            base_iris: vec![(LD.to_owned(), "ds".to_owned())],
+            mcp: true,
             ..Options::default()
         };
         options.workspaces.dir = Some(dir.join(sub));
@@ -175,9 +183,31 @@ fn body_of(r: ureq::Response) -> String {
     }
 }
 
+/// The dataset's `--base-iri`, the host of its own IRIs.
+const LD: &str = "http://data.example/id/";
+
+/// Every path asked, for the check that each route is asked (#402).
+static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 /// An answer to a request with the contractor's key.
 fn ask(base: &str, method: &str, path: &str, body: Option<(&str, &str)>) -> Answer {
-    let request = ureq::request(method, &format!("{base}{path}"))
+    ask_as(base, method, path, body, None)
+}
+
+/// An answer to a request with the contractor's key, and `host` as `X-Forwarded-Host`.
+fn ask_as(
+    base: &str,
+    method: &str,
+    path: &str,
+    body: Option<(&str, &str)>,
+    host: Option<&str>,
+) -> Answer {
+    ASKED.lock().unwrap().push(path.to_owned());
+    let mut request = ureq::request(method, &format!("{base}{path}"));
+    if let Some(host) = host {
+        request = request.set("X-Forwarded-Host", host);
+    }
+    let request = request
         .set("X-API-Key", "c")
         .set(
             "Accept",
@@ -194,7 +224,7 @@ fn ask(base: &str, method: &str, path: &str, body: Option<(&str, &str)>) -> Answ
 }
 
 /// Keys whose values differ between any two servers (times, ids of this run).
-const VOLATILE: [&str; 3] = ["timeStamp", "attached", "ms"];
+const VOLATILE: [&str; 6] = ["timeStamp", "attached", "ms", "created", "expires", "used"];
 
 /// The answer without what differs between any two servers: the port, blank node labels
 /// (numbered in the order they come) and timestamps.
@@ -675,12 +705,346 @@ fn compare(pair: &Pair) {
         overlay(&pair.a, &wa),
         overlay(&pair.b, &wb),
     );
+    // The Model Context Protocol endpoint (#153): its tools query, describe and search.
+    for call in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sparql_query","arguments":{"query":"SELECT ?s ?p ?o { ?s ?p ?o } ORDER BY ?s ?p ?o"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sparql_query","arguments":{"query":"SELECT ?g (COUNT(*) AS ?n) { GRAPH ?g { ?s ?p ?o } } GROUP BY ?g ORDER BY ?g"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"describe","arguments":{"iri":"urn:x:rel1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"describe","arguments":{"iri":"urn:x:p1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"search","arguments":{"text":"label"}}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"search","arguments":{"text":"geheim"}}}"#,
+        r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"list_shapes","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_datasets","arguments":{}}}"#,
+    ] {
+        // A tool's answer is JSON in a string: unpacked, so that its blank nodes are numbered.
+        let send = |base: &str| {
+            let (status, head, text) =
+                ask(base, "POST", "/ds/mcp", Some(("application/json", call)));
+            let mut json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            if let Some(Value::String(inner)) = json.pointer_mut("/result/content/0/text")
+                && let Ok(parsed) = serde_json::from_str::<Value>(inner)
+            {
+                *json.pointer_mut("/result/content/0/text").unwrap() = parsed;
+            }
+            (
+                status,
+                head,
+                if json.is_null() {
+                    text
+                } else {
+                    json.to_string()
+                },
+            )
+        };
+        let (a, b) = (send(&pair.a), send(&pair.b));
+        if call.contains("ORDER BY ?s ?p ?o") {
+            assert!(
+                a.0 == 200 && a.2.contains("urn:x:rel1"),
+                "{call}: {} {}",
+                a.0,
+                a.2
+            );
+        }
+        check(format!("POST /ds/mcp {call}"), a, b);
+    }
+    // The SHACL service: shapes validated against a graph, the default one or the union.
+    let shapes = "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <urn:x:> . \
+        ex:S a sh:NodeShape ; sh:targetClass ex:Feature ; sh:property [ sh:path ex:secret ; sh:maxCount 0 ] , \
+        [ sh:path ex:owner ; sh:maxCount 0 ] .";
+    for graph in ["", "?graph=urn:release", "?graph=urn:wip", "?graph=union"] {
+        let path = format!("/ds/shacl{graph}");
+        let send = |base: &str| ask(base, "POST", &path, Some(("text/turtle", shapes)));
+        check(format!("POST {path}"), send(&pair.a), send(&pair.b));
+    }
+    // Linked Data (#141): the dataset's own IRIs, one with hidden triples and one hidden.
+    for path in [
+        "/id/rel1",
+        "/id/rel1.ttl",
+        "/id/rel1.nt",
+        "/id/sec",
+        "/id/sec.ttl",
+        "/id/none",
+    ] {
+        let send = |base: &str| ask_as(base, "GET", path, None, Some("data.example"));
+        let (a, b) = (send(&pair.a), send(&pair.b));
+        if path == "/id/rel1.ttl" {
+            assert!(
+                a.0 == 200 && a.2.contains("public"),
+                "{path}: {} {}",
+                a.0,
+                a.2
+            );
+        }
+        check(format!("Linked Data {path}"), a, b);
+    }
+    // The other routes of a dataset, the server and the RDF4J API. Most refuse the contractor,
+    // who may read only some of the data, and must do so alike (#402).
+    for (method, path, body) in [
+        ("GET", "/", None),
+        ("GET", "/ds", None),
+        ("GET", "/ds/examples", None),
+        (
+            "POST",
+            "/ds/update",
+            Some((
+                "application/sparql-update",
+                "INSERT DATA { <urn:x:new> <urn:x:p> 1 }",
+            )),
+        ),
+        (
+            "POST",
+            "/ds/patch",
+            Some(("application/rdf-patch", "A <urn:x:new> <urn:x:p> \"1\" .")),
+        ),
+        ("GET", "/ds/import", None),
+        (
+            "POST",
+            "/ds/import",
+            Some(("text/turtle", "<urn:x:new> <urn:x:p> 1 .")),
+        ),
+        ("GET", "/$/ready", None),
+        ("GET", "/$/role/ds", None),
+        ("GET", "/$/status", None),
+        ("GET", "/$/server", None),
+        ("GET", "/$/license", None),
+        ("GET", "/$/metrics", None),
+        ("GET", "/$/limits", None),
+        ("GET", "/$/limits/c", None),
+        ("GET", "/$/logs", None),
+        ("GET", "/$/tasks", None),
+        ("GET", "/$/tasks/1", None),
+        ("GET", "/$/stats", None),
+        ("GET", "/$/backups-list", None),
+        ("GET", "/$/access", None),
+        ("GET", "/$/sso", None),
+        ("GET", "/$/replication/ds/changes", None),
+        ("GET", "/$/datasets/ds/shapes", None),
+        ("GET", "/$/datasets/ds/validate", None),
+        ("GET", "/$/datasets/ds/infer", None),
+        ("GET", "/$/validate/query?query=SELECT%20*%20%7B%7D", None),
+        ("POST", "/$/datasets", None),
+        ("POST", "/$/datasets/ds/swap", None),
+        ("POST", "/$/datasets/ds/snapshot", None),
+        ("POST", "/$/datasets/ds/entailment", None),
+        ("POST", "/$/backup/ds", None),
+        ("POST", "/$/compact/ds", None),
+        ("POST", "/$/sleep", None),
+        ("POST", "/$/digest/ds", None),
+        ("POST", "/$/diff/ds?to=ds", None),
+        ("POST", "/$/backups/x/verify", None),
+    ] {
+        check(
+            format!("{method} {path}"),
+            ask(&pair.a, method, path, body),
+            ask(&pair.b, method, path, body),
+        );
+    }
+    // The workspace's own routes, after the sample above: what it holds came from what the
+    // contractor reads, so every answer is the same.
+    for (method, rest, body) in [
+        ("GET", "", None),
+        ("GET", "/history", None),
+        ("GET", "/history/1", None),
+        ("POST", "/pull", None),
+        ("GET", "/files/", None),
+        ("GET", "/validate", None),
+        ("GET", "/infer", None),
+        ("GET", "/reason", None),
+        ("GET", "/reason/why", None),
+        ("POST", "/check", None),
+        ("GET", "/tests", None),
+        ("GET", "/pipeline", None),
+        ("GET", "/pipeline/export", None),
+        ("GET", "/pipeline/blame", None),
+        ("POST", "/pipeline/1/complete", None),
+        (
+            "POST",
+            "/query",
+            Some((
+                "application/sparql-query",
+                "SELECT ?s ?p ?o { ?s ?p ?o } ORDER BY ?s ?p ?o",
+            )),
+        ),
+        (
+            "POST",
+            "/pipeline/1/query",
+            Some(("application/sparql-query", "SELECT * { ?s ?p ?o }")),
+        ),
+    ] {
+        let send = |base: &str, ws: &str| {
+            let (status, head, text) =
+                ask(base, method, &format!("/$/workspaces/{ws}{rest}"), body);
+            // The workspaces' folders differ (ws-a, ws-b) too.
+            let text = text
+                .replace(ws, "WS")
+                .replace("/ws-a/", "/ws/")
+                .replace("/ws-b/", "/ws/");
+            (status, head, text)
+        };
+        check(
+            format!("{method} /$/workspaces/WS{rest}"),
+            send(&pair.a, &wa),
+            send(&pair.b, &wb),
+        );
+    }
+    let list = |base: &str| ask(base, "GET", "/$/workspaces", None);
+    let (la, lb) = (list(&pair.a), list(&pair.b));
+    check(
+        "GET /$/workspaces".to_owned(),
+        (la.0, la.1, la.2.replace(&wa, "WS")),
+        (lb.0, lb.1, lb.2.replace(&wb, "WS")),
+    );
     assert!(
         differ.is_empty(),
         "{} answers tell what is hidden apart:\n{}",
         differ.len(),
         differ.join("\n")
     );
+}
+
+/// Routes the leak suite does not ask, with the reason (#402). Every other route of
+/// [`routes`] must be asked by [`compare`]: a new endpoint fails the suite until it is in one of
+/// the two.
+const EXEMPT: &[(&str, &str)] = &[
+    ("/$/ping", "answers \"ok\", from no data"),
+    (
+        "/$/ui/**",
+        "the web UI's own files, the same for every caller",
+    ),
+    ("/protocol", "the RDF4J protocol version, a constant"),
+];
+
+/// Fails, naming them, when routes of the server were not asked by the leak suite.
+fn every_route_asked() {
+    let asked = ASKED.lock().unwrap().clone();
+    let asked: std::collections::BTreeSet<String> =
+        asked.iter().filter_map(|p| route_of(p)).collect();
+    let missing: Vec<String> = routes()
+        .into_iter()
+        .filter(|r| !asked.contains(r) && !EXEMPT.iter().any(|(e, _)| e == r))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "routes the leak suite does not ask: {}\n\
+         Ask each in compare() in tests/leaks.rs, as a caller who may read only some of the data, \
+         or exempt it in EXEMPT with the reason",
+        missing.join(", ")
+    );
+    for (route, why) in EXEMPT {
+        assert!(
+            routes().iter().any(|r| r == route),
+            "EXEMPT names no route: {route} ({why})"
+        );
+    }
+}
+
+/// The match arms of the routers that `routes.rs` lists: the source of the function, from
+/// `marker` to its end, and the prefix of the paths it routes.
+const ROUTERS: &[(&str, &str, &str)] = &[
+    (
+        include_str!("../src/admin.rs"),
+        "pub(crate) fn route(",
+        "/$/",
+    ),
+    (
+        include_str!("../src/workspace.rs"),
+        "\nfn serve(",
+        "/$/workspaces/",
+    ),
+    (include_str!("../src/rdf4j.rs"), "pub(crate) fn route(", "/"),
+];
+
+/// The patterns of the top-level arms (`[\"datasets\", name, ..] if … =>`) of the function
+/// at `marker` in `source`: a string is a segment, a name or `_` any one, `..` any rest, and
+/// `x @ (\"a\" | \"b\")` both.
+fn arms(source: &str, marker: &str, prefix: &str) -> Vec<String> {
+    let start = source
+        .find(marker)
+        .unwrap_or_else(|| panic!("no {marker:?}"));
+    let open = start + source[start..].find('{').unwrap();
+    let mut depth = 0;
+    let mut end = open;
+    for (i, c) in source[open..].char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = open + i;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for line in source[open..end].lines() {
+        // The arms of the function's own `match`, not of a nested one.
+        let Some(arm) = line.strip_prefix("        [") else {
+            continue;
+        };
+        let Some((inside, after)) = arm.split_once(']') else {
+            continue;
+        };
+        let after = after.trim_start();
+        if !(after.starts_with("=>") || after.starts_with("if ")) {
+            continue;
+        }
+        let mut paths = vec![Vec::<String>::new()];
+        for part in inside.split(", ").filter(|p| !p.trim().is_empty()) {
+            let options: Vec<String> = if part.contains("..") {
+                vec!["**".to_owned()]
+            } else if part.contains('"') {
+                part.split('"')
+                    .skip(1)
+                    .step_by(2)
+                    .map(str::to_owned)
+                    .collect()
+            } else {
+                vec!["{}".to_owned()]
+            };
+            paths = paths
+                .into_iter()
+                .flat_map(|p| {
+                    options
+                        .iter()
+                        .map(move |o| [p.clone(), vec![o.clone()]].concat())
+                })
+                .collect();
+        }
+        out.extend(
+            paths
+                .into_iter()
+                .map(|p| format!("{prefix}{}", p.join("/"))),
+        );
+    }
+    out
+}
+
+#[test]
+fn every_router_arm_is_in_the_route_table() {
+    let table = routes();
+    let mut found = 0;
+    for (source, marker, prefix) in ROUTERS {
+        for arm in arms(source, marker, prefix) {
+            found += 1;
+            // A route of the table, or a path below one (`/$/datasets/{}/shapes/**`).
+            let path = arm.trim_end_matches("/**").trim_end_matches('/').to_owned();
+            let path = if path.is_empty() {
+                "/".to_owned()
+            } else {
+                path
+            };
+            assert!(
+                table
+                    .iter()
+                    .any(|r| r != "/**" && tripletrail_server::routes::matches(r, &path)),
+                "{arm} is routed but not in src/routes.rs: add it there and to the leak suite"
+            );
+        }
+    }
+    assert!(found > 50, "only {found} routes found: has a router moved?");
 }
 
 /// The servers of the graph grant tests: with and without the hidden graphs.
@@ -697,6 +1061,7 @@ fn graph_grant(union_default_graph: bool, name: &str) -> Pair {
 #[test]
 fn a_graph_grant_hides_the_other_graphs() {
     compare(&graph_grant(false, "named"));
+    every_route_asked();
 }
 
 #[test]

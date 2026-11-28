@@ -4,7 +4,8 @@
 
 ## How it was tested
 
-<!-- Tests added, and numbers for a performance change. -->
+<!-- Tests added, and numbers for a performance change. A new endpoint is in
+src/routes.rs and asked by the leak suite, tests/leaks.rs (CONTRIBUTING.md). -->
 
 ## Documentation
 

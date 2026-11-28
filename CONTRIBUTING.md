@@ -43,6 +43,14 @@ approach; to work on an open issue, say so in a comment on it.
   Node.js; Playwright is a dev dependency only, never shipped).
 
 - Add a test that fails without your change.
+- A new endpoint (a path the server answers) is an entry in
+  [`src/routes.rs`](crates/tripletrail-server/src/routes.rs) and a request in the access-control
+  leak suite, `cargo test -p tripletrail-server --test leaks`. The suite asks two servers the
+  same things as a caller who may read only some of the data, one server holding more than
+  the caller may see, and fails when the answers differ. It also fails when a route of the
+  routers is not in `routes.rs`, and when a route there is not asked: add the request to
+  `compare()` in `tests/leaks.rs`, or, for a route that reads no data, an entry in its
+  `EXEMPT` list with the reason.
 - A test or bench that needs a folder on disk makes it with
   `tripletrail_testdir::tempdir("name")` (crate `tripletrail-testdir`, a dev-dependency), not
   with `std::env::temp_dir().join(...)`: the folder is named `tripletrail-name-<random>` and is
