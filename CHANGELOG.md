@@ -7,6 +7,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Added
+
+- `--outbound-proxy env|URL` sends the server's own outbound calls through a forward proxy, off by default (#141). Those calls are single sign-on discovery, keys and tokens, OTLP traces, replication, shapes from git, and shape reviews. HTTPS goes through a CONNECT tunnel. Basic credentials can come from the URL, `--outbound-proxy-password` or `--outbound-proxy-password-file`, and are never logged. `--outbound-no-proxy` (or `NO_PROXY` with `env`) takes hosts, domains, `*`, IP addresses and CIDR ranges, each with an optional port. The startup log names the proxy, and errors name it when it fails or answers 407. See [outbound proxy](docs/server.md#outbound-proxy) and [chapter 13](docs/guide/13-production.md#behind-a-proxy-for-outgoing-calls).
+
 ## 0.2.0 - 2026-11-28
 
 Records you can browse and edit from the shapes, **Add data** for any file, map tools (draw an area, measure, a time slider, export and cite), periods for "valid on a day" queries, AI agents over MCP, schema lifting from XSD, JSON Schema, OpenAPI, ASN.1 and PostgreSQL, and a store that takes about a fifth of the space. The id executor is now the default.
