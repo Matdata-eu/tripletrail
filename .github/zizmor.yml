@@ -1,0 +1,8 @@
+# zizmor (https://docs.zizmor.sh), run on pull requests that touch .github/ (security.yml).
+# Each rule turned off here says why.
+rules:
+  adhoc-packages:
+    ignore:
+      # The npm publish step updates npm itself: trusted publishing (OIDC, no token)
+      # needs npm 11.5 or later, newer than the one Node 24 ships with.
+      - release.yml

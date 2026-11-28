@@ -2519,6 +2519,66 @@ whether the server is ready. Kubernetes `httpGet` probes need `scheme: HTTPS`.
 Behind a reverse proxy or an Ingress that ends TLS itself, leave these out. A build without
 the default `tls` feature has no TLS support.
 
+### Outbound proxy
+
+The server's own outbound calls connect directly unless `--outbound-proxy` is set (#141).
+Without it, `HTTPS_PROXY` and the other proxy variables are ignored. With it, every one of
+these calls goes through the proxy:
+
+- single sign-on: the OIDC discovery documents, the signing keys (JWKS) and the token
+  endpoint,
+- OTLP traces (`--otlp-endpoint`),
+- replication from a leader (`--follow`),
+- shapes from git, and shape reviews on a forge.
+
+`SERVICE` calls to remote SPARQL endpoints (`--service-allow`) are not covered: they still
+connect directly.
+
+| Option (environment variable) | Means |
+|---|---|
+| `--outbound-proxy env\|URL` (`TRIPLETRAIL_OUTBOUND_PROXY`) | `env` reads the proxy URL from `HTTPS_PROXY`, then `ALL_PROXY`, then `HTTP_PROXY`, in upper and then lower case. Otherwise give the URL: `http://proxy.corp:8080`, `https://` for TLS to the proxy, or `http://user:pass@proxy:8080`, with the user name and password %-escaped. A URL without a scheme is `http://`. `off` is the same as leaving it out. |
+| `--outbound-no-proxy LIST` (`TRIPLETRAIL_OUTBOUND_NO_PROXY`) | The hosts that go direct, separated by commas. Without it, `env` takes `NO_PROXY` / `no_proxy`. |
+| `--outbound-proxy-password PASSWORD` (`TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD`) | The proxy's Basic password, replacing any in the URL. The URL must name the user. |
+| `--outbound-proxy-password-file FILE` (`TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD_FILE`) | The same, from the first line of a file. |
+
+**How the proxy is used**
+
+- Every target, `https://` and `http://`, goes through an HTTP `CONNECT` tunnel. TLS to an
+  `https://` target runs inside the tunnel, so it is still checked against the target's
+  certificate.
+- When the proxy URL has credentials, the `CONNECT` request carries `Proxy-Authorization: Basic`.
+
+**The bypass list.** The list is matched by TripleTrail itself, on the host and port of each
+request's URL:
+
+| Entry | Matches |
+|---|---|
+| `corp.local`, `.corp.local`, `*.corp.local` | that host and all its subdomains |
+| `*` | every host |
+| `192.168.1.7`, `2001:db8::1` | that address, written as an IP in the URL |
+| `10.0.0.0/8`, `fd00::/8` | addresses in that range, written as an IP in the URL |
+| any of these with `:port`, IPv6 as `[2001:db8::1]:8443` | only that port |
+
+- `localhost`, its subdomains, 127.0.0.0/8 and `::1` always go direct.
+- Host names are not resolved to match a CIDR range.
+- A redirect follows the first request's choice.
+- An entry that is none of these stops the server at start.
+
+**What the server reports**
+
+- At start, the log says once which proxy is active and what bypasses it, for example `outbound proxy: http://svc:***@proxy.corp:8080 …; bypassed: localhost, 127.0.0.0/8, ::1, .corp.local`.
+- The password is never shown: not in the log, not in errors, not in `--help`, where the environment variable's value is hidden.
+- A call that fails at the proxy names the proxy (without the password) and the host asked for. Such a call fails when the proxy:
+  - cannot be reached,
+  - refuses the tunnel, or
+  - answers 407 (credentials missing or wrong).
+- The error also suggests checking the proxy's address and credentials, or adding the host to `--outbound-no-proxy`.
+
+**Not supported**
+
+- NTLM or Kerberos (Negotiate) proxy authentication, and proxy auto-config (PAC or WPAD). Run a local helper proxy such as `px` or `cntlm`, which does the Windows sign-in, and point `--outbound-proxy` at it.
+- Extra trusted CA certificates for TLS-inspecting proxies, and SOCKS5 proxies, are tracked in #433.
+
 ### Kubernetes
 
 The Helm chart in [`deploy/helm/tripletrail`](../deploy/helm/tripletrail/README.md) sets this up:
