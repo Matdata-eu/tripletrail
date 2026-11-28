@@ -80,6 +80,8 @@ pub fn from_atlas(shapes: &Graph, hidden_from: &[Reader]) -> (Graph, Vec<String>
     let mut out = Graph::new();
     let mut notes: BTreeMap<String, usize> = BTreeMap::new();
     let mut note = |text: String| *notes.entry(text).or_default() += 1;
+    // What RINF Atlas reads and TripleTrail cannot hold, named one by one so the atlas keeps it.
+    let mut kept: Vec<String> = Vec::new();
     let (shared, enabled, key, compatibility, view) = (
         atlas("shared"),
         atlas("enabled"),
@@ -293,6 +295,10 @@ pub fn from_atlas(shapes: &Graph, hidden_from: &[Reader]) -> (Graph, Vec<String>
             }
         }
         for p in facets {
+            if let Some(line) = record(shapes, node_ref, p.as_ref()) {
+                kept.push(line);
+                continue;
+            }
             if let Some(facet) = facet(shapes, &mut out, p.as_ref(), &mut note) {
                 out.insert(TripleRef::new(subject, &sh("property"), &facet));
             }
@@ -316,11 +322,65 @@ pub fn from_atlas(shapes: &Graph, hidden_from: &[Reader]) -> (Graph, Vec<String>
     for t in &hidden {
         out.insert(t);
     }
+    // The map shows the atlas's classes, not every class with a geometry (RINF's
+    // `NetPointReference`, `Point`…): the set hides the generated shapes from it (#446),
+    // unless the set itself is hidden from the map.
+    if !hidden_from.contains(&Reader::Map) {
+        let set = NamedNode::new_unchecked(IMPORTED_SET);
+        out.insert(TripleRef::new(&set, rdf::TYPE, &tts("ShapeSet")));
+        out.insert(TripleRef::new(
+            &set,
+            &tts("hidesGenerated"),
+            &Reader::Map.iri(),
+        ));
+    }
+    kept.sort();
+    kept.dedup();
     let notes = notes
         .into_iter()
         .map(|(text, n)| format!("left out: {text} ({n})"))
+        .chain(kept)
         .collect();
     (out, notes)
+}
+
+/// The node of the imported set that names what it hides (`tts:hidesGenerated`).
+pub const IMPORTED_SET: &str = "urn:tripletrail:rinf-atlas:set";
+
+/// A record facet (`atlas:kind "record"`: one object per node of its path, with the fields
+/// of `atlas:field`) as a line of the report: TripleTrail's facets hold single values, so it
+/// is not carried over and RINF Atlas keeps it (#446).
+fn record(
+    shapes: &Graph,
+    node: NamedOrBlankNodeRef<'_>,
+    p: NamedOrBlankNodeRef<'_>,
+) -> Option<String> {
+    let text = |s: NamedOrBlankNodeRef<'_>, pred: &NamedNode| match shapes
+        .object_for_subject_predicate(s, pred)
+    {
+        Some(TermRef::Literal(l)) => Some(l.value().to_owned()),
+        _ => None,
+    };
+    if text(p, &atlas("kind")).as_deref() != Some("record") {
+        return None;
+    }
+    let key = text(p, &atlas("facet")).unwrap_or_else(|| "?".to_owned());
+    let class = text(node, &atlas("key")).unwrap_or_else(|| node.to_string());
+    let mut fields: Vec<String> = shapes
+        .objects_for_subject_predicate(p, &atlas("field"))
+        .filter_map(as_subject)
+        .filter_map(|f| text(f, &atlas("name")))
+        .collect();
+    fields.sort();
+    Some(format!(
+        "not carried over: record facet {key} of {class} (fields {}): one object per value \
+         of its path, which a TripleTrail facet cannot hold; RINF Atlas keeps it",
+        if fields.is_empty() {
+            "none".to_owned()
+        } else {
+            fields.join(", ")
+        }
+    ))
 }
 
 /// A property shape of RINF Atlas as one of TripleTrail, `None` when it has no TripleTrail reader.
@@ -1132,10 +1192,36 @@ ex:habd a sh:NodeShape ; atlas:key "habd" ; sh:targetClass era:HABD ;
         // Neither the shared shape nor the rules are node shapes of the set.
         assert!(!ask(&set, "ex:shared ?p ?o"));
         assert!(!ask(&set, "ex:rules ?p ?o"));
+        // A record facet is not carried over, and the report names it (#446).
+        assert!(!ask(&set, "?s tts:key \"pantographs\""));
         assert!(
-            notes.iter().any(|n| n.contains("record facets (1)")),
+            notes
+                .iter()
+                .any(|n| n
+                    .starts_with("not carried over: record facet pantographs of op (fields none)")),
             "{notes:?}"
         );
+        assert!(
+            !notes.iter().any(|n| n.contains("record facets")),
+            "{notes:?}"
+        );
+        // The map shows the set's classes, not the generated ones (#446).
+        assert!(ask(
+            &set,
+            "<urn:tripletrail:rinf-atlas:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map"
+        ));
+        // Hidden from the map itself, the set hides nothing there; the same set again.
+        let (hidden, _) = from_atlas(&parse(SHAPES), &[Reader::Map]);
+        assert!(!ask(&hidden, "?s tts:hidesGenerated ?r"));
+        let (again, again_notes) = from_atlas(&parse(SHAPES), &[Reader::Describe]);
+        let texts = |g: &Graph| -> Vec<(String, String)> {
+            super::super::files_of(g)
+                .into_iter()
+                .map(|f| (f.name, f.text))
+                .collect()
+        };
+        assert_eq!(texts(&set), texts(&again));
+        assert_eq!(notes, again_notes);
         // The class's place in the legend, and a facet's unit.
         assert!(ask(&set, "ex:op sh:order 10"));
         assert!(ask(

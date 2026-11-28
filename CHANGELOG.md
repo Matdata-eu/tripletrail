@@ -13,6 +13,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Changed
 
+- `tripletrail shapes import-atlas` gives a map with RINF Atlas's own layers (#446): the set hides the generated shapes from the map (`_set.ttl`, `tts:hidesGenerated tts:Reader-Map`), so RINF's eight countries show the atlas's 31 classes instead of 45 layers that included `NetPointReference` and `Point`. The four record facets (the load capability and the raised pantographs at each speed, of running tracks and tracks) are not carried over, as a facet holds single values: standard error names each on a `not carried over` line instead of counting them, for RINF Atlas to keep.
 - A bulk load's memory above `--memory-limit` (#241): the `tripletrail` binary's allocator gives freed memory back after 100 ms instead of 1 s (`MIMALLOC_PURGE_DELAY` overrides it). A load of 48.9M triples at `--memory-limit 256M` peaks at 877 instead of up to 1,142 MB and now finishes in a 1 GB cgroup; at 2560M it peaks at 1.13x the limit. `docs/store.md` says what the limit bounds: size a machine or cgroup at the limit plus 1 GB.
 
 ## 0.2.0 - 2026-11-28

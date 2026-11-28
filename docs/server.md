@@ -746,8 +746,16 @@ curl -X PUT -H "Authorization: Bearer $ADMIN" http://localhost:7878/$/datasets/r
   as in RINF Atlas, and the summary (`atlas:summaryCheck`, the worst result) when there are
   several. The section class (`atlas:checkSection`) gets each as the best result of its
   parts, the checked features that take their geometry from it (`atlas:geometryFrom`).
-  What TripleTrail has no reader for (record facets, `atlas:geometry`, the group pickers and
-  listed facets of views, the vehicle compatibility rules) is left out and counted on standard error. `--hidden-from READER`
+  The set hides the generated shapes from the map (`_set.ttl`: `<urn:tripletrail:rinf-atlas:set>
+  a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map`), so the map shows the atlas's classes
+  and not every class with a geometry (on RINF, 31 layers instead of 45 with `NetPointReference`
+  and `Point`); not with `--hidden-from map` (#446). Record facets (`atlas:kind "record"`, one
+  object per value of the path with the fields of `atlas:field`) are not carried over, as a
+  TripleTrail facet holds single values: standard error names each, `not carried over: record
+  facet KEY of CLASS (fields …)`, for RINF Atlas to keep. What else TripleTrail has no reader
+  for (`atlas:geometry`, the group pickers and listed facets of views, the vehicle
+  compatibility rules) is left out and counted on standard error. The same folder gives the
+  same files again. `--hidden-from READER`
   (repeatable) adds `tts:hiddenFrom` to the node shapes and their property shapes, for a pack
   with other shapes for that reader (a subclass's shape for that reader inherits none of them), and
   `--prefix` starts each file name.
