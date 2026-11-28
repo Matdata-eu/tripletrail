@@ -17,6 +17,10 @@ versions may change the store format and the API; the release notes say how to u
 
 - A bulk load's memory above `--memory-limit` (#241): the `tripletrail` binary's allocator gives freed memory back after 100 ms instead of 1 s (`MIMALLOC_PURGE_DELAY` overrides it). A load of 48.9M triples at `--memory-limit 256M` peaks at 877 instead of up to 1,142 MB and now finishes in a 1 GB cgroup; at 2560M it peaks at 1.13x the limit. `docs/store.md` says what the limit bounds: size a machine or cgroup at the limit plus 1 GB.
 
+### Fixed
+
+- A spatial join on term ids with more than 64 million candidate pairs (`osm_track_landuse` on OSM Europe: 1.25M tracks, 33M landuse polygons) no longer keeps every polygon it reads, which filled 55 GB and timed out (#340). It splits its probe side along x and sweeps each half again until the candidates fit. On a synthetic set with the cap lowered, it took the same time at 450 MB instead of 3.4 GB. A join on term ids that runs past 5 s logs each step to standard error as it ends (`tripletrail-spatial: slow join, at … s: …`).
+
 ### Documentation
 
 - [Upgrading and rolling back](docs/guide/13-production.md#upgrading-and-rolling-back) in the production chapter of the user guide (#432): back up, upgrade with the binary, Docker or Helm, check, and roll back by putting the store backup in place for the older binary. A [compatibility and deprecation policy](docs/compatibility.md) says what counts as public API, that a deprecation lasts at least one minor release before 1.0 and until the next major release from 1.0, and how it is announced; the pull request template asks for it.
