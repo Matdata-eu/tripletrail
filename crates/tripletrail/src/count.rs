@@ -593,6 +593,7 @@ pub(crate) fn rewrite<'a>(
     graph: GraphSelector,
     cancelled: &'a (dyn Fn() -> bool + Sync),
     columns: Option<&'a crate::idtree::Columns<'a>>,
+    named: Option<&'a Snapshot>,
 ) -> (Query, usize) {
     // `#pragma tt.id-rewrites off` (#238).
     if crate::Hints::current().id_rewrites_off {
@@ -603,6 +604,7 @@ pub(crate) fn rewrite<'a>(
         cancelled,
         graph,
         columns,
+        named,
         done: 0,
         top: None,
     };
@@ -649,6 +651,8 @@ struct Pass<'a> {
     /// As [`crate::idtree::Eval::columns`]: a sub-select's `ORDER BY ?v LIMIT k` reads the
     /// best values from them (#360).
     columns: Option<&'a crate::idtree::Columns<'a>>,
+    /// As [`crate::idtree::Eval::named`].
+    named: Option<&'a Snapshot>,
     done: usize,
     /// The order (variable, descending) and the number of rows a `Slice` keeps of the
     /// pattern being walked, while only `Project`, `OrderBy` and `Extend` are in between.
@@ -1099,6 +1103,7 @@ impl Pass<'_> {
                     cancelled: self.cancelled,
                     graph: self.graph,
                     columns: self.columns,
+                    named: self.named,
                 }
                 .eval(p)?;
                 if let Some(v) = &tagged {
@@ -1635,6 +1640,7 @@ impl Pass<'_> {
                     cancelled: self.cancelled,
                     graph: self.graph,
                     columns: self.columns,
+                    named: self.named,
                 }
                 .eval(inner)?;
                 let groups = crate::idtree::group_rows(&t, keys, MAX_GROUPS)?;
@@ -2113,6 +2119,7 @@ impl Pass<'_> {
             cancelled: self.cancelled,
             graph: self.graph,
             columns: self.columns,
+            named: self.named,
         };
         // COUNT(*) without building the rows, where it can; COUNT(?v) too for a `?v` bound
         // in every row.

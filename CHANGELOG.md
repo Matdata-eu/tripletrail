@@ -15,6 +15,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Changed
 
+- The map's `graph=` filter under `--union-default-graph` (#437): the id executor now answers `GRAPH` under the union default graph, reading the named graph's own triples, and the filter is a `UNION` of `GRAPH <iri>` patterns instead of `VALUES … GRAPH ?g`. On a synthetic set (400k tracks and stations in 8 graphs), the first facets for one graph took 99–106 ms instead of 791–920 ms, for two graphs 143–188 instead of 1251–1524 ms, and for all collections 165–212 instead of 1074–1150 ms. The answers are the same.
 - A bulk load's memory above `--memory-limit` (#241): the `tripletrail` binary's allocator gives freed memory back after 100 ms instead of 1 s (`MIMALLOC_PURGE_DELAY` overrides it). A load of 48.9M triples at `--memory-limit 256M` peaks at 877 instead of up to 1,142 MB and now finishes in a 1 GB cgroup; at 2560M it peaks at 1.13x the limit. `docs/store.md` says what the limit bounds: size a machine or cgroup at the limit plus 1 GB.
 
 ### Fixed
