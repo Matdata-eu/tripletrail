@@ -1,6 +1,7 @@
 # gitleaks configuration: the default rules, minus the example credentials in the user guide
 # and the changelog (`reader-secret-1`, a forged token) and the localhost TLS keys the tests
-# use. None of them protects anything.
+# use. None of them protects anything. CI (.github/workflows/security.yml) scans the commits
+# of every pull request and every push to main with it.
 title = "TripleTrail"
 
 [extend]

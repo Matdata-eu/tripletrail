@@ -42,6 +42,19 @@ approach; to work on an open issue, say so in a comment on it.
   [crates/tripletrail-server/ui-tests](crates/tripletrail-server/ui-tests/README.md) (needs
   Node.js; Playwright is a dev dependency only, never shipped).
 
+  The `Security` workflow also runs on every pull request:
+  - gitleaks scans the pull request's commits for secrets, with `.gitleaks.toml`. A test fixture that only looks like a secret goes in its allowlist, with a reason.
+  - When `.github/` changes, zizmor lints the workflows and `dependabot.yml`. A rule turned off in `.github/zizmor.yml` says why.
+
+  To run zizmor locally, use `pip install zizmor` and then `zizmor --offline --config .github/zizmor.yml .github/`.
+
+  CodeQL (GitHub's default setup) analyses Rust, JavaScript, Python and the workflows.
+
+  In workflows:
+  - Pin each third-party action to a commit SHA with its version as a comment, for example `uses: actions/checkout@<sha> # v7.0.1`. Dependabot updates the pins.
+  - Pass `${{ … }}` values to `run:` through `env:`, not inline.
+  - Check out with `persist-credentials: false`.
+
 - Add a test that fails without your change.
 - A test or bench that needs a folder on disk makes it with
   `tripletrail_testdir::tempdir("name")` (crate `tripletrail-testdir`, a dev-dependency), not
@@ -56,6 +69,9 @@ approach; to work on an open issue, say so in a comment on it.
   run in CI (`cargo test -p tripletrail-server --test guide`), so a change that alters an answer
   the guide shows fails until the guide follows; see the guide's README for how its blocks are
   tested.
+- A change that removes or changes public API (SPARQL extensions, endpoints, CLI options,
+  configuration keys, the store format, client libraries) deprecates it first: see the
+  [compatibility and deprecation policy](docs/compatibility.md).
 - Don't commit data you may not publish, such as data received from a customer under a
   confidentiality agreement.
 

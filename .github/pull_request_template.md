@@ -22,3 +22,4 @@
 - [ ] No user-facing change, or:
 - [ ] The user guide (`docs/guide/`) shows it (a chapter updated or added, examples tested with `cargo test -p tripletrail-server --test guide`)
 - [ ] The reference page in `docs/` and the CHANGELOG entry describe it
+- [ ] Removes or changes public API → deprecation noted (a `Deprecated` CHANGELOG entry, the warning, the docs; see docs/compatibility.md)

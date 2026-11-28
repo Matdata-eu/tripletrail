@@ -502,7 +502,8 @@ When someone gets other groups than you expect, a server admin sends their token
 access explain page in the header `X-TripleTrail-Explain-Token`: the answer is what that person
 may do, and `token.groupClaims` says which claim gave each group.
 
-The server fetches the provider's signing keys itself, so it must reach the provider. Every
+The server fetches the provider's signing keys itself, so it must reach the provider. Behind
+a proxy, see [outbound calls through a proxy](13-production.md#behind-a-proxy-for-outgoing-calls). Every
 setting, with an Entra ID example, is in [single sign-on](../server.md#single-sign-on-oidc).
 
 ## Four eyes on access changes

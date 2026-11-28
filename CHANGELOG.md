@@ -9,12 +9,23 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Added
 
+- `--outbound-proxy env|URL` sends the server's own outbound calls through a forward proxy, off by default (#141). Those calls are single sign-on discovery, keys and tokens, OTLP traces, replication, shapes from git, and shape reviews. HTTPS goes through a CONNECT tunnel. Basic credentials can come from the URL, `--outbound-proxy-password` or `--outbound-proxy-password-file`, and are never logged. `--outbound-no-proxy` (or `NO_PROXY` with `env`) takes hosts, domains, `*`, IP addresses and CIDR ranges, each with an optional port. The startup log names the proxy, and errors name it when it fails or answers 407. See [outbound proxy](docs/server.md#outbound-proxy) and [chapter 13](docs/guide/13-production.md#behind-a-proxy-for-outgoing-calls).
 - [Security model](docs/security.md) (#405): what TripleTrail protects (data, credentials, AI keys, backups, logs), its trust boundaries, the attacker cases and what defends each, and the operator's part. The pull request template has a security checklist for changes that add an endpoint, an outbound request, a file option or HTML built from data.
+- `?x tt:hasPeriod ?p` (#301): the period of an OWL-Time instant or interval however it is written (the five XSD writings, a date-time description, a Unix or nominal time position, a beginning and an end or a beginning and a duration, `time:hasTime`), or of a DCAT period of time or a schema.org event. Several writings of one instant give their intersection. It may end a path, `?track era:validity/tt:hasPeriod ?p`, so RINF's validities no longer need `(time:inXSDDate|time:inXSDDateTimeStamp)` by hand. See [the guide](docs/guide/03-data.md#valid-on-a-day) and [D.4](docs/function-matrix.md#d4-temporal-300).
+- `tripletrail schema lift DIR --namespace IRI` writes the Facade-X `CONSTRUCT` that lifts an XML file of a schema from the shapes, provenance and concept schemes `schema xsd --out DIR` made (part of #277): an entity per element with a node shape, linked as the schema nests them, values typed as the shapes type them, and enumeration values as their SKOS concepts. The data conforms to the same shapes. See [the guide](docs/guide/07-lifting.md#let-the-schema-write-the-lift).
 
 ### Changed
 
 - The spatial index takes half the memory (#393): each tree is now a packed R-tree of 20-byte entries in one vector, instead of an `rstar` tree of about 47 bytes an entry. On OSM Norway the index went from 17.8 MB to 8.5 MB, with the same answers and the same query times; on 4 million boxes building it takes 0.42–0.48 s instead of 0.68–0.77 s. See [the spatial index](docs/spatial-index.md#the-packed-r-tree-393).
 - A bulk load's memory above `--memory-limit` (#241): the `tripletrail` binary's allocator gives freed memory back after 100 ms instead of 1 s (`MIMALLOC_PURGE_DELAY` overrides it). A load of 48.9M triples at `--memory-limit 256M` peaks at 877 instead of up to 1,142 MB and now finishes in a 1 GB cgroup; at 2560M it peaks at 1.13x the limit. `docs/store.md` says what the limit bounds: size a machine or cgroup at the limit plus 1 GB.
+
+### Fixed
+
+- A spatial join on term ids with more than 64 million candidate pairs (`osm_track_landuse` on OSM Europe: 1.25M tracks, 33M landuse polygons) no longer keeps every polygon it reads, which filled 55 GB and timed out (#340). It splits its probe side along x and sweeps each half again until the candidates fit. On a synthetic set with the cap lowered, it took the same time at 450 MB instead of 3.4 GB. A join on term ids that runs past 5 s logs each step to standard error as it ends (`tripletrail-spatial: slow join, at … s: …`).
+
+### Documentation
+
+- [Upgrading and rolling back](docs/guide/13-production.md#upgrading-and-rolling-back) in the production chapter of the user guide (#432): back up, upgrade with the binary, Docker or Helm, check, and roll back by putting the store backup in place for the older binary. A [compatibility and deprecation policy](docs/compatibility.md) says what counts as public API, that a deprecation lasts at least one minor release before 1.0 and until the next major release from 1.0, and how it is announced; the pull request template asks for it.
 
 ## 0.2.0 - 2026-11-28
 
