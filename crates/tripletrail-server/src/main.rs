@@ -17,6 +17,22 @@ use tripletrail_server::schema_tools;
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// mimalloc's `purge_delay` option (the same in its v2 and v3 headers).
+#[cfg(feature = "mimalloc")]
+const MI_OPTION_PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
+
+/// Memory freed is given back to the system after 100 ms, not mimalloc v3's 1 s (#241): a
+/// bulk load frees and allocates its blocks and chunks faster than that, so a second's worth
+/// of them stayed counted against the process (a load at `--memory-limit 256M` peaked at
+/// 1,057 to 1,142 MB, against 877 to 885 MB with 100 ms). `MIMALLOC_PURGE_DELAY` still wins.
+#[cfg(feature = "mimalloc")]
+fn purge_freed_memory_sooner() {
+    if std::env::var_os("MIMALLOC_PURGE_DELAY").is_none() {
+        // SAFETY: sets an option mimalloc reads atomically; any value is valid.
+        unsafe { libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DELAY, 100) };
+    }
+}
 mod offline;
 
 /// The default base map of the maps: OpenStreetMap's standard tiles.
@@ -1085,6 +1101,16 @@ struct ServeArgs {
         value_name = "ORIGIN"
     )]
     cors: Option<Vec<String>>,
+    /// Without authentication, answer only for these host names besides IP addresses and
+    /// localhost (against DNS rebinding): `kg.example.org`, `.example.org` for it and the
+    /// names under it, `*` for any. Without it, any name beyond loopback, none on loopback.
+    #[arg(
+        long = "allowed-host",
+        env = "TRIPLETRAIL_ALLOWED_HOST",
+        value_delimiter = ',',
+        value_name = "HOST"
+    )]
+    allowed_hosts: Vec<String>,
     /// Writes (SPARQL updates, and POST, PUT and DELETE on /<name>/data) need
     /// `Authorization: Bearer <token>`, this token or the admin token. Queries stay open.
     #[arg(long, env = "TRIPLETRAIL_UPDATE_TOKEN", hide_env_values = true)]
@@ -1425,6 +1451,58 @@ struct ServeArgs {
         value_name = "RATIO"
     )]
     otlp_sample: f64,
+    /// Send the server's own outbound HTTP(S) calls (single sign-on discovery, keys and
+    /// tokens, OTLP export, replication, shapes from git, shape reviews) through a forward
+    /// proxy: `env` for the HTTPS_PROXY, ALL_PROXY or HTTP_PROXY variable, or the proxy's URL
+    /// (`http://proxy.corp:8080`, `http://user@proxy.corp:8080`). Off by default: without it
+    /// those calls connect directly, even when HTTPS_PROXY is set.
+    #[cfg(any(
+        feature = "git",
+        feature = "otel",
+        feature = "replication",
+        feature = "enterprise"
+    ))]
+    #[arg(long, env = "TRIPLETRAIL_OUTBOUND_PROXY", value_name = "env|URL")]
+    outbound_proxy: Option<String>,
+    /// Hosts the outbound proxy is not used for, comma-separated: host names and domains
+    /// (`corp.local` also matches its subdomains), `*`, IP addresses and CIDR ranges
+    /// (`10.0.0.0/8`), each optionally with `:port`. localhost, 127.0.0.0/8 and ::1 always go
+    /// direct. With `--outbound-proxy env` and without this, NO_PROXY.
+    #[cfg(any(
+        feature = "git",
+        feature = "otel",
+        feature = "replication",
+        feature = "enterprise"
+    ))]
+    #[arg(long, env = "TRIPLETRAIL_OUTBOUND_NO_PROXY", value_name = "LIST")]
+    outbound_no_proxy: Option<String>,
+    /// The outbound proxy's password (Basic authentication), instead of one in its URL.
+    #[cfg(any(
+        feature = "git",
+        feature = "otel",
+        feature = "replication",
+        feature = "enterprise"
+    ))]
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD",
+        value_name = "PASSWORD",
+        hide_env_values = true
+    )]
+    outbound_proxy_password: Option<String>,
+    /// A file with the outbound proxy's password (its first line).
+    #[cfg(any(
+        feature = "git",
+        feature = "otel",
+        feature = "replication",
+        feature = "enterprise"
+    ))]
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD_FILE",
+        value_name = "FILE"
+    )]
+    outbound_proxy_password_file: Option<PathBuf>,
     /// Most rows (solutions, or triples of a CONSTRUCT / DESCRIBE) a query may answer. A
     /// request may ask for less with `max-rows=`; a larger result is refused with 413, or cut
     /// to the first rows with `partial=true` (header X-Result-Incomplete).
@@ -2340,6 +2418,7 @@ fn serve(args: ServeArgs) -> Result<()> {
         threads,
         query_threads,
         cors,
+        allowed_hosts,
         update_token,
         max_body,
         max_upload,
@@ -2407,6 +2486,34 @@ fn serve(args: ServeArgs) -> Result<()> {
         otlp_headers,
         #[cfg(feature = "otel")]
         otlp_service_name,
+        #[cfg(any(
+            feature = "git",
+            feature = "otel",
+            feature = "replication",
+            feature = "enterprise"
+        ))]
+        outbound_proxy,
+        #[cfg(any(
+            feature = "git",
+            feature = "otel",
+            feature = "replication",
+            feature = "enterprise"
+        ))]
+        outbound_no_proxy,
+        #[cfg(any(
+            feature = "git",
+            feature = "otel",
+            feature = "replication",
+            feature = "enterprise"
+        ))]
+        outbound_proxy_password,
+        #[cfg(any(
+            feature = "git",
+            feature = "otel",
+            feature = "replication",
+            feature = "enterprise"
+        ))]
+        outbound_proxy_password_file,
         #[cfg(feature = "otel")]
         otlp_sample,
         max_rows,
@@ -2456,6 +2563,38 @@ fn serve(args: ServeArgs) -> Result<()> {
         #[cfg(feature = "postgres")]
         fx_graphs,
     } = args;
+    // Before anything that calls out (single sign-on discovery, a leader to follow).
+    #[cfg(any(
+        feature = "git",
+        feature = "otel",
+        feature = "replication",
+        feature = "enterprise"
+    ))]
+    {
+        let password = match outbound_proxy_password_file {
+            Some(path) => Some(
+                std::fs::read_to_string(&path)
+                    .map_err(|e| format!("--outbound-proxy-password-file {}: {e}", path.display()))?
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_owned(),
+            ),
+            None => outbound_proxy_password,
+        };
+        let outbound = tripletrail_server::outbound::Outbound::from_options(
+            &tripletrail_server::outbound::ProxyOptions {
+                proxy: outbound_proxy,
+                no_proxy: outbound_no_proxy,
+                password,
+            },
+            |name| std::env::var(name).ok(),
+        )?;
+        if let Some(o) = &outbound {
+            eprintln!("{}", o.log_line());
+        }
+        tripletrail_server::outbound::install(outbound);
+    }
     #[cfg(feature = "postgres")]
     let database_sources = database_sources(
         &fx_connections,
@@ -2699,6 +2838,7 @@ fn serve(args: ServeArgs) -> Result<()> {
             config_file: config,
             cors: cors_all,
             cors_origins,
+            allowed_hosts: allowed_hosts.clone(),
             update_token: update_token.filter(|t| !t.is_empty()),
             max_body: Some(max_body),
             schema_tools,
@@ -2829,6 +2969,14 @@ fn serve(args: ServeArgs) -> Result<()> {
         eprintln!(
             "warning: users sign in with passwords over plain HTTP: put the server behind \
              HTTPS (--tls-cert, or a proxy that ends TLS) so passwords are not sent in the clear"
+        );
+    }
+    if !server.has_auth() && !server.address().ip().is_loopback() && allowed_hosts.is_empty() {
+        eprintln!(
+            "warning: no authentication, and every host name is answered: a web page can reach \
+             this server through a name of its own (DNS rebinding) when a visitor's browser can \
+             reach it. Give its names with --allowed-host (e.g. --allowed-host kg.example.org), \
+             or turn on --auth-config"
         );
     }
     // Opened after binding, so liveness checks (/$/ping) answer while large datasets open.
@@ -2988,6 +3136,8 @@ fn serve(args: ServeArgs) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    #[cfg(feature = "mimalloc")]
+    purge_freed_memory_sooner();
     // Queries are parsed, planned and evaluated recursively, and a thread's default stack
     // (2 MB) holds about 1,000 levels; a query deep enough aborts the process (#483). Every
     // thread that does not set a stack size of its own, and this command's main work, gets
@@ -4564,6 +4714,26 @@ mod tests {
         Cli, Command, grouped, load_progress_line, lookup_joins_from_env, parse_size, read_basemaps,
     };
     use clap::Parser;
+
+    /// The option set is mimalloc's purge delay: its default (v3: 1 s) before, 100 ms after
+    /// (#241). A mimalloc with other option numbers fails here rather than setting another.
+    #[cfg(feature = "mimalloc")]
+    #[test]
+    fn freed_memory_is_given_back_after_100_ms() {
+        use super::{MI_OPTION_PURGE_DELAY, purge_freed_memory_sooner};
+        if std::env::var_os("MIMALLOC_PURGE_DELAY").is_some() {
+            return;
+        }
+        // SAFETY: reads an option.
+        let get = || unsafe { libmimalloc_sys::mi_option_get(MI_OPTION_PURGE_DELAY) };
+        assert_eq!(
+            get(),
+            1000,
+            "mimalloc's purge_delay is option 15, 1000 ms by default"
+        );
+        purge_freed_memory_sooner();
+        assert_eq!(get(), 100);
+    }
 
     #[test]
     fn a_load_progress_line_says_the_step_the_triples_and_the_bytes_read() {

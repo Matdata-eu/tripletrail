@@ -255,7 +255,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   memory a bulk load (`--load`, or a Graph Store upload) may use to sort its quads. A larger
   load sorts them on disk, under the dataset's directory, and writes the indexes straight to
   files, so a dataset larger than memory can be loaded. Without it everything is sorted in
-  memory.
+  memory. A load needs about 650 MB on top of the limit (the blocks of text in flight, the
+  allocator's caches): size a machine or a cgroup at the limit plus 1 GB (#241, see
+  [store.md](store.md#what---memory-limit-bounds-during-a-load-241)).
 - `tripletrail load` writes a progress line to standard error every minute while a file loads
   (#232): the store's step (`reading`, `sorting`, `writing`, `entailing`), the triples read so
   far, and how much of the file has been read. `Store::load_progress()` gives the same step
@@ -391,7 +393,7 @@ admin token is accepted there too. Queries need no token.
 |---|---|
 | `GET /$/ping` | `ok`: the process answers |
 | `GET /$/role/{name}` | 200 `leader` when the server takes writes to the dataset; 503 `follower` (a read replica) or `read-only`; open without a token, for load balancers ([promotion](#read-replicas)) |
-| `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged` |
+| `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged`. `?report` answers 200 either way with the same body, for pages that show the state (the web UI's status dot) |
 | `GET /$/status` | readiness per dataset |
 | `GET /$/server` | version, uptime, settings, datasets |
 | `GET /$/datasets` | datasets and aliases, with Fuseki's `ds.name`, `ds.state`, `ds.services` and ours (mode, location, aliases...) |
@@ -1507,6 +1509,22 @@ does).
   anyone who should only query. A browser sends a form `POST` to `/{ds}/update` from any web
   page without asking first, so without a token any page a user opens can change the data.
 - Prefer `--cors https://your.app` over `--cors` alone, which answers every origin.
+- Changes sent from a browser by a page of another site are refused (403), whatever the
+  caller signs in with (a browser sends saved passwords and cookies along with a form posted
+  from anywhere). A change is taken when the browser says it comes from the server's own
+  pages (`Sec-Fetch-Site: same-origin`), when its `Origin` is the server's own (its `Host`,
+  `X-Forwarded-Host` or an exact `--allowed-host` name, of any scheme and port; `*` and
+  `.domain` entries do not count) or one listed with `--cors`, and from clients
+  that send neither header (curl, scripts, agents). With `--cors` for every origin, a script's
+  change is taken but a form body (`application/x-www-form-urlencoded`, `multipart/form-data`,
+  `text/plain`), which a browser sends with credentials without asking first, is not.
+- Without `--auth-config`, the server answers only for its own host names, against DNS
+  rebinding (a page of another site giving its own name the server's address): IP addresses,
+  `localhost` and names under `.localhost`, and those of `--allowed-host`
+  (`TRIPLETRAIL_ALLOWED_HOST`, repeatable or comma-separated: `kg.example.org`, `.example.org`
+  for it and every name under it, `*` for any). Other names get 403. When no
+  `--allowed-host` is given, a server listening beyond loopback answers every name, and warns
+  at start. With `--auth-config`, every name is answered.
 - Set `--timeout` so a single query cannot hold a worker for long; queries, updates, routing
   functions and long geo functions stop at the deadline with a 503.
 
@@ -1700,7 +1718,7 @@ A token or key sent in `Authorization` wins over the cookie.
 
 | Endpoint | |
 |---|---|
-| `GET /$/sso` | The sign-in choices (`signIn`: `name`, `issuer`, `login`) and who is signed in (`signedIn`: `agent`, `groups`, `groupClaims` (the claim each group came from), `issuer`, `ends`, or `null`). |
+| `GET /$/sso` | The sign-in choices (`signIn`: `name`, `issuer`, `login`) and who is signed in (`signedIn`: `agent`, `groups`, `groupClaims` (the claim each group came from), `issuer`, `ends`, or `null`). Without browser sign-in, and in the open edition, `{"signIn": [], "signedIn": null}`; the other paths are then `404`. |
 | `GET /$/sso/login?issuer=N&return=PATH` | Starts a sign-in with issuer `N` (by default the first with a `browser`), coming back to `PATH`. |
 | `GET /$/sso/callback` | Where the provider sends the browser back. |
 | `POST /$/sso/logout` | Ends the session (from the server's own pages) and clears the cookie: `204`. It does not sign out at the provider. |
@@ -2500,6 +2518,66 @@ whether the server is ready. Kubernetes `httpGet` probes need `scheme: HTTPS`.
 
 Behind a reverse proxy or an Ingress that ends TLS itself, leave these out. A build without
 the default `tls` feature has no TLS support.
+
+### Outbound proxy
+
+The server's own outbound calls connect directly unless `--outbound-proxy` is set (#141).
+Without it, `HTTPS_PROXY` and the other proxy variables are ignored. With it, every one of
+these calls goes through the proxy:
+
+- single sign-on: the OIDC discovery documents, the signing keys (JWKS) and the token
+  endpoint,
+- OTLP traces (`--otlp-endpoint`),
+- replication from a leader (`--follow`),
+- shapes from git, and shape reviews on a forge.
+
+`SERVICE` calls to remote SPARQL endpoints (`--service-allow`) are not covered: they still
+connect directly.
+
+| Option (environment variable) | Means |
+|---|---|
+| `--outbound-proxy env\|URL` (`TRIPLETRAIL_OUTBOUND_PROXY`) | `env` reads the proxy URL from `HTTPS_PROXY`, then `ALL_PROXY`, then `HTTP_PROXY`, in upper and then lower case. Otherwise give the URL: `http://proxy.corp:8080`, `https://` for TLS to the proxy, or `http://user:pass@proxy:8080`, with the user name and password %-escaped. A URL without a scheme is `http://`. `off` is the same as leaving it out. |
+| `--outbound-no-proxy LIST` (`TRIPLETRAIL_OUTBOUND_NO_PROXY`) | The hosts that go direct, separated by commas. Without it, `env` takes `NO_PROXY` / `no_proxy`. |
+| `--outbound-proxy-password PASSWORD` (`TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD`) | The proxy's Basic password, replacing any in the URL. The URL must name the user. |
+| `--outbound-proxy-password-file FILE` (`TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD_FILE`) | The same, from the first line of a file. |
+
+**How the proxy is used**
+
+- Every target, `https://` and `http://`, goes through an HTTP `CONNECT` tunnel. TLS to an
+  `https://` target runs inside the tunnel, so it is still checked against the target's
+  certificate.
+- When the proxy URL has credentials, the `CONNECT` request carries `Proxy-Authorization: Basic`.
+
+**The bypass list.** The list is matched by TripleTrail itself, on the host and port of each
+request's URL:
+
+| Entry | Matches |
+|---|---|
+| `corp.local`, `.corp.local`, `*.corp.local` | that host and all its subdomains |
+| `*` | every host |
+| `192.168.1.7`, `2001:db8::1` | that address, written as an IP in the URL |
+| `10.0.0.0/8`, `fd00::/8` | addresses in that range, written as an IP in the URL |
+| any of these with `:port`, IPv6 as `[2001:db8::1]:8443` | only that port |
+
+- `localhost`, its subdomains, 127.0.0.0/8 and `::1` always go direct.
+- Host names are not resolved to match a CIDR range.
+- A redirect follows the first request's choice.
+- An entry that is none of these stops the server at start.
+
+**What the server reports**
+
+- At start, the log says once which proxy is active and what bypasses it, for example `outbound proxy: http://svc:***@proxy.corp:8080 …; bypassed: localhost, 127.0.0.0/8, ::1, .corp.local`.
+- The password is never shown: not in the log, not in errors, not in `--help`, where the environment variable's value is hidden.
+- A call that fails at the proxy names the proxy (without the password) and the host asked for. Such a call fails when the proxy:
+  - cannot be reached,
+  - refuses the tunnel, or
+  - answers 407 (credentials missing or wrong).
+- The error also suggests checking the proxy's address and credentials, or adding the host to `--outbound-no-proxy`.
+
+**Not supported**
+
+- NTLM or Kerberos (Negotiate) proxy authentication, and proxy auto-config (PAC or WPAD). Run a local helper proxy such as `px` or `cntlm`, which does the Windows sign-in, and point `--outbound-proxy` at it.
+- Extra trusted CA certificates for TLS-inspecting proxies, and SOCKS5 proxies, are tracked in #433.
 
 ### Kubernetes
 
@@ -3423,7 +3501,9 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   `Accept` names HTML before any JSON type (a browser), so `http://localhost:7878/kg/ogc` can
   be browsed. A page is made from the JSON document of the same resource and links back to
   it (`f=json`). Items and features show a table of their properties and an SVG sketch of
-  their geometries, each one a link to its feature. The JSON documents link their page as
+  their geometries, each one a link to its feature. A page of items says which features of
+  how many it shows ("Features 3–4 of 5", when the count is known) and links the previous
+  and the next page (#371). The JSON documents link their page as
   `rel=alternate`. `f=json` (or `geojson` for items and features) always gives JSON.
 
 ### Vector tiles

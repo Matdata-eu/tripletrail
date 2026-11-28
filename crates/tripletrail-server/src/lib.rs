@@ -31,6 +31,7 @@ mod audit;
 pub mod auth;
 mod binary_rdf;
 pub mod branding;
+mod browser;
 pub mod config;
 #[cfg(feature = "postgres")]
 pub mod database_sources;
@@ -56,6 +57,13 @@ mod metrics;
 mod ogc;
 #[cfg(feature = "otel")]
 pub mod otel;
+#[cfg(any(
+    feature = "git",
+    feature = "otel",
+    feature = "replication",
+    feature = "enterprise"
+))]
+pub mod outbound;
 pub mod password;
 pub mod pipeline;
 pub mod pipeline_export;
@@ -164,6 +172,11 @@ pub struct Options {
     /// Without [`Options::cors`]: the origins (`https://example.com`) whose cross-origin
     /// requests are allowed; others get no CORS headers.
     pub cors_origins: Vec<String>,
+    /// The host names this server answers to when it has no authentication (`--allowed-host`):
+    /// `kg.example.org`, `.example.org` for it and the names under it, or `*` for any. IP
+    /// addresses and `localhost` are always answered. Empty: any name when listening beyond
+    /// loopback, none when listening on loopback (against DNS rebinding).
+    pub allowed_hosts: Vec<String>,
     /// When set, writes (updates, and `POST`/`PUT`/`DELETE` on `/{ds}/data`) need
     /// `Authorization: Bearer <token>` (this token or the admin token). Queries stay open.
     pub update_token: Option<String>,
@@ -362,6 +375,7 @@ impl Default for Options {
             config_file: None,
             cors: false,
             cors_origins: Vec::new(),
+            allowed_hosts: Vec::new(),
             update_token: None,
             max_body: Some(16 << 20),
             schema_tools: false,
@@ -448,6 +462,8 @@ pub(crate) struct State {
     pub(crate) in_flight: AtomicUsize,
     pub(crate) started: SystemTime,
     pub(crate) auth: Option<auth::Auth>,
+    /// The server listens on a loopback address only.
+    pub(crate) loopback: bool,
     pub(crate) limits: Option<limits::LimitsFile>,
     #[cfg(feature = "tls")]
     pub(crate) tls: Option<Arc<tls::Tls>>,
@@ -730,6 +746,7 @@ impl Server {
         tripletrail_enterprise::rows::install();
         let listener = std::net::TcpListener::bind(address)?;
         set_nodelay(&listener);
+        let loopback = listener.local_addr()?.ip().is_loopback();
         #[cfg(feature = "tls")]
         let mut tls_listener = None;
         let (http_listener, public) = match (&options.tls_cert, &options.tls_key) {
@@ -824,6 +841,7 @@ impl Server {
                 in_flight: AtomicUsize::new(0),
                 started: SystemTime::now(),
                 auth,
+                loopback,
                 limits,
                 #[cfg(feature = "tls")]
                 tls,
@@ -862,6 +880,11 @@ impl Server {
     /// The server's settings.
     pub fn options(&self) -> &Options {
         &self.state.options
+    }
+
+    /// Whether callers are identified (`--auth-config`): without it, reads are open.
+    pub fn has_auth(&self) -> bool {
+        self.state.auth.is_some()
     }
 
     /// Whether users sign in with passwords (HTTP Basic, #825).
@@ -2055,6 +2078,7 @@ fn route(
     request: &mut Request,
     context: &mut Context,
 ) -> Result<Reply, HttpError> {
+    browser::check_host(state, request)?;
     let url = request.url().to_owned();
     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
     let mut params = Params(
@@ -2075,6 +2099,18 @@ fn route(
     if let ["$", "sso", rest @ ..] = segments.as_slice() {
         return sso::route(state, request, rest, &params);
     }
+    // The open edition has no browser sign-in: nothing to choose, rather than a 404 that every
+    // page of the web UI, which asks, would log (#369).
+    #[cfg(not(feature = "enterprise"))]
+    if let ["$", "sso"] = segments.as_slice()
+        && matches!(method, Method::Get | Method::Head)
+    {
+        return Ok(json_reply(
+            200,
+            &serde_json::json!({ "signIn": [], "signedIn": null }),
+        ));
+    }
+    browser::cross_site_change(state, request, &method)?;
     if let Some(auth) = &state.auth
         && !matches!(
             segments.as_slice(),
@@ -4661,7 +4697,8 @@ fn set_nodelay(listener: &std::net::TcpListener) {
 fn set_nodelay(_listener: &std::net::TcpListener) {}
 
 /// An HTTP client's settings as ureq 2's defaults were (#339): no proxy from the environment,
-/// 30 s to connect, at most 5 redirects. The caller adds its own and builds the agent.
+/// 30 s to connect, at most 5 redirects; the proxy of `--outbound-proxy` when one is set
+/// ([`outbound`], #141). The caller adds its own and builds the agent.
 #[cfg(any(
     feature = "git",
     feature = "otel",
@@ -4669,8 +4706,7 @@ fn set_nodelay(_listener: &std::net::TcpListener) {}
     feature = "enterprise"
 ))]
 pub(crate) fn http_config() -> ureq3::config::ConfigBuilder<ureq3::typestate::AgentScope> {
-    ureq3::Agent::config_builder()
-        .proxy(None)
+    outbound::apply(ureq3::Agent::config_builder())
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
         .max_redirects(5)
 }

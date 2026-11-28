@@ -13,6 +13,8 @@ section is a starting point; the [server reference](../server.md) has every opti
   if many people share it.
 - Backups on a schedule, kept somewhere else.
 - `/$/ready` for the load balancer, `/$/metrics` for Prometheus.
+- The operator's part of the [security model](../security.md#the-operators-part): host names,
+  the proxy, least privilege for remote sources, and who may read the files and logs.
 
 ## Backups
 
@@ -342,8 +344,20 @@ SELECT ?s ?type WHERE { ?s a ?type }' | grep -o '"executor":"[a-z]*"\|"hints":\[
 ## Monitoring
 
 - `/$/ping` answers while the process lives (liveness); `/$/ready` answers `200` once every
-  dataset is open and indexed (readiness). The Docker image's health check calls `tripletrail
-  health`.
+  dataset is open and indexed (readiness), and `503` before. A script or dashboard that shows
+  the state rather than routing traffic asks `/$/ready?report`, which answers `200` either
+  way, with `ready` in its body. The Docker image's health check calls `tripletrail health`.
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/$/ready?report' | grep -o '"ready":[a-z]*'
+```
+
+<!-- test: output -->
+```text
+"ready":true
+```
+
 - `/$/metrics` is in the Prometheus format: requests, durations, timeouts, triples, cache
   hits and more:
 
@@ -445,6 +459,60 @@ tripletrail serve --location /data --dataset rail \
   --tls-key /etc/letsencrypt/live/kg.example.org/privkey.pem
 ```
 
+## Behind a proxy for outgoing calls
+
+Some features make the server call out: single sign-on fetches the provider's discovery
+document, signing keys and tokens, `--otlp-endpoint` sends traces, a replica (`--follow`) reads
+its leader, and shapes come from git or go to a forge for review. Those calls connect directly,
+even when `HTTPS_PROXY` is set. Where outgoing traffic must go through a forward proxy, turn
+it on with `--outbound-proxy`: `env` takes `HTTPS_PROXY` (or `ALL_PROXY`, then `HTTP_PROXY`)
+and `NO_PROXY`, or give the proxy's URL. The password of an authenticated proxy (Basic) can
+come from a file or `TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD`, so it is not in the
+configuration:
+
+<!-- test: file proxy-password.txt -->
+```text
+s3cret
+```
+
+<!-- test: run -->
+```sh
+timeout 2 tripletrail serve --bind 127.0.0.1:0 \
+  --outbound-proxy http://svc-tripletrail@proxy.corp.example:8080 \
+  --outbound-proxy-password-file proxy-password.txt \
+  --outbound-no-proxy '.corp.example,10.0.0.0/8' || true
+```
+
+The server says once which proxy it uses, never with the password, and what goes direct:
+
+<!-- test: output contains -->
+```text
+outbound proxy: http://svc-tripletrail:***@proxy.corp.example:8080
+bypassed: localhost, 127.0.0.0/8, ::1, .corp.example, 10.0.0.0/8
+```
+
+HTTPS goes through the proxy in a `CONNECT` tunnel, so TLS still runs from TripleTrail to the
+provider. `--outbound-no-proxy` takes host names and domains (`corp.example`, `.corp.example`
+and `*.corp.example` all match the domain and its subdomains), `*`, IP addresses and CIDR
+ranges, each with an optional `:port`. A mistake in the list stops the server at start:
+
+<!-- test: run fails -->
+```sh
+tripletrail serve --outbound-proxy http://proxy.corp.example:8080 --outbound-no-proxy 10.0.0.0/33
+```
+
+<!-- test: output contains -->
+```text
+--outbound-no-proxy: 10.0.0.0/33 is not a host, domain, IP address or CIDR range
+```
+
+When the proxy cannot be reached, refuses the tunnel or asks for credentials (407), the error
+names the proxy and the host that was asked for. A proxy that needs NTLM or Kerberos, or a
+proxy auto-config (PAC) file, is not supported: run a local helper such as
+[px](https://github.com/genotrance/px) or [cntlm](https://cntlm.sourceforge.net/) that does the
+Windows sign-in, and point `--outbound-proxy` at it. See
+[outbound proxy](../server.md#outbound-proxy) for every setting.
+
 ## Upgrading TripleTrail
 
 A new TripleTrail opens the dataset directories of an older one as they are: install it, restart
@@ -512,8 +580,8 @@ go with it:
 
 ```dockerfile
 FROM debian:bookworm-slim
-COPY --from=ghcr.io/matdata-eu/tripletrail:0.1.0 /usr/local/bin/tripletrail /usr/local/bin/tripletrail
-COPY --from=ghcr.io/matdata-eu/tripletrail:0.1.0 /usr/share/doc/tripletrail /usr/share/doc/tripletrail
+COPY --from=ghcr.io/matdata-eu/tripletrail:0.2.0 /usr/local/bin/tripletrail /usr/local/bin/tripletrail
+COPY --from=ghcr.io/matdata-eu/tripletrail:0.2.0 /usr/share/doc/tripletrail /usr/share/doc/tripletrail
 ```
 
 Pin a version tag rather than `latest`, so a rebuild gets the same command. The image is
@@ -571,9 +639,9 @@ check can run it; `--json` prints the same as `GET /$/license` on the running se
 
 A licence never stops the server. In its last 30 days the log warns at start and once a day;
 after it expires, everything keeps working for 30 more days with warnings; after that only the
-enterprise features turn off and the open features keep working. Updates come from Matdata's
-private registry with your subscription's token. [TripleTrail Enterprise](../enterprise.md) has
-the details.
+enterprise features turn off and the open features keep working. The enterprise image,
+`ghcr.io/matdata-eu/tripletrail-enterprise`, is public and needs no token to pull: the licence
+decides what it turns on. [TripleTrail Enterprise](../enterprise.md) has the details.
 
 ### Who changed what: the audit log
 
@@ -850,6 +918,61 @@ Server: TripleTrail
 Every option also works as an environment variable (`TRIPLETRAIL_SITE_NAME`, ...) and as a key
 of the `--config` file. See [the web UI](../server.md#web-ui).
 
+## Browsers and host names
+
+A web page a user opens can send requests to any server the user's browser reaches, also one
+on their own computer or on the company network. TripleTrail stops two ways a page of another
+site could use that.
+
+Changes (updates, uploads, admin requests) sent by a page of another site are refused,
+whatever the user signed in with. Clients that are not browsers, such as curl or scripts, send
+no `Origin` and work as before. To let the pages of your own application change data, list
+its origin with `--cors https://app.example.org`.
+
+<!-- test: serve -->
+```sh
+tripletrail serve --location data --dataset rail_v1
+```
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Origin: https://other.example' \
+  --data-urlencode 'update=INSERT DATA { <urn:a> <urn:b> <urn:c> }' \
+  'http://localhost:7878/rail_v1/update'
+```
+
+<!-- test: output -->
+```text
+403
+```
+
+A server without authentication answers only for its own host names. Otherwise a page could
+give its own name the server's address (DNS rebinding) and read the answers. IP addresses and
+`localhost` always work. When the server listens on loopback (the default), other names are
+refused; when it listens beyond loopback, it warns at start. Give the names it is reached by
+with `--allowed-host`, such as the name a reverse proxy passes on:
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: other.example' \
+  'http://localhost:7878/rail_v1/query?query=ASK%7B%7D'
+```
+
+<!-- test: output -->
+```text
+403
+```
+
+```sh
+tripletrail serve --location data --dataset rail_v1 --allowed-host kg.example.org
+```
+
+Pages of an exact name given this way may also change data, like the server's own. A `*` or
+`.example.org` entry only says which names to answer for: pages of those names may not.
+
+With authentication on ([chapter 12](12-access-control.md)), any name is answered: a page of
+another name has no credentials to use.
+
 ## What you learnt
 
 - Backups are one admin request, run on a schedule; store backups restore fastest.
@@ -864,6 +987,8 @@ of the `--config` file. See [the web UI](../server.md#web-ui).
   its notices and links; `--ui-home`, `--default-dataset`, `--ui-theme` and `--map-view` where
   a new viewer starts, and `--examples` and `--default-query` the queries they start with;
   `--ui-css` adds your own stylesheet.
+- Pages of other sites cannot change data; a server without authentication answers only the
+  names given with `--allowed-host` (besides IP addresses and `localhost`).
 - The enterprise edition is a separate build that reads an offline licence and never stops
   the server when it expires; its audit log records who changed what, in a chain that shows
   tampering.

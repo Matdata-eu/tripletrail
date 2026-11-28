@@ -1493,7 +1493,7 @@ fn an_answer_says_when_the_connection_closes() {
     let update = "INSERT DATA { <urn:a> <urn:b> <urn:c> }";
     let request = |connection: &str| {
         format!(
-            "POST /ds/update HTTP/1.1\r\nHost: x\r\nContent-Type: application/sparql-update\r\n\
+            "POST /ds/update HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/sparql-update\r\n\
              Content-Length: {}\r\n{connection}\r\n{update}",
             update.len()
         )
@@ -1576,7 +1576,7 @@ fn many_keep_alive_connections_at_once_are_all_answered() {
             .map(|_| std::net::TcpStream::connect(&address).unwrap())
             .collect();
         for mut s in &streams {
-            s.write_all(b"GET /$/ping HTTP/1.1\r\nHost: x\r\n\r\n")
+            s.write_all(b"GET /$/ping HTTP/1.1\r\nHost: localhost\r\n\r\n")
                 .unwrap();
         }
         let answered = streams
@@ -2072,4 +2072,30 @@ fn search_similar_reads_a_resource_vector_in_a_named_graph() {
     assert_eq!(by_vector, ["http://example.com/crossing"]);
     let by_iri = iris(&[("iri", "http://example.com/crossing"), ("k", "1")]);
     assert_eq!(by_iri, by_vector);
+}
+
+/// Without browser sign-in, `/$/sso` lists no choices instead of a 404 that every page of the
+/// web UI would log (#369); the steps of a sign-in are still not found.
+#[test]
+fn sso_without_browser_sign_in_lists_no_choices() {
+    let base = start(&["ds"], None);
+    let overview: serde_json::Value =
+        serde_json::from_str(&body(ureq::get(&format!("{base}/$/sso")).call().unwrap())).unwrap();
+    assert_eq!(
+        overview,
+        serde_json::json!({ "signIn": [], "signedIn": null })
+    );
+    assert_eq!(
+        status(ureq::get(&format!("{base}/$/sso/login")).call()),
+        404
+    );
+    assert_eq!(
+        status(ureq::get(&format!("{base}/$/sso/callback")).call()),
+        404
+    );
+    assert_eq!(
+        status(ureq::post(&format!("{base}/$/sso/logout")).call()),
+        404
+    );
+    assert_eq!(status(ureq::post(&format!("{base}/$/sso")).call()), 404);
 }
