@@ -1,0 +1,255 @@
+//! Upgrade in place (#431): every released TripleTrail's datasets open with this one as they
+//! are. Each fixture in `tests/upgrade/fixtures/<version>/` was loaded and served once by that
+//! release's own binary (`tests/upgrade/make-fixture.sh`): its store, spatial index and named
+//! routing network are on disk as that release wrote them, with the answers it gave to
+//! `tests/upgrade/queries/*.rq`. This build serves a copy of each, gives the same answers, takes
+//! an insert and a delete, and gives them back after a restart.
+
+use std::io::Read;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// The `FORMAT` of each release's datasets, as its release notes say: 0.2.0 kept store format
+/// 1 (it writes newer dictionary and segment formats inside it, which 0.1.0 refuses).
+const FORMATS: &[(&str, &str)] = &[("0.1.0", "1"), ("0.2.0", "1")];
+
+fn upgrade_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/upgrade")
+}
+
+/// The fixtures, oldest release first.
+fn fixtures() -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(upgrade_dir().join("fixtures"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.join("data").is_dir())
+        .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), p))
+        .collect();
+    out.sort();
+    out
+}
+
+/// A copy of `from` in `to`: opening a dataset writes to it, and the fixture stays as made.
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// `tripletrail serve` of this build on the dataset `kg` at `location`, stopped when dropped.
+struct Served {
+    child: Child,
+    base: String,
+}
+
+impl Served {
+    /// `what` names the release whose dataset it opens, for the messages.
+    fn start(location: &Path, what: &str) -> Self {
+        let port = free_port();
+        let child = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .args(["serve", "--dataset", "kg", "--no-warm-up", "--bind"])
+            .arg(format!("127.0.0.1:{port}"))
+            .arg("--location")
+            .arg(location)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut served = Self {
+            child,
+            base: format!("http://127.0.0.1:{port}"),
+        };
+        let start = Instant::now();
+        loop {
+            if let Ok(r) = ureq::get(&format!("{}/$/ready", served.base)).call()
+                && r.status() == 200
+            {
+                return served;
+            }
+            if let Some(status) = served.child.try_wait().unwrap() {
+                let mut err = String::new();
+                served
+                    .child
+                    .stderr
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut err)
+                    .unwrap();
+                panic!("serve of {what}'s dataset stopped ({status}):\n{err}");
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "{what}: serve not ready"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn csv(&self, query: &str) -> String {
+        ureq::post(&format!("{}/kg/query", self.base))
+            .set("Accept", "text/csv")
+            .send_form(&[("query", query)])
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+            .into_string()
+            .unwrap()
+            .replace('\r', "")
+    }
+
+    fn update(&self, update: &str) {
+        ureq::post(&format!("{}/kg/update", self.base))
+            .send_form(&[("update", update)])
+            .unwrap_or_else(|e| panic!("{update}: {e}"));
+    }
+
+    /// Stops the server as an operator would (SIGINT), so it closes the store.
+    fn stop(mut self) {
+        let _ = Command::new("kill")
+            .args(["-INT", &self.child.id().to_string()])
+            .status();
+        let start = Instant::now();
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "serve did not stop"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Every query of `tests/upgrade/queries` answers on `served` as the release did.
+fn same_answers(version: &str, fixture: &Path, served: &Served) {
+    let mut queries: Vec<PathBuf> = std::fs::read_dir(upgrade_dir().join("queries"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    queries.sort();
+    assert_eq!(queries.len(), 4, "{queries:?}");
+    for q in queries {
+        let name = q.file_stem().unwrap().to_string_lossy().into_owned();
+        let expected =
+            std::fs::read_to_string(fixture.join("expected").join(format!("{name}.csv"))).unwrap();
+        assert!(
+            expected.lines().count() > 1,
+            "{version} {name}: no rows expected"
+        );
+        let got = served.csv(&std::fs::read_to_string(&q).unwrap());
+        assert_eq!(
+            got, expected,
+            "{version}: {name} answers otherwise than {version} did"
+        );
+    }
+}
+
+const COUNT_NEW: &str = "SELECT (COUNT(*) AS ?n) WHERE { <http://example.org/up/new> ?p ?o }";
+const COUNT_S0: &str = "SELECT (COUNT(*) AS ?n) WHERE { <http://example.org/up/s0_0> ?p ?o }";
+
+#[test]
+fn every_release_opens_answers_and_takes_writes_in_place() {
+    let fixtures = fixtures();
+    assert!(
+        fixtures.iter().any(|(v, _)| v == "0.1.0") && fixtures.iter().any(|(v, _)| v == "0.2.0"),
+        "{fixtures:?}"
+    );
+    for (version, fixture) in fixtures {
+        // The format each release's notes give.
+        let format = FORMATS
+            .iter()
+            .find(|(v, _)| *v == version)
+            .unwrap_or_else(|| panic!("add {version}'s store format to FORMATS"))
+            .1;
+        let written = std::fs::read_to_string(fixture.join("data/kg/FORMAT")).unwrap();
+        assert_eq!(written.trim(), format, "{version}'s FORMAT");
+
+        let dir = tripletrail_testdir::tempdir("upgrade");
+        copy(&fixture.join("data"), &dir);
+        let served = Served::start(&dir, &version);
+        same_answers(&version, &fixture, &served);
+        // A write on the old files: an insert, and a delete of a station's label.
+        assert_eq!(served.csv(COUNT_S0), "n\n4\n");
+        served.update(
+            "INSERT DATA { <http://example.org/up/new> <http://www.w3.org/2000/01/rdf-schema#label> \"Added after the upgrade\" } ;
+             DELETE DATA { <http://example.org/up/s0_0> <http://www.w3.org/2000/01/rdf-schema#label> \"Junction 0 0\"@en }",
+        );
+        assert_eq!(served.csv(COUNT_NEW), "n\n1\n");
+        assert_eq!(served.csv(COUNT_S0), "n\n3\n");
+        served.stop();
+
+        // After a restart, the writes are there, and the rest answers as before: the search
+        // finds one junction fewer, the route and the box are the same.
+        let served = Served::start(&dir, &version);
+        assert_eq!(served.csv(COUNT_NEW), "n\n1\n", "{version} after reopen");
+        assert_eq!(served.csv(COUNT_S0), "n\n3\n", "{version} after reopen");
+        let search = served.csv(
+            "PREFIX tt: <http://w3id.org/tripletrail/fn#> SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ?s tt:search \"junction\" }",
+        );
+        assert_eq!(search, "n\n57\n", "{version} after reopen");
+        for name in ["route", "spatial"] {
+            let q =
+                std::fs::read_to_string(upgrade_dir().join(format!("queries/{name}.rq"))).unwrap();
+            let expected =
+                std::fs::read_to_string(fixture.join(format!("expected/{name}.csv"))).unwrap();
+            assert_eq!(served.csv(&q), expected, "{version}: {name} after reopen");
+        }
+        served.stop();
+        // This build may have rewritten files, but a dataset stays of a format it reads.
+        let after = std::fs::read_to_string(dir.join("kg/FORMAT")).unwrap();
+        assert!(after.trim().parse::<u32>().is_ok(), "{after}");
+    }
+}
+
+#[test]
+fn a_newer_format_is_refused_as_newer_not_as_corrupt() {
+    let (_, fixture) = fixtures().pop().unwrap();
+    let dir = tripletrail_testdir::tempdir("upgrade-newer");
+    copy(&fixture.join("data"), &dir);
+    std::fs::write(dir.join("kg/FORMAT"), "99\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+        .args([
+            "query",
+            "--dataset",
+            "kg",
+            "--query",
+            "ASK {}",
+            "--location",
+        ])
+        .arg(&*dir)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(
+        err.contains("format 99") && err.contains("written by a newer TripleTrail"),
+        "{err}"
+    );
+    assert!(!err.to_lowercase().contains("corrupt"), "{err}");
+    // Nothing was changed.
+    assert_eq!(
+        std::fs::read_to_string(dir.join("kg/FORMAT")).unwrap(),
+        "99\n"
+    );
+}
