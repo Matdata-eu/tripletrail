@@ -20,6 +20,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Fixed
 
+- Every HTML page carries a `Content-Security-Policy` and `Referrer-Policy: same-origin`, not only the web UI's (#404). This covers the describe, Linked Data and OGC API pages built from data and the update's answer. The policy runs no inline script, so a value holding markup or a `javascript:` link cannot run script on the server's origin. Every answer carries `X-Content-Type-Options: nosniff`. See [docs/server.md](docs/server.md#running-it-in-production).
 - A spatial join on term ids with more than 64 million candidate pairs (`osm_track_landuse` on OSM Europe: 1.25M tracks, 33M landuse polygons) no longer keeps every polygon it reads, which filled 55 GB and timed out (#340). It splits its probe side along x and sweeps each half again until the candidates fit. On a synthetic set with the cap lowered, it took the same time at 450 MB instead of 3.4 GB. A join on term ids that runs past 5 s logs each step to standard error as it ends (`tripletrail-spatial: slow join, at … s: …`).
 
 ### Documentation

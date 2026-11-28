@@ -87,7 +87,10 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
 - **The server's own pages:**
   - MatGUI and the API pages carry a `Content-Security-Policy` with
     `frame-ancestors 'self'` and `X-Content-Type-Options: nosniff`.
-  - The other HTML pages escape every value; #404 gives them the same headers.
+  - The other HTML pages (describe, Linked Data, OGC API, the update's answer) escape every
+    value, and carry a `Content-Security-Policy` that runs script only from the server and
+    never inline, with `Referrer-Policy: same-origin` (#404; the policy is in
+    [server.md](server.md#running-it-in-production)). Every answer carries `nosniff`.
 
 ### Malicious data in the store
 
