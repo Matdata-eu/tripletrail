@@ -56,6 +56,9 @@ approach; to work on an open issue, say so in a comment on it.
   run in CI (`cargo test -p tripletrail-server --test guide`), so a change that alters an answer
   the guide shows fails until the guide follows; see the guide's README for how its blocks are
   tested.
+- A change that removes or changes public API (SPARQL extensions, endpoints, CLI options,
+  configuration keys, the store format, client libraries) deprecates it first: see the
+  [compatibility and deprecation policy](docs/compatibility.md).
 - Don't commit data you may not publish, such as data received from a customer under a
   confidentiality agreement.
 

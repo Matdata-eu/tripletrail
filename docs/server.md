@@ -358,7 +358,9 @@ of a newer one.
   `/$/replication`, until it is upgraded too. So upgrade the replicas before the leader.
 
 A change of format that needs more than the next checkpoint will come with a migration command
-and its release notes.
+and its release notes. The steps of an upgrade, and of a rollback from a store backup, are in
+[upgrading and rolling back](guide/13-production.md#upgrading-and-rolling-back); what a release
+may change is in the [compatibility and deprecation policy](compatibility.md).
 
 ## Releasing a new version without downtime
 
