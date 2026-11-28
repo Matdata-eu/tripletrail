@@ -7,6 +7,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Added
+
+- [Security model](docs/security.md) (#405): what TripleTrail protects (data, credentials, AI keys, backups, logs), its trust boundaries, the attacker cases and what defends each, and the operator's part. The pull request template has a security checklist for changes that add an endpoint, an outbound request, a file option or HTML built from data.
+
 ## 0.2.0 - 2026-11-28
 
 Records you can browse and edit from the shapes, **Add data** for any file, map tools (draw an area, measure, a time slider, export and cite), periods for "valid on a day" queries, AI agents over MCP, schema lifting from XSD, JSON Schema, OpenAPI, ASN.1 and PostgreSQL, and a store that takes about a fifth of the space. The id executor is now the default.
