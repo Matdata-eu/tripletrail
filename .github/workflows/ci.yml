@@ -59,11 +59,10 @@ jobs:
       # A pull request's merge commit: its first parent is the base, so the diff between them is
       # the pull request's change.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
+          persist-credentials: false
       - id: diff
         run: |
           if [ "${{ github.event_name }}" = pull_request ]; then
