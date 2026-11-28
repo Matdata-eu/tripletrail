@@ -55,10 +55,19 @@ fn locations(n: usize) -> Engine {
     e
 }
 
+/// The time `q` takes on `e`: the best of a few runs, so that a pause of a loaded runner in
+/// one of them does not count (#373). The tests compare it on two sizes of the data, so a
+/// plan that grows with the square of the rows shows as a ratio far above the sizes'. The
+/// result cache, if an engine had one, answers none of the runs.
 fn seconds(e: &Engine, q: &str) -> f64 {
-    let t = Instant::now();
-    let _ = rows(e, q);
-    t.elapsed().as_secs_f64()
+    let q = format!("#pragma tt.result-cache off\n{q}");
+    (0..5)
+        .map(|_| {
+            let t = Instant::now();
+            let _ = rows(e, &q);
+            t.elapsed().as_secs_f64()
+        })
+        .fold(f64::INFINITY, f64::min)
 }
 
 #[test]
@@ -549,12 +558,12 @@ fn rss_mb() -> u64 {
 
 /// #406 on the rail KG: the post-process updates run in an overlay of the KG leave the KG as it
 /// was, and give the store a copy of it gets.
-/// `DIM_KG=kg.ttl DIM_UPDATES=dir cargo test --release -p tripletrail --test dim_kg overlay -- --ignored --nocapture`
+/// `KG_FILE=kg.ttl KG_UPDATES=dir cargo test --release -p tripletrail --test kg_postprocessing overlay -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn overlay_runs_the_post_process_updates_apart_from_the_kg() {
-    let (Ok(kg), Ok(dir)) = (std::env::var("DIM_KG"), std::env::var("DIM_UPDATES")) else {
-        eprintln!("set DIM_KG and DIM_UPDATES");
+    let (Ok(kg), Ok(dir)) = (std::env::var("KG_FILE"), std::env::var("KG_UPDATES")) else {
+        eprintln!("set KG_FILE and KG_UPDATES");
         return;
     };
     let t = Instant::now();

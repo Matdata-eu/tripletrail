@@ -255,7 +255,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   memory a bulk load (`--load`, or a Graph Store upload) may use to sort its quads. A larger
   load sorts them on disk, under the dataset's directory, and writes the indexes straight to
   files, so a dataset larger than memory can be loaded. Without it everything is sorted in
-  memory.
+  memory. A load needs about 650 MB on top of the limit (the blocks of text in flight, the
+  allocator's caches): size a machine or a cgroup at the limit plus 1 GB (#241, see
+  [store.md](store.md#what---memory-limit-bounds-during-a-load-241)).
 - `tripletrail load` writes a progress line to standard error every minute while a file loads
   (#232): the store's step (`reading`, `sorting`, `writing`, `entailing`), the triples read so
   far, and how much of the file has been read. `Store::load_progress()` gives the same step
@@ -391,7 +393,7 @@ admin token is accepted there too. Queries need no token.
 |---|---|
 | `GET /$/ping` | `ok`: the process answers |
 | `GET /$/role/{name}` | 200 `leader` when the server takes writes to the dataset; 503 `follower` (a read replica) or `read-only`; open without a token, for load balancers ([promotion](#read-replicas)) |
-| `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged` |
+| `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged`. `?report` answers 200 either way with the same body, for pages that show the state (the web UI's status dot) |
 | `GET /$/status` | readiness per dataset |
 | `GET /$/server` | version, uptime, settings, datasets |
 | `GET /$/datasets` | datasets and aliases, with Fuseki's `ds.name`, `ds.state`, `ds.services` and ours (mode, location, aliases...) |
@@ -1507,6 +1509,22 @@ does).
   anyone who should only query. A browser sends a form `POST` to `/{ds}/update` from any web
   page without asking first, so without a token any page a user opens can change the data.
 - Prefer `--cors https://your.app` over `--cors` alone, which answers every origin.
+- Changes sent from a browser by a page of another site are refused (403), whatever the
+  caller signs in with (a browser sends saved passwords and cookies along with a form posted
+  from anywhere). A change is taken when the browser says it comes from the server's own
+  pages (`Sec-Fetch-Site: same-origin`), when its `Origin` is the server's own (its `Host`,
+  `X-Forwarded-Host` or an exact `--allowed-host` name, of any scheme and port; `*` and
+  `.domain` entries do not count) or one listed with `--cors`, and from clients
+  that send neither header (curl, scripts, agents). With `--cors` for every origin, a script's
+  change is taken but a form body (`application/x-www-form-urlencoded`, `multipart/form-data`,
+  `text/plain`), which a browser sends with credentials without asking first, is not.
+- Without `--auth-config`, the server answers only for its own host names, against DNS
+  rebinding (a page of another site giving its own name the server's address): IP addresses,
+  `localhost` and names under `.localhost`, and those of `--allowed-host`
+  (`TRIPLETRAIL_ALLOWED_HOST`, repeatable or comma-separated: `kg.example.org`, `.example.org`
+  for it and every name under it, `*` for any). Other names get 403. When no
+  `--allowed-host` is given, a server listening beyond loopback answers every name, and warns
+  at start. With `--auth-config`, every name is answered.
 - Set `--timeout` so a single query cannot hold a worker for long; queries, updates, routing
   functions and long geo functions stop at the deadline with a 503.
 
@@ -1700,7 +1718,7 @@ A token or key sent in `Authorization` wins over the cookie.
 
 | Endpoint | |
 |---|---|
-| `GET /$/sso` | The sign-in choices (`signIn`: `name`, `issuer`, `login`) and who is signed in (`signedIn`: `agent`, `groups`, `groupClaims` (the claim each group came from), `issuer`, `ends`, or `null`). |
+| `GET /$/sso` | The sign-in choices (`signIn`: `name`, `issuer`, `login`) and who is signed in (`signedIn`: `agent`, `groups`, `groupClaims` (the claim each group came from), `issuer`, `ends`, or `null`). Without browser sign-in, and in the open edition, `{"signIn": [], "signedIn": null}`; the other paths are then `404`. |
 | `GET /$/sso/login?issuer=N&return=PATH` | Starts a sign-in with issuer `N` (by default the first with a `browser`), coming back to `PATH`. |
 | `GET /$/sso/callback` | Where the provider sends the browser back. |
 | `POST /$/sso/logout` | Ends the session (from the server's own pages) and clears the cookie: `204`. It does not sign out at the provider. |
@@ -3325,7 +3343,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
 - **Property filters.** A property with an `tts:facet` in the shapes (generated shapes give
   one to properties with a few values or a range) filters the items by its key:
   `…/items?tracks=2&open=true` keeps the features with those values, compared as text (an
-  IRI by its full form). Several filters must all hold. The OpenAPI definition lists them per
+  IRI by its full form). An IRI value also matches by the label the items show for it (#368):
+  in the reader's language (`lang`, else `Accept-Language`, else English) and without what
+  `tts:labelStrip` matches, so `country=Belgium` finds what `country=http://publications.europa.eu/resource/authority/country/BEL`
+  finds, for a property with up to 10,000 IRI values. Several filters must all hold. The OpenAPI definition lists them per
   collection; a property without a facet is refused as an unknown parameter. A key that is
   also a parameter of the items (`limit`, `offset`, `bbox`, `bbox-crs`, `crs`, `datetime`,
   `geometries`, `filter`, `filter-lang`, `filter-crs`, `area`, `rel`, `dist`, `properties`, `lang`, `f`, `timeout`) is never a filter:
@@ -3411,13 +3432,18 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   timeout, if shorter). A count that takes longer is left out of the page, as OGC API
   Features allows.
 - **`/{ds}/ogc/api`** is an OpenAPI 3.0 definition with a path per collection, and
-  `/{ds}/ogc/conformance` lists the conformance classes. Queries run under the dataset's
+  `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
+  and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,
+  `timeout`, `f`, and `area`, `rel` and `dist` for the items, #367) and their `400`; the
+  `{id}.{key}` filters of an `area=layer:{id}` are the other collection's and are not listed. Queries run under the dataset's
   limits and timeout, like any other read.
 - **HTML.** Every resource is also a page: with `f=html`, or without `f` for a client whose
   `Accept` names HTML before any JSON type (a browser), so `http://localhost:7878/kg/ogc` can
   be browsed. A page is made from the JSON document of the same resource and links back to
   it (`f=json`). Items and features show a table of their properties and an SVG sketch of
-  their geometries, each one a link to its feature. The JSON documents link their page as
+  their geometries, each one a link to its feature. A page of items says which features of
+  how many it shows ("Features 3–4 of 5", when the count is known) and links the previous
+  and the next page (#371). The JSON documents link their page as
   `rel=alternate`. `f=json` (or `geojson` for items and features) always gives JSON.
 
 ### Vector tiles
