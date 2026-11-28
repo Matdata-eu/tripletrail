@@ -3727,7 +3727,8 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   one only. A feature of two of the classes is counted in each.
 - Three filters apply to every collection, on the facets and on the tiles alike (#92), with
   the same names on `all` tiles: `bbox=minLon,minLat,maxLon,maxLat` (CRS84) keeps the features
-  with a geometry that meets the box, read through the spatial index as the OGC API's `bbox`;
+  with a geometry that meets the box, read through the spatial index as the OGC API's `bbox`
+  (tested beside each geometry path of the collection, #436);
   `graph=IRI`, repeated for up to 100 graphs, the features with triples in one of those named
   graphs (under a union default graph, or a caller's graphs); `q=words`, the features with a
   literal in the [full-text index](full-text-search.md) that holds every word (up to 8, the

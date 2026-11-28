@@ -224,7 +224,13 @@ three of them from cardinality estimates instead:
   bounding-box centres, with the mean bounding-box size; the estimate sums the cells the
   envelope (grown by the mean half size) overlaps, by the share it overlaps. Below 4096 the
   R-tree entries are counted instead (no geometry tests). The histogram is built on the first
-  estimate and dropped when the index is patched.
+  estimate and dropped when the index is patched. The grid spans the bulk of the centres, from
+  the 0.5% at either end of each axis (read from a sample of up to 65,536 entries), and the
+  entries beyond it are counted in the edge cells; the mean size leaves out the largest 0.5%
+  (#436). A few geometries far from the others would otherwise put every box in one cell: RINF
+  holds 178 schematic drawings in pixel units (x up to 138,448) and a point at -100,000,000,
+  which made a box of Brussels with 425 geometries an estimate of 227,275, so its test was left
+  to the FILTER over all of them.
 
 The decisions:
 
@@ -235,6 +241,10 @@ The decisions:
    planning, a lookup and the FILTER again, where the FILTER alone costs one test per row. A
    constant test left to the FILTER still narrows a join of the same FILTER: geometries failing
    it are neither probed nor paired.
+   The geometries a constant test passes are kept with the index until it is patched, for its
+   64 most recent tests of at most 100,000 geometries each, keyed by the test as written and
+   its constant: the map counts the facets of every collection in one box with a few queries
+   each, a test per geometry path in each, all against that box (#436: 90 ms each on RINF).
 2. **Join: which side probes.** If one side is estimated at least 4 times smaller than the
    other (a side narrowed by a constant test counts with its exact size), only that side is
    evaluated and it probes; the other side is not evaluated, and its candidates are checked by

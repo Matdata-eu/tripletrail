@@ -1043,9 +1043,12 @@ fn scope_filter(
     if let Some(value) = params.get("bbox") {
         let window = crate::ogc::crs84_bbox(value)?;
         let ways = collection.geometry.near(entry, view, "?f", &window);
+        // The test beside each way, where the spatial index answers it (#436): after their
+        // union it was made on every geometry of the store.
+        let meets = format!("FILTER(<{GEOF}sfIntersects>(?scopeW, \"{window}\"^^<{WKT}>))");
         sparql.push_str(&format!(
-            " {{ SELECT DISTINCT ?f WHERE {{ {} FILTER(<{GEOF}sfIntersects>(?scopeW, \"{window}\"^^<{WKT}>)) }} }}",
-            ways.pattern("?f", "?scopeW"),
+            " {{ SELECT DISTINCT ?f WHERE {{ {} }} }}",
+            ways.filtered("?f", "?scopeW", &meets),
         ));
         sign(format!("bbox={window}"));
     }
