@@ -459,6 +459,60 @@ tripletrail serve --location /data --dataset rail \
   --tls-key /etc/letsencrypt/live/kg.example.org/privkey.pem
 ```
 
+## Behind a proxy for outgoing calls
+
+Some features make the server call out: single sign-on fetches the provider's discovery
+document, signing keys and tokens, `--otlp-endpoint` sends traces, a replica (`--follow`) reads
+its leader, and shapes come from git or go to a forge for review. Those calls connect directly,
+even when `HTTPS_PROXY` is set. Where outgoing traffic must go through a forward proxy, turn
+it on with `--outbound-proxy`: `env` takes `HTTPS_PROXY` (or `ALL_PROXY`, then `HTTP_PROXY`)
+and `NO_PROXY`, or give the proxy's URL. The password of an authenticated proxy (Basic) can
+come from a file or `TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD`, so it is not in the
+configuration:
+
+<!-- test: file proxy-password.txt -->
+```text
+s3cret
+```
+
+<!-- test: run -->
+```sh
+timeout 2 tripletrail serve --bind 127.0.0.1:0 \
+  --outbound-proxy http://svc-tripletrail@proxy.corp.example:8080 \
+  --outbound-proxy-password-file proxy-password.txt \
+  --outbound-no-proxy '.corp.example,10.0.0.0/8' || true
+```
+
+The server says once which proxy it uses, never with the password, and what goes direct:
+
+<!-- test: output contains -->
+```text
+outbound proxy: http://svc-tripletrail:***@proxy.corp.example:8080
+bypassed: localhost, 127.0.0.0/8, ::1, .corp.example, 10.0.0.0/8
+```
+
+HTTPS goes through the proxy in a `CONNECT` tunnel, so TLS still runs from TripleTrail to the
+provider. `--outbound-no-proxy` takes host names and domains (`corp.example`, `.corp.example`
+and `*.corp.example` all match the domain and its subdomains), `*`, IP addresses and CIDR
+ranges, each with an optional `:port`. A mistake in the list stops the server at start:
+
+<!-- test: run fails -->
+```sh
+tripletrail serve --outbound-proxy http://proxy.corp.example:8080 --outbound-no-proxy 10.0.0.0/33
+```
+
+<!-- test: output contains -->
+```text
+--outbound-no-proxy: 10.0.0.0/33 is not a host, domain, IP address or CIDR range
+```
+
+When the proxy cannot be reached, refuses the tunnel or asks for credentials (407), the error
+names the proxy and the host that was asked for. A proxy that needs NTLM or Kerberos, or a
+proxy auto-config (PAC) file, is not supported: run a local helper such as
+[px](https://github.com/genotrance/px) or [cntlm](https://cntlm.sourceforge.net/) that does the
+Windows sign-in, and point `--outbound-proxy` at it. See
+[outbound proxy](../server.md#outbound-proxy) for every setting.
+
 ## Upgrading and rolling back
 
 Every release's notes in the [CHANGELOG](../../CHANGELOG.md) start with **Upgrading from** the
