@@ -232,13 +232,14 @@
 
   // ---------- single sign-on (#198, TripleTrail Enterprise) ----------
   // A browser signs in with the organisation's identity provider; the session is an
-  // HttpOnly cookie the page never sees. Without browser sign-in /$/sso is a 404.
+  // HttpOnly cookie the page never sees. Without browser sign-in /$/sso lists no choices.
   let sso = null;
   async function loadSso() {
     try {
       const r = await fetch("/$/sso", { headers: { Accept: "application/json" } });
       sso = r.ok ? await r.json() : null;
     } catch (e) { sso = null; }
+    if (sso && !sso.signedIn && !(sso.signIn || []).length) sso = null;
     const box = $("#sso-box");
     box.hidden = !sso;
     if (!sso) return;
@@ -262,9 +263,11 @@
   async function pollReady() {
     let state = "bad", text = "unreachable";
     try {
-      const r = await fetch("/$/ready");
+      // `report`: 200 whether ready or not, so a server still starting is no failed request
+      // in the console (#420).
+      const r = await fetch("/$/ready?report");
       const j = await r.json().catch(() => ({}));
-      if (r.ok) { state = "ok"; text = "ready"; }
+      if (r.ok && j.ready) { state = "ok"; text = "ready"; }
       else if (j.stopping) { state = "bad"; text = "stopping"; }
       else if (j.starting) { state = "warn"; text = "starting"; }
       else { state = "warn"; text = "building indexes"; }
@@ -825,7 +828,7 @@
   // ---------- server ----------
   async function renderServer() {
     try {
-      const [info, ready] = await Promise.all([api("GET", "/$/server"), fetch("/$/ready").then((r) => r.json()).catch(() => ({}))]);
+      const [info, ready] = await Promise.all([api("GET", "/$/server"), fetch("/$/ready?report").then((r) => r.json()).catch(() => ({}))]);
       serverInfo = info;
       stats($("#server-stats"), [
         ["Version", info.version], ["Uptime", fmtDuration(info.uptime)], ["Datasets", fmtNum(info.datasets.length)], ["Running tasks", fmtNum(info.runningTasks)],
