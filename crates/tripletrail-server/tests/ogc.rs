@@ -794,6 +794,75 @@ fn facets_leave_out_features_without_a_geometry_either_way() {
     assert_eq!(counts(&ttl), expected, "tested");
 }
 
+/// The facets count the features without a geometry apart (#445), under the same filters and
+/// a graph filter, both when those features are few enough to name and when they are tested;
+/// a filter on the geometry leaves them out, and the answer says so with null.
+#[test]
+fn facets_count_the_features_without_a_geometry() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    // Posts 0-3 located, in ex:a; 4-8 unlocated, 4-6 in ex:a and 7-8 in ex:b; even ones open.
+    for i in 0..9 {
+        let status = if i % 2 == 0 { "open" } else { "closed" };
+        let graph = if i < 7 { "a" } else { "b" };
+        let geometry = if i < 4 {
+            format!(" ; geo:hasGeometry [ geo:asWKT \"POINT(4.{i} 50.8)\"^^geo:wktLiteral ]")
+        } else {
+            String::new()
+        };
+        ttl.push_str(&format!(
+            "ex:{graph} {{ ex:p{i} a ex:Post ; ex:status ex:{status}{geometry} . }}\n"
+        ));
+    }
+    // A second collection, every one located.
+    ttl.push_str(
+        "ex:a { ex:s0 a ex:Station ; ex:status ex:open ;\n\
+         \x20 geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.8)\"^^geo:wktLiteral ] . }\n",
+    );
+    let run = |ttl: &str, how: &str, extra: u64| {
+        let engine = Engine::new_tripletrail();
+        engine.set_union_default_graph(true);
+        engine.load(RdfFormat::TriG, ttl.as_bytes()).unwrap();
+        let base = start(engine);
+        let facets = |query: &str| get(&format!("{base}/kg/tiles/facets/Post{query}")).2;
+        let counts = |out: &Value| (out["features"].clone(), out["unlocated"].clone());
+        let open = "status=http%3A%2F%2Fexample.com%2Fopen";
+        let b = "graph=http%3A%2F%2Fexample.com%2Fb";
+        assert_eq!(counts(&facets("")), (json!(4), json!(5 + extra)), "{how}");
+        // Open: p0, p2 located; p4, p6, p8 not.
+        assert_eq!(counts(&facets(&format!("?{open}"))), (json!(2), json!(3 + extra)), "{how}");
+        assert_eq!(counts(&facets(&format!("?{b}"))), (json!(0), json!(2 + extra)), "{how}");
+        assert_eq!(
+            counts(&facets(&format!("?{b}&{open}"))),
+            (json!(0), json!(1 + extra)),
+            "{how}"
+        );
+        // A box keeps only located features: the unlocated are not counted, and null says so.
+        assert_eq!(
+            counts(&facets("?bbox=4,50,5,51")),
+            (json!(4), Value::Null),
+            "{how}"
+        );
+        let both = get(&format!(
+            "{base}/kg/tiles/facets?collection=Post&collection=Station&{open}"
+        ))
+        .2;
+        assert_eq!(both["unlocated"], json!(3 + extra), "{how}: {both}");
+        assert_eq!(both["collections"][1]["unlocated"], json!(0), "{how}");
+        let boxed = get(&format!(
+            "{base}/kg/tiles/facets?collection=Post&collection=Station&bbox=4,50,5,51"
+        ))
+        .2;
+        assert_eq!(boxed["unlocated"], Value::Null, "{how}");
+    };
+    run(&ttl, "named", 0);
+    // An open post in ex:b as a blank node: the features are tested rather than named.
+    ttl.push_str("ex:b { [] a ex:Post ; ex:status ex:open . }\n");
+    run(&ttl, "tested", 1);
+}
+
 #[test]
 fn facets_count_and_filter_the_map() {
     let mut ttl = String::from(
