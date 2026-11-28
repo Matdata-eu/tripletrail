@@ -13,6 +13,8 @@ section is a starting point; the [server reference](../server.md) has every opti
   if many people share it.
 - Backups on a schedule, kept somewhere else.
 - `/$/ready` for the load balancer, `/$/metrics` for Prometheus.
+- The operator's part of the [security model](../security.md#the-operators-part): host names,
+  the proxy, least privilege for remote sources, and who may read the files and logs.
 
 ## Backups
 
@@ -524,8 +526,8 @@ go with it:
 
 ```dockerfile
 FROM debian:bookworm-slim
-COPY --from=ghcr.io/matdata-eu/tripletrail:0.1.0 /usr/local/bin/tripletrail /usr/local/bin/tripletrail
-COPY --from=ghcr.io/matdata-eu/tripletrail:0.1.0 /usr/share/doc/tripletrail /usr/share/doc/tripletrail
+COPY --from=ghcr.io/matdata-eu/tripletrail:0.2.0 /usr/local/bin/tripletrail /usr/local/bin/tripletrail
+COPY --from=ghcr.io/matdata-eu/tripletrail:0.2.0 /usr/share/doc/tripletrail /usr/share/doc/tripletrail
 ```
 
 Pin a version tag rather than `latest`, so a rebuild gets the same command. The image is
