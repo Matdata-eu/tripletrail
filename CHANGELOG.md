@@ -11,6 +11,10 @@ versions may change the store format and the API; the release notes say how to u
 
 - [Security model](docs/security.md) (#405): what TripleTrail protects (data, credentials, AI keys, backups, logs), its trust boundaries, the attacker cases and what defends each, and the operator's part. The pull request template has a security checklist for changes that add an endpoint, an outbound request, a file option or HTML built from data.
 
+### Changed
+
+- A bulk load's memory above `--memory-limit` (#241): the `tripletrail` binary's allocator gives freed memory back after 100 ms instead of 1 s (`MIMALLOC_PURGE_DELAY` overrides it). A load of 48.9M triples at `--memory-limit 256M` peaks at 877 instead of up to 1,142 MB and now finishes in a 1 GB cgroup; at 2560M it peaks at 1.13x the limit. `docs/store.md` says what the limit bounds: size a machine or cgroup at the limit plus 1 GB.
+
 ## 0.2.0 - 2026-11-28
 
 Records you can browse and edit from the shapes, **Add data** for any file, map tools (draw an area, measure, a time slider, export and cite), periods for "valid on a day" queries, AI agents over MCP, schema lifting from XSD, JSON Schema, OpenAPI, ASN.1 and PostgreSQL, and a store that takes about a fifth of the space. The id executor is now the default.
