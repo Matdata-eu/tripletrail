@@ -708,7 +708,7 @@ fn compare(pair: &Pair) {
     // The Model Context Protocol endpoint (#153): its tools query, describe and search.
     for call in [
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sparql_query","arguments":{"query":"SELECT ?s ?p ?o { ?s ?p ?o } ORDER BY ?s ?p ?o"}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"sparql_query","arguments":{"query":"SELECT ?g ?s ?p ?o { GRAPH ?g { ?s ?p ?o } } ORDER BY ?g ?s ?p ?o"}}}"#,
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sparql_query","arguments":{"query":"SELECT ?g (COUNT(*) AS ?n) { GRAPH ?g { ?s ?p ?o } } GROUP BY ?g ORDER BY ?g"}}}"#,
         r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"describe","arguments":{"iri":"urn:x:rel1"}}}"#,
         r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"describe","arguments":{"iri":"urn:x:p1"}}}"#,
@@ -738,7 +738,7 @@ fn compare(pair: &Pair) {
             )
         };
         let (a, b) = (send(&pair.a), send(&pair.b));
-        if call.contains("ORDER BY ?s ?p ?o") {
+        if call.contains("ORDER BY ?g ?s ?p ?o") {
             assert!(
                 a.0 == 200 && a.2.contains("urn:x:rel1"),
                 "{call}: {} {}",
