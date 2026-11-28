@@ -14,6 +14,7 @@ versions may change the store format and the API; the release notes say how to u
 ### Changed
 
 - The spatial index takes half the memory (#393): each tree is now a packed R-tree of 20-byte entries in one vector, instead of an `rstar` tree of about 47 bytes an entry. On OSM Norway the index went from 17.8 MB to 8.5 MB, with the same answers and the same query times; on 4 million boxes building it takes 0.42–0.48 s instead of 0.68–0.77 s. See [the spatial index](docs/spatial-index.md#the-packed-r-tree-393).
+- A bulk load's memory above `--memory-limit` (#241): the `tripletrail` binary's allocator gives freed memory back after 100 ms instead of 1 s (`MIMALLOC_PURGE_DELAY` overrides it). A load of 48.9M triples at `--memory-limit 256M` peaks at 877 instead of up to 1,142 MB and now finishes in a 1 GB cgroup; at 2560M it peaks at 1.13x the limit. `docs/store.md` says what the limit bounds: size a machine or cgroup at the limit plus 1 GB.
 
 ## 0.2.0 - 2026-11-28
 
