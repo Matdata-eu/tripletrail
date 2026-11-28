@@ -10,6 +10,7 @@ versions may change the store format and the API; the release notes say how to u
 ### Added
 
 - [Security model](docs/security.md) (#405): what TripleTrail protects (data, credentials, AI keys, backups, logs), its trust boundaries, the attacker cases and what defends each, and the operator's part. The pull request template has a security checklist for changes that add an endpoint, an outbound request, a file option or HTML built from data.
+- Pick the layers of an `all` vector tile (#444): `/{ds}/tiles/all/{z}/{x}/{y}.mvt?collection=A&collection=B` gives only those collections' layers, and `allZoom=A` draws a collection at every zoom in that request, below its `tts:minZoom`. An unknown name is a `400` that names it. Without them a tile is unchanged. RINF Atlas can draw the classes a user picks from one tile source.
 
 ### Changed
 
