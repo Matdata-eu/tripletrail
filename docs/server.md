@@ -188,8 +188,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   Until then (#438), a request for unfiltered facets is answered the counts of the data before
   the write, with `"stale": true`, and starts the map's warm-up again at once in the
   background; the request after it ends is answered the new counts. One warm-up of a
-  dataset runs at a time, whichever started it (#476). A collection whose new counts have a
-  failed facet is answered those, not the old ones, from then on. Filtered counts are
+  dataset runs at a time, whichever started it (#476). Counts with a computed facet that
+  timed out are kept too, with its error, as it would time out again on the same data. Filtered counts are
   always counted on the data as it is.
   `--no-warm-up`
   (`TRIPLETRAIL_NO_WARM_UP`) leaves both to the first query or map request that needs them. A dataset that is not on
