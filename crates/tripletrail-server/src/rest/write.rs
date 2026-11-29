@@ -254,11 +254,40 @@ pub(crate) fn write(
     let writing = lock.lock().unwrap_or_else(|e| e.into_inner());
     let exists = {
         let is = format!(
-            "SELECT ?f WHERE {{ VALUES ?f {{ {named} }} ?f a <{}> }}",
-            set.class.as_str()
+            "SELECT ?f WHERE {{ VALUES ?f {{ {named} }} {} }}",
+            set.members("?f")
         );
         !crate::ogc::run(entry, &is, timeout, view)?.is_empty()
     };
+    // A record of a more specific dataset (#534): POST and PUT here would write onto it, so
+    // they are refused; PATCH and DELETE answer 404, as a GET does.
+    if !exists
+        && !set.excludes.is_empty()
+        && matches!(request.method, Method::Create | Method::Replace)
+    {
+        let values: Vec<String> = set.excludes.iter().map(ToString::to_string).collect();
+        let query = format!(
+            "SELECT ?c WHERE {{ VALUES ?f {{ {named} }} VALUES ?c {{ {} }} ?f a ?c }} LIMIT 1",
+            values.join(" ")
+        );
+        if let Some(Some(Term::NamedNode(c))) = crate::ogc::run(entry, &query, timeout, view)?
+            .into_iter()
+            .next()
+            .and_then(|row| row.into_iter().next())
+        {
+            let other = sets
+                .iter()
+                .find(|s| s.class == c)
+                .map_or_else(|| c.to_string(), |s| s.slug.clone());
+            return Err(HttpError(
+                409,
+                format!(
+                    "{named} is a record of {other}, the more specific dataset, not of {}",
+                    set.slug
+                ),
+            ));
+        }
+    }
     if let Some(wanted) = request.if_match {
         let current = if exists {
             records(

@@ -1064,9 +1064,9 @@ fn fetch(
     for chunk in iris.chunks(1_000) {
         let values: Vec<String> = chunk.iter().map(|i| i.to_string()).collect();
         let query = format!(
-            "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} ?f a <{}> }}",
+            "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} {} }}",
             values.join(" "),
-            set.class.as_str()
+            set.members("?f")
         );
         for row in crate::ogc::run(&r.entry, &query, r.timeout()?, &r.view).map_err(failed)? {
             if let Some(tripletrail::oxigraph::model::Term::NamedNode(n)) =
