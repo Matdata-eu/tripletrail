@@ -255,13 +255,39 @@ pub struct SpatialIndex {
     /// Histograms of the trees (geographic first, then `projected` in order), built on the
     /// first estimate and dropped by [`SpatialIndex::apply`].
     histograms: OnceLock<Vec<Histogram>>,
+    /// The geometries that recent tests against a constant passed, dropped by
+    /// [`SpatialIndex::apply`]: see [`SpatialIndex::tested`].
+    tested: Tested,
 }
+
+/// Results of [`SpatialIndex::tested`]: the slots of the passing entries by the test's key,
+/// and the bytes they and the keys take.
+#[derive(Default)]
+struct Tested(std::sync::Mutex<(TestedSlots, usize)>);
+
+type TestedSlots = HashMap<String, Arc<[u32]>>;
+
+/// A copy of the index starts without them.
+impl Clone for Tested {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// The bytes of keys and slots that a [`SpatialIndex`] keeps for tests against a constant at
+/// most: when the next would pass it, all are dropped.
+const TESTED_BYTES: usize = 64 << 20;
 
 /// Cells per side of a [`Histogram`].
 const GRID: usize = 64;
 /// Estimates below this many candidates are replaced by an exact count of the R-tree entries
 /// whose bounding box meets the envelope (no geometry test), which is cheap at that size.
 const EXACT_BELOW: f64 = 4096.0;
+/// Entries a [`Histogram`] reads for the quantiles of its extent and size, at most.
+const SAMPLE: usize = 1 << 16;
+/// The share of entries at either end of an axis that a [`Histogram`]'s extent leaves to its
+/// edge cells, and of the largest that its mean size leaves out.
+const OUTLIERS: f64 = 0.005;
 
 /// A coarse grid over a tree's extent counting the entries whose bounding-box centre falls in
 /// each cell, with the mean bounding-box size: enough to estimate how many entries meet an
@@ -276,10 +302,43 @@ struct Histogram {
 }
 
 impl Histogram {
+    /// The grid spans the bulk of the entries' centres, from the [`OUTLIERS`] share at
+    /// either end of each axis: a few geometries far from the others (#436: RINF's schematic
+    /// drawings in pixel units, at x = 138,448, and a point at -100,000,000) would otherwise
+    /// stretch it so far that every box falls in one cell and is estimated at the whole tree,
+    /// and the index is left unused. Those beyond it are counted in the edge cells. The mean
+    /// size leaves out the largest [`OUTLIERS`] share for the same reason.
     fn build(tree: &Tree) -> Self {
         let n = tree.size();
         let extent = tree.envelope();
-        let (lo, hi) = (extent.lower().map(f64::from), extent.upper().map(f64::from));
+        let (mut lo, mut hi) = (extent.lower().map(f64::from), extent.upper().map(f64::from));
+        // A sample spread over the tree, enough for the quantiles at any size.
+        let step = n.div_ceil(SAMPLE).max(1);
+        let mut centres: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+        let mut halves: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+        for e in tree.iter().step_by(step) {
+            let (l, u) = e.bbox();
+            for axis in 0..2 {
+                centres[axis].push((l[axis] + u[axis]) / 2.0);
+                halves[axis].push((u[axis] - l[axis]) / 2.0);
+            }
+        }
+        let mut half = [0.0; 2];
+        for axis in 0..2 {
+            let (c, h) = (&mut centres[axis], &mut halves[axis]);
+            if c.is_empty() {
+                continue;
+            }
+            c.sort_unstable_by(f64::total_cmp);
+            h.sort_unstable_by(f64::total_cmp);
+            let cut = ((c.len() as f64 * OUTLIERS) as usize).min((c.len() - 1) / 2);
+            let (a, b) = (c[cut], c[c.len() - 1 - cut]);
+            if a < b {
+                (lo[axis], hi[axis]) = (a, b);
+            }
+            let kept = &h[..h.len() - cut];
+            half[axis] = kept.iter().sum::<f64>() / kept.len() as f64;
+        }
         let cell = [
             ((hi[0] - lo[0]) / GRID as f64).max(f64::MIN_POSITIVE),
             ((hi[1] - lo[1]) / GRID as f64).max(f64::MIN_POSITIVE),
@@ -288,19 +347,13 @@ impl Histogram {
             min: lo,
             cell,
             counts: vec![0; GRID * GRID],
-            half: [0.0; 2],
+            half,
         };
-        let mut half = [0.0; 2];
         for e in tree.iter() {
             let (l, u) = e.bbox();
-            half[0] += (u[0] - l[0]) / 2.0;
-            half[1] += (u[1] - l[1]) / 2.0;
             let c = [(l[0] + u[0]) / 2.0, (l[1] + u[1]) / 2.0];
             let (i, j) = (h.column(c[0], 0), h.column(c[1], 1));
             h.counts[j * GRID + i] += 1;
-        }
-        if n > 0 {
-            h.half = [half[0] / n as f64, half[1] / n as f64];
         }
         h
     }
@@ -469,6 +522,7 @@ impl SpatialIndex {
                 build: start.elapsed(),
             },
             histograms: OnceLock::new(),
+            tested: Tested::default(),
         })
     }
 
@@ -508,6 +562,7 @@ impl SpatialIndex {
             slots: self.slots.clone(),
             store: self.store.clone(),
             histograms: OnceLock::new(),
+            tested: Tested::default(),
         }
     }
 
@@ -520,6 +575,8 @@ impl SpatialIndex {
         changes: impl IntoIterator<Item = (bool, NamedNodeRef<'a>, &'a Term)>,
     ) -> Result<(), DatasetError> {
         let start = Instant::now();
+        // Dropped first, so that a change failing halfway leaves none of them stale.
+        self.tested = Tested::default();
         let mut touched = Vec::new();
         // Per literal: whether a quad with it was removed (else it was only added, so a quad
         // with it is still in the store and it needs no lookup).
@@ -601,6 +658,7 @@ impl SpatialIndex {
         self.insert_all(new);
         self.projected.retain(|(_, t)| t.size() > 0);
         self.histograms = OnceLock::new();
+        self.tested = Tested::default();
         self.stats.skipped = self.unindexed.len() + self.non_literals;
         self.stats.build += start.elapsed();
         Ok(())
@@ -686,7 +744,7 @@ impl SpatialIndex {
     }
 
     /// Roughly the heap bytes of the index: its trees, slots, the literals read into them,
-    /// and its histograms. The parsed geometries are the store's, and not counted here
+    /// its histograms and the results of recent tests against a constant. The parsed geometries are the store's, and not counted here
     /// (#225).
     pub fn heap_size(&self) -> usize {
         let trees = self.geographic.heap_size()
@@ -707,7 +765,8 @@ impl SpatialIndex {
                 .map(|h| size_of::<Histogram>() + h.counts.capacity() * size_of::<u32>())
                 .sum()
         });
-        trees + slots + unindexed + histograms
+        let tested = self.tested.0.lock().unwrap_or_else(|e| e.into_inner()).1;
+        trees + slots + unindexed + histograms + tested
     }
 
     /// The geometry literal of an entry.
@@ -821,6 +880,48 @@ impl SpatialIndex {
         (estimate.round() as usize).min(tree.size())
     }
 
+    /// The slots of the entries that passed the test named `key` (the test and its constant),
+    /// as `test` finds them the first time: the map asks for the facets of every collection in
+    /// one box, a few queries each with a test per geometry path, all against that box (#436:
+    /// 90 ms each on RINF). `None` when `test` gives none (cancelled). Kept until the index
+    /// changes, 4 bytes per entry and the key's, all dropped when they would pass
+    /// [`TESTED_BYTES`]; read the literals with [`SpatialIndex::slot_literal`].
+    pub(crate) fn tested<'a>(
+        &'a self,
+        key: String,
+        test: impl FnOnce() -> Option<Vec<&'a Entry>>,
+    ) -> Option<Arc<[u32]>> {
+        if let Some(found) = self
+            .tested
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .0
+            .get(&key)
+        {
+            return Some(found.clone());
+        }
+        let found: Arc<[u32]> = test()?.into_iter().map(|e| e.slot).collect();
+        let bytes = key.len() + found.len() * size_of::<u32>();
+        if bytes <= TESTED_BYTES {
+            let mut kept = self.tested.0.lock().unwrap_or_else(|e| e.into_inner());
+            let (map, total) = &mut *kept;
+            if *total + bytes > TESTED_BYTES {
+                map.clear();
+                *total = 0;
+            }
+            if map.insert(key, found.clone()).is_none() {
+                *total += bytes;
+            }
+        }
+        Some(found)
+    }
+
+    /// The geometry literal of a slot that [`SpatialIndex::tested`] gave.
+    pub(crate) fn slot_literal(&self, slot: u32) -> &Literal {
+        self.slots.literal(slot, &self.store)
+    }
+
     /// Entries in the same coordinate space as `crs` whose bounding box intersects `envelope`.
     pub(crate) fn candidates<'a>(
         &'a self,
@@ -890,6 +991,85 @@ mod tests {
 
     fn close(estimate: usize, exact: usize) -> bool {
         (estimate as f64 - exact as f64).abs() <= 0.15 * exact as f64
+    }
+
+    #[test]
+    fn a_test_against_a_constant_is_kept_as_slots_until_a_write() {
+        let store: Dataset = tripletrail_store::Store::new().into();
+        store
+            .load_quads((0..10).map(|i| geometry(i, format!("POINT({i} {i})"))))
+            .unwrap();
+        let mut index = SpatialIndex::build(&store).unwrap();
+        let near = AABB::from_corners([1.5, 1.5], [4.5, 4.5]);
+        let first = index
+            .tested("near".to_owned(), || {
+                Some(index.candidates(&Crs::Crs84, near).collect())
+            })
+            .unwrap();
+        let mut found: Vec<String> = first
+            .iter()
+            .map(|&s| index.slot_literal(s).value().to_owned())
+            .collect();
+        found.sort();
+        assert_eq!(found, ["POINT(2 2)", "POINT(3 3)", "POINT(4 4)"]);
+        // Kept: the same slots, without testing again; and counted in the index's memory.
+        let again = index
+            .tested("near".to_owned(), || panic!("tested again"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        assert!(index.tested.0.lock().unwrap().1 >= 3 * size_of::<u32>());
+        // A write drops them.
+        let added = geometry(100, "POINT(3.5 3.5)".to_owned());
+        store.insert(&added).unwrap();
+        index
+            .apply(&store, [(true, added.predicate.as_ref(), &added.object)])
+            .unwrap();
+        let after = index
+            .tested("near".to_owned(), || {
+                Some(index.candidates(&Crs::Crs84, near).collect())
+            })
+            .unwrap();
+        assert_eq!(after.len(), 4);
+    }
+
+    #[test]
+    fn a_few_geometries_far_away_leave_the_estimates_alone() {
+        // 200 x 200 points, and 30 far off the map as RINF has them (#436): schematic
+        // drawings in pixel units and a point at -100,000,000.
+        let mut wkts: Vec<String> = (0..40_000)
+            .map(|i| {
+                let (x, y) = ((i % 200) as f64 * 0.05, (i / 200) as f64 * 0.05);
+                format!("POINT({x} {y})")
+            })
+            .collect();
+        wkts.extend((0..29).map(|i| {
+            let x = 360.0 + i as f64 * 4_000.0;
+            format!("LINESTRING({x} 45, {} 17296)", x + 20_000.0)
+        }));
+        wkts.push("POINT(-100000000 -100000000)".to_owned());
+        let store: Dataset = tripletrail_store::Store::new().into();
+        store
+            .load_quads(wkts.into_iter().enumerate().map(|(i, w)| geometry(i, w)))
+            .unwrap();
+        let index = SpatialIndex::build(&store).unwrap();
+        // Small: counted exactly, where the stretched grid had estimated the whole tree.
+        let small = AABB::from_corners([4.0, 4.0], [4.5, 4.5]);
+        assert_eq!(
+            index.estimate_candidates(&Crs::Crs84, small),
+            exact(&index, small)
+        );
+        for (lo, hi) in [([0.0, 0.0], [4.0, 4.0]), ([2.0, 3.0], [9.0, 6.5])] {
+            let envelope = AABB::from_corners(lo, hi);
+            let estimate = index.estimate_candidates(&Crs::Crs84, envelope);
+            let exact = exact(&index, envelope);
+            assert!(
+                close(estimate, exact),
+                "{lo:?} {hi:?}: estimate {estimate}, exact {exact}"
+            );
+        }
+        // The far ones are still counted, in the edge cells.
+        let all = AABB::from_corners([-2.0e8, -2.0e8], [2.0e5, 2.0e5]);
+        assert!(index.estimate_candidates(&Crs::Crs84, all) >= 40_000);
     }
 
     #[test]

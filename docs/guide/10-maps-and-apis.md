@@ -1920,6 +1920,7 @@ grep -v '^@prefix' rail-era/operational-point.ttl
 <!-- test: output -->
 ```text
 wrote rail-era/operational-point.ttl
+wrote rail-era/_set.ttl
 left out: atlas:geometry on node shapes (1)
 
 <https://example.org/atlas/operational-point>
@@ -1971,9 +1972,12 @@ grep -c 'sh:order' rail-era/hot-axle-box-detector.ttl
 3
 ```
 
-The class's place in RINF Atlas's list becomes its place in the map's legend (`sh:order`). What
-TripleTrail has no reader for, here RINF Atlas's hint that the class is drawn as points, is left out
-and counted. RINF Atlas's views, in the folder's `views/`, become map views (`view-*.ttl`), and
+The class's place in RINF Atlas's list becomes its place in the map's legend (`sh:order`).
+`_set.ttl` hides the generated shapes from the map, so it shows the atlas's classes only, not
+every class with a geometry. What TripleTrail has no reader for, here RINF Atlas's hint that the
+class is drawn as points, is left out and counted. A record facet (`atlas:kind "record"`, such as
+a track's raised pantographs at each speed) is named on a line of its own, `not carried over`,
+for RINF Atlas to keep: a facet holds single values, not objects. RINF Atlas's views, in the folder's `views/`, become map views (`view-*.ttl`), and
 their requirement checks (TEN-T, ERTMS) computed facets of the classes they check: meets,
 data missing or does not meet, and for a section the best result of its tracks. The folder is a
 pack for `--pack` or `shapes check`.

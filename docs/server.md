@@ -752,8 +752,16 @@ curl -X PUT -H "Authorization: Bearer $ADMIN" http://localhost:7878/$/datasets/r
   as in RINF Atlas, and the summary (`atlas:summaryCheck`, the worst result) when there are
   several. The section class (`atlas:checkSection`) gets each as the best result of its
   parts, the checked features that take their geometry from it (`atlas:geometryFrom`).
-  What TripleTrail has no reader for (record facets, `atlas:geometry`, the group pickers and
-  listed facets of views, the vehicle compatibility rules) is left out and counted on standard error. `--hidden-from READER`
+  The set hides the generated shapes from the map (`_set.ttl`: `<urn:tripletrail:rinf-atlas:set>
+  a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map`), so the map shows the atlas's classes
+  and not every class with a geometry (on RINF, 31 layers instead of 45 with `NetPointReference`
+  and `Point`); not with `--hidden-from map` (#446). Record facets (`atlas:kind "record"`, one
+  object per value of the path with the fields of `atlas:field`) are not carried over, as a
+  TripleTrail facet holds single values: standard error names each, `not carried over: record
+  facet KEY of CLASS (fields …)`, for RINF Atlas to keep. What else TripleTrail has no reader
+  for (`atlas:geometry`, the group pickers and listed facets of views, the vehicle
+  compatibility rules) is left out and counted on standard error. The same folder gives the
+  same files again. `--hidden-from READER`
   (repeatable) adds `tts:hiddenFrom` to the node shapes and their property shapes, for a pack
   with other shapes for that reader (a subclass's shape for that reader inherits none of them), and
   `--prefix` starts each file name.
@@ -3748,7 +3756,8 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   one only. A feature of two of the classes is counted in each.
 - Three filters apply to every collection, on the facets and on the tiles alike (#92), with
   the same names on `all` tiles: `bbox=minLon,minLat,maxLon,maxLat` (CRS84) keeps the features
-  with a geometry that meets the box, read through the spatial index as the OGC API's `bbox`;
+  with a geometry that meets the box, read through the spatial index as the OGC API's `bbox`
+  (tested beside each geometry path of the collection, #436);
   `graph=IRI`, repeated for up to 100 graphs, the features with triples in one of those named
   graphs (under a union default graph, or a caller's graphs; the filter is a `UNION` of `GRAPH <iri>` patterns, which the id executor answers, #437); `q=words`, the features with a
   literal in the [full-text index](full-text-search.md) that holds every word (up to 8, the
