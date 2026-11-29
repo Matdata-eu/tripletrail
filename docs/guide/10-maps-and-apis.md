@@ -103,7 +103,9 @@ minute after one, and logs `ds: after a change, map ready: …`; a load of many 
 made again once, after its last batch. A visitor who comes before that gets the counts from
 before the write at once, marked `"stale": true`, the unfiltered ones and those of a box
 alike, and the server starts making the map again right away; the panel then shows the new
-counts on its next request. `--no-warm-up` leaves it all to the first visitor:
+counts on its next request. A box's counts come back first: the server brings what it keeps
+of each feature up to date for the features the write could have changed only, so after a
+small write to one graph a new box is counted on the new data within seconds. `--no-warm-up` leaves it all to the first visitor:
 
 <!-- test: run -->
 ```sh

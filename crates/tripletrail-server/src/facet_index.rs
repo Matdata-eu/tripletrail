@@ -9,7 +9,7 @@ use crate::View;
 use crate::admin::Entry;
 use crate::ogc::{Collection, DataVersion, Facet};
 use geo::{BoundingRect, Rect};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tripletrail::geo::{Crs, Geom, parse_wkt_literal_uncached};
@@ -17,6 +17,20 @@ use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
 
 const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
 const SF_INTERSECTS: &str = "http://www.opengis.net/def/function/geosparql/sfIntersects";
+/// The most terms one query of [`update`] names in its `VALUES`.
+const NAMED_CHUNK: usize = 2_000;
+/// The predicates whose change may change what else holds under entailment (#187): a write of
+/// one is followed by a whole new index.
+const SCHEMA: [&str; 8] = [
+    "http://www.w3.org/2000/01/rdf-schema#subClassOf",
+    "http://www.w3.org/2000/01/rdf-schema#subPropertyOf",
+    "http://www.w3.org/2000/01/rdf-schema#domain",
+    "http://www.w3.org/2000/01/rdf-schema#range",
+    "http://www.w3.org/2002/07/owl#equivalentClass",
+    "http://www.w3.org/2002/07/owl#equivalentProperty",
+    "http://www.w3.org/2002/07/owl#inverseOf",
+    "http://www.w3.org/2002/07/owl#sameAs",
+];
 
 /// A collection's facet values by feature.
 pub(crate) struct Index {
@@ -264,6 +278,29 @@ impl Index {
 }
 
 impl Column {
+    /// The column of `n` features from their (feature, value) pairs.
+    fn of(mut pairs: Vec<(u32, u32)>, values: Vec<Option<Term>>, numeric: bool, n: usize) -> Self {
+        pairs.sort_unstable();
+        pairs.dedup();
+        let mut offsets = Vec::with_capacity(n + 1);
+        let mut ids = Vec::with_capacity(pairs.len());
+        let mut at = 0;
+        for f in 0..n as u32 {
+            offsets.push(ids.len() as u32);
+            while at < pairs.len() && pairs[at].0 == f {
+                ids.push(pairs[at].1);
+                at += 1;
+            }
+        }
+        offsets.push(ids.len() as u32);
+        Column {
+            values,
+            offsets,
+            ids,
+            numeric,
+        }
+    }
+
     fn span(&self, f: u32) -> (usize, usize) {
         let f = f as usize;
         match (self.offsets.get(f), self.offsets.get(f + 1)) {
@@ -316,43 +353,28 @@ pub(crate) fn make(
         let Some(t) = timeout() else {
             break;
         };
-        match read(entry, &members, facet, t, view, &mut features) {
+        match read(entry, &members, "", facet, t, view, &mut features) {
             Ok(read) => pairs_of.push((facet.key.clone(), read)),
             Err(e) if e.1 == crate::TIMED_OUT || facet.select.is_some() => continue,
             Err(e) => return Err(e),
         }
     }
     let (boxes, shapes) = match timeout() {
-        Some(t) => read_boxes(entry, &members, collection, t, view, &mut features)?,
+        Some(t) => read_boxes(
+            entry,
+            &members,
+            "",
+            &collection.geometry,
+            t,
+            view,
+            &mut features,
+        )?,
         None => (None, HashMap::new()),
     };
     let n = features.names.len();
     let columns = pairs_of
         .into_iter()
-        .map(|(key, (mut pairs, values, numeric))| {
-            pairs.sort_unstable();
-            pairs.dedup();
-            let mut offsets = Vec::with_capacity(n + 1);
-            let mut ids = Vec::with_capacity(pairs.len());
-            let mut at = 0;
-            for f in 0..n as u32 {
-                offsets.push(ids.len() as u32);
-                while at < pairs.len() && pairs[at].0 == f {
-                    ids.push(pairs[at].1);
-                    at += 1;
-                }
-            }
-            offsets.push(ids.len() as u32);
-            (
-                key,
-                Column {
-                    values,
-                    offsets,
-                    ids,
-                    numeric,
-                },
-            )
-        })
+        .map(|(key, (pairs, values, numeric))| (key, Column::of(pairs, values, numeric, n)))
         .collect();
     let Features { mut ids, names } = features;
     ids.shrink_to_fit();
@@ -363,6 +385,429 @@ pub(crate) fn make(
         boxes,
         shapes,
     })
+}
+
+/// Makes the index of `collection` for the data version `now` from `before`, the one made for
+/// `from` with the same shapes, re-reading only the features the commits between could have
+/// changed (#508): those whose facet or geometry paths reach a subject or object of a quad
+/// they added or removed, wherever its graph. A write to one country's graph of RINF then
+/// re-reads its few changed features, where [`make`] reads every feature of every collection
+/// again (about 160 s on 4 cores). `Ok(None)` when that cannot be known: the store keeps no
+/// record of those commits (a load, a commit of more than 65,536 quads, or more than 64
+/// commits since), one of them changed a blank node or the schema, a path repeats (`*`,
+/// `+`), many of the features changed, or a query ran out of time. [`make`] then reads it
+/// whole. A facet whose query failed when `before` was made stays out.
+pub(crate) fn update(
+    entry: &Entry,
+    collection: &Collection,
+    before: &Index,
+    from: DataVersion,
+    now: DataVersion,
+    timeout: impl Fn() -> Option<Duration>,
+    view: &View,
+) -> Result<Option<Index>, HttpError> {
+    let tripletrail::store::Dataset::TripleTrail(store) = entry.engine.store() else {
+        return Ok(None);
+    };
+    if from.1 != now.1 || from.0 >= now.0 {
+        return Ok(None);
+    }
+    let Some((resources, predicates)) = store.touched_between(from.0, now.0) else {
+        return Ok(None);
+    };
+    let snapshot = store.snapshot();
+    let term = |id: u64| snapshot.term(tripletrail::store::TermId(id)).ok();
+    let mut written: HashSet<String> = HashSet::new();
+    for p in predicates {
+        match term(p) {
+            Some(Term::NamedNode(n)) if !SCHEMA.contains(&n.as_str()) => {
+                written.insert(n.into_string());
+            }
+            _ => return Ok(None),
+        }
+    }
+    // A pattern that reads none of the written predicates has the same solutions as before,
+    // but for the features whose own quads changed.
+    let untouched = |pattern: &str| predicates_of(pattern).is_some_and(|r| r.is_disjoint(&written));
+    let mut touched: Vec<String> = Vec::with_capacity(resources.len());
+    for id in resources {
+        match term(id) {
+            Some(Term::NamedNode(n)) => touched.push(n.into_string()),
+            Some(Term::Literal(_)) => {}
+            _ => return Ok(None),
+        }
+    }
+    let members = collection.members("?f");
+    // The facets read again for the changed features only, and those read again whole (a
+    // computed one, or one whose path repeats); with the paths to the nodes on their way.
+    let mut prefixes: Vec<String> = Vec::new();
+    let (mut partial, mut whole): (Vec<&Facet>, Vec<&Facet>) = (Vec::new(), Vec::new());
+    for facet in collection.facets.iter().filter(|f| !f.text) {
+        if !before.columns.contains_key(&facet.key) {
+            continue;
+        }
+        if untouched(&facet.bind("?f", "?v")) {
+            partial.push(facet);
+            continue;
+        }
+        match facet
+            .select
+            .is_none()
+            .then(|| crate::geometry_ways::path_prefixes(&facet.path))
+            .flatten()
+        {
+            Some(p) => {
+                prefixes.extend(p);
+                partial.push(facet);
+            }
+            None => whole.push(facet),
+        }
+    }
+    // The geometry's ways as the shapes give them, not narrowed to the instances that the
+    // data before the write left without a geometry on the ways before (the same answers).
+    let geometry = collection.geometry.widened();
+    let boxes_partial = before.boxes.is_some()
+        && (untouched(&geometry.pattern("?f", "?w"))
+            || geometry.prefixes().is_some_and(|p| {
+                prefixes.extend(p);
+                true
+            }));
+    prefixes.sort_unstable();
+    prefixes.dedup();
+    let names = |terms: &[String]| -> String {
+        terms
+            .iter()
+            .map(|t| format!("<{t}>"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let ask = |query: &str, out: &mut HashSet<String>| -> Result<bool, HttpError> {
+        let Some(t) = timeout() else {
+            return Ok(false);
+        };
+        match crate::ogc::each_row(entry, query, Some(t), view, |row| {
+            if let Some(Some(Term::NamedNode(f))) = row.first() {
+                out.insert(f.as_str().to_owned());
+            }
+        }) {
+            Ok(()) => Ok(true),
+            Err(e) if e.1 == crate::TIMED_OUT => Ok(false),
+            Err(e) => Err(e),
+        }
+    };
+    // The changed features: the touched ones it had or that are members now, and those whose
+    // paths reach a touched node. A quad of a solution that changed is that of a node on its
+    // way, and the way there before the first changed one is the same in the data before and
+    // after, so a path prefix from the feature reaches it now.
+    let mut affected: HashSet<String> = HashSet::new();
+    let mut now_members: Vec<&String> = Vec::new();
+    for t in &touched {
+        if before.features.contains_key(t.as_str()) {
+            affected.insert(t.clone());
+        } else {
+            now_members.push(t);
+        }
+    }
+    let limit = before.names.len() / 2 + NAMED_CHUNK;
+    for chunk in now_members.chunks(NAMED_CHUNK) {
+        let chunk: Vec<String> = chunk.iter().map(|t| (*t).clone()).collect();
+        let query = format!(
+            "SELECT ?f WHERE {{ VALUES ?f {{ {} }} {members} }}",
+            names(&chunk)
+        );
+        if !ask(&query, &mut affected)? {
+            return Ok(None);
+        }
+    }
+    for prefix in &prefixes {
+        for chunk in touched.chunks(NAMED_CHUNK) {
+            let query = format!(
+                "SELECT DISTINCT ?f WHERE {{ VALUES ?t {{ {} }} ?f {prefix} ?t . {members} }}",
+                names(chunk)
+            );
+            if !ask(&query, &mut affected)? || affected.len() > limit {
+                return Ok(None);
+            }
+        }
+    }
+    if affected.len() > limit {
+        return Ok(None);
+    }
+    let mut affected: Vec<String> = affected.into_iter().collect();
+    affected.sort_unstable();
+    // Their values and geometries, numbered as before; new features after the others.
+    let mut features = Features {
+        ids: before.features.clone(),
+        names: before.names.clone(),
+    };
+    let mut read_of: Vec<Read> = vec![(Vec::new(), Vec::new(), true); partial.len()];
+    let mut new_boxes: Vec<(u32, Rect<f64>)> = Vec::new();
+    let mut new_shapes: HashMap<u32, Vec<Arc<Geom>>> = HashMap::new();
+    let mut boxes_usable = true;
+    for chunk in affected.chunks(NAMED_CHUNK) {
+        let only = format!("VALUES ?f {{ {} }} ", names(chunk));
+        for (facet, into) in partial.iter().zip(read_of.iter_mut()) {
+            let Some(t) = timeout() else {
+                return Ok(None);
+            };
+            match read(entry, &members, &only, facet, t, view, &mut features) {
+                Ok((pairs, values, numeric)) => {
+                    // Numbered in this chunk's own values: renumbered into the facet's.
+                    let base = into.1.len() as u32;
+                    into.0.extend(pairs.into_iter().map(|(f, v)| (f, base + v)));
+                    into.1.extend(values);
+                    into.2 &= numeric;
+                }
+                Err(e) if e.1 == crate::TIMED_OUT => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+        if boxes_partial && boxes_usable {
+            let Some(t) = timeout() else {
+                return Ok(None);
+            };
+            match read_boxes(entry, &members, &only, &geometry, t, view, &mut features)? {
+                (Some(boxes), shapes) => {
+                    new_boxes.extend(
+                        boxes
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, b)| b.map(|b| (i as u32, b))),
+                    );
+                    new_shapes.extend(shapes);
+                }
+                (None, _) => boxes_usable = false,
+            }
+        }
+    }
+    let mut whole_read: Vec<(String, Read)> = Vec::new();
+    for facet in whole {
+        let Some(t) = timeout() else {
+            return Ok(None);
+        };
+        match read(entry, &members, "", facet, t, view, &mut features) {
+            Ok(read) => whole_read.push((facet.key.clone(), read)),
+            Err(e) if e.1 == crate::TIMED_OUT || facet.select.is_some() => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let (whole_boxes, whole_shapes) = if boxes_partial || before.boxes.is_none() {
+        (None, HashMap::new())
+    } else {
+        match timeout() {
+            Some(t) => read_boxes(entry, &members, "", &geometry, t, view, &mut features)?,
+            None => return Ok(None),
+        }
+    };
+    let n = features.names.len();
+    let replaced: HashSet<u32> = affected
+        .iter()
+        .filter_map(|iri| features.ids.get(iri.as_str()).copied())
+        .collect();
+    let mut columns: HashMap<String, Column> = HashMap::new();
+    for (facet, (new_pairs, new_values, _)) in partial.iter().zip(read_of) {
+        let old = &before.columns[&facet.key];
+        // The values kept, then the new ones, each once; those no feature has now left out.
+        let mut values: Vec<Option<Term>> = Vec::new();
+        let mut id_of: HashMap<Option<Term>, u32> = HashMap::new();
+        let mut number = |v: &Option<Term>| -> u32 {
+            if let Some(&i) = id_of.get(v) {
+                return i;
+            }
+            let i = values.len() as u32;
+            values.push(v.clone());
+            id_of.insert(v.clone(), i);
+            i
+        };
+        let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(old.ids.len());
+        for f in 0..old.offsets.len().saturating_sub(1) as u32 {
+            if replaced.contains(&f) {
+                continue;
+            }
+            let (from, to) = old.span(f);
+            for &v in &old.ids[from..to] {
+                pairs.push((f, number(&old.values[v as usize])));
+            }
+        }
+        for (f, v) in new_pairs {
+            pairs.push((f, number(&new_values[v as usize])));
+        }
+        let numeric = values.iter().all(|v| match v {
+            Some(Term::Literal(l)) => is_numeric(l.datatype().as_str()),
+            _ => true,
+        });
+        columns.insert(facet.key.clone(), Column::of(pairs, values, numeric, n));
+    }
+    for (key, (pairs, values, numeric)) in whole_read {
+        columns.insert(key, Column::of(pairs, values, numeric, n));
+    }
+    let (boxes, shapes) = if !boxes_partial {
+        (whole_boxes, whole_shapes)
+    } else if !boxes_usable {
+        (None, HashMap::new())
+    } else {
+        let mut boxes = before.boxes.clone().unwrap_or_default();
+        boxes.resize(n, None);
+        let mut shapes = before.shapes.clone();
+        for &f in &replaced {
+            boxes[f as usize] = None;
+            shapes.remove(&f);
+        }
+        for (f, b) in new_boxes {
+            boxes[f as usize] = Some(b);
+        }
+        shapes.extend(new_shapes);
+        (Some(boxes), shapes)
+    };
+    let Features { ids, names } = features;
+    Ok(Some(Index {
+        features: ids,
+        names,
+        columns,
+        boxes,
+        shapes,
+    }))
+}
+
+/// The predicates the pattern `pattern` (SPARQL, in a `WHERE`) reads, its `EXISTS` included;
+/// None when it may read any (a variable or negated predicate, a `SERVICE`) or does not parse.
+fn predicates_of(pattern: &str) -> Option<HashSet<String>> {
+    use spargebra::algebra::{
+        AggregateExpression, Expression, GraphPattern, PropertyPathExpression,
+    };
+    use spargebra::term::NamedNodePattern;
+    fn path(p: &PropertyPathExpression, out: &mut HashSet<String>) -> Option<()> {
+        match p {
+            PropertyPathExpression::NamedNode(n) => {
+                out.insert(n.as_str().to_owned());
+            }
+            PropertyPathExpression::Reverse(p)
+            | PropertyPathExpression::ZeroOrMore(p)
+            | PropertyPathExpression::OneOrMore(p)
+            | PropertyPathExpression::ZeroOrOne(p) => path(p, out)?,
+            PropertyPathExpression::Sequence(a, b) | PropertyPathExpression::Alternative(a, b) => {
+                path(a, out)?;
+                path(b, out)?;
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+    fn expression(e: &Expression, out: &mut HashSet<String>) -> Option<()> {
+        match e {
+            Expression::NamedNode(_)
+            | Expression::Literal(_)
+            | Expression::Variable(_)
+            | Expression::Bound(_) => {}
+            Expression::Or(a, b)
+            | Expression::And(a, b)
+            | Expression::Equal(a, b)
+            | Expression::SameTerm(a, b)
+            | Expression::Greater(a, b)
+            | Expression::GreaterOrEqual(a, b)
+            | Expression::Less(a, b)
+            | Expression::LessOrEqual(a, b)
+            | Expression::Add(a, b)
+            | Expression::Subtract(a, b)
+            | Expression::Multiply(a, b)
+            | Expression::Divide(a, b) => {
+                expression(a, out)?;
+                expression(b, out)?;
+            }
+            Expression::UnaryPlus(a) | Expression::UnaryMinus(a) | Expression::Not(a) => {
+                expression(a, out)?
+            }
+            Expression::In(a, more) => {
+                expression(a, out)?;
+                for m in more {
+                    expression(m, out)?;
+                }
+            }
+            Expression::If(a, b, c) => {
+                expression(a, out)?;
+                expression(b, out)?;
+                expression(c, out)?;
+            }
+            Expression::Coalesce(more) | Expression::FunctionCall(_, more) => {
+                for m in more {
+                    expression(m, out)?;
+                }
+            }
+            Expression::Exists(p) => graph(p, out)?,
+        }
+        Some(())
+    }
+    fn graph(g: &GraphPattern, out: &mut HashSet<String>) -> Option<()> {
+        match g {
+            GraphPattern::Bgp { patterns } => {
+                for t in patterns {
+                    match &t.predicate {
+                        NamedNodePattern::NamedNode(n) => {
+                            out.insert(n.as_str().to_owned());
+                        }
+                        NamedNodePattern::Variable(_) => return None,
+                    }
+                }
+            }
+            GraphPattern::Path { path: p, .. } => path(p, out)?,
+            GraphPattern::Join { left, right }
+            | GraphPattern::Union { left, right }
+            | GraphPattern::Minus { left, right } => {
+                graph(left, out)?;
+                graph(right, out)?;
+            }
+            GraphPattern::LeftJoin {
+                left,
+                right,
+                expression: e,
+            } => {
+                graph(left, out)?;
+                graph(right, out)?;
+                if let Some(e) = e {
+                    expression(e, out)?;
+                }
+            }
+            GraphPattern::Filter { expr, inner } => {
+                expression(expr, out)?;
+                graph(inner, out)?;
+            }
+            GraphPattern::Extend {
+                inner,
+                expression: e,
+                ..
+            } => {
+                expression(e, out)?;
+                graph(inner, out)?;
+            }
+            GraphPattern::Graph { inner, .. }
+            | GraphPattern::Project { inner, .. }
+            | GraphPattern::Distinct { inner }
+            | GraphPattern::Reduced { inner }
+            | GraphPattern::Slice { inner, .. } => graph(inner, out)?,
+            GraphPattern::Group {
+                inner, aggregates, ..
+            } => {
+                graph(inner, out)?;
+                for (_, a) in aggregates {
+                    if let AggregateExpression::FunctionCall { expr, .. } = a {
+                        expression(expr, out)?;
+                    }
+                }
+            }
+            GraphPattern::Values { .. } => {}
+            _ => return None,
+        }
+        Some(())
+    }
+    let query = spargebra::SparqlParser::new()
+        .parse_query(&format!("SELECT * WHERE {{ {pattern} }}"))
+        .ok()?;
+    let spargebra::Query::Select { pattern, .. } = query else {
+        return None;
+    };
+    let mut out = HashSet::new();
+    graph(&pattern, &mut out)?;
+    Some(out)
 }
 
 /// The features read so far, numbered in the order they come.
@@ -394,14 +839,15 @@ type Boxes = (Option<Vec<Option<Rect<f64>>>>, HashMap<u32, Vec<Arc<Geom>>>);
 fn read_boxes(
     entry: &Entry,
     members: &str,
-    collection: &Collection,
+    only: &str,
+    geometry: &crate::geometry_ways::Ways,
     timeout: Duration,
     view: &View,
     features: &mut Features,
 ) -> Result<Boxes, HttpError> {
     let query = format!(
-        "SELECT ?f ?w WHERE {{ {members} {} }}",
-        collection.geometry.pattern("?f", "?w")
+        "SELECT ?f ?w WHERE {{ {only}{members} {} }}",
+        geometry.pattern("?f", "?w")
     );
     let mut boxes: Vec<Option<Rect<f64>>> = Vec::new();
     let mut shapes: HashMap<u32, Vec<Arc<Geom>>> = HashMap::new();
@@ -469,13 +915,14 @@ type Read = (Vec<(u32, u32)>, Vec<Option<Term>>, bool);
 fn read(
     entry: &Entry,
     members: &str,
+    only: &str,
     facet: &Facet,
     timeout: Duration,
     view: &View,
     features: &mut Features,
 ) -> Result<Read, HttpError> {
     let query = format!(
-        "SELECT DISTINCT ?f ?v WHERE {{ {members}{} }}",
+        "SELECT DISTINCT ?f ?v WHERE {{ {only}{members}{} }}",
         facet.bind("?f", "?v")
     );
     let mut pairs = Vec::new();
@@ -531,7 +978,7 @@ pub(crate) fn before(
     view: &View,
     now: DataVersion,
     collection: &str,
-) -> Option<Arc<Index>> {
+) -> Option<(DataVersion, Arc<Index>)> {
     INDEXES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -544,7 +991,33 @@ pub(crate) fn before(
                 && k.2.0 < now.0
         })
         .max_by_key(|(k, _)| k.2.0)
-        .map(|(_, i)| Arc::clone(i))
+        .map(|(k, i)| (k.2, Arc::clone(i)))
+}
+
+/// Forgets the index of `collection` for `version`, made from collections that turned out to
+/// differ from those made for it.
+pub(crate) fn forget(entry: &Entry, view: &View, version: DataVersion, collection: &str) {
+    INDEXES.lock().unwrap_or_else(|e| e.into_inner()).remove(&(
+        entry.id,
+        view.fingerprint(),
+        version,
+        collection.to_owned(),
+    ));
+}
+
+/// What an index is read with from a collection: its members, geometry and facets.
+pub(crate) fn signature(collection: &Collection) -> String {
+    let mut out = format!(
+        "{}\n{}",
+        collection.members("?f"),
+        collection.geometry.widened().pattern("?f", "?w")
+    );
+    for f in collection.facets.iter().filter(|f| !f.text) {
+        out.push('\n');
+        out.push_str(&f.key);
+        out.push_str(&f.bind("?f", "?v"));
+    }
+    out
 }
 
 /// Whether the index of `collection` for `version` is made already.
@@ -580,4 +1053,23 @@ pub(crate) fn bytes(id: u64) -> usize {
         .filter(|(k, _)| k.0 == id)
         .map(|(k, i)| k.3.capacity() + i.bytes())
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::predicates_of;
+
+    #[test]
+    fn a_pattern_s_predicates_are_read_from_its_exists_too() {
+        let got = predicates_of(
+            "?f <x:a>/^<x:b> ?x . BIND(IF(EXISTS { ?x <x:c> ?y }, 1, 0) AS ?v) OPTIONAL { ?f <x:d>* ?z }",
+        )
+        .unwrap();
+        let mut got: Vec<_> = got.into_iter().collect();
+        got.sort();
+        assert_eq!(got, ["x:a", "x:b", "x:c", "x:d"]);
+        assert!(predicates_of("?f ?p ?v").is_none());
+        assert!(predicates_of("?f !<x:a> ?v").is_none());
+        assert!(predicates_of("FILTER(EXISTS { ?f ?p ?v })").is_none());
+    }
 }

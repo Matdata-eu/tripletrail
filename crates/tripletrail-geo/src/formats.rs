@@ -1435,29 +1435,28 @@ pub(crate) fn from_marc21(xml: &str) -> Option<Geometry<f64>> {
         match reader.read_event().ok()? {
             Event::Start(e) => {
                 let name = e.local_name();
-                let attr = |key: &[u8]| -> Option<String> {
+                let attr = |key: &str| -> Option<String> {
                     e.attributes()
                         .flatten()
                         .find(|a| a.key.local_name().as_ref() == key)
                         .and_then(|a| crate::gml::attribute_value(&a))
                 };
                 match name.as_ref() {
-                    b"datafield" => {
-                        in_034 = attr(b"tag").as_deref() == Some("034");
+                    "datafield" => {
+                        in_034 = attr("tag").as_deref() == Some("034");
                         if in_034 {
                             fields.push(HashMap::new());
                         }
                     }
-                    b"subfield" if in_034 => {
-                        code = attr(b"code").and_then(|c| c.bytes().next());
+                    "subfield" if in_034 => {
+                        code = attr("code").and_then(|c| c.bytes().next());
                     }
                     _ => {}
                 }
             }
             Event::Text(t) => {
                 if let (true, Some(c)) = (in_034, code) {
-                    let v = t.decode().ok()?;
-                    fields.last_mut()?.entry(c).or_default().push_str(&v);
+                    fields.last_mut()?.entry(c).or_default().push_str(&t);
                 }
             }
             Event::GeneralRef(r) => {
@@ -1467,8 +1466,8 @@ pub(crate) fn from_marc21(xml: &str) -> Option<Geometry<f64>> {
                 }
             }
             Event::End(e) => match e.local_name().as_ref() {
-                b"subfield" => code = None,
-                b"datafield" => in_034 = false,
+                "subfield" => code = None,
+                "datafield" => in_034 = false,
                 _ => {}
             },
             Event::Eof => break,

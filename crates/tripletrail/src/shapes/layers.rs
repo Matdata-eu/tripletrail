@@ -197,13 +197,23 @@ pub fn add_quality(all: &Graph, uppers: &[&Graph]) -> Graph {
 /// facet computed by `tts:select`, or hidden from the map, stays with the part.
 pub fn add_rollups(all: &Graph) -> Graph {
     let rolls = tts("rollsUpTo");
-    let ups: Vec<(NamedOrBlankNode, NamedOrBlankNode)> = all
+    let mut ups: Vec<(NamedOrBlankNode, NamedOrBlankNode)> = all
         .triples_for_predicate(&rolls)
         .filter_map(|t| Some((t.subject.into_owned(), subject_of(t.object)?.into_owned())))
         .collect();
     if ups.is_empty() {
         return all.clone();
     }
+    // When two parts have a facet of the same key, the first part's is rolled up, with its
+    // `sh:order`: so the parts go in an order of their own, not the graph's, which changes
+    // from one load of the shapes to the next (#503: a section of line's `lineCategory` came
+    // from its running tracks or its tracks, order 820 or 680, by the server start).
+    ups.sort_by_cached_key(|(part, up)| {
+        (
+            stable_name(all, part.as_ref()),
+            stable_name(all, up.as_ref()),
+        )
+    });
     let (property, path, class, target, key) = (
         sh("property"),
         sh("path"),
@@ -312,6 +322,38 @@ pub fn add_rollups(all: &Graph) -> Graph {
             }
         }
     }
+    out
+}
+
+/// A name for a shape that is the same on every load of the shapes: its IRI, or for a blank
+/// node what is said about it, in order, with the blank nodes it refers to written the same way.
+fn stable_name(graph: &Graph, node: NamedOrBlankNodeRef<'_>) -> String {
+    fn write(graph: &Graph, node: NamedOrBlankNodeRef<'_>, depth: usize, out: &mut String) {
+        match node {
+            NamedOrBlankNodeRef::NamedNode(n) => out.push_str(&n.to_string()),
+            NamedOrBlankNodeRef::BlankNode(_) if depth == 0 => out.push_str("[]"),
+            NamedOrBlankNodeRef::BlankNode(_) => {
+                let mut said: Vec<String> = graph
+                    .triples_for_subject(node)
+                    .map(|t| {
+                        let mut s = t.predicate.to_string();
+                        s.push(' ');
+                        match subject_of(t.object) {
+                            Some(o) => write(graph, o, depth - 1, &mut s),
+                            None => s.push_str(&t.object.to_string()),
+                        }
+                        s
+                    })
+                    .collect();
+                said.sort();
+                out.push('[');
+                out.push_str(&said.join(" ; "));
+                out.push(']');
+            }
+        }
+    }
+    let mut out = String::new();
+    write(graph, node, 8, &mut out);
     out
 }
 

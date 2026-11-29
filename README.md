@@ -205,7 +205,7 @@ small sample railway network. The pages below are the reference.
 | Every function and its status | [docs/function-matrix.md](docs/function-matrix.md) |
 | W3C and OGC test suite results | [docs/conformance.md](docs/conformance.md) |
 | Benchmarks against PostGIS, QLever, Jena, GraphDB and others | [tripletrail-bench](https://github.com/Matdata-eu/tripletrail-bench) |
-| Design: architecture, storage, spatial index | [docs/architecture.md](docs/architecture.md), [docs/store.md](docs/store.md), [docs/spatial-index.md](docs/spatial-index.md) |
+| Design: architecture, storage, spatial index | [docs/architecture.md](docs/architecture.md), [docs/store.md](docs/store.md), [docs/store-formats.md](docs/store-formats.md), [docs/spatial-index.md](docs/spatial-index.md) |
 | Changes per release | [CHANGELOG.md](CHANGELOG.md) |
 
 ## Crates
