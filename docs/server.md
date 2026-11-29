@@ -9,7 +9,9 @@ UI. Almost every option is also an environment variable (`tripletrail serve --he
 ## Quick start
 
 ```sh
-docker run -p 7878:7878 -v tripletrail-data:/data ghcr.io/matdata-eu/tripletrail
+docker run -p 7878:7878 -v tripletrail-data:/data \
+  -e TRIPLETRAIL_UPDATE_TOKEN=change-me -e TRIPLETRAIL_ADMIN_TOKEN=change-me-too \
+  ghcr.io/matdata-eu/tripletrail
 # or, with the tripletrail command installed (see the README):
 tripletrail serve --location /data/tripletrail --admin-token "$TOKEN"
 ```
@@ -4338,6 +4340,9 @@ option given several times, `true` for a flag. `datasets` lists the datasets, ea
 
 ```yaml
 bind: 0.0.0.0:3030
+# Not loopback, so changes need a token (or auth-config, or open: true) for it to start.
+update-token: change-me
+admin-token: change-me-too
 location: /data/tripletrail
 timeout: 30
 datasets:
