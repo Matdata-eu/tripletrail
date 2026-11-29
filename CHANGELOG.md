@@ -14,9 +14,6 @@ versions may change the store format and the API; the release notes say how to u
 ### Fixed
 
 - `geof:distance` in metres or kilometres between geometries of a projected CRS whose unit is not the metre was the planar distance in the CRS's unit, called metres (#529): US survey feet for EPSG:2263 (New York Long Island), 3.28 times too large. It is now converted from the unit the CRS's definition gives, and matches PROJ to well under 1 mm per km on EPSG:2263. `geof:buffer` in metres, `st:ST_DistanceSphere`, `st:ST_DWithinSphere` and the spatial index's distance search convert alike. A CRS of unknown unit gives no value instead of a mislabelled number. See [CRS](docs/spatial.md#jena-spatialf).
-
-### Fixed
-
 - The map's data-quality facet reads every report graph the shapes name with `tts:qualityReport`, not only the first (#562). A dataset validated graph by graph, as RINF Atlas validates each infrastructure manager's graph and keeps its report in a named graph of its own, now names each report graph, and their results count together, with no combined graph to rebuild after each validation. One report works as before. See [the guide](docs/guide/10-maps-and-apis.md#show-data-quality-on-the-map).
 
 ## 0.3.0 - 2026-11-29
