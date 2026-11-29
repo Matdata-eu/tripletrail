@@ -257,9 +257,12 @@ pub struct SpatialIndex {
     tested: Tested,
 }
 
-/// Results of [`SpatialIndex::tested`], by the test's key.
+/// Results of [`SpatialIndex::tested`]: the slots of the passing entries by the test's key,
+/// and the bytes they and the keys take.
 #[derive(Default)]
-struct Tested(std::sync::Mutex<HashMap<String, Arc<Vec<Literal>>>>);
+struct Tested(std::sync::Mutex<(TestedSlots, usize)>);
+
+type TestedSlots = HashMap<String, Arc<[u32]>>;
 
 /// A copy of the index starts without them.
 impl Clone for Tested {
@@ -268,10 +271,9 @@ impl Clone for Tested {
     }
 }
 
-/// Tests against a constant a [`SpatialIndex`] keeps the passing geometries of, at most, and
-/// geometries one of them keeps at most.
-const TESTED_KEPT: usize = 64;
-const TESTED_GEOMETRIES: usize = 100_000;
+/// The bytes of keys and slots that a [`SpatialIndex`] keeps for tests against a constant at
+/// most: when the next would pass it, all are dropped.
+const TESTED_BYTES: usize = 64 << 20;
 
 /// Cells per side of a [`Histogram`].
 const GRID: usize = 64;
@@ -738,7 +740,7 @@ impl SpatialIndex {
     }
 
     /// Roughly the heap bytes of the index: its trees, slots, the literals read into them,
-    /// and its histograms. The parsed geometries are the store's, and not counted here
+    /// its histograms and the results of recent tests against a constant. The parsed geometries are the store's, and not counted here
     /// (#225).
     pub fn heap_size(&self) -> usize {
         let entries =
@@ -757,7 +759,8 @@ impl SpatialIndex {
                 .map(|h| size_of::<Histogram>() + h.counts.capacity() * size_of::<u32>())
                 .sum()
         });
-        trees + slots + unindexed + histograms
+        let tested = self.tested.0.lock().unwrap_or_else(|e| e.into_inner()).1;
+        trees + slots + unindexed + histograms + tested
     }
 
     /// The geometry literal of an entry.
@@ -871,34 +874,46 @@ impl SpatialIndex {
         (estimate.round() as usize).min(tree.size())
     }
 
-    /// The geometries that passed the test named `key` (the test and its constant), as
-    /// `test` finds them the first time: the map asks for the facets of every collection in
+    /// The slots of the entries that passed the test named `key` (the test and its constant),
+    /// as `test` finds them the first time: the map asks for the facets of every collection in
     /// one box, a few queries each with a test per geometry path, all against that box (#436:
     /// 90 ms each on RINF). `None` when `test` gives none (cancelled). Kept until the index
-    /// changes, for the [`TESTED_KEPT`] most recent tests of at most [`TESTED_GEOMETRIES`].
-    pub(crate) fn tested(
-        &self,
+    /// changes, 4 bytes per entry and the key's, all dropped when they would pass
+    /// [`TESTED_BYTES`]; read the literals with [`SpatialIndex::slot_literal`].
+    pub(crate) fn tested<'a>(
+        &'a self,
         key: String,
-        test: impl FnOnce() -> Option<Vec<Literal>>,
-    ) -> Option<Arc<Vec<Literal>>> {
+        test: impl FnOnce() -> Option<Vec<&'a Entry>>,
+    ) -> Option<Arc<[u32]>> {
         if let Some(found) = self
             .tested
             .0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .0
             .get(&key)
         {
             return Some(found.clone());
         }
-        let found = Arc::new(test()?);
-        if found.len() <= TESTED_GEOMETRIES {
+        let found: Arc<[u32]> = test()?.into_iter().map(|e| e.slot).collect();
+        let bytes = key.len() + found.len() * size_of::<u32>();
+        if bytes <= TESTED_BYTES {
             let mut kept = self.tested.0.lock().unwrap_or_else(|e| e.into_inner());
-            if kept.len() >= TESTED_KEPT {
-                kept.clear();
+            let (map, total) = &mut *kept;
+            if *total + bytes > TESTED_BYTES {
+                map.clear();
+                *total = 0;
             }
-            kept.insert(key, found.clone());
+            if map.insert(key, found.clone()).is_none() {
+                *total += bytes;
+            }
         }
         Some(found)
+    }
+
+    /// The geometry literal of a slot that [`SpatialIndex::tested`] gave.
+    pub(crate) fn slot_literal(&self, slot: u32) -> &Literal {
+        self.slots.literal(slot, &self.store)
     }
 
     /// Entries in the same coordinate space as `crs` whose bounding box intersects `envelope`.
@@ -970,6 +985,45 @@ mod tests {
 
     fn close(estimate: usize, exact: usize) -> bool {
         (estimate as f64 - exact as f64).abs() <= 0.15 * exact as f64
+    }
+
+    #[test]
+    fn a_test_against_a_constant_is_kept_as_slots_until_a_write() {
+        let store: Dataset = tripletrail_store::Store::new().into();
+        store
+            .load_quads((0..10).map(|i| geometry(i, format!("POINT({i} {i})"))))
+            .unwrap();
+        let mut index = SpatialIndex::build(&store).unwrap();
+        let near = AABB::from_corners([1.5, 1.5], [4.5, 4.5]);
+        let first = index
+            .tested("near".to_owned(), || {
+                Some(index.candidates(&Crs::Crs84, near).collect())
+            })
+            .unwrap();
+        let mut found: Vec<String> = first
+            .iter()
+            .map(|&s| index.slot_literal(s).value().to_owned())
+            .collect();
+        found.sort();
+        assert_eq!(found, ["POINT(2 2)", "POINT(3 3)", "POINT(4 4)"]);
+        // Kept: the same slots, without testing again; and counted in the index's memory.
+        let again = index
+            .tested("near".to_owned(), || panic!("tested again"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        assert!(index.tested.0.lock().unwrap().1 >= 3 * size_of::<u32>());
+        // A write drops them.
+        let added = geometry(100, "POINT(3.5 3.5)".to_owned());
+        store.insert(&added).unwrap();
+        index
+            .apply(&store, [(true, added.predicate.as_ref(), &added.object)])
+            .unwrap();
+        let after = index
+            .tested("near".to_owned(), || {
+                Some(index.candidates(&Crs::Crs84, near).collect())
+            })
+            .unwrap();
+        assert_eq!(after.len(), 4);
     }
 
     #[test]

@@ -1710,9 +1710,8 @@ impl<'a> Rewriter<'a> {
         let found = index.tested(key, || {
             let candidates: Vec<_> = index.candidates(&geom.crs, envelope).collect();
             let threads = tripletrail_store::par::cores();
-            let found: Vec<Literal> = sweep::par_map(&candidates, threads, 256, |e| {
-                (!ctx.cancelled() && plan.accepts_one(index.geom(e)))
-                    .then(|| index.literal(e).clone())
+            let found: Vec<_> = sweep::par_map(&candidates, threads, 256, |e| {
+                (!ctx.cancelled() && plan.accepts_one(index.geom(e))).then_some(*e)
             })
             .into_iter()
             .flatten()
@@ -1723,7 +1722,12 @@ impl<'a> Rewriter<'a> {
         let found = found?;
         self.stats.filters += 1;
         self.stats.candidates += found.len();
-        Some(found.as_ref().clone())
+        Some(
+            found
+                .iter()
+                .map(|&slot| index.slot_literal(slot).clone())
+                .collect(),
+        )
     }
 
     /// The geometries a join side can take: from a constant test of the same FILTER, or by
