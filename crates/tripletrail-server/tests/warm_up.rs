@@ -729,3 +729,72 @@ fn after_a_write_the_facet_index_is_brought_up_to_date_as_a_new_one_would_be_mad
     data.push_str(default);
     check(&data, "default graph");
 }
+
+/// A warm-up after a write that cannot make the new counts and facet index (out of time here;
+/// a memory limit or a failing query alike) ends the stale answers (#511): the facets are
+/// then counted on the data as it is, as a server started on it counts them, not answered
+/// from the data before the write until the next restart.
+#[test]
+fn a_warm_up_that_cannot_finish_ends_the_stale_answers() {
+    let mut trig = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..16 {
+        let (x, y) = (i % 4, i / 4);
+        let status = ["open", "closed"][i % 2];
+        trig.push_str(&format!(
+            "ex:g1 {{ ex:s{i} a ex:Station ; ex:status ex:{status} ; \
+             geo:hasGeometry [ geo:asWKT \"POINT({x}.5 {y}.5)\"^^geo:wktLiteral ] . }}\n"
+        ));
+    }
+    let added = "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:g1 { ex:s99 a ex:Station ; ex:status ex:open ; \
+                 geo:hasGeometry [ geo:asWKT \"POINT(1.2 1.2)\"^^geo:wktLiteral ] . }\n";
+    let engine = Engine::new_tripletrail();
+    engine.set_union_default_graph(true);
+    engine.load(RdfFormat::TriG, trig.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine.clone())],
+        Options {
+            threads: 2,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let warm = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    let done = handle.warm_map("kg").unwrap();
+    assert!(!done.contains("failed"), "{done}");
+    let (cold, _) = served(&format!("{trig}{added}"), false);
+    let get = |base: &str, path: &str| -> serde_json::Value {
+        serde_json::from_str(
+            &ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap()
+                .into_string()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let window = "facets?collection=Station&bbox=0.2,0.2,2.8,2.8";
+    let all = "facets/Station";
+    let before = (get(&warm, window), get(&warm, all));
+    assert!(before.0["stale"].is_null() && before.1["stale"].is_null());
+    // The write, then a warm-up with no time for anything but the collections, before any
+    // request: one would warm the map again in the background, with time to finish.
+    engine.load(RdfFormat::TriG, added.as_bytes()).unwrap();
+    handle
+        .warm_map_within("kg", std::time::Duration::ZERO)
+        .unwrap();
+    let after = (get(&warm, window), get(&warm, all));
+    assert!(after.0["stale"].is_null(), "{}", after.0);
+    assert!(after.1["stale"].is_null(), "{}", after.1);
+    assert_eq!(after.0, get(&cold, window));
+    assert_eq!(after.1, get(&cold, all));
+    assert_ne!(after.0, before.0);
+    assert_ne!(after.1, before.1);
+}

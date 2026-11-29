@@ -218,7 +218,11 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   or geometry paths reach a subject or object of a quad the writes since added or removed
   (the store remembers those of its last 64 commits of up to 65,536 quads each), and a
   computed facet (`tts:select`) only for them when it reads none of the predicates written;
-  a box is answered from the new index without `stale` as soon as it is made. On RINF's eight
+  a box is answered from the new index without `stale` as soon as it is made. When a warm-up
+  is over, done, failed or out of its time, what is kept of the data before it is dropped
+  (#511): a collection it could not count or index is then counted on the data as it is on
+  each request (slow, but current), not answered stale until the next write, and the indexes
+  of collections the shapes no longer have give their memory back. On RINF's eight
   countries, after a `PUT` of one country's graph with one triple more, a new box's facets
   are fresh within 6 s instead of 5 minutes; with 1,000 of its triples removed, within 140 s,
   as computed facets that read the predicates written are read again whole (74 s for sections
