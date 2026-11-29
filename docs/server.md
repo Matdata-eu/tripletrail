@@ -2733,6 +2733,10 @@ the Query page MatGUI's tab as `?query=…&tabTitle=…&outputFormat=…` (never
 which hold the admin token or a "view as"). Opening such a link adds the query as a tab and
 then takes it out of the address bar.
 
+The top bar has a tab per page. Tabs that don't fit the window go, last first, into a **More**
+menu at the end of the row, whose button carries the current page's name when that page is in
+it (#549). At 760 px wide and less the tabs take a row of their own that scrolls sideways.
+
 - **Datasets**: totals, every dataset and alias with its mode and readiness, and per dataset
   its statistics, back up, snapshot, detach, **Add data** and, for an alias, swap and roll
   back. **Add data** takes any files (#275): RDF loads through the Graph Store Protocol, with
