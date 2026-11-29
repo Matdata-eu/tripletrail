@@ -2582,7 +2582,7 @@ impl Engine {
             }
         };
         let view = base.clone().with_rows(filter);
-        let (query, counted) = count::rewrite(query, &view, graph, &cancelled, None);
+        let (query, counted) = count::rewrite(query, &view, graph, &cancelled, None, None);
         let (query, read) = rows::rewrite(query, &view, graph, &cancelled);
         self.view_shortcuts
             .fetch_add((counted + read) as u64, Ordering::Relaxed);
@@ -2811,7 +2811,15 @@ impl Engine {
                 let columns = |p: &NamedNode| self.spatial.ranges.column(self, p, Some(at));
                 let columns: Option<&idtree::Columns> =
                     (dataset.is_none() && graph == GraphSelector::Default).then_some(&columns);
-                query = count::rewrite(query, &snapshot, graph, &|| self.is_cancelled(), columns).0;
+                query = count::rewrite(
+                    query,
+                    &snapshot,
+                    graph,
+                    &|| self.is_cancelled(),
+                    columns,
+                    (graph == GraphSelector::All).then_some(at),
+                )
+                .0;
                 // The id executor (#11): the whole query from tables of ids, if they cover it.
                 if executor_ids() && !Hints::current().id_rewrites_off {
                     // With the tables the count pass just registered (groups read back, #185).
@@ -2821,6 +2829,8 @@ impl Engine {
                         cancelled: &|| self.is_cancelled(),
                         graph,
                         columns,
+                        // GRAPH over the union reads the graphs as they are (#437).
+                        named: (graph == GraphSelector::All).then_some(at),
                     };
                     if let Some(answer) = direct::answer(&query, &eval) {
                         self.check_cancelled()?;
@@ -3027,7 +3037,15 @@ impl Engine {
                 let columns = |p: &NamedNode| self.spatial.ranges.column(self, p, Some(at));
                 let columns: Option<&idtree::Columns> =
                     (graph == GraphSelector::Default).then_some(&columns);
-                query = count::rewrite(query, &snapshot, graph, &|| self.is_cancelled(), columns).0;
+                query = count::rewrite(
+                    query,
+                    &snapshot,
+                    graph,
+                    &|| self.is_cancelled(),
+                    columns,
+                    (graph == GraphSelector::All).then_some(at),
+                )
+                .0;
                 // Which executor answers it (#11), as run_query_scoped decides.
                 if executor_ids() && !Hints::current().id_rewrites_off {
                     let tabled = snapshot.clone().with_pending_tables();
@@ -3036,6 +3054,8 @@ impl Engine {
                         cancelled: &|| self.is_cancelled(),
                         graph,
                         columns,
+                        // GRAPH over the union reads the graphs as they are (#437).
+                        named: (graph == GraphSelector::All).then_some(at),
                     };
                     executor = Some(
                         if direct::answer(&query, &eval).is_some()

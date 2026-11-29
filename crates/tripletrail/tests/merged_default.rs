@@ -467,3 +467,55 @@ fn the_built_in_services_read_the_union_default_graph() {
           { SELECT ?id WHERE { ?id <http://example.com/from> ?x } } } }"#;
     assert_eq!(count(&engine, window), "n=\"1\"");
 }
+
+/// `GRAPH` under the union default graph is answered on ids (#437), reading each graph as it
+/// is: the union's view hides the copies of a triple held by several graphs, which would leave
+/// a graph without its own copy. The map's `graph=` filter is such a query, an `EXISTS` of a
+/// `GRAPH` on every feature, and the evaluator took 11 s for it on RINF.
+#[test]
+fn graph_patterns_under_the_union_default_graph_are_answered_on_ids() {
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::TriG, DATA.as_bytes()).unwrap();
+    engine.set_union_default_graph(true);
+    let queries = [
+        // :a :p :b is in g1 and g2: each graph has it.
+        "SELECT ?o { GRAPH :g2 { :a :p ?o } }",
+        "SELECT ?g ?o { GRAPH ?g { :a :p ?o } }",
+        "SELECT (COUNT(*) AS ?n) { GRAPH ?g { ?s ?p ?o } }",
+        "SELECT ?s (COUNT(DISTINCT ?o) AS ?n) { ?s :p ?o FILTER EXISTS { GRAPH :g2 { ?s ?q ?r } } } GROUP BY ?s",
+        // The map's filters: one graph, and several (#437).
+        "SELECT (COUNT(DISTINCT ?s) AS ?n) { ?s :p ?o FILTER EXISTS { GRAPH :g2 { ?s ?q ?r } } }",
+        "SELECT (COUNT(DISTINCT ?s) AS ?n) { ?s ?p ?o FILTER EXISTS { { GRAPH :g2 { ?s ?q ?r } } UNION { GRAPH :g3 { ?s ?q ?r } } } }",
+        "SELECT ?o (COUNT(*) AS ?n) { ?s :p ?o FILTER NOT EXISTS { GRAPH :g2 { ?s ?q ?o } } } GROUP BY ?o",
+        "SELECT (COUNT(*) AS ?n) { ?s :p ?o . GRAPH :g3 { ?x ?q ?y } }",
+    ];
+    for q in queries {
+        let on_ids = rows(&engine, &format!("#pragma tt.executor ids\n{q}"));
+        let oracle = rows(
+            &engine,
+            &format!("#pragma tt.executor spareval\n#pragma tt.id-rewrites off\n{q}"),
+        );
+        assert_eq!(on_ids, oracle, "{q}");
+        let plan = engine
+            .explain(&format!(
+                "#pragma tt.executor ids\nPREFIX : <http://example.org/>\n{q}"
+            ))
+            .unwrap();
+        // The union's view is made for a query with a part the id rewrites take (a group, a
+        // filter, MINUS, an order); the others are read by the evaluator as before.
+        let taken = q.contains("EXISTS");
+        if taken {
+            assert!(
+                plan.contains(r#""executor":"ids""#),
+                "not on ids: {q}\n{plan}"
+            );
+        }
+    }
+    assert_eq!(
+        rows(
+            &engine,
+            "#pragma tt.executor ids\nSELECT ?g ?o { GRAPH ?g { :a :p ?o } }"
+        ),
+        ["g=:g1 o=:b", "g=:g1 o=:c", "g=:g2 o=:b"]
+    );
+}
