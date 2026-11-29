@@ -43,6 +43,9 @@ approach; to work on an open issue, say so in a comment on it.
 
   After a merge, main runs everything (except for documentation alone).
 
+  CodeQL (`.github/workflows/codeql.yml`) scans actions, JavaScript/TypeScript and Python on
+  every pull request, and Rust (about 25 minutes) only on main, weekly and by hand.
+
   `tripletrail-server` denies `unwrap`, `expect` and `panic!` outside tests (#400): return an
   error instead (`crate::internal` for a 500 that should not happen). Where one truly cannot
   fail, allow it on that statement with a reason:
