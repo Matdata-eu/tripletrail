@@ -711,6 +711,7 @@ impl Follow {
 
     /// A GET of `/$/replication/{dataset}{path}` on the server of the `i`th URL.
     fn get_at(&self, agent: &ureq::Agent, i: usize, path: &str) -> Get {
+        #[allow(clippy::expect_used, reason = "add_url keeps only URLs with a slash")]
         let (base, dataset) = self.urls[i].rsplit_once('/').expect("checked by add_url");
         let request = agent.get(&format!("{base}/$/replication/{dataset}{path}"));
         match &self.token {

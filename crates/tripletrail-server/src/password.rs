@@ -12,6 +12,11 @@ use std::num::NonZeroU32;
 
 /// PBKDF2 rounds of a new hash: OWASP's advice for PBKDF2-HMAC-SHA256 (2023).
 pub const ROUNDS: u32 = 600_000;
+/// [`ROUNDS`] as the type the hash takes (it is not zero).
+const ROUNDS_NONZERO: NonZeroU32 = match NonZeroU32::new(ROUNDS) {
+    Some(n) => n,
+    None => NonZeroU32::MIN,
+};
 
 /// A stored password hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,7 +155,7 @@ pub fn hash(password: &str) -> Result<String, String> {
     Ok(hash_with(
         password,
         &salt,
-        NonZeroU32::new(ROUNDS).expect("not zero"),
+        ROUNDS_NONZERO,
     ))
 }
 
@@ -222,7 +227,7 @@ pub fn import_shiro(ini: &str) -> Result<Vec<serde_json::Value>, String> {
 pub fn decoy() -> &'static PasswordHash {
     static DECOY: std::sync::OnceLock<PasswordHash> = std::sync::OnceLock::new();
     DECOY.get_or_init(|| PasswordHash::Pbkdf2Sha256 {
-        rounds: NonZeroU32::new(ROUNDS).expect("not zero"),
+        rounds: ROUNDS_NONZERO,
         salt: vec![0; 16],
         hash: vec![0; 32],
     })

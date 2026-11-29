@@ -388,7 +388,9 @@ fn xml_tree(bytes: &[u8]) -> Result<Element, String> {
                 stack.push(element);
             }
             Event::End(_) => {
-                let element = stack.pop().expect("an open element");
+                let element = stack
+                    .pop()
+                    .ok_or_else(|| "TriX: unbalanced elements".to_owned())?;
                 stack
                     .last_mut()
                     .ok_or_else(|| "TriX: unbalanced elements".to_owned())?
@@ -399,11 +401,19 @@ fn xml_tree(bytes: &[u8]) -> Result<Element, String> {
                 let s = t
                     .xml_content(XmlVersion::Implicit1_0)
                     .map_err(|e| err(&e))?;
-                stack.last_mut().expect("the document").text.push_str(&s);
+                stack
+                    .last_mut()
+                    .ok_or_else(|| "TriX: unbalanced elements".to_owned())?
+                    .text
+                    .push_str(&s);
             }
             Event::CData(t) => {
                 let s = String::from_utf8_lossy(&t).into_owned();
-                stack.last_mut().expect("the document").text.push_str(&s);
+                stack
+                    .last_mut()
+                    .ok_or_else(|| "TriX: unbalanced elements".to_owned())?
+                    .text
+                    .push_str(&s);
             }
             Event::GeneralRef(r) => {
                 let resolved = match r.resolve_char_ref().map_err(|e| err(&e))? {
@@ -417,7 +427,7 @@ fn xml_tree(bytes: &[u8]) -> Result<Element, String> {
                 };
                 stack
                     .last_mut()
-                    .expect("the document")
+                    .ok_or_else(|| "TriX: unbalanced elements".to_owned())?
                     .text
                     .push_str(&resolved);
             }

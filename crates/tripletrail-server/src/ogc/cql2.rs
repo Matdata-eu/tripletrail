@@ -485,8 +485,8 @@ impl<'a> Text<'a> {
         while self.keyword("OR")? {
             parts.push(self.and()?);
         }
-        Ok(if parts.len() == 1 {
-            parts.pop().expect("one")
+        Ok(if let [_] = parts[..] {
+            parts.swap_remove(0)
         } else {
             Expr::Or(parts)
         })
@@ -497,8 +497,8 @@ impl<'a> Text<'a> {
         while self.keyword("AND")? {
             parts.push(self.not()?);
         }
-        Ok(if parts.len() == 1 {
-            parts.pop().expect("one")
+        Ok(if let [_] = parts[..] {
+            parts.swap_remove(0)
         } else {
             Expr::And(parts)
         })
@@ -1104,7 +1104,7 @@ impl Compiler<'_> {
                 },
                 _ => return Ok(None),
             };
-            values.push(serde_json::to_string(&text).expect("a string"));
+            values.push(crate::json_string(&text));
         }
         if values.is_empty() {
             return Ok(None);
@@ -1204,7 +1204,7 @@ impl Compiler<'_> {
                     Scalar::Casei(inner) => (self.scalar(&mut atom, inner)?.0, true),
                     other => (self.scalar(&mut atom, other)?.0, insensitive),
                 };
-                let regex = serde_json::to_string(&like_regex(pattern)).expect("a string");
+                let regex = crate::json_string(&like_regex(pattern));
                 let flags = if insensitive { ", \"i\"" } else { "" };
                 format!("REGEX(STR({subject}), {regex}{flags})")
             }
@@ -1233,17 +1233,17 @@ impl Compiler<'_> {
                 ));
             }
             Scalar::Prop(key) => (self.var(atom, key)?, Kind::Prop),
-            Scalar::Str(s) => (serde_json::to_string(s).expect("a string"), Kind::Str),
+            Scalar::Str(s) => (crate::json_string(s), Kind::Str),
             Scalar::Num(n) => (n.clone(), Kind::Num),
             Scalar::Bool(b) => (b.to_string(), Kind::Bool),
             Scalar::Timestamp(t) => (
                 format!(
                     "{}^^<{XSD_DATE_TIME}>",
-                    serde_json::to_string(t).expect("a string")
+                    crate::json_string(t)
                 ),
                 Kind::Timestamp,
             ),
-            Scalar::Date(d) => (serde_json::to_string(d).expect("a string"), Kind::Date),
+            Scalar::Date(d) => (crate::json_string(d), Kind::Date),
             Scalar::Casei(inner) => {
                 let (text, _) = self.scalar(atom, inner)?;
                 (format!("LCASE(STR({text}))"), Kind::Casei)
@@ -1395,7 +1395,9 @@ fn terms_in(values: &[String], forms: &[Form]) -> Option<Vec<String>> {
         for form in forms {
             match form {
                 Form::Iri => {
-                    let text: String = serde_json::from_str(value).expect("a JSON string");
+                    let Ok(text) = serde_json::from_str::<String>(value) else {
+                        return None;
+                    };
                     // Only an absolute IRI can be a value whose text this is.
                     if let Ok(iri) = oxigraph::model::NamedNode::new(text) {
                         terms.push(iri.to_string());

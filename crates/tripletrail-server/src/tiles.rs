@@ -989,7 +989,7 @@ fn facet_filter(
             else {
                 continue;
             };
-            let needle = serde_json::to_string(&needle.trim().to_lowercase()).expect("a string");
+            let needle = crate::json_string(&needle.trim().to_lowercase());
             sparql.push_str(&format!(
                 " FILTER EXISTS {{{} FILTER(CONTAINS(LCASE(STR(?facet{i})), {needle})) }}",
                 facet.bind("?f", &format!("?facet{i}"))
@@ -1020,7 +1020,7 @@ fn facet_filter(
         }
         let texts: Vec<String> = values
             .iter()
-            .map(|v| serde_json::to_string(v).expect("a string"))
+            .map(|v| crate::json_string(v))
             .collect();
         sparql.push_str(&format!(
             "{} FILTER(STR(?facet{i}) IN ({}))",
@@ -1324,7 +1324,9 @@ pub(crate) fn label_matches(
     let text = format!("{}*", words.join(" "));
     let has_all = |label: &str| {
         let tokens: Vec<String> = tripletrail::text::words(label).collect();
-        let (last, rest) = wanted.split_last().expect("not empty");
+        let Some((last, rest)) = wanted.split_last() else {
+            return false;
+        };
         rest.iter().all(|w| tokens.contains(w))
             && tokens.iter().any(|t| t.starts_with(last.as_str()))
     };
