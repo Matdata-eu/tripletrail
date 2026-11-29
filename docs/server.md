@@ -3947,7 +3947,8 @@ curl http://localhost:7878/kg/api/openapi.json
   in the store's order), `GET /{ds}/api/v1/{dataset}/{id}` one of them; `id` is the
   percent-encoded IRI, its slashes too. Under `tts:mostSpecificOnly` (see
   [OGC API Features](#ogc-api--features)), an instance of a more specific dataset's class is a
-  record of that dataset only, and a 404 in the others (#534). A record has `id`, `type` (the class) and a key per property shape: its
+  record of that dataset only, and a 404 in the others (#534); a `POST` or `PUT` of it to a
+  less specific dataset is a 409 that names the more specific one, and `PATCH` and `DELETE` a 404. A record has `id`, `type` (the class) and a key per property shape: its
   `tts:key`, else the predicate's local name without a leading `has` or `is`, in lower camel
   case (`id`, `type`, `truncated` and the list parameters get a `_` after them). With `sh:maxCount 1` a key
   has one value, otherwise a list. Numbers and booleans are JSON's own; an IRI whose

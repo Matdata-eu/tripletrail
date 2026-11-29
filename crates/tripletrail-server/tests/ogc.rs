@@ -3209,6 +3209,23 @@ fn a_set_files_each_instance_under_its_most_specific_collection() {
     );
     assert_eq!(get(&element_item).0, 404);
     assert_eq!(get(&element_record).0, 404);
+    // Nor written through it: POST and PUT would write onto the track's record (#534).
+    let write = |method: &str, url: &str| -> (u16, String) {
+        match ureq::request(method, url)
+            .set("Content-Type", "application/json")
+            .send_string(r#"{"id": "http://example.com/t1"}"#)
+        {
+            Ok(r) => (r.status(), r.into_string().unwrap()),
+            Err(ureq::Error::Status(code, r)) => (code, r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let (status, body) = write("POST", &format!("{base}/kg/api/v1/element"));
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("is a record of track"), "{body}");
+    assert_eq!(write("PUT", &element_record).0, 409);
+    assert_eq!(write("PATCH", &element_record).0, 404);
+    assert_eq!(write("DELETE", &element_record).0, 404);
     let all = tile(&format!("{base}/kg/tiles/all/0/0/0.mvt")).1;
     assert!(holds(&all, "http://example.com/t1") && holds(&all, "http://example.com/s1"));
     // Off again: every answer as before.
