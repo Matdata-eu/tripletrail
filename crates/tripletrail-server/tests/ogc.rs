@@ -1051,6 +1051,84 @@ fn facets_count_and_filter_the_map() {
 }
 
 #[test]
+fn the_all_tiles_take_some_collections_and_some_at_every_zoom() {
+    let dir = tripletrail_testdir::tempdir("ogc-all-tiles");
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+               @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+               ex:s1 a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(4.35 50.85)\"^^geo:wktLiteral ] .\n\
+               ex:l1 a ex:Line ; geo:hasGeometry [ geo:asWKT \"LINESTRING(4.3 50.8, 4.4 50.9)\"^^geo:wktLiteral ] .\n\
+               ex:z1 a ex:Zone ; ex:area [ geo:asWKT \"POLYGON((4 50, 5 50, 5 51, 4 51, 4 50))\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let all = |query: &str| tile(&format!("{base}/kg/tiles/all/0/0/0.mvt{query}"));
+    let whole = all("");
+    assert_eq!(whole.0, 200);
+    let has = |t: &[u8], iri: &str| holds(t, &format!("http://example.com/{iri}"));
+    assert!(has(&whole.1, "s1") && has(&whole.1, "l1") && has(&whole.1, "z1"));
+
+    // Only the collections asked for, in the map's order whatever the order asked in, and
+    // each layer as `all` has it.
+    let (status, two) = all("?collection=Zone&collection=Station");
+    assert_eq!(status, 200);
+    assert!(has(&two, "s1") && has(&two, "z1") && !has(&two, "l1"));
+    assert_eq!(
+        two,
+        all("?collection=Station&collection=Zone&collection=Station").1
+    );
+    let station = tile(&format!("{base}/kg/tiles/Station/0/0/0.mvt")).1;
+    assert_eq!(all("?collection=Station").1, station);
+    // The tile without them is still the whole one, after the cached layers.
+    assert_eq!(all(""), whole);
+
+    // A name that is no collection is a 400 that names it.
+    let refused =
+        |query: &str| match ureq::get(&format!("{base}/kg/tiles/all/0/0/0.mvt{query}")).call() {
+            Err(ureq::Error::Status(400, r)) => r.into_string().unwrap(),
+            other => panic!("expected a 400 for {query}, got {other:?}"),
+        };
+    assert!(refused("?collection=Nope").contains("Nope"));
+    assert!(refused("?allZoom=Nope").contains("Nope"));
+    assert!(refused("?collection=Line&allZoom=Station").contains("Station"));
+
+    // Stations from zoom 5 on: left out below, unless allZoom names them.
+    let shapes = |method: &str, path: &str| {
+        ureq::request(method, &format!("{base}/$/datasets/kg/shapes{path}"))
+            .set("Authorization", "Bearer t")
+    };
+    shapes("POST", "/customise").call().unwrap();
+    let file = shapes("GET", "/files/Station.ttl")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    let edited = file.replacen("tts:color", "tts:minZoom 5 ;\n    tts:color", 1);
+    shapes("PUT", "/files/Station.ttl")
+        .send_string(&edited)
+        .unwrap();
+    let low = all("").1;
+    assert!(!has(&low, "s1") && has(&low, "l1"));
+    let every = all("?allZoom=Station").1;
+    assert!(has(&every, "s1") && has(&every, "l1"));
+    assert_eq!(all("?collection=Station&allZoom=Station").1, station);
+    assert_eq!(all("?collection=Station").1, Vec::<u8>::new());
+    // One request's allZoom is not another's: the tile without it leaves them out again.
+    assert_eq!(all("").1, low);
+}
+
+#[test]
 fn tiles_follow_the_shapes() {
     let dir = tripletrail_testdir::tempdir("ogc-shapes");
     let ttl = "@prefix ex: <http://example.com/> .\n\

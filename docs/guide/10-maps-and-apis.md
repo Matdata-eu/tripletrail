@@ -627,6 +627,25 @@ curl -s -o tile.mvt -w '%{http_code} %{content_type}\n' http://localhost:7878/ds
 200 application/vnd.mapbox-vector-tile
 ```
 
+An application that draws only some classes asks for them with `collection`, repeated for
+several, and gets only those layers. `allZoom` draws a class at every zoom, even below the
+`tts:minZoom` its shape gives it. Each name has to be a collection, and an `allZoom` one of
+those asked for (or any when none are), or the answer is `400`. The layers of the whole tile,
+then those of a tile of the stations alone:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/tiles/all/8/131/86.mvt | grep -ao 'Section\|Station' | sort -u
+curl -s 'http://localhost:7878/ds/tiles/all/8/131/86.mvt?collection=Station' | grep -ao 'Section\|Station' | sort -u
+```
+
+<!-- test: output -->
+```text
+Section
+Station
+Station
+```
+
 Tiles of a whole country or continent stay small. Below zoom 8, a layer with more than 1,000
 features in a tile is drawn coarser (512 units a side instead of 4,096), and one feature
 remains where several fall on the same position. Each feature names its resource in the
