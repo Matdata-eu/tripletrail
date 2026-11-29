@@ -1859,6 +1859,76 @@ fn facet_counts(
     // Computed facets whose failure is remembered for this data version (`FAILED`): counted
     // again, they fail again at once, so counts with only such failures are kept (#476).
     let remembered = std::sync::atomic::AtomicUsize::new(0);
+    // A facet answered without a query: none kept, or counted in the collection's facet index
+    // (#483). Most of a box's facets are, and they are then answered on the request's own thread:
+    // a thread per facet cost about 1 ms a collection, 33 ms for RINF Atlas's 31 (#490).
+    let answered = |facet: &Facet, other: &Filter| -> Option<serde_json::Value> {
+        // A facet the filters do not name counts over the kept features.
+        let over_kept = other.signature == all.signature && kept.is_some();
+        if over_kept
+            && kept_values.is_none()
+            && all.color_key.as_deref() != Some(facet.key.as_str())
+        {
+            let mut out = if facet.range {
+                json!({ "key": facet.key, "title": facet.title, "range": true,
+                        "min": null, "max": null, "count": 0 })
+            } else {
+                json!({ "key": facet.key, "title": facet.title, "values": [], "more": false })
+            };
+            if facet.range
+                && let Some(unit) = &facet.unit
+            {
+                out["unit"] = unit.clone().into();
+            }
+            if facet.range && !facet.classes.is_empty() {
+                out["classes"] = facet
+                    .classes
+                    .iter()
+                    .map(|(up_to, label)| json!({ "upTo": up_to, "label": label }))
+                    .collect();
+            }
+            if let Some(n) = facet.color_by {
+                out["colorBy"] = n.into();
+            }
+            return Some(out);
+        }
+        // Counted in the collection's facet index (#483), over the features the filters keep,
+        // when no filter of its own leaves out others.
+        if other.signature == all.signature
+            && all.color_key.as_deref() != Some(facet.key.as_str())
+            && let (Some(index), Some(positions)) = (&index, &positions)
+        {
+            if facet.range {
+                if let Some(span) = index.span(&facet.key, positions) {
+                    let mut out = json!({
+                        "key": facet.key,
+                        "title": facet.title,
+                        "range": true,
+                        "min": span.min,
+                        "max": span.max,
+                        "count": span.count,
+                    });
+                    if let Some(unit) = &facet.unit {
+                        out["unit"] = unit.clone().into();
+                    }
+                    if let Some(n) = facet.color_by {
+                        out["colorBy"] = n.into();
+                    }
+                    if !facet.classes.is_empty() {
+                        out["classes"] = facet
+                            .classes
+                            .iter()
+                            .map(|(up_to, label)| json!({ "upTo": up_to, "label": label }))
+                            .collect();
+                    }
+                    return Some(out);
+                }
+            } else if let Some(counted) = index.values(&facet.key, positions, FACET_VALUES + 1) {
+                return Some(values_out(facet, &counted.values));
+            }
+        }
+        None
+    };
     let one = |facet: &Facet| -> Result<serde_json::Value, HttpError> {
         if facet.text {
             // Searched, not counted: its values are too many to list.
@@ -1902,67 +1972,8 @@ fn facet_counts(
         };
         // A facet the filters do not name counts over the kept features.
         let over_kept = other.signature == all.signature && kept.is_some();
-        if over_kept
-            && kept_values.is_none()
-            && all.color_key.as_deref() != Some(facet.key.as_str())
-        {
-            let mut out = if facet.range {
-                json!({ "key": facet.key, "title": facet.title, "range": true,
-                        "min": null, "max": null, "count": 0 })
-            } else {
-                json!({ "key": facet.key, "title": facet.title, "values": [], "more": false })
-            };
-            if facet.range
-                && let Some(unit) = &facet.unit
-            {
-                out["unit"] = unit.clone().into();
-            }
-            if facet.range && !facet.classes.is_empty() {
-                out["classes"] = facet
-                    .classes
-                    .iter()
-                    .map(|(up_to, label)| json!({ "upTo": up_to, "label": label }))
-                    .collect();
-            }
-            if let Some(n) = facet.color_by {
-                out["colorBy"] = n.into();
-            }
+        if let Some(out) = answered(facet, &other) {
             return Ok(out);
-        }
-        // Counted in the collection's facet index (#483), over the features the filters keep,
-        // when no filter of its own leaves out others.
-        if other.signature == all.signature
-            && all.color_key.as_deref() != Some(facet.key.as_str())
-            && let (Some(index), Some(positions)) = (&index, &positions)
-        {
-            if facet.range {
-                if let Some(span) = index.span(&facet.key, positions) {
-                    let mut out = json!({
-                        "key": facet.key,
-                        "title": facet.title,
-                        "range": true,
-                        "min": span.min,
-                        "max": span.max,
-                        "count": span.count,
-                    });
-                    if let Some(unit) = &facet.unit {
-                        out["unit"] = unit.clone().into();
-                    }
-                    if let Some(n) = facet.color_by {
-                        out["colorBy"] = n.into();
-                    }
-                    if !facet.classes.is_empty() {
-                        out["classes"] = facet
-                            .classes
-                            .iter()
-                            .map(|(up_to, label)| json!({ "upTo": up_to, "label": label }))
-                            .collect();
-                    }
-                    return Ok(out);
-                }
-            } else if let Some(counted) = index.values(&facet.key, positions, FACET_VALUES + 1) {
-                return Ok(values_out(facet, &counted.values));
-            }
         }
         let facet_where = match &kept_values {
             Some(values) if over_kept => facet_last(facet, values, ""),
@@ -2047,9 +2058,41 @@ fn facet_counts(
     // A query per facet, on as many threads as tiles use: a collection of RINF's running
     // tracks has over 40 facets.
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let slots: Vec<Mutex<Option<Result<serde_json::Value, HttpError>>>> =
+    let mut slots: Vec<Mutex<Option<Result<serde_json::Value, HttpError>>>> =
         collection.facets.iter().map(|_| Mutex::new(None)).collect();
-    let workers = collection.facets.len().clamp(1, PARALLEL);
+    let mut pending = Vec::with_capacity(slots.len());
+    for (i, facet) in collection.facets.iter().enumerate() {
+        let quick = if facet.text {
+            None
+        } else {
+            match facet_filter(collection, params, true, Some(&facet.key), &scope) {
+                Err(e) => Some(Err(e)),
+                // A computed facet's remembered failure is answered by `one`.
+                Ok(other)
+                    if facet.select.is_some()
+                        && version.is_some_and(|v| {
+                            FAILED
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .contains_key(&(
+                                    entry.id,
+                                    view.fingerprint(),
+                                    v,
+                                    format!("{}\n{}\n{}", collection.id, facet.key, other.sparql),
+                                ))
+                        }) =>
+                {
+                    None
+                }
+                Ok(other) => answered(facet, &other).map(Ok),
+            }
+        };
+        match quick {
+            Some(result) => *slots[i].get_mut().unwrap_or_else(|e| e.into_inner()) = Some(result),
+            None => pending.push(i),
+        }
+    }
+    let workers = pending.len().min(PARALLEL);
     let apart = std::thread::scope(|scope| {
         let apart = unlocated_apart
             .as_deref()
@@ -2057,8 +2100,11 @@ fn facet_counts(
         for _ in 0..workers {
             scope.spawn(|| {
                 loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(facet) = collection.facets.get(i) else {
+                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((i, facet)) = pending
+                        .get(at)
+                        .and_then(|&i| collection.facets.get(i).map(|f| (i, f)))
+                    else {
                         break;
                     };
                     let result = match one(facet) {
@@ -2077,10 +2123,7 @@ fn facet_counts(
                     *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
                     if failed {
                         // The others stop at their next facet.
-                        next.store(
-                            collection.facets.len(),
-                            std::sync::atomic::Ordering::Relaxed,
-                        );
+                        next.store(pending.len(), std::sync::atomic::Ordering::Relaxed);
                         break;
                     }
                 }
