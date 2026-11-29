@@ -8,6 +8,8 @@
 version: 2
 updates:
   - package-ecosystem: cargo
+    # Wait a week before taking a new release, so a compromised one is caught first.
+    cooldown: { default-days: 7 }
     directory: /
     schedule: { interval: weekly, day: monday, time: "05:00", timezone: Europe/Brussels }
     open-pull-requests-limit: 5
@@ -25,6 +27,8 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: npm
+    # Wait a week before taking a new release, so a compromised one is caught first.
+    cooldown: { default-days: 7 }
     directories: [/clients/js, /crates/tripletrail-server/ui-tests]
     schedule: { interval: weekly, day: monday, time: "05:00", timezone: Europe/Brussels }
     open-pull-requests-limit: 3
@@ -34,6 +38,8 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: github-actions
+    # Wait a week before taking a new release, so a compromised one is caught first.
+    cooldown: { default-days: 7 }
     directory: /
     schedule: { interval: monthly }
     commit-message: { prefix: "ci(deps)" }
@@ -42,6 +48,8 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: docker
+    # Wait a week before taking a new release, so a compromised one is caught first.
+    cooldown: { default-days: 7 }
     directory: /
     schedule: { interval: monthly }
     commit-message: { prefix: "build(deps)" }
