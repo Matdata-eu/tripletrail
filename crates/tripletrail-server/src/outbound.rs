@@ -7,11 +7,19 @@
 //! targets through an HTTP CONNECT tunnel, with Basic credentials when the proxy URL or
 //! `--outbound-proxy-password(-file)` has them, except for the hosts of the bypass list.
 //!
+//! A SOCKS5 proxy (`socks5://`, or `socks5h://` to let the proxy resolve host names) takes the
+//! place of the CONNECT tunnel, with a user name and password when the URL has them (#433).
+//!
+//! `--outbound-ca FILE|DIR` adds CA certificates to the roots those agents trust, Mozilla's
+//! (webpki), as a TLS-inspecting proxy needs; `--outbound-ca-system` adds the operating system's
+//! trust store. Without either, the roots are Mozilla's alone, as before (#433).
+//!
 //! The bypass list is matched here, before ureq picks the connection, since ureq's own
 //! `NO_PROXY` matching knows neither CIDR ranges nor ports: a request to a host on the list
 //! gets a request-level configuration without the proxy.
 
 use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
 use tripletrail::geo::sync::RwLockUnpoisoned;
@@ -85,15 +93,20 @@ impl Outbound {
                 .parse()
                 .map_err(|_| format!("--outbound-proxy: {} is not a URL", redact(&url)))?;
         }
-        match uri.scheme_str() {
-            Some("http" | "https") => {}
+        let protocol = match uri.scheme_str() {
+            Some("http") => ureq::ProxyProtocol::Http,
+            Some("https") => ureq::ProxyProtocol::Https,
+            // socks5h:// lets the proxy resolve the host name; socks5:// resolves it here.
+            Some("socks5") => ureq::ProxyProtocol::Socks5,
+            Some("socks5h") => ureq::ProxyProtocol::Socks5h,
             _ => {
                 return Err(format!(
-                    "--outbound-proxy: {} is not an http:// or https:// proxy URL",
+                    "--outbound-proxy: {} is not an http://, https://, socks5:// or socks5h:// \
+                     proxy URL",
                     redact(&url)
                 ));
             }
-        }
+        };
         let authority = uri
             .authority()
             .ok_or_else(|| format!("--outbound-proxy: {} names no host", redact(&url)))?;
@@ -113,11 +126,6 @@ impl Outbound {
             );
         }
         let scheme = uri.scheme_str().unwrap_or("http");
-        let protocol = if scheme == "https" {
-            ureq::ProxyProtocol::Https
-        } else {
-            ureq::ProxyProtocol::Http
-        };
         let mut builder = ureq::Proxy::builder(protocol).host(authority.host());
         if let Some(port) = authority.port_u16() {
             builder = builder.port(port);
@@ -340,6 +348,186 @@ fn in_net(ip: IpAddr, net: IpAddr, bits: u8) -> bool {
     }
 }
 
+/// What `--outbound-ca` and `--outbound-ca-system` say.
+#[derive(Clone, Debug, Default)]
+pub struct TrustOptions {
+    /// PEM or DER files of CA certificates, or directories of them.
+    pub ca: Vec<PathBuf>,
+    /// Also trust the operating system's trust store.
+    pub system: bool,
+}
+
+/// The root certificates of every outbound call, when they are more than Mozilla's.
+#[derive(Clone)]
+pub struct Roots {
+    certs: Arc<Vec<ureq::tls::Certificate<'static>>>,
+    mozilla: usize,
+    system: usize,
+    files: Vec<(PathBuf, usize)>,
+}
+
+impl std::fmt::Debug for Roots {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Roots")
+            .field("mozilla", &self.mozilla)
+            .field("system", &self.system)
+            .field("files", &self.files)
+            .finish()
+    }
+}
+
+/// The files a `--outbound-ca` path stands for: itself, or a directory's `.pem`, `.crt`,
+/// `.cer` and `.der` files in name order.
+fn ca_files(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let shown = path.display();
+    let meta = std::fs::metadata(path).map_err(|e| format!("--outbound-ca {shown}: {e}"))?;
+    if !meta.is_dir() {
+        return Ok(vec![path.to_owned()]);
+    }
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(path).map_err(|e| format!("--outbound-ca {shown}: {e}"))? {
+        let file = entry
+            .map_err(|e| format!("--outbound-ca {shown}: {e}"))?
+            .path();
+        let ext = file
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        if file.is_file() && matches!(ext.as_deref(), Some("pem" | "crt" | "cer" | "der")) {
+            files.push(file);
+        }
+    }
+    if files.is_empty() {
+        return Err(format!(
+            "--outbound-ca {shown}: the directory has no .pem, .crt, .cer or .der file"
+        ));
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// The CA certificates of one file, PEM (any number) or DER (one), each checked as webpki
+/// checks a root: an error names the setting, the file and the certificate.
+fn ca_certs(file: &Path) -> Result<Vec<ureq::tls::Certificate<'static>>, String> {
+    let shown = file.display();
+    let bytes = std::fs::read(file).map_err(|e| format!("--outbound-ca {shown}: {e}"))?;
+    let pem = bytes.trim_ascii_start().starts_with(b"-----BEGIN");
+    let certs: Vec<ureq::tls::Certificate<'static>> = if pem {
+        let mut certs = Vec::new();
+        for item in ureq::tls::parse_pem(&bytes) {
+            match item {
+                Ok(ureq::tls::PemItem::Certificate(c)) => certs.push(c),
+                Ok(_) => {}
+                Err(e) => return Err(format!("--outbound-ca {shown}: not readable as PEM: {e}")),
+            }
+        }
+        certs
+    } else {
+        vec![ureq::tls::Certificate::from_der(&bytes).to_owned()]
+    };
+    if certs.is_empty() {
+        return Err(format!(
+            "--outbound-ca {shown}: no certificate in it (a PEM file needs \
+             -----BEGIN CERTIFICATE-----)"
+        ));
+    }
+    for (i, cert) in certs.iter().enumerate() {
+        let mut store = rustls::RootCertStore::empty();
+        if let Err(e) = store.add(rustls::pki_types::CertificateDer::from(cert.der().to_vec())) {
+            let which = if certs.len() > 1 {
+                format!("certificate {} of {}", i + 1, certs.len())
+            } else {
+                "the certificate".to_owned()
+            };
+            return Err(format!(
+                "--outbound-ca {shown}: {which} is not a CA certificate webpki accepts: {e}"
+            ));
+        }
+    }
+    Ok(certs)
+}
+
+impl Roots {
+    /// The roots of `options`: Mozilla's, then the operating system's with `system`, then the
+    /// certificates of each `ca` path. `None` when there is nothing to add.
+    pub fn from_options(options: &TrustOptions) -> Result<Option<Self>, String> {
+        if options.ca.is_empty() && !options.system {
+            return Ok(None);
+        }
+        let mut certs: Vec<ureq::tls::Certificate<'static>> =
+            webpki_root_certs::TLS_SERVER_ROOT_CERTS
+                .iter()
+                .map(|c| ureq::tls::Certificate::from_der(c.as_ref()))
+                .collect();
+        let mozilla = certs.len();
+        let mut system = 0;
+        if options.system {
+            let found = rustls_native_certs::load_native_certs();
+            if found.certs.is_empty() {
+                let why = found
+                    .errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                return Err(format!(
+                    "--outbound-ca-system: no certificate found in the operating system's trust \
+                     store{}",
+                    if why.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({why})")
+                    }
+                ));
+            }
+            for cert in found.certs {
+                // The store's own oddities are skipped, as rustls skips them.
+                let mut store = rustls::RootCertStore::empty();
+                if store.add(cert.clone()).is_ok() {
+                    certs.push(ureq::tls::Certificate::from_der(cert.as_ref()).to_owned());
+                    system += 1;
+                }
+            }
+        }
+        let mut files = Vec::new();
+        for path in &options.ca {
+            for file in ca_files(path)? {
+                let found = ca_certs(&file)?;
+                files.push((file, found.len()));
+                certs.extend(found);
+            }
+        }
+        Ok(Some(Self {
+            certs: Arc::new(certs),
+            mozilla,
+            system,
+            files,
+        }))
+    }
+
+    /// The start-up log line: how many roots, from where.
+    pub fn log_line(&self) -> String {
+        let mut parts = vec![format!("{} from Mozilla", self.mozilla)];
+        if self.system > 0 {
+            parts.push(format!("{} from the system trust store", self.system));
+        }
+        for (file, n) in &self.files {
+            parts.push(format!("{n} from {}", file.display()));
+        }
+        format!(
+            "outbound TLS roots: {} (single sign-on, OTLP, replication, shapes git and reviews)",
+            parts.join(", ")
+        )
+    }
+}
+
+static ROOTS: RwLock<Option<Arc<Vec<ureq::tls::Certificate<'static>>>>> = RwLock::new(None);
+
+/// Makes every agent built from now on trust `roots` (or Mozilla's roots alone with `None`).
+pub fn install_roots(roots: Option<Roots>) {
+    *ROOTS.write_unpoisoned() = roots.map(|r| r.certs);
+}
+
 static ACTIVE: RwLock<Option<Arc<Outbound>>> = RwLock::new(None);
 
 /// Makes every agent built from now on use `outbound` (or connect directly with `None`).
@@ -357,6 +545,14 @@ pub fn active() -> Option<Arc<Outbound>> {
 pub(crate) fn apply(
     config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
 ) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    let config = match ROOTS.read_unpoisoned().clone() {
+        Some(certs) => config.tls_config(
+            ureq::tls::TlsConfig::builder()
+                .root_certs(ureq::tls::RootCerts::Specific(certs))
+                .build(),
+        ),
+        None => config,
+    };
     let Some(outbound) = active() else {
         return config.proxy(None);
     };
@@ -525,7 +721,7 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("user name"), "{err}");
         let err = Outbound::from_options(
-            &options(Some("socks5://bob:hunter2@proxy:1080"), None),
+            &options(Some("socks4://bob:hunter2@proxy:1080"), None),
             env(&[]),
         )
         .unwrap_err();
@@ -659,8 +855,12 @@ mod tests {
     /// tunnel through the proxy with Basic credentials, a clear error for a 407 and for a
     /// proxy that is down, and direct for the bypass list. One test, since the setting is
     /// global to the process.
+    /// The proxy and the roots are global to the process: one test at a time changes them.
+    static GLOBAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn agents_go_through_the_proxy_only_when_set() {
+        let _one = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
         let (port, seen) = fake_proxy(Some("YWxpY2U6czNjcmV0")); // alice:s3cret
         let proxy_url = |userinfo: &str| format!("http://{userinfo}127.0.0.1:{port}");
         let set = |url: String, no_proxy: Option<&str>| {
@@ -718,6 +918,271 @@ mod tests {
             err.contains(&format!("outbound proxy http://127.0.0.1:{closed}")),
             "{err}"
         );
+        install(None);
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/tls-fixtures")
+            .join(name)
+    }
+
+    /// A TLS-inspecting proxy on a local port: it answers CONNECT, then ends the tunnel's TLS
+    /// itself with a certificate for sso.example.test from its own CA, proxy-ca.pem (as such a proxy re-signs every site) and
+    /// answers the request in it.
+    fn intercepting_proxy() -> u16 {
+        use rustls::pki_types::pem::PemObject;
+        use std::io::{BufRead, BufReader, Read, Write};
+        let certs: Vec<_> =
+            rustls::pki_types::CertificateDer::pem_file_iter(fixture("proxy-site.pem"))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+        let key =
+            rustls::pki_types::PrivateKeyDer::from_pem_file(fixture("proxy-site.key")).unwrap();
+        let config = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap(),
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let config = config.clone();
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                    }
+                    let mut out = stream;
+                    if out
+                        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let mut conn = rustls::ServerConnection::new(config).unwrap();
+                    let mut tls = rustls::Stream::new(&mut conn, &mut out);
+                    let mut buf = [0u8; 4096];
+                    let mut seen = Vec::new();
+                    while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match tls.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => seen.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let _ = tls.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\ninspected",
+                    );
+                    let _ = tls.flush();
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                });
+            }
+        });
+        port
+    }
+
+    /// `--outbound-ca`: through a TLS-inspecting proxy, HTTPS fails on Mozilla's roots alone
+    /// and works with the proxy's CA added; a directory works as the file does, and a file
+    /// without a usable CA certificate is an error that names the setting and the file.
+    #[test]
+    fn extra_cas_let_https_through_an_inspecting_proxy() {
+        let _one = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+        let port = intercepting_proxy();
+        install(
+            Outbound::from_options(
+                &options(Some(&format!("http://127.0.0.1:{port}")), None),
+                env(&[]),
+            )
+            .unwrap(),
+        );
+        install_roots(None);
+        let err = get("https://sso.example.test/").unwrap_err();
+        assert!(err.contains("UnknownIssuer"), "{err}");
+        let roots = |ca: Vec<PathBuf>| Roots::from_options(&TrustOptions { ca, system: false });
+        let with_file = roots(vec![fixture("proxy-ca.pem")]).unwrap().unwrap();
+        assert!(
+            with_file.log_line().contains("1 from "),
+            "{}",
+            with_file.log_line()
+        );
+        assert!(with_file.mozilla > 100);
+        install_roots(Some(with_file));
+        assert_eq!(get("https://sso.example.test/").unwrap(), "inspected");
+        // Another CA does not do.
+        install_roots(Some(roots(vec![fixture("ca2.pem")]).unwrap().unwrap()));
+        let err = get("https://sso.example.test/").unwrap_err();
+        assert!(err.contains("UnknownIssuer"), "{err}");
+        // A directory: each .pem, .crt, .cer and .der file in it.
+        let dir = tripletrail_testdir::tempdir("outbound-ca");
+        std::fs::copy(fixture("proxy-ca.pem"), dir.path().join("corp.crt")).unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "not a certificate").unwrap();
+        let from_dir = roots(vec![dir.path().to_owned()]).unwrap().unwrap();
+        assert_eq!(from_dir.files.len(), 1);
+        install_roots(Some(from_dir));
+        assert_eq!(get("https://sso.example.test/").unwrap(), "inspected");
+        install_roots(None);
+        install(None);
+        // Errors name the setting and the file.
+        let bad = dir.path().join("bad.pem");
+        std::fs::write(
+            &bad,
+            "-----BEGIN CERTIFICATE-----\nTUlJQm9ndXM=\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let err = roots(vec![bad.clone()]).unwrap_err();
+        assert!(
+            err.starts_with("--outbound-ca ")
+                && err.contains(&bad.display().to_string())
+                && err.contains("BadEncoding"),
+            "{err}"
+        );
+        let err = roots(vec![dir.path().join("notes.txt")]).unwrap_err();
+        assert!(err.contains("BadEncoding"), "{err}");
+        let empty = dir.path().join("empty.pem");
+        std::fs::write(
+            &empty,
+            "-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        let err = roots(vec![empty]).unwrap_err();
+        assert!(err.contains("no certificate"), "{err}");
+        let err = roots(vec![dir.path().join("missing.pem")]).unwrap_err();
+        assert!(err.contains("missing.pem"), "{err}");
+        assert!(roots(Vec::new()).unwrap().is_none());
+        // The operating system's store, beside Mozilla's (the CI runners and this image have one).
+        let system = Roots::from_options(&TrustOptions {
+            ca: Vec::new(),
+            system: true,
+        })
+        .unwrap()
+        .unwrap();
+        assert!(system.system > 0, "{system:?}");
+        assert!(system.log_line().contains("from the system trust store"));
+    }
+
+    /// A SOCKS5 proxy on a local port, without authentication or with `user`/`pass`: it
+    /// records the address each CONNECT asks for (a name with socks5h, an IP address with
+    /// socks5) and then plays the target server.
+    fn socks5_proxy(
+        credentials: Option<(&'static str, &'static str)>,
+    ) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut head = [0u8; 2];
+                if s.read_exact(&mut head).is_err() || head[0] != 5 {
+                    continue;
+                }
+                let mut methods = vec![0u8; usize::from(head[1])];
+                s.read_exact(&mut methods).unwrap();
+                if let Some((user, pass)) = credentials {
+                    if !methods.contains(&2) {
+                        let _ = s.write_all(&[5, 0xff]);
+                        continue;
+                    }
+                    s.write_all(&[5, 2]).unwrap();
+                    let mut ver_len = [0u8; 2];
+                    s.read_exact(&mut ver_len).unwrap();
+                    let mut u = vec![0u8; usize::from(ver_len[1])];
+                    s.read_exact(&mut u).unwrap();
+                    let mut plen = [0u8; 1];
+                    s.read_exact(&mut plen).unwrap();
+                    let mut p = vec![0u8; usize::from(plen[0])];
+                    s.read_exact(&mut p).unwrap();
+                    let ok = u == user.as_bytes() && p == pass.as_bytes();
+                    s.write_all(&[1, if ok { 0 } else { 1 }]).unwrap();
+                    if !ok {
+                        continue;
+                    }
+                } else {
+                    s.write_all(&[5, 0]).unwrap();
+                }
+                let mut req = [0u8; 4];
+                s.read_exact(&mut req).unwrap();
+                let target = match req[3] {
+                    1 => {
+                        let mut a = [0u8; 4];
+                        s.read_exact(&mut a).unwrap();
+                        std::net::Ipv4Addr::from(a).to_string()
+                    }
+                    3 => {
+                        let mut len = [0u8; 1];
+                        s.read_exact(&mut len).unwrap();
+                        let mut name = vec![0u8; usize::from(len[0])];
+                        s.read_exact(&mut name).unwrap();
+                        String::from_utf8(name).unwrap()
+                    }
+                    _ => {
+                        let mut a = [0u8; 16];
+                        s.read_exact(&mut a).unwrap();
+                        std::net::Ipv6Addr::from(a).to_string()
+                    }
+                };
+                let mut p = [0u8; 2];
+                s.read_exact(&mut p).unwrap();
+                log.lock()
+                    .unwrap()
+                    .push(format!("{target}:{}", u16::from_be_bytes(p)));
+                s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+                let mut reader = BufReader::new(s.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nsocks",
+                );
+            }
+        });
+        (port, seen)
+    }
+
+    /// `socks5h://` hands the proxy the host name, `socks5://` the address resolved here, and
+    /// a user name and password in the URL authenticate (RFC 1929).
+    #[test]
+    fn agents_go_through_a_socks5_proxy() {
+        let _one = GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+        let (port, seen) = socks5_proxy(None);
+        let set = |url: String| {
+            install(Outbound::from_options(&options(Some(&url), None), env(&[])).unwrap())
+        };
+        set(format!("socks5h://127.0.0.1:{port}"));
+        assert_eq!(get("http://sso.example.test/x").unwrap(), "socks");
+        assert_eq!(seen.lock().unwrap().last().unwrap(), "sso.example.test:80");
+        set(format!("socks5://127.0.0.1:{port}"));
+        assert_eq!(
+            active().unwrap().shown(),
+            format!("socks5://127.0.0.1:{port}")
+        );
+        assert_eq!(get("http://10.9.8.7:81/").unwrap(), "socks");
+        assert_eq!(seen.lock().unwrap().last().unwrap(), "10.9.8.7:81");
+        let (port, seen) = socks5_proxy(Some(("alice", "s3cret")));
+        set(format!("socks5h://alice:s3cret@127.0.0.1:{port}"));
+        assert_eq!(get("http://sso.example.test:8080/").unwrap(), "socks");
+        assert_eq!(
+            seen.lock().unwrap().last().unwrap(),
+            "sso.example.test:8080"
+        );
+        set(format!("socks5h://alice:wrong@127.0.0.1:{port}"));
+        let err = get("http://sso.example.test/").unwrap_err();
+        assert!(!err.contains("wrong"), "{err}");
         install(None);
     }
 }

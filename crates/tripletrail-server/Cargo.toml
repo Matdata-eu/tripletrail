@@ -40,7 +40,12 @@ gix = { version = "0.90", default-features = false, features = ["sha1", "blockin
 # Only to turn on gix's HTTP transport, which `shapes_git` drives with ureq.
 gix-transport = { version = "0.62", features = ["http-client"], optional = true }
 # ureq 3 under another name, so that the tests keep their ureq 2 client (dev-dependencies).
-ureq3 = { package = "ureq", version = "3", optional = true }
+ureq3 = { package = "ureq", version = "3", features = ["socks-proxy"], optional = true }
+# Mozilla's roots as certificates, to add `--outbound-ca` to them (#433); the same list as
+# webpki-roots, which ureq uses, in the form ureq's root certificates take.
+webpki-root-certs = { version = "1", optional = true }
+# The operating system's trust store, for `--outbound-ca-system` (#433).
+rustls-native-certs = { version = "0.8", optional = true }
 tar = { version = "0.4.46", optional = true }
 
 [target.'cfg(unix)'.dependencies]
@@ -69,11 +74,14 @@ postgres = ["tripletrail-rml/postgres"]
 # SERVICE to remote SPARQL endpoints (`--service-allow`).
 remote-service = ["tripletrail/remote-service"]
 # Shapes pulled from a git repository (`…/shapes/git`), with gix.
-git = ["dep:gix", "dep:gix-transport", "dep:ureq3"]
+git = ["dep:gix", "dep:gix-transport", "outbound"]
 # OpenTelemetry traces sent to an OTLP collector (`--otlp-endpoint`, #220).
-otel = ["dep:ureq3"]
+otel = ["outbound"]
 # Read replicas (`--follow`) and the leader's `/$/replication/` endpoints (#217).
-replication = ["dep:ureq3", "dep:tar"]
+replication = ["outbound", "dep:tar"]
+# The server's own outbound HTTP(S) client: proxies (`--outbound-proxy`, SOCKS5 too) and trusted
+# roots (`--outbound-ca`), for the features above that call out (#141, #433).
+outbound = ["dep:ureq3", "dep:rustls", "dep:webpki-root-certs", "dep:rustls-native-certs"]
 # On-disk datasets (`--location`).
 rocksdb = ["oxigraph/rocksdb"]
 

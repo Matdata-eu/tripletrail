@@ -510,6 +510,43 @@ tripletrail serve --outbound-proxy http://proxy.corp.example:8080 --outbound-no-
 --outbound-no-proxy: 10.0.0.0/33 is not a host, domain, IP address or CIDR range
 ```
 
+A SOCKS5 proxy works the same way: `socks5h://` hands the proxy the host name to resolve,
+`socks5://` resolves it on the server first, and a user name and password in the URL sign in:
+
+<!-- test: run -->
+```sh
+timeout 2 tripletrail serve --bind 127.0.0.1:0 --outbound-proxy socks5h://proxy.corp.example:1080 || true
+```
+
+<!-- test: output contains -->
+```text
+outbound proxy: socks5h://proxy.corp.example:1080
+```
+
+A TLS-inspecting proxy opens the HTTPS it passes on and signs every site again with its own
+CA, which TripleTrail does not trust: calls fail with `UnknownIssuer`. Add that CA with
+`--outbound-ca`, as a PEM or DER file or a directory of them, beside Mozilla's roots, which stay
+trusted; `--outbound-ca-system` adds the operating system's trust store too. The log says
+where the roots come from, for example `outbound TLS roots: 112 from Mozilla, 1 from
+corp-ca.pem`. A file that is not a CA certificate stops the server at start, with the file named:
+
+<!-- test: file corp-ca.pem -->
+```text
+-----BEGIN CERTIFICATE-----
+TUlJQm9ndXM=
+-----END CERTIFICATE-----
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail serve --outbound-proxy http://proxy.corp.example:8080 --outbound-ca corp-ca.pem
+```
+
+<!-- test: output contains -->
+```text
+--outbound-ca corp-ca.pem: the certificate is not a CA certificate webpki accepts
+```
+
 When the proxy cannot be reached, refuses the tunnel or asks for credentials (407), the error
 names the proxy and the host that was asked for. A proxy that needs NTLM or Kerberos, or a
 proxy auto-config (PAC) file, is not supported: run a local helper such as

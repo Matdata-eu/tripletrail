@@ -7,7 +7,7 @@ all-features = true
 [licenses]
 version = 2
 confidence-threshold = 0.9
-# The Python binding uses licenses (CDLA-Permissive-2.0) the workspace does not.
+# Not every allowed license is used by both lock files (the workspace and the Python binding).
 unused-allowed-license = "allow"
 # Permissive licenses, plus MPL-2.0 (file-level copyleft: fine to use, but changes to
 # MPL-licensed files must be published). No GPL, LGPL or AGPL: TripleTrail ships as a single
