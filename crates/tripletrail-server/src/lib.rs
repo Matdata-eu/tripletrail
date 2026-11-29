@@ -44,6 +44,7 @@ mod dcat;
 mod describe_view;
 pub mod examples;
 mod facet_index;
+mod facet_reach;
 pub mod fuseki_config;
 mod geometry_ways;
 mod id_results;

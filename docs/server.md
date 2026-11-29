@@ -214,21 +214,24 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (on RINF's eight countries, after a `PUT` of one country's graph: 12 to 37 ms for the
   facets of all 31 collections in a new box, instead of 0.8 to 4 s for the 5 minutes of the
   warm-up). The warm-up after a write first brings each index up to date from the one before
-  it (#508), before it makes the collections again: it re-reads only the features whose facet
-  or geometry paths reach a subject or object of a quad the writes since added or removed
-  (the store remembers those of its last 64 commits of up to 65,536 quads each), and a
-  computed facet (`tts:select`) only for them when it reads none of the predicates written;
-  a box is answered from the new index without `stale` as soon as it is made. When a warm-up
+  it (#508), before it makes the collections again. The store remembers the quads its last
+  64 commits of up to 65,536 quads each added or removed. The warm-up follows each facet's
+  pattern, a computed one (`tts:select`) and its `EXISTS` included, and the geometry's ways
+  from the feature, and re-reads only the features from which the pattern reaches the end
+  of a written quad that hangs off it: for a section of line whose check reads its tracks'
+  speeds, the section of a track whose speed changed. A box is answered from the new index
+  without `stale` as soon as it is made, its values labelled from the data as it is. When a warm-up
   is over, done, failed or out of its time, what is kept of the data before it is dropped
   (#511): a collection it could not count or index is then counted on the data as it is on
   each request (slow, but current), not answered stale until the next write, and the indexes
   of collections the shapes no longer have give their memory back. On RINF's eight
-  countries, after a `PUT` of one country's graph with one triple more, a new box's facets
-  are fresh within 6 s instead of 5 minutes; with 1,000 of its triples removed, within 140 s,
-  as computed facets that read the predicates written are read again whole (74 s for sections
-  of line). An index is made whole instead after a bulk load, a commit of more quads, a
-  write of a blank node or of `rdfs:subClassOf` and the like, or when half of the features
-  changed. Other filtered counts are always counted on the data
+  countries, after a `PUT` of one country's graph with one triple more or with 1,000 of its
+  triples removed, a new box's facets are fresh within 6 s instead of 5 minutes. A facet is
+  read again whole when its pattern cannot be followed: a variable that two ways reach (a
+  cycle, or one bound in two `OPTIONAL`s), a path that repeats (`*`, `+`), a variable
+  predicate, a subquery or `SERVICE`. An index is made whole instead after a bulk load, a
+  commit of more quads, a write of a blank node or of `rdfs:subClassOf` and the like, or when
+  half of the features changed. Other filtered counts are always counted on the data
   as it is.
   `--no-warm-up`
   (`TRIPLETRAIL_NO_WARM_UP`) leaves both to the first query or map request that needs them. A dataset that is not on

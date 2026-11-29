@@ -751,18 +751,35 @@ pub(crate) fn route(
                 None => return Err(HttpError(503, crate::TIMED_OUT.to_owned())),
             }
         }
-        label_values(
-            entry,
-            &mut each,
-            lang,
-            chosen.first().and_then(|c| c.label_strip.as_ref()),
-            deadline.map(|d| d.saturating_duration_since(std::time::Instant::now())),
-            view,
-            // The labels kept for the data the collections were made for (#502): after a
-            // write, until they are made again, the answer is mostly the counts of that
-            // version, and looking every value's label up again took 0.55 s on RINF.
-            made_for,
-        )?;
+        // A stale answer takes the labels kept for the data the collections were made for
+        // (#502): after a write, until they are made again, it is the counts of that version,
+        // and looking every value's label up again took 0.55 s on RINF. A fresh one, which
+        // the facet index brought up to date may give before that (#508), takes those of the
+        // data as it is: a write can change a value's label.
+        let now = data_version(state, entry);
+        let (stale_ones, fresh_ones): (Vec<_>, Vec<_>) = each
+            .into_iter()
+            .enumerate()
+            .partition(|(_, c)| c["stale"] == true);
+        let mut each: Vec<(usize, serde_json::Value)> = Vec::with_capacity(chosen.len());
+        for (part, version) in [(stale_ones, made_for), (fresh_ones, now)] {
+            if part.is_empty() {
+                continue;
+            }
+            let (at, mut answers): (Vec<usize>, Vec<serde_json::Value>) = part.into_iter().unzip();
+            label_values(
+                entry,
+                &mut answers,
+                lang,
+                chosen.first().and_then(|c| c.label_strip.as_ref()),
+                deadline.map(|d| d.saturating_duration_since(std::time::Instant::now())),
+                view,
+                version,
+            )?;
+            each.extend(at.into_iter().zip(answers));
+        }
+        each.sort_by_key(|(i, _)| *i);
+        let each: Vec<serde_json::Value> = each.into_iter().map(|(_, c)| c).collect();
         let stale = each.iter().any(|c| c["stale"] == true);
         let mut counts = combine_facets(each);
         if stale {
@@ -814,7 +831,8 @@ pub(crate) fn route(
             now.filter(|_| previewed.is_none()),
             false,
         )?;
-        if counts["stale"] == true {
+        let stale = counts["stale"] == true;
+        if stale {
             warm_in_background(state, entry);
         }
         label_values(
@@ -824,8 +842,8 @@ pub(crate) fn route(
             collection.label_strip.as_ref(),
             timeout,
             view,
-            // As for several collections (#502).
-            made_for,
+            // As for several collections (#502, #508).
+            if stale { made_for } else { now },
         )?;
         let mut reply = Reply::bytes(200, "application/json", counts.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));

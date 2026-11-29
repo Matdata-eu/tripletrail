@@ -412,66 +412,109 @@ pub(crate) fn update(
     if from.1 != now.1 || from.0 >= now.0 {
         return Ok(None);
     }
-    let Some((resources, predicates)) = store.touched_between(from.0, now.0) else {
+    let Some(changed) = store.changed_between(from.0, now.0) else {
         return Ok(None);
     };
     let snapshot = store.snapshot();
-    let term = |id: u64| snapshot.term(tripletrail::store::TermId(id)).ok();
-    let mut written: HashSet<String> = HashSet::new();
-    for p in predicates {
-        match term(p) {
-            Some(Term::NamedNode(n)) if !SCHEMA.contains(&n.as_str()) => {
-                written.insert(n.into_string());
-            }
-            _ => return Ok(None),
+    let mut terms: HashMap<u64, Term> = HashMap::new();
+    let mut term = |id: u64| -> Option<Term> {
+        if let Some(t) = terms.get(&id) {
+            return Some(t.clone());
         }
+        let t = snapshot.term(tripletrail::store::TermId(id)).ok()?;
+        terms.insert(id, t.clone());
+        Some(t)
+    };
+    // The written predicates, the named subjects and objects, and the written quads by
+    // predicate (subject and object as N-Triples).
+    let mut written: HashSet<String> = HashSet::new();
+    let mut touched: HashSet<String> = HashSet::new();
+    let mut quads_of: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for [s, p, o] in changed {
+        let p = match term(p) {
+            Some(Term::NamedNode(n)) if !SCHEMA.contains(&n.as_str()) => n.into_string(),
+            _ => return Ok(None),
+        };
+        let (Some(s), Some(o)) = (term(s), term(o)) else {
+            return Ok(None);
+        };
+        for t in [&s, &o] {
+            match t {
+                Term::NamedNode(n) => {
+                    touched.insert(n.as_str().to_owned());
+                }
+                Term::Literal(_) => {}
+                _ => return Ok(None),
+            }
+        }
+        written.insert(p.clone());
+        quads_of
+            .entry(p)
+            .or_default()
+            .push((s.to_string(), o.to_string()));
     }
+    let mut touched: Vec<String> = touched.into_iter().collect();
+    touched.sort_unstable();
     // A pattern that reads none of the written predicates has the same solutions as before,
     // but for the features whose own quads changed.
     let untouched = |pattern: &str| predicates_of(pattern).is_some_and(|r| r.is_disjoint(&written));
-    let mut touched: Vec<String> = Vec::with_capacity(resources.len());
-    for id in resources {
-        match term(id) {
-            Some(Term::NamedNode(n)) => touched.push(n.into_string()),
-            Some(Term::Literal(_)) => {}
-            _ => return Ok(None),
-        }
-    }
     let members = collection.members("?f");
-    // The facets read again for the changed features only, and those read again whole (a
-    // computed one, or one whose path repeats); with the paths to the nodes on their way.
-    let mut prefixes: Vec<String> = Vec::new();
+    // The facets read again for the changed features only, and those read again whole (one
+    // whose pattern cannot be followed, see `facet_reach`). For the others, the near ends of
+    // the written quads that can hang off a solution, by the way to them from the feature.
+    let mut near_ends: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut follow = |reaches: Vec<crate::facet_reach::Reach>| {
+        for r in reaches {
+            // A quad of the feature itself: its subject or object is among the touched.
+            let (Some(way), Some(quads)) = (r.way, quads_of.get(&r.predicate)) else {
+                continue;
+            };
+            let ends = near_ends.entry(way).or_default();
+            for (s, o) in quads {
+                let (near, far) = if r.backwards { (o, s) } else { (s, o) };
+                if r.far.as_ref().is_none_or(|f| f == far) {
+                    ends.insert(near.clone());
+                }
+            }
+        }
+    };
     let (mut partial, mut whole): (Vec<&Facet>, Vec<&Facet>) = (Vec::new(), Vec::new());
     for facet in collection.facets.iter().filter(|f| !f.text) {
         if !before.columns.contains_key(&facet.key) {
             continue;
         }
-        if untouched(&facet.bind("?f", "?v")) {
+        let pattern = facet.bind("?f", "?v");
+        if untouched(&pattern) {
             partial.push(facet);
             continue;
         }
-        match facet
-            .select
-            .is_none()
-            .then(|| crate::geometry_ways::path_prefixes(&facet.path))
-            .flatten()
-        {
-            Some(p) => {
-                prefixes.extend(p);
-                partial.push(facet);
-            }
-            None => whole.push(facet),
-        }
+        let Some(reaches) = crate::facet_reach::reaches(&pattern, "?f") else {
+            whole.push(facet);
+            continue;
+        };
+        follow(reaches);
+        partial.push(facet);
     }
+    let mut prefixes: Vec<String> = Vec::new();
     // The geometry's ways as the shapes give them, not narrowed to the instances that the
     // data before the write left without a geometry on the ways before (the same answers).
     let geometry = collection.geometry.widened();
-    let boxes_partial = before.boxes.is_some()
-        && (untouched(&geometry.pattern("?f", "?w"))
-            || geometry.prefixes().is_some_and(|p| {
-                prefixes.extend(p);
-                true
-            }));
+    // Its pattern holds every way the boxes are read through (the first of them that gives
+    // a geometry), so the quads they read hang off its tree.
+    let boxes_partial = before.boxes.is_some() && {
+        let pattern = geometry.pattern("?f", "?w");
+        untouched(&pattern)
+            || match crate::facet_reach::reaches(&pattern, "?f") {
+                Some(reaches) => {
+                    follow(reaches);
+                    true
+                }
+                None => geometry.prefixes().is_some_and(|p| {
+                    prefixes.extend(p);
+                    true
+                }),
+            }
+    };
     prefixes.sort_unstable();
     prefixes.dedup();
     let names = |terms: &[String]| -> String {
@@ -517,6 +560,27 @@ pub(crate) fn update(
         );
         if !ask(&query, &mut affected)? {
             return Ok(None);
+        }
+    }
+    let mut near_ends: Vec<(String, Vec<String>)> = near_ends
+        .into_iter()
+        .filter(|(_, ends)| !ends.is_empty())
+        .map(|(way, ends)| {
+            let mut ends: Vec<String> = ends.into_iter().collect();
+            ends.sort_unstable();
+            (way, ends)
+        })
+        .collect();
+    near_ends.sort_unstable();
+    for (way, ends) in &near_ends {
+        for chunk in ends.chunks(NAMED_CHUNK) {
+            let query = format!(
+                "SELECT DISTINCT ?f WHERE {{ VALUES ?t {{ {} }} ?f {way} ?t . {members} }}",
+                chunk.join(" ")
+            );
+            if !ask(&query, &mut affected)? || affected.len() > limit {
+                return Ok(None);
+            }
         }
     }
     for prefix in &prefixes {
