@@ -152,11 +152,7 @@ fn pbkdf2_sha256(password: &[u8], salt: &[u8], rounds: NonZeroU32, length: usize
 pub fn hash(password: &str) -> Result<String, String> {
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).map_err(|e| e.to_string())?;
-    Ok(hash_with(
-        password,
-        &salt,
-        ROUNDS_NONZERO,
-    ))
+    Ok(hash_with(password, &salt, ROUNDS_NONZERO))
 }
 
 fn hash_with(password: &str, salt: &[u8], rounds: NonZeroU32) -> String {

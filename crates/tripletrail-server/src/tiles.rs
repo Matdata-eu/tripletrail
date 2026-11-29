@@ -1018,10 +1018,7 @@ fn facet_filter(
                 facet.key
             )));
         }
-        let texts: Vec<String> = values
-            .iter()
-            .map(|v| crate::json_string(v))
-            .collect();
+        let texts: Vec<String> = values.iter().map(|v| crate::json_string(v)).collect();
         sparql.push_str(&format!(
             "{} FILTER(STR(?facet{i}) IN ({}))",
             facet.bind("?f", &format!("?facet{i}")),

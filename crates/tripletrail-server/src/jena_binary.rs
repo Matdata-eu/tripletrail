@@ -384,7 +384,10 @@ mod thrift {
         }
 
         pub fn field(&mut self, id: i16, kind: u8) {
-            #[allow(clippy::expect_used, reason = "the writer opens a struct before its fields")]
+            #[allow(
+                clippy::expect_used,
+                reason = "the writer opens a struct before its fields"
+            )]
             let last = self.last.last_mut().expect("inside a struct");
             let delta = id - *last;
             *last = id;

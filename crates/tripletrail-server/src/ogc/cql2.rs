@@ -1237,10 +1237,7 @@ impl Compiler<'_> {
             Scalar::Num(n) => (n.clone(), Kind::Num),
             Scalar::Bool(b) => (b.to_string(), Kind::Bool),
             Scalar::Timestamp(t) => (
-                format!(
-                    "{}^^<{XSD_DATE_TIME}>",
-                    crate::json_string(t)
-                ),
+                format!("{}^^<{XSD_DATE_TIME}>", crate::json_string(t)),
                 Kind::Timestamp,
             ),
             Scalar::Date(d) => (crate::json_string(d), Kind::Date),
