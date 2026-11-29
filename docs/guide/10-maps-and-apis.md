@@ -800,6 +800,45 @@ curl -s 'http://localhost:7878/ds/tiles/facets/Station?bbox=4.3,50.8,4.4,50.9' |
 "unlocated":null
 ```
 
+### List the features the filters keep
+
+`/ds/tiles/features` lists the features that the same filters keep, for a results list beside
+the map: the collections in the order you name them, each one's features by IRI, a page of
+`limit` (100 by default, at most 500) from `offset` on. Each feature has its `iri`,
+`collection`, `class`, `label` and a place to put a marker, `lon` and `lat`, the centre of the
+box around its geometries (`null` for one without a geometry, which the list shows too unless
+a filter on the geometry leaves it out). `total` counts them all, as the facets do with
+`features` and `unlocated` together, and `bbox` is the box around all of them, not only the
+page, to zoom to the results. The tenth and eleventh of the ten stations and twelve sections,
+an Ottignies station and a first section without a label:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/features?collection=Station&collection=Section&limit=2&offset=9' | grep -o '"total":[0-9]*\|"bbox":\[[^]]*\]\|"iri":"[^"]*"\|"label":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"bbox":[3.7107,50.4687,5.5667,51.2172]
+"iri":"https://example.org/rail#OTN"
+"label":"Ottignies"
+"iri":"https://example.org/rail#S01"
+"total":22
+```
+
+The facets' filters narrow it the same way. Around Brussels, three stations and their box:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/features?collection=Station&bbox=4.3,50.8,4.4,50.9' | grep -o '"total":[0-9]*\|"bbox":\[[^]]*\]'
+```
+
+<!-- test: output -->
+```text
+"bbox":[4.3357,50.8355,4.3606,50.8603]
+"total":3
+```
+
 ### Draw an area, measure and read coordinates
 
 The Map page's **Tools** button opens a panel with three parts.

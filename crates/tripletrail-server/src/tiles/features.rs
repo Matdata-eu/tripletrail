@@ -1,0 +1,389 @@
+//! The map's feature list and its extent (#447, decision record 0005): `GET /{ds}/tiles/features`
+//! lists the features that the filters of `/tiles/facets` keep, collection by collection and
+//! a page at a time, with the box around all of them. RINF Atlas's results list and its
+//! "zoom to results" read it.
+//!
+//! The kept features of a collection, with their boxes, are read once for a data version and
+//! a set of filters and kept here, so the next page costs only its labels.
+
+use super::{
+    KEPT_INDEXED_WINDOW, MAX_FACET_COLLECTIONS, PARALLEL, capped, facet_filter, labels_of,
+    scope_filter,
+};
+use crate::View;
+use crate::admin::Entry;
+use crate::ogc::{Collection, DataVersion};
+use crate::{HttpError, Params};
+use geo::{BoundingRect, Rect};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
+use tripletrail::geo::{Crs, parse_wkt_literal_uncached, transform};
+use tripletrail::oxigraph::model::Term;
+
+/// Features a page has without `limit`.
+const DEFAULT_LIMIT: usize = 100;
+/// Features a page has at most.
+const MAX_LIMIT: usize = 500;
+/// Kept features named in one query that tests the filters besides the box.
+const NAMED_CHUNK: usize = 5_000;
+/// Lists kept at most, and features in all of them: past either, they are let go.
+const KEPT_LISTS: usize = 256;
+const KEPT_ROWS: usize = 4_000_000;
+
+/// The features a collection's filters keep, by IRI, each with its box in CRS84 when it has
+/// a geometry, and the box around all of them.
+struct Kept {
+    rows: Vec<(Arc<str>, Option<[f64; 4]>)>,
+    bbox: Option<[f64; 4]>,
+}
+
+/// A collection's kept features, once read.
+type Read = Result<Arc<Kept>, HttpError>;
+
+/// A row of the page: its collection, its feature and the feature's box.
+type Row<'a> = (&'a Collection, &'a Arc<str>, Option<[f64; 4]>);
+
+/// Dataset, grants' fingerprint, data version, and the collection with its filters'
+/// signature: the key of the facet counts.
+type Key = (u64, Option<u64>, DataVersion, String);
+
+static KEPT: LazyLock<Mutex<HashMap<Key, Arc<Kept>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Bytes the kept lists of the dataset `id` hold, roughly (#392).
+pub(super) fn bytes(id: u64) -> usize {
+    const ROW: usize = size_of::<(Arc<str>, Option<[f64; 4]>)>() + 16;
+    KEPT.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(k, _)| k.0 == id)
+        .map(|(k, kept)| {
+            super::KEY_BYTES
+                + k.3.capacity()
+                + kept
+                    .rows
+                    .iter()
+                    .map(|(iri, _)| ROW + iri.len())
+                    .sum::<usize>()
+        })
+        .sum()
+}
+
+/// The answer of `GET /{ds}/tiles/features`: the collections named by `collection=`
+/// (repeated, in that order) under the filters of their facets, and `limit` (100 by default,
+/// at most 500) features of them from `offset` on.
+pub(super) fn list(
+    entry: &Entry,
+    collections: &[Collection],
+    params: &Params,
+    timeout: Option<Duration>,
+    view: &View,
+    version: Option<DataVersion>,
+    lang: &str,
+) -> Result<serde_json::Value, HttpError> {
+    use serde_json::json;
+    let mut chosen: Vec<&Collection> = Vec::new();
+    for (k, id) in &params.0 {
+        if k != "collection" {
+            continue;
+        }
+        let c = collections
+            .iter()
+            .find(|c| c.id == *id)
+            .ok_or_else(|| HttpError(404, format!("No collection {id}")))?;
+        if !chosen.iter().any(|x| x.id == c.id) {
+            chosen.push(c);
+        }
+    }
+    if chosen.is_empty() {
+        return Err(HttpError::bad_request(
+            "Name the collections: collection=ID, repeated",
+        ));
+    }
+    if chosen.len() > MAX_FACET_COLLECTIONS {
+        return Err(HttpError::bad_request(format!(
+            "More than {MAX_FACET_COLLECTIONS} collections"
+        )));
+    }
+    let number = |name: &str, default: usize| -> Result<usize, HttpError> {
+        match params.get(name) {
+            None | Some("") => Ok(default),
+            Some(v) => v.parse::<usize>().map_err(|_| {
+                HttpError::bad_request(format!("{name} must be a whole number, not {v}"))
+            }),
+        }
+    };
+    let limit = number("limit", DEFAULT_LIMIT)?;
+    if limit > MAX_LIMIT {
+        return Err(HttpError::bad_request(format!(
+            "limit is at most {MAX_LIMIT}"
+        )));
+    }
+    let offset = number("offset", 0)?;
+
+    // One deadline for the whole request, and the collections on as many threads as facets.
+    let deadline = timeout.map(|t| Instant::now() + t);
+    let left = || -> Result<Option<Duration>, HttpError> {
+        match deadline {
+            Some(d) => match d.checked_duration_since(Instant::now()) {
+                Some(left) if !left.is_zero() => Ok(Some(left)),
+                _ => Err(HttpError(503, crate::TIMED_OUT.to_owned())),
+            },
+            None => Ok(None),
+        }
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<Read>>> = chosen.iter().map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..chosen.len().clamp(1, PARALLEL) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(c) = chosen.get(i) else {
+                        break;
+                    };
+                    let result = left()
+                        .and_then(|left| kept(entry, c, collections, params, left, view, version));
+                    let failed = result.is_err();
+                    *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+                    if failed {
+                        next.store(chosen.len(), std::sync::atomic::Ordering::Relaxed);
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let mut each = Vec::with_capacity(chosen.len());
+    for slot in slots {
+        match slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            Some(result) => each.push(result?),
+            None => return Err(HttpError(503, crate::TIMED_OUT.to_owned())),
+        }
+    }
+
+    let total: usize = each.iter().map(|k| k.rows.len()).sum();
+    let bbox = each.iter().filter_map(|k| k.bbox).reduce(union);
+    // The page: a slice of the collections' lists one after the other.
+    let mut page: Vec<Row> = Vec::new();
+    let mut skip = offset;
+    for (c, kept) in chosen.iter().zip(&each) {
+        if page.len() >= limit {
+            break;
+        }
+        if skip >= kept.rows.len() {
+            skip -= kept.rows.len();
+            continue;
+        }
+        for (iri, b) in kept.rows[skip..].iter().take(limit - page.len()) {
+            page.push((c, iri, *b));
+        }
+        skip = 0;
+    }
+    // Labels of the page's features only, with each collection's `tts:labelStrip`.
+    let mut labels: HashMap<&str, HashMap<String, String>> = HashMap::new();
+    for c in &chosen {
+        let iris: Vec<String> = page
+            .iter()
+            .filter(|(of, _, _)| of.id == c.id)
+            .map(|(_, iri, _)| iri.to_string())
+            .collect();
+        if !iris.is_empty() {
+            let found = labels_of(
+                entry,
+                iris,
+                lang,
+                c.label_strip.as_ref(),
+                left()?,
+                view,
+                version,
+            )?;
+            labels.insert(c.id.as_str(), found);
+        }
+    }
+    let features: Vec<serde_json::Value> = page
+        .iter()
+        .map(|(c, iri, b)| {
+            let centre = b.map(|b| ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0));
+            json!({
+                "iri": iri.as_ref(),
+                "collection": c.id,
+                "class": c.class.as_str(),
+                "label": labels.get(c.id.as_str()).and_then(|l| l.get(iri.as_ref())),
+                "lon": centre.map(|c| c.0),
+                "lat": centre.map(|c| c.1),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "total": total,
+        "bbox": bbox,
+        "limit": limit,
+        "offset": offset,
+        "features": features,
+    }))
+}
+
+/// The box around two boxes.
+fn union(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+fn corners(r: Rect<f64>) -> [f64; 4] {
+    [r.min().x, r.min().y, r.max().x, r.max().y]
+}
+
+/// The features of `collection` that the filters of `params` keep, as its facets count them,
+/// with those without a geometry (unless a filter on the geometry leaves them out), sorted by
+/// IRI. Kept for the data version when there is one.
+fn kept(
+    entry: &Entry,
+    collection: &Collection,
+    layers: &[Collection],
+    params: &Params,
+    timeout: Option<Duration>,
+    view: &View,
+    version: Option<DataVersion>,
+) -> Result<Arc<Kept>, HttpError> {
+    let scope = scope_filter(entry, view, collection, layers, None, params, true)?;
+    let all = facet_filter(collection, params, true, None, &scope)?;
+    let key = version.map(|v| {
+        (
+            entry.id,
+            view.fingerprint(),
+            v,
+            format!("{}\n{}", collection.id, all.signature),
+        )
+    });
+    if let Some(key) = &key
+        && let Some(kept) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(key)
+    {
+        return Ok(Arc::clone(kept));
+    }
+    let class = collection.class.as_str();
+    let filtered = capped(timeout, all.computed);
+    // The boxes the warm-up read into the collection's facet index (#483), when it read them.
+    let index = version
+        .and_then(|v| crate::facet_index::of(entry, view, v, &collection.id))
+        .filter(|i| i.has_boxes());
+    let read_iris = |query: &str, iris: &mut Vec<Arc<str>>| {
+        crate::ogc::each_row(entry, query, filtered, view, |row| {
+            if let Some(Some(Term::NamedNode(f))) = row.first() {
+                iris.push(f.as_str().into());
+            }
+        })
+    };
+    let mut iris: Vec<Arc<str>> = Vec::new();
+    // A box's features found from their boxes in the index, as the facets find them, and the
+    // other filters tested on those only.
+    let windowed = match (&index, &scope.window) {
+        (Some(index), Some((window, part))) => {
+            match index
+                .in_window(entry, window, &collection.geometry, timeout, view)
+                .transpose()?
+            {
+                Some(met) if all.sparql.len() == part.len() || met.is_empty() => {
+                    iris.extend(met.iter().map(|&i| Arc::clone(index.iri(i))));
+                    true
+                }
+                Some(met) if met.len() <= KEPT_INDEXED_WINDOW => {
+                    let rest = all.sparql.replacen(part.as_str(), "", 1);
+                    for chunk in met.chunks(NAMED_CHUNK) {
+                        let names: Vec<String> = chunk.iter().map(|&i| index.name(i)).collect();
+                        read_iris(
+                            &format!(
+                                "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} ?f a <{class}> .{rest} }}",
+                                names.join(" ")
+                            ),
+                            &mut iris,
+                        )?;
+                    }
+                    true
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    };
+    if !windowed {
+        read_iris(
+            &format!(
+                "SELECT DISTINCT ?f WHERE {{ ?f a <{class}> .{} }}",
+                all.sparql
+            ),
+            &mut iris,
+        )?;
+    }
+    iris.sort_unstable();
+    iris.dedup();
+    // Each feature's box: from the index, or else from its geometries, in CRS84.
+    let rows: Vec<(Arc<str>, Option<[f64; 4]>)> = match &index {
+        Some(index) => iris
+            .into_iter()
+            .map(|iri| {
+                let b = index.box_of(&iri).map(corners);
+                (iri, b)
+            })
+            .collect(),
+        None => {
+            let mut boxes: HashMap<Arc<str>, [f64; 4]> = HashMap::new();
+            if !iris.is_empty() {
+                crate::ogc::each_row(
+                    entry,
+                    &format!(
+                        "SELECT ?f ?w WHERE {{ ?f a <{class}> .{} {} }}",
+                        all.sparql,
+                        collection.geometry.pattern("?f", "?w")
+                    ),
+                    filtered,
+                    view,
+                    |row| {
+                        let (Some(Some(Term::NamedNode(f))), Some(Some(w))) =
+                            (row.first(), row.get(1))
+                        else {
+                            return;
+                        };
+                        let Some(g) = parse_wkt_literal_uncached(w) else {
+                            return;
+                        };
+                        let Some(r) = transform(&g.geometry, &g.crs, &Crs::Crs84)
+                            .and_then(|g| g.bounding_rect())
+                        else {
+                            return;
+                        };
+                        let r = corners(r);
+                        boxes
+                            .entry(f.as_str().into())
+                            .and_modify(|b| *b = union(*b, r))
+                            .or_insert(r);
+                    },
+                )?;
+            }
+            iris.into_iter()
+                .map(|iri| {
+                    let b = boxes.get(&iri).copied();
+                    (iri, b)
+                })
+                .collect()
+        }
+    };
+    let bbox = rows.iter().filter_map(|(_, b)| *b).reduce(union);
+    let kept = Arc::new(Kept { rows, bbox });
+    if let Some(key) = key {
+        let mut lists = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        // The dataset's older data versions are listed no more.
+        lists.retain(|k, _| k.0 != key.0 || k.2 == key.2);
+        let rows: usize = lists.values().map(|k| k.rows.len()).sum();
+        if lists.len() >= KEPT_LISTS || rows + kept.rows.len() > KEPT_ROWS {
+            lists.clear();
+        }
+        lists.insert(key, Arc::clone(&kept));
+    }
+    Ok(kept)
+}
