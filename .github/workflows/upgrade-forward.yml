@@ -54,8 +54,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          # The newest release whose Linux binary is up: a release is created a while before
+          # its files are added.
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq '[.[]
+            | select((.draft or .prerelease) | not)
+            | . as $r | select(any(.assets[]; .name == "tripletrail-\($r.tag_name | ltrimstr("v"))-x86_64-unknown-linux-gnu.tar.gz"))][0].tag_name')
+          [ -n "$tag" ] && [ "$tag" != null ] || { echo "::error::no release with a Linux binary"; exit 1; }
           version=${tag#v}
+          echo "previous release: $tag"
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir previous \
             --pattern "tripletrail-$version-x86_64-unknown-linux-gnu.tar.gz" --pattern SHA256SUMS
           (cd previous && sha256sum --check --ignore-missing SHA256SUMS)
