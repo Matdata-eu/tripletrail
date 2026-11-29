@@ -11,6 +11,10 @@ versions may change the store format and the API; the release notes say how to u
 
 - The REST API, GraphQL and the search builder (and so the Records page) read a dataset's records through the map's and the OGC API's one membership pattern (#534). Under `tts:mostSpecificOnly` (#448) they leave out the instances of a more specific class's dataset as the OGC API does, in lists, single records (a `404` there), writes' checks, searches and name lookups. Without the setting their answers are unchanged. See [the guide](docs/guide/10-maps-and-apis.md#file-a-feature-under-its-most-specific-class) and [the REST API](docs/server.md#rest-api-json-ld).
 
+### Fixed
+
+- `tripletrail shapes import-atlas` writes the same files on every run from the same folder (#560). Before, the `sh:alternativePath` lists it builds (the geometry paths behind `atlas:geometryFrom`, as `sh:inversePath` branches, and the later rounds) came out in another order each time, because a graph gives a property's values in the order of their blank nodes' labels, which differ on each parse. The pack meant the same, but a diff of two runs, or a client that compares the files to see whether a shape set changed, saw a change every time. The node shapes and the values of `atlas:geometryPath` and `atlas:geometryFrom` are now taken in the order of their IRI or text.
+
 ## 0.3.0 - 2026-11-29
 
 The map's facets at PostGIS speed, for every box, graph filter and write, with what RINF Atlas needs to draw its map from TripleTrail alone: a list of the features the filters keep with their extent, a pick of layers on one tile, counts of features without a location and instances filed under their most specific class. A server other machines reach no longer starts open for changes, every HTML page carries a content security policy, and outbound calls go through your proxy.
