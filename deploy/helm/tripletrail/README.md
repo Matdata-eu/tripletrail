@@ -3,7 +3,8 @@
 Runs `tripletrail serve` with its datasets on a persistent volume.
 
 ```sh
-helm install mg deploy/helm/tripletrail --set adminToken.value="$(openssl rand -hex 32)"
+helm install mg deploy/helm/tripletrail --set adminToken.value="$(openssl rand -hex 32)" \
+  --set updateToken.value="$(openssl rand -hex 32)"
 helm test mg
 kubectl port-forward svc/mg-tripletrail 7878:7878   # web UI at http://localhost:7878/
 ```
@@ -13,7 +14,7 @@ signed with cosign once the repository is public; the `cosign verify` below is f
 
 ```sh
 helm install mg oci://ghcr.io/matdata-eu/charts/tripletrail --version 0.2.0 \
-  --set adminToken.value="$(openssl rand -hex 32)"
+  --set adminToken.value="$(openssl rand -hex 32)" --set updateToken.value="$(openssl rand -hex 32)"
 cosign verify ghcr.io/matdata-eu/charts/tripletrail:0.2.0 \
   --certificate-identity-regexp '^https://github.com/Matdata-eu/tripletrail/.github/workflows/helm.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -55,8 +56,11 @@ by `tripletrail load` on the volume and attaching it.
 
 ## Access
 
-- `adminToken`, `updateToken`: a value (the chart makes a Secret) or `existingSecret` with
-  its `key`.
+The server listens on every interface of the pod, so it is secure by default (#401): the chart
+installs only with one of these, and otherwise fails with the three choices.
+
+- `adminToken` and `updateToken`, both: a value (the chart makes a Secret) or `existingSecret`
+  with its `key`. Reads stay public.
 - `authConfig`: a sparql-guard configuration (API key hashes from `tripletrail hash-key`,
   trusted proxy headers, anonymous access), inline under `config` or from an existing Secret.
 
@@ -69,6 +73,10 @@ authConfig:
       apiKeys:
         - { sha256: "<hash>", agent: "urn:ops", groups: ["tripletrail:admin"] }
 ```
+
+`open: true` (`TRIPLETRAIL_OPEN`) installs without either: anyone who reaches the server may
+then change data and manage datasets wherever a token is missing, so it is only for a test.
+Tokens given through `env` or `extraEnv` instead of the two values do not count for the check.
 
 ## Limits
 

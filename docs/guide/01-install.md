@@ -14,14 +14,23 @@ cd tripletrail
 docker build -t tripletrail .
 ```
 
-Then start it, keeping its data in a Docker volume:
+Then start it, keeping its data in a Docker volume. The image listens on every interface, so
+it starts only when changes need a token: pick two secrets and pass them in.
 
 ```sh
-docker run -p 7878:7878 -v tripletrail-data:/data tripletrail
+export TRIPLETRAIL_UPDATE_TOKEN=change-me TRIPLETRAIL_ADMIN_TOKEN=change-me-too
+docker run -p 7878:7878 -v tripletrail-data:/data \
+  -e TRIPLETRAIL_UPDATE_TOKEN -e TRIPLETRAIL_ADMIN_TOKEN tripletrail
 ```
 
-Once releases are out, `docker run -p 7878:7878 -v tripletrail-data:/data
-ghcr.io/matdata-eu/tripletrail` does the same without the build.
+Queries stay open to anyone who reaches the port; writes need the update token and the `/$/`
+admin calls the admin token ([chapter 12](12-access-control.md) limits reads too). Without
+both tokens or `--auth-config` it stops with an error that names the three ways out. To try it
+on your own machine without any, add `-e TRIPLETRAIL_OPEN=true`: it then starts with a warning
+that anyone who reaches it may change data and manage datasets.
+
+Once releases are out, `ghcr.io/matdata-eu/tripletrail` in place of `tripletrail` does the same
+without the build.
 
 To run the other commands of this guide in the container on the files of the current folder,
 put `docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work tripletrail` where the guide

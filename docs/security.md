@@ -43,8 +43,11 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
 - **Defaults:**
   - With no `--update-token`, `--admin-token` or `--auth-config`, there is no
     authentication.
-  - The server binds to `127.0.0.1` by default. The Docker image binds `0.0.0.0` and so
-    is open (#401 tracks refusing that).
+  - The server binds to `127.0.0.1` by default. On any other address, the Docker image's
+    `0.0.0.0` included, it refuses to start (exit status 2) while writes or admin calls are
+    open: it needs `--auth-config`, both `--update-token` and `--admin-token`, or `--open`,
+    which starts with a warning. The Helm chart fails to install the same way unless
+    `open: true`.
 - **With only tokens:** `--update-token` guards writes and `--admin-token` the `/$/` admin
   calls. Queries stay open.
 - **With `--auth-config`:**

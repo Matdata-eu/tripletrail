@@ -63,3 +63,16 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "tripletrail.claimName" -}}
 {{- .Values.persistence.existingClaim | default (printf "%s-data" (include "tripletrail.fullname" .)) }}
 {{- end }}
+
+{{/*
+Secure by default (#401): the server listens on every interface of the pod, so it refuses to
+start when anyone could change data or manage datasets. Fail the install with the same choices
+instead of a pod in CrashLoopBackOff.
+*/}}
+{{- define "tripletrail.checkOpen" -}}
+{{- $update := or .Values.updateToken.value .Values.updateToken.existingSecret -}}
+{{- $admin := or .Values.adminToken.value .Values.adminToken.existingSecret -}}
+{{- if not (or .Values.authConfig.enabled (and $update $admin) .Values.open) -}}
+{{- fail "anyone who reaches TripleTrail could change data or manage datasets. Choose one: authConfig.enabled=true to identify callers, both adminToken and updateToken, or open=true to serve it open for changes" -}}
+{{- end -}}
+{{- end -}}

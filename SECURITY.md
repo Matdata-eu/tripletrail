@@ -19,7 +19,8 @@ get security fixes.
 
 Without `--update-token`, `--admin-token` or `--auth-config`, `tripletrail serve` has no
 authentication: anyone who can reach the port can query, update and delete. It binds to
-`127.0.0.1` by default. Before serving other machines, turn on authentication (API keys, users
+`127.0.0.1` by default, and on any other address it refuses to start unless `--auth-config`,
+both tokens, or `--open` is given. Before serving other machines, turn on authentication (API keys, users
 with passwords, or trusted headers from an authenticating proxy) and HTTPS, or put it behind a
 reverse proxy that does both. Use `--cors` only with the origins you trust. See
 [Running it in production](docs/server.md#running-it-in-production) and
