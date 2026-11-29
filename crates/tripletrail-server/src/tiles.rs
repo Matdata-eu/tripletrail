@@ -668,7 +668,10 @@ pub(crate) fn route(
             chosen.first().and_then(|c| c.label_strip.as_ref()),
             deadline.map(|d| d.saturating_duration_since(std::time::Instant::now())),
             view,
-            version,
+            // The labels kept for the data the collections were made for (#502): after a
+            // write, until they are made again, the answer is mostly the counts of that
+            // version, and looking every value's label up again took 0.55 s on RINF.
+            made_for,
         )?;
         let stale = each.iter().any(|c| c["stale"] == true);
         let mut counts = combine_facets(each);
@@ -731,7 +734,8 @@ pub(crate) fn route(
             collection.label_strip.as_ref(),
             timeout,
             view,
-            version,
+            // As for several collections (#502).
+            made_for,
         )?;
         let mut reply = Reply::bytes(200, "application/json", counts.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));
