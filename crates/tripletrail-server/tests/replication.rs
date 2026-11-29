@@ -496,14 +496,13 @@ fn a_write_waits_for_its_synchronous_replicas() {
     .unwrap();
     tripletrail_server::follow(&handle, &follower_dir, follow).unwrap();
     wait_for(&follower, "rep", 1);
-    // The base copy holds write 0, but the leader learns that only from the replica's first
-    // read of the log. Until then its writes answer at once, as after any timeout (#764):
-    // wait for it, or write 1 can come first and answer with none holding it.
+    // The base copy holds write 0, but the leader learns that only from the replica's read
+    // of the log past it. Until then its writes answer at once, as after any timeout (#764):
+    // wait for it, or write 1 can come first and answer with none holding it. A replica that
+    // is listed has not always asked from there yet: its first read can start further back
+    // (#429), so wait for its position, not its name.
     let deadline = Instant::now() + Duration::from_secs(30);
-    while sync_status(&leader)["sync"]["followers"]
-        .as_array()
-        .is_none_or(Vec::is_empty)
-    {
+    while !holds_the_log(&sync_status(&leader)) {
         assert!(Instant::now() < deadline, "{}", sync_status(&leader));
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -576,6 +575,26 @@ fn sync_follower(dir: &Path, leader: &str) -> (String, Running) {
     .unwrap();
     tripletrail_server::follow(&handle, dir, follow).unwrap();
     (base, handle)
+}
+
+/// Whether a follower in `status` (as [`sync_status`] answers it) holds the leader's log to
+/// its end: on its timeline, at its generation and length or past them.
+fn holds_the_log(status: &Value) -> bool {
+    let end = (
+        status["generation"].as_u64().unwrap(),
+        status["length"].as_u64().unwrap(),
+    );
+    status["sync"]["followers"]
+        .as_array()
+        .is_some_and(|followers| {
+            followers.iter().any(|f| {
+                f["timeline"] == status["timeline"]
+                    && (
+                        f["generation"].as_u64().unwrap(),
+                        f["offset"].as_u64().unwrap(),
+                    ) >= end
+            })
+        })
 }
 
 fn sync_status(leader: &str) -> Value {
