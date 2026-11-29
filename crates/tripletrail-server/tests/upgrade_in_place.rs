@@ -64,6 +64,9 @@ impl Served {
     fn start(location: &Path, what: &str) -> Self {
         let port = free_port();
         let child = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            // The releases wrote TripleTrail stores: not Oxigraph's, which CI runs the
+            // tests on again with TRIPLETRAIL_STORE=oxigraph.
+            .env_remove("TRIPLETRAIL_STORE")
             .args(["serve", "--dataset", "kg", "--no-warm-up", "--bind"])
             .arg(format!("127.0.0.1:{port}"))
             .arg("--location")
@@ -229,6 +232,7 @@ fn a_newer_format_is_refused_as_newer_not_as_corrupt() {
     copy(&fixture.join("data"), &dir);
     std::fs::write(dir.join("kg/FORMAT"), "99\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+        .env_remove("TRIPLETRAIL_STORE")
         .args([
             "query",
             "--dataset",
