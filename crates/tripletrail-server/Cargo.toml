@@ -74,11 +74,14 @@ postgres = ["tripletrail-rml/postgres"]
 # SERVICE to remote SPARQL endpoints (`--service-allow`).
 remote-service = ["tripletrail/remote-service"]
 # Shapes pulled from a git repository (`…/shapes/git`), with gix.
-git = ["dep:gix", "dep:gix-transport", "dep:ureq3", "dep:rustls", "dep:webpki-root-certs", "dep:rustls-native-certs"]
+git = ["dep:gix", "dep:gix-transport", "outbound"]
 # OpenTelemetry traces sent to an OTLP collector (`--otlp-endpoint`, #220).
-otel = ["dep:ureq3", "dep:rustls", "dep:webpki-root-certs", "dep:rustls-native-certs"]
+otel = ["outbound"]
 # Read replicas (`--follow`) and the leader's `/$/replication/` endpoints (#217).
-replication = ["dep:ureq3", "dep:rustls", "dep:webpki-root-certs", "dep:rustls-native-certs", "dep:tar"]
+replication = ["outbound", "dep:tar"]
+# The server's own outbound HTTP(S) client: proxies (`--outbound-proxy`, SOCKS5 too) and trusted
+# roots (`--outbound-ca`), for the features above that call out (#141, #433).
+outbound = ["dep:ureq3", "dep:rustls", "dep:webpki-root-certs", "dep:rustls-native-certs"]
 # On-disk datasets (`--location`).
 rocksdb = ["oxigraph/rocksdb"]
 
