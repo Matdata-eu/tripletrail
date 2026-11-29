@@ -1449,23 +1449,21 @@ fn facet_counts(
     };
     // The features without a geometry under the same filters (#445): the map draws none of
     // them, but a list shows them. A filter on the geometry keeps none, and says so with null.
-    let unlocated = if scope.located {
+    // Under other filters, one more count, on its own thread beside the facets' queries.
+    let mut unlocated = if scope.located {
         None
-    } else if all.sparql.is_empty() {
+    } else if all.sparql.is_empty() || undrawn_named.as_ref().is_some_and(|n| n.is_empty()) {
         Some(total.saturating_sub(drawable))
     } else {
-        Some(match &undrawn_named {
-            Some(named) if named.is_empty() => 0,
-            Some(named) => count(&all, &format!(" VALUES ?f {{ {} }}", named.join(" ")))?,
-            None => count(
-                &all,
-                &format!(
-                    " FILTER NOT EXISTS {{ {} }}",
-                    collection.geometry.pattern("?f", "?w")
-                ),
-            )?,
-        })
+        None
     };
+    let unlocated_apart = (!scope.located && unlocated.is_none()).then(|| match &undrawn_named {
+        Some(named) => format!(" VALUES ?f {{ {} }}", named.join(" ")),
+        None => format!(
+            " FILTER NOT EXISTS {{ {} }}",
+            collection.geometry.pattern("?f", "?w")
+        ),
+    });
     let kept_values = kept
         .as_ref()
         .filter(|k| !k.is_empty())
@@ -1640,7 +1638,10 @@ fn facet_counts(
     let slots: Vec<Mutex<Option<Result<serde_json::Value, HttpError>>>> =
         collection.facets.iter().map(|_| Mutex::new(None)).collect();
     let workers = collection.facets.len().clamp(1, PARALLEL);
-    std::thread::scope(|scope| {
+    let apart = std::thread::scope(|scope| {
+        let apart = unlocated_apart
+            .as_deref()
+            .map(|undrawn| scope.spawn(|| count(&all, undrawn)));
         for _ in 0..workers {
             scope.spawn(|| {
                 loop {
@@ -1673,7 +1674,11 @@ fn facet_counts(
                 }
             });
         }
+        apart.map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
     });
+    if let Some(n) = apart {
+        unlocated = Some(n?);
+    }
     let mut facets = Vec::with_capacity(slots.len());
     for slot in slots {
         // Empty only after another facet failed, which then returns its error.

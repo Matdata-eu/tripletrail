@@ -3660,7 +3660,9 @@ Facets (#139) count and filter a collection's features by its property shapes wi
 contain (generated for other plain and language-tagged strings, such as names):
 
 - `/{ds}/tiles/facets/{collection}` answers the number of features the filters keep
-  (`features`; only those with a geometry, which the map draws and the OGC API serves) and per facet its 50 most frequent values (`value`, the IRI or text; `label`,
+  (`features`; only those with a geometry, which the map draws and the OGC API serves), those
+  without a geometry under the same filters (`unlocated`, #445; `null` with a `bbox` or `area`
+  filter, which keeps only features with a geometry: ask without it to count them), and per facet its 50 most frequent values (`value`, the IRI or text; `label`,
   from `rdfs:label` or `skos:prefLabel`: the one in the request's language, `lang=…` or else
   the first of `Accept-Language`, then English, then one without a language, then any, without
   what the shapes' `tts:labelStrip` matches (#260); `count`), with `more` when it has others. A facet's
@@ -3715,7 +3717,8 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   a value within it. A filtered collection's tiles are made and kept apart.
 - `/{ds}/tiles/facets?collection=A&collection=B` counts several collections in one request
   (#92, up to 64): `collections` holds each one's answer, as `/{ds}/tiles/facets/{id}` gives
-  it; `features` their sum; and `shared` the facets whose key more than one of them has,
+  it; `features` their sum; `unlocated` the sum of theirs (`null` when every one is `null`);
+  and `shared` the facets whose key more than one of them has,
   with `collections` naming them. A shared values facet adds up the counts of each value (its
   50 most frequent kept, `more` when any collection had more; then the sums are lower bounds,
   as each collection counts only its own 50 most frequent values), a range takes the lowest

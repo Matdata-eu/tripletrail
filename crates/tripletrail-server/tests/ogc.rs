@@ -832,8 +832,16 @@ fn facets_count_the_features_without_a_geometry() {
         let b = "graph=http%3A%2F%2Fexample.com%2Fb";
         assert_eq!(counts(&facets("")), (json!(4), json!(5 + extra)), "{how}");
         // Open: p0, p2 located; p4, p6, p8 not.
-        assert_eq!(counts(&facets(&format!("?{open}"))), (json!(2), json!(3 + extra)), "{how}");
-        assert_eq!(counts(&facets(&format!("?{b}"))), (json!(0), json!(2 + extra)), "{how}");
+        assert_eq!(
+            counts(&facets(&format!("?{open}"))),
+            (json!(2), json!(3 + extra)),
+            "{how}"
+        );
+        assert_eq!(
+            counts(&facets(&format!("?{b}"))),
+            (json!(0), json!(2 + extra)),
+            "{how}"
+        );
         assert_eq!(
             counts(&facets(&format!("?{b}&{open}"))),
             (json!(0), json!(1 + extra)),
