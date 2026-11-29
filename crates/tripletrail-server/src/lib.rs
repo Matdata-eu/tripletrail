@@ -57,6 +57,13 @@ mod metrics;
 mod ogc;
 #[cfg(feature = "otel")]
 pub mod otel;
+#[cfg(any(
+    feature = "git",
+    feature = "otel",
+    feature = "replication",
+    feature = "enterprise"
+))]
+pub mod outbound;
 pub mod password;
 pub mod pipeline;
 pub mod pipeline_export;
@@ -71,7 +78,9 @@ mod reason;
 #[cfg(feature = "replication")]
 mod replication;
 mod rest;
+pub mod routes;
 mod row_policies;
+pub mod schema_lift;
 pub mod schema_tools;
 mod service_description;
 mod shapes;
@@ -1610,6 +1619,88 @@ const MAX_SYNC_WAITERS: usize = 1024;
 /// The `Server` header of every answer.
 const SERVER: &str = concat!("TripleTrail/", env!("CARGO_PKG_VERSION"));
 
+/// The `Content-Security-Policy` of an HTML answer whose handler sets none: the describe,
+/// Linked Data and OGC pages and the like, built from data (#404). Script only from the server
+/// itself and never inline, so an escaping slip in data-driven HTML runs nothing; styles
+/// inline (the pages' own `<style>` and drawn bars); images from anywhere (pictures the data
+/// links to); the describe map's tiles from the `--map-tiles` host; MapLibre's workers from
+/// `blob:`.
+pub(crate) fn data_page_csp(options: &Options) -> String {
+    let tiles = options
+        .map_tiles
+        .as_deref()
+        .and_then(tile_origin)
+        .map(|o| format!(" {o}"))
+        .unwrap_or_default();
+    format!(
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+         img-src * data: blob:; connect-src 'self'{tiles}; worker-src 'self' blob:; \
+         object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+    )
+}
+
+/// The origin of an XYZ tile URL template for a CSP source (`https://*.tile.example.org` for
+/// `https://{s}.tile.example.org/{z}/{x}/{y}.png`), or None when it has no usable host.
+fn tile_origin(template: &str) -> Option<String> {
+    let (scheme, rest) = template.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host: Vec<String> = host
+        .split('.')
+        .map(|label| {
+            if label.contains('{') {
+                "*".to_owned()
+            } else {
+                label.to_owned()
+            }
+        })
+        .collect();
+    let host = host.join(".");
+    // A wildcard only as the first label, and nothing a CSP would read as another source.
+    let ok = !host.is_empty()
+        && !host[1..].contains('*')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '*' | '[' | ']'));
+    ok.then(|| format!("{scheme}://{host}"))
+}
+
+/// Headers every answer gets unless its handler set its own (#404): `nosniff` on all, and
+/// on HTML the data pages' CSP and `Referrer-Policy: same-origin`.
+fn security_headers(options: &Options, reply: &mut Reply) {
+    let has = |reply: &Reply, name: &str| {
+        reply
+            .headers
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case(name))
+    };
+    if !has(reply, "X-Content-Type-Options") {
+        reply
+            .headers
+            .push(("X-Content-Type-Options", "nosniff".to_owned()));
+    }
+    let html = reply.content_type.as_deref().is_some_and(|t| {
+        let t = t.trim_start().to_ascii_lowercase();
+        t.starts_with("text/html") || t.starts_with("application/xhtml+xml")
+    });
+    if !html {
+        return;
+    }
+    if !has(reply, "Content-Security-Policy") {
+        reply
+            .headers
+            .push(("Content-Security-Policy", data_page_csp(options)));
+    }
+    if !has(reply, "Referrer-Policy") {
+        reply
+            .headers
+            .push(("Referrer-Policy", "same-origin".to_owned()));
+    }
+}
+
 /// Sends `reply` (with `headers`), then records and logs the request.
 fn send_reply(
     state: &Arc<State>,
@@ -1619,6 +1710,8 @@ fn send_reply(
     #[cfg_attr(not(feature = "otel"), allow(unused_mut))] mut context: Context,
     started: Instant,
 ) {
+    let mut reply = reply;
+    security_headers(&state.options, &mut reply);
     let status = reply.status;
     // A result cut at max-rows with partial=true (#189).
     let cut = reply
@@ -2204,10 +2297,8 @@ fn route(
             return rdf4j::route(state, request, rest, &mut params, context);
         }
     }
-    const SERVICES: [&str; 13] = [
-        "sparql", "query", "update", "data", "get", "explain", "void", "describe", "graphql",
-        "shacl", "patch", "mcp", "examples",
-    ];
+    // Every route is in `routes.rs`, which the leak suite reads (#402).
+    use routes::{DATASET_SERVICES as SERVICES, DATASET_TREES};
     let (entry, service) = {
         let registry = state.registry.read_unpoisoned();
         match segments.as_slice() {
@@ -2279,20 +2370,8 @@ fn route(
                 return Ok(reply);
             }
             [ds] if registry.resolve(ds).is_some() => (registry.resolve(ds).unwrap(), "sparql"),
-            [ds, "ogc", ..] if registry.resolve(ds).is_some() => {
-                (registry.resolve(ds).unwrap(), "ogc")
-            }
-            [ds, "tiles", ..] if registry.resolve(ds).is_some() => {
-                (registry.resolve(ds).unwrap(), "tiles")
-            }
-            [ds, "api", ..] if registry.resolve(ds).is_some() => {
-                (registry.resolve(ds).unwrap(), "api")
-            }
-            [ds, "search", ..] if registry.resolve(ds).is_some() => {
-                (registry.resolve(ds).unwrap(), "search")
-            }
-            [ds, "import", ..] if registry.resolve(ds).is_some() => {
-                (registry.resolve(ds).unwrap(), "import")
+            [ds, tree, ..] if DATASET_TREES.contains(tree) && registry.resolve(ds).is_some() => {
+                (registry.resolve(ds).unwrap(), *tree)
             }
             [ds, service] if SERVICES.contains(service) && registry.resolve(ds).is_some() => {
                 (registry.resolve(ds).unwrap(), *service)
@@ -2607,9 +2686,7 @@ fn route(
         }
         "search" => {
             let what = match segments.get(2..) {
-                Some(
-                    [w @ ("labels" | "classes" | "results" | "sparql" | "values" | "similar")],
-                ) => *w,
+                Some([w]) if routes::SEARCH.contains(w) => *w,
                 _ => return Err(HttpError(404, "Not found".to_owned())),
             };
             let mut params = params;
@@ -4689,7 +4766,8 @@ fn set_nodelay(listener: &std::net::TcpListener) {
 fn set_nodelay(_listener: &std::net::TcpListener) {}
 
 /// An HTTP client's settings as ureq 2's defaults were (#339): no proxy from the environment,
-/// 30 s to connect, at most 5 redirects. The caller adds its own and builds the agent.
+/// 30 s to connect, at most 5 redirects; the proxy of `--outbound-proxy` when one is set
+/// ([`outbound`], #141). The caller adds its own and builds the agent.
 #[cfg(any(
     feature = "git",
     feature = "otel",
@@ -4697,8 +4775,7 @@ fn set_nodelay(_listener: &std::net::TcpListener) {}
     feature = "enterprise"
 ))]
 pub(crate) fn http_config() -> ureq3::config::ConfigBuilder<ureq3::typestate::AgentScope> {
-    ureq3::Agent::config_builder()
-        .proxy(None)
+    outbound::apply(ureq3::Agent::config_builder())
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
         .max_redirects(5)
 }

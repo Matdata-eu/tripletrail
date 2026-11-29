@@ -1,0 +1,86 @@
+name: Security
+
+# Supply-chain checks (#403, #440), on GitHub's hosted runners:
+# - gitleaks scans the commits of each pull request, and of each push to main, for secrets
+#   (.gitleaks.toml: the default rules, minus the example credentials and test fixtures).
+# - zizmor lints the workflows and dependabot.yml when a pull request changes .github/
+#   (.github/zizmor.yml says why a rule is turned off).
+# CodeQL is GitHub's default setup (Settings → Code security), not a workflow here: it
+# analyses Rust, JavaScript, Python and the workflows on every pull request.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The release binary, checked against its pinned SHA-256 (gitleaks-action needs a
+      # licence for organisations).
+      - name: Install gitleaks
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          file="gitleaks_${VERSION}_linux_x64.tar.gz"
+          curl -sSfLO "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/${file}"
+          echo "${SHA256}  ${file}" | sha256sum -c -
+          tar -xzf "$file" gitleaks
+      - name: Scan the new commits
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT" in
+            pull_request) range="$PR_BASE..$PR_HEAD" ;;
+            push) range="$PUSH_BEFORE..$GITHUB_SHA" ;;
+            *) range="HEAD~50..HEAD" ;;
+          esac
+          case "$range" in 0000000000000000000000000000000000000000..*) range="${range#*..}~1..${range#*..}" ;; esac
+          ./gitleaks git --config .gitleaks.toml --redact --no-banner --exit-code 1 \
+            --log-opts="--no-merges $range" .
+
+  zizmor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # Only when .github/ changed (a paths filter would report no check at all). A pull
+      # request's merge commit has the base as its first parent.
+      - name: Changed workflows
+        id: changed
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ] || git diff --name-only HEAD^1 HEAD | grep -q '^\.github/'; then
+            echo "github=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.changed.outputs.github == 'true'
+        with:
+          python-version: "3.13"
+      - name: zizmor
+        if: steps.changed.outputs.github == 'true'
+        run: |
+          pip install --quiet zizmor==1.33.1
+          zizmor --offline --config .github/zizmor.yml --format github .github/
