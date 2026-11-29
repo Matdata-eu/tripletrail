@@ -22,8 +22,9 @@ prints two lines:
     `crates/tripletrail-server/ui/whats-new.json` is still a list of entries with a version.
     The one test that such a change can break compares the newest What's new entry with the
     crate version; the `audit` job checks the same with `release-notes.sh --check`.
-- `deps=true` when the `audit` and `licenses` jobs must run: code, or any manifest or lock
-  file, so a version bump still checks that the lock files agree with the manifests.
+- `deps=true` when the `audit` and `licenses` jobs must run: code, any manifest or lock
+  file, so a version bump still checks that the lock files agree with the manifests, or
+  What's new, whose newest entry `audit` compares with the crate version.
 
 A push to main runs everything regardless (ci.yml), so a release is tested in full before
 its tag.
@@ -175,6 +176,8 @@ def scope(changes):
             if old is None or new is None or tested_examples(old) != tested_examples(new):
                 code = True
         elif path == WHATS_NEW:
+            # `audit` checks that its newest entry is the crate version.
+            deps = True
             if new is None or not whats_new_valid(new):
                 code = True
         else:
