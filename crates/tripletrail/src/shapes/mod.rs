@@ -782,6 +782,47 @@ mod tests {
         }
     }
 
+    /// #503: two parts with a facet of the same key roll up the same one on every load of the
+    /// shapes, whatever order the graph gives them in (each load hashes its terms anew).
+    #[test]
+    fn the_same_part_rolls_up_a_shared_facet_on_every_load() {
+        let text = "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix tts: <http://w3id.org/tripletrail/shapes#> . @prefix ex: <http://ex.org/> .\n\
+             ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ; tts:key \"section\" .\n\
+             ex:TrackShape a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ;\n\
+               tts:rollsUpTo [ sh:path ex:isPartOf ; sh:class ex:Section ] ;\n\
+               sh:property [ sh:path ex:category ; tts:key \"category\" ; tts:facet tts:Facet-Values ; sh:order 680 ] .\n\
+             ex:RunningTrackShape a sh:NodeShape ; sh:targetClass ex:RunningTrack ; tts:key \"running-track\" ;\n\
+               tts:rollsUpTo [ sh:path ex:isPartOf ; sh:class ex:Section ] ;\n\
+               sh:property [ sh:path ex:category ; tts:key \"category\" ; tts:facet tts:Facet-Values ; sh:order 820 ] .\n";
+        let rolled = || -> (String, String) {
+            let all = add_rollups(
+                &load(&[SetFile {
+                    name: "a.ttl".into(),
+                    text: text.to_owned(),
+                }])
+                .unwrap(),
+            );
+            let section = NamedNode::new_unchecked("http://ex.org/SectionShape");
+            let facets: Vec<_> = all
+                .objects_for_subject_predicate(&section, &sh("property"))
+                .filter_map(subject_of)
+                .collect();
+            assert_eq!(facets.len(), 1);
+            let value = |p: NamedNode| {
+                all.object_for_subject_predicate(facets[0], &p)
+                    .unwrap()
+                    .to_string()
+            };
+            (value(tts("rolledUpFrom")), value(sh("order")))
+        };
+        let first = rolled();
+        // The parts sort by their IRI: the running track's comes first.
+        assert_eq!(first.0, "<http://ex.org/RunningTrackShape>");
+        for _ in 0..24 {
+            assert_eq!(rolled(), first);
+        }
+    }
+
     /// #148: what a pack upgrade does, before it is made.
     #[test]
     fn an_upgrade_says_what_changes_and_which_overrides_stand_alone() {

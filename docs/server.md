@@ -547,8 +547,9 @@ facets that the parent has no facet of that key for, read through `( [ sh:invers
 path )`, `tts:onlyFor tts:Reader-Map`, with `tts:rolledUpFrom` naming the part's shape: a
 parent matches a filter when one of its parts does, counts once per value of its parts, and is
 coloured by its parts' highest number; `tts:select` facets and those hidden from the map stay
-with the part; `import-atlas` writes it for RINF Atlas's running tracks and tracks to the
-section of line) (#248), and, for all readers but
+with the part; when two parts have a facet of the same key, the part whose shape's IRI sorts
+first gives it, on every start (#503); `import-atlas` writes it for RINF Atlas's running tracks
+and tracks to the section of line) (#248), and, for all readers but
 validation, the property shapes of the superclasses' node shapes added to each node shape that
 has none for that path (or key). A superclass's node shape hidden from the reader still lends its
 property shapes: an abstract `ex:AssetShape` `tts:hiddenFrom tts:Reader-Map` gives no asset
