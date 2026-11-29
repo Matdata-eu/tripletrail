@@ -326,21 +326,22 @@ pub(crate) fn make(
     timeout: impl Fn() -> Option<Duration>,
     view: &View,
 ) -> Result<Index, HttpError> {
-    let class = collection.class.as_str();
+    // The pattern of its features (#448).
+    let members = collection.members("?f");
     let mut features = Features::default();
     let mut pairs_of: Vec<(String, Read)> = Vec::new();
     for facet in collection.facets.iter().filter(|f| !f.text) {
         let Some(t) = timeout() else {
             break;
         };
-        match read(entry, class, facet, t, view, &mut features) {
+        match read(entry, &members, facet, t, view, &mut features) {
             Ok(read) => pairs_of.push((facet.key.clone(), read)),
             Err(e) if e.1 == crate::TIMED_OUT || facet.select.is_some() => continue,
             Err(e) => return Err(e),
         }
     }
     let boxes = match timeout() {
-        Some(t) => read_boxes(entry, class, collection, t, view, &mut features)?,
+        Some(t) => read_boxes(entry, &members, collection, t, view, &mut features)?,
         None => None,
     };
     let n = features.names.len();
@@ -405,14 +406,14 @@ impl Features {
 /// than CRS84's, or its query fails (the window's facets are then filtered in SPARQL).
 fn read_boxes(
     entry: &Entry,
-    class: &str,
+    members: &str,
     collection: &Collection,
     timeout: Duration,
     view: &View,
     features: &mut Features,
 ) -> Result<Option<Vec<Option<Rect<f64>>>>, HttpError> {
     let query = format!(
-        "SELECT ?f ?w WHERE {{ ?f a <{class}> . {} }}",
+        "SELECT ?f ?w WHERE {{ {members} {} }}",
         collection.geometry.pattern("?f", "?w")
     );
     let mut boxes: Vec<Option<Rect<f64>>> = Vec::new();
@@ -460,14 +461,14 @@ type Read = (Vec<(u32, u32)>, Vec<Option<Term>>, bool);
 
 fn read(
     entry: &Entry,
-    class: &str,
+    members: &str,
     facet: &Facet,
     timeout: Duration,
     view: &View,
     features: &mut Features,
 ) -> Result<Read, HttpError> {
     let query = format!(
-        "SELECT DISTINCT ?f ?v WHERE {{ ?f a <{class}> .{} }}",
+        "SELECT DISTINCT ?f ?v WHERE {{ {members}{} }}",
         facet.bind("?f", "?v")
     );
     let mut pairs = Vec::new();

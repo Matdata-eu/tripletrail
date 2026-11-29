@@ -67,6 +67,12 @@ tts:hidesGenerated a rdf:Property ;
     rdfs:domain tts:ShapeSet ;
     rdfs:range tts:Reader .
 
+tts:mostSpecificOnly a rdf:Property ;
+    rdfs:label "most specific only"@en ;
+    rdfs:comment "true on a pack's or a dataset's own set: each instance is in the most specific collection of the set's node shapes only. An instance is left out of a collection when it is also an instance of the class of another shown collection whose class is a proper subclass (rdfs:subClassOf, transitively, in the data or the shapes) of this collection's class. Mutual subclasses leave out nothing, and an instance of two unrelated classes stays in both. Default false."@en ;
+    rdfs:domain tts:ShapeSet ;
+    rdfs:range xsd:boolean .
+
 tts:qualityReport a rdf:Property ;
     rdfs:label "quality report"@en ;
     rdfs:comment "The named graph holding a stored SHACL validation report of the data: each node shape gets a data-quality facet (key \"quality\") on the map, the worst severity of the report's results about the feature."@en ;

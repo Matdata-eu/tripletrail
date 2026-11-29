@@ -97,6 +97,33 @@ pub fn hide_generated(all: &Graph, generated: &Graph, uppers: &[&Graph]) -> Grap
     out
 }
 
+/// `all` with each node shape of a higher set that says `tts:mostSpecificOnly true` (#448)
+/// marked with it too, as the collections read it: they are made from the layers overlaid, in
+/// which a node shape no longer says which set it came from.
+pub fn mark_most_specific(all: &Graph, uppers: &[&Graph]) -> Graph {
+    let only = tts("mostSpecificOnly");
+    let target = sh("targetClass");
+    let mut out = all.clone();
+    let yes = oxigraph::model::Literal::from(true);
+    for set in uppers {
+        let on = set.triples_for_predicate(&only).any(|t| is_true(t.object));
+        if !on {
+            continue;
+        }
+        for node in node_shapes(set) {
+            if all.object_for_subject_predicate(&node, &target).is_some() {
+                out.insert(TripleRef::new(&node, &only, &yes));
+            }
+        }
+    }
+    out
+}
+
+/// Whether a boolean setting's value is true (`true` or `1`).
+fn is_true(term: TermRef<'_>) -> bool {
+    matches!(term, TermRef::Literal(l) if l.value() == "true" || l.value() == "1")
+}
+
 /// The key of the data-quality facet [`add_quality`] gives.
 pub const QUALITY_KEY: &str = "quality";
 
@@ -725,6 +752,7 @@ pub fn check(graph: &Graph) -> Vec<String> {
     let select = tts("select");
     let hides = tts("hidesGenerated");
     let rolls = tts("rollsUpTo");
+    let most_specific = tts("mostSpecificOnly");
     let (hidden, only, colour, zoom, target, path) = (
         tts("hiddenFrom"),
         tts("onlyFor"),
@@ -819,6 +847,21 @@ pub fn check(graph: &Graph) -> Vec<String> {
             if !ok {
                 errors.push(format!(
                     "{}: tts:rollsUpTo {} is not a node with one sh:path and an sh:class IRI",
+                    name(t.subject),
+                    short(t.object)
+                ));
+            }
+        }
+        if t.predicate == most_specific.as_ref() {
+            let set = graph.contains(TripleRef::new(t.subject, rdf::TYPE, &tts("ShapeSet")));
+            if !set {
+                errors.push(format!(
+                    "{}: tts:mostSpecificOnly goes on the tts:ShapeSet, for all of its node shapes",
+                    name(t.subject)
+                ));
+            } else if !matches!(t.object, TermRef::Literal(l) if l.datatype() == xsd::BOOLEAN) {
+                errors.push(format!(
+                    "{}: tts:mostSpecificOnly {} is not true or false",
                     name(t.subject),
                     short(t.object)
                 ));
