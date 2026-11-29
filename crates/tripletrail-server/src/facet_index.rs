@@ -12,13 +12,11 @@ use geo::{BoundingRect, Rect};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
-use tripletrail::geo::{Crs, parse_wkt_literal_uncached};
+use tripletrail::geo::{Crs, Geom, parse_wkt_literal_uncached};
 use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
 
 const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
 const SF_INTERSECTS: &str = "http://www.opengis.net/def/function/geosparql/sfIntersects";
-/// Features on a window's edge whose geometries one query reads.
-const EDGE_CHUNK: usize = 2000;
 
 /// A collection's facet values by feature.
 pub(crate) struct Index {
@@ -30,6 +28,10 @@ pub(crate) struct Index {
     /// The box (CRS84) around each feature's geometries, by position, when all of them are in
     /// CRS84 (or EPSG:4326) and were read.
     boxes: Option<Vec<Option<Rect<f64>>>>,
+    /// The geometries of the features other than those of one point, by position: those on a
+    /// window's edge are tested on them (a point's box is the point). In memory, so a
+    /// window is answered from this version's data alone, also after a write (#501).
+    shapes: HashMap<u32, Vec<Arc<Geom>>>,
 }
 
 /// One facet's values: those of feature `i` are `values[ids[offsets[i]..offsets[i + 1]]]`,
@@ -134,19 +136,10 @@ impl Index {
         Some(out)
     }
 
-    /// The positions of the features with a geometry that meets `window` (a CRS84 WKT
-    /// polygon, as the `bbox` filter makes it), as `geof:sfIntersects` finds them: those whose
-    /// box is inside the window, and of those whose box crosses its edge, the ones a geometry
-    /// of which meets it, read on `ways` (the collection's geometry ways). None when the index
-    /// has no boxes, or a geometry is in another space.
-    pub(crate) fn in_window(
-        &self,
-        entry: &Entry,
-        window: &str,
-        ways: &crate::geometry_ways::Ways,
-        timeout: Option<Duration>,
-        view: &View,
-    ) -> Option<Result<Vec<u32>, HttpError>> {
+    /// The features whose geometries meet `window` (CRS84 WKT), read from the boxes and, on
+    /// the window's edge, the geometries kept in memory; None without boxes, or with a
+    /// geometry in another space.
+    pub(crate) fn in_window(&self, window: &str) -> Option<Vec<u32>> {
         let boxes = self.boxes.as_ref()?;
         let area = parse_wkt_literal_uncached(
             &Literal::new_typed_literal(window, NamedNode::new_unchecked(WKT)).into(),
@@ -169,8 +162,8 @@ impl Index {
                 && w.min().y <= r.min().y
                 && r.max().y <= w.max().y
         };
+        let test = tripletrail::geo::geom_predicate(SF_INTERSECTS)?;
         let mut kept = Vec::new();
-        let mut edge = Vec::new();
         for (i, r) in boxes.iter().enumerate() {
             let Some(r) = r else {
                 continue;
@@ -178,52 +171,32 @@ impl Index {
             if rects.iter().any(|w| inside(r, w)) {
                 kept.push(i as u32);
             } else if rects.iter().any(|w| meets(r, w)) {
-                edge.push(i as u32);
-            }
-        }
-        let test = tripletrail::geo::geom_predicate(SF_INTERSECTS)?;
-        let mut other_space = false;
-        for chunk in edge.chunks(EDGE_CHUNK) {
-            let values: Vec<String> = chunk
-                .iter()
-                .map(|&i| format!("<{}>", self.names[i as usize]))
-                .collect();
-            // The features beside each way, not around their union: a way for a few features
-            // (its own `VALUES`) or a line between two paths would otherwise be read for every
-            // feature (2 s for 3 of RINF's tunnels).
-            let query = format!(
-                "SELECT DISTINCT ?f ?w WHERE {{ {} }}",
-                ways.filtered("?f", "?w", &format!("VALUES ?f {{ {} }}", values.join(" ")))
-            );
-            let mut met: Vec<u32> = Vec::new();
-            let read = crate::ogc::each_row(entry, &query, timeout, view, |row| {
-                let (Some(Some(Term::NamedNode(f))), Some(Some(w))) = (row.first(), row.get(1))
-                else {
-                    return;
+                // On the edge: never a feature of one point, whose box is the point.
+                let Some(shapes) = self.shapes.get(&(i as u32)) else {
+                    continue;
                 };
-                let Some(&i) = self.features.get(f.as_str()) else {
-                    return;
-                };
-                let Some(g) = parse_wkt_literal_uncached(w) else {
-                    return;
-                };
-                match test(&g, &area, &[]) {
-                    Some(v) if v > 0.5 => met.push(i),
-                    Some(_) => {}
-                    None => other_space = true,
+                let mut met = false;
+                for g in shapes {
+                    match test(g, &area, &[]) {
+                        Some(v) if v > 0.5 => met = true,
+                        Some(_) => {}
+                        None => return None,
+                    }
                 }
-            });
-            if let Err(e) = read {
-                return Some(Err(e));
+                if met {
+                    kept.push(i as u32);
+                }
             }
-            kept.extend(met);
         }
-        if other_space {
-            return None;
-        }
-        kept.sort_unstable();
-        kept.dedup();
-        Some(Ok(kept))
+        Some(kept)
+    }
+
+    /// Whether every values or range facet of `collection` was read.
+    pub(crate) fn covers(&self, collection: &Collection) -> bool {
+        collection
+            .facets
+            .iter()
+            .all(|f| f.text || self.columns.contains_key(&f.key))
     }
 
     /// The IRI of the feature at `position`, as SPARQL (`<iri>`).
@@ -255,7 +228,16 @@ impl Index {
                         .sum::<usize>()
             })
             .sum();
-        features + columns
+        let shapes: usize = self
+            .shapes
+            .values()
+            .flatten()
+            .map(|g| {
+                use geo::CoordsIter;
+                64 + 16 * g.geometry.coords_count()
+            })
+            .sum();
+        features + columns + shapes
     }
 }
 
@@ -318,9 +300,9 @@ pub(crate) fn make(
             Err(e) => return Err(e),
         }
     }
-    let boxes = match timeout() {
+    let (boxes, shapes) = match timeout() {
         Some(t) => read_boxes(entry, &members, collection, t, view, &mut features)?,
-        None => None,
+        None => (None, HashMap::new()),
     };
     let n = features.names.len();
     let columns = pairs_of
@@ -357,6 +339,7 @@ pub(crate) fn make(
         names,
         columns,
         boxes,
+        shapes,
     })
 }
 
@@ -381,7 +364,11 @@ impl Features {
 }
 
 /// The box of each feature's geometries, by position, or None when one is in a space other
-/// than CRS84's, or its query fails (the window's facets are then filtered in SPARQL).
+/// than CRS84's, or its query fails (the window's facets are then filtered in SPARQL); and the
+/// geometries of the features other than those of one point. A geometry several features share
+/// (a section's line, for its tracks) is kept once.
+type Boxes = (Option<Vec<Option<Rect<f64>>>>, HashMap<u32, Vec<Arc<Geom>>>);
+
 fn read_boxes(
     entry: &Entry,
     members: &str,
@@ -389,20 +376,29 @@ fn read_boxes(
     timeout: Duration,
     view: &View,
     features: &mut Features,
-) -> Result<Option<Vec<Option<Rect<f64>>>>, HttpError> {
+) -> Result<Boxes, HttpError> {
     let query = format!(
         "SELECT ?f ?w WHERE {{ {members} {} }}",
         collection.geometry.pattern("?f", "?w")
     );
     let mut boxes: Vec<Option<Rect<f64>>> = Vec::new();
+    let mut shapes: HashMap<u32, Vec<Arc<Geom>>> = HashMap::new();
+    let mut parsed: HashMap<Term, Arc<Geom>> = HashMap::new();
     let mut usable = true;
     let read = crate::ogc::each_row(entry, &query, Some(timeout), view, |row| {
         let (Some(Some(Term::NamedNode(f))), Some(Some(w))) = (row.first(), row.get(1)) else {
             return;
         };
         let i = features.position(f.as_str()) as usize;
-        let Some(g) = parse_wkt_literal_uncached(w) else {
-            return;
+        let g = match parsed.get(w) {
+            Some(g) => Arc::clone(g),
+            None => {
+                let Some(g) = parse_wkt_literal_uncached(w) else {
+                    return;
+                };
+                parsed.insert(w.clone(), Arc::clone(&g));
+                g
+            }
         };
         if !matches!(g.crs, Crs::Crs84 | Crs::Epsg4326) {
             usable = false;
@@ -411,6 +407,11 @@ fn read_boxes(
         let Some(r) = g.geometry.bounding_rect() else {
             return;
         };
+        // Every geometry of a feature; that of a feature of one point is dropped below.
+        let had = shapes.entry(i as u32).or_default();
+        if !had.iter().any(|h| Arc::ptr_eq(h, &g)) {
+            had.push(Arc::clone(&g));
+        }
         if boxes.len() <= i {
             boxes.resize(i + 1, None);
         }
@@ -422,14 +423,20 @@ fn read_boxes(
             None => r,
         });
     });
+    // A feature of one point is in a window exactly when its box is.
+    shapes.retain(|_, g| {
+        g.shrink_to_fit();
+        g.len() > 1 || !matches!(g[0].geometry, geo::Geometry::Point(_))
+    });
+    shapes.shrink_to_fit();
     match read {
         Ok(()) if usable => {
             boxes.resize(features.names.len(), None);
             boxes.shrink_to_fit();
-            Ok(Some(boxes))
+            Ok((Some(boxes), shapes))
         }
-        Ok(()) => Ok(None),
-        Err(e) if e.1 == crate::TIMED_OUT => Ok(None),
+        Ok(()) => Ok((None, HashMap::new())),
+        Err(e) if e.1 == crate::TIMED_OUT => Ok((None, HashMap::new())),
         Err(e) => Err(e),
     }
 }
@@ -495,12 +502,36 @@ pub(crate) fn of(
         .cloned()
 }
 
+/// The index of `collection` for the newest data version before `now` with the same shapes,
+/// kept until the warm-up after a write makes the new one (#501).
+pub(crate) fn before(
+    entry: &Entry,
+    view: &View,
+    now: DataVersion,
+    collection: &str,
+) -> Option<Arc<Index>> {
+    INDEXES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(k, _)| {
+            k.0 == entry.id
+                && k.1 == view.fingerprint()
+                && k.3 == collection
+                && k.2.1 == now.1
+                && k.2.0 < now.0
+        })
+        .max_by_key(|(k, _)| k.2.0)
+        .map(|(_, i)| Arc::clone(i))
+}
+
 /// Whether the index of `collection` for `version` is made already.
 pub(crate) fn has(entry: &Entry, view: &View, version: DataVersion, collection: &str) -> bool {
     of(entry, view, version, collection).is_some()
 }
 
-/// Keeps `index` for `version`, in place of those of the dataset's older versions.
+/// Keeps `index` for `version`, in place of the collection's index of an older version: that
+/// one answers a window (marked stale) until then, from the data before the write (#501).
 pub(crate) fn keep(
     entry: &Entry,
     view: &View,
@@ -509,7 +540,9 @@ pub(crate) fn keep(
     index: Index,
 ) {
     let mut kept = INDEXES.lock().unwrap_or_else(|e| e.into_inner());
-    kept.retain(|k, _| k.0 != entry.id || k.1 != view.fingerprint() || k.2 == version);
+    kept.retain(|k, _| {
+        k.0 != entry.id || k.1 != view.fingerprint() || k.3 != collection || k.2 == version
+    });
     kept.insert(
         (entry.id, view.fingerprint(), version, collection.to_owned()),
         Arc::new(index),

@@ -1617,6 +1617,46 @@ fn search(
     Ok(json!({ "results": results }))
 }
 
+/// A facet counted in a collection's facet index (#483) over the features at `positions`: a
+/// range when its values are all numbers, else its most frequent values; None when the index
+/// has not read it.
+fn indexed_facet(
+    facet: &Facet,
+    index: &crate::facet_index::Index,
+    positions: &[u32],
+) -> Option<serde_json::Value> {
+    use serde_json::json;
+    if facet.range {
+        if let Some(span) = index.span(&facet.key, positions) {
+            let mut out = json!({
+                "key": facet.key,
+                "title": facet.title,
+                "range": true,
+                "min": span.min,
+                "max": span.max,
+                "count": span.count,
+            });
+            if let Some(unit) = &facet.unit {
+                out["unit"] = unit.clone().into();
+            }
+            if let Some(n) = facet.color_by {
+                out["colorBy"] = n.into();
+            }
+            if !facet.classes.is_empty() {
+                out["classes"] = facet
+                    .classes
+                    .iter()
+                    .map(|(up_to, label)| json!({ "upTo": up_to, "label": label }))
+                    .collect();
+            }
+            return Some(out);
+        }
+    } else if let Some(counted) = index.values(&facet.key, positions, FACET_VALUES + 1) {
+        return Some(values_out(facet, &counted.values));
+    }
+    None
+}
+
 /// `GET /{ds}/tiles/facets/{collection}`: the features of the collection that the facet
 /// filters in `params` keep, and per `tts:Facet-Values` facet its most frequent values with
 /// how many of those features have each, under the filters of the other facets (so a facet
@@ -1683,6 +1723,48 @@ fn facet_counts(
         let mut counts = counts.clone();
         counts["stale"] = true.into();
         return Ok(counts);
+    }
+    // After a write, until the warm-up makes this version's facet index (#501): a window alone
+    // is answered from the index of the version before, boxes, edge geometries and values
+    // alike, marked stale as the unfiltered counts are (#438). Its features' query per facet
+    // took 0.8 to 4 s for RINF Atlas's 31 collections, for the 5 minutes of the warm-up.
+    if let Some(now) = stale_for
+        && let Some((window, part)) = &scope.window
+        && all.sparql.len() == part.len()
+        && all.color_key.is_none()
+        && version
+            .and_then(|v| crate::facet_index::of(entry, view, v, &collection.id))
+            .is_none()
+        && let Some(before) = crate::facet_index::before(entry, view, now, &collection.id)
+        && before.covers(collection)
+        && let Some(met) = before.in_window(window)
+    {
+        let facets: Option<Vec<serde_json::Value>> = collection
+            .facets
+            .iter()
+            .map(|facet| {
+                if facet.text {
+                    Some(json!({ "key": facet.key, "title": facet.title, "text": true }))
+                } else {
+                    indexed_facet(facet, &before, &met)
+                }
+            })
+            .collect();
+        if let Some(facets) = facets {
+            let query = format!(
+                "SELECT ?f (SAMPLE(?g) AS ?geometry) WHERE {{\n  {members}\n  {}\n {}\n}}\nGROUP BY ?f\nLIMIT 1000\n",
+                collection.geometry.pattern("?f", "?g"),
+                all.sparql,
+            );
+            return Ok(json!({
+                "collection": collection.id,
+                "features": met.len(),
+                "unlocated": null,
+                "facets": facets,
+                "query": query,
+                "stale": true,
+            }));
+        }
     }
     let number = |t: &Option<Term>| match t {
         Some(Term::Literal(l)) => l.value().parse::<u64>().unwrap_or(0),
@@ -1764,37 +1846,32 @@ fn facet_counts(
     // 0.4 s a collection on RINF's Norway, a geometry test per way. The other filters (a
     // graph, the facets') are then tested on those features only.
     let windowed: Option<Vec<u32>> = match (&index, &scope.window) {
-        (Some(index), Some((window, part))) => {
-            match index
-                .in_window(entry, window, &collection.geometry, timeout, view)
-                .transpose()?
-            {
-                Some(met) if all.sparql.len() == part.len() => Some(met),
-                Some(met) if met.is_empty() => Some(met),
-                Some(met) if met.len() <= KEPT_INDEXED_WINDOW => {
-                    let names: Vec<String> = met.iter().map(|&i| index.name(i)).collect();
-                    let rows = run(
-                        entry,
-                        &format!(
-                            "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} {members}{} }}",
-                            names.join(" "),
-                            all.sparql.replacen(part.as_str(), "", 1)
-                        ),
-                        capped(timeout, all.computed),
-                        view,
-                    )?;
-                    let kept: Vec<&str> = rows
-                        .iter()
-                        .filter_map(|r| match r.first() {
-                            Some(Some(Term::NamedNode(n))) => Some(n.as_str()),
-                            _ => None,
-                        })
-                        .collect();
-                    Some(index.positions(kept))
-                }
-                _ => None,
+        (Some(index), Some((window, part))) => match index.in_window(window) {
+            Some(met) if all.sparql.len() == part.len() => Some(met),
+            Some(met) if met.is_empty() => Some(met),
+            Some(met) if met.len() <= KEPT_INDEXED_WINDOW => {
+                let names: Vec<String> = met.iter().map(|&i| index.name(i)).collect();
+                let rows = run(
+                    entry,
+                    &format!(
+                        "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} {members}{} }}",
+                        names.join(" "),
+                        all.sparql.replacen(part.as_str(), "", 1)
+                    ),
+                    capped(timeout, all.computed),
+                    view,
+                )?;
+                let kept: Vec<&str> = rows
+                    .iter()
+                    .filter_map(|r| match r.first() {
+                        Some(Some(Term::NamedNode(n))) => Some(n.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                Some(index.positions(kept))
             }
-        }
+            _ => None,
+        },
         _ => None,
     };
     let all_kept: Option<Vec<String>> = if all.sparql.is_empty() {
@@ -1897,35 +1974,9 @@ fn facet_counts(
         if other.signature == all.signature
             && all.color_key.as_deref() != Some(facet.key.as_str())
             && let (Some(index), Some(positions)) = (&index, &positions)
+            && let Some(out) = indexed_facet(facet, index, positions)
         {
-            if facet.range {
-                if let Some(span) = index.span(&facet.key, positions) {
-                    let mut out = json!({
-                        "key": facet.key,
-                        "title": facet.title,
-                        "range": true,
-                        "min": span.min,
-                        "max": span.max,
-                        "count": span.count,
-                    });
-                    if let Some(unit) = &facet.unit {
-                        out["unit"] = unit.clone().into();
-                    }
-                    if let Some(n) = facet.color_by {
-                        out["colorBy"] = n.into();
-                    }
-                    if !facet.classes.is_empty() {
-                        out["classes"] = facet
-                            .classes
-                            .iter()
-                            .map(|(up_to, label)| json!({ "upTo": up_to, "label": label }))
-                            .collect();
-                    }
-                    return Some(out);
-                }
-            } else if let Some(counted) = index.values(&facet.key, positions, FACET_VALUES + 1) {
-                return Some(values_out(facet, &counted.values));
-            }
+            return Some(out);
         }
         None
     };

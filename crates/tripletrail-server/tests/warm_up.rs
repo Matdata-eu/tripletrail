@@ -445,3 +445,82 @@ fn a_window_s_facets_from_the_warm_up_s_index_are_those_of_its_queries() {
     assert!(some["features"].as_u64().unwrap() > 0, "{some}");
     assert!(some["facets"].as_array().unwrap().len() >= 2, "{some}");
 }
+
+#[test]
+fn a_window_after_a_write_is_answered_from_the_index_before_it_until_the_map_is_warmed() {
+    // Stations and lines across a grid (#501): after a write, the first window's facets come
+    // from the facet index of the data before it, marked stale, then from the new data.
+    let mut trig = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..25 {
+        let (x, y) = (i % 5, i / 5);
+        let status = ["open", "closed"][i % 2];
+        trig.push_str(&format!(
+            "ex:g1 {{ ex:s{i} a ex:Station ; ex:status ex:{status} ; ex:length {i} ; \
+             geo:hasGeometry [ geo:asWKT \"POINT({x}.5 {y}.5)\"^^geo:wktLiteral ] . }}\n"
+        ));
+    }
+    for i in 0..8 {
+        let (a, b) = (i as f64 * 0.6, 5.0 - i as f64 * 0.6);
+        trig.push_str(&format!(
+            "ex:g1 {{ ex:l{i} a ex:Line ; ex:speed {} ; \
+             geo:hasGeometry [ geo:asWKT \"LINESTRING(0 {a}, {b} 5)\"^^geo:wktLiteral ] . }}\n",
+            80 + i * 10
+        ));
+    }
+    let added = "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:g1 { ex:s99 a ex:Station ; ex:status ex:open ; ex:length 99 ; \
+                 geo:hasGeometry [ geo:asWKT \"POINT(1.2 1.2)\"^^geo:wktLiteral ] . }\n";
+    let (warm, engine) = served(&trig, true);
+    let (cold, _) = served(&format!("{trig}{added}"), false);
+    let get = |base: &str, path: &str| -> serde_json::Value {
+        serde_json::from_str(
+            &ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap()
+                .into_string()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    fn fresh(mut v: serde_json::Value) -> serde_json::Value {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("stale");
+            for c in o.values_mut() {
+                if let Some(a) = c.as_array_mut() {
+                    for x in a {
+                        *x = fresh(x.take());
+                    }
+                }
+            }
+        }
+        v
+    }
+    let path = "facets?collection=Station&collection=Line&bbox=0.2,0.2,2.8,2.8";
+    let before = get(&warm, path);
+    assert!(before["stale"].is_null(), "{before}");
+    engine.load(RdfFormat::TriG, added.as_bytes()).unwrap();
+    // The first request after the write: the counts of the data before it, marked so, each
+    // collection's from one version.
+    let stale = get(&warm, path);
+    assert_eq!(stale["stale"], true, "{stale}");
+    assert!(
+        stale["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["stale"] == true),
+        "{stale}"
+    );
+    assert_eq!(fresh(stale), before);
+    // Once the map is warmed again: fresh, and what a server started on the new data answers.
+    let after = wait_for(|| {
+        let f = get(&warm, path);
+        (f["stale"].is_null()).then_some(f)
+    });
+    assert_eq!(after, get(&cold, path));
+    assert_ne!(after, before);
+}
