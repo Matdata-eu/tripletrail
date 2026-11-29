@@ -101,8 +101,9 @@ log line `ds: string ranks of N terms`). A load, an update or new shapes make th
 out of date, so the server makes the map again once the dataset has kept still for half a
 minute after one, and logs `ds: after a change, map ready: …`; a load of many batches is
 made again once, after its last batch. A visitor who comes before that gets the counts from
-before the write at once, marked `"stale": true`, and the server starts making the map again
-right away; the panel then shows the new counts on its next request. `--no-warm-up` leaves it all to the first visitor:
+before the write at once, marked `"stale": true`, the unfiltered ones and those of a box
+alike, and the server starts making the map again right away; the panel then shows the new
+counts on its next request. `--no-warm-up` leaves it all to the first visitor:
 
 <!-- test: run -->
 ```sh

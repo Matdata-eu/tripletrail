@@ -285,32 +285,27 @@ fn kept(
     // A box's features found from their boxes in the index, as the facets find them, and the
     // other filters tested on those only.
     let windowed = match (&index, &scope.window) {
-        (Some(index), Some((window, part))) => {
-            match index
-                .in_window(entry, window, &collection.geometry, timeout, view)
-                .transpose()?
-            {
-                Some(met) if all.sparql.len() == part.len() || met.is_empty() => {
-                    iris.extend(met.iter().map(|&i| Arc::clone(index.iri(i))));
-                    true
-                }
-                Some(met) if met.len() <= KEPT_INDEXED_WINDOW => {
-                    let rest = all.sparql.replacen(part.as_str(), "", 1);
-                    for chunk in met.chunks(NAMED_CHUNK) {
-                        let names: Vec<String> = chunk.iter().map(|&i| index.name(i)).collect();
-                        read_iris(
-                            &format!(
-                                "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} {members}{rest} }}",
-                                names.join(" ")
-                            ),
-                            &mut iris,
-                        )?;
-                    }
-                    true
-                }
-                _ => false,
+        (Some(index), Some((window, part))) => match index.in_window(window) {
+            Some(met) if all.sparql.len() == part.len() || met.is_empty() => {
+                iris.extend(met.iter().map(|&i| Arc::clone(index.iri(i))));
+                true
             }
-        }
+            Some(met) if met.len() <= KEPT_INDEXED_WINDOW => {
+                let rest = all.sparql.replacen(part.as_str(), "", 1);
+                for chunk in met.chunks(NAMED_CHUNK) {
+                    let names: Vec<String> = chunk.iter().map(|&i| index.name(i)).collect();
+                    read_iris(
+                        &format!(
+                            "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} {members}{rest} }}",
+                            names.join(" ")
+                        ),
+                        &mut iris,
+                    )?;
+                }
+                true
+            }
+            _ => false,
+        },
         _ => false,
     };
     if !windowed {

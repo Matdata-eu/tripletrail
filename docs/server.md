@@ -187,8 +187,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   each feature's values of its facets and the CRS84 box around its geometries (#483), so that
   the facets of a new `bbox` are counted from them rather than with a query per facet: the
   features whose box lies inside the box are in it, those whose box crosses its edge are tested
-  on their geometries (`geof:sfIntersects`), and the counts are made in memory, four
-  collections at a time. On RINF's eight countries this takes the warm-up from about 4 to 6.5
+  on their geometries (`geof:sfIntersects`, kept in memory too, but for features of one point,
+  #501), and the counts are made in memory, four collections at a time. On RINF's eight countries this takes the warm-up from about 4 to 6.5
   minutes and the server's memory after it from 1.35 GB (before #478) to 2.3 GB, and the facets
   of all 31 collections in a new box from 1.1 to 6.8 s to 43 to 95 ms (over 40 random boxes,
   38 ms at the median and 52 ms at p95).
@@ -201,8 +201,13 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   the write, with `"stale": true`, and starts the map's warm-up again at once in the
   background; the request after it ends is answered the new counts. One warm-up of a
   dataset runs at a time, whichever started it (#476). Counts with a computed facet that
-  timed out are kept too, with its error, as it would time out again on the same data. Filtered counts are
-  always counted on the data as it is.
+  timed out are kept too, with its error, as it would time out again on the same data. So is
+  a new `bbox` alone (#501): each collection keeps its facet index of the data before the write
+  until the warm-up has made the new one, and a box is answered from it with `"stale": true`
+  (on RINF's eight countries, after a `PUT` of one country's graph: 12 to 37 ms for the
+  facets of all 31 collections in a new box, instead of 0.8 to 4 s for the 5 minutes of the
+  warm-up). Other filtered counts are always counted on the data
+  as it is.
   `--no-warm-up`
   (`TRIPLETRAIL_NO_WARM_UP`) leaves both to the first query or map request that needs them. A dataset that is not on
   TripleTrail's store keeps no such caches and is skipped.
@@ -3835,8 +3840,9 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   text), and a text facet is listed as such. A facet of different kinds in different
   collections, a range with different units, or with numbers in one and dates in another, is
   not shared. The request has one timeout for all its collections. After a write and before
-  the map is warmed again for it, unfiltered counts are those of the data before the write,
-  with `"stale": true` (on the answer, and on each collection's), as the warm-up above says. Filters work as on one collection: a
+  the map is warmed again for it, unfiltered counts, and those of a `bbox` alone (#501), are
+  those of the data before the write, with `"stale": true` (on the answer, and on each
+  collection's), as the warm-up above says. Filters work as on one collection: a
   bare `{key}=value` on each collection that has the facet, `{collection}.{key}=value` on that
   one only. A feature of two of the classes is counted in each.
 - Three filters apply to every collection, on the facets and on the tiles alike (#92), with
