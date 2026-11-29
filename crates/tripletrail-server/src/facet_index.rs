@@ -1,0 +1,527 @@
+//! The map's facet values of every feature of a collection, kept in memory for a data version
+//! (#483): a filter that keeps a few thousand features, such as a new box, then counts each
+//! facet's values in one pass over those features, instead of a SPARQL query per facet that
+//! names them all (about 900 queries for RINF Atlas's 31 collections, 1 to 7 s on 4 cores;
+//! PostGIS answers in about 70 ms). The warm-up makes them, after the unfiltered counts.
+
+use crate::HttpError;
+use crate::View;
+use crate::admin::Entry;
+use crate::ogc::{Collection, DataVersion, Facet};
+use geo::{BoundingRect, Rect};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+use tripletrail::geo::{Crs, parse_wkt_literal_uncached};
+use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
+
+const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
+const SF_INTERSECTS: &str = "http://www.opengis.net/def/function/geosparql/sfIntersects";
+/// Features on a window's edge whose geometries one query reads.
+const EDGE_CHUNK: usize = 2000;
+
+/// A collection's facet values by feature.
+pub(crate) struct Index {
+    /// The features of the class, by IRI, and their IRIs by position.
+    features: HashMap<Arc<str>, u32>,
+    names: Vec<Arc<str>>,
+    /// The facets whose values were all read, by key.
+    columns: HashMap<String, Column>,
+    /// The box (CRS84) around each feature's geometries, by position, when all of them are in
+    /// CRS84 (or EPSG:4326) and were read.
+    boxes: Option<Vec<Option<Rect<f64>>>>,
+}
+
+/// One facet's values: those of feature `i` are `values[ids[offsets[i]..offsets[i + 1]]]`,
+/// each once. A feature that `OPTIONAL` leaves without one has `None`.
+struct Column {
+    values: Vec<Option<Term>>,
+    offsets: Vec<u32>,
+    ids: Vec<u32>,
+    /// Every literal value is an XSD number: a range is then read here too.
+    numeric: bool,
+}
+
+/// A values facet as the per-facet query answers it: its values with how many of the features
+/// have each, most first (then by their text), the first `up_to` of them.
+pub(crate) struct Counted {
+    pub(crate) values: Vec<(Option<Term>, u64)>,
+}
+
+/// A range facet over the features: the lowest and highest number and how many features have
+/// a literal value.
+pub(crate) struct Span {
+    pub(crate) min: Option<f64>,
+    pub(crate) max: Option<f64>,
+    pub(crate) count: u64,
+}
+
+impl Index {
+    /// The positions of `iris` (the features a filter keeps, each `<iri>` or bare), leaving out
+    /// those the index does not have (none, when it was made for the same data).
+    pub(crate) fn positions<'a>(&self, iris: impl IntoIterator<Item = &'a str>) -> Vec<u32> {
+        let mut out: Vec<u32> = iris
+            .into_iter()
+            .filter_map(|iri| {
+                let iri = iri
+                    .strip_prefix('<')
+                    .and_then(|i| i.strip_suffix('>'))
+                    .unwrap_or(iri);
+                self.features.get(iri).copied()
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// The values of the facet `key` over the features at `positions`, as the facet query
+    /// counts them (`COUNT(DISTINCT ?f)` by value): the `up_to` most frequent, ties by their
+    /// text. None when the index does not hold the facet.
+    pub(crate) fn values(&self, key: &str, positions: &[u32], up_to: usize) -> Option<Counted> {
+        let column = self.columns.get(key)?;
+        let mut counts: HashMap<u32, u64> = HashMap::new();
+        for &f in positions {
+            let (from, to) = column.span(f);
+            for &v in &column.ids[from..to] {
+                *counts.entry(v).or_default() += 1;
+            }
+        }
+        let mut counted: Vec<(u32, u64)> = counts.into_iter().collect();
+        let text = |v: u32| match &column.values[v as usize] {
+            Some(Term::NamedNode(n)) => n.as_str(),
+            Some(Term::Literal(l)) => l.value(),
+            Some(Term::BlankNode(b)) => b.as_str(),
+            _ => "",
+        };
+        counted.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| text(a.0).cmp(text(b.0))));
+        counted.truncate(up_to);
+        Some(Counted {
+            values: counted
+                .into_iter()
+                .map(|(v, n)| (column.values[v as usize].clone(), n))
+                .collect(),
+        })
+    }
+
+    /// The span of the range facet `key` over the features at `positions`, as its query
+    /// reads it (`MIN`, `MAX` and `COUNT(DISTINCT ?f)` of its literal values). None when the
+    /// index does not hold the facet, or its values are not all numbers.
+    pub(crate) fn span(&self, key: &str, positions: &[u32]) -> Option<Span> {
+        let column = self.columns.get(key).filter(|c| c.numeric)?;
+        let mut out = Span {
+            min: None,
+            max: None,
+            count: 0,
+        };
+        for &f in positions {
+            let (from, to) = column.span(f);
+            let mut literal = false;
+            for &v in &column.ids[from..to] {
+                let Some(Term::Literal(l)) = &column.values[v as usize] else {
+                    continue;
+                };
+                literal = true;
+                if let Ok(n) = l.value().parse::<f64>()
+                    && n.is_finite()
+                {
+                    out.min = Some(out.min.map_or(n, |m| m.min(n)));
+                    out.max = Some(out.max.map_or(n, |m| m.max(n)));
+                }
+            }
+            out.count += u64::from(literal);
+        }
+        Some(out)
+    }
+
+    /// The positions of the features with a geometry that meets `window` (a CRS84 WKT
+    /// polygon, as the `bbox` filter makes it), as `geof:sfIntersects` finds them: those whose
+    /// box is inside the window, and of those whose box crosses its edge, the ones a geometry
+    /// of which meets it, read on `ways` (the collection's geometry ways). None when the index
+    /// has no boxes, or a geometry is in another space.
+    pub(crate) fn in_window(
+        &self,
+        entry: &Entry,
+        window: &str,
+        ways: &crate::geometry_ways::Ways,
+        timeout: Option<Duration>,
+        view: &View,
+    ) -> Option<Result<Vec<u32>, HttpError>> {
+        let boxes = self.boxes.as_ref()?;
+        let area = parse_wkt_literal_uncached(
+            &Literal::new_typed_literal(window, NamedNode::new_unchecked(WKT)).into(),
+        )?;
+        let rects: Vec<Rect<f64>> = match &area.geometry {
+            geo::Geometry::MultiPolygon(m) => {
+                m.0.iter().filter_map(|p| p.bounding_rect()).collect()
+            }
+            g => g.bounding_rect().into_iter().collect(),
+        };
+        let meets = |r: &Rect<f64>, w: &Rect<f64>| {
+            r.min().x <= w.max().x
+                && w.min().x <= r.max().x
+                && r.min().y <= w.max().y
+                && w.min().y <= r.max().y
+        };
+        let inside = |r: &Rect<f64>, w: &Rect<f64>| {
+            w.min().x <= r.min().x
+                && r.max().x <= w.max().x
+                && w.min().y <= r.min().y
+                && r.max().y <= w.max().y
+        };
+        let mut kept = Vec::new();
+        let mut edge = Vec::new();
+        for (i, r) in boxes.iter().enumerate() {
+            let Some(r) = r else {
+                continue;
+            };
+            if rects.iter().any(|w| inside(r, w)) {
+                kept.push(i as u32);
+            } else if rects.iter().any(|w| meets(r, w)) {
+                edge.push(i as u32);
+            }
+        }
+        let test = tripletrail::geo::geom_predicate(SF_INTERSECTS)?;
+        let mut other_space = false;
+        for chunk in edge.chunks(EDGE_CHUNK) {
+            let values: Vec<String> = chunk
+                .iter()
+                .map(|&i| format!("<{}>", self.names[i as usize]))
+                .collect();
+            // The features beside each way, not around their union: a way for a few features
+            // (its own `VALUES`) or a line between two paths would otherwise be read for every
+            // feature (2 s for 3 of RINF's tunnels).
+            let query = format!(
+                "SELECT DISTINCT ?f ?w WHERE {{ {} }}",
+                ways.filtered("?f", "?w", &format!("VALUES ?f {{ {} }}", values.join(" ")))
+            );
+            let mut met: Vec<u32> = Vec::new();
+            let read = crate::ogc::each_row(entry, &query, timeout, view, |row| {
+                let (Some(Some(Term::NamedNode(f))), Some(Some(w))) = (row.first(), row.get(1))
+                else {
+                    return;
+                };
+                let Some(&i) = self.features.get(f.as_str()) else {
+                    return;
+                };
+                let Some(g) = parse_wkt_literal_uncached(w) else {
+                    return;
+                };
+                match test(&g, &area, &[]) {
+                    Some(v) if v > 0.5 => met.push(i),
+                    Some(_) => {}
+                    None => other_space = true,
+                }
+            });
+            if let Err(e) = read {
+                return Some(Err(e));
+            }
+            kept.extend(met);
+        }
+        if other_space {
+            return None;
+        }
+        kept.sort_unstable();
+        kept.dedup();
+        Some(Ok(kept))
+    }
+
+    /// The IRI of the feature at `position`, as SPARQL (`<iri>`).
+    pub(crate) fn name(&self, position: u32) -> String {
+        format!("<{}>", self.names[position as usize])
+    }
+
+    /// Bytes it holds, roughly.
+    pub(crate) fn bytes(&self) -> usize {
+        let features: usize = self.names.iter().map(|k| k.len() + 64).sum::<usize>()
+            + self
+                .boxes
+                .as_ref()
+                .map_or(0, |b| b.len() * size_of::<Option<Rect<f64>>>());
+        let columns: usize = self
+            .columns
+            .iter()
+            .map(|(k, c)| {
+                k.capacity()
+                    + 4 * (c.offsets.capacity() + c.ids.capacity())
+                    + c.values.capacity() * size_of::<Option<Term>>()
+                    + c.values
+                        .iter()
+                        .map(|v| match v {
+                            Some(Term::NamedNode(n)) => n.as_str().len(),
+                            Some(Term::Literal(l)) => l.value().len() + 16,
+                            _ => 0,
+                        })
+                        .sum::<usize>()
+            })
+            .sum();
+        features + columns
+    }
+}
+
+impl Column {
+    fn span(&self, f: u32) -> (usize, usize) {
+        let f = f as usize;
+        match (self.offsets.get(f), self.offsets.get(f + 1)) {
+            (Some(&a), Some(&b)) => (a as usize, b as usize),
+            _ => (0, 0),
+        }
+    }
+}
+
+/// The XSD numeric datatypes, as SPARQL compares them by value.
+fn is_numeric(datatype: &str) -> bool {
+    const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
+    datatype.strip_prefix(XSD).is_some_and(|t| {
+        matches!(
+            t,
+            "integer"
+                | "decimal"
+                | "double"
+                | "float"
+                | "int"
+                | "long"
+                | "short"
+                | "byte"
+                | "nonNegativeInteger"
+                | "positiveInteger"
+                | "nonPositiveInteger"
+                | "negativeInteger"
+                | "unsignedLong"
+                | "unsignedInt"
+                | "unsignedShort"
+                | "unsignedByte"
+        )
+    })
+}
+
+/// Reads the facet values of every feature of `collection`, a query per facet, each within
+/// `timeout`. A facet whose query fails (a computed one that times out) is left out: requests
+/// count it with its own query.
+pub(crate) fn make(
+    entry: &Entry,
+    collection: &Collection,
+    timeout: impl Fn() -> Option<Duration>,
+    view: &View,
+) -> Result<Index, HttpError> {
+    let class = collection.class.as_str();
+    let mut features = Features::default();
+    let mut pairs_of: Vec<(String, Read)> = Vec::new();
+    for facet in collection.facets.iter().filter(|f| !f.text) {
+        let Some(t) = timeout() else {
+            break;
+        };
+        match read(entry, class, facet, t, view, &mut features) {
+            Ok(read) => pairs_of.push((facet.key.clone(), read)),
+            Err(e) if e.1 == crate::TIMED_OUT || facet.select.is_some() => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    let boxes = match timeout() {
+        Some(t) => read_boxes(entry, class, collection, t, view, &mut features)?,
+        None => None,
+    };
+    let n = features.names.len();
+    let columns = pairs_of
+        .into_iter()
+        .map(|(key, (mut pairs, values, numeric))| {
+            pairs.sort_unstable();
+            pairs.dedup();
+            let mut offsets = Vec::with_capacity(n + 1);
+            let mut ids = Vec::with_capacity(pairs.len());
+            let mut at = 0;
+            for f in 0..n as u32 {
+                offsets.push(ids.len() as u32);
+                while at < pairs.len() && pairs[at].0 == f {
+                    ids.push(pairs[at].1);
+                    at += 1;
+                }
+            }
+            offsets.push(ids.len() as u32);
+            (
+                key,
+                Column {
+                    values,
+                    offsets,
+                    ids,
+                    numeric,
+                },
+            )
+        })
+        .collect();
+    let Features { mut ids, names } = features;
+    ids.shrink_to_fit();
+    Ok(Index {
+        features: ids,
+        names,
+        columns,
+        boxes,
+    })
+}
+
+/// The features read so far, numbered in the order they come.
+#[derive(Default)]
+struct Features {
+    ids: HashMap<Arc<str>, u32>,
+    names: Vec<Arc<str>>,
+}
+
+impl Features {
+    fn position(&mut self, iri: &str) -> u32 {
+        if let Some(&i) = self.ids.get(iri) {
+            return i;
+        }
+        let i = self.names.len() as u32;
+        let name: Arc<str> = iri.into();
+        self.names.push(Arc::clone(&name));
+        self.ids.insert(name, i);
+        i
+    }
+}
+
+/// The box of each feature's geometries, by position, or None when one is in a space other
+/// than CRS84's, or its query fails (the window's facets are then filtered in SPARQL).
+fn read_boxes(
+    entry: &Entry,
+    class: &str,
+    collection: &Collection,
+    timeout: Duration,
+    view: &View,
+    features: &mut Features,
+) -> Result<Option<Vec<Option<Rect<f64>>>>, HttpError> {
+    let query = format!(
+        "SELECT ?f ?w WHERE {{ ?f a <{class}> . {} }}",
+        collection.geometry.pattern("?f", "?w")
+    );
+    let mut boxes: Vec<Option<Rect<f64>>> = Vec::new();
+    let mut usable = true;
+    let read = crate::ogc::each_row(entry, &query, Some(timeout), view, |row| {
+        let (Some(Some(Term::NamedNode(f))), Some(Some(w))) = (row.first(), row.get(1)) else {
+            return;
+        };
+        let i = features.position(f.as_str()) as usize;
+        let Some(g) = parse_wkt_literal_uncached(w) else {
+            return;
+        };
+        if !matches!(g.crs, Crs::Crs84 | Crs::Epsg4326) {
+            usable = false;
+            return;
+        }
+        let Some(r) = g.geometry.bounding_rect() else {
+            return;
+        };
+        if boxes.len() <= i {
+            boxes.resize(i + 1, None);
+        }
+        boxes[i] = Some(match boxes[i] {
+            Some(b) => Rect::new(
+                (b.min().x.min(r.min().x), b.min().y.min(r.min().y)),
+                (b.max().x.max(r.max().x), b.max().y.max(r.max().y)),
+            ),
+            None => r,
+        });
+    });
+    match read {
+        Ok(()) if usable => {
+            boxes.resize(features.names.len(), None);
+            boxes.shrink_to_fit();
+            Ok(Some(boxes))
+        }
+        Ok(()) => Ok(None),
+        Err(e) if e.1 == crate::TIMED_OUT => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// One facet's (feature, value) pairs, its values, and whether its literals are all numbers.
+type Read = (Vec<(u32, u32)>, Vec<Option<Term>>, bool);
+
+fn read(
+    entry: &Entry,
+    class: &str,
+    facet: &Facet,
+    timeout: Duration,
+    view: &View,
+    features: &mut Features,
+) -> Result<Read, HttpError> {
+    let query = format!(
+        "SELECT DISTINCT ?f ?v WHERE {{ ?f a <{class}> .{} }}",
+        facet.bind("?f", "?v")
+    );
+    let mut pairs = Vec::new();
+    let mut values: Vec<Option<Term>> = Vec::new();
+    let mut ids: HashMap<Option<Term>, u32> = HashMap::new();
+    let mut numeric = true;
+    crate::ogc::each_row(entry, &query, Some(timeout), view, |row| {
+        let Some(Some(Term::NamedNode(f))) = row.first() else {
+            return;
+        };
+        let f = features.position(f.as_str());
+        let value = row.get(1).cloned().flatten();
+        if let Some(Term::Literal(l)) = &value
+            && !is_numeric(l.datatype().as_str())
+        {
+            numeric = false;
+        }
+        let next = values.len() as u32;
+        let v = *ids.entry(value.clone()).or_insert_with(|| {
+            values.push(value);
+            next
+        });
+        pairs.push((f, v));
+    })?;
+    Ok((pairs, values, numeric))
+}
+
+/// Dataset, grants' fingerprint, data version and collection.
+type Key = (u64, Option<u64>, DataVersion, String);
+
+/// The indexes made, for the data version they were made on.
+static INDEXES: LazyLock<Mutex<HashMap<Key, Arc<Index>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The index of `collection` for the data version `version`, if the warm-up made it.
+pub(crate) fn of(
+    entry: &Entry,
+    view: &View,
+    version: DataVersion,
+    collection: &str,
+) -> Option<Arc<Index>> {
+    INDEXES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(entry.id, view.fingerprint(), version, collection.to_owned()))
+        .cloned()
+}
+
+/// Whether the index of `collection` for `version` is made already.
+pub(crate) fn has(entry: &Entry, view: &View, version: DataVersion, collection: &str) -> bool {
+    of(entry, view, version, collection).is_some()
+}
+
+/// Keeps `index` for `version`, in place of those of the dataset's older versions.
+pub(crate) fn keep(
+    entry: &Entry,
+    view: &View,
+    version: DataVersion,
+    collection: &str,
+    index: Index,
+) {
+    let mut kept = INDEXES.lock().unwrap_or_else(|e| e.into_inner());
+    kept.retain(|k, _| k.0 != entry.id || k.1 != view.fingerprint() || k.2 == version);
+    kept.insert(
+        (entry.id, view.fingerprint(), version, collection.to_owned()),
+        Arc::new(index),
+    );
+}
+
+/// Bytes the indexes of the dataset `id` hold.
+pub(crate) fn bytes(id: u64) -> usize {
+    INDEXES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(k, _)| k.0 == id)
+        .map(|(k, i)| k.3.capacity() + i.bytes())
+        .sum()
+}

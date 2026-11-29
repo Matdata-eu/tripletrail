@@ -181,7 +181,17 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   and keeps them as the unfiltered ones; the log line ends `, and in each of its N named
   graphs`, or says how many it had time for. On RINF's eight countries (14 named graphs, 4
   cores) that took 115 s, and the facets of all 31 collections for one country then answer
-  in 10 to 13 ms instead of 4 to 9 s. After a load, an update or a change of the shapes, it makes the map again
+  in 10 to 13 ms instead of 4 to 9 s. Before the graphs, it keeps in memory, per collection,
+  each feature's values of its facets and the CRS84 box around its geometries (#483), so that
+  the facets of a new `bbox` are counted from them rather than with a query per facet: the
+  features whose box lies inside the box are in it, those whose box crosses its edge are tested
+  on their geometries (`geof:sfIntersects`), and the counts are made in memory, four
+  collections at a time. On RINF's eight countries this takes the warm-up from about 4 to 6.5
+  minutes and the server's memory after it from 1.35 GB (before #478) to 2.3 GB, and the facets
+  of all 31 collections in a new box from 1.1 to 6.8 s to 43 to 95 ms (over 40 random boxes,
+  38 ms at the median and 52 ms at p95).
+  A collection whose facets or boxes run out of time, or whose geometries are in another
+  CRS, keeps being counted with queries. After a load, an update or a change of the shapes, it makes the map again
   once the dataset has kept still for 30 s (#258), and logs `{ds}: after a change, map ready:
   …`, so the first visitor after a nightly load does not wait for the facet counts either
   (on RINF's eight countries, 0.13 s instead of 68 s for the facets of all 31 collections).
@@ -3788,7 +3798,13 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   warm-up made (above) are kept until the next write, as the unfiltered ones are, and after a
   write answered `"stale": true` in the same way; other graphs, or several at once, are
   counted on each request. Under `graph` alone the other
-  facets count over up to 50,000 kept features by name, instead of 5,000.
+  facets count over up to 50,000 kept features by name, instead of 5,000. A `bbox` on a
+  collection the warm-up kept in memory (above, #483) takes its features from there; with
+  other filters too (`graph`, `q`, a facet), one query keeps those of the box's features
+  that pass them (when the box holds at most 50,000), and the facets that no filter of their
+  own narrows are counted over them in memory. Without a box, such a collection's kept
+  features (up to 1,000,000, by one query) are counted in memory in the same way. The counts
+  are the same as the queries'.
 - `datetime` (#37) applies the same way: an instant or `start/end` (`..` for an open end),
   read as the [OGC API's `datetime`](#ogc-api--features), keeps the features whose `tts:time`
   meets it. A collection whose shapes mark no time keeps all of its features; a bad value is

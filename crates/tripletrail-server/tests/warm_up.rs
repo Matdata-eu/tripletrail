@@ -341,3 +341,107 @@ fn the_warm_up_reads_the_boxes_of_lines_between_two_ends() {
         "{query}"
     );
 }
+
+/// A server on `trig` (TriG, union default graph), warmed or not.
+fn served(trig: &str, warmed: bool) -> (String, Engine) {
+    let engine = Engine::new_tripletrail();
+    engine.set_union_default_graph(true);
+    engine.load(RdfFormat::TriG, trig.as_bytes()).unwrap();
+    engine.set_result_cache(16 << 20);
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine.clone())],
+        Options {
+            threads: 2,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    if warmed {
+        let done = handle.warm_map("kg").unwrap();
+        assert!(!done.contains("failed"), "{done}");
+    }
+    (base, engine)
+}
+
+#[test]
+fn a_window_s_facets_from_the_warm_up_s_index_are_those_of_its_queries() {
+    // Stations on a grid and lines across it, in two graphs (#483): some lines' boxes meet a
+    // window that the lines themselves miss, and some lines cross its edge.
+    let mut trig = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..36 {
+        let (x, y) = (i % 6, i / 6);
+        let graph = if i % 2 == 0 { "g1" } else { "g2" };
+        let status = ["open", "closed", "planned"][i % 3];
+        let power = if i % 4 == 0 { "ac" } else { "dc" };
+        trig.push_str(&format!(
+            "ex:{graph} {{ ex:s{i} a ex:Station ; ex:status ex:{status} ; ex:power ex:{power} ; \
+             ex:length {} ; geo:hasGeometry [ geo:asWKT \"POINT({x}.5 {y}.5)\"^^geo:wktLiteral ] . }}\n",
+            (i * 7) % 50
+        ));
+    }
+    for i in 0..12 {
+        let graph = if i % 2 == 0 { "g1" } else { "g2" };
+        let status = ["open", "closed"][i % 2];
+        // From the left edge to the top, and back down: their boxes cover most windows.
+        let (a, b) = (i as f64 * 0.5, 6.0 - i as f64 * 0.5);
+        trig.push_str(&format!(
+            "ex:{graph} {{ ex:l{i} a ex:Line ; ex:status ex:{status} ; ex:speed {} ; \
+             geo:hasGeometry [ geo:asWKT \"LINESTRING(0 {a}, {b} 6)\"^^geo:wktLiteral ] . }}\n",
+            80 + i * 10
+        ));
+    }
+    let (warm, warm_engine) = served(&trig, true);
+    let (cold, _) = served(&trig, false);
+    let get = |base: &str, path: &str| -> serde_json::Value {
+        serde_json::from_str(
+            &ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap()
+                .into_string()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let asked = || {
+        let stats = warm_engine.result_cache_stats();
+        stats.hits + stats.misses
+    };
+    let g1 = "graph=http://example.com/g1";
+    let open = "status=http%3A%2F%2Fexample.com%2Fopen";
+    for window in [
+        "0.2,0.2,2.8,2.8",
+        "1,1,4,3",
+        "4.6,0.1,5.9,1.9",
+        "-10,-10,10,10",
+        "7,7,8,8",
+    ] {
+        for more in ["", g1, open] {
+            let path = format!("facets?collection=Station&collection=Line&bbox={window}&{more}");
+            let before = asked();
+            let (a, b) = (get(&warm, &path), get(&cold, &path));
+            assert_eq!(a, b, "{path}");
+            assert!(a["features"].as_u64().is_some(), "{a}");
+            if more.is_empty() {
+                // Counted in the index: a query of the edge's geometries at most, per collection.
+                assert!(
+                    asked() - before <= 6,
+                    "{path}: {} queries",
+                    asked() - before
+                );
+            }
+        }
+        let one = format!("facets/Line?bbox={window}");
+        assert_eq!(get(&warm, &one), get(&cold, &one), "{one}");
+    }
+    // The facets have values to count.
+    let some = get(&warm, "facets/Station?bbox=0.2,0.2,2.8,2.8");
+    assert!(some["features"].as_u64().unwrap() > 0, "{some}");
+    assert!(some["facets"].as_array().unwrap().len() >= 2, "{some}");
+}
