@@ -375,7 +375,8 @@ fn kept(
     };
     let bbox = rows.iter().filter_map(|(_, b)| *b).reduce(union);
     let kept = Arc::new(Kept { rows, bbox });
-    if let Some(key) = key {
+    // A list longer than all the lists may hold together is read again for each page.
+    if let Some(key) = key.filter(|_| kept.rows.len() <= KEPT_ROWS) {
         let mut lists = KEPT.lock().unwrap_or_else(|e| e.into_inner());
         // The dataset's older data versions are listed no more.
         lists.retain(|k, _| k.0 != key.0 || k.2 == key.2);

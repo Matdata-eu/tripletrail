@@ -3787,7 +3787,8 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   geometry, not only the page's (`null` when none has one). The kept features of each
   collection and their boxes are read once for the data version and the filters, and kept
   (the boxes the warm-up read for the facets, #483, when it read them): the next page then
-  looks up only its labels. The order stays the same for one version of the data; after a
+  looks up only its labels. The lists kept hold at most 2 million features in all; a
+  collection that keeps more under its filters is not kept, and is read again for each page. The order stays the same for one version of the data; after a
   write, pages may shift. The list is read on the data as it is, so it is never stale, even
   when the facets answer `"stale": true` until the map is warmed again. The same access as
   the facets: a collection the caller cannot see is `404`.
