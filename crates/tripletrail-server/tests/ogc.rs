@@ -2439,21 +2439,124 @@ ex:TrackShape a sh:NodeShape ; sh:targetClass ex:Track ; tts:key "track" ;
     let (again, took) = facets();
     assert_eq!(again, slow);
     assert!(took < Duration::from_millis(900), "{took:?}");
-    // A write: counted again (and timed out again).
+    // A write: counted again (and timed out again), in the background while the counts from
+    // before are answered stale (#438), then kept, failure and all (#476).
+    let written = std::time::Instant::now();
     ureq::post(&format!("{base}/kg/update"))
         .set("Content-Type", "application/sparql-update")
         .send_string("INSERT DATA { <urn:x> <urn:p> 1 }")
         .unwrap();
-    let mut counted = false;
-    for _ in 0..5 {
-        let (after, took) = facets();
-        assert!(after["error"].is_string(), "{after}");
-        if took >= Duration::from_secs(1) {
-            counted = true;
-            break;
+    let fresh = loop {
+        let (status, _, all) = get(&format!("{base}/kg/tiles/facets/track"));
+        assert_eq!(status, 200, "{all}");
+        if all["stale"].is_null() {
+            break all;
         }
+        assert!(written.elapsed() < Duration::from_secs(60), "{all}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(
+        written.elapsed() >= Duration::from_secs(1),
+        "the write did not count the facet again"
+    );
+    assert!(
+        fresh["facets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["key"] == "slow" && f["error"].is_string()),
+        "{fresh}"
+    );
+    let (again, took) = facets();
+    assert!(again["error"].is_string(), "{again}");
+    assert!(took < Duration::from_millis(900), "{took:?}");
+}
+
+/// A facet that counted before a write and fails after it (#476): the counts of the data
+/// before are answered, stale, only until the collection is counted on the new data, failed
+/// facet and all, not for as long as the facet fails.
+#[test]
+fn counts_that_failed_after_a_write_are_not_answered_stale_for_ever() {
+    let dir = tripletrail_testdir::tempdir("ogc-stale-failed");
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+               @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+               ex:t0 a ex:Track ; ex:speed 0 ; geo:hasGeometry [ geo:asWKT \"POINT(4 50.8)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            timeout: Some(Duration::from_secs(1)),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    // Every feature joins all the triples five times over: at once on four triples, far
+    // longer than a second on a hundred.
+    let shapes = r#"@prefix ex: <http://example.com/> .
+@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix tts: <http://w3id.org/tripletrail/shapes#> .
+ex:TrackShape a sh:NodeShape ; sh:targetClass ex:Track ; tts:key "track" ;
+  tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ; sh:order 0 ] ;
+  sh:property [ sh:path ex:speed ; tts:key "speed" ; tts:facet tts:Facet-Values ] ,
+    [ sh:path ex:speed ; tts:key "slow" ; tts:facet tts:Facet-Values ;
+      tts:select """$this ?p ?o . ?a ?b ?c . ?d ?e ?g . ?h ?i ?j . ?k ?l ?m . ?n ?q ?r .
+        BIND(?o AS ?value)""" ] .
+"#;
+    ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Track.ttl"))
+        .set("Authorization", "Bearer t")
+        .send_string(shapes)
+        .unwrap();
+    let slow = |facets: &Value| {
+        facets["facets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == "slow")
+            .unwrap()
+            .clone()
+    };
+    let (status, _, before) = get(&format!("{base}/kg/tiles/facets/track"));
+    assert_eq!(status, 200, "{before}");
+    assert_eq!(before["features"], 1, "{before}");
+    assert!(slow(&before)["error"].is_null(), "{before}");
+    let mut more = String::from("INSERT DATA {\n");
+    for i in 1..30 {
+        more.push_str(&format!(
+            "<http://example.com/t{i}> a <http://example.com/Track> ; <http://example.com/speed> {i} ; \
+             <http://www.opengis.net/ont/geosparql#hasGeometry> <http://example.com/g{i}> . \
+             <http://example.com/g{i}> <http://www.opengis.net/ont/geosparql#asWKT> \
+             \"POINT(4.{i} 50.8)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> .\n"
+        ));
     }
-    assert!(counted, "the write did not count the facet again");
+    more.push('}');
+    ureq::post(&format!("{base}/kg/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(&more)
+        .unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    let fresh = loop {
+        let (status, _, facets) = get(&format!("{base}/kg/tiles/facets/track"));
+        assert_eq!(status, 200, "{facets}");
+        if facets["stale"].is_null() {
+            break facets;
+        }
+        assert_eq!(facets["features"], 1, "{facets}");
+        assert!(
+            std::time::Instant::now() < until,
+            "still the counts from before the write: {facets}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(fresh["features"], 30, "{fresh}");
+    assert!(slow(&fresh)["error"].is_string(), "{fresh}");
 }
 
 #[test]

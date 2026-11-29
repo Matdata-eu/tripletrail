@@ -427,34 +427,47 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
     Ok(out)
 }
 
-/// The datasets whose map [`warm_in_background`] is making again.
+/// The datasets whose map is being warmed again after a write, by [`warm_in_background`] or
+/// by the server's map watch ([`crate::Handle::rewarm_map`]).
 static WARMING: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
 
-/// Warms the map of `entry` again in a thread of its own, unless one does already (#438):
-/// called when a request was answered stale counts, so that the next request after the
-/// warm-up is answered the counts of the data as it is now.
-fn warm_in_background(state: &Arc<State>, entry: &Arc<Entry>) {
-    if !WARMING
+/// The right to warm the map of one dataset again, held while it is warmed: two warm-ups of
+/// the same data at once count everything twice and slow each other and the requests down,
+/// and their computed facets then fail on their time limit (#476).
+pub(crate) struct WarmSlot(u64);
+
+impl Drop for WarmSlot {
+    // Done, failed or panicked, the warm-up is over: a dataset left behind would never be
+    // warmed this way again.
+    fn drop(&mut self) {
+        if let Some(w) = WARMING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            w.remove(&self.0);
+        }
+    }
+}
+
+/// The [`WarmSlot`] of the dataset `id`, or `None` while another warm-up of it runs.
+pub(crate) fn warm_slot(id: u64) -> Option<WarmSlot> {
+    let taken = WARMING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(HashSet::new)
-        .insert(entry.id)
-    {
+        .insert(id);
+    // Made only once taken, and after the lock is let go: a slot dropped under it (refused)
+    // would wait for that lock for ever, and give back the slot of the warm-up that holds it.
+    taken.then(|| WarmSlot(id))
+}
+
+/// Warms the map of `entry` again in a thread of its own, unless a warm-up of it runs already
+/// (#438): called when a request was answered stale counts, so that the next request after the
+/// warm-up is answered the counts of the data as it is now.
+fn warm_in_background(state: &Arc<State>, entry: &Arc<Entry>) {
+    let Some(slot) = warm_slot(entry.id) else {
         return;
-    }
+    };
     let (state, entry) = (Arc::clone(state), Arc::clone(entry));
     std::thread::spawn(move || {
-        // Done, failed or panicked, the warm-up is over: a dataset left behind would never be
-        // warmed this way again.
-        struct Over(u64);
-        impl Drop for Over {
-            fn drop(&mut self) {
-                if let Some(w) = WARMING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                    w.remove(&self.0);
-                }
-            }
-        }
-        let _over = Over(entry.id);
+        let _slot = slot;
         let _ = warm(&state, &entry, WARM_UP_LIMIT);
     });
 }
@@ -1713,6 +1726,9 @@ fn facet_counts(
         .as_ref()
         .filter(|k| !k.is_empty())
         .map(|k| format!(" VALUES ?f {{ {} }}", k.join(" ")));
+    // Computed facets whose failure is remembered for this data version (`FAILED`): counted
+    // again, they fail again at once, so counts with only such failures are kept (#476).
+    let remembered = std::sync::atomic::AtomicUsize::new(0);
     let one = |facet: &Facet| -> Result<serde_json::Value, HttpError> {
         if facet.text {
             // Searched, not counted: its values are too many to list.
@@ -1731,6 +1747,7 @@ fn facet_counts(
         if let Some(key) = &failed_key
             && let Some(error) = FAILED.lock().unwrap_or_else(|e| e.into_inner()).get(key)
         {
+            remembered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Err(HttpError(error.0, error.1.clone()));
         }
         let run = |query: &str| {
@@ -1749,6 +1766,7 @@ fn facet_counts(
                     failed.clear();
                 }
                 failed.insert(key.clone(), HttpError(e.0, e.1.clone()));
+                remembered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             result
         };
@@ -1939,13 +1957,18 @@ fn facet_counts(
         all.sparql,
     );
     let counts = json!({ "collection": collection.id, "features": features, "unlocated": unlocated, "facets": facets, "query": query });
-    // Kept only when every facet was counted: a computed facet that failed may pass next time.
+    // Kept when every facet was counted, or failed for good on this data version: a computed
+    // facet that failed for another reason (a memory budget, the request's own deadline) may
+    // pass next time. Not kept, a collection with a facet that fails for good would be
+    // counted again at each request, or answered stale until the next write (#476).
+    let failures = counts["facets"]
+        .as_array()
+        .map_or(0, |f| f.iter().filter(|f| f.get("error").is_some()).count());
+    let counted = failures <= remembered.load(std::sync::atomic::Ordering::Relaxed);
     // A graph's counts only as the warm-up makes them, one graph at a time: those of any other
     // graphs a request names would fill the map, and its clearing drop the warmed ones.
     if let Some(key) = unfiltered.filter(|_| warming || scope.signature.is_empty())
-        && counts["facets"]
-            .as_array()
-            .is_some_and(|f| f.iter().all(|f| f.get("error").is_none()))
+        && counted
     {
         let mut kept = UNFILTERED.lock().unwrap_or_else(|e| e.into_inner());
         // The dataset's older data versions are answered no more.
@@ -2858,6 +2881,21 @@ fn iris_of_numbers(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn one_warm_up_of_a_dataset_at_a_time() {
+        let id = u64::MAX - 476;
+        let slot = super::warm_slot(id).expect("free");
+        assert!(super::warm_slot(id).is_none(), "taken twice");
+        assert!(
+            super::warm_slot(id).is_none(),
+            "a refusal gave the slot back"
+        );
+        let other = super::warm_slot(id - 1).expect("another dataset");
+        drop(slot);
+        assert!(super::warm_slot(id).is_some(), "not given back");
+        drop(other);
+    }
+
     use super::*;
 
     #[test]
