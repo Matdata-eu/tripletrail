@@ -972,8 +972,26 @@ enum PipelineCommand {
     },
 }
 
+/// The options of `serve`, in five groups flattened in their order on the command line. One
+/// struct of all of them gave clap's generated `augment_args` a stack frame of about 2 MB in a
+/// debug build, more than a test thread has (#462); each group gets its own, smaller one.
 #[derive(clap::Args)]
 struct ServeArgs {
+    #[command(flatten)]
+    data: ServeDataArgs,
+    #[command(flatten)]
+    query: ServeQueryArgs,
+    #[command(flatten)]
+    ui: ServeUiArgs,
+    #[command(flatten)]
+    ops: ServeOpsArgs,
+    #[command(flatten)]
+    access: ServeAccessArgs,
+}
+
+/// `serve` options: datasets, stores and what is loaded or inferred.
+#[derive(clap::Args)]
+struct ServeDataArgs {
     /// A configuration file (YAML) of these options and of the datasets one by one (see
     /// docs/server.md, "Configuration file"). Flags and environment variables win over it.
     #[arg(long, env = "TRIPLETRAIL_CONFIG", value_name = "FILE")]
@@ -1082,6 +1100,11 @@ struct ServeArgs {
     /// needs the rocksdb feature).
     #[arg(long, env = "TRIPLETRAIL_STORE", value_enum, default_value_t = StoreKind::TripleTrail)]
     store: StoreKind,
+}
+
+/// `serve` options: queries, updates, limits, backups and replicas.
+#[derive(clap::Args)]
+struct ServeQueryArgs {
     /// Longest a query or update may run, in seconds (a request's `timeout` parameter
     /// may ask for less, not more).
     #[arg(long, env = "TRIPLETRAIL_TIMEOUT", value_parser = parse_seconds)]
@@ -1264,6 +1287,11 @@ struct ServeArgs {
         value_delimiter = ','
     )]
     functions: Vec<PathBuf>,
+}
+
+/// `serve` options: the web UI and the site around it.
+#[derive(clap::Args)]
+struct ServeUiArgs {
     /// Do not serve the web UI at /$/ui/.
     #[arg(long, env = "TRIPLETRAIL_NO_UI")]
     no_ui: bool,
@@ -1396,6 +1424,11 @@ struct ServeArgs {
         value_name = "[DATASET=]FILE"
     )]
     default_query: Vec<String>,
+}
+
+/// `serve` options: logging, telemetry and outbound connections.
+#[derive(clap::Args)]
+struct ServeOpsArgs {
     /// Write one JSON line per request to standard output (time, method, path, dataset,
     /// status, ms, query_hash).
     #[arg(long, env = "TRIPLETRAIL_LOG_REQUESTS")]
@@ -1540,6 +1573,12 @@ struct ServeArgs {
     ))]
     #[arg(long, env = "TRIPLETRAIL_OUTBOUND_CA_SYSTEM")]
     outbound_ca_system: bool,
+}
+
+/// `serve` options: access, workspaces, licence and audit, TLS, remote services and Facade-X
+/// databases.
+#[derive(clap::Args)]
+struct ServeAccessArgs {
     /// Most rows (solutions, or triples of a CONSTRUCT / DESCRIBE) a query may answer. A
     /// request may ask for less with `max-rows=`; a larger result is refused with 413, or cut
     /// to the first rows with `partial=true` (header X-Result-Incomplete).
@@ -2436,184 +2475,199 @@ fn database_sources(
 
 fn serve(args: ServeArgs) -> Result<()> {
     let ServeArgs {
-        config,
-        bind,
-        mut datasets,
-        packs,
-        location,
-        read_only,
-        no_warm_up,
-        attach,
-        aliases,
-        union_default_graph,
-        rdfs,
-        owl_rl,
-        text_properties,
-        time_offset,
-        store,
-        timeout,
-        threads,
-        query_threads,
-        cors,
-        allowed_hosts,
-        open: open_for_changes,
-        update_token,
-        max_body,
-        max_upload,
-        git_fetch_mb,
-        network_cache_mb,
-        result_cache_mb,
-        executor,
-        memory_limit,
-        query_memory,
-        lookup_joins,
-        load,
-        index_predicates,
-        no_index_predicates,
-        admin_token,
-        backup_dir,
-        backup_keep,
-        wal_archive,
-        keep_logs,
-        vector_graph_min,
-        #[cfg(feature = "replication")]
-        sync_replicas,
-        #[cfg(feature = "replication")]
-        sync_timeout,
-        #[cfg(feature = "replication")]
-        follow,
-        #[cfg(feature = "replication")]
-        follow_token,
-        #[cfg(feature = "replication")]
-        follow_wait,
-        functions,
-        no_ui,
-        mcp,
-        matgui_url,
-        map_tiles,
-        map_attribution,
-        map_basemaps,
-        site_name,
-        site_favicon,
-        site_logo,
-        site_logo_dark,
-        site_color,
-        banner,
-        banner_level,
-        banner_link,
-        site_links,
-        support_url,
-        contact_email,
-        default_dataset,
-        ui_home,
-        ui_theme,
-        map_view,
-        ui_css,
-        hide_version,
-        examples,
-        default_query,
-        log_requests,
-        shutdown_grace,
-        base_iris,
-        see_other,
-        catalog,
-        slow_query_ms,
-        #[cfg(feature = "otel")]
-        otlp_endpoint,
-        #[cfg(feature = "otel")]
-        otlp_headers,
-        #[cfg(feature = "otel")]
-        otlp_service_name,
-        #[cfg(any(
-            feature = "git",
-            feature = "otel",
-            feature = "replication",
-            feature = "enterprise"
-        ))]
-        outbound_proxy,
-        #[cfg(any(
-            feature = "git",
-            feature = "otel",
-            feature = "replication",
-            feature = "enterprise"
-        ))]
-        outbound_no_proxy,
-        #[cfg(any(
-            feature = "git",
-            feature = "otel",
-            feature = "replication",
-            feature = "enterprise"
-        ))]
-        outbound_proxy_password,
-        #[cfg(any(
-            feature = "git",
-            feature = "otel",
-            feature = "replication",
-            feature = "enterprise"
-        ))]
-        outbound_proxy_password_file,
-        #[cfg(any(
-            feature = "git",
-            feature = "otel",
-            feature = "replication",
-            feature = "enterprise"
-        ))]
-        outbound_ca,
-        #[cfg(any(
-            feature = "git",
-            feature = "otel",
-            feature = "replication",
-            feature = "enterprise"
-        ))]
-        outbound_ca_system,
-        #[cfg(feature = "otel")]
-        otlp_sample,
-        max_rows,
-        auth_config,
-        no_workspaces,
-        schema_tools,
-        workspace_dir,
-        workspace_ttl_hours,
-        workspace_max,
-        workspace_max_per_caller,
-        workspace_max_triples,
-        workspace_max_mb,
-        workspace_max_overlay_changes,
-        #[cfg(feature = "enterprise")]
-        license,
-        #[cfg(feature = "enterprise")]
-        license_file,
-        #[cfg(feature = "enterprise")]
-        audit_log,
-        #[cfg(feature = "enterprise")]
-        audit_reads,
-        #[cfg(feature = "enterprise")]
-        audit_syslog,
-        limits,
-        tls_cert,
-        tls_key,
-        #[cfg(feature = "remote-service")]
-        service_allow,
-        #[cfg(feature = "remote-service")]
-        service_timeout,
-        #[cfg(feature = "remote-service")]
-        service_max_bytes,
-        #[cfg(feature = "remote-service")]
-        service_cache_seconds,
-        #[cfg(feature = "postgres")]
-        fx_connections,
-        #[cfg(feature = "postgres")]
-        fx_timeout,
-        #[cfg(feature = "postgres")]
-        fx_max_rows,
-        #[cfg(feature = "postgres")]
-        fx_max_bytes,
-        #[cfg(feature = "postgres")]
-        fx_sessions,
-        #[cfg(feature = "postgres")]
-        fx_cache_seconds,
-        #[cfg(feature = "postgres")]
-        fx_graphs,
+        data:
+            ServeDataArgs {
+                config,
+                bind,
+                mut datasets,
+                packs,
+                location,
+                read_only,
+                no_warm_up,
+                attach,
+                aliases,
+                union_default_graph,
+                rdfs,
+                owl_rl,
+                text_properties,
+                time_offset,
+                store,
+            },
+        query:
+            ServeQueryArgs {
+                timeout,
+                threads,
+                query_threads,
+                cors,
+                allowed_hosts,
+                open: open_for_changes,
+                update_token,
+                max_body,
+                max_upload,
+                git_fetch_mb,
+                network_cache_mb,
+                result_cache_mb,
+                executor,
+                memory_limit,
+                query_memory,
+                lookup_joins,
+                load,
+                index_predicates,
+                no_index_predicates,
+                admin_token,
+                backup_dir,
+                backup_keep,
+                wal_archive,
+                keep_logs,
+                vector_graph_min,
+                #[cfg(feature = "replication")]
+                sync_replicas,
+                #[cfg(feature = "replication")]
+                sync_timeout,
+                #[cfg(feature = "replication")]
+                follow,
+                #[cfg(feature = "replication")]
+                follow_token,
+                #[cfg(feature = "replication")]
+                follow_wait,
+                functions,
+            },
+        ui:
+            ServeUiArgs {
+                no_ui,
+                mcp,
+                matgui_url,
+                map_tiles,
+                map_attribution,
+                map_basemaps,
+                site_name,
+                site_favicon,
+                site_logo,
+                site_logo_dark,
+                site_color,
+                banner,
+                banner_level,
+                banner_link,
+                site_links,
+                support_url,
+                contact_email,
+                default_dataset,
+                ui_home,
+                ui_theme,
+                map_view,
+                ui_css,
+                hide_version,
+                examples,
+                default_query,
+            },
+        ops:
+            ServeOpsArgs {
+                log_requests,
+                shutdown_grace,
+                base_iris,
+                see_other,
+                catalog,
+                slow_query_ms,
+                #[cfg(feature = "otel")]
+                otlp_endpoint,
+                #[cfg(feature = "otel")]
+                otlp_headers,
+                #[cfg(feature = "otel")]
+                otlp_service_name,
+                #[cfg(any(
+                    feature = "git",
+                    feature = "otel",
+                    feature = "replication",
+                    feature = "enterprise"
+                ))]
+                outbound_proxy,
+                #[cfg(any(
+                    feature = "git",
+                    feature = "otel",
+                    feature = "replication",
+                    feature = "enterprise"
+                ))]
+                outbound_no_proxy,
+                #[cfg(any(
+                    feature = "git",
+                    feature = "otel",
+                    feature = "replication",
+                    feature = "enterprise"
+                ))]
+                outbound_proxy_password,
+                #[cfg(any(
+                    feature = "git",
+                    feature = "otel",
+                    feature = "replication",
+                    feature = "enterprise"
+                ))]
+                outbound_proxy_password_file,
+                #[cfg(any(
+                    feature = "git",
+                    feature = "otel",
+                    feature = "replication",
+                    feature = "enterprise"
+                ))]
+                outbound_ca,
+                #[cfg(any(
+                    feature = "git",
+                    feature = "otel",
+                    feature = "replication",
+                    feature = "enterprise"
+                ))]
+                outbound_ca_system,
+                #[cfg(feature = "otel")]
+                otlp_sample,
+            },
+        access:
+            ServeAccessArgs {
+                max_rows,
+                auth_config,
+                no_workspaces,
+                schema_tools,
+                workspace_dir,
+                workspace_ttl_hours,
+                workspace_max,
+                workspace_max_per_caller,
+                workspace_max_triples,
+                workspace_max_mb,
+                workspace_max_overlay_changes,
+                #[cfg(feature = "enterprise")]
+                license,
+                #[cfg(feature = "enterprise")]
+                license_file,
+                #[cfg(feature = "enterprise")]
+                audit_log,
+                #[cfg(feature = "enterprise")]
+                audit_reads,
+                #[cfg(feature = "enterprise")]
+                audit_syslog,
+                limits,
+                tls_cert,
+                tls_key,
+                #[cfg(feature = "remote-service")]
+                service_allow,
+                #[cfg(feature = "remote-service")]
+                service_timeout,
+                #[cfg(feature = "remote-service")]
+                service_max_bytes,
+                #[cfg(feature = "remote-service")]
+                service_cache_seconds,
+                #[cfg(feature = "postgres")]
+                fx_connections,
+                #[cfg(feature = "postgres")]
+                fx_timeout,
+                #[cfg(feature = "postgres")]
+                fx_max_rows,
+                #[cfg(feature = "postgres")]
+                fx_max_bytes,
+                #[cfg(feature = "postgres")]
+                fx_sessions,
+                #[cfg(feature = "postgres")]
+                fx_cache_seconds,
+                #[cfg(feature = "postgres")]
+                fx_graphs,
+            },
     } = args;
     // Before anything that calls out (single sign-on discovery, a leader to follow).
     #[cfg(any(
@@ -4897,11 +4951,19 @@ mod tests {
         }
     }
 
+    /// The command line is a valid clap command: no two options of `serve`'s groups share a
+    /// name, and each group is flattened once (#462).
+    #[test]
+    fn the_command_line_is_well_formed() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
     fn lookup_joins(args: &[&str]) -> Result<bool, clap::Error> {
         let mut argv = vec!["tripletrail", "serve"];
         argv.extend_from_slice(args);
         match Cli::try_parse_from(argv)?.command {
-            Command::Serve(args) => Ok(args.lookup_joins),
+            Command::Serve(args) => Ok(args.query.lookup_joins),
             _ => unreachable!(),
         }
     }
