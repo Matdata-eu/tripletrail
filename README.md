@@ -34,8 +34,13 @@ or build the Docker image yourself:
 
 ```sh
 docker build -t tripletrail .
-docker run -p 7878:7878 -v tripletrail-data:/data tripletrail
+docker run -p 7878:7878 -v tripletrail-data:/data \
+  -e TRIPLETRAIL_UPDATE_TOKEN=change-me -e TRIPLETRAIL_ADMIN_TOKEN=change-me-too tripletrail
 ```
+
+The image listens on every interface, so it starts only when changes need a token (or with
+`--auth-config`, or `-e TRIPLETRAIL_OPEN=true` to try it open); see
+[Install](docs/guide/01-install.md).
 
 For Python, `pip install ./python` builds the `tripletrail` package from a checkout (it needs
 Rust). It is not on PyPI yet: v0.1.0 came out before releases published it there, and

@@ -1116,6 +1116,11 @@ struct ServeArgs {
         value_name = "HOST"
     )]
     allowed_hosts: Vec<String>,
+    /// Serve on an address other machines reach although anyone may change data or manage
+    /// datasets there (#401): without `--auth-config`, `--update-token` and `--admin-token`,
+    /// such a server refuses to start. Prints a warning saying what is open.
+    #[arg(long, env = "TRIPLETRAIL_OPEN")]
+    open: bool,
     /// Writes (SPARQL updates, and POST, PUT and DELETE on /<name>/data) need
     /// `Authorization: Bearer <token>`, this token or the admin token. Queries stay open.
     #[arg(long, env = "TRIPLETRAIL_UPDATE_TOKEN", hide_env_values = true)]
@@ -2451,6 +2456,7 @@ fn serve(args: ServeArgs) -> Result<()> {
         query_threads,
         cors,
         allowed_hosts,
+        open: open_for_changes,
         update_token,
         max_body,
         max_upload,
@@ -3012,6 +3018,29 @@ fn serve(args: ServeArgs) -> Result<()> {
             audit_syslog,
         },
     )?;
+    // Secure by default (#401, decision record 0004): reachable from other machines and open
+    // for changes only when asked for, checked before any dataset opens.
+    let reachable = !server.address().ip().is_loopback();
+    match (server.open_for_changes(), reachable) {
+        (Some(what), true) if !open_for_changes => {
+            eprintln!(
+                "error: {} is reachable from other machines, and anyone who reaches it could \
+                 make {}. Choose one: --auth-config to identify callers, both --update-token \
+                 and --admin-token, or --open to serve it open for changes",
+                server.address(),
+                what.describe()
+            );
+            std::process::exit(2);
+        }
+        (Some(what), true) => eprintln!(
+            "warning: --open: anyone who reaches this server may make {}",
+            what.describe()
+        ),
+        (None, true) if !server.has_auth() => {
+            eprintln!("note: reads are public; use --auth-config to limit who may read")
+        }
+        _ => {}
+    }
     #[cfg(feature = "enterprise")]
     watch_license(&server);
     let handle = server.handle();

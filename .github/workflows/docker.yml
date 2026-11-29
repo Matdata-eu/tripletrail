@@ -83,7 +83,9 @@ jobs:
       - name: Smoke test
         run: |
           docker rm -f tripletrail-smoke 2>/dev/null || true
-          docker run -d --name tripletrail-smoke -p 127.0.0.1::7878 tripletrail:test
+          # Both tokens: the image listens on every interface, so it starts only with them (#401).
+          docker run -d --name tripletrail-smoke -p 127.0.0.1::7878 \
+            -e TRIPLETRAIL_UPDATE_TOKEN=smoke -e TRIPLETRAIL_ADMIN_TOKEN=smoke tripletrail:test
           trap 'docker logs tripletrail-smoke; docker rm -f tripletrail-smoke' EXIT
           base="http://$(docker port tripletrail-smoke 7878/tcp | head -n1)"
           for i in $(seq 1 30); do
