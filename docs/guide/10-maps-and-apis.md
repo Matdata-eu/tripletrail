@@ -776,6 +776,23 @@ curl -s 'http://localhost:7878/ds/tiles/facets?collection=Station&collection=Sec
 "features":22
 ```
 
+Features without a geometry are not on the map, so `features` leaves them out, but each
+answer counts them apart as `unlocated`, under the same filters, for a list that shows them
+too. A filter on the geometry (`bbox`, `area`) keeps none of them, and `unlocated` is then
+`null`: ask again without it to count them. Every station here has a geometry:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/facets/Station' | grep -o '"unlocated":[0-9a-z]*'
+curl -s 'http://localhost:7878/ds/tiles/facets/Station?bbox=4.3,50.8,4.4,50.9' | grep -o '"unlocated":[0-9a-z]*'
+```
+
+<!-- test: output -->
+```text
+"unlocated":0
+"unlocated":null
+```
+
 ### Draw an area, measure and read coordinates
 
 The Map page's **Tools** button opens a panel with three parts.
