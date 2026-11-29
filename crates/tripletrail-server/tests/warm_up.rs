@@ -127,6 +127,101 @@ fn the_map_is_made_before_its_first_request() {
 }
 
 #[test]
+fn the_warm_up_counts_each_named_graph_too() {
+    // Two countries' railways, each in its graph (#478): a map that shows one at a time asks
+    // for `graph=` facets.
+    let trig = "@prefix ex: <http://example.com/> .\n\
+                @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                ex:g1 { ex:s1 a ex:Station ; ex:kind ex:Hub ; geo:hasGeometry [ geo:asWKT \"POINT(1 1)\"^^geo:wktLiteral ] .\n\
+                        ex:s2 a ex:Station ; ex:kind ex:Halt ; geo:hasGeometry [ geo:asWKT \"POINT(2 2)\"^^geo:wktLiteral ] . }\n\
+                ex:g2 { ex:s3 a ex:Station ; ex:kind ex:Hub ; geo:hasGeometry [ geo:asWKT \"POINT(3 3)\"^^geo:wktLiteral ] . }\n";
+    let engine = Engine::new_tripletrail();
+    engine.set_union_default_graph(true);
+    engine.load(RdfFormat::TriG, trig.as_bytes()).unwrap();
+    engine.set_result_cache(16 << 20);
+    let store = engine.clone();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    let done = handle.warm_map("kg").unwrap();
+    assert!(
+        done.starts_with("map ready: 1 collections and their facets in "),
+        "{done}"
+    );
+    assert!(
+        done.ends_with(", and in each of its 2 named graphs"),
+        "{done}"
+    );
+    let get = |path: &str| -> serde_json::Value {
+        serde_json::from_str(
+            &ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap()
+                .into_string()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let asked = || {
+        let stats = store.result_cache_stats();
+        stats.hits + stats.misses
+    };
+    // Each graph's counts are read from what the warm-up made, without asking the engine.
+    let before = asked();
+    let one = get("facets/Station?graph=http://example.com/g1");
+    assert_eq!(one["features"], 2, "{one}");
+    let two = get("facets?collection=Station&graph=http://example.com/g2");
+    assert_eq!(two["features"], 1, "{two}");
+    assert_eq!(asked(), before);
+    // Graphs the warm-up did not count, as two at once, are counted on each request: they are
+    // not kept, so they never push out what the warm-up made.
+    let both = "facets/Station?graph=http://example.com/g1&graph=http://example.com/g2";
+    assert_eq!(get(both)["features"], 3);
+    let once = asked();
+    assert!(once > before);
+    assert_eq!(get(both)["features"], 3);
+    assert!(asked() > once);
+    let before = asked();
+    assert_eq!(
+        get("facets/Station?graph=http://example.com/g1")["features"],
+        2
+    );
+    assert_eq!(asked(), before);
+    // Another filter beside the graph is counted.
+    let near = get("facets/Station?graph=http://example.com/g1&bbox=0.5,0.5,1.5,1.5");
+    assert_eq!(near["features"], 1, "{near}");
+    assert!(asked() > before);
+    // After a write, the graph's counts of the data before it, marked stale (#438), until
+    // the map is warmed again; then the new ones.
+    store
+        .update(
+            "INSERT DATA { GRAPH <http://example.com/g2> { <http://example.com/s4> a <http://example.com/Station> ; \
+             <http://www.opengis.net/ont/geosparql#hasGeometry> <http://example.com/w4> . \
+             <http://example.com/w4> <http://www.opengis.net/ont/geosparql#asWKT> \
+             \"POINT(4 4)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> } }",
+        )
+        .unwrap();
+    let stale = get("facets/Station?graph=http://example.com/g2");
+    if stale["stale"] == true {
+        assert_eq!(stale["features"], 1, "{stale}");
+    }
+    let fresh = wait_for(|| {
+        let f = get("facets/Station?graph=http://example.com/g2");
+        (f["stale"].is_null()).then_some(f)
+    });
+    assert_eq!(fresh["features"], 2, "{fresh}");
+}
+
+#[test]
 fn the_map_is_made_again_once_a_load_is_over() {
     let ttl = "@prefix ex: <http://example.com/> .\n\
                @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\

@@ -292,7 +292,14 @@ pub(crate) struct Warmed {
     pub(crate) counted: usize,
     pub(crate) failed: Vec<String>,
     pub(crate) left: Vec<String>,
+    /// The named graphs whose facets were counted for every collection (#478), and those the
+    /// dataset has, or 0 when it has more than [`WARM_GRAPHS`].
+    pub(crate) graphs: usize,
+    pub(crate) of_graphs: usize,
 }
+
+/// Named graphs a dataset has at most for the warm-up to count the facets of each (#478).
+const WARM_GRAPHS: usize = 32;
 
 /// Makes the map's collections and the unfiltered facets of each ahead of the first visitor
 /// (#92): the profile behind the collections and the first facet queries take seconds to
@@ -321,6 +328,8 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
         counted: 0,
         failed: Vec::new(),
         left: Vec::new(),
+        graphs: 0,
+        of_graphs: 0,
     };
     // The boxes of the lines that collections draw between two ends, read in the background
     // while the facets are counted and waited for below: a window's first request would
@@ -345,6 +354,7 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
             &View::default(),
             version,
             None,
+            true,
         ) {
             Ok(_) => out.counted += 1,
             Err(e) => out.failed.push(format!("{}: {}", c.id, e.1)),
@@ -369,6 +379,50 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
         let timeout = Some(limit.map_or(left, |t| t.min(left)));
         out.failed
             .extend(crate::ogc::count_features(state, entry, timeout));
+    }
+    // Then each named graph's facets, as `graph=` asks for them (#478), when the dataset has
+    // few graphs: kept as the unfiltered counts are, until the next write. Counting them on
+    // request took 4 to 9 s for the 31 collections of one of RINF's countries.
+    let mut graphs: Vec<String> = entry
+        .engine
+        .store()
+        .named_graphs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|g| match g {
+            tripletrail::oxigraph::model::NamedOrBlankNode::NamedNode(n) => Some(n.into_string()),
+            _ => None,
+        })
+        .collect();
+    graphs.sort_unstable();
+    // In a time of their own, after the rest: the first visitor's map comes first.
+    let deadline = std::time::Instant::now() + within;
+    if graphs.len() <= WARM_GRAPHS {
+        out.of_graphs = graphs.len();
+        'graphs: for g in &graphs {
+            let scope = Params(vec![("graph".to_owned(), g.clone())]);
+            for c in collections.iter() {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    break 'graphs;
+                }
+                let timeout = Some(limit.map_or(left, |t| t.min(left)));
+                if let Err(e) = facet_counts(
+                    entry,
+                    c,
+                    &collections,
+                    &scope,
+                    timeout,
+                    &View::default(),
+                    version,
+                    None,
+                    true,
+                ) {
+                    out.failed.push(format!("{} in {g}: {}", c.id, e.1));
+                }
+            }
+            out.graphs += 1;
+        }
     }
     Ok(out)
 }
@@ -532,6 +586,7 @@ pub(crate) fn route(
                 view,
                 version,
                 stale_for,
+                false,
             )?);
         }
         label_values(
@@ -584,6 +639,7 @@ pub(crate) fn route(
             view,
             version,
             now.filter(|_| previewed.is_none()),
+            false,
         )?;
         if counts["stale"] == true {
             warm_in_background(state, entry);
@@ -1137,6 +1193,9 @@ struct Scope {
     signature: String,
     /// A filter on the geometry (`bbox`, `area`): it keeps only features with one (#445).
     located: bool,
+    /// No filter but `graph`, if any: counts under it are kept as the unfiltered ones are
+    /// (#478).
+    graphs_only: bool,
 }
 
 /// The parameters of [`scope_filter`], which a facet of the same key takes only as
@@ -1172,6 +1231,8 @@ fn scope_filter(
 ) -> Result<Scope, HttpError> {
     let mut out = Scope::default();
     let mut out_located = false;
+    // Any filter besides `graph`.
+    let mut other = false;
     let mut sign = |part: String| {
         if !out.signature.is_empty() {
             out.signature.push('&');
@@ -1191,6 +1252,7 @@ fn scope_filter(
         ));
         sign(format!("bbox={window}"));
         out_located = true;
+        other = true;
     }
     if let Some(area) =
         crate::area::area_filter(entry, view, collection, layers, window, params, many)?
@@ -1198,6 +1260,7 @@ fn scope_filter(
         sparql.push_str(&area.sparql);
         sign(area.signature);
         out_located = true;
+        other = true;
     }
     let mut graphs: Vec<&str> = params
         .0
@@ -1236,6 +1299,7 @@ fn scope_filter(
         if !time.is_empty() {
             sparql.push_str(&format!(" FILTER EXISTS {{{time} }}"));
             sign(format!("datetime={datetime}"));
+            other = true;
         }
     }
     if let Some(q) = params.get("q") {
@@ -1257,10 +1321,12 @@ fn scope_filter(
                 searches.join(" ")
             ));
             sign(format!("q={}", words.join(" ")));
+            other = true;
         }
     }
     out.sparql = sparql;
     out.located = out_located;
+    out.graphs_only = !other;
     Ok(out)
 }
 
@@ -1469,6 +1535,8 @@ fn search(
 /// gets at most [`COMPUTED_TIMEOUT`], and its failure is remembered for the data version
 /// (`version`, None for a preview or while collections are made again): the map asks again
 /// on every filter change, and would otherwise wait the whole time again each time.
+/// `warming`: called by [`warm`], whose counts under a graph filter alone are kept for the
+/// data version (#478); a request's are not.
 #[allow(clippy::too_many_arguments)]
 fn facet_counts(
     entry: &Entry,
@@ -1479,6 +1547,7 @@ fn facet_counts(
     view: &View,
     version: Option<crate::ogc::DataVersion>,
     stale_for: Option<crate::ogc::DataVersion>,
+    warming: bool,
 ) -> Result<serde_json::Value, HttpError> {
     use serde_json::json;
     let class = collection.class.as_str();
@@ -1491,10 +1560,17 @@ fn facet_counts(
     let all = facet_filter(collection, params, true, None, &scope)?;
     // The unfiltered counts are kept for the data version (#258): the warm-up counts them, and
     // the first visitor's map is answered from them whatever the result cache let go since.
-    let plain = scope.signature.is_empty() && all.signature.is_empty() && all.color_key.is_none();
+    // So are those of a named graph (#478), which the warm-up counts too: RINF Atlas shows one
+    // country's railway at a time, and its 31 collections' facets took 4 to 9 s to count.
+    let plain = scope.graphs_only && all.signature == scope.signature && all.color_key.is_none();
+    let kept_as = if scope.signature.is_empty() {
+        collection.id.clone()
+    } else {
+        format!("{}\n{}", collection.id, scope.signature)
+    };
     let unfiltered = version
         .filter(|_| plain)
-        .map(|v| (entry.id, view.fingerprint(), v, collection.id.clone()));
+        .map(|v| (entry.id, view.fingerprint(), v, kept_as.clone()));
     if let Some(key) = &unfiltered
         && let Some(counts) = UNFILTERED
             .lock()
@@ -1511,7 +1587,7 @@ fn facet_counts(
         && let Some((counted_on, counts)) = PREVIOUS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&(entry.id, view.fingerprint(), collection.id.clone()))
+            .get(&(entry.id, view.fingerprint(), kept_as.clone()))
         && counted_on.1 == now.1
         && counted_on.0 < now.0
     {
@@ -1579,6 +1655,14 @@ fn facet_counts(
     // The features the filters keep, by name when they are few (#257): the other facets count
     // over them, rather than each testing the filters on every feature of the class again (a
     // rolled-up filter walks a path for each section of line). None kept, they count nothing.
+    // More of them under a graph filter alone (#478): testing it on every feature of the class
+    // in each facet's query took 4 to 9 s for the 31 collections of one of RINF's countries,
+    // when the 6,830 running tracks of one were 2,000 too many to name.
+    let named_up_to = if scope.graphs_only {
+        KEPT_NAMED_IN_GRAPHS
+    } else {
+        KEPT_NAMED
+    };
     let kept: Option<Vec<String>> = if all.sparql.is_empty() {
         None
     } else {
@@ -1587,12 +1671,12 @@ fn facet_counts(
             &format!(
                 "SELECT DISTINCT ?f WHERE {{ ?f a <{class}> .{}{drawn} }} LIMIT {}",
                 all.sparql,
-                KEPT_NAMED + 1
+                named_up_to + 1
             ),
             capped(timeout, all.computed),
             view,
         )?;
-        (rows.len() <= KEPT_NAMED)
+        (rows.len() <= named_up_to)
             .then(|| {
                 rows.iter()
                     .map(|r| match r.first() {
@@ -1856,7 +1940,9 @@ fn facet_counts(
     );
     let counts = json!({ "collection": collection.id, "features": features, "unlocated": unlocated, "facets": facets, "query": query });
     // Kept only when every facet was counted: a computed facet that failed may pass next time.
-    if let Some(key) = unfiltered
+    // A graph's counts only as the warm-up makes them, one graph at a time: those of any other
+    // graphs a request names would fill the map, and its clearing drop the warmed ones.
+    if let Some(key) = unfiltered.filter(|_| warming || scope.signature.is_empty())
         && counts["facets"]
             .as_array()
             .is_some_and(|f| f.iter().all(|f| f.get("error").is_none()))
@@ -2408,6 +2494,8 @@ const UNDRAWN_NAMED: usize = 1000;
 /// Most features kept by a request's filters that its facet queries name, rather than test
 /// the filters again (#257).
 const KEPT_NAMED: usize = 5000;
+/// [`KEPT_NAMED`] when the only filter is `graph` (#478).
+const KEPT_NAMED_IN_GRAPHS: usize = 50_000;
 
 /// The layer tiles of `collections`, by collection id. Collections that read their geometry
 /// through the same path share one query (with `VALUES` over their classes), so the spatial

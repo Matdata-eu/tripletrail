@@ -86,9 +86,11 @@ On a large dataset the map's first request waits for TripleTrail to read the dat
 and count every layer's facets: on all of RINF's countries, close to a minute. So once the
 datasets are open, the server makes each one's map in the background, and its log says when
 it is ready. It also builds the index of the search box. The counts of the panel without
-filters stay until the next write. It gives
+filters stay until the next write, and so do those of each named graph (a panel that
+shows one country's railway at a time asks for `graph=`), which it counts next, when the
+dataset has at most 32 of them. It gives
 each dataset at most five minutes (and each query the dataset's
-timeout); what is left then waits for the first visitor. Before the map it sorts the
+timeout), and the named graphs five more; what is left then waits for the first visitor. Before the map it sorts the
 dataset's IRIs and strings once, for queries with `MIN`, `MAX` or `ORDER BY` on them (the
 log line `ds: string ranks of N terms`). A load, an update or new shapes make the counts
 out of date, so the server makes the map again once the dataset has kept still for half a

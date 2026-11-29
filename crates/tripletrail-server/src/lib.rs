@@ -626,6 +626,17 @@ impl Handle {
                 warmed.left.join(", ")
             );
         }
+        if warmed.graphs == warmed.of_graphs && warmed.graphs > 0 {
+            done.push_str(&format!(
+                ", and in each of its {} named graphs",
+                warmed.graphs
+            ));
+        } else if warmed.of_graphs > 0 {
+            done.push_str(&format!(
+                ", and in {} of its {} named graphs (out of time for the others)",
+                warmed.graphs, warmed.of_graphs
+            ));
+        }
         if !warmed.failed.is_empty() {
             done.push_str(&format!(
                 "; facets that failed: {}",
