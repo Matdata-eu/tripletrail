@@ -1210,10 +1210,13 @@ fn scope_filter(
                     .map_err(|e| HttpError::bad_request(format!("graph {g}: {e}")))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        sparql.push_str(&format!(
-            " FILTER EXISTS {{ VALUES ?scopeG {{ {} }} GRAPH ?scopeG {{ ?f ?scopeP ?scopeO }} }}",
-            iris.join(" ")
-        ));
+        // Each graph by name, not `VALUES ?g … GRAPH ?g`: the id executor answers these on
+        // the union default graph too (#437), where the evaluator took 11 s on RINF.
+        let each: Vec<String> = iris
+            .iter()
+            .map(|g| format!("{{ GRAPH {g} {{ ?f ?scopeP ?scopeO }} }}"))
+            .collect();
+        sparql.push_str(&format!(" FILTER EXISTS {{ {} }}", each.join(" UNION ")));
         sign(format!("graph={}", iris.join(",")));
     }
     if let Some(datetime) = params.get("datetime").filter(|d| !d.is_empty()) {

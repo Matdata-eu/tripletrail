@@ -52,6 +52,7 @@ pub(crate) fn rewrite(
             cancelled,
             graph,
             columns: None,
+            named: None,
         },
         done: 0,
     };

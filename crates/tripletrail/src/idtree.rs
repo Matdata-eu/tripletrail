@@ -300,6 +300,11 @@ pub(crate) struct Eval<'a> {
     /// ([`crate::range`]), when `graph` is the default graph: `ORDER BY ?v LIMIT k` reads the
     /// best values from them (#297).
     pub(crate) columns: Option<&'a Columns<'a>>,
+    /// The view `GRAPH` reads named graphs from when `graph` is the union (#437): the one the
+    /// union's view was made from, without its filter of the copies of triples in several
+    /// graphs, which would hide a graph's own copy. `None`: `GRAPH` over the union is left to
+    /// the evaluator.
+    pub(crate) named: Option<&'a Snapshot>,
 }
 
 /// The value-ordered numeric objects of a predicate, built on first use.
@@ -488,11 +493,13 @@ impl Eval<'_> {
                 project(t, variables)
             }
             // `GRAPH`, while the id executor answers whole queries (#11): the pattern in that
-            // graph, or in each graph with its name in the variable. Not over a default graph
-            // that is the union of the graphs (its view hides the copies of triples).
+            // graph, or in each graph with its name in the variable. Over a default graph that
+            // is the union of the graphs, only with the view the union was made from (`named`):
+            // the union's own view hides the copies of triples (#437).
             GraphPattern::Graph { name, inner }
                 if crate::executor_ids()
-                    && self.graph == GraphSelector::Default
+                    && (self.graph == GraphSelector::Default
+                        || (self.graph == GraphSelector::All && self.named.is_some()))
                     && !matches!(&**inner, GraphPattern::Bgp { patterns } if patterns.is_empty()) =>
             {
                 self.named(name, inner)?
@@ -908,19 +915,24 @@ impl Eval<'_> {
     /// that holds quads, its rows joined with the graph's name. `None` for a graph the store
     /// doesn't know, or more than [`MAX_GRAPHS`] graphs.
     fn named(&self, name: &NamedNodePattern, inner: &GraphPattern) -> Option<Table> {
+        let snapshot = match self.graph {
+            GraphSelector::All => self.named?,
+            _ => self.snapshot,
+        };
         let within = |g: TermId| Eval {
-            snapshot: self.snapshot,
+            snapshot,
             cancelled: self.cancelled,
             graph: GraphSelector::Graph(g),
             columns: None,
+            named: None,
         };
         let v = match name {
             NamedNodePattern::NamedNode(n) => {
-                return within(self.snapshot.term_id(n.as_ref().into())?).eval(inner);
+                return within(snapshot.term_id(n.as_ref().into())?).eval(inner);
             }
             NamedNodePattern::Variable(v) => v,
         };
-        let graphs = self.snapshot.graph_ids();
+        let graphs = snapshot.graph_ids();
         if graphs.is_empty() || graphs.len() > MAX_GRAPHS {
             return None;
         }
