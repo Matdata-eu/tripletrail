@@ -1,0 +1,140 @@
+# Store formats before 1.0
+
+This page lists every structure TripleTrail keeps on disk. For each one it gives the format
+tag, the code that writes and reads it, and a verdict:
+
+- **final**: the format stays as it is for 1.x;
+- **cache**: built again whenever it is missing, damaged or of another version, so it may change
+  in any release;
+- **changes before 1.0 in #n**: a planned change of that format lands before 1.0.
+
+It also says whether a later 1.x can add to the format in a way older 1.x builds skip safely.
+Once 1.0 is out, the store formats are final (#506). A 1.x release then only adds what older
+1.x stores still read. Every store change wanted for performance therefore lands before 1.0.
+What a release may change is in the [compatibility policy](compatibility.md#the-store-format).
+
+The code is in `crates/tripletrail-store/src/persist.rs` unless the table says otherwise. The
+tags are the eight bytes a file starts with. Seven bytes name the kind of file and the last
+digit is its version.
+
+## How a store grows without a break
+
+A store has three levels, and each protects its readers in its own way.
+
+1. **The store directory's `FORMAT`** (`1`). It goes up only when an older build would misread
+   the store as a whole, for example a new kind of log line. An older build refuses a store of
+   a higher format before anything is read, replayed or cut (`check_format`). This refuses the
+   store whether or not it uses the new feature, so no 1.x release may raise it.
+2. **Each file's tag.** A newer version of a file that is needed to read the data (dictionary,
+   namespaces, segments) is refused as "written by a newer TripleTrail" (`refuse_newer`), not
+   as corrupt. Only stores that hold such a file are refused. This is how 0.2.0 added
+   `OXGSDIC4` to `OXGSDIC7` without raising `FORMAT`. A later 1.x can do the same for an
+   opt-in feature.
+3. **New files in a checkpoint.** A checkpoint's `checksums` lists its files by name. An older
+   build reads only the files it knows and ignores the rest, and it still checks their sums in
+   a full verify. An older build that writes the next checkpoint does not carry such a file
+   over. So a new file has to be one whose absence is safe: data the newer build builds again
+   from the dictionary and the segments when the file is missing. This is the room a 1.x has
+   to add a saved index or table without a break.
+
+Inside a file there is no room to grow. A file's header gives the size of each part, and the
+parts must add up to the file's length. An extra section at the end reads as damage. New data
+therefore goes into a new file (level 3) or a new version of the file (level 2), never into
+spare bytes of an old version.
+
+## The store directory
+
+| File | Format | Written and read by | Room for 1.x | Verdict |
+|---|---|---|---|---|
+| `FORMAT` | a decimal number, `1` | `write_format`, `check_format` | none by design: a higher number refuses every store | final; 1.x never raises it |
+| `CURRENT` | the decimal number of the current checkpoint | `Disk::checkpoint`, `open` (checked against the files by `check_generations`) | none needed | final |
+| `LOCK` | empty, held with a file lock | `lock` | none needed | final |
+| `TIMELINE` | 32 hex digits, the store's timeline id | `timeline`, `timeline_of` | none needed | final |
+| `RETIRED` | lines `generation length`, the last 64 retired logs | `record_retired`, `retired_len` | lines it cannot read are skipped | final |
+| `render-wkt` | empty marker: WKT literals kept in binary form (`--render-wkt`) | `mark_render_wkt`, `render_wkt` | none needed | final |
+| `wal-n.log` | text: `+ <quad> .` and `- <quad> .` in N-Quads, `C [millis]` ending a transaction, `L [millis]` for a bulk load that bypassed the log | `Disk::append`, `scan_log_bytes` | **none**: any other first byte reads as damage | **changes before 1.0 in #513** (a line kind older builds skip) |
+| `checkpoint-n/` | the checkpoint, below | | new files | as below |
+| `runs/` | scratch segments of a bulk load, emptied when a load starts (`Spill`) | | | not a format |
+| `stale-…` | an old checkpoint being deleted | `remove_stale` | | not a format |
+| `BASE` (in a base backup) | lines `timeline …`, `generation …`, `transactions …`, `time …` | `write_base`, `read_base` | unknown lines are ignored | final |
+| `HISTORY` (followers and promoted leaders) | JSON array of promotions | `crates/tripletrail-server/src/replication.rs` | unknown fields are ignored | final |
+| `shapes/v1/`, `v2/`, … | the dataset's own shape set: Turtle files with JSON beside them | `crates/tripletrail-server/src/shapes.rs` | unknown JSON fields are ignored | final (part of the [configuration files](compatibility.md#what-counts-as-public-api)) |
+| `namespaces.json` | RDF4J prefixes, a JSON object | `crates/tripletrail-server/src/rdf4j.rs` | as above | final |
+
+## A checkpoint
+
+| File | Format (written now; also read) | Written and read by | Room for 1.x | Verdict |
+|---|---|---|---|---|
+| `checksums` | text lines `name length crc32-hex`, written last | `write_checkpoint_files`, `read_sums` | new file names (level 3); a fourth field on a line reads as damage | final |
+| `compact-keys` | empty marker: the dictionary may hold compact keys (#370) | `write_checkpoint_files`, `has_compact_keys` | none needed | final |
+| `dict.bin`, `dict-1.bin`, … | `OXGSDIC3`, `OXGSDIC5`, `OXGSDIC6` or `OXGSDIC7`, by what the piece may hold (`dict_magic`); also reads `OXGSDIC1`, `2` and `4` | `write_dict`, `write_dict_compact`; `read_parts` | a new version, refused by older builds (level 2) | **changes before 1.0 in #456** (CRS tags in compact WKT keys) and **#514** (term id kinds) |
+| `namespaces.bin` | `OXGSNSP1` | `write_namespaces`, `read_namespaces` | a new version (level 2) | final |
+| `dict.idx`, `dict-1.idx`, … | `OXGSDIX1`, with the hash function's check in its header | `write_index`, `read_index` | a cache: built again on the heap when it is missing, damaged or for another hash | cache |
+| `geoms.bin`, `geoms-1.bin`, … | `OXGSGEO3` (boxes of geometries over 64 bytes); also reads `OXGSGEO1` and `2` | `write_geoms`, `read_geometries` | an older build ignores a newer version and parses the geometries from the keys again | **changes before 1.0 in #456** (boxes for tagged CRSs) and possibly **#494** (diagonal boxes) |
+| `spog.seg`, `posg.seg`, `ospg.seg`, `psog.seg` | `OXGSSEG4`; also reads `OXGSSEG1` to `3` | `write_segment`, `read_segment_v4` | a new version (level 2) | final, unless **#6** lands |
+| `gspo.seg`, `gpos.seg`, `gosp.seg`, `gpso.seg` | `OXGSSEG5`, a view that reads the blocks of the graph-last segment; `OXGSSEG4` when the blocks are its own | `write_graph_first`, `read_view` | a new version (level 2) | final, unless **#6** lands |
+| `{perm}.{i}a.seg`, `{perm}.{i}r.seg` | `OXGSSEG4`: the runs of quads added and removed since the segment was written | `write_segment`, `read_parts` | a new version (level 2) | final |
+| `stats.bin` | `OXGSSTA2`: the counts of each permutation, six or eight | `write_stats`, `read_stats` | a cache: counted again when it is missing, damaged or does not match | cache |
+
+### Inside the dictionary and segments
+
+The files above hold two encodings, and these are fixed with the files that hold them.
+
+- **Term ids** (`crates/tripletrail-store/src/id.rs`) have 64 bits: a 4-bit kind and a 60-bit
+  payload. Of the 16 kinds, 13 are stored: default graph, IRI, blank node, string, language
+  string, typed, geometry, and the inline integer, boolean, triple, double, decimal and
+  date-time. The other three (ephemeral, row, column) live only inside a query, beside the
+  stored ids. **All 16 values are taken.** A later inline type, such as `xsd:time`, `xsd:gYear`
+  or a period, has no kind to go in, even as an opt-in feature that older builds refuse. #514
+  frees one value before 1.0, as an escape to more kinds.
+- **Geometry records** (`crates/tripletrail-store/src/geobin.rs`) start with a CRS tag (`0`
+  CRS84, `1` EPSG:4326, `2` another IRI in full; the top bit `0x80` marks a packed record),
+  then a geometry type (`1` point to `10` triangle). They sit in compact WKT keys and in
+  `geoms.bin`. An unknown tag or type reads as an invalid geometry, not as an error. So new
+  tags (#456) come with new dictionary and geometry versions, which older builds refuse or
+  ignore.
+
+## Outside the store directory
+
+| Structure | Format | Where | Verdict |
+|---|---|---|---|
+| Routing networks and contraction hierarchies | `OXGRAPH1` (`crates/tripletrail-routing/src/persist.rs`) | `<location>/<dataset>.networks/` | cache: a file of another version reads as nothing and is built again |
+| `tt:nearest` vector graphs | `TTVECG01` (`crates/tripletrail/src/vector.rs`) | `<location>/<dataset>.networks/vectors/` | cache: a file that does not read back is ignored and built again |
+| Store backups and base backups | a copy of the store directory (a tar archive over replication), with `BASE` | `POST /$/backup/{name}?kind=store`, `/$/replication/{name}/base` | final, as the files they hold |
+| Archived logs | `wal-n.log` as above | the archive directory | as the log |
+| Replication stream | the bytes of `wal-n.log`, with `X-TripleTrail-Store-Format` and `X-TripleTrail-Log-End` headers | `crates/tripletrail-server/src/replication.rs` | as the log: a follower stops on a leader of a newer `FORMAT` |
+
+## Kept in memory only
+
+These are built at start or on first use and have no files in 0.2.0. Saving one later is a new
+checkpoint file (level 3), so it needs no break and can land in any 1.x.
+
+- the spatial index's packed R-tree (saving it is #491);
+- the full-text index;
+- the map's facet index and caches (#483);
+- the string ranks (`crates/tripletrail-store/src/ranks.rs`);
+- the per-class feature, geometry and box table that joins and the map build again (#493).
+
+## Planned format changes
+
+| Issue | What changes on disk | Benefit | Cost | Before 1.0? |
+|---|---|---|---|---|
+| #456 short CRS tags | new dictionary and geometry versions: tags 3 (EPSG code), a fixed table, and a user range kept with the checkpoint | about 43-47 B less per geometry outside CRS84 and EPSG:4326, and saved boxes for large geometries in national CRSs | the fixed table is frozen for 1.x (entries only added); a user table logged before its first use needs a new log line (#513) | yes: it changes files older builds must read |
+| #6 default-graph-only layout | the graph-first segments left out at creation | up to a third less index memory and build time for data in the default graph only | slower `GRAPH ?g` patterns, and a second layout to test. An older build would take the missing files for damage, so a left-out permutation needs a file of a new segment version that it refuses | decide before the release candidate: after 1.0 it fits only as an opt-in that older 1.x refuse |
+| #491 saved R-tree | a new checkpoint file | start-up without the rebuild: 11.3 GB of the 13.7 GB heap after an OSM Europe start was the index built at start | the file's size, about that of the boxes | not required: a new file (level 3) |
+| #492 grid-cell coverings | a new checkpoint file | 1.26x to 5.8x on spatial self-joins in libspatialjoin (SIGSPATIAL 2025), from fewer exact tests | covering size per large polygon; build time at checkpoint | not required: a new file (level 3) |
+| #493 feature, geometry and box table | a new checkpoint file per class | joins and the map read their sides instead of building them at every start (minutes at 1B triples) | disk and checkpoint time | not required: a new file (level 3) |
+| #494 diagonal boxes | 8 more bytes per saved box: a new `geoms.bin` version, or a file of its own | 1.11x to 1.15x on self-joins in libspatialjoin, from fewer false candidates | if `geoms.bin` changes, an older build parses every geometry again at open; a file of its own avoids that | not required if it is a file of its own (level 3) |
+
+#491, #492, #493 and, as a file of its own, #494 can land after 1.0 without a break. They stay in
+v0.4.0 for their own reasons: the speed of v1.0, and #493 and #491 sharing a design.
+
+## Checking this page
+
+`cargo test -p tripletrail-server --test upgrade_in_place` serves the files 0.1.0 and 0.2.0
+wrote with the current code (see [the store](store.md)). The tags above are the constants at
+the top of `persist.rs`:
+
+```sh
+grep -rnoE 'b"[A-Z0-9]{6,8}"' crates/*/src --include=*.rs | sort -u -t: -k3
+```

@@ -65,6 +65,10 @@ the same major version as they are; an older one refuses a newer store before re
 store format change that needs more than the next checkpoint comes with a migration command
 and its release notes. Take a store backup before each upgrade: it is the way back.
 
+Each file of a store, its format and whether it is final for 1.x are listed in
+[store formats](store-formats.md). Its formats are final at 1.0: every change wanted for
+performance lands before it.
+
 ## For contributors
 
 A pull request that removes or changes public API deprecates it first, as above: a

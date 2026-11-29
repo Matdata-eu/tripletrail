@@ -509,6 +509,8 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   newer. 0.1.0 wrote store format 1 with dictionary format 3, and 0.2.0 wrote store format 1
   with dictionary format 7. The full-text index has no files in these releases: it is built
   again at the first search, which the fixture's search checks.
+- **Formats.** Every file of a store, its tag, whether it is final for 1.x or changes before
+  1.0, and how a later 1.x adds to it without a break: [store formats](store-formats.md).
 
 ## Benchmark
 
