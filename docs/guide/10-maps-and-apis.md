@@ -17,6 +17,11 @@ tripletrail serve --load network.ttl
 <http://localhost:7878/$/ui/map/ds> draws the dataset on OpenStreetMap, a layer per class with
 a geometry: here Station and Section.
 
+- **Counts**: the number beside a layer is how many of its features the map draws under the
+  layer's filters and the drawn area, whether its filter panel is open or not. Features without
+  a geometry are not in it: when there are any, and no area is drawn, the line under the layer
+  says how many, as "· 2 without a location". While a count is made again, the one before shows
+  dimmed, and a count that failed shows "–" with the error as its tooltip.
 - **Filters**: each layer has facets for its properties with counts (electrified, maximum
   speed), and a range for numbers (length).
 - **Colour by** draws a layer in a colour per value of a facet, with a key. A facet's
@@ -799,8 +804,8 @@ curl -s 'http://localhost:7878/ds/tiles/facets/Station?bbox=4.3,50.8,4.4,50.9' |
 
 The Map page's **Tools** button opens a panel with three parts.
 
-**Filter by an area** draws an area, and every layer then shows only the features in it,
-their filters count only those, and a layer's **OGC API**, **Copy GIS link** and **Query**
+**Filter by an area** draws an area, and every layer then shows and counts only the
+features in it, their filters count only those, and a layer's **OGC API**, **Copy GIS link** and **Query**
 take the area along:
 
 - **Rectangle**: two opposite corners;

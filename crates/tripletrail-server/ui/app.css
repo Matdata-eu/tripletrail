@@ -257,6 +257,9 @@ progress { width: 100%; height: 6px; accent-color: var(--brand-fill); margin-top
 .map-filter.on { color: var(--brand); }
 .map-badge { position: absolute; top: -1px; right: -2px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: var(--brand-fill); color: #fff; font-size: 10px; line-height: 14px; font-weight: 600; text-align: center; }
 .map-zoomto { display: none; }
+.map-count.map-counting { opacity: 0.5; }
+.map-unlocated { display: block; padding: 0 30px 2px 52px; font-size: 12px; }
+.map-unlocated[hidden] { display: none; }
 .map-layer.map-off:not(.map-hidden) .map-zoomto { display: inline-flex; }
 .map-layer.map-hidden .map-name, .map-layer.map-hidden .map-swatch, .map-layer.map-off .map-name, .map-layer.map-off .map-swatch { opacity: 0.55; }
 .map-layer.map-off .map-eye { opacity: 0.6; }

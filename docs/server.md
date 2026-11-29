@@ -2685,7 +2685,9 @@ then takes it out of the address bar.
   reads "Detect (TripleTrail)"), and draws the plan as a tree of steps with their rows and times.
 - **Map** (`/$/ui/map/{ds}`): the dataset's features on a map, a layer per collection (see
   [Vector tiles](#vector-tiles)), with a layer list, facets to filter each collection with
-  their counts, and the features under a click. A feature's describe page opens in a panel
+  their counts, and the features under a click. Each layer's count in the list is the
+  `features` of `/{ds}/tiles/facets?collection=…` for all layers at once, under the filters,
+  the area and the time shown (#464), with its `unlocated` shown apart under the layer. A feature's describe page opens in a panel
   beside the map (at once when the click hit one feature), and its links to other resources
   open there too. The page's link holds the view, so it can be shared: the position in its
   hash (`#zoom/lat/lon`), the hidden layers as `hide=id,id`, the feature open beside the map as

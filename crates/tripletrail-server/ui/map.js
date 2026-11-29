@@ -602,11 +602,56 @@ window.TripleTrailMap = (function () {
     // The values facet each collection is coloured by: {id: key}.
     const colors = state.colors;
     const append = appendChoice;
+    // The count beside each layer, {id: {count, unlocated}}: what the map draws under the
+    // filters and the area, from the facets (#464), whether its panel is open or not.
+    const counts = new Map();
+    const showCount = (c, out) => {
+      const shown = counts.get(c.id);
+      if (!shown) return;
+      shown.count.classList.remove("map-counting");
+      shown.count.removeAttribute("title");
+      shown.count.textContent = ui.fmtNum(out.features);
+      const apart = typeof out.unlocated === "number" && out.unlocated > 0 ? out.unlocated : 0;
+      shown.unlocated.textContent = apart ? `· ${ui.fmtNum(apart)} without a location` : "";
+      shown.unlocated.hidden = !apart;
+    };
+    // Every layer's count at once, in requests of up to 64 collections; an answer to an older
+    // area or filter is dropped. Until it comes, the number before shows dimmed.
+    let counting = 0;
+    const recount = async () => {
+      const round = ++counting;
+      for (const { count } of counts.values()) count.classList.add("map-counting");
+      for (let i = 0; i < collections.length; i += 64) {
+        const part = collections.slice(i, i + 64);
+        const q = new URLSearchParams(filterQuery(chosen, {}, state.area));
+        for (const c of part) q.append("collection", c.id);
+        let out;
+        try {
+          out = await getJson(service(ds, tilesPath("facets?" + q)));
+        } catch (e) {
+          if (round !== counting) return;
+          for (const c of part) {
+            const shown = counts.get(c.id);
+            if (!shown) continue;
+            shown.count.classList.remove("map-counting");
+            shown.count.textContent = "–";
+            shown.count.title = "Not counted: " + (e.message || String(e));
+          }
+          continue;
+        }
+        if (round !== counting) return;
+        for (const one of out.collections || []) {
+          const c = part.find((x) => x.id === one.collection);
+          if (c) showCount(c, one);
+        }
+      }
+    };
     const refilter = () => {
       const q = filterQuery(chosen, colors, state.area);
       const source = map && map.getSource("tripletrail");
       if (source) source.setTiles([tiles + (q ? "?" + q : "")]);
       writeState(state);
+      recount();
     };
     // A collection's layers in its own colour, or in a colour per value of facet `f` (its
     // most frequent values; the others grey).
@@ -656,7 +701,11 @@ window.TripleTrailMap = (function () {
       const eye = el("button", { type: "button", class: "map-eye", onclick: () => toggle(c, hidden.has(c.id)) });
       eyes.set(c.id, eye);
       const title = c.description ? c.title + ": " + c.description : c.title;
-      const count = el("span", { class: "muted small num map-count" }, c.instances != null ? ui.fmtNum(c.instances) : "");
+      // The class's instances until the facets answer, dimmed: they count features without a
+      // geometry and ignore the filters and the area.
+      const count = el("span", { class: "muted small num map-count map-counting" }, c.instances != null ? ui.fmtNum(c.instances) : "");
+      const unlocated = el("span", { class: "muted small map-unlocated", hidden: true });
+      counts.set(c.id, { count, unlocated });
       const panel = el("div", { class: "map-facets", hidden: true });
       // How many of its facets filter the layer, on its funnel.
       const badge = el("span", { class: "map-badge", hidden: true });
@@ -704,7 +753,7 @@ window.TripleTrailMap = (function () {
           refilter();
         }
         const filtered = Object.keys(chosen[c.id] || {}).length > 0;
-        count.textContent = filtered ? `${ui.fmtNum(out.features)} of ${ui.fmtNum(c.instances)}` : ui.fmtNum(out.features);
+        showCount(c, out);
         marked();
         facets(panel, c, out, filtered);
       };
@@ -853,10 +902,12 @@ window.TripleTrailMap = (function () {
           zoomTo,
           count,
           open),
+        unlocated,
         panel);
       eyeState(eye, c, !hidden.has(c.id));
       return row;
     }));
+    recount();
   }
 
   /** The Search page for collection `c`'s class within the area the map shows. */
