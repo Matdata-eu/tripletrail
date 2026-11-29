@@ -525,6 +525,91 @@ fn a_window_after_a_write_is_answered_from_the_index_before_it_until_the_map_is_
     assert_ne!(after, before);
 }
 
+#[test]
+fn filtered_facets_and_the_feature_list_after_a_write_use_the_index_before_it() {
+    // Stations on a grid (#559): after a write, until the map is warmed again, filtered facets
+    // count the facets they do not filter in the index of the data before it, and the feature
+    // list takes its boxes from there, reading only the added stations' geometries. Both are
+    // marked stale; without the index, each facet and every station's geometry was read again.
+    let mut trig = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..40 {
+        let (x, y) = (i % 8, i / 8);
+        let status = ["open", "closed"][i % 2];
+        let power = ["ac", "dc", "none"][i % 3];
+        let owner = ["a", "b", "c", "d"][i % 4];
+        trig.push_str(&format!(
+            "ex:g1 {{ ex:s{i} a ex:Station ; ex:status ex:{status} ; ex:power ex:{power} ; \
+             ex:owner ex:{owner} ; ex:length {i} ; \
+             geo:hasGeometry [ geo:asWKT \"POINT({x}.5 {y}.5)\"^^geo:wktLiteral ] . }}\n"
+        ));
+    }
+    let added = "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:g1 { ex:s99 a ex:Station ; ex:status ex:open ; ex:power ex:ac ; \
+                 ex:owner ex:a ; ex:length 99 ; \
+                 geo:hasGeometry [ geo:asWKT \"POINT(1.2 1.2)\"^^geo:wktLiteral ] . }\n";
+    let (warm, engine) = served(&trig, true);
+    let (cold, _) = served(&format!("{trig}{added}"), false);
+    let get = |base: &str, path: &str| -> serde_json::Value {
+        serde_json::from_str(
+            &ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap()
+                .into_string()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let asked = || {
+        let stats = engine.result_cache_stats();
+        stats.hits + stats.misses
+    };
+    let open = "status=http%3A%2F%2Fexample.com%2Fopen";
+    let facets = format!("facets?collection=Station&{open}");
+    let list = format!("features?collection=Station&{open}");
+    // Before the write: the facets it does not filter counted in the index.
+    let started = asked();
+    let before = get(&warm, &facets);
+    let fresh_queries = asked() - started;
+    assert!(before["stale"].is_null(), "{before}");
+    assert!(get(&warm, &list)["stale"].is_null());
+    engine.load(RdfFormat::TriG, added.as_bytes()).unwrap();
+    // The first requests after it: from the index before it, marked stale, with no more
+    // queries than with this version's own index.
+    let started = asked();
+    let stale = get(&warm, &facets);
+    let stale_queries = asked() - started;
+    assert_eq!(stale["stale"], true, "{stale}");
+    assert!(
+        stale_queries <= fresh_queries,
+        "{stale_queries} queries stale, {fresh_queries} fresh"
+    );
+    let started = asked();
+    let mut listed = get(&warm, &list);
+    assert_eq!(listed["stale"], true, "{listed}");
+    // The kept stations, the added one's geometry, their labels: not every station's geometry.
+    assert!(asked() - started <= 3, "{} queries", asked() - started);
+    // The list is that of the new data: the added station is read, the others' boxes are
+    // those of the index, which the write did not change.
+    listed.as_object_mut().unwrap().remove("stale");
+    assert_eq!(listed, get(&cold, &list));
+    // Once the map is warmed again: fresh, and what a server started on the new data answers.
+    let after = wait_for(|| {
+        let f = get(&warm, &facets);
+        (f["stale"].is_null()).then_some(f)
+    });
+    assert_eq!(after, get(&cold, &facets));
+    assert_ne!(after, before);
+    let after = wait_for(|| {
+        let f = get(&warm, &list);
+        (f["stale"].is_null()).then_some(f)
+    });
+    assert_eq!(after, get(&cold, &list));
+}
+
 /// The first counts after a write, answered stale (#438), are labelled with the labels kept
 /// for the data they were counted on, not looked up again (#502: on RINF the lookups were
 /// 0.55 s of the first request's 0.56 s); once the map is warmed again, the new labels.

@@ -103,7 +103,11 @@ minute after one, and logs `ds: after a change, map ready: …`; a load of many 
 made again once, after its last batch. A visitor who comes before that gets the counts from
 before the write at once, marked `"stale": true`, the unfiltered ones and those of a box
 alike, and the server starts making the map again right away; the panel then shows the new
-counts on its next request. A box's counts come back first: the server brings what it keeps
+counts on its next request. Under other filters, the features they keep are found on the new
+data, and the facets those filters do not narrow are counted in what the server kept from
+before the write, marked stale in the same way; so is the list of features under the map
+(`/ds/tiles/features`), whose markers keep their places from before the write while the
+features added since are read anew. A box's counts come back first: the server brings what it keeps
 of each feature up to date for the features the write could have changed only, so after a
 small write to one graph a new box is counted on the new data within seconds. Once that
 warm-up is over, the counts from before the write are answered no more, even for a

@@ -10,6 +10,7 @@ versions may change the store format and the API; the release notes say how to u
 ### Changed
 
 - The REST API, GraphQL and the search builder (and so the Records page) read a dataset's records through the map's and the OGC API's one membership pattern (#534). Under `tts:mostSpecificOnly` (#448) they leave out the instances of a more specific class's dataset as the OGC API does, in lists, single records (a `404` there), writes' checks, searches and name lookups. Without the setting their answers are unchanged. See [the guide](docs/guide/10-maps-and-apis.md#file-a-feature-under-its-most-specific-class) and [the REST API](docs/server.md#rest-api-json-ld).
+- After a write, until the map is warmed again, filtered facets and `/{ds}/tiles/features` no longer read every feature again (#559). The filters are tested on the new data; the facets they do not narrow are counted in the facet index of the data before the write, and the feature list takes its boxes from there, reading the geometries of added features only. Both answers are then marked `"stale": true`, as unfiltered and box-only counts already were, and the feature list is no longer read fresh on such a request. See [the facets](docs/server.md#vector-tiles).
 
 ## 0.3.0 - 2026-11-29
 
