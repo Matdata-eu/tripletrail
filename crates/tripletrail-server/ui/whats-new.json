@@ -1,5 +1,30 @@
 [
   {
+    "version": "0.3.0",
+    "date": "2026-11-29",
+    "new": [
+      "The map's facets list the features the filters keep, with the box around them, and count the features without a location.",
+      "Pick the layers of an all tile, and draw some at every zoom.",
+      "tts:mostSpecificOnly files an instance under its most specific collection only; shapes import-atlas sets it.",
+      "Outbound calls go through an HTTP or SOCKS5 proxy, and trust your proxy's CA certificates.",
+      "tt:hasPeriod reads the period of any OWL-Time, DCAT or schema.org value.",
+      "tripletrail schema lift writes the lift for XML files of a schema.",
+      "Each release publishes CycloneDX SBOMs."
+    ],
+    "improved": [
+      "The map's facets answer at PostGIS speed: a new box, a graph filter and the first request after a write in tens of milliseconds.",
+      "After a write, the map's facet index is brought up to date from what the write touched, within seconds.",
+      "Bulk loads are about 30 % faster, and the spatial index takes half the memory.",
+      "A server other machines reach refuses to start open for changes: give it sign-in, both tokens, or --open."
+    ],
+    "fixed": [
+      "Every HTML page carries a content security policy, and every answer nosniff.",
+      "Stale facet answers end once a warm-up is over, even one that could not finish.",
+      "The count beside a layer on the Map page is what the map draws.",
+      "A spatial join with many candidate pairs no longer fills the memory."
+    ]
+  },
+  {
     "version": "0.2.0",
     "date": "2026-11-28",
     "new": [
