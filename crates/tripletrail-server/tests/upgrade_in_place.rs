@@ -11,12 +11,24 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// The `FORMAT` of each release's datasets, as its release notes say: 0.2.0 kept store format
-/// 1 (it writes newer dictionary and segment formats inside it, which 0.1.0 refuses).
-const FORMATS: &[(&str, &str)] = &[("0.1.0", "1"), ("0.2.0", "1")];
-
 fn upgrade_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/upgrade")
+}
+
+/// The `FORMAT` of each release's datasets (`tests/upgrade/formats.tsv`, #518): the line
+/// `make-fixture.sh` writes with the fixture, as the release's notes give it.
+fn formats() -> Vec<(String, String)> {
+    std::fs::read_to_string(upgrade_dir().join("formats.tsv"))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let (version, format) = l
+                .split_once('\t')
+                .unwrap_or_else(|| panic!("formats.tsv: {l:?} is not VERSION<tab>FORMAT"));
+            (version.to_owned(), format.trim().to_owned())
+        })
+        .collect()
 }
 
 /// The fixtures, oldest release first.
@@ -174,16 +186,17 @@ const COUNT_S0: &str = "SELECT (COUNT(*) AS ?n) WHERE { <http://example.org/up/s
 #[test]
 fn every_release_opens_answers_and_takes_writes_in_place() {
     let fixtures = fixtures();
+    let formats = formats();
     assert!(
         fixtures.iter().any(|(v, _)| v == "0.1.0") && fixtures.iter().any(|(v, _)| v == "0.2.0"),
         "{fixtures:?}"
     );
     for (version, fixture) in fixtures {
         // The format each release's notes give.
-        let format = FORMATS
+        let format = &formats
             .iter()
             .find(|(v, _)| *v == version)
-            .unwrap_or_else(|| panic!("add {version}'s store format to FORMATS"))
+            .unwrap_or_else(|| panic!("add {version}'s store format to tests/upgrade/formats.tsv"))
             .1;
         let written = std::fs::read_to_string(fixture.join("data/kg/FORMAT")).unwrap();
         assert_eq!(written.trim(), format, "{version}'s FORMAT");

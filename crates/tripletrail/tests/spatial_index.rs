@@ -161,6 +161,39 @@ fn distances_match_full_scan() {
 }
 
 #[test]
+fn distances_in_a_feet_crs_are_metres() {
+    // EPSG:2263 is in US survey feet: points 100 ft (30.48 m) apart (#529).
+    let ny = "<http://www.opengis.net/def/crs/EPSG/0/2263>";
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..20 {
+        for j in 0..20 {
+            ttl += &format!(
+                "ex:f{i}_{j} geo:hasGeometry [ geo:asWKT \"{ny} POINT({} {})\"^^geo:wktLiteral ] .\n",
+                985_000 + i * 100,
+                200_000 + j * 100,
+            );
+        }
+    }
+    let e = Engine::new().unwrap();
+    e.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let c = format!(r#""{ny} POINT(986000 201000)"^^geo:wktLiteral"#);
+    // 50 m is 164 ft: the centre, 4 neighbours at 100 ft and 4 diagonals at 141 ft.
+    for filter in [
+        format!("geof:distance(?w, {c}, uom:metre) <= 50"),
+        format!("geof:distance(?w, {c}, uom:kilometre) <= 0.05"),
+        format!("st:ST_DWithinSphere(?w, {c}, 50)"),
+    ] {
+        let q = format!("SELECT ?w WHERE {{ ?g geo:asWKT ?w FILTER({filter}) }}");
+        assert_eq!(check(&e, &q, true), 9, "{filter}");
+    }
+    // ST_DWithin stays in feet: 150 ft takes in the same nine.
+    let q = format!("SELECT ?w WHERE {{ ?g geo:asWKT ?w FILTER(st:ST_DWithin(?w, {c}, 150)) }}");
+    assert_eq!(check(&e, &q, true), 9);
+}
+
+#[test]
 fn rewrite_respects_scope_and_composition() {
     let e = Engine::new().unwrap();
     e.load(RdfFormat::Turtle, data().as_bytes()).unwrap();
