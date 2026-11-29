@@ -1499,7 +1499,7 @@ impl Store {
                             for q in p {
                                 batch.push(q?.as_ref(), scope, &mut key);
                             }
-                            Ok(batch)
+                            Ok(batch.complete())
                         })
                         .collect::<Result<Vec<KeyBatch>, RdfParseError>>()?;
                     if tx.send(batches).is_err() {
@@ -1522,13 +1522,15 @@ impl Store {
                 for q in parser.for_reader(reader) {
                     batch.push(q?.as_ref(), scope, &mut key);
                     if (batch.terms.len() >= 4 * PARSE_BATCH || batch.bytes.len() >= PARSE_BLOCK)
-                        && tx.send(vec![std::mem::take(&mut batch)]).is_err()
+                        && tx
+                            .send(vec![std::mem::take(&mut batch).complete()])
+                            .is_err()
                     {
                         return Ok(());
                     }
                 }
                 if !batch.terms.is_empty() {
-                    let _ = tx.send(vec![batch]);
+                    let _ = tx.send(vec![batch.complete()]);
                 }
                 Ok(())
             })?
@@ -1549,21 +1551,23 @@ impl Store {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<KeyBatch>>(2);
         let (produced, ids) = std::thread::scope(|scope| {
             let worker = scope.spawn(move || {
+                let mut ordinals = Vec::new();
                 for batch in rx.into_iter().flatten() {
                     let found = self.find_keys(&batch);
                     let mut dict = self.inner.dict_write();
-                    let (mut start, mut k) = (0, 0);
-                    let mut id = |t: &BatchTerm| match *t {
+                    // In the order the batch first has them, so the ordinals are those of
+                    // adding the terms one by one.
+                    ordinals.clear();
+                    ordinals.extend(batch.keys().enumerate().map(
+                        |(k, (key, h))| match found.get(k) {
+                            Some(&Some(o)) => o,
+                            _ => dict.get_or_insert_hashed(key, h).0,
+                        },
+                    ));
+                    let id = |t: &BatchTerm| match *t {
                         BatchTerm::Id(id) => id,
-                        BatchTerm::Key(kind, end) => {
-                            let key = &batch.bytes[start..end as usize];
-                            start = end as usize;
-                            let ordinal = match found.get(k) {
-                                Some(&Some(o)) => o,
-                                _ => dict.get_or_insert(key).0,
-                            };
-                            k += 1;
-                            TermId::new(kind, u64::from(ordinal)).0
+                        BatchTerm::Key(kind, k) => {
+                            TermId::new(kind, u64::from(ordinals[k as usize])).0
                         }
                     };
                     self.inner.load.add(batch.terms.len() as u64 / 4);
@@ -1597,17 +1601,10 @@ impl Store {
         if dict.mapped_size() == 0 {
             return Vec::new();
         }
-        let mut keys = Vec::with_capacity(batch.terms.len());
-        let mut start = 0;
-        for t in &batch.terms {
-            if let BatchTerm::Key(_, end) = *t {
-                keys.push(&batch.bytes[start..end as usize]);
-                start = end as usize;
-            }
-        }
+        let keys: Vec<(&[u8], u64)> = batch.keys().collect();
         lookup_pool().install(|| {
             keys.par_chunks(LOOKUP_CHUNK)
-                .flat_map_iter(|chunk| chunk.iter().map(|key| dict.get(key)))
+                .flat_map_iter(|chunk| chunk.iter().map(|&(key, h)| dict.get_hashed(key, h)))
                 .collect()
         })
     }
@@ -2446,17 +2443,26 @@ fn slots(dict: &Dictionary, q: QuadRef<'_>, key: &mut Vec<u8>) -> [Slot; 4] {
     ]
 }
 
-/// The terms of parsed quads, four per quad, with their dictionary keys in one buffer.
+/// The terms of parsed quads, four per quad, with their dictionary keys in one buffer: each
+/// key once, in the order the terms first have it, with its [`dict::full_key_hash`]. A term
+/// repeats in a batch (a subject on each of its lines, the predicates and classes on most),
+/// so the thread that adds the keys to the dictionary looks up each one once a batch, and
+/// does not hash at all (#419).
 #[derive(Default)]
 struct KeyBatch {
     bytes: Vec<u8>,
+    /// Where each key ends in `bytes`.
+    ends: Vec<u32>,
+    hashes: Vec<u64>,
     terms: Vec<BatchTerm>,
+    /// The keys so far, by hash; emptied once the batch is complete.
+    seen: hashbrown::HashTable<u32>,
 }
 
 enum BatchTerm {
     /// An inline id (or the default graph).
     Id(u64),
-    /// A key of this kind, ending at this offset in the bytes.
+    /// The key of this kind with this number in the batch.
     Key(Kind, u32),
 }
 
@@ -2465,22 +2471,61 @@ impl KeyBatch {
         if let Some(q) = scope.and_then(|s| s.quad(q)) {
             return self.push(q.as_ref(), None, key);
         }
-        let mut term = |t: TermRef<'_>| match dict::encode(t, key) {
-            Encoded::Inline(id) => BatchTerm::Id(id.0),
-            Encoded::Key(kind) => {
-                self.bytes.extend_from_slice(key);
-                BatchTerm::Key(kind, self.bytes.len() as u32)
-            }
-        };
-        let s = term(q.subject.into());
-        let p = term(q.predicate.into());
-        let o = term(q.object);
+        let s = self.term(q.subject.into(), key);
+        let p = self.term(q.predicate.into(), key);
+        let o = self.term(q.object, key);
         let g = match q.graph_name {
             GraphNameRef::DefaultGraph => BatchTerm::Id(0),
-            GraphNameRef::NamedNode(n) => term(n.into()),
-            GraphNameRef::BlankNode(b) => term(b.into()),
+            GraphNameRef::NamedNode(n) => self.term(n.into(), key),
+            GraphNameRef::BlankNode(b) => self.term(b.into(), key),
         };
         self.terms.extend([s, p, o, g]);
+    }
+
+    fn term(&mut self, t: TermRef<'_>, key: &mut Vec<u8>) -> BatchTerm {
+        let kind = match dict::encode(t, key) {
+            Encoded::Inline(id) => return BatchTerm::Id(id.0),
+            Encoded::Key(kind) => kind,
+        };
+        let h = dict::full_key_hash(key);
+        let Self {
+            bytes,
+            ends,
+            hashes,
+            seen,
+            ..
+        } = self;
+        let key_of = |i: u32| {
+            let start = match i {
+                0 => 0,
+                _ => ends[i as usize - 1] as usize,
+            };
+            &bytes[start..ends[i as usize] as usize]
+        };
+        if let Some(&i) = seen.find(h, |&i| hashes[i as usize] == h && key_of(i) == &key[..]) {
+            return BatchTerm::Key(kind, i);
+        }
+        let i = u32::try_from(ends.len()).expect("fewer than 2^32 keys in a batch");
+        bytes.extend_from_slice(key);
+        ends.push(u32::try_from(bytes.len()).expect("a batch's keys fit in 4 GB"));
+        hashes.push(h);
+        seen.insert_unique(h, i, |&i| hashes[i as usize]);
+        BatchTerm::Key(kind, i)
+    }
+
+    /// The keys, in order, with their hashes.
+    fn keys(&self) -> impl Iterator<Item = (&[u8], u64)> {
+        let starts = std::iter::once(0).chain(self.ends.iter().copied());
+        starts
+            .zip(&self.ends)
+            .zip(&self.hashes)
+            .map(|((start, &end), &h)| (&self.bytes[start as usize..end as usize], h))
+    }
+
+    /// Frees the table of keys seen: the batch is complete.
+    fn complete(mut self) -> Self {
+        self.seen = hashbrown::HashTable::new();
+        self
     }
 }
 
@@ -5023,6 +5068,63 @@ mod tests {
                 .is_err()
         );
         assert_eq!(store.len(), 501);
+    }
+
+    /// A bulk load numbers the terms in the order the input first has them, as adding them
+    /// one by one would, whether a batch looks each key up once (#419) or not: the store a
+    /// load writes does not depend on how its keys were batched. Both the parallel parse
+    /// (N-Quads, blocks of 100 bytes in tests) and the one-thread parse (Turtle).
+    #[test]
+    fn bulk_load_numbers_terms_in_order_of_first_appearance() {
+        let mut nq = String::new();
+        for i in 0..300 {
+            let g = match i % 4 {
+                0 => String::new(),
+                n => format!(" <http://e/g{n}>"),
+            };
+            nq += &format!(
+                "<http://e/s{}> <http://e/p{}> \"v{}\"@en{g} .\n<http://e/s{}> <http://e/q> <http://e/s{}>{g} .\n",
+                i / 3,
+                i % 5,
+                i % 11,
+                i / 3,
+                (i * 7) % 50,
+            );
+        }
+        let ttl = nq
+            .replace(" <http://e/g1> .", " .")
+            .replace(" <http://e/g2> .", " .");
+        let ttl = ttl.replace(" <http://e/g3> .", " .");
+        for (format, text) in [(RdfFormat::NQuads, &nq), (RdfFormat::Turtle, &ttl)] {
+            let store = Store::new();
+            store.bulk_load(format, text.as_bytes()).unwrap();
+            let quads: Vec<Quad> = RdfParser::from_format(format)
+                .for_slice(text.as_bytes())
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let mut first: FxHashMap<Vec<u8>, u64> = FxHashMap::default();
+            let mut key = Vec::new();
+            let snapshot = store.snapshot();
+            for q in &quads {
+                let mut terms: Vec<TermRef<'_>> = vec![
+                    q.subject.as_ref().into(),
+                    q.predicate.as_ref().into(),
+                    q.object.as_ref(),
+                ];
+                if let GraphNameRef::NamedNode(g) = q.graph_name.as_ref() {
+                    terms.push(g.into());
+                }
+                for t in terms {
+                    if let Encoded::Key(_) = dict::encode(t, &mut key) {
+                        let next = first.len() as u64 + 1;
+                        let ordinal = *first.entry(key.clone()).or_insert(next);
+                        let id = snapshot.term_id(t).expect("a loaded term has an id");
+                        assert_eq!(id.payload(), ordinal, "{format:?}: {t}");
+                    }
+                }
+            }
+            assert!(first.len() > 100);
+        }
     }
 
     #[test]

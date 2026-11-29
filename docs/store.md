@@ -665,6 +665,22 @@ with the lookups side by side does that pay. The passes that read those keys in 
 checkpoint at the end of the load, a rebuild of the dictionary's table) turn readahead back on
 for their length: without it the checkpoint of the load above took 15 to 23 s instead of 10.
 
+The one thread that adds the terms to the dictionary also bounded a load held in memory. A
+profile of a load of 20M synthetic RINF-like triples (`crates/tripletrail-store/benches/gen_load.py
+2000000`, 2.5 GB of N-Triples; 4 cores) showed it busy 13 of the load's 20 s, a third of that
+hashing keys and a sixth comparing them with the keys they matched, while each operational
+point's subject came 9 times and the predicates, classes and countries on most lines (#419).
+Now the parsing threads hash each key and give each block part's keys once, in the order the
+part first has them; the adding thread looks up each key once a part, with the hash it was
+given, and numbers the terms as it did before, so the store's files are byte for byte the same. That
+thread is now busy 7.6 s instead of 13.1 s.
+Median of three runs, `tripletrail load` of that file, before and after:
+
+| | load | peak memory (RSS) |
+|---|---:|---:|
+| before | 20.7 s | 2,210 MB |
+| after | 14.5 s | 2,293 MB |
+
 The checkpoint at the end of such a load then wrote the dictionary's hash index (`dict.idx`,
 12 bytes a key) by filling a mapped file at random. That took minutes, and under memory pressure
 the system wrote its dirty pages back again and again: the 5B load ended in hours that only
