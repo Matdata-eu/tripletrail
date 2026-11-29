@@ -239,9 +239,9 @@ fn layer_filter(
     // The other layer's features in a sub-select of their own, where `?f` is theirs (their
     // filters are over `?f`); their geometries outside it, for the spatial join.
     let pairs = format!(
-        "{{ SELECT DISTINCT (?f AS ?areaB) WHERE {{ ?f a <{}> . {chosen} }} }} {theirs} {mine} \
+        "{{ SELECT DISTINCT (?f AS ?areaB) WHERE {{ {} {chosen} }} }} {theirs} {mine} \
          FILTER(?f != ?areaB && {test})",
-        other.class.as_str(),
+        other.members("?f"),
     );
     let sparql = match rel {
         Rel::Disjoint => format!(" MINUS {{ SELECT DISTINCT ?f WHERE {{ {pairs} }} }}"),

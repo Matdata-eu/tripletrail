@@ -3031,6 +3031,165 @@ fn a_set_can_hide_the_generated_shapes_from_the_map() {
     assert!(body.contains("is not a reader"), "{body}");
 }
 
+/// A set with `tts:mostSpecificOnly` (#448) files each instance under its most specific
+/// collection only, by `rdfs:subClassOf` in the data and the shapes; mutual subclasses and
+/// unrelated classes leave nothing out. The map's tiles and facets and the OGC API's items
+/// agree on it.
+#[test]
+fn a_set_files_each_instance_under_its_most_specific_collection() {
+    let dir = tripletrail_testdir::tempdir("ogc-most-specific");
+    let point = |x: u32| format!("geo:hasGeometry [ geo:asWKT \"POINT({x} 1)\"^^geo:wktLiteral ]");
+    let ttl = format!(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         ex:Sub rdfs:subClassOf ex:Mid .\n\
+         ex:A rdfs:subClassOf ex:B . ex:B rdfs:subClassOf ex:A .\n\
+         ex:t1 a ex:Element, ex:Track ; {} .\n\
+         ex:t2 a ex:Element ; {} .\n\
+         ex:u1 a ex:Element, ex:Unrelated ; {} .\n\
+         ex:s1 a ex:Element, ex:Sub ; {} .\n\
+         ex:m1 a ex:A, ex:B ; {} .\n",
+        point(1),
+        point(2),
+        point(3),
+        point(4),
+        point(5)
+    );
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let shape = |key: &str, class: &str| {
+        format!(
+            "<urn:my:{key}> a sh:NodeShape ; sh:targetClass ex:{class} ; tts:key \"{key}\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] .\n"
+        )
+    };
+    let own = |on: bool| {
+        let mut text = "@prefix ex: <http://example.com/> .\n\
+                        @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                        @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                        @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+                        ex:Track rdfs:subClassOf ex:Element .\n\
+                        ex:Mid rdfs:subClassOf ex:Element .\n"
+            .to_owned();
+        text.push_str(&format!(
+            "<urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map{} .\n",
+            if on {
+                " ; tts:mostSpecificOnly true"
+            } else {
+                ""
+            }
+        ));
+        for (key, class) in [
+            ("element", "Element"),
+            ("track", "Track"),
+            ("sub", "Sub"),
+            ("unrelated", "Unrelated"),
+            ("a", "A"),
+            ("b", "B"),
+        ] {
+            text.push_str(&shape(key, class));
+        }
+        let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(&text)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    };
+    let keys = ["element", "track", "sub", "unrelated", "a", "b"];
+    // Per collection: the features of its facets, of its OGC items, and those its tile holds.
+    let counts = || -> Vec<(u64, u64, Vec<&str>)> {
+        keys.iter()
+            .map(|key| {
+                let (status, _, facets) = get(&format!("{base}/kg/tiles/facets/{key}"));
+                assert_eq!(status, 200, "{key}: {facets}");
+                let (status, _, items) =
+                    get(&format!("{base}/kg/ogc/collections/{key}/items?f=json"));
+                assert_eq!(status, 200, "{key}: {items}");
+                let (_, tile) = tile(&format!("{base}/kg/tiles/{key}/0/0/0.mvt"));
+                let drawn = ["t1", "t2", "u1", "s1", "m1"]
+                    .into_iter()
+                    .filter(|f| holds(&tile, &format!("http://example.com/{f}")))
+                    .collect();
+                (
+                    facets["features"].as_u64().unwrap(),
+                    items["numberMatched"].as_u64().unwrap(),
+                    drawn,
+                )
+            })
+            .collect()
+    };
+    // Without it, every instance of a class is in its collection.
+    own(false);
+    let off = counts();
+    assert_eq!(
+        off,
+        [
+            (4, 4, vec!["t1", "t2", "u1", "s1"]),
+            (1, 1, vec!["t1"]),
+            (1, 1, vec!["s1"]),
+            (1, 1, vec!["u1"]),
+            (1, 1, vec!["m1"]),
+            (1, 1, vec!["m1"]),
+        ]
+    );
+    let element_item = format!(
+        "{base}/kg/ogc/collections/element/items/{}?f=json",
+        "http%3A%2F%2Fexample.com%2Ft1"
+    );
+    assert_eq!(get(&element_item).0, 200);
+    // With it, a track is in `track` only, and so is an instance of a class below one through
+    // a class with no collection (ex:Sub in the data, ex:Mid in the shapes); the instance of
+    // two unrelated classes and that of mutual subclasses stay in both.
+    own(true);
+    assert_eq!(
+        counts(),
+        [
+            (2, 2, vec!["t2", "u1"]),
+            (1, 1, vec!["t1"]),
+            (1, 1, vec!["s1"]),
+            (1, 1, vec!["u1"]),
+            (1, 1, vec!["m1"]),
+            (1, 1, vec!["m1"]),
+        ]
+    );
+    assert_eq!(get(&element_item).0, 404);
+    let all = tile(&format!("{base}/kg/tiles/all/0/0/0.mvt")).1;
+    assert!(holds(&all, "http://example.com/t1") && holds(&all, "http://example.com/s1"));
+    // Off again: every answer as before.
+    own(false);
+    assert_eq!(counts(), off);
+    // Only on the set.
+    let wrong = "@prefix ex: <http://example.com/> .\n\
+                 @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                 @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+                 <urn:my:x> a sh:NodeShape ; sh:targetClass ex:Element ; tts:mostSpecificOnly true .\n";
+    match ureq::put(&format!("{base}/$/datasets/kg/shapes/files/wrong.ttl"))
+        .set("Authorization", "Bearer t")
+        .send_string(wrong)
+    {
+        Err(ureq::Error::Status(422, r)) => {
+            let body = r.into_string().unwrap();
+            assert!(body.contains("goes on the tts:ShapeSet"), "{body}");
+        }
+        other => panic!("expected a 422, got {other:?}"),
+    }
+}
+
 /// The legend of a map coloured by a range (#92): each colour class with the features drawn
 /// in it under the filters, by each feature's highest number, as the tiles colour them.
 #[test]

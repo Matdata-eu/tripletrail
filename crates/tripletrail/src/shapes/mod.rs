@@ -29,7 +29,7 @@ mod turtle;
 pub use atlas::{ATLAS, VALIDITY, from_atlas};
 pub use layers::{
     Override, QUALITY_KEY, SetFile, Upgrade, add_quality, add_rollups, check, check_select,
-    files_of, hide_generated, inline_select, load, overlay, upgrade,
+    files_of, hide_generated, inline_select, load, mark_most_specific, overlay, upgrade,
 };
 pub use turtle::to_turtle;
 

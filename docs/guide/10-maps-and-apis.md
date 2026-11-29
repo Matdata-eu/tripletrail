@@ -1997,6 +1997,58 @@ replaces the one its superclass gives. A summary over the tracks says how many h
 ontology loaded with the data. On ERA's Luxembourg sample, all 237 pages show the groups and
 rows that rinf-describe shows, in the same order.
 
+### File a feature under its most specific class
+
+A feature typed with a class and its subclass is in both collections: a main station is a
+station too, so the stations' layer and counts have it as well as the main stations'. A set
+with `tts:mostSpecificOnly true`, about itself (a `tts:ShapeSet`), files each feature under the
+most specific of its collections only, as RINF Atlas does. Which class is more specific comes
+from `rdfs:subClassOf` in the data and in the shapes. Brussels-Central and Antwerp become main
+stations, and the twelve stations (with the two added earlier in this chapter) still count
+them:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/update --data-urlencode 'update=PREFIX ex: <https://example.org/rail#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+INSERT DATA { ex:MainStation rdfs:subClassOf ex:Station . ex:BXC a ex:MainStation . ex:ANT a ex:MainStation }' > /dev/null
+curl -s 'http://localhost:7878/ds/tiles/facets/Station' | grep -o '"features":[0-9]*'
+```
+
+<!-- test: output -->
+```text
+"features":12
+```
+
+Version 4.0 of the pack says it for its stations and main stations:
+
+<!-- test: file specific-pack.json -->
+```json
+{"name": "rail", "version": "4.0",
+ "files": {"_set.ttl": "@prefix tts: <http://w3id.org/tripletrail/shapes#> . <https://example.org/pack/rail> a tts:ShapeSet ; tts:mostSpecificOnly true .",
+           "Station.ttl": "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix tts: <http://w3id.org/tripletrail/shapes#> . <https://example.org/pack/rail#Station> a sh:NodeShape ; sh:targetClass <https://example.org/rail#Station> ; tts:refines true .",
+           "MainStation.ttl": "@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix tts: <http://w3id.org/tripletrail/shapes#> . <https://example.org/pack/rail#MainStation> a sh:NodeShape ; sh:targetClass <https://example.org/rail#MainStation> ; tts:refines true ."}}
+```
+
+<!-- test: run -->
+```sh
+curl -s -X PUT 'http://localhost:7878/$/datasets/ds/shapes/pack' --data-binary @specific-pack.json > /dev/null
+curl -s 'http://localhost:7878/ds/tiles/facets/Station' | grep -o '"features":[0-9]*'
+curl -s 'http://localhost:7878/ds/tiles/facets/MainStation' | grep -o '"features":[0-9]*'
+curl -s 'http://localhost:7878/ds/ogc/collections/Station/items?f=json' | grep -o '"numberMatched":[0-9]*'
+```
+
+<!-- test: output -->
+```text
+"features":10
+"features":2
+"numberMatched":10
+```
+
+The tiles, the OGC API and the searches follow the same collections. Classes that are
+subclasses of each other leave nothing out, and a feature of two unrelated classes stays in
+both. `shapes import-atlas` writes the setting in the `_set.ttl` it makes.
+
 ## What you learnt
 
 - The Map page, describe pages, the Search and Explore pages, OGC API Features, vector tiles and the REST API work on any

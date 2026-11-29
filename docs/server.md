@@ -535,7 +535,8 @@ worst `sh:resultSeverity` of the report's results whose `sh:focusNode` is the fe
 out when a pack or the dataset's own set names the reader with `tts:hidesGenerated` (on a
 `tts:ShapeSet` node of its own, such as `<urn:my:set> a tts:ShapeSet ; tts:hidesGenerated
 tts:Reader-Map`: the map shows only the set's classes; a generated shape the set overrides or
-refines stays) (#92), the facets of parts rolled up to their parent for the map (a node shape
+refines stays) (#92), the node shapes of a pack or own set that says `tts:mostSpecificOnly true`
+about itself marked with it (#448; see the collections below), the facets of parts rolled up to their parent for the map (a node shape
 with `tts:rollsUpTo [ sh:path P ; sh:class C ]` gives each node shape that targets `C` its
 facets that the parent has no facet of that key for, read through `( [ sh:inversePath P ]
 path )`, `tts:onlyFor tts:Reader-Map`, with `tts:rolledUpFrom` naming the part's shape: a
@@ -776,9 +777,11 @@ curl -X PUT -H "Authorization: Bearer $ADMIN" http://localhost:7878/$/datasets/r
   several. The section class (`atlas:checkSection`) gets each as the best result of its
   parts, the checked features that take their geometry from it (`atlas:geometryFrom`).
   The set hides the generated shapes from the map (`_set.ttl`: `<urn:tripletrail:rinf-atlas:set>
-  a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map`), so the map shows the atlas's classes
+  a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map ; tts:mostSpecificOnly true`), so the map shows the atlas's classes
   and not every class with a geometry (on RINF, 31 layers instead of 45 with `NetPointReference`
-  and `Point`); not with `--hidden-from map` (#446). Record facets (`atlas:kind "record"`, one
+  and `Point`); not with `--hidden-from map` (#446). It also files each instance under its
+  most specific class, as the atlas does (`tts:mostSpecificOnly`, #448): on RINF, a track typed
+  with a more specific track class is in that collection only. Record facets (`atlas:kind "record"`, one
   object per value of the path with the fields of `atlas:field`) are not carried over, as a
   TripleTrail facet holds single values: standard error names each, `not carried over: record
   facet KEY of CLASS (fields …)`, for RINF Atlas to keep. What else TripleTrail has no reader
@@ -3433,7 +3436,17 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   `tts:geometry` way. Its id is the shape's `tts:key`, its title `sh:name`. Generated shapes
   give one per class with a geometry; a dataset's own shapes choose the classes, their ids and
   properties, and hide one with `tts:hiddenFrom tts:Reader-OgcFeatures`.
-- **Features** are the class's instances. The geometry is the first way's (by `sh:order`)
+- **Features** are the class's instances. With `tts:mostSpecificOnly true` on the
+  `tts:ShapeSet` of a pack or the dataset's own set (#448), an instance is left out of a
+  collection of that set when it is also an instance of the class of another shown collection
+  (of any layer) whose class is a proper subclass of this one's: `rdfs:subClassOf`,
+  transitively, in the data the caller sees and in the shapes, read when the collections are
+  made (again after each write). Mutual subclasses leave out nothing, and an instance of two
+  unrelated classes stays in both. The map's tiles, facets, counts and searches and the OGC
+  API's items, counts and extents all read a collection's features through one pattern, so
+  they agree: `?f a <C>`, with `MINUS { ?f a ?s VALUES ?s { <D1> … } }` for the more specific
+  classes. Without the setting, nothing changes. `shapes check` refuses it anywhere but on the
+  set. The geometry is the first way's (by `sh:order`)
   value as GeoJSON in CRS84; an instance with no value on it takes the next way's, and so on
   (#259). When the collections are made (again after each write), each later way is narrowed
   to the instances the ways before it leave without a geometry, when there are at most 1,000
