@@ -265,7 +265,13 @@ nearest points in longitude and latitude; on a projected one, the planar distanc
 
 CRS: CRS84 (default) and EPSG:4326 (axis order handled) are geographic; metric functions on them
 are geodesic for points and lengths, and use a local projection for distance and buffer between
-other geometries. Any other CRS gets planar operations, and mixing CRSs is an error.
+other geometries. Any other CRS gets planar operations, and mixing CRSs is an error. On a projected
+CRS a distance or buffer asked in metres or kilometres (`geof:distance`, `geof:buffer`,
+`st:ST_DistanceSphere`, `st:ST_DWithinSphere`) is converted from the CRS's own unit, which its
+definition gives (`+units` or `+to_meter`: US survey feet for EPSG:2263, say). A CRS whose unit is
+not known (one `geof:transform` cannot convert either, or a unit PROJ does not list) gives no
+value rather than a number in the wrong unit. `st:ST_Distance` and `st:ST_DWithin` stay in the CRS's
+unit, as in PostGIS.
 `geof:transform` converts between CRS84, EPSG:4326, EPSG:3857 (Web Mercator), UTM (EPSG:326zz,
 327zz and ETRS89 258zz), EPSG:3006 (SWEREF99 TM) and EPSG:3035 (ETRS89-LAEA), computed in
 TripleTrail, and 65 national and regional CRSs through `proj4rs` (pure Rust, no PROJ library):

@@ -213,6 +213,54 @@ pub(crate) fn projection(crs: &Crs) -> Option<Projection> {
     })
 }
 
+/// Metres in one unit of a projected CRS's coordinates: 1 for the projections computed here,
+/// and from `+to_meter` or `+units` of the PROJ.4 definition otherwise (metres when it names
+/// neither, as PROJ reads it). `None` for a geographic CRS, one this module does not know, or
+/// a unit it does not know (#529).
+pub fn metres_per_unit(crs: &Crs) -> Option<f64> {
+    match projection(crs)? {
+        Projection::Geographic => None,
+        Projection::WebMercator
+        | Projection::TransverseMercator { .. }
+        | Projection::LambertAzimuthalEqualArea { .. } => Some(1.0),
+        Projection::National(at) => proj4_metres_per_unit(crate::national::NATIONAL[at].proj4),
+        Projection::Registry(r) => proj4_metres_per_unit(&registry_def(r.code.into())?.1),
+    }
+}
+
+/// Metres in the unit of a PROJ.4 definition: its `+to_meter`, else the unit `+units` names
+/// (PROJ's own list, `proj -lu`), else metres.
+fn proj4_metres_per_unit(def: &str) -> Option<f64> {
+    let param = |name: &str| {
+        def.split_whitespace()
+            .find_map(|w| w.strip_prefix(name)?.strip_prefix('='))
+    };
+    if let Some(f) = param("+to_meter") {
+        return f.parse().ok().filter(|f: &f64| f.is_finite() && *f > 0.0);
+    }
+    Some(match param("+units").unwrap_or("m") {
+        "km" => 1000.0,
+        "m" => 1.0,
+        "cm" => 0.01,
+        "mm" => 0.001,
+        "kmi" => 1852.0,
+        "fath" => 1.8288,
+        "ft" => 0.3048,
+        "us-ft" => 1200.0 / 3937.0,
+        "ind-ft" => 0.304_798_41,
+        "yd" => 0.9144,
+        "us-yd" => 3600.0 / 3937.0,
+        "ind-yd" => 0.914_395_23,
+        "mi" => 1609.344,
+        "us-mi" => 6_336_000.0 / 3937.0,
+        "ch" => 20.1168,
+        "us-ch" => 79_200.0 / 3937.0,
+        "ind-ch" => 20.116_695_06,
+        "link" => 0.201_168,
+        _ => return None,
+    })
+}
+
 /// Whether [`transform`] can convert from and to this CRS.
 pub fn is_supported(crs: &Crs) -> bool {
     projection(crs).is_some()
