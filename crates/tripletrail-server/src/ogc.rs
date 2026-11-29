@@ -1611,7 +1611,27 @@ fn file_most_specific(
     if !collections.iter().any(|c| c.most_specific) {
         return Ok(());
     }
-    let mut shown: Vec<NamedNode> = collections.iter().map(|c| c.class.clone()).collect();
+    let shown: Vec<NamedNode> = collections.iter().map(|c| c.class.clone()).collect();
+    let mut excluded = more_specific(entry, view, shapes, &shown, timeout)?;
+    for c in collections.iter_mut().filter(|c| c.most_specific) {
+        c.excludes = excluded.remove(&c.class).unwrap_or_default();
+    }
+    Ok(())
+}
+
+/// Per class of `shown`, the other classes of `shown` that are proper subclasses of it (#448),
+/// by `rdfs:subClassOf` (transitively) in the data `view` sees and in the shapes: the classes
+/// whose instances a collection, REST dataset or search class of a set with
+/// `tts:mostSpecificOnly` leaves out. Mutual subclasses leave out nothing; unrelated classes
+/// neither. A class that leaves out nothing has no entry.
+pub(crate) fn more_specific(
+    entry: &Entry,
+    view: &View,
+    shapes: &Graph,
+    shown: &[NamedNode],
+    timeout: Option<Duration>,
+) -> Result<HashMap<NamedNode, Vec<NamedNode>>, HttpError> {
+    let mut shown = shown.to_vec();
     shown.sort();
     shown.dedup();
     // The direct superclasses of the shown classes and of theirs, a level at a time.
@@ -1668,15 +1688,19 @@ fn file_most_specific(
     };
     let ancestors: HashMap<&NamedNode, HashSet<NamedNode>> =
         shown.iter().map(|c| (c, above(c))).collect();
-    for c in collections.iter_mut().filter(|c| c.most_specific) {
-        let mine = &ancestors[&c.class];
-        c.excludes = shown
+    let mut out = HashMap::new();
+    for c in &shown {
+        let mine = &ancestors[c];
+        let below: Vec<NamedNode> = shown
             .iter()
-            .filter(|d| **d != c.class && ancestors[d].contains(&c.class) && !mine.contains(*d))
+            .filter(|d| *d != c && ancestors[d].contains(c) && !mine.contains(*d))
             .cloned()
             .collect();
+        if !below.is_empty() {
+            out.insert(c.clone(), below);
+        }
     }
-    Ok(())
+    Ok(out)
 }
 
 fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
@@ -1931,6 +1955,28 @@ fn id_base(state: &State, entry: &Entry) -> Option<String> {
     }
 }
 
+/// The pattern that binds `f` (a variable, or an IRI) to the instances of `class` but those
+/// of the classes in `excludes` (#448, #534): `f a <class> .` when it leaves out nothing, else
+/// with a `MINUS` of those (a `FILTER NOT EXISTS` for an IRI, which shares no variable with a
+/// `MINUS`). The one membership pattern of the map, the OGC API, the REST API, GraphQL and the
+/// search builder.
+pub(crate) fn members_of(f: &str, class: &NamedNode, excludes: &[NamedNode]) -> String {
+    let class = class.as_str();
+    if excludes.is_empty() {
+        return format!("{f} a <{class}> .");
+    }
+    let values: Vec<String> = excludes.iter().map(ToString::to_string).collect();
+    let others = format!(
+        "{{ {f} a ?ttMoreSpecific VALUES ?ttMoreSpecific {{ {} }} }}",
+        values.join(" ")
+    );
+    if f.starts_with('?') {
+        format!("{f} a <{class}> . MINUS {others}")
+    } else {
+        format!("{f} a <{class}> . FILTER NOT EXISTS {others}")
+    }
+}
+
 impl Collection {
     /// The pattern that binds `f` (a variable, or a feature's IRI) to the collection's
     /// features (#448): `f a <class> .`, and, for a collection that leaves out the instances
@@ -1938,20 +1984,7 @@ impl Collection {
     /// which shares no variable with a `MINUS`). Every query of the map and the OGC API that
     /// reads the features of a collection starts from it.
     pub(crate) fn members(&self, f: &str) -> String {
-        let class = self.class.as_str();
-        if self.excludes.is_empty() {
-            return format!("{f} a <{class}> .");
-        }
-        let values: Vec<String> = self.excludes.iter().map(ToString::to_string).collect();
-        let others = format!(
-            "{{ {f} a ?ttMoreSpecific VALUES ?ttMoreSpecific {{ {} }} }}",
-            values.join(" ")
-        );
-        if f.starts_with('?') {
-            format!("{f} a <{class}> . MINUS {others}")
-        } else {
-            format!("{f} a <{class}> . FILTER NOT EXISTS {others}")
-        }
+        members_of(f, &self.class, &self.excludes)
     }
 
     /// A feature's id: its IRI's local part under the dataset's base IRI, or else the IRI.
