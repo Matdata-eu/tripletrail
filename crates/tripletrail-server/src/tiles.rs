@@ -1563,6 +1563,17 @@ fn search(
         let (f, class) = (&f, &class);
         // The first collection of its class with a geometry for it.
         for c in collections.iter().filter(|c| &c.class == class) {
+            // Not of a collection that leaves it out for a more specific one (#448).
+            if !c.excludes.is_empty() {
+                let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
+                let query = format!("ASK {{ {} }}", c.members(&f.to_string()));
+                if !matches!(
+                    engine.query_with_options(&query, view.options()),
+                    Ok(tripletrail::oxigraph::sparql::QueryResults::Boolean(true))
+                ) {
+                    continue;
+                }
+            }
             let geometries = run(
                 entry,
                 &format!(
@@ -1628,7 +1639,7 @@ fn facet_counts(
     warming: bool,
 ) -> Result<serde_json::Value, HttpError> {
     use serde_json::json;
-    let class = collection.class.as_str();
+    let members = collection.members("?f");
     // Only the features the map draws (and the OGC API serves): those with a geometry.
     let mut drawn = format!(
         " FILTER EXISTS {{ {} }}",
@@ -1681,7 +1692,7 @@ fn facet_counts(
         let rows = run(
             entry,
             &format!(
-                "SELECT (COUNT(DISTINCT ?f) AS ?n) WHERE {{ ?f a <{class}> .{}{drawn} }}",
+                "SELECT (COUNT(DISTINCT ?f) AS ?n) WHERE {{ {members}{}{drawn} }}",
                 filter.sparql
             ),
             capped(timeout, filter.computed),
@@ -1700,7 +1711,7 @@ fn facet_counts(
     let undrawn = run(
         entry,
         &format!(
-            "SELECT DISTINCT ?f WHERE {{ ?f a <{class}> FILTER NOT EXISTS {{ {} }} }} LIMIT {}",
+            "SELECT DISTINCT ?f WHERE {{ {members} FILTER NOT EXISTS {{ {} }} }} LIMIT {}",
             collection.geometry.pattern("?f", "?w"),
             UNDRAWN_NAMED + 1
         ),
@@ -1765,7 +1776,7 @@ fn facet_counts(
                     let rows = run(
                         entry,
                         &format!(
-                            "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} ?f a <{class}> .{} }}",
+                            "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} {members}{} }}",
                             names.join(" "),
                             all.sparql.replacen(part.as_str(), "", 1)
                         ),
@@ -1794,7 +1805,7 @@ fn facet_counts(
         let rows = run(
             entry,
             &format!(
-                "SELECT DISTINCT ?f WHERE {{ ?f a <{class}> .{}{drawn} }} LIMIT {}",
+                "SELECT DISTINCT ?f WHERE {{ {members}{}{drawn} }} LIMIT {}",
                 all.sparql,
                 read_up_to + 1
             ),
@@ -1961,7 +1972,7 @@ fn facet_counts(
             // The span of the values, under the other facets' filters; numbers as numbers.
             let query = format!(
                 "SELECT (MIN(?v) AS ?min) (MAX(?v) AS ?max) (COUNT(DISTINCT ?f) AS ?n) WHERE {{ \
-                   ?f a <{class}> .{facet_where} FILTER(isLiteral(?v)) }}",
+                   {members}{facet_where} FILTER(isLiteral(?v)) }}",
             );
             let rows = run(&query)?;
             let bound = |t: &Option<Term>| match t {
@@ -1993,7 +2004,7 @@ fn facet_counts(
                 // Each feature in the class of its highest number, as its tiles colour it.
                 let query = format!(
                     "SELECT {} WHERE {{ {{ SELECT ?f (MAX(?v) AS ?m) WHERE {{ \
-                       ?f a <{class}> .{} FILTER(isNumeric(?v)) }} GROUP BY ?f }} }}",
+                       {members}{} FILTER(isNumeric(?v)) }} GROUP BY ?f }} }}",
                     class_sums(&classes),
                     facet_last(facet, &all.sparql, &drawn),
                 );
@@ -2019,7 +2030,7 @@ fn facet_counts(
         // RINF's 130,000 track ids.
         let query = format!(
             "SELECT ?v ?n WHERE {{ \
-               {{ SELECT ?v (COUNT(DISTINCT ?f) AS ?n) WHERE {{ ?f a <{class}> .{facet_where} }} \
+               {{ SELECT ?v (COUNT(DISTINCT ?f) AS ?n) WHERE {{ {members}{facet_where} }} \
                  GROUP BY ?v ORDER BY DESC(?n) LIMIT {} }} }} ORDER BY DESC(?n) STR(?v)",
             FACET_VALUES + 1,
         );
@@ -2090,7 +2101,7 @@ fn facet_counts(
     // The same features as a SPARQL query, to open in the query page: each once, with one
     // of its geometries, so MatGUI can map them and the limit counts features.
     let query = format!(
-        "SELECT ?f (SAMPLE(?g) AS ?geometry) WHERE {{\n  ?f a <{class}> .\n  {}\n {}\n}}\nGROUP BY ?f\nLIMIT 1000\n",
+        "SELECT ?f (SAMPLE(?g) AS ?geometry) WHERE {{\n  {members}\n  {}\n {}\n}}\nGROUP BY ?f\nLIMIT 1000\n",
         collection.geometry.pattern("?f", "?g"),
         all.sparql,
     );
@@ -2876,10 +2887,44 @@ fn group_tiles(
     } else {
         0.0
     };
+    // A collection that leaves out the instances of more specific ones (#448) leaves them out
+    // of its layer: those of the tile's features that are.
+    let mut left_out: HashMap<&str, HashSet<NamedNode>> = HashMap::new();
+    for collection in group.iter().filter(|c| !c.excludes.is_empty()) {
+        let Some((order, _)) = by_class.get(&collection.class) else {
+            continue;
+        };
+        let others: Vec<String> = collection
+            .excludes
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let mut gone = HashSet::new();
+        for chunk in order.chunks(MAX_FEATURES) {
+            let names: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+            let query = format!(
+                "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} ?f a ?ttMoreSpecific \
+                 VALUES ?ttMoreSpecific {{ {} }} }}",
+                names.join(" "),
+                others.join(" ")
+            );
+            for row in run(entry, &query, timeout, view)? {
+                if let Some(Term::NamedNode(f)) = &row[0] {
+                    gone.insert(f.clone());
+                }
+            }
+        }
+        left_out.insert(collection.id.as_str(), gone);
+    }
     let mut out = Vec::new();
     for collection in group {
         let empty = (Vec::new(), HashMap::new());
         let (order, chosen) = by_class.get(&collection.class).unwrap_or(&empty);
+        let gone = left_out.get(collection.id.as_str());
+        let order: Vec<&NamedNode> = order
+            .iter()
+            .filter(|f| gone.is_none_or(|g| !g.contains(*f)))
+            .collect();
         if order.len() > MAX_FEATURES {
             return Err(too_many(&collection.id, z, x, y));
         }
@@ -2891,7 +2936,7 @@ fn group_tiles(
         };
         // By IRI, so a tile has the same bytes whatever order the query gave the rows in
         // (which differs between stores and runs).
-        let mut order: Vec<&NamedNode> = order.iter().collect();
+        let mut order = order;
         order.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
         // The colouring facet's value of each feature: the least, as text, of its values.
         let mut colored: HashMap<NamedNode, String> = HashMap::new();
@@ -3031,8 +3076,8 @@ fn iris_of_numbers(
         )));
     }
     let query = format!(
-        "SELECT ?f WHERE {{ ?f a <{}> FILTER(isIRI(?f)) }}",
-        collection.class.as_str()
+        "SELECT ?f WHERE {{ {} FILTER(isIRI(?f)) }}",
+        collection.members("?f")
     );
     for row in run(entry, &query, timeout, view)? {
         if let Some(Term::NamedNode(f)) = &row[0]

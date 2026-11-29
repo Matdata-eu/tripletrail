@@ -325,15 +325,21 @@ pub fn from_atlas(shapes: &Graph, hidden_from: &[Reader]) -> (Graph, Vec<String>
     // The map shows the atlas's classes, not every class with a geometry (RINF's
     // `NetPointReference`, `Point`…): the set hides the generated shapes from it (#446),
     // unless the set itself is hidden from the map.
+    let set = NamedNode::new_unchecked(IMPORTED_SET);
+    out.insert(TripleRef::new(&set, rdf::TYPE, &tts("ShapeSet")));
     if !hidden_from.contains(&Reader::Map) {
-        let set = NamedNode::new_unchecked(IMPORTED_SET);
-        out.insert(TripleRef::new(&set, rdf::TYPE, &tts("ShapeSet")));
         out.insert(TripleRef::new(
             &set,
             &tts("hidesGenerated"),
             &Reader::Map.iri(),
         ));
     }
+    // The atlas files an instance under its most specific class only (#448).
+    out.insert(TripleRef::new(
+        &set,
+        &tts("mostSpecificOnly"),
+        &oxigraph::model::Literal::from(true),
+    ));
     kept.sort();
     kept.dedup();
     let notes = notes
@@ -344,7 +350,8 @@ pub fn from_atlas(shapes: &Graph, hidden_from: &[Reader]) -> (Graph, Vec<String>
     (out, notes)
 }
 
-/// The node of the imported set that names what it hides (`tts:hidesGenerated`).
+/// The node of the imported set that names what it hides (`tts:hidesGenerated`) and that it
+/// files instances under their most specific class (`tts:mostSpecificOnly`).
 pub const IMPORTED_SET: &str = "urn:tripletrail:rinf-atlas:set";
 
 /// A record facet (`atlas:kind "record"`: one object per node of its path, with the fields
@@ -1209,6 +1216,11 @@ ex:habd a sh:NodeShape ; atlas:key "habd" ; sh:targetClass era:HABD ;
         assert!(ask(
             &set,
             "<urn:tripletrail:rinf-atlas:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map"
+        ));
+        // And files each instance under its most specific class only (#448).
+        assert!(ask(
+            &set,
+            "<urn:tripletrail:rinf-atlas:set> tts:mostSpecificOnly true"
         ));
         // Hidden from the map itself, the set hides nothing there; the same set again.
         let (hidden, _) = from_atlas(&parse(SHAPES), &[Reader::Map]);

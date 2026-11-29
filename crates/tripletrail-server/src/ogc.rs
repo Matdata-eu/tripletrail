@@ -350,6 +350,11 @@ pub(crate) struct Collection {
     /// What the map takes out of the labels it shows: the `tts:labelStrip` patterns of all the
     /// shapes, one of them (#260). The same in every collection of a dataset.
     pub(crate) label_strip: Option<regex::Regex>,
+    /// Whether its node shape is of a set with `tts:mostSpecificOnly` (#448).
+    most_specific: bool,
+    /// The classes of other shown collections, proper subclasses of this one's, whose
+    /// instances it leaves out (#448): empty but for a collection of such a set.
+    pub(crate) excludes: Vec<NamedNode>,
 }
 
 /// A facet of a collection (a property shape with `tts:facet`): what a map counts and filters
@@ -1075,7 +1080,7 @@ fn extent_of(
         let row = rows.next()?.ok()?;
         Some(variables.iter().map(|v| row.get(v).cloned()).collect())
     };
-    let class = collection.class.as_str();
+    let members = collection.members("?f");
     let bbox = bbox_of(engine, collection, stale, view)?;
     let time = &collection.time;
     let interval = if time.is_empty() {
@@ -1108,7 +1113,7 @@ fn extent_of(
                 return None;
             }
             text(rows(&format!(
-                "SELECT ({aggregate}(?t) AS ?x) WHERE {{ ?f a <{class}> . {} \
+                "SELECT ({aggregate}(?t) AS ?x) WHERE {{ {members} {} \
                  BIND(<{dt}>(?v) AS ?t) FILTER(BOUND(?t)) }}",
                 branches.join(" UNION ")
             )))
@@ -1118,7 +1123,7 @@ fn extent_of(
             (Some(start), Some(end)) => {
                 let (engine, _deadline) = crate::with_deadline(engine, Some(EXTENT_TIMEOUT));
                 let query = format!(
-                    "ASK {{ ?f a <{class}> ; {start} ?s . FILTER NOT EXISTS {{ ?f {end} ?e }} }}"
+                    "ASK {{ {members} ?f {start} ?s . FILTER NOT EXISTS {{ ?f {end} ?e }} }}"
                 );
                 // When it cannot tell, the span is left open.
                 !matches!(
@@ -1154,8 +1159,8 @@ fn bbox_of(
     use tripletrail::geo::{Crs, parse_wkt_literal_uncached, transform};
     let (engine, _deadline) = crate::with_deadline(engine, Some(EXTENT_TIMEOUT));
     let query = format!(
-        "SELECT ?w WHERE {{ ?f a <{}> . {} }}",
-        collection.class.as_str(),
+        "SELECT ?w WHERE {{ {} {} }}",
+        collection.members("?f"),
         collection.geometry.pattern("?f", "?w")
     );
     let Ok(QueryResults::Solutions(rows)) = query_in(&engine, &query, view) else {
@@ -1270,12 +1275,12 @@ pub(crate) fn visible(
 /// The collections with features a limited caller (`view`) may read.
 fn readable(entry: &Entry, view: &View, collections: Vec<Collection>) -> Vec<Collection> {
     let options = || view.options();
-    collections
+    let mut kept: Vec<Collection> = collections
         .into_iter()
         .filter(|c| {
             let query = format!(
-                "ASK {{ ?f a <{}> . {} }}",
-                c.class.as_str(),
+                "ASK {{ {} {} }}",
+                c.members("?f"),
                 c.geometry.pattern("?f", "?w")
             );
             // When it cannot tell, the collection is left out.
@@ -1284,7 +1289,13 @@ fn readable(entry: &Entry, view: &View, collections: Vec<Collection>) -> Vec<Col
                 Ok(QueryResults::Boolean(true))
             )
         })
-        .collect()
+        .collect();
+    // Only the collections shown leave out what is theirs (#448).
+    let shown: HashSet<NamedNode> = kept.iter().map(|c| c.class.clone()).collect();
+    for c in &mut kept {
+        c.excludes.retain(|d| shown.contains(d));
+    }
+    kept
 }
 
 /// What the collections of a dataset depend on: its store generation and a stamp of its own
@@ -1535,6 +1546,7 @@ fn make_collections(
     let mut collections = collections_of(&shapes)?;
     // The later geometry ways, for the instances the earlier ones leave without (#259).
     let timeout = crate::limits::Limits::of(state, &entry.name).timeout(None);
+    file_most_specific(entry, view, &shapes, &mut collections, timeout)?;
     for c in &mut collections {
         if c.geometry.has_later_paths() {
             c.geometry = c.geometry.narrowed(entry, view, c.class.as_str(), timeout);
@@ -1555,12 +1567,102 @@ pub(crate) fn preview_collections(
     view: &View,
 ) -> Result<Collections, HttpError> {
     let shapes = crate::shapes::projected_with(state, entry, reader, view, files)?;
-    let collections = collections_of(&shapes)?;
+    let mut collections = collections_of(&shapes)?;
+    let timeout = crate::limits::Limits::of(state, &entry.name).timeout(None);
+    file_most_specific(entry, view, &shapes, &mut collections, timeout)?;
     Ok(Arc::new(if view.fingerprint().is_some() {
         readable(entry, view, collections)
     } else {
         collections
     }))
+}
+
+/// Classes whose superclasses are read at most, for the collections of one set with
+/// `tts:mostSpecificOnly` (#448).
+const MAX_HIERARCHY: usize = 10_000;
+/// Classes one query for their superclasses names at most.
+const HIERARCHY_BATCH: usize = 500;
+
+/// The classes each collection of a set with `tts:mostSpecificOnly` leaves out (#448): those
+/// of the other collections whose class is a proper subclass of its own, by `rdfs:subClassOf`
+/// (transitively) in the data `view` sees and in the shapes. Mutual subclasses leave out
+/// nothing; unrelated classes neither.
+fn file_most_specific(
+    entry: &Entry,
+    view: &View,
+    shapes: &Graph,
+    collections: &mut [Collection],
+    timeout: Option<Duration>,
+) -> Result<(), HttpError> {
+    if !collections.iter().any(|c| c.most_specific) {
+        return Ok(());
+    }
+    let mut shown: Vec<NamedNode> = collections.iter().map(|c| c.class.clone()).collect();
+    shown.sort();
+    shown.dedup();
+    // The direct superclasses of the shown classes and of theirs, a level at a time.
+    let mut parents: HashMap<NamedNode, Vec<NamedNode>> = HashMap::new();
+    let mut seen: HashSet<NamedNode> = HashSet::new();
+    let mut frontier = shown.clone();
+    let deadline = timeout.map(|t| std::time::Instant::now() + t);
+    while !frontier.is_empty() && seen.len() < MAX_HIERARCHY {
+        frontier.retain(|c| seen.insert(c.clone()));
+        let mut next = Vec::new();
+        let mut found = |child: &NamedNode, parent: NamedNode| {
+            let up = parents.entry(child.clone()).or_default();
+            if !up.contains(&parent) {
+                if !seen.contains(&parent) {
+                    next.push(parent.clone());
+                }
+                up.push(parent);
+            }
+        };
+        for class in &frontier {
+            for t in shapes.objects_for_subject_predicate(class, rdfs::SUB_CLASS_OF) {
+                if let TermRef::NamedNode(p) = t {
+                    found(class, p.into_owned());
+                }
+            }
+        }
+        for chunk in frontier.chunks(HIERARCHY_BATCH) {
+            let values: Vec<String> = chunk.iter().map(ToString::to_string).collect();
+            let left = deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
+            let query = format!(
+                "SELECT DISTINCT ?c ?p WHERE {{ VALUES ?c {{ {} }} ?c <{}> ?p FILTER(isIRI(?p)) }}",
+                values.join(" "),
+                rdfs::SUB_CLASS_OF.as_str()
+            );
+            for row in run(entry, &query, left, view)? {
+                if let (Some(Term::NamedNode(c)), Some(Term::NamedNode(p))) = (&row[0], &row[1]) {
+                    found(c, p.clone());
+                }
+            }
+        }
+        next.sort();
+        next.dedup();
+        frontier = next;
+    }
+    let above = |class: &NamedNode| -> HashSet<NamedNode> {
+        let mut out = HashSet::new();
+        let mut todo: Vec<&NamedNode> = parents.get(class).into_iter().flatten().collect();
+        while let Some(c) = todo.pop() {
+            if out.insert(c.clone()) {
+                todo.extend(parents.get(c).into_iter().flatten());
+            }
+        }
+        out
+    };
+    let ancestors: HashMap<&NamedNode, HashSet<NamedNode>> =
+        shown.iter().map(|c| (c, above(c))).collect();
+    for c in collections.iter_mut().filter(|c| c.most_specific) {
+        let mine = &ancestors[&c.class];
+        c.excludes = shown
+            .iter()
+            .filter(|d| **d != c.class && ancestors[d].contains(&c.class) && !mine.contains(*d))
+            .cloned()
+            .collect();
+    }
+    Ok(())
 }
 
 fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
@@ -1740,6 +1842,11 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
             time,
             views: Vec::new(),
             label_strip: None,
+            most_specific: matches!(
+                shapes.object_for_subject_predicate(node, &tts("mostSpecificOnly")),
+                Some(TermRef::Literal(l)) if l.value() == "true" || l.value() == "1"
+            ),
+            excludes: Vec::new(),
         });
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1811,6 +1918,28 @@ fn id_base(state: &State, entry: &Entry) -> Option<String> {
 }
 
 impl Collection {
+    /// The pattern that binds `f` (a variable, or a feature's IRI) to the collection's
+    /// features (#448): `f a <class> .`, and, for a collection that leaves out the instances
+    /// of more specific collections, a `MINUS` of those (a `FILTER NOT EXISTS` for an IRI,
+    /// which shares no variable with a `MINUS`). Every query of the map and the OGC API that
+    /// reads the features of a collection starts from it.
+    pub(crate) fn members(&self, f: &str) -> String {
+        let class = self.class.as_str();
+        if self.excludes.is_empty() {
+            return format!("{f} a <{class}> .");
+        }
+        let values: Vec<String> = self.excludes.iter().map(ToString::to_string).collect();
+        let others = format!(
+            "{{ {f} a ?ttMoreSpecific VALUES ?ttMoreSpecific {{ {} }} }}",
+            values.join(" ")
+        );
+        if f.starts_with('?') {
+            format!("{f} a <{class}> . MINUS {others}")
+        } else {
+            format!("{f} a <{class}> . FILTER NOT EXISTS {others}")
+        }
+    }
+
     /// A feature's id: its IRI's local part under the dataset's base IRI, or else the IRI.
     /// A local part that is an IRI itself stays the whole IRI, so an id reads back one way.
     fn feature_id<'a>(&self, iri: &'a NamedNode) -> &'a str {
@@ -2078,8 +2207,8 @@ fn labelled(
         return Ok(Vec::new());
     }
     let query = format!(
-        "SELECT DISTINCT ?v WHERE {{ ?f a <{}> . ?f {path} ?v . FILTER(isIRI(?v)) }} LIMIT {}",
-        collection.class.as_str(),
+        "SELECT DISTINCT ?v WHERE {{ {} ?f {path} ?v . FILTER(isIRI(?v)) }} LIMIT {}",
+        collection.members("?f"),
         MAX_LABELLED + 1
     );
     let iris: Vec<String> = run(entry, &query, timeout, view)?
@@ -2201,7 +2330,7 @@ fn items(
     if let Some(cql) = params.get("filter") {
         let lang = cql2::Lang::of(params.get("filter-lang"))?;
         let crs = OutCrs::of(params, "filter-crs")?;
-        let features = format!("?f a <{}> .", collection.class.as_str());
+        let features = collection.members("?f");
         let mut forms = |path: &str| value_forms(entry, &features, path, timeout, view);
         let mut scope = cql2::Scope {
             features: features.clone(),
@@ -2223,8 +2352,8 @@ fn items(
     let started = std::time::Instant::now();
     // A page of distinct features: one may have several values on the geometry path.
     let pattern = format!(
-        "?f a <{}> . {} {filter}",
-        collection.class.as_str(),
+        "{} {} {filter}",
+        collection.members("?f"),
         match &window {
             Some(w) => collection.geometry.near(entry, view, "?f", w),
             None => collection.geometry.clone(),
@@ -2486,11 +2615,7 @@ pub(crate) fn count_features(
     };
     let mut failed = Vec::new();
     for c in collections.iter() {
-        let pattern = format!(
-            "?f a <{}> . {}",
-            c.class.as_str(),
-            c.geometry.pattern("?f", "?w")
-        );
+        let pattern = format!("{} {}", c.members("?f"), c.geometry.pattern("?f", "?w"));
         if number_matched(entry, c, &pattern, None, version, timeout, &View::default()).is_none() {
             failed.push(format!("count of {}", c.id));
         }
@@ -2740,7 +2865,7 @@ fn feature(
     (lang, version): (&str, Option<DataVersion>),
 ) -> Result<Reply, HttpError> {
     let chosen = Chosen::of(params, collection)?;
-    let query = format!("ASK {{ {iri} a <{}> }}", collection.class.as_str());
+    let query = format!("ASK {{ {} }}", collection.members(&iri.to_string()));
     let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
     if !matches!(
         query_in(&engine, &query, view)?,
