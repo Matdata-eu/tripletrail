@@ -35,6 +35,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Fixed
 
+- The Map page's count beside a layer is what the map draws (#464): the features under the layer's filters and the drawn area, from the facets, whether its filter panel is open or not. Before, a closed panel showed the class's instance count, which ignored the filters and the area and included features without a geometry. Those are now shown apart under the layer, "· 2 without a location". See [the guide](docs/guide/10-maps-and-apis.md#the-map-page).
 - A response header whose value is not ASCII is left out (with a log line) instead of failing the answer, and the server's other `unwrap`/`expect` calls on request paths answer with an error instead of panicking (#400). `tripletrail-server` now denies `unwrap`, `expect` and `panic!` outside tests.
 - `python/Cargo.lock` had fallen behind a dependency bump (`wkt` 0.15), which the release's `--locked` build of the Python package refuses. CI now fails a pull request that leaves it behind.
 - Every HTML page carries a `Content-Security-Policy` and `Referrer-Policy: same-origin`, not only the web UI's (#404). This covers the describe, Linked Data and OGC API pages built from data and the update's answer. The policy runs no inline script, so a value holding markup or a `javascript:` link cannot run script on the server's origin. Every answer carries `X-Content-Type-Options: nosniff`. See [docs/server.md](docs/server.md#running-it-in-production).
