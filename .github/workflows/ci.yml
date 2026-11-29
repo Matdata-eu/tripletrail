@@ -295,3 +295,21 @@ jobs:
             echo "tripletrail-server's default build depends on enterprise code: keep it behind the feature enterprise"
             exit 1
           fi
+
+  # Every release has its upgrade fixture (#518): fails on main from a tag until the release
+  # workflow's fixture pull request is merged, and on a release pull request (title
+  # "chore(release): …") or the fixture's own when one is missing. Other pull requests skip it,
+  # so a tag does not turn every open pull request red.
+  upgrade-fixtures:
+    if: >-
+      github.event_name != 'pull_request'
+      || startsWith(github.event.pull_request.title, 'chore(release)')
+      || startsWith(github.head_ref, 'release/upgrade-fixture-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every release has an upgrade fixture
+        run: .github/scripts/upgrade-fixtures.sh
