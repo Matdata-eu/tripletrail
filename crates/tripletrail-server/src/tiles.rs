@@ -322,6 +322,13 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
         failed: Vec::new(),
         left: Vec::new(),
     };
+    // The boxes of the lines that collections draw between two ends, read in the background
+    // while the facets are counted and waited for below: a window's first request would
+    // otherwise make every line (#479).
+    for c in collections.iter() {
+        c.geometry
+            .read_line_boxes(entry, &View::default(), std::time::Instant::now());
+    }
     for c in collections.iter() {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
@@ -342,6 +349,10 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
             Ok(_) => out.counted += 1,
             Err(e) => out.failed.push(format!("{}: {}", c.id, e.1)),
         }
+    }
+    for c in collections.iter() {
+        c.geometry
+            .read_line_boxes(entry, &View::default(), deadline);
     }
     // The search box's full-text index, built by the first search (7 s on RINF's eight
     // countries): built here, so no reader waits for it.

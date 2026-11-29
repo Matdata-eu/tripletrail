@@ -168,7 +168,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   dictionaries of up to 16 million terms; logged as `{ds}: string ranks of N terms in S s`,
   0.14 s for 460,000 terms) and then makes its map in the background, one dataset
   after the other (#92): the map's collections (the profile of the data) and the unfiltered
-  facet counts of each, then the map search's full-text index (7 s on RINF's eight
+  facet counts of each, the boxes of the lines a collection draws between two features
+  (`tts:lineBetween`, below), then the map search's full-text index (7 s on RINF's eight
   countries), kept in the caches that requests read, so the first visitor does not wait for
   them. The unfiltered counts stay until the next write to the dataset, whatever the
   result cache (`--result-cache-mb`) lets go meanwhile. Each facet query gets the dataset's timeout, as a map request does, and a
@@ -3398,8 +3399,9 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   `sh:path`, and filter on it as on any geometry. Such lines have no spatial index: the
   server reads the box of every line once per store generation (and per caller's access), in
   the background, and a tile, `bbox` or search area builds only the lines whose box meets it.
-  Until the boxes of the store's latest write are read (a second per 100,000 lines), and on a
-  store written to without pause, a window builds every line. The boxes kept take at most
+  The map's warm-up reads them and waits for them (#479), so a first window after it builds
+  none it does not meet. Until the boxes of the store's latest write are read (a second per
+  100,000 lines), and on a store written to without pause, a window builds every line. The boxes kept take at most
   128 MB. A window that more
   than 10,000 boxes meet (a map of a whole network at a low zoom) builds every line, about a
   second per 100,000 on a laptop; give such a class an `tts:minZoom`. A feature with several values there gets those of

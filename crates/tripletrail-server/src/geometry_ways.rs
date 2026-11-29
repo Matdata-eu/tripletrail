@@ -20,7 +20,7 @@ use oxigraph::model::{Graph, Literal, NamedNode, NamedOrBlankNodeRef, Term, Term
 use oxigraph::sparql::QueryResults;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tripletrail::geo::{Crs, parse_wkt_literal_uncached, transform};
 
 const TTS: &str = tripletrail::shapes::TTS;
@@ -188,7 +188,7 @@ impl Ways {
                 ways.push(way.clone());
                 continue;
             };
-            let Some(boxes) = boxes(entry, view, &self.0[..i], a, b) else {
+            let Lookup::Read(Some(boxes)) = boxes(entry, view, &self.0[..i], a, b) else {
                 ways.push(way.clone());
                 continue;
             };
@@ -210,6 +210,29 @@ impl Ways {
             ways.push(Way::Line(a.clone(), b.clone(), Some(only)));
         }
         Ways(ways)
+    }
+
+    /// Reads the boxes of the line ways' lines for the store as it is now, as [`Ways::near`]
+    /// takes them, and waits for them until `until`: the map's warm-up does, so that the first
+    /// window after it does not make every line of the way (#479: 0.5 s of RINF's 43,576
+    /// sections of line, none of which takes its line from its ends). Whether all were read,
+    /// or could not be (another store).
+    pub(crate) fn read_line_boxes(&self, entry: &Entry, view: &View, until: Instant) -> bool {
+        for (i, way) in self.0.iter().enumerate() {
+            let Way::Line(a, b, _) = way else {
+                continue;
+            };
+            loop {
+                match boxes(entry, view, &self.0[..i], a, b) {
+                    Lookup::Read(_) => break,
+                    Lookup::Reading if Instant::now() < until => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Lookup::Reading => return false,
+                }
+            }
+        }
+        true
     }
 
     /// These ways for the instances `values` (SPARQL terms) only, bound to `s`: a line way
@@ -488,13 +511,21 @@ const MAX_BOX_BYTES: usize = 128 << 20;
 /// The most slots kept, read or empty.
 const MAX_BOX_SLOTS: usize = 256;
 
+/// What [`boxes`] found.
+enum Lookup {
+    /// The boxes, or `None` when they cannot be read (another store, a failed read, too many).
+    Read(Option<Boxes>),
+    /// They are being read.
+    Reading,
+}
+
 /// The boxes of the lines from `a` to `b`, for the instances with no geometry on `before`, at
-/// the store's generation. `None` while they are read (in the background, once per dataset,
-/// view and way at a time, so no request waits for them, and a store written to often is
-/// read again only when the last read is done), or when they cannot be.
-fn boxes(entry: &Entry, view: &View, before: &[Way], a: &str, b: &str) -> Option<Boxes> {
+/// the store's generation. `Reading` while they are read (in the background, once per
+/// dataset, view and way at a time, so no request waits for them, and a store written to
+/// often is read again only when the last read is done).
+fn boxes(entry: &Entry, view: &View, before: &[Way], a: &str, b: &str) -> Lookup {
     let tripletrail::store::Dataset::TripleTrail(store) = entry.engine.store() else {
-        return None;
+        return Lookup::Read(None);
     };
     let generation = store.generation();
     let mut query = format!("SELECT ?f ?a ?b WHERE {{ ?f {a} ?a . ?f {b} ?b .");
@@ -514,16 +545,16 @@ fn boxes(entry: &Entry, view: &View, before: &[Way], a: &str, b: &str) -> Option
         match cache.slots.get_mut(&key) {
             Some(Slot::Read(boxes, _, used)) => {
                 *used = now;
-                return boxes.clone();
+                return Lookup::Read(boxes.clone());
             }
-            Some(Slot::Reading) => return None,
+            Some(Slot::Reading) => return Lookup::Reading,
             None => {}
         }
         let reading = cache.slots.iter().any(|(k, slot)| {
             matches!(slot, Slot::Reading) && k.0 == key.0 && k.1 == key.1 && k.3 == key.3
         });
         if reading {
-            return None;
+            return Lookup::Reading;
         }
         cache.slots.insert(key.clone(), Slot::Reading);
     }
@@ -571,8 +602,9 @@ fn boxes(entry: &Entry, view: &View, before: &[Way], a: &str, b: &str) -> Option
         if let Some(cache) = guard.as_mut() {
             cache.slots.remove(&failed);
         }
+        return Lookup::Read(None);
     }
-    None
+    Lookup::Reading
 }
 
 fn read_boxes(engine: &tripletrail::Engine, view: &View, query: &str) -> Option<Boxes> {

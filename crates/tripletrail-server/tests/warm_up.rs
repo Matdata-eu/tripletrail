@@ -172,3 +172,77 @@ fn the_map_is_made_again_once_a_load_is_over() {
     assert_eq!(facets["features"], 2, "{facets}");
     assert!(handle.rewarm_map("nowhere", &mut watch).is_none());
 }
+
+/// The warm-up reads the boxes of the lines a collection draws between two ends (#479), so
+/// the first request for a window does not make every line: here the window meets one of
+/// them, and the other sections have a geometry of their own.
+#[test]
+fn the_warm_up_reads_the_boxes_of_lines_between_two_ends() {
+    let dir = tripletrail_testdir::tempdir("warm-line-boxes");
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+               @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+               ex:a a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(4.3 50.8)\"^^geo:wktLiteral ] .\n\
+               ex:b a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.8)\"^^geo:wktLiteral ] .\n\
+               ex:c a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(10.3 10.8)\"^^geo:wktLiteral ] .\n\
+               ex:straight a ex:Section ; ex:from ex:a ; ex:to ex:b .\n\
+               ex:drawn a ex:Section ; ex:from ex:a ; ex:to ex:c ;\n\
+                 geo:hasGeometry [ geo:asWKT \"LINESTRING(4.3 50.9, 4.5 50.9)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    let section = "@prefix ex: <http://example.com/> .\n\
+                   @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                   @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                   @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+                   ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ; tts:key \"section\" ;\n\
+                     tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ; sh:order 0 ] ,\n\
+                       [ tts:lineBetween ( ( ex:from geo:hasGeometry geo:asWKT ) ( ex:to geo:hasGeometry geo:asWKT ) ) ; sh:order 1 ] .\n";
+    ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Section.ttl"))
+        .set("Authorization", "Bearer t")
+        .send_string(section)
+        .unwrap();
+    let done = handle.warm_map("kg").unwrap();
+    assert!(!done.contains("failed"), "{done}");
+    let facets = |bbox: &str| -> serde_json::Value {
+        serde_json::from_str(
+            &ureq::get(&format!("{base}/kg/tiles/facets/section?bbox={bbox}"))
+                .call()
+                .unwrap()
+                .into_string()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    // The window's part of the query that the answer shows.
+    let window = |answer: &serde_json::Value| -> String {
+        let query = answer["query"].as_str().unwrap();
+        query[query.find("{ SELECT DISTINCT ?f").unwrap()..].to_owned()
+    };
+    const LINE: &str = "ST_MakeLine";
+    // A window that meets no line between stations leaves the line way out of the query.
+    let own = facets("4.39,50.89,4.41,50.91");
+    assert_eq!(own["features"], 1, "{own}");
+    assert!(!window(&own).contains(LINE), "{own}");
+    // One that meets a line makes that line alone.
+    let line = facets("4.39,50.79,4.41,50.81");
+    assert_eq!(line["features"], 1, "{line}");
+    let query = window(&line);
+    assert!(query.contains(LINE), "{query}");
+    assert!(
+        query.contains("VALUES ?f { <http://example.com/straight> }"),
+        "{query}"
+    );
+}
