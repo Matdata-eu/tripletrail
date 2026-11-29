@@ -95,6 +95,42 @@ impl TileCache {
     }
 }
 
+/// The bytes the map's caches of the dataset `id` hold (#392): its kept tiles, its collections'
+/// unfiltered facet counts, and the labels of their values.
+pub(crate) fn cache_bytes(id: u64) -> usize {
+    let tiles: usize = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .tiles
+        .iter()
+        .filter(|(k, _)| k.0 == id)
+        .map(|(k, t)| cost(k, t))
+        .sum();
+    let unfiltered: usize = UNFILTERED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(k, _)| k.0 == id)
+        .map(|(k, v)| KEY_BYTES + k.3.capacity() + crate::memory::json_bytes(v))
+        .sum();
+    // A label: its IRI, its text and a map entry of both.
+    const LABEL: usize = 2 * size_of::<String>() + size_of::<Option<String>>() + 16;
+    let labels: usize = LABELLED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(k, _)| k.0 == id)
+        .map(|(k, m)| {
+            KEY_BYTES
+                + k.3.capacity()
+                + m.iter()
+                    .map(|(iri, l)| LABEL + iri.capacity() + l.as_ref().map_or(0, String::capacity))
+                    .sum::<usize>()
+        })
+        .sum();
+    tiles + unfiltered + labels
+}
+
 /// Bytes a kept tile is counted for besides its own and its layer name's: the rest of its key
 /// and the bookkeeping. So empty tiles, and filtered ones with long names, fill the cache too.
 const KEY_BYTES: usize = 96;
@@ -527,18 +563,18 @@ pub(crate) fn route(
     let (collections, made_for) = shown()?;
     let version = made_for.filter(|v| Some(*v) == data_version(state, entry));
     let grants = view.fingerprint();
-    let chosen: Vec<&Collection> = if *layer == "all" {
-        collections.iter().collect()
+    let (chosen, every_zoom) = if *layer == "all" {
+        all_selection(&collections, params)?
     } else {
         let one = collections
             .iter()
             .find(|c| c.id == *layer)
             .ok_or_else(|| HttpError(404, format!("No collection {layer}")))?;
-        vec![one]
+        (vec![one], Vec::new())
     };
     let shown: Vec<&Collection> = chosen
         .into_iter()
-        .filter(|c| c.min_zoom.is_none_or(|min| z >= min))
+        .filter(|c| c.min_zoom.is_none_or(|min| z >= min) || every_zoom.contains(&c.id.as_str()))
         .collect();
     // Facet filters of the collections, and with them the cache key's layer name.
     let single = *layer != "all";
@@ -594,6 +630,49 @@ pub(crate) fn route(
         }
     }
     Ok(Reply::bytes(200, MEDIA_TYPE, body))
+}
+
+/// The collections an `all` tile draws (#444), in the map's order: those `collection=ID` names
+/// (repeated), or every one when it names none. And those `allZoom=ID` names, drawn below their
+/// `tts:minZoom` too: each one of the collections named, or any one when none are. A name that
+/// is no collection is a 400 that says which.
+///
+/// Tiles are kept per layer, and a layer's tile is the same whichever collections are asked
+/// for and whatever zoom they are drawn from: the two only choose the layers of the answer,
+/// which is put together for each request and never kept as a whole.
+fn all_selection<'a>(
+    collections: &'a [Collection],
+    params: &'a Params,
+) -> Result<(Vec<&'a Collection>, Vec<&'a str>), HttpError> {
+    let named = |key: &str| -> Result<Vec<&'a str>, HttpError> {
+        let mut ids = Vec::new();
+        for (k, id) in &params.0 {
+            if k != key {
+                continue;
+            }
+            if !collections.iter().any(|c| c.id == *id) {
+                return Err(HttpError::bad_request(format!(
+                    "{key}={id}: no collection {id}"
+                )));
+            }
+            ids.push(id.as_str());
+        }
+        Ok(ids)
+    };
+    let asked = named("collection")?;
+    let every_zoom = named("allZoom")?;
+    if !asked.is_empty()
+        && let Some(id) = every_zoom.iter().find(|id| !asked.contains(id))
+    {
+        return Err(HttpError::bad_request(format!(
+            "allZoom={id}: {id} is not one of the collections asked for"
+        )));
+    }
+    let chosen = collections
+        .iter()
+        .filter(|c| asked.is_empty() || asked.contains(&c.id.as_str()))
+        .collect();
+    Ok((chosen, every_zoom))
 }
 
 /// Values of one facet a filter takes at most.

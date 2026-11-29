@@ -406,8 +406,9 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   transaction added and removed. The engine uses them to keep routing networks that don't read
   the changed predicates and to patch the spatial index instead of rebuilding it.
   `Changes::generation` is the `Store::generation` the commit made.
-- **Value columns and snapshots.** The engine's numeric value columns (the range rewrite, #71,
-  and the first values of `ORDER BY ?v LIMIT k`, #297) are per predicate, built from a
+- **Value columns and snapshots.** The engine's value columns (the range rewrite on numbers,
+  #71, and on dates and date-times, #312, and the first values of `ORDER BY ?v LIMIT k`, #297)
+  are per predicate and kind of value, built from a
   snapshot and kept with its generation (#328). A query takes its snapshot first and reads a
   column only for that generation, or for one whose commits in between left the predicate
   alone (`Store::touched_between`). Otherwise the column is built from the query's snapshot.
@@ -455,6 +456,15 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
     against their sums in the background (#436). The check pauses while the store is being
     written, rests after each read as long as the read took, and tells the kernel to drop the
     pages it read, so that it does not push the store's own pages out of memory (#437).
+- **Memory counted.** `Store::memory_use()` gives roughly the heap bytes of the dictionary, the
+  quads in memory (segments in a mapped checkpoint are files, not heap), the parsed geometries,
+  the union default graph's copies and, once built, the string ranks (#392: 4 bytes per term
+  and 4 more per IRI or string). `Engine::memory_use` adds the indexes and caches queries
+  build, and the server the map's caches; `/$/stats` and the memory quota read the sum. On
+  RINF Germany (11.7 M triples, served from disk, after the map's warm-up) it is 152.6 MiB
+  against the 145.1 MiB heap heaptrack measures, 5 % over. Before #392 it was 110.7 MiB of
+  146.0 MiB, 24 % under: the string ranks were not counted, and the full-text index's word
+  lists were counted by their length rather than their capacity.
 - **Saved and read-only datasets.** `Store::save_to(dir)` writes a store to a new directory
   (a checkpoint and an empty log, written to a temporary directory first and renamed into
   place). `Store::open_read_only(dir)` memory-maps the checkpoint files instead of reading
@@ -671,6 +681,29 @@ triples (38.8 GB of N-Triples) with `--memory-limit 2560M` and the process's mem
 
 Before, the checkpoint wrote about 80 GB in five minutes, most of it while `dict.idx` (960 MB)
 was the only file still being written. The store is 13.1 GB either way.
+
+#### What `--memory-limit` bounds during a load (#241)
+
+The limit bounds what grows with the data: the quads waiting to be sorted (half the limit),
+the dictionary's keys on the heap (an eighth, then mapped files) and `dict.idx` while it is
+filled (half, in windows). On top of that a load needs up to about 650 MB that does not grow
+with the limit or the data: the text of the blocks in flight (64 MB each, about four at once,
+one read, one parsed on every core, two waiting for the dictionary) with their parsed terms,
+and the allocator's per-thread caches. **Size a machine or a cgroup at the limit plus 1 GB.**
+
+The `tripletrail` binary's allocator (mimalloc) gave memory a load had freed back to the
+system after 1 s, and a load frees and allocates its blocks and chunks faster than that.
+It now does so after 100 ms (`MIMALLOC_PURGE_DELAY` overrides it). On 48.9M synthetic triples
+(6.7 GB of N-Triples), 4 cores, best of three (peak anonymous memory and load time):
+
+| | `--memory-limit 256M` | `--memory-limit 2560M` | 256M, memory capped at 1 GB |
+|---|---:|---:|---:|
+| before | 1,057 to 1,142 MB, 50.2 s | 3,169 to 3,403 MB, 48.2 s | killed after 40 s |
+| now | 877 to 885 MB, 51.6 s | 2,883 to 2,933 MB, 50.1 s | 66.0 s |
+
+At 2560M the peak is 1.13x the limit, at 256M 3.4x: there the fixed part above is most of it.
+Smaller blocks under a small limit took that part down further (769 MB with a 32nd of the
+limit a block), but cost 10 to 15% of the load time, so the blocks stay 64 MB.
 
 ### Streaming bulk load on all of RINF
 

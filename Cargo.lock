@@ -884,6 +884,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cty"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b365fabc795046672053e29c954733ec3b05e4be654ab130fe8f1f94d7051f35"
+
+[[package]]
 name = "darling"
 version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1374,7 +1380,7 @@ dependencies = [
  "log",
  "serde_json",
  "thiserror 2.0.21",
- "wkt",
+ "wkt 0.14.0",
 ]
 
 [[package]]
@@ -2793,6 +2799,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
 dependencies = [
  "cc",
+ "cty",
 ]
 
 [[package]]
@@ -4536,7 +4543,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -4571,7 +4578,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-fx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "calamine",
  "crabz2",
@@ -4597,7 +4604,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-geo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crs-definitions",
  "geo",
@@ -4610,13 +4617,13 @@ dependencies = [
  "rstar 0.14.0",
  "serde_json",
  "tripletrail-routing",
- "wkt",
+ "wkt 0.15.0",
  "zmij",
 ]
 
 [[package]]
 name = "tripletrail-pgr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "geo",
  "oxigraph",
@@ -4633,7 +4640,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-rml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "lzma-rs",
@@ -4655,11 +4662,11 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-routing"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "tripletrail-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-graphql",
  "clap",
@@ -4671,6 +4678,7 @@ dependencies = [
  "gix",
  "gix-transport",
  "libc",
+ "libmimalloc-sys",
  "mimalloc",
  "oxigraph",
  "oxsdatatypes",
@@ -4695,7 +4703,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-shacl"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "oxigraph",
  "oxsdatatypes",
@@ -4709,7 +4717,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-spatial"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "geo",
  "oxigraph",
@@ -4721,11 +4729,11 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "geo",
- "hashbrown 0.16.1",
+ "hashbrown 0.17.1",
  "imbl",
  "libc",
  "memmap2",
@@ -4743,14 +4751,14 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-testdir"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "tripletrail-testsuite"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "oxigraph",
@@ -5239,6 +5247,19 @@ name = "wkt"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "efb2b923ccc882312e559ffaa832a055ba9d1ac0cc8e86b3e25453247e4b81d7"
+dependencies = [
+ "geo-traits",
+ "geo-types",
+ "log",
+ "num-traits",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "wkt"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9ea54d13e287a50e6e6535389106d309fdbdc491a33a1b570260c4ee7f5b61b"
 dependencies = [
  "geo-traits",
  "geo-types",
