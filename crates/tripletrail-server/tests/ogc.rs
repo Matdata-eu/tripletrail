@@ -3821,10 +3821,25 @@ fn map_labels_follow_the_language_and_the_label_strip() {
              <http://www.w3.org/2004/02/skos/core#prefLabel> \"Duitsland\"@nl }",
         )
         .unwrap();
-    assert_eq!(
-        countries("?lang=nl", None)[1],
-        ("DEU".to_owned(), "Duitsland".to_owned())
-    );
+    // Until the counts are made again the stale answer keeps its version's labels (#502);
+    // then the new one.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while countries("?lang=nl", None)[1].1 != "Duitsland" {
+        assert!(
+            std::time::Instant::now() < until,
+            "the new label not within 30 s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let fresh: Value = serde_json::from_str(
+        &ureq::get(&format!("{base}/kg/tiles/facets/station?lang=nl"))
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(fresh["stale"].is_null(), "{fresh}");
     // The same labels when several collections are asked at once.
     let both = get(&format!("{base}/kg/tiles/facets?collection=station")).2;
     assert!(both.to_string().contains("\"Germany\""), "{both}");

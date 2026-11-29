@@ -524,3 +524,80 @@ fn a_window_after_a_write_is_answered_from_the_index_before_it_until_the_map_is_
     assert_eq!(after, get(&cold, path));
     assert_ne!(after, before);
 }
+
+/// The first counts after a write, answered stale (#438), are labelled with the labels kept
+/// for the data they were counted on, not looked up again (#502: on RINF the lookups were
+/// 0.55 s of the first request's 0.56 s); once the map is warmed again, the new labels.
+#[test]
+fn stale_counts_keep_the_labels_of_their_version() {
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+               @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+               @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+               ex:Hub rdfs:label \"Hub\" .\n\
+               ex:s1 a ex:Station ; ex:kind ex:Hub ; geo:hasGeometry [ geo:asWKT \"POINT(1 1)\"^^geo:wktLiteral ] .\n\
+               ex:s2 a ex:Station ; ex:kind ex:Hub ; geo:hasGeometry [ geo:asWKT \"POINT(2 2)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let store = engine.clone();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    let done = handle.warm_map("kg").unwrap();
+    assert!(!done.contains("failed"), "{done}");
+    let get = |path: &str| -> serde_json::Value {
+        serde_json::from_str(
+            &ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap()
+                .into_string()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let kind = |answer: &serde_json::Value| -> (u64, String) {
+        let facet = answer["collections"][0]["facets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == "kind")
+            .cloned()
+            .unwrap();
+        let value = &facet["values"][0];
+        (
+            value["count"].as_u64().unwrap(),
+            value["label"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
+    let path = "facets?collection=Station";
+    assert_eq!(kind(&get(path)), (2, "Hub".to_owned()));
+    // A third hub, and the hubs' label changed.
+    store
+        .update(
+            "PREFIX ex: <http://example.com/> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> \
+             DELETE DATA { ex:Hub rdfs:label \"Hub\" } ; \
+             INSERT DATA { ex:Hub rdfs:label \"Main station\" . ex:s3 a ex:Station ; ex:kind ex:Hub ; \
+             <http://www.opengis.net/ont/geosparql#hasGeometry> ex:g3 . \
+             ex:g3 <http://www.opengis.net/ont/geosparql#asWKT> \
+             \"POINT(3 3)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> }",
+        )
+        .unwrap();
+    // The counts before the write, and the label they were counted with.
+    let stale = get(path);
+    assert_eq!(stale["stale"], true, "{stale}");
+    assert_eq!(kind(&stale), (2, "Hub".to_owned()), "{stale}");
+    // Warmed again: the new count and the new label.
+    let fresh = wait_for(|| {
+        let f = get(path);
+        (f["stale"].is_null()).then_some(f)
+    });
+    assert_eq!(kind(&fresh), (3, "Main station".to_owned()), "{fresh}");
+}
