@@ -265,7 +265,18 @@ nearest points in longitude and latitude; on a projected one, the planar distanc
 
 CRS: CRS84 (default) and EPSG:4326 (axis order handled) are geographic; metric functions on them
 are geodesic for points and lengths, and use a local projection for distance and buffer between
-other geometries. Any other CRS gets planar operations, and mixing CRSs is an error.
+other geometries. Any other CRS gets planar operations.
+
+Mixing CRSs: a `geof:` function of two geometries in different CRSs (a relation, `geof:distance`,
+`geof:intersection` and the other set operations) transforms the second into the first's CRS
+and computes there, as GeoSPARQL 1.1 asks: `geof:distance(?lambert72, ?crs84, uom:metre)` is
+measured in Lambert 72, and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
+(#525). A pair that cannot be transformed (a CRS the list below does not have) is still an error,
+which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does. The
+spatial index answers these tests the same way (see
+[spatial-index.md](spatial-index.md#crss)). `serve --strict-crs` (`TRIPLETRAIL_STRICT_CRS`) makes
+every mix an error again, as before 0.4.0; `tripletrail::set_strict_crs(true)` does it in the
+library.
 `geof:transform` converts between CRS84, EPSG:4326, EPSG:3857 (Web Mercator), UTM (EPSG:326zz,
 327zz and ETRS89 258zz), EPSG:3006 (SWEREF99 TM) and EPSG:3035 (ETRS89-LAEA), computed in
 TripleTrail, and 65 national and regional CRSs through `proj4rs` (pure Rust, no PROJ library):
@@ -535,8 +546,10 @@ SELECT ?f WHERE { ?f geo:hasGeometry/geo:asWKT ?w }
 ORDER BY (geof:distance(?w, "POINT(5.7 58.4)"^^geo:wktLiteral)) LIMIT 10
 ```
 
-The FILTER is still evaluated on the candidates, so results are identical to a full scan. The
-same applies to the `WHERE` of `Engine::update` (`INSERT { ... } WHERE { ... FILTER(geof:...) }`;
+Geometries in another CRS than the query's point are found too, when the distance transforms
+them (`geof:distance`); an `st:ST_Distance` or `st:ST_DistanceSphere` refuses them, and the
+nearest geometries leave them out (#520) rather than sorting them first as errors. The FILTER is
+still evaluated on the candidates, so results are identical to a full scan. The same applies to the `WHERE` of `Engine::update` (`INSERT { ... } WHERE { ... FILTER(geof:...) }`;
 for the first operation of a request, since later ones may read what earlier ones wrote). The
 index is built on the first spatial query after a write. A cost model decides from triple counts
 and a histogram of the index whether a constant test is worth its candidates, which side of a

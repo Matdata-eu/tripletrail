@@ -6,7 +6,7 @@
 //! of the literal text, or result literal.
 
 use crate::fast;
-use crate::functions::{GEOF, ST, metric_distance, same_space};
+use crate::functions::{GEOF, ST, aligned, metric_distance, same_space};
 use crate::literal::Geom;
 use geo::BoundingRect;
 use geo::line_measures::{Distance, Euclidean};
@@ -61,9 +61,16 @@ pub(crate) fn envelopes_intersect(a: &Geom, b: &Geom) -> Option<bool> {
 }
 
 /// A Simple Features relation (`sfIntersects`, `ST_Covers`, ...) between two geometries.
+///
+/// The GeoSPARQL form (`sfIntersects`) computes in `a`'s CRS when `b` is in another (#525);
+/// the PostGIS one (`ST_Intersects`) refuses two CRSs.
 pub(crate) fn simple_features(local: &str, a: &Geom, b: &Geom) -> Option<bool> {
     let &(geof, _, rel) = SF.iter().find(|(g, s, _)| *g == local || *s == local)?;
-    same_space(a, b).then_some(())?;
+    let b = &*if local.starts_with("ST_") {
+        same_space(a, b).then_some(std::borrow::Cow::Borrowed(b))?
+    } else {
+        aligned(a, b)?
+    };
     let disjoint = geof == "sfDisjoint";
     // Bounding boxes first: most pairs in a FILTER are far apart.
     if apart(a, b) {
@@ -95,7 +102,8 @@ pub(crate) fn simple_features(local: &str, a: &Geom, b: &Geom) -> Option<bool> {
 
 /// An Egenhofer or RCC8 relation, as DE-9IM patterns of which any may match.
 pub(crate) fn patterns(patterns: &[&str], a: &Geom, b: &Geom) -> Option<bool> {
-    same_space(a, b).then_some(())?;
+    // GeoSPARQL relations only: in `a`'s CRS when `b` is in another (#525).
+    let b = &*aligned(a, b)?;
     if crate::geosparql11::needs_contact(patterns) && apart(a, b) {
         return Some(false);
     }
@@ -146,10 +154,11 @@ pub fn geom_predicate(iri: &str) -> Option<GeomPredicate> {
                     Some(Term::NamedNode(n)) => n.as_str().strip_prefix(UOM)?,
                     _ => return None,
                 };
+                let b = &*aligned(a, b)?;
                 match unit {
                     "metre" => metric_distance(a, b),
                     "kilometre" => Some(metric_distance(a, b)? / 1000.0),
-                    "degree" if a.crs.is_geographic() && same_space(a, b) => {
+                    "degree" if a.crs.is_geographic() => {
                         Some(Euclidean.distance(&a.geometry, &b.geometry))
                     }
                     _ => None,

@@ -511,8 +511,11 @@ fn relation_triples_follow_the_query_rewrite_extension() {
 
 #[test]
 fn nearest_neighbours_match_full_sort() {
-    // A grid in CRS84, plus two points in another CRS and an invalid literal: their distance
-    // is an error, and SPARQL sorts errors first (in no particular order among themselves).
+    // A grid in CRS84, plus two points in EPSG:25833 and an invalid literal. The invalid
+    // literal's distance is an error, and SPARQL sorts errors first. A `geof:` distance
+    // transforms the other CRS's points (#525), so they sort by distance like the rest; an
+    // `st:` distance refuses them, and the nearest geometries leave them out (#520): the
+    // answers are those of a full sort without them.
     let mut ttl = String::from(
         "@prefix ex: <http://example.com/> .\n@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
     );
@@ -527,16 +530,24 @@ fn nearest_neighbours_match_full_sort() {
             );
         }
     }
+    let mut other = String::new();
     for (n, x) in [(0, 700), (1, 900)] {
-        ttl += &format!(
+        other += &format!(
             "ex:u{n} a ex:Zone ; geo:hasGeometry [ geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/25833> POINT({x} 1300)\"^^geo:wktLiteral ] .\n"
         );
     }
-    ttl += "ex:z0 a ex:Zone ; geo:hasGeometry [ geo:asWKT \"POLYGON((10.01 60.01, 10.02 60.01, 10.02 60.02, 10.01 60.01))\"^^geo:wktLiteral ] .\n\
-            ex:z1 a ex:Zone ; geo:hasGeometry [ geo:asWKT \"POINT(10.3 60.3)\"^^geo:wktLiteral ] .\n\
-            ex:bad geo:hasGeometry [ geo:asWKT \"NOT WKT\"^^geo:wktLiteral ] .\n";
-    let e = Engine::new().unwrap();
-    e.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let zones = "ex:z0 a ex:Zone ; geo:hasGeometry [ geo:asWKT \"POLYGON((10.01 60.01, 10.02 60.01, 10.02 60.02, 10.01 60.01))\"^^geo:wktLiteral ] .\n\
+            ex:z1 a ex:Zone ; geo:hasGeometry [ geo:asWKT \"POINT(10.3 60.3)\"^^geo:wktLiteral ] .\n";
+    ttl += "ex:bad geo:hasGeometry [ geo:asWKT \"NOT WKT\"^^geo:wktLiteral ] .\n";
+    let engine = |ttl: &str| {
+        let e = Engine::new().unwrap();
+        e.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        e
+    };
+    let e = engine(&format!("{ttl}{other}{zones}"));
+    // What a full sort answers without the geometries in another CRS than the query's.
+    let crs84 = engine(&format!("{ttl}{zones}"));
+    let epsg25833 = engine(&format!("{ttl}{other}"));
     // Off the grid, so no two valid geometries are at the same distance.
     let p = r#""POINT(10.0613 60.0371)"^^geo:wktLiteral"#;
     let u = r#""<http://www.opengis.net/def/crs/EPSG/0/25833> POINT(713 1288)"^^geo:wktLiteral"#;
@@ -607,14 +618,45 @@ fn nearest_neighbours_match_full_sort() {
         ),
     ];
     for (q, indexed) in &queries {
-        e.set_spatial_rewrite(false);
-        let scan = sorted(&e, q);
+        // Answered through the index: without the other CRS's geometries. Otherwise as the
+        // evaluator sorts them all.
+        let st = q.contains("st:ST_Distance");
+        let reference = match (indexed & st, q.contains("EPSG/0/25833")) {
+            (false, _) => &e,
+            (true, false) => &crs84,
+            (true, true) => &epsg25833,
+        };
+        reference.set_spatial_rewrite(false);
+        let scan = sorted(reference, q);
         e.set_spatial_rewrite(true);
         let fast = sorted(&e, q);
         assert_eq!(scan, fast, "{q}");
         assert!(!fast.is_empty(), "{q}");
-        assert_eq!(e.last_spatial_stats().filters > 0, *indexed, "{q}");
+        let stats = e.last_spatial_stats();
+        assert_eq!(stats.filters > 0, *indexed, "{q}");
+        if *indexed && !st {
+            assert_eq!(stats.other_crs, 0, "{q}");
+        } else if *indexed {
+            let other = if q.contains("EPSG/0/25833") {
+                800 + 2
+            } else {
+                2
+            };
+            assert_eq!(stats.other_crs, other, "{q}");
+        }
     }
+    // The nearest three to a point of the grid are of the grid, not the other CRS's points
+    // (sorted first, as errors, before #520 and #525).
+    let q = format!(
+        "SELECT ?f WHERE {{ ?f geo:hasGeometry/geo:asWKT ?w FILTER(!CONTAINS(STR(?w), \"NOT\")) }} ORDER BY (geof:distance(?w, {p})) LIMIT 3"
+    );
+    let near = sorted(&e, &q);
+    assert_eq!(near.len(), 3, "{near:?}");
+    assert!(
+        near.iter()
+            .all(|f| !f.contains("ex:u") && !f.contains("/u")),
+        "{near:?}"
+    );
 }
 
 #[test]
@@ -990,4 +1032,123 @@ fn writing_quads_replaces_a_graph_in_one_transaction_and_keeps_the_index() {
         sorted(&e, "SELECT ?s WHERE { GRAPH ?g { ?s ?p ?o } }"),
         Vec::<String>::new()
     );
+}
+
+/// Belgian data in two CRSs over the same area: CRS84 points and squares, and Lambert 72
+/// points and squares, around Brussels.
+fn belgium() -> String {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    let lambert = "<http://www.opengis.net/def/crs/EPSG/0/31370>";
+    for i in 0..15 {
+        for j in 0..15 {
+            let (x, y) = (4.30 + i as f64 * 0.0103, 50.80 + j as f64 * 0.0061);
+            let (d, e) = (x + 0.006, y + 0.004);
+            ttl += &format!(
+                "ex:p{i}_{j} a ex:Point84 ; geo:hasGeometry [ geo:asWKT \"POINT({x} {y})\"^^geo:wktLiteral ] .\n\
+                 ex:s{i}_{j} a ex:Square84 ; geo:hasGeometry [ geo:asWKT \"POLYGON(({x} {y}, {d} {y}, {d} {e}, {x} {e}, {x} {y}))\"^^geo:wktLiteral ] .\n"
+            );
+            let (x, y) = (145_000 + i * 710, 165_000 + j * 690);
+            let (d, e) = (x + 300, y + 250);
+            ttl += &format!(
+                "ex:q{i}_{j} a ex:PointL ; geo:hasGeometry [ geo:asWKT \"{lambert} POINT({x} {y})\"^^geo:wktLiteral ] .\n\
+                 ex:t{i}_{j} a ex:SquareL ; geo:hasGeometry [ geo:asWKT \"{lambert} POLYGON(({x} {y}, {d} {y}, {d} {e}, {x} {e}, {x} {y}))\"^^geo:wktLiteral ] .\n"
+            );
+        }
+    }
+    ttl
+}
+
+#[test]
+fn tests_across_crss_match_full_scan_and_an_explicit_transform() {
+    // A `geof:` test or distance of geometries in two CRSs transforms the second into the
+    // first's CRS (#525): through the index, the constant filters, joins and nearest
+    // geometries find those of the other CRS too, as the evaluator and an explicit
+    // `geof:transform` do.
+    let e = Engine::new().unwrap();
+    e.load(RdfFormat::Turtle, belgium().as_bytes()).unwrap();
+    let lambert = "http://www.opengis.net/def/crs/EPSG/0/31370";
+    let crs84 = "http://www.opengis.net/def/crs/OGC/1.3/CRS84";
+    let box84 = r#""POLYGON((4.33 50.82, 4.39 50.82, 4.39 50.86, 4.33 50.86, 4.33 50.82))"^^geo:wktLiteral"#;
+    let box_l = format!(
+        r#""<{lambert}> POLYGON((147000 166500, 151000 166500, 151000 170500, 147000 170500, 147000 166500))"^^geo:wktLiteral"#
+    );
+    let p84 = r#""POINT(4.3517 50.8466)"^^geo:wktLiteral"#;
+    let p_l = format!(r#""<{lambert}> POINT(149123 170456)"^^geo:wktLiteral"#);
+    // Each indexed query, then the same with the other CRS's geometries transformed
+    // explicitly (which the index does not answer), and whether it is a join.
+    let cases = [
+        (
+            format!("SELECT ?f WHERE {{ ?f geo:hasGeometry/geo:asWKT ?w FILTER(geof:sfIntersects(?w, {box84})) }}"),
+            format!("SELECT ?f WHERE {{ ?f geo:hasGeometry/geo:asWKT ?w FILTER(geof:sfIntersects(geof:transform(?w, <{crs84}>), {box84})) }}"),
+            false,
+        ),
+        (
+            format!("SELECT ?f WHERE {{ ?f geo:hasGeometry/geo:asWKT ?w FILTER(geof:sfWithin(?w, {box_l})) }}"),
+            format!("SELECT ?f WHERE {{ ?f geo:hasGeometry/geo:asWKT ?w FILTER(geof:sfWithin(geof:transform(?w, <{lambert}>), {box_l})) }}"),
+            false,
+        ),
+        (
+            format!("SELECT ?f WHERE {{ ?f geo:hasGeometry/geo:asWKT ?w FILTER(geof:distance({p_l}, ?w, uom:metre) < 1500) }}"),
+            format!("SELECT ?f WHERE {{ ?f geo:hasGeometry/geo:asWKT ?w FILTER(geof:distance({p_l}, geof:transform(?w, <{lambert}>), uom:metre) < 1500) }}"),
+            false,
+        ),
+        (
+            "SELECT ?a ?b WHERE { ?a a ex:Square84 ; geo:hasGeometry/geo:asWKT ?x . ?b a ex:PointL ; geo:hasGeometry/geo:asWKT ?y FILTER(geof:sfIntersects(?x, ?y)) }".to_owned(),
+            format!("SELECT ?a ?b WHERE {{ ?a a ex:Square84 ; geo:hasGeometry/geo:asWKT ?x . ?b a ex:PointL ; geo:hasGeometry/geo:asWKT ?y FILTER(geof:sfIntersects(?x, geof:transform(?y, <{crs84}>))) }}"),
+            true,
+        ),
+        (
+            "SELECT ?a ?b WHERE { ?a a ex:SquareL ; geo:hasGeometry/geo:asWKT ?x . ?b a ex:Point84 ; geo:hasGeometry/geo:asWKT ?y FILTER(geof:distance(?x, ?y, uom:metre) < 120) }".to_owned(),
+            format!("SELECT ?a ?b WHERE {{ ?a a ex:SquareL ; geo:hasGeometry/geo:asWKT ?x . ?b a ex:Point84 ; geo:hasGeometry/geo:asWKT ?y FILTER(geof:distance(?x, geof:transform(?y, <{lambert}>), uom:metre) < 120) }}"),
+            true,
+        ),
+    ];
+    for ((q, explicit, join), sweep) in cases.iter().flat_map(|c| [(c, true), (c, false)]) {
+        e.set_spatial_rewrite(false);
+        let scan = sorted(&e, q);
+        let transformed = sorted(&e, explicit);
+        e.set_spatial_rewrite(true);
+        // Joins by the sweep line, and by probing the index with each geometry.
+        e.set_sweep_join(sweep);
+        let fast = sorted(&e, q);
+        e.set_sweep_join(true);
+        let stats = e.last_spatial_stats();
+        assert_eq!(scan, fast, "{q}");
+        assert_eq!(transformed, fast, "{q}");
+        assert!(
+            if *join {
+                stats.joins > 0
+            } else {
+                stats.filters > 0
+            },
+            "{q}"
+        );
+        if *join {
+            assert_eq!(stats.sweeps > 0, sweep, "{q}");
+        }
+        // Both CRSs answer: the test reached the other CRS's geometries.
+        if !join {
+            let crss = |a: &str, b: &str| fast.iter().any(|f| f.contains(a) || f.contains(b));
+            assert!(crss("/p", "/s") && crss("/q", "/t"), "{q}: {fast:?}");
+        } else {
+            assert!(fast.len() > 10, "{q}: {fast:?}");
+        }
+    }
+    // The nearest geometries of both CRSs, to a point in either.
+    for p in [p84.to_owned(), p_l.clone()] {
+        let q = format!(
+            "SELECT ?f WHERE {{ ?f geo:hasGeometry/geo:asWKT ?w }} ORDER BY (geof:distance(?w, {p})) LIMIT 12"
+        );
+        e.set_spatial_rewrite(false);
+        let scan = sorted(&e, &q);
+        e.set_spatial_rewrite(true);
+        let fast = sorted(&e, &q);
+        assert_eq!(scan, fast, "{q}");
+        assert!(e.last_spatial_stats().filters > 0, "{q}");
+        assert_eq!(e.last_spatial_stats().other_crs, 0, "{q}");
+        let crss = |a: &str, b: &str| fast.iter().any(|f| f.contains(a) || f.contains(b));
+        assert!(crss("/p", "/s") && crss("/q", "/t"), "{q}: {fast:?}");
+    }
 }

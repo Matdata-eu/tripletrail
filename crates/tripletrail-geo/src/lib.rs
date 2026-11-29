@@ -43,7 +43,7 @@ pub use crs::{crs_arg, is_supported as is_supported_crs, transform, transform_ge
 pub use dggs::H3_LITERAL;
 pub use functions::{
     Func, FunctionTable, GEOF, ST, function, function_table, register, register_with,
-    register_with_source,
+    register_with_source, set_strict_crs, strict_crs,
 };
 pub use geosparql11::{aggregate_functions, as_geojson};
 pub use hash::{FastBuildHasher, SampledHasher};

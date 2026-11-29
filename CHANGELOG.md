@@ -7,6 +7,14 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Changed
+
+- GeoSPARQL tests and distances between geometries in different CRSs are computed instead of being an error (#525). A `geof:` relation, `geof:distance` or set operation (`geof:intersection` and the others) transforms the second geometry into the first's CRS, as GeoSPARQL 1.1 asks, so a Belgian Lambert 72 parcel and a CRS84 point can be tested, and `geof:distance(?lambert72, ?crs84, uom:metre)` is measured in Lambert 72. Queries on a dataset that mixes CRSs can now return more rows: those pairs used to be filtered out. A CRS TripleTrail cannot transform is still an error, and the `st:` functions keep refusing two SRIDs, as PostGIS does. The spatial index answers the same: its constant filters, joins and nearest geometries look in the other CRSs' trees, so the answers match an explicit `geof:transform`. `serve --strict-crs` (`TRIPLETRAIL_STRICT_CRS`) keeps the old behaviour. See [docs/spatial.md](docs/spatial.md) and [docs/spatial-index.md](docs/spatial-index.md#crss).
+
+### Fixed
+
+- The nearest geometries to a point (`ORDER BY geof:distance(?w, point) LIMIT k`) are the nearest on a dataset that mixes CRSs (#520). Before, every geometry in another CRS came first: its distance was an error, which SPARQL sorts before every value, so on a dataset with CRS84 and Lambert 72 data the Lambert 72 geometries filled the answer. They are now at their distance (#525). With `st:ST_Distance` or `st:ST_DistanceSphere`, which refuse other CRSs, the nearest geometries the spatial index answers leave them out, count them in `last_spatial_stats().other_crs` and log how many (`tripletrail-spatial: nearest geometries: left out N in another CRS …`). See [docs/spatial-index.md](docs/spatial-index.md#nearest-neighbours).
+
 ## 0.3.0 - 2026-11-29
 
 The map's facets at PostGIS speed, for every box, graph filter and write, with what RINF Atlas needs to draw its map from TripleTrail alone: a list of the features the filters keep with their extent, a pick of layers on one tile, counts of features without a location and instances filed under their most specific class. A server other machines reach no longer starts open for changes, every HTML page carries a content security policy, and outbound calls go through your proxy.

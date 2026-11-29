@@ -82,6 +82,32 @@ name,metres
 Brussels-North,4072
 ```
 
+The point may be in another coordinate system than the stations. `geof:distance` transforms the
+second geometry into the first's system and measures there, so the Atomium given in Belgian
+Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. The `st:` functions refuse two systems instead,
+as PostGIS does, and `tripletrail serve --strict-crs` makes the `geof:` ones refuse them too:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX uom:  <http://www.opengis.net/def/uom/OGC/1.0/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?name ?metres WHERE {
+  ?station a ex:Station ; rdfs:label ?name ; geo:hasGeometry/geo:asWKT ?wkt .
+  BIND(ROUND(geof:distance(?wkt, "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(148097 176062)"^^geo:wktLiteral, uom:metre)) AS ?metres)
+}
+ORDER BY ?metres
+LIMIT 1
+```
+
+<!-- test: output -->
+```text
+name,metres
+Brussels-North,4073
+```
+
 ## Within an area
 
 `geof:sfWithin` keeps what lies inside an area, and `geof:sfIntersects` what touches it. The
