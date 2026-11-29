@@ -77,6 +77,19 @@ struct ApiSet {
     /// `tts:iriTemplate` (#82): how a new record's IRI is made, with `{uuid}` and `{key}`.
     iri_template: Option<String>,
     fields: Vec<Field>,
+    /// Whether its node shape is of a set with `tts:mostSpecificOnly` (#448).
+    most_specific: bool,
+    /// The classes of the other datasets, proper subclasses of this one's, whose instances it
+    /// leaves out (#534): empty but for a dataset of such a set.
+    excludes: Vec<NamedNode>,
+}
+
+impl ApiSet {
+    /// The pattern that binds `f` (a variable or an IRI) to the dataset's records: the same
+    /// membership as the map's and the OGC API's ([`crate::ogc::members_of`]).
+    fn members(&self, f: &str) -> String {
+        crate::ogc::members_of(f, &self.class, &self.excludes)
+    }
 }
 
 /// A key of a record: a property shape.
@@ -245,8 +258,8 @@ pub(crate) fn route(
                 .and_then(|s| NamedNode::new(s).ok())
                 .ok_or_else(|| HttpError(404, format!("No record {id}")))?;
             let is = format!(
-                "SELECT ?f WHERE {{ VALUES ?f {{ {iri} }} ?f a <{}> }}",
-                set.class.as_str()
+                "SELECT ?f WHERE {{ VALUES ?f {{ {iri} }} {} }}",
+                set.members("?f")
             );
             if run(entry, &is, timeout, view)?.is_empty() {
                 return Err(HttpError(404, format!("No record {id} in {slug}")));
@@ -537,7 +550,9 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
     // A preview's shapes, made each time: a preview is looked at, not served at volume.
     if let Some(files) = PREVIEW.with(|p| p.borrow().clone()) {
         let shapes = crate::shapes::projected_with(state, entry, reader, view, &files)?;
-        return Ok(Arc::new(make_sets(&shapes)));
+        let mut sets = make_sets(&shapes);
+        file_most_specific(state, entry, view, &shapes, &mut sets)?;
+        return Ok(Arc::new(sets));
     }
     let version = crate::ogc::data_version(state, entry);
     let key = (entry.id, view.fingerprint(), reader.name());
@@ -552,7 +567,9 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
         return Ok(Arc::clone(sets));
     }
     let shapes = crate::shapes::projected(state, entry, reader, view)?;
-    let sets = Arc::new(make_sets(&shapes));
+    let mut sets = make_sets(&shapes);
+    file_most_specific(state, entry, view, &shapes, &mut sets)?;
+    let sets = Arc::new(sets);
     if let Some(version) = version {
         let mut cache = SETS.lock().unwrap_or_else(|e| e.into_inner());
         let cache = cache.get_or_insert_with(HashMap::new);
@@ -562,6 +579,28 @@ fn sets_for(state: &State, entry: &Entry, view: &View, reader: Reader) -> Result
         cache.insert(key, (version, Arc::clone(&sets)));
     }
     Ok(sets)
+}
+
+/// The classes each dataset of a set with `tts:mostSpecificOnly` leaves out (#448, #534):
+/// those of the other datasets whose class is a proper subclass of its own, as the map's
+/// collections do.
+fn file_most_specific(
+    state: &State,
+    entry: &Entry,
+    view: &View,
+    shapes: &Graph,
+    sets: &mut [ApiSet],
+) -> Result<(), HttpError> {
+    if !sets.iter().any(|s| s.most_specific) {
+        return Ok(());
+    }
+    let shown: Vec<NamedNode> = sets.iter().map(|s| s.class.clone()).collect();
+    let timeout = crate::limits::Limits::of(state, &entry.name).timeout(None);
+    let excluded = crate::ogc::more_specific(entry, view, shapes, &shown, timeout)?;
+    for s in sets.iter_mut().filter(|s| s.most_specific) {
+        s.excludes = excluded.get(&s.class).cloned().unwrap_or_default();
+    }
+    Ok(())
 }
 
 /// The datasets of a projected shape graph: one per node shape with a target class, in slug
@@ -627,6 +666,11 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
             instances: text(node, &tts("instances")).and_then(|n| n.trim().parse().ok()),
             iri_template: text(node, &tts("iriTemplate")),
             fields,
+            most_specific: matches!(
+                shapes.object_for_subject_predicate(node, &tts("mostSpecificOnly")),
+                Some(TermRef::Literal(l)) if l.value() == "true" || l.value() == "1"
+            ),
+            excludes: Vec::new(),
         });
     }
     out.sort_by(|a, b| a.slug.cmp(&b.slug));
@@ -934,8 +978,8 @@ fn list(
         ));
     }
     let query = format!(
-        "SELECT DISTINCT ?f WHERE {{ ?f a <{}> . FILTER(isIRI(?f)) {filter} }} LIMIT {} OFFSET {offset}",
-        set.class.as_str(),
+        "SELECT DISTINCT ?f WHERE {{ {} FILTER(isIRI(?f)) {filter} }} LIMIT {} OFFSET {offset}",
+        set.members("?f"),
         limit + 1,
     );
     let rows = run(entry, &query, timeout, view)?;

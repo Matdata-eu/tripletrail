@@ -3474,7 +3474,9 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   unrelated classes stays in both. The map's tiles, facets, counts and searches and the OGC
   API's items, counts and extents all read a collection's features through one pattern, so
   they agree: `?f a <C>`, with `MINUS { ?f a ?s VALUES ?s { <D1> … } }` for the more specific
-  classes. Without the setting, nothing changes. `shapes check` refuses it anywhere but on the
+  classes. The [REST API](#rest-api-json-ld), [GraphQL](#graphql) and the
+  [search builder](#the-search-builder) (and so the Records page) use the same pattern (#534),
+  with their own reader's node shapes as the shown classes. Without the setting, nothing changes. `shapes check` refuses it anywhere but on the
   set. The geometry is the first way's (by `sh:order`)
   value as GeoJSON in CRS84; an instance with no value on it takes the next way's, and so on
   (#259). When the collections are made (again after each write), each later way is narrowed
@@ -3943,7 +3945,10 @@ curl http://localhost:7878/kg/api/openapi.json
   and camel-case names below are for shapes of the dataset's own that set no key.
 - **Records.** `GET /{ds}/api/v1/{dataset}` gives a page of the class's instances (IRIs only,
   in the store's order), `GET /{ds}/api/v1/{dataset}/{id}` one of them; `id` is the
-  percent-encoded IRI, its slashes too. A record has `id`, `type` (the class) and a key per property shape: its
+  percent-encoded IRI, its slashes too. Under `tts:mostSpecificOnly` (see
+  [OGC API Features](#ogc-api--features)), an instance of a more specific dataset's class is a
+  record of that dataset only, and a 404 in the others (#534); a `POST` or `PUT` of it to a
+  less specific dataset is a 409 that names the more specific one, and `PATCH` and `DELETE` a 404. A record has `id`, `type` (the class) and a key per property shape: its
   `tts:key`, else the predicate's local name without a leading `has` or `is`, in lower camel
   case (`id`, `type`, `truncated` and the list parameters get a `_` after them). With `sh:maxCount 1` a key
   has one value, otherwise a list. Numbers and booleans are JSON's own; an IRI whose
