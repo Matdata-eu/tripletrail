@@ -24,8 +24,13 @@ only the server changes. This chapter moves a Fuseki dataset over and shows what
 3. Serve it on Fuseki's port, so clients need no change at all:
 
    ```sh
-   tripletrail serve --location /data/tripletrail --dataset kg --bind 0.0.0.0:3030
+   tripletrail serve --location /data/tripletrail --dataset kg --bind 0.0.0.0:3030 \
+     --update-token "$UPDATE_TOKEN" --admin-token "$ADMIN_TOKEN"
    ```
+
+   On an address other machines reach, TripleTrail starts only when changes need a token:
+   Fuseki's `--update` without a password has no counterpart. `--auth-config` instead of the
+   tokens also limits who may read ([chapter 12](12-access-control.md)).
 
 Large files load fastest this way, before the server starts. `--memory-limit 8G` sorts on disk
 when a load would not fit in memory; give the load about 1 GB more than the limit, for the

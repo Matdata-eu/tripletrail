@@ -43,7 +43,10 @@ jobs:
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.16.4
-      - run: helm lint --strict deploy/helm/tripletrail
+      # With both tokens: the chart refuses to render open for changes (#401).
+      - run: >-
+          helm lint --strict deploy/helm/tripletrail
+          --set adminToken.value=x --set updateToken.value=y
       # Every optional part on, so each template renders at least once.
       - name: Render with every option
         run: |
@@ -53,10 +56,26 @@ jobs:
             --set 'attach[0]=assets=/data/assets:ro' --set 'aliases[0]=kg=assets' \
             --set ingress.enabled=true --set metrics.serviceMonitor.enabled=true \
             --set persistence.existingClaim=data > all.yaml
-          helm template t deploy/helm/tripletrail --set persistence.enabled=false > minimal.yaml
+          helm template t deploy/helm/tripletrail --set persistence.enabled=false \
+            --set adminToken.value=x --set updateToken.value=y > minimal.yaml
           grep -q 'kind: ServiceMonitor' all.yaml
           grep -q 'TRIPLETRAIL_LIMITS' all.yaml
           ! grep -q 'kind: PersistentVolumeClaim' minimal.yaml
+      # Secure by default (#401): without both tokens, authConfig or open, the install fails
+      # with the three choices; each choice installs.
+      - name: Refuse an install open for changes
+        run: |
+          for unsafe in "" "--set adminToken.value=x" "--set updateToken.value=y"; do
+            # shellcheck disable=SC2086
+            if helm template t deploy/helm/tripletrail $unsafe > out.yaml 2> err.txt; then
+              echo "rendered open for changes: $unsafe"; exit 1
+            fi
+            grep -q 'open=true to serve it open for changes' err.txt
+          done
+          helm template t deploy/helm/tripletrail --set authConfig.enabled=true > /dev/null
+          helm template t deploy/helm/tripletrail --set open=true > open.yaml
+          grep -q TRIPLETRAIL_OPEN open.yaml
+          ! grep -q TRIPLETRAIL_OPEN minimal.yaml
 
   kind:
     if: github.event_name == 'workflow_dispatch'
@@ -88,7 +107,8 @@ jobs:
         run: |
           helm install mg deploy/helm/tripletrail --wait --timeout 5m \
             --set image.tag="$IMAGE_TAG" --set image.pullPolicy=Never \
-            --set adminToken.value=chart-test --set persistence.size=1Gi
+            --set adminToken.value=chart-test --set updateToken.value=chart-test \
+            --set persistence.size=1Gi
       - run: helm test mg --logs
       - name: Diagnostics
         if: failure()

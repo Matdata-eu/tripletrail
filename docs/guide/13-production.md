@@ -8,6 +8,8 @@ section is a starting point; the [server reference](../server.md) has every opti
 
 - Data on disk: `--location /data` (the Docker image's default).
 - Access control on ([chapter 12](12-access-control.md)), and `--bind 0.0.0.0:7878` only then.
+  On any address but loopback the server refuses to start while writes or admin calls are
+  open: it needs `--auth-config`, or both `--update-token` and `--admin-token`, or `--open`.
 - HTTPS, from a reverse proxy or the server itself.
 - `--timeout` so that no query holds the server for long, and limits per dataset or caller
   if many people share it.
@@ -721,7 +723,9 @@ but only with a TripleTrail that reads the archived logs' format. See
 
 Almost every option is also an environment variable (not `--load` and the `--fx-*` options):
 `--admin-token` is `TRIPLETRAIL_ADMIN_TOKEN`,
-`--dataset` is `TRIPLETRAIL_DATASETS`, and so on. A Docker Compose service:
+`--dataset` is `TRIPLETRAIL_DATASETS`, and so on. The image listens on every interface, so it
+starts only with both tokens, `--auth-config` or `TRIPLETRAIL_OPEN=true`. A Docker Compose
+service:
 
 ```yaml
 services:
@@ -732,6 +736,7 @@ services:
     environment:
       TRIPLETRAIL_DATASETS: rail
       TRIPLETRAIL_ADMIN_TOKEN: ${TRIPLETRAIL_ADMIN_TOKEN}
+      TRIPLETRAIL_UPDATE_TOKEN: ${TRIPLETRAIL_UPDATE_TOKEN}
       TRIPLETRAIL_TIMEOUT: "120"
 volumes:
   tripletrail-data:
