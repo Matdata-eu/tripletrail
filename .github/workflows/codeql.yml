@@ -36,11 +36,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [actions, javascript-typescript, python, rust]
-        pr: ["${{ github.event_name == 'pull_request' }}"]
-        exclude:
-          - language: rust
-            pr: "true"
+        # Rust only outside pull requests.
+        language: ${{ fromJSON(github.event_name == 'pull_request' && '["actions", "javascript-typescript", "python"]' || '["actions", "javascript-typescript", "python", "rust"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
