@@ -481,6 +481,10 @@ at the same position are a jump: there, `kmAt` gives the kilometre after it, and
 inside the jump has no position. A kilometre that occurs twice (an overlap) gives its first
 position. Z and M are interpolated onto results that lie on the line.
 
+The guide shows them on the sample network, with PostGIS's `ST_LineLocatePoint`,
+`ST_LineInterpolatePoint` and `ST_LineSubstring` beside them:
+[kilometres along a line](guide/04-spatial.md#kilometres-along-a-line).
+
 `rail:alphaShape(?geom, ?alpha)` is pgRouting's `pgr_alphaShape`: the union of the Delaunay
 triangles of the vertices of `?geom` whose circumradius is at most `sqrt(?alpha)` (planar, in CRS
 units), as a polygon or multipolygon. `?alpha` must be positive; pgRouting's search for an

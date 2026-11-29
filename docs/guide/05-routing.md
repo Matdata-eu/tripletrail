@@ -330,6 +330,8 @@ named once in the data and used by its IRI (`pgr:network`); see
 - `pgr:constraint` on `?c_…` columns keeps a route to the edges a train may use.
 - `rail:routeGeometry` returns the route as a line for a map.
 - Bounded paths such as `{1,2}` and the `path:` SERVICE count steps over any links.
+- A place given as a kilometre along a line is found with the `rail:` kilometre functions, in
+  [kilometres along a line](04-spatial.md#kilometres-along-a-line).
 
 The reference lists all of pgRouting's functions and what TripleTrail adds: time-dependent and
 multi-criteria routing, turn restrictions, vehicle routing, isochrones and network checks.
