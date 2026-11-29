@@ -3121,10 +3121,30 @@ fn a_set_files_each_instance_under_its_most_specific_collection() {
                     get(&format!("{base}/kg/ogc/collections/{key}/items?f=json"));
                 assert_eq!(status, 200, "{key}: {items}");
                 let (_, tile) = tile(&format!("{base}/kg/tiles/{key}/0/0/0.mvt"));
-                let drawn = ["t1", "t2", "u1", "s1", "m1"]
+                let drawn: Vec<&str> = ["t1", "t2", "u1", "s1", "m1"]
                     .into_iter()
                     .filter(|f| holds(&tile, &format!("http://example.com/{f}")))
                     .collect();
+                // The feature list (#447) lists what the facets count, and the tile draws.
+                let (status, _, list) = get(&format!(
+                    "{base}/kg/tiles/features?collection={key}&limit=500"
+                ));
+                assert_eq!(status, 200, "{key}: {list}");
+                assert_eq!(list["total"], facets["features"], "{key}: {list}");
+                let listed: Vec<String> = list["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|f| {
+                        f["iri"]
+                            .as_str()
+                            .unwrap()
+                            .replace("http://example.com/", "")
+                    })
+                    .collect();
+                let mut sorted = drawn.clone();
+                sorted.sort_unstable();
+                assert_eq!(listed, sorted, "{key}");
                 (
                     facets["features"].as_u64().unwrap(),
                     items["numberMatched"].as_u64().unwrap(),
