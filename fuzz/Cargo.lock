@@ -644,6 +644,8 @@ version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 dependencies = [
+ "allocator-api2",
+ "equivalent",
  "foldhash",
 ]
 
@@ -1819,7 +1821,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "md-5",
  "oxigraph",
@@ -1854,7 +1856,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-fx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "calamine",
  "crabz2",
@@ -1865,7 +1867,7 @@ dependencies = [
  "oxigraph",
  "oxiri",
  "pulldown-cmark",
- "quick-xml 0.41.0",
+ "quick-xml 0.42.0",
  "regex",
  "serde_json",
  "shapefile",
@@ -1878,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-geo"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crs-definitions",
  "geo",
@@ -1886,7 +1888,7 @@ dependencies = [
  "h3o",
  "oxigraph",
  "proj4rs",
- "quick-xml 0.41.0",
+ "quick-xml 0.42.0",
  "robust",
  "rstar 0.14.0",
  "serde_json",
@@ -1897,7 +1899,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-pgr"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "geo",
  "oxigraph",
@@ -1914,11 +1916,11 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-routing"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "tripletrail-shacl"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "oxigraph",
  "oxsdatatypes",
@@ -1932,7 +1934,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-spatial"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "geo",
  "oxigraph",
@@ -1944,11 +1946,11 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "geo",
- "hashbrown 0.16.1",
+ "hashbrown 0.17.1",
  "imbl",
  "libc",
  "memmap2",
@@ -2160,9 +2162,9 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wkt"
-version = "0.14.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "efb2b923ccc882312e559ffaa832a055ba9d1ac0cc8e86b3e25453247e4b81d7"
+checksum = "c9ea54d13e287a50e6e6535389106d309fdbdc491a33a1b570260c4ee7f5b61b"
 dependencies = [
  "geo-traits",
  "geo-types",
