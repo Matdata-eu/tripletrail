@@ -384,6 +384,10 @@ mod thrift {
         }
 
         pub fn field(&mut self, id: i16, kind: u8) {
+            #[allow(
+                clippy::expect_used,
+                reason = "the writer opens a struct before its fields"
+            )]
             let last = self.last.last_mut().expect("inside a struct");
             let delta = id - *last;
             *last = id;
@@ -881,7 +885,10 @@ fn proto_term(mut r: proto::Reader<'_>, cx: &Context, depth: usize) -> Result<Re
             }
             (20, proto::VARINT) => Read::Term(typed(r.zigzag()?.to_string(), "integer")),
             (21, proto::I64) => {
-                let b: [u8; 8] = r.take(8)?.try_into().expect("8 bytes");
+                let b: [u8; 8] = r
+                    .take(8)?
+                    .try_into()
+                    .map_err(|_| "a double of other than 8 bytes".to_owned())?;
                 Read::Term(typed(double_lex(f64::from_le_bytes(b)), "double"))
             }
             (22, proto::LEN) => {

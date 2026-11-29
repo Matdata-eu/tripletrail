@@ -180,7 +180,7 @@ pub(crate) fn fetch_files(
         .map_err(error)?
         .with_refspecs([spec.as_str()], gix::remote::Direction::Fetch)
         .map_err(error)?;
-    let shallow = gix::remote::fetch::Shallow::DepthAtRemote(1.try_into().expect("one"));
+    let shallow = gix::remote::fetch::Shallow::DepthAtRemote(std::num::NonZeroU32::MIN);
     let interrupt = AtomicBool::new(false);
     let over = AtomicBool::new(false);
     let done = AtomicBool::new(false);

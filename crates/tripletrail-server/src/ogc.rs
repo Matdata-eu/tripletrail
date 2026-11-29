@@ -2150,7 +2150,7 @@ fn items(
         let Some((_, path)) = collection.properties.iter().find(|(k, _)| k == name) else {
             continue;
         };
-        let text = serde_json::to_string(value).expect("a string");
+        let text = crate::json_string(value);
         // An IRI value is shown as its label (#356): that label finds it too (#368).
         let named: Vec<String> =
             labelled(entry, collection, path, value, lang, timeout, view, version)?
@@ -2759,7 +2759,9 @@ fn feature(
             view,
         )?;
     }
-    let mut feature = features.pop().expect("one feature");
+    let mut feature = features
+        .pop()
+        .ok_or_else(|| crate::internal("a feature without its GeoJSON"))?;
     let kind = if fg { JSON_FG } else { GEOJSON };
     if fg {
         feature["conformsTo"] = json!([JSON_FG_CORE]);
@@ -2893,7 +2895,7 @@ fn geometries(
                 .collect();
             let mut geometry = match parts.len() {
                 0 => Value::Null,
-                1 => parts.pop().expect("one"),
+                1 => parts.swap_remove(0),
                 _ => json!({ "type": "GeometryCollection", "geometries": parts }),
             };
             round_degrees(&mut geometry);
@@ -2975,7 +2977,7 @@ fn features(
         for ((f, k), mut values) in found {
             if let Some(map) = properties.get_mut(&f) {
                 let value = if values.len() == 1 {
-                    values.pop().expect("one")
+                    values.swap_remove(0)
                 } else {
                     // In the values' own order: the order rows come in follows the store's
                     // term ids, which other graphs' data moves (#203).
@@ -2987,7 +2989,7 @@ fn features(
                     Value::Array(mut a) => {
                         a.dedup();
                         if a.len() == 1 {
-                            a.pop().expect("one")
+                            a.swap_remove(0)
                         } else {
                             Value::Array(a)
                         }

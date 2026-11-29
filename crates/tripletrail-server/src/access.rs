@@ -44,9 +44,9 @@ pub(crate) fn route(
             "Access control is not configured: start the server with --auth-config".to_owned(),
         )
     })?;
-    if caller.is_some_and(|c| !c.is_admin()) {
+    if let Some(caller) = caller.filter(|c| !c.is_admin()) {
         return Err(crate::auth::refuse(
-            caller.expect("checked"),
+            caller,
             "The access pages need the group tripletrail:admin",
         ));
     }

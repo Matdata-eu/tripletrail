@@ -1766,10 +1766,10 @@ fn parse_auth(root: &serde_json::Value) -> Result<Config, String> {
         }
         let proxies_listed = !trusted_proxies.is_empty();
         if !proxies_listed {
-            trusted_proxies = vec![
-                Cidr::parse("127.0.0.0/8").expect("valid"),
-                Cidr::parse("::1").expect("valid"),
-            ];
+            trusted_proxies = ["127.0.0.0/8", "::1"]
+                .into_iter()
+                .filter_map(Cidr::parse)
+                .collect();
         }
         config.headers = Some(TrustedHeaders {
             proxies_listed,

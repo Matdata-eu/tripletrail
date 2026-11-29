@@ -256,7 +256,7 @@ pub(crate) fn route(
                 Format::GeoJson => {
                     let feature = features(entry, set, records, timeout, view)?
                         .pop()
-                        .expect("one");
+                        .ok_or_else(|| crate::internal("a record without its feature"))?;
                     return Ok(Reply::bytes(200, GEOJSON, feature.to_string().into_bytes()));
                 }
                 Format::Csv => {
@@ -264,7 +264,9 @@ pub(crate) fn route(
                 }
                 _ => {}
             }
-            let mut record = records.pop().expect("one");
+            let mut record = records
+                .pop()
+                .ok_or_else(|| crate::internal("a record not read back"))?;
             let tag = record_tag(&record);
             if linked && let Value::Object(map) = &mut record {
                 let mut out = Map::new();
@@ -364,7 +366,7 @@ fn features(
                 .collect();
             let geometry = match parts.len() {
                 0 => Value::Null,
-                1 => parts.pop().expect("one"),
+                1 => parts.swap_remove(0),
                 _ => json!({ "type": "GeometryCollection", "geometries": parts }),
             };
             if let Value::Object(map) = &mut record {
@@ -896,7 +898,7 @@ fn list(
         let Some(field) = set.fields.iter().find(|f| &f.key == name) else {
             continue;
         };
-        let text = serde_json::to_string(wanted).expect("a string");
+        let text = crate::json_string(wanted);
         filter.push_str(&format!(
             " ?f {} ?q{i} . FILTER(STR(?q{i}) = {text})",
             field.path
@@ -909,7 +911,7 @@ fn list(
                 set.slug
             )));
         };
-        let pattern = serde_json::to_string(&accent_free(q.trim())).expect("a string");
+        let pattern = crate::json_string(&accent_free(q.trim()));
         filter.push_str(&format!(
             " ?f {label} ?label . FILTER(REGEX(STR(?label), {pattern}, \"i\"))"
         ));
@@ -1214,7 +1216,7 @@ fn field_value(
             .into_iter()
             .map(|(lang, mut v)| {
                 let v = if v.len() == 1 {
-                    v.pop().expect("one")
+                    v.swap_remove(0)
                 } else {
                     Value::Array(v)
                 };

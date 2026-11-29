@@ -58,6 +58,7 @@ impl<W: Write> IdResultsWriter<W> {
             for term in &terms[range] {
                 match format {
                     QueryResultsFormat::Json => {
+                        #[allow(clippy::expect_used, reason = "writing to a Vec cannot fail")]
                         json_results::write_term(&mut bytes, term.as_ref())
                             .expect("writes to memory");
                     }
@@ -87,6 +88,7 @@ impl<W: Write> IdResultsWriter<W> {
             .iter()
             .map(|v| {
                 let mut name = Vec::new();
+                #[allow(clippy::expect_used, reason = "writing to a Vec cannot fail")]
                 json_results::write_string(&mut name, v.as_str()).expect("writes to memory");
                 name.push(b':');
                 name

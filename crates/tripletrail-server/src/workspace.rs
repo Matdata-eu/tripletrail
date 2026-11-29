@@ -285,7 +285,10 @@ impl Workspace {
     /// The scratch store, built from the files if it isn't.
     /// An overlay's is its base with the files on top (#406).
     fn engine(&self, inner: &mut Inner) -> Result<Engine, HttpError> {
-        if inner.engine.is_none() {
+        if let Some(engine) = &inner.engine {
+            return Ok(engine.clone());
+        }
+        {
             let engine = match inner.base()? {
                 Some(base) => Engine::from_store(base.overlay()),
                 None => Engine::new_tripletrail(),
@@ -301,9 +304,9 @@ impl Workspace {
                 engine.load_quads(quads.into_iter().map(|q| into_graph(q, &graph)))?;
             }
             inner.counts = Some(counts);
-            inner.engine = Some(engine);
+            inner.engine = Some(engine.clone());
+            Ok(engine)
         }
-        Ok(inner.engine.clone().expect("built above"))
     }
 
     /// How a pipeline run of the workspace is bounded: the store may hold four times the
@@ -343,17 +346,19 @@ impl Workspace {
         &self,
         inner: &'i mut Inner,
     ) -> Result<&'i mut BTreeMap<String, usize>, HttpError> {
-        if inner.counts.is_none() {
-            let mut counts = BTreeMap::new();
-            for (path, _) in self.files() {
-                if graph_of(&path).is_some() {
-                    let bytes = fs::read(self.files_dir().join(&path))?;
-                    counts.insert(path.clone(), parse(&path, &bytes, self.max_file)?.len());
+        match &mut inner.counts {
+            Some(counts) => Ok(counts),
+            slot @ None => {
+                let mut counts = BTreeMap::new();
+                for (path, _) in self.files() {
+                    if graph_of(&path).is_some() {
+                        let bytes = fs::read(self.files_dir().join(&path))?;
+                        counts.insert(path.clone(), parse(&path, &bytes, self.max_file)?.len());
+                    }
                 }
+                Ok(slot.insert(counts))
             }
-            inner.counts = Some(counts);
         }
-        Ok(inner.counts.as_mut().expect("counted above"))
     }
 
     /// The triples of the workspace's RDF files, without `except`.

@@ -331,6 +331,13 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
         graphs: 0,
         of_graphs: 0,
     };
+    // The boxes of the lines that collections draw between two ends, read in the background
+    // while the facets are counted and waited for below: a window's first request would
+    // otherwise make every line (#479).
+    for c in collections.iter() {
+        c.geometry
+            .read_line_boxes(entry, &View::default(), std::time::Instant::now());
+    }
     for c in collections.iter() {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
@@ -347,10 +354,15 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
             &View::default(),
             version,
             None,
+            true,
         ) {
             Ok(_) => out.counted += 1,
             Err(e) => out.failed.push(format!("{}: {}", c.id, e.1)),
         }
+    }
+    for c in collections.iter() {
+        c.geometry
+            .read_line_boxes(entry, &View::default(), deadline);
     }
     // The search box's full-text index, built by the first search (7 s on RINF's eight
     // countries): built here, so no reader waits for it.
@@ -404,6 +416,7 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
                     &View::default(),
                     version,
                     None,
+                    true,
                 ) {
                     out.failed.push(format!("{} in {g}: {}", c.id, e.1));
                 }
@@ -573,6 +586,7 @@ pub(crate) fn route(
                 view,
                 version,
                 stale_for,
+                false,
             )?);
         }
         label_values(
@@ -625,6 +639,7 @@ pub(crate) fn route(
             view,
             version,
             now.filter(|_| previewed.is_none()),
+            false,
         )?;
         if counts["stale"] == true {
             warm_in_background(state, entry);
@@ -1041,7 +1056,7 @@ fn facet_filter(
             else {
                 continue;
             };
-            let needle = serde_json::to_string(&needle.trim().to_lowercase()).expect("a string");
+            let needle = crate::json_string(&needle.trim().to_lowercase());
             sparql.push_str(&format!(
                 " FILTER EXISTS {{{} FILTER(CONTAINS(LCASE(STR(?facet{i})), {needle})) }}",
                 facet.bind("?f", &format!("?facet{i}"))
@@ -1070,10 +1085,7 @@ fn facet_filter(
                 facet.key
             )));
         }
-        let texts: Vec<String> = values
-            .iter()
-            .map(|v| serde_json::to_string(v).expect("a string"))
-            .collect();
+        let texts: Vec<String> = values.iter().map(|v| crate::json_string(v)).collect();
         sparql.push_str(&format!(
             "{} FILTER(STR(?facet{i}) IN ({}))",
             facet.bind("?f", &format!("?facet{i}")),
@@ -1386,7 +1398,9 @@ pub(crate) fn label_matches(
     let text = format!("{}*", words.join(" "));
     let has_all = |label: &str| {
         let tokens: Vec<String> = tripletrail::text::words(label).collect();
-        let (last, rest) = wanted.split_last().expect("not empty");
+        let Some((last, rest)) = wanted.split_last() else {
+            return false;
+        };
         rest.iter().all(|w| tokens.contains(w))
             && tokens.iter().any(|t| t.starts_with(last.as_str()))
     };
@@ -1521,6 +1535,8 @@ fn search(
 /// gets at most [`COMPUTED_TIMEOUT`], and its failure is remembered for the data version
 /// (`version`, None for a preview or while collections are made again): the map asks again
 /// on every filter change, and would otherwise wait the whole time again each time.
+/// `warming`: called by [`warm`], whose counts under a graph filter alone are kept for the
+/// data version (#478); a request's are not.
 #[allow(clippy::too_many_arguments)]
 fn facet_counts(
     entry: &Entry,
@@ -1531,6 +1547,7 @@ fn facet_counts(
     view: &View,
     version: Option<crate::ogc::DataVersion>,
     stale_for: Option<crate::ogc::DataVersion>,
+    warming: bool,
 ) -> Result<serde_json::Value, HttpError> {
     use serde_json::json;
     let class = collection.class.as_str();
@@ -1923,7 +1940,9 @@ fn facet_counts(
     );
     let counts = json!({ "collection": collection.id, "features": features, "unlocated": unlocated, "facets": facets, "query": query });
     // Kept only when every facet was counted: a computed facet that failed may pass next time.
-    if let Some(key) = unfiltered
+    // A graph's counts only as the warm-up makes them, one graph at a time: those of any other
+    // graphs a request names would fill the map, and its clearing drop the warmed ones.
+    if let Some(key) = unfiltered.filter(|_| warming || scope.signature.is_empty())
         && counts["facets"]
             .as_array()
             .is_some_and(|f| f.iter().all(|f| f.get("error").is_none()))

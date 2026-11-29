@@ -39,6 +39,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Spawns a thread that parses, plans, evaluates or serialises queries, with a stack deep
 /// enough for the largest query [`tripletrail::complexity`] lets through (#483). Without it, a
 /// nested query aborts the process on the default 2 MB stack.
+#[allow(
+    clippy::expect_used,
+    reason = "as std::thread::spawn: a thread that cannot start is out of resources"
+)]
 pub(crate) fn spawn_deep<F: FnOnce() + Send + 'static>(f: F) -> thread::JoinHandle<()> {
     thread::Builder::new()
         .stack_size(tripletrail::complexity::QUERY_STACK)
@@ -114,6 +118,10 @@ impl Deadline {
         state.due.insert((at, id), token);
         if !state.running {
             state.running = true;
+            #[allow(
+                clippy::expect_used,
+                reason = "as std::thread::spawn: a thread that cannot start is out of resources"
+            )]
             thread::Builder::new()
                 .name("deadlines".into())
                 .spawn(|| TIMER.run())

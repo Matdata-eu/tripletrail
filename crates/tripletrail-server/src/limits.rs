@@ -742,6 +742,7 @@ pub(crate) fn admit_caller(
     }
     let mut keys = Vec::with_capacity(limits.len());
     for (key, l) in limits {
+        #[allow(clippy::expect_used, reason = "the loop above adds every key")]
         let s = states.get_mut(&key).expect("added above");
         if l.per_minute.is_some() {
             s.tokens -= 1.0;
