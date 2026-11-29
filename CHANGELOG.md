@@ -20,6 +20,7 @@ versions may change the store format and the API; the release notes say how to u
 
 - Range `FILTER`s on `xsd:date`, `xsd:dateTime` and `xsd:dateTimeStamp` values start from the matching literals, as numeric ranges do (#312): `FILTER(?d >= "2021-03-01"^^xsd:date && ?d < "2021-03-08"^^xsd:date)` over 1M orders takes 1.2 ms instead of 38 ms, and a six-hour date-time range 0.9 ms instead of 40 ms. Dates and date-times are kept apart, as XPath compares them, and the answers are the same.
 - A bulk load's memory above `--memory-limit` (#241): the `tripletrail` binary's allocator gives freed memory back after 100 ms instead of 1 s (`MIMALLOC_PURGE_DELAY` overrides it). A load of 48.9M triples at `--memory-limit 256M` peaks at 877 instead of up to 1,142 MB and now finishes in a 1 GB cgroup; at 2560M it peaks at 1.13x the limit. `docs/store.md` says what the limit bounds: size a machine or cgroup at the limit plus 1 GB.
+- A bulk load of N-Triples or N-Quads hashes the dictionary keys on the parsing threads and looks each one up once a block part, so the one thread that adds them to the dictionary is busy 7.6 s instead of 13.1 s (#419). 20M synthetic RINF-like triples on 4 cores load in 14.5 s instead of 20.7 s (median of 3), with the same store files and peak memory within 4 %. The generator is `crates/tripletrail-store/benches/gen_load.py`.
 
 ### Fixed
 
@@ -29,10 +30,6 @@ versions may change the store format and the API; the release notes say how to u
 ### Documentation
 
 - [Upgrading and rolling back](docs/guide/13-production.md#upgrading-and-rolling-back) in the production chapter of the user guide (#432): back up, upgrade with the binary, Docker or Helm, check, and roll back by putting the store backup in place for the older binary. A [compatibility and deprecation policy](docs/compatibility.md) says what counts as public API, that a deprecation lasts at least one minor release before 1.0 and until the next major release from 1.0, and how it is announced; the pull request template asks for it.
-
-### Changed
-
-- A bulk load of N-Triples or N-Quads hashes the dictionary keys on the parsing threads and looks each one up once a block part, so the one thread that adds them to the dictionary is busy 7.6 s instead of 13.1 s (#419). 20M synthetic RINF-like triples on 4 cores load in 14.5 s instead of 20.7 s (median of 3), with the same store files and peak memory within 4 %. The generator is `crates/tripletrail-store/benches/gen_load.py`.
 
 ## 0.2.0 - 2026-11-28
 
