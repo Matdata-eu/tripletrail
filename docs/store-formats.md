@@ -108,7 +108,10 @@ The files above hold two encodings, and these are fixed with the files that hold
   geometry files record the highest tag they use, so a build with a shorter table refuses
   only the stores that use the newer entries (the dictionary, as written by a newer
   TripleTrail) or leaves their geometry files and parses again: a table entry added later
-  needs no new file version. An unknown geometry type reads as an invalid geometry.
+  needs no new file version. A store written before #456 keeps its tag 2 records where a
+  checkpoint links its pieces or copies their keys as they are; its geometries get the short
+  tags when they are loaded again (or dumped and loaded). An unknown geometry type reads as an
+  invalid geometry.
 
 ## Outside the store directory
 

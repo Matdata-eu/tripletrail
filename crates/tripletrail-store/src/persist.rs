@@ -3263,9 +3263,12 @@ fn read_parts(dir: &Path, keep_mapped: bool, check: Check) -> Result<Parts, Stor
         let file = Mapped::open(path.clone())?;
         // Before the sum: a newer file is not a damaged one.
         file.refuse_newer(&DICT_MAGICS)?;
-        let (version, _) = file.header(&DICT_MAGICS, 2)?;
-        let fields = if records_crs_tag(version) { 3 } else { 2 };
-        let (_, h) = file.header(&DICT_MAGICS, fields)?;
+        // Two header fields, or three from format 8 on (the highest CRS tag).
+        let fields = DICT_MAGICS
+            .iter()
+            .position(|m| file.map.get(..8) == Some(m.as_slice()))
+            .map_or(2, |v| if records_crs_tag(v) { 3 } else { 2 });
+        let (version, h) = file.header(&DICT_MAGICS, fields)?;
         // Nor is one whose compact keys name CRSs of a longer table than this build's.
         if records_crs_tag(version) && h[2] > u64::from(crate::geobin::MAX_CRS_TAG) {
             return Err(newer_crs_tag(&path, h[2]));
