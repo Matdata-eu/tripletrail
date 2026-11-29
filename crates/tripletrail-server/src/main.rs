@@ -1,3 +1,8 @@
+// No `unwrap`, `expect` or `panic!` outside tests (#400): a request or a load answers with an
+// error instead. Where one truly cannot fail, a local `#[allow]` says why. Tests may use them
+// (clippy.toml).
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -2821,7 +2826,7 @@ fn serve(args: ServeArgs) -> Result<()> {
         let done = engine
             .set_entailment(Some(graph.clone()), *regime)
             .map_err(|e| format!("entailment of {name}: {e}"))?
-            .expect("set");
+            .ok_or_else(|| format!("entailment of {name}: not kept"))?;
         eprintln!(
             "{name}: {} entailment kept in <{}>: {} triples in {:.1} s",
             tripletrail::regime_name(*regime),
@@ -3037,7 +3042,10 @@ fn serve(args: ServeArgs) -> Result<()> {
             let mut first = true;
             for name in &datasets {
                 let engine = if read_only {
-                    let dir = location.as_ref().expect("checked").join(name);
+                    let dir = location
+                        .as_ref()
+                        .ok_or("--read-only needs --location")?
+                        .join(name);
                     open_dataset(&dir, Mode::ReadOnly)?
                 } else {
                     open(location.as_deref(), name, store)?
@@ -3089,7 +3097,7 @@ fn serve(args: ServeArgs) -> Result<()> {
             }
             #[cfg(feature = "replication")]
             for f in &follows {
-                let dir = location.as_ref().expect("checked");
+                let dir = location.as_ref().ok_or("--follow needs --location")?;
                 // Opens or copies the dataset on a thread of its own, retrying while the
                 // leader cannot be reached; /$/ready answers 503 until it is served.
                 tripletrail_server::follow(&handle, dir, f.clone())
@@ -3350,7 +3358,9 @@ fn command_line() -> Result<Vec<std::ffi::OsString>> {
     let text =
         std::fs::read_to_string(&path).map_err(|e| format!("--config {}: {e}", path.display()))?;
     let cli = Cli::command();
-    let serve = cli.find_subcommand("serve").expect("the serve command");
+    let serve = cli
+        .find_subcommand("serve")
+        .ok_or("--config: no serve command")?;
     let options: Vec<tripletrail_server::config::Opt> = serve
         .get_arguments()
         .filter_map(|a| {
@@ -4072,7 +4082,9 @@ fn run() -> Result<()> {
             let has = |class: &NamedNode| {
                 let ask =
                     format!("ASK {{ {{ ?s a {class} }} UNION {{ GRAPH ?g {{ ?s a {class} }} }} }}");
-                let engine = engine.as_ref().expect("with data");
+                let Some(engine) = engine.as_ref() else {
+                    return false;
+                };
                 !matches!(
                     engine.query(&ask),
                     Ok(tripletrail::oxigraph::sparql::QueryResults::Boolean(false))

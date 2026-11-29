@@ -261,6 +261,10 @@ jobs:
       - run: cargo audit --file python/Cargo.lock
       - name: The Python binding resolves the same dependency versions as the workspace
         run: python3 .github/scripts/check-python-lock.py
+      # Also up to date: a dependency bump that leaves python/Cargo.lock behind passes the check
+      # above while the older version is still in Cargo.lock, and fails the release (--locked).
+      - name: python/Cargo.lock is up to date
+        run: cargo fetch --locked --manifest-path python/Cargo.toml
 
   # Licenses and sources of every dependency, for the workspace and the Python binding (deny.toml).
   licenses:

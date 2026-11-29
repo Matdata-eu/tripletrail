@@ -100,7 +100,7 @@ pub(crate) fn labels(
     Ok(Reply::bytes(
         200,
         "application/json",
-        serde_json::to_vec(&body).expect("JSON"),
+        body.to_string().into_bytes(),
     ))
 }
 
@@ -197,7 +197,7 @@ pub(crate) fn classes(
     Ok(Reply::bytes(
         200,
         "application/json",
-        serde_json::to_vec(&json!({ "classes": out })).expect("JSON"),
+        json!({ "classes": out }).to_string().into_bytes(),
     ))
 }
 
@@ -753,7 +753,7 @@ pub(crate) fn values(
     Ok(Reply::bytes(
         200,
         "application/json",
-        serde_json::to_vec(&body).expect("JSON"),
+        body.to_string().into_bytes(),
     ))
 }
 
@@ -1047,7 +1047,7 @@ pub(crate) fn results(
     Ok(Reply::bytes(
         200,
         "application/json",
-        serde_json::to_vec(&body).expect("JSON"),
+        body.to_string().into_bytes(),
     ))
 }
 

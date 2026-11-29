@@ -109,7 +109,10 @@ pub(crate) fn route(
     if read_only {
         return Err(HttpError(405, "The dataset is read-only".to_owned()));
     }
-    let entry = context.dataset.clone().expect("set by the caller");
+    let entry = context
+        .dataset
+        .clone()
+        .ok_or_else(|| HttpError(500, "Import without a dataset".to_owned()))?;
     let timeout = context.limits.timeout(
         params
             .get("timeout")
@@ -556,8 +559,9 @@ fn keep(id: String, upload: Upload) {
             .enumerate()
             .take(kept.len() - 1)
             .max_by_key(|(_, (_, u))| u.idle())
-            .map(|(i, _)| i)
-            .expect("more than one");
+            .map(|(i, _)| i);
+        // Never None: the loop runs only while there are two or more.
+        let Some(oldest) = oldest else { break };
         kept.remove(oldest);
     }
 }

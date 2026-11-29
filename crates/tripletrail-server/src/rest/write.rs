@@ -347,7 +347,10 @@ pub(crate) fn write(
     let mut blanks: Vec<BlankNode> = Vec::new();
     let subject_term: Term = named.clone().into();
     for (field, values) in &changed {
-        let (predicate, inverse) = field.predicate.as_ref().expect("writable");
+        let (predicate, inverse) = field
+            .predicate
+            .as_ref()
+            .ok_or_else(|| crate::internal("a written field without a path"))?;
         let quads = if *inverse {
             store.quads_for_pattern(
                 None,
@@ -369,7 +372,11 @@ pub(crate) fn write(
         }
         for v in values {
             added.push(if *inverse {
-                Triple::new(node(v).expect("checked"), predicate.clone(), named.clone())
+                Triple::new(
+                    node(v).ok_or_else(|| crate::internal("an inverse value that is a literal"))?,
+                    predicate.clone(),
+                    named.clone(),
+                )
             } else {
                 Triple::new(named.clone(), predicate.clone(), v.clone())
             });
@@ -503,7 +510,7 @@ pub(crate) fn write(
         view,
     )?
     .pop()
-    .expect("one");
+    .ok_or_else(|| crate::internal("a record not read back after the write"))?;
     let tag = super::record_tag(&record);
     if let Value::Object(map) = &mut record {
         let mut out = Map::new();

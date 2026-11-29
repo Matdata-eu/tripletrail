@@ -181,8 +181,10 @@ fn run_in(tool: Tool, file: &Path, options: &Run, out: &Path) -> Result<Artefact
         Err(e) => return Err(e.into()),
     };
     // Read both pipes while waiting, so a talkative tool does not block on a full pipe.
-    let mut stdout = child.stdout.take().expect("piped");
-    let mut stderr = child.stderr.take().expect("piped");
+    let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        let _ = child.kill();
+        return Err(std::io::Error::other("the tool's output is not piped").into());
+    };
     let out_reader = std::thread::spawn(move || {
         let mut s = String::new();
         let _ = stdout.read_to_string(&mut s);

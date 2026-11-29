@@ -280,7 +280,7 @@ fn area_geometry(entry: &Entry, view: &View, area: &str) -> Result<geo::Geometry
         Some(LOOKUP),
         view,
     )?;
-    let parts: Vec<geo::Geometry<f64>> = rows
+    let mut parts: Vec<geo::Geometry<f64>> = rows
         .into_iter()
         .filter_map(|row| row.into_iter().next().flatten())
         .filter_map(|w| crs84(&w))
@@ -289,7 +289,7 @@ fn area_geometry(entry: &Entry, view: &View, area: &str) -> Result<geo::Geometry
         0 => Err(HttpError::bad_request(format!(
             "area {area}: no geometry of it to read"
         ))),
-        1 => Ok(parts.into_iter().next().expect("one")),
+        1 => Ok(parts.swap_remove(0)),
         _ => Ok(geo::Geometry::GeometryCollection(geo::GeometryCollection(
             parts,
         ))),

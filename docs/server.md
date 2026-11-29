@@ -179,6 +179,10 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   once the dataset has kept still for 30 s (#258), and logs `{ds}: after a change, map ready:
   …`, so the first visitor after a nightly load does not wait for the facet counts either
   (on RINF's eight countries, 0.13 s instead of 68 s for the facets of all 31 collections).
+  Until then (#438), a request for unfiltered facets is answered the counts of the data before
+  the write, with `"stale": true`, and starts the map's warm-up again at once in the
+  background; the request after it ends is answered the new counts. Filtered counts are
+  always counted on the data as it is.
   `--no-warm-up`
   (`TRIPLETRAIL_NO_WARM_UP`) leaves both to the first query or map request that needs them. A dataset that is not on
   TripleTrail's store keeps no such caches and is skipped.
@@ -3759,7 +3763,9 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   `min`, the highest `max` and the sum of `count` (numbers, or dates and times compared as
   text), and a text facet is listed as such. A facet of different kinds in different
   collections, a range with different units, or with numbers in one and dates in another, is
-  not shared. The request has one timeout for all its collections. Filters work as on one collection: a
+  not shared. The request has one timeout for all its collections. After a write and before
+  the map is warmed again for it, unfiltered counts are those of the data before the write,
+  with `"stale": true` (on the answer, and on each collection's), as the warm-up above says. Filters work as on one collection: a
   bare `{key}=value` on each collection that has the facet, `{collection}.{key}=value` on that
   one only. A feature of two of the classes is counted in each.
 - Three filters apply to every collection, on the facets and on the tiles alike (#92), with

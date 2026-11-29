@@ -132,8 +132,12 @@ pub(crate) fn route(
                 } else {
                     "You may read only some graphs of"
                 };
+                let caller = context
+                    .caller
+                    .as_ref()
+                    .ok_or_else(|| crate::internal("a limited caller without a name"))?;
                 return Err(crate::auth::refuse(
-                    context.caller.as_ref().expect("limited callers are known"),
+                    caller,
                     &format!(
                         "{why} {id}: the RDF4J API answers you queries, statements, \
                          contexts, size and namespaces only"

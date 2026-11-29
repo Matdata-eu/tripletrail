@@ -719,11 +719,13 @@ fn below<'a>(
     entry: &Entry,
     params: &Params,
 ) -> Result<&'a Graph, HttpError> {
-    if lower.is_none() {
-        let a = active(state, entry, params, &View::default(), None)?;
-        *lower = Some(layered(&a));
+    match lower {
+        Some(graph) => Ok(graph),
+        None => {
+            let a = active(state, entry, params, &View::default(), None)?;
+            Ok(lower.insert(layered(&a)))
+        }
     }
-    Ok(lower.as_ref().expect("just set"))
 }
 
 /// Copies `node` and what it reaches through blank nodes and `sh:property` into `out`.
