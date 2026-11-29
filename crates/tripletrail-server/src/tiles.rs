@@ -308,9 +308,11 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
         ));
     }
     let deadline = std::time::Instant::now() + within;
-    let (collections, made_for) = collections_for(state, entry, Reader::Map)?;
+    // Made for the data as it is now, not the ones from before a write that requests answer
+    // while new ones are made in the background: the counts are kept for their version.
+    let (collections, made_for) = crate::ogc::fresh_collections(state, entry, Reader::Map)?;
     // The OGC API's collections are made from the same profile: cheap once it is cached.
-    collections_for(state, entry, Reader::OgcFeatures)?;
+    crate::ogc::fresh_collections(state, entry, Reader::OgcFeatures)?;
     let version = made_for.filter(|v| Some(*v) == data_version(state, entry));
     let limit = crate::limits::Limits::of(state, &entry.name).timeout(None);
     let none = Params(Vec::new());
@@ -335,6 +337,7 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
             timeout,
             &View::default(),
             version,
+            None,
         ) {
             Ok(_) => out.counted += 1,
             Err(e) => out.failed.push(format!("{}: {}", c.id, e.1)),
@@ -359,6 +362,38 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
     Ok(out)
 }
 
+/// The datasets whose map [`warm_in_background`] is making again.
+static WARMING: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+
+/// Warms the map of `entry` again in a thread of its own, unless one does already (#438):
+/// called when a request was answered stale counts, so that the next request after the
+/// warm-up is answered the counts of the data as it is now.
+fn warm_in_background(state: &Arc<State>, entry: &Arc<Entry>) {
+    if !WARMING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashSet::new)
+        .insert(entry.id)
+    {
+        return;
+    }
+    let (state, entry) = (Arc::clone(state), Arc::clone(entry));
+    std::thread::spawn(move || {
+        // Done, failed or panicked, the warm-up is over: a dataset left behind would never be
+        // warmed this way again.
+        struct Over(u64);
+        impl Drop for Over {
+            fn drop(&mut self) {
+                if let Some(w) = WARMING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    w.remove(&self.0);
+                }
+            }
+        }
+        let _over = Over(entry.id);
+        let _ = warm(&state, &entry, WARM_UP_LIMIT);
+    });
+}
+
 /// Whether `id` has the form of a preview's id (128 random bits in hex).
 fn is_preview_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
@@ -368,8 +403,8 @@ fn is_preview_id(id: &str) -> bool {
 /// `/{ds}/tiles/preview/{id}/{rest}` answers the same with a preview's shapes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn route(
-    state: &State,
-    entry: &Entry,
+    state: &Arc<State>,
+    entry: &Arc<Entry>,
     rest: &[&str],
     params: &Params,
     base: &str,
@@ -439,7 +474,10 @@ pub(crate) fn route(
         // Several collections in one request (#92): each one's counts, and the facets they
         // share summed over them.
         let (collections, made_for) = shown()?;
-        let version = made_for.filter(|v| Some(*v) == data_version(state, entry));
+        let now = data_version(state, entry);
+        let version = made_for.filter(|v| Some(*v) == now);
+        // A preview's counts are never kept, so never stale either.
+        let stale_for = now.filter(|_| previewed.is_none());
         let mut chosen: Vec<&Collection> = Vec::new();
         for (k, id) in &params.0 {
             if k != "collection" {
@@ -482,6 +520,7 @@ pub(crate) fn route(
                 left,
                 view,
                 version,
+                stale_for,
             )?);
         }
         label_values(
@@ -493,7 +532,12 @@ pub(crate) fn route(
             view,
             version,
         )?;
-        let counts = combine_facets(each);
+        let stale = each.iter().any(|c| c["stale"] == true);
+        let mut counts = combine_facets(each);
+        if stale {
+            counts["stale"] = true.into();
+            warm_in_background(state, entry);
+        }
         let mut reply = Reply::bytes(200, "application/json", counts.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));
         return Ok(reply);
@@ -518,7 +562,8 @@ pub(crate) fn route(
             .find(|c| c.id == *id)
             .ok_or_else(|| HttpError(404, format!("No collection {id}")))?;
         let (_, made_for) = shown()?;
-        let version = made_for.filter(|v| Some(*v) == data_version(state, entry));
+        let now = data_version(state, entry);
+        let version = made_for.filter(|v| Some(*v) == now);
         let mut counts = facet_counts(
             entry,
             collection,
@@ -527,7 +572,11 @@ pub(crate) fn route(
             timeout,
             view,
             version,
+            now.filter(|_| previewed.is_none()),
         )?;
+        if counts["stale"] == true {
+            warm_in_background(state, entry);
+        }
         label_values(
             entry,
             std::slice::from_mut(&mut counts),
@@ -1410,6 +1459,7 @@ fn search(
 /// gets at most [`COMPUTED_TIMEOUT`], and its failure is remembered for the data version
 /// (`version`, None for a preview or while collections are made again): the map asks again
 /// on every filter change, and would otherwise wait the whole time again each time.
+#[allow(clippy::too_many_arguments)]
 fn facet_counts(
     entry: &Entry,
     collection: &Collection,
@@ -1418,6 +1468,7 @@ fn facet_counts(
     timeout: Option<Duration>,
     view: &View,
     version: Option<crate::ogc::DataVersion>,
+    stale_for: Option<crate::ogc::DataVersion>,
 ) -> Result<serde_json::Value, HttpError> {
     use serde_json::json;
     let class = collection.class.as_str();
@@ -1430,10 +1481,9 @@ fn facet_counts(
     let all = facet_filter(collection, params, true, None, &scope)?;
     // The unfiltered counts are kept for the data version (#258): the warm-up counts them, and
     // the first visitor's map is answered from them whatever the result cache let go since.
+    let plain = scope.signature.is_empty() && all.signature.is_empty() && all.color_key.is_none();
     let unfiltered = version
-        .filter(|_| {
-            scope.signature.is_empty() && all.signature.is_empty() && all.color_key.is_none()
-        })
+        .filter(|_| plain)
         .map(|v| (entry.id, view.fingerprint(), v, collection.id.clone()));
     if let Some(key) = &unfiltered
         && let Some(counts) = UNFILTERED
@@ -1442,6 +1492,22 @@ fn facet_counts(
             .get(key)
     {
         return Ok(counts.clone());
+    }
+    // After a write, until the map is warmed again for it (#438): the counts of the version
+    // before, marked stale, instead of counting every facet of every collection again while
+    // the visitor waits (30 s for RINF's 31 collections). Only with the same shapes.
+    if plain
+        && let Some(now) = stale_for
+        && let Some((counted_on, counts)) = PREVIOUS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(entry.id, view.fingerprint(), collection.id.clone()))
+        && counted_on.1 == now.1
+        && counted_on.0 < now.0
+    {
+        let mut counts = counts.clone();
+        counts["stale"] = true.into();
+        return Ok(counts);
     }
     let number = |t: &Option<Term>| match t {
         Some(Term::Literal(l)) => l.value().parse::<u64>().unwrap_or(0),
@@ -1791,7 +1857,19 @@ fn facet_counts(
         if kept.len() >= UNFILTERED_KEPT {
             kept.clear();
         }
+        let (dataset, fingerprint, version, id) = key.clone();
         kept.insert(key, counts.clone());
+        drop(kept);
+        let mut previous = PREVIOUS.lock().unwrap_or_else(|e| e.into_inner());
+        if previous.len() >= UNFILTERED_KEPT {
+            previous.clear();
+        }
+        let newer = previous
+            .get(&(dataset, fingerprint, id.clone()))
+            .is_some_and(|(v, _)| v.1 == version.1 && v.0 > version.0);
+        if !newer {
+            previous.insert((dataset, fingerprint, id), (version, counts.clone()));
+        }
     }
     Ok(counts)
 }
@@ -1958,6 +2036,13 @@ type UnfilteredKey = (u64, Option<u64>, crate::ogc::DataVersion, String);
 /// The unfiltered facet counts of each collection, for the data version they were counted on.
 static UNFILTERED: LazyLock<Mutex<HashMap<UnfilteredKey, serde_json::Value>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Dataset, grants' fingerprint and collection.
+type PreviousKey = (u64, Option<u64>, String);
+/// The last unfiltered facet counts of each collection and the data version they were counted
+/// on, answered (marked stale) after a write until the map is warmed again (#438).
+static PREVIOUS: LazyLock<
+    Mutex<HashMap<PreviousKey, (crate::ogc::DataVersion, serde_json::Value)>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Failures of computed facets kept, at most.
 const FAILED_KEPT: usize = 1024;
