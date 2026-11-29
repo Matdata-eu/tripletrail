@@ -266,7 +266,9 @@ fn kept(
     {
         return Ok(Arc::clone(kept));
     }
-    let class = collection.class.as_str();
+    // The collection's features (#448: without those of more specific collections, when its
+    // set says so), as every query of the map reads them.
+    let members = collection.members("?f");
     let filtered = capped(timeout, all.computed);
     // The boxes the warm-up read into the collection's facet index (#483), when it read them.
     let index = version
@@ -298,7 +300,7 @@ fn kept(
                         let names: Vec<String> = chunk.iter().map(|&i| index.name(i)).collect();
                         read_iris(
                             &format!(
-                                "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} ?f a <{class}> .{rest} }}",
+                                "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} {members}{rest} }}",
                                 names.join(" ")
                             ),
                             &mut iris,
@@ -313,10 +315,7 @@ fn kept(
     };
     if !windowed {
         read_iris(
-            &format!(
-                "SELECT DISTINCT ?f WHERE {{ ?f a <{class}> .{} }}",
-                all.sparql
-            ),
+            &format!("SELECT DISTINCT ?f WHERE {{ {members}{} }}", all.sparql),
             &mut iris,
         )?;
     }
@@ -337,7 +336,7 @@ fn kept(
                 crate::ogc::each_row(
                     entry,
                     &format!(
-                        "SELECT ?f ?w WHERE {{ ?f a <{class}> .{} {} }}",
+                        "SELECT ?f ?w WHERE {{ {members}{} {} }}",
                         all.sparql,
                         collection.geometry.pattern("?f", "?w")
                     ),
