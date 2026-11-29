@@ -506,9 +506,28 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   search. `cargo test -p tripletrail-server --test upgrade_in_place` serves a copy of each with
   the current code, checks those answers and the `FORMAT` the release notes give, inserts and
   deletes, and checks the writes after a restart. It also checks that `FORMAT` 99 is refused as
-  newer. 0.1.0 wrote store format 1 with dictionary format 3, and 0.2.0 wrote store format 1
-  with dictionary format 7. The full-text index has no files in these releases: it is built
-  again at the first search, which the fixture's search checks.
+  newer. 0.1.0 wrote store format 1 with dictionary format 3, and 0.2.0 and 0.3.0 wrote store
+  format 1 with dictionary format 7. The full-text index has no files in these releases: it is
+  built again at the first search, which the fixture's search checks.
+
+  From 0.3.0 a fixture is written in two sessions (`tests/upgrade/writes.ru`): after the first
+  checkpoint, new terms, a polygon of more than 64 bytes and removals of quads it holds, so the
+  second checkpoint has a second dictionary piece (`dict-1.bin`) and a second geometry file
+  with a saved box (`geoms-1.bin`). Runs of added and removed quads are kept only for
+  permutations of 16M quads or more, so no fixture has them; the store's own tests cover them.
+  The release workflow makes each release's fixture with its Linux binary and opens the pull
+  request that adds it with its store format in `tests/upgrade/formats.tsv` (#518), and CI's
+  `upgrade-fixtures` job fails on main while a release `vX.Y.Z` has none
+  (`.github/scripts/upgrade-fixtures.sh`).
+
+  The other way, the **Upgrade forward** workflow (`.github/scripts/upgrade-forward.sh`) has the
+  latest release serve a dataset the current build wrote (a fixture made with it) and answer the
+  same queries. It runs on pull requests that change `crates/tripletrail-store/` or the fixtures,
+  and by hand. From 1.0, within one major version, it must pass: an older 1.x reads what a newer
+  1.x writes ([store formats](store-formats.md)). Before 1.0 the release may refuse the dataset,
+  but only as "written by a newer TripleTrail". On 2026-11-29, 0.2.0 read the dataset 0.3.0
+  wrote and gave the same answers, and 0.1.0 refused it as written by a newer TripleTrail
+  (dictionary format 7).
 - **Formats.** Every file of a store, its tag, whether it is final for 1.x or changes before
   1.0, and how a later 1.x adds to it without a break: [store formats](store-formats.md).
 

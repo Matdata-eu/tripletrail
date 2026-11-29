@@ -104,11 +104,16 @@ approach; to work on an open issue, say so in a comment on it.
    release candidate is `v0.1.0-rc.2`, with the dot, not `v0.1.0-rc2`.
    Creating the release on GitHub's Releases page with that new tag on main works too: it
    pushes the tag, and the workflow adds the files and, when the release has none, the notes.
-5. Once the release is tagged and built, add its upgrade fixture in a pull request, so that
-   every later build is tested on the datasets it writes (#431):
-   `crates/tripletrail-server/tests/upgrade/make-fixture.sh 1.2.3 path/to/tripletrail-1.2.3`,
-   with the release's own binary (built from the tag). Then add its store format to `FORMATS` in
-   `tests/upgrade_in_place.rs`. See [docs/store.md](docs/store.md) ("Upgrades in place").
+5. Merge the upgrade fixture's pull request, "test(upgrade): the 1.2.3 upgrade fixture", that the
+   "Release" workflow opens after the release (#518), so that every later build is tested on the
+   datasets this release writes (#431). It holds `tests/upgrade/fixtures/1.2.3/`, made by
+   `crates/tripletrail-server/tests/upgrade/make-fixture.sh` with the release's Linux binary,
+   and the release's line in `tests/upgrade/formats.tsv`. A pull request the workflow opens
+   starts no workflow, so run CI on its branch first (Actions → CI → Run workflow). Until it is
+   merged, CI's "upgrade-fixtures" job fails on main. The workflow needs "Allow GitHub Actions
+   to create and approve pull requests" (Settings → Actions → General); without it, run
+   `make-fixture.sh 1.2.3 path/to/tripletrail-1.2.3` yourself and open the pull request. See
+   [docs/store.md](docs/store.md) ("Upgrades in place").
 
 The "Release" workflow then builds `tripletrail` for Linux (x86_64, aarch64), macOS (x86_64,
 arm64) and Windows (x86_64). Each archive holds `LICENSE`, `NOTICE` and
