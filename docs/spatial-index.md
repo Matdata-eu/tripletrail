@@ -222,7 +222,9 @@ transforms the second into the first's CRS (#525), so the index looks in the oth
   geometries.
 
 Every candidate is tested exactly, so the answers are those of the evaluator, and of an explicit
-`geof:transform`. Trees in a CRS that does not transform, and every other tree for an `st:`
+`geof:transform`. One exception: a single geometry that does not transform although its tree's CRS
+does (it lies past what the projection covers) is an error in the evaluator, which sorts it first
+in a nearest-neighbour query; the index path leaves it out, as it is not within any radius. Trees in a CRS that does not transform, and every other tree for an `st:`
 function or with `--strict-crs`, are not searched: the test is an error for all their
 geometries.
 
