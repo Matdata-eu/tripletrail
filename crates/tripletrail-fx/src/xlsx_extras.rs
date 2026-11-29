@@ -66,8 +66,8 @@ pub(crate) fn sheet_extras(
     // The sheet's relationship id, then its part.
     let mut sheet_id = None;
     each_element(&workbook, |e| {
-        if e.local_name().as_ref() == b"sheet" && attr(e, b"name").as_deref() == Some(name) {
-            sheet_id = attr(e, b"id");
+        if e.local_name().as_ref() == "sheet" && attr(e, "name").as_deref() == Some(name) {
+            sheet_id = attr(e, "id");
         }
     })?;
     let Some(sheet_id) = sheet_id else {
@@ -88,16 +88,16 @@ pub(crate) fn sheet_extras(
         .unwrap_or_default();
 
     each_element(&sheet, |e| {
-        if e.local_name().as_ref() != b"hyperlink" {
+        if e.local_name().as_ref() != "hyperlink" {
             return;
         }
-        let Some(range) = attr(e, b"ref") else {
+        let Some(range) = attr(e, "ref") else {
             return;
         };
-        let external = attr(e, b"id")
+        let external = attr(e, "id")
             .and_then(|id| sheet_rels.get(&id))
             .map(|(_, target)| target.clone());
-        let location = attr(e, b"location");
+        let location = attr(e, "location");
         let address = match (external, location) {
             (Some(url), Some(loc)) => Some(format!("{url}#{loc}")),
             (Some(url), None) => Some(url),
@@ -108,7 +108,7 @@ pub(crate) fn sheet_extras(
                 rows,
                 cols,
                 address,
-                label: attr(e, b"display"),
+                label: attr(e, "display"),
             });
         }
     })?;
@@ -138,23 +138,21 @@ fn read_comments(xml: &[u8], out: &mut HashMap<(u32, u32), Extras>) -> Result<()
         match reader.read_event_into(&mut buf).map_err(|e| parse(&e))? {
             Event::Eof => break,
             Event::Start(e) => match e.local_name().as_ref() {
-                b"author" => {
+                "author" => {
                     in_author = true;
                     author.clear();
                 }
-                b"comment" => {
-                    current = attr(&e, b"ref").and_then(|r| cell_ref(&r)).map(|cell| {
-                        let id = attr(&e, b"authorId").and_then(|a| a.parse().ok());
+                "comment" => {
+                    current = attr(&e, "ref").and_then(|r| cell_ref(&r)).map(|cell| {
+                        let id = attr(&e, "authorId").and_then(|a| a.parse().ok());
                         (cell, id, String::new())
                     });
                 }
-                b"t" => in_t = true,
+                "t" => in_t = true,
                 _ => {}
             },
             Event::Text(t) => {
-                let text = t
-                    .xml_content(quick_xml::XmlVersion::Implicit1_0)
-                    .map_err(|e| parse(&e))?;
+                let text = t.xml_content(quick_xml::XmlVersion::Implicit1_0);
                 if in_author {
                     author.push_str(&text);
                 } else if in_t && let Some((_, _, body)) = current.as_mut() {
@@ -164,10 +162,7 @@ fn read_comments(xml: &[u8], out: &mut HashMap<(u32, u32), Extras>) -> Result<()
             Event::GeneralRef(r) => {
                 let text = match r.resolve_char_ref().ok().flatten() {
                     Some(c) => c.to_string(),
-                    None => r
-                        .decode()
-                        .ok()
-                        .and_then(|name| quick_xml::escape::resolve_predefined_entity(&name))
+                    None => quick_xml::escape::resolve_predefined_entity(&r)
                         .unwrap_or_default()
                         .to_owned(),
                 };
@@ -178,12 +173,12 @@ fn read_comments(xml: &[u8], out: &mut HashMap<(u32, u32), Extras>) -> Result<()
                 }
             }
             Event::End(e) => match e.local_name().as_ref() {
-                b"author" => {
+                "author" => {
                     in_author = false;
                     authors.push(std::mem::take(&mut author));
                 }
-                b"t" => in_t = false,
-                b"comment" => {
+                "t" => in_t = false,
+                "comment" => {
                     if let Some((cell, id, body)) = current.take() {
                         let x = out.entry(cell).or_default();
                         x.author = id.and_then(|i| authors.get(i).cloned());
@@ -217,10 +212,10 @@ fn each_element(xml: &[u8], mut f: impl FnMut(&BytesStart<'_>)) -> Result<(), Fx
 fn relationships(xml: &[u8]) -> Result<HashMap<String, (String, String)>, FxError> {
     let mut rels = HashMap::new();
     each_element(xml, |e| {
-        if e.local_name().as_ref() == b"Relationship"
-            && let (Some(id), Some(target)) = (attr(e, b"Id"), attr(e, b"Target"))
+        if e.local_name().as_ref() == "Relationship"
+            && let (Some(id), Some(target)) = (attr(e, "Id"), attr(e, "Target"))
         {
-            let kind = attr(e, b"Type").unwrap_or_default();
+            let kind = attr(e, "Type").unwrap_or_default();
             rels.insert(id, (kind, target));
         }
     })?;
@@ -247,7 +242,7 @@ fn resolve(dir: &str, target: &str) -> String {
 }
 
 /// An attribute's value by its local name (`r:id` is `id`), unescaped.
-fn attr(e: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+fn attr(e: &BytesStart<'_>, name: &str) -> Option<String> {
     e.attributes()
         .flatten()
         .find(|a| a.key.local_name().as_ref() == name)

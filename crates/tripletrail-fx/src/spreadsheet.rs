@@ -97,12 +97,14 @@ fn check_ods(bytes: &[u8], max: u64, max_bytes: u64) -> Result<(), FxError> {
     };
     let parse =
         |e: &dyn std::fmt::Display| FxError::Parse(format!("spreadsheet: content.xml: {e}"));
-    let repeats = |e: &quick_xml::events::BytesStart<'_>, name: &[u8]| -> Result<u64, FxError> {
+    let repeats = |e: &quick_xml::events::BytesStart<'_>, name: &str| -> Result<u64, FxError> {
         match e.try_get_attribute(name).map_err(|e| parse(&e))? {
             None => Ok(1),
-            Some(a) => std::str::from_utf8(&a.value)
+            Some(a) => a
+                .value
+                .trim()
+                .parse::<u64>()
                 .ok()
-                .and_then(|v| v.trim().parse::<u64>().ok())
                 .ok_or_else(|| parse(&"a repeat count is not a number")),
         }
     };
@@ -148,7 +150,7 @@ fn check_ods(bytes: &[u8], max: u64, max_bytes: u64) -> Result<(), FxError> {
             Event::Empty(e) => (false, e),
             Event::End(e) => {
                 match e.name().as_ref() {
-                    b"table:table-cell" | b"table:covered-table-cell" => {
+                    "table:table-cell" | "table:covered-table-cell" => {
                         // A cell without a value or any text is empty.
                         if let Some((times, bytes, _)) = cell.take().filter(|c| c.1 > c.2) {
                             text = text.saturating_add(times.saturating_mul(bytes));
@@ -157,7 +159,7 @@ fn check_ods(bytes: &[u8], max: u64, max_bytes: u64) -> Result<(), FxError> {
                             }
                         }
                     }
-                    b"table:table-row" => {
+                    "table:table-row" => {
                         row = row.saturating_add(row_repeats);
                         // The row as written holds its cells up to its last filled one.
                         written = written.saturating_add(extent);
@@ -165,7 +167,7 @@ fn check_ods(bytes: &[u8], max: u64, max_bytes: u64) -> Result<(), FxError> {
                             return Err(refuse(written));
                         }
                     }
-                    b"table:table" => {
+                    "table:table" => {
                         if let (Some(r), Some(c)) = (rows, cols) {
                             let area = (r.1 - r.0 + 1).saturating_mul(c.1 - c.0 + 1);
                             boxes = boxes.saturating_add(area);
@@ -185,18 +187,18 @@ fn check_ods(bytes: &[u8], max: u64, max_bytes: u64) -> Result<(), FxError> {
             }
         };
         match e.name().as_ref() {
-            b"table:table" => {
+            "table:table" => {
                 (rows, cols, row) = (None, None, 0);
             }
-            b"table:table-row" => {
-                row_repeats = repeats(&e, b"table:number-rows-repeated")?;
+            "table:table-row" => {
+                row_repeats = repeats(&e, "table:number-rows-repeated")?;
                 (col, extent) = (0, 0);
                 if !start {
                     row = row.saturating_add(row_repeats);
                 }
             }
-            b"text:s" => {
-                let n = repeats(&e, b"text:c")?;
+            "text:s" => {
+                let n = repeats(&e, "text:c")?;
                 match &mut cell {
                     Some((_, bytes, _)) => *bytes = bytes.saturating_add(n),
                     None => text = text.saturating_add(n),
@@ -205,27 +207,27 @@ fn check_ods(bytes: &[u8], max: u64, max_bytes: u64) -> Result<(), FxError> {
                     return Err(too_much_text(text));
                 }
             }
-            b"table:table-cell" | b"table:covered-table-cell" => {
-                let n = repeats(&e, b"table:number-columns-repeated")?.max(1);
+            "table:table-cell" | "table:covered-table-cell" => {
+                let n = repeats(&e, "table:number-columns-repeated")?.max(1);
                 // Its attributes (a string value, a formula) are copied too.
                 let times = n.saturating_mul(row_repeats.max(1));
                 let own = e.len() as u64;
 
                 let filled = start
-                    || e.try_get_attribute(b"office:value-type")
+                    || e.try_get_attribute("office:value-type")
                         .map_err(|e| parse(&e))?
                         .is_some()
-                    || e.try_get_attribute(b"table:formula")
+                    || e.try_get_attribute("table:formula")
                         .map_err(|e| parse(&e))?
                         .is_some();
                 // An empty cell is no text: calamine writes out empty cells only before a
                 // filled one, as the cell box counts.
                 if start {
                     let has_value = e
-                        .try_get_attribute(b"office:value-type")
+                        .try_get_attribute("office:value-type")
                         .map_err(|e| parse(&e))?
                         .is_some()
-                        || e.try_get_attribute(b"table:formula")
+                        || e.try_get_attribute("table:formula")
                             .map_err(|e| parse(&e))?
                             .is_some();
                     cell = Some((times, own, if has_value { 0 } else { own }));

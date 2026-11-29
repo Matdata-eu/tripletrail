@@ -368,7 +368,7 @@ fn xml_tree(bytes: &[u8]) -> Result<Element, String> {
                     return Err(format!("TriX: elements nest more than {MAX_DEPTH} deep"));
                 }
                 let mut element = Element {
-                    name: String::from_utf8_lossy(e.local_name().as_ref()).into_owned(),
+                    name: e.local_name().as_ref().to_owned(),
                     ..Element::default()
                 };
                 for a in e.attributes() {
@@ -378,8 +378,8 @@ fn xml_tree(bytes: &[u8]) -> Result<Element, String> {
                         .map_err(|e| err(&e))?
                         .into_owned();
                     match a.key.as_ref() {
-                        b"xml:lang" => element.lang = Some(value),
-                        k if k == b"datatype" || k.ends_with(b":datatype") => {
+                        "xml:lang" => element.lang = Some(value),
+                        k if k == "datatype" || k.ends_with(":datatype") => {
                             element.datatype = Some(value)
                         }
                         _ => {}
@@ -398,9 +398,7 @@ fn xml_tree(bytes: &[u8]) -> Result<Element, String> {
                     .push(element);
             }
             Event::Text(t) => {
-                let s = t
-                    .xml_content(XmlVersion::Implicit1_0)
-                    .map_err(|e| err(&e))?;
+                let s = t.xml_content(XmlVersion::Implicit1_0);
                 stack
                     .last_mut()
                     .ok_or_else(|| "TriX: unbalanced elements".to_owned())?
@@ -408,7 +406,7 @@ fn xml_tree(bytes: &[u8]) -> Result<Element, String> {
                     .push_str(&s);
             }
             Event::CData(t) => {
-                let s = String::from_utf8_lossy(&t).into_owned();
+                let s = t.into_inner();
                 stack
                     .last_mut()
                     .ok_or_else(|| "TriX: unbalanced elements".to_owned())?
@@ -419,8 +417,8 @@ fn xml_tree(bytes: &[u8]) -> Result<Element, String> {
                 let resolved = match r.resolve_char_ref().map_err(|e| err(&e))? {
                     Some(c) => c.to_string(),
                     None => {
-                        let name = r.decode().map_err(|e| err(&e))?;
-                        quick_xml::escape::resolve_predefined_entity(&name)
+                        let name: &str = &r;
+                        quick_xml::escape::resolve_predefined_entity(name)
                             .ok_or_else(|| format!("TriX: unknown entity &{name};"))?
                             .to_owned()
                     }

@@ -102,7 +102,7 @@ pub(crate) fn triplify(
 
 /// An XML element's name and attributes, as written.
 fn xml_element(e: &quick_xml::events::BytesStart<'_>) -> Result<Kind, FxError> {
-    let name = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+    let name = e.name().as_ref().to_owned();
     let mut attrs = Vec::new();
     for a in e.attributes() {
         let a = a.map_err(|e| FxError::Parse(format!("XML: {e}")))?;
@@ -110,7 +110,7 @@ fn xml_element(e: &quick_xml::events::BytesStart<'_>) -> Result<Kind, FxError> {
             .normalized_value(quick_xml::XmlVersion::Implicit1_0)
             .map_err(|e| FxError::Parse(format!("XML: {e}")))?
             .into_owned();
-        attrs.push((String::from_utf8_lossy(a.key.as_ref()).into_owned(), value));
+        attrs.push((a.key.as_ref().to_owned(), value));
     }
     Ok(Kind::Element {
         name,
@@ -311,7 +311,6 @@ impl Doc {
                 Event::Text(t) => (
                     Kind::Text(
                         t.xml_content(quick_xml::XmlVersion::Implicit1_0)
-                            .map_err(|e| parse(&e))?
                             .into_owned(),
                     ),
                     false,
@@ -320,8 +319,8 @@ impl Doc {
                     let text = match r.resolve_char_ref().ok().flatten() {
                         Some(c) => c.to_string(),
                         None => {
-                            let name = r.decode().map_err(|e| parse(&e))?;
-                            match quick_xml::escape::resolve_predefined_entity(&name) {
+                            let name: &str = &r;
+                            match quick_xml::escape::resolve_predefined_entity(name) {
                                 Some(t) => t.to_owned(),
                                 None => format!("&{name};"),
                             }
@@ -329,14 +328,8 @@ impl Doc {
                     };
                     (Kind::Text(text), false)
                 }
-                Event::CData(t) => (
-                    Kind::Text(String::from_utf8_lossy(&t.into_inner()).into_owned()),
-                    false,
-                ),
-                Event::Comment(t) => (
-                    Kind::Comment(String::from_utf8_lossy(&t.into_inner()).into_owned()),
-                    false,
-                ),
+                Event::CData(t) => (Kind::Text(t.into_inner().into_owned()), false),
+                Event::Comment(t) => (Kind::Comment(t.into_inner().into_owned()), false),
                 _ => {
                     buf.clear();
                     continue;

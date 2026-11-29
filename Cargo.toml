@@ -35,7 +35,7 @@ regex = "1"
 shapefile = { version = "0.9", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false }
 geo-traits = "0.3.0"
-quick-xml = "0.41"
+quick-xml = "0.42"
 # HTML for Facade-X (MIT OR Apache-2.0).
 html5ever = "0.40"
 markup5ever_rcdom = "0.40"
