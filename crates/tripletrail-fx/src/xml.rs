@@ -116,18 +116,17 @@ enum Ev {
     },
 }
 
-fn utf8(bytes: &[u8]) -> Result<String, FxError> {
-    String::from_utf8(bytes.to_vec()).map_err(|e| FxError::Parse(format!("XML: {e}")))
+fn utf8(text: &str) -> Result<String, FxError> {
+    Ok(text.to_owned())
 }
 
 fn namespace(r: ResolveResult<'_>) -> Result<Option<String>, FxError> {
     match r {
         ResolveResult::Bound(n) => Ok(Some(utf8(n.as_ref())?)),
         ResolveResult::Unbound => Ok(None),
-        ResolveResult::Unknown(p) => Err(FxError::Parse(format!(
-            "XML: unknown namespace prefix {}",
-            String::from_utf8_lossy(&p)
-        ))),
+        ResolveResult::Unknown(p) => {
+            Err(FxError::Parse(format!("XML: unknown namespace prefix {p}")))
+        }
     }
 }
 
@@ -159,9 +158,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<Ev>, FxError> {
         };
         match &event {
             Event::Text(t) => {
-                let s = t
-                    .xml_content(XmlVersion::Implicit1_0)
-                    .map_err(|e| err(&e))?;
+                let s = t.xml_content(XmlVersion::Implicit1_0);
                 text.get_or_insert_with(String::new).push_str(&s);
                 continue;
             }
@@ -169,8 +166,8 @@ fn parse(bytes: &[u8]) -> Result<Vec<Ev>, FxError> {
                 let resolved = match r.resolve_char_ref().map_err(|e| err(&e))? {
                     Some(c) => c.to_string(),
                     None => {
-                        let name = r.decode().map_err(|e| err(&e))?;
-                        quick_xml::escape::resolve_predefined_entity(&name)
+                        let name: &str = r;
+                        quick_xml::escape::resolve_predefined_entity(name)
                             .ok_or_else(|| FxError::Parse(format!("XML: unknown entity &{name};")))?
                             .to_owned()
                     }
@@ -234,7 +231,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<Ev>, FxError> {
             }),
             Event::Comment(_) if depth > 0 => out.push(Ev::Comment),
             Event::PI(p) if depth > 0 => out.push(Ev::Pi {
-                has_value: !p.content().iter().all(u8::is_ascii_whitespace),
+                has_value: !p.content().chars().all(|c| c.is_ascii_whitespace()),
             }),
             Event::Eof => break,
             _ => {}

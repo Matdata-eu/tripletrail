@@ -34,11 +34,10 @@ impl Element {
     }
 }
 
-fn local(name: &[u8]) -> String {
-    let name = String::from_utf8_lossy(name);
+fn local(name: &str) -> String {
     match name.rsplit_once(':') {
         Some((_, l)) => l.to_owned(),
-        None => name.into_owned(),
+        None => name.to_owned(),
     }
 }
 
@@ -55,7 +54,7 @@ pub(crate) fn reference_text(r: &quick_xml::events::BytesRef<'_>) -> Option<Stri
     if let Some(c) = r.resolve_char_ref().ok()? {
         return Some(c.to_string());
     }
-    quick_xml::escape::resolve_predefined_entity(&r.decode().ok()?).map(str::to_owned)
+    quick_xml::escape::resolve_predefined_entity(r).map(str::to_owned)
 }
 
 fn parse_xml(text: &str) -> Option<Element> {
@@ -83,12 +82,9 @@ fn parse_xml(text: &str) -> Option<Element> {
                 let el = stack.pop()?;
                 stack.last_mut()?.children.push(el);
             }
-            Event::Text(t) => stack.last_mut()?.text.push_str(&t.decode().ok()?),
+            Event::Text(t) => stack.last_mut()?.text.push_str(&t),
             Event::GeneralRef(r) => stack.last_mut()?.text.push_str(&reference_text(&r)?),
-            Event::CData(t) => stack
-                .last_mut()?
-                .text
-                .push_str(&String::from_utf8_lossy(&t)),
+            Event::CData(t) => stack.last_mut()?.text.push_str(&t),
             Event::Eof => break,
             _ => {}
         }

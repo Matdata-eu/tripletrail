@@ -456,10 +456,8 @@ fn parse(bytes: &[u8], format: &str) -> Result<Element, FxError> {
     reader.config_mut().expand_empty_elements = true;
     let mut stack = vec![Element::default()];
     let mut buf = Vec::new();
-    let local = |n: &[u8]| -> Result<String, FxError> {
-        let n = std::str::from_utf8(n).map_err(|e| err(&e))?;
-        Ok(n.rsplit(':').next().unwrap_or(n).to_owned())
-    };
+    let local =
+        |n: &str| -> Result<String, FxError> { Ok(n.rsplit(':').next().unwrap_or(n).to_owned()) };
     loop {
         buf.clear();
         match reader.read_event_into(&mut buf).map_err(|e| err(&e))? {
@@ -490,9 +488,7 @@ fn parse(bytes: &[u8], format: &str) -> Result<Element, FxError> {
                     .push(el);
             }
             Event::Text(t) => {
-                let s = t
-                    .xml_content(quick_xml::XmlVersion::Implicit1_0)
-                    .map_err(|e| err(&e))?;
+                let s = t.xml_content(quick_xml::XmlVersion::Implicit1_0);
                 if let Some(top) = stack.last_mut() {
                     top.text.push_str(&s);
                 }
@@ -501,8 +497,8 @@ fn parse(bytes: &[u8], format: &str) -> Result<Element, FxError> {
                 let resolved = match r.resolve_char_ref().map_err(|e| err(&e))? {
                     Some(c) => c.to_string(),
                     None => {
-                        let name = r.decode().map_err(|e| err(&e))?;
-                        quick_xml::escape::resolve_predefined_entity(&name)
+                        let name: &str = &r;
+                        quick_xml::escape::resolve_predefined_entity(name)
                             .ok_or_else(|| err(&format!("unknown entity &{name};")))?
                             .to_owned()
                     }
@@ -512,7 +508,7 @@ fn parse(bytes: &[u8], format: &str) -> Result<Element, FxError> {
                 }
             }
             Event::CData(c) => {
-                let s = String::from_utf8(c.into_inner().into_owned()).map_err(|e| err(&e))?;
+                let s = c.into_inner();
                 if let Some(top) = stack.last_mut() {
                     top.text.push_str(&s);
                 }
