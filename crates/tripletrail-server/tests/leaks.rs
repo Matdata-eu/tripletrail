@@ -484,6 +484,12 @@ fn paths() -> Vec<String> {
             "/ds/tiles/facets/Feature?graph=urn:wip",
             "/ds/tiles/facets/Feature?q=label",
             "/ds/tiles/facets/Feature?kind=wip",
+            // The map's feature list and its extent (#447).
+            "/ds/tiles/features?collection=Feature",
+            "/ds/tiles/features?collection=Feature&collection=Secret",
+            "/ds/tiles/features?collection=Feature&bbox=2,2,7,7",
+            "/ds/tiles/features?collection=Feature&graph=urn:wip",
+            "/ds/tiles/features?collection=Feature&kind=wip",
             "/ds/tiles/all/0/0/0.mvt?graph=urn:wip",
             "/ds/tiles/all/0/0/0.mvt?q=hid",
             // The JSON-LD REST API (#143): datasets, records, filters and one record.

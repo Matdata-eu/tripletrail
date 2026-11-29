@@ -226,6 +226,28 @@ impl Index {
         Some(Ok(kept))
     }
 
+    /// Whether it holds the box of every feature with a geometry (#447): a feature then has
+    /// none when [`Index::box_of`] finds none.
+    pub(crate) fn has_boxes(&self) -> bool {
+        self.boxes.is_some()
+    }
+
+    /// The box (CRS84) around the geometries of the feature `iri` (bare), if it has one.
+    pub(crate) fn box_of(&self, iri: &str) -> Option<Rect<f64>> {
+        let i = *self.features.get(iri)?;
+        self.box_at(i)
+    }
+
+    /// The box (CRS84) of the feature at `position`, if it has one.
+    pub(crate) fn box_at(&self, position: u32) -> Option<Rect<f64>> {
+        *self.boxes.as_ref()?.get(position as usize)?
+    }
+
+    /// The IRI of the feature at `position`, bare.
+    pub(crate) fn iri(&self, position: u32) -> &Arc<str> {
+        &self.names[position as usize]
+    }
+
     /// The IRI of the feature at `position`, as SPARQL (`<iri>`).
     pub(crate) fn name(&self, position: u32) -> String {
         format!("<{}>", self.names[position as usize])

@@ -3785,6 +3785,26 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   share a number about once in two classes, so a number can give more than one. The Map page
   asks it for the features under a click and computes the number itself to outline a feature.
   It reads every feature of the class (RINF's sections of line: 21 ms).
+- `/{ds}/tiles/features?collection=A&collection=B` lists the features that the facets' filters
+  keep (#447): it takes every parameter `/{ds}/tiles/facets?collection=…` takes, read the same
+  way, plus `limit` (100 by default, at most 500; more is `400`), `offset` (0 by default) and
+  `lang`. The answer is `{"total", "bbox", "limit", "offset", "features"}`. `features` holds
+  one row per collection a feature is in (a feature of two of the classes is listed under
+  each), the collections in the order named and their features by IRI, with `iri`,
+  `collection`, `class`, `label` (the label the map shows, as `/{ds}/tiles/search` gives it,
+  without what `tts:labelStrip` matches; `null` when it has none), and `lon` and `lat`, the
+  centre (CRS84) of the box around the feature's geometries, for a marker: not a centroid, and
+  `null` for a feature without a geometry. Those are listed unless a filter on the geometry
+  (`bbox`, `area`) keeps them out, so `total` is the sum of the facets' `features` and
+  `unlocated` for the same filters. `bbox` is the CRS84 box around every kept feature with a
+  geometry, not only the page's (`null` when none has one). The kept features of each
+  collection and their boxes are read once for the data version and the filters, and kept
+  (the boxes the warm-up read for the facets, #483, when it read them): the next page then
+  looks up only its labels. The lists kept hold at most 2 million features in all; a
+  collection that keeps more under its filters is not kept, and is read again for each page. The order stays the same for one version of the data; after a
+  write, pages may shift. The list is read on the data as it is, so it is never stale, even
+  when the facets answer `"stale": true` until the map is warmed again. The same access as
+  the facets: a collection the caller cannot see is `404`.
 - `/{ds}/tiles/search?q=…` finds the map's features by name, with the
   [full-text index](full-text-search.md): those with a label holding every word of `q` (the
   last as a prefix, so it works while typing; case and Latin accents aside), labels with the

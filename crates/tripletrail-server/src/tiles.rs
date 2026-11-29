@@ -17,6 +17,8 @@ use tripletrail::geo::parse_wkt_literal;
 use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
 use tripletrail::shapes::Reader;
 
+mod features;
+
 const GEOF: &str = "http://www.opengis.net/def/function/geosparql/";
 const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
 const EPSG3857: &str = "http://www.opengis.net/def/crs/EPSG/0/3857";
@@ -128,7 +130,7 @@ pub(crate) fn cache_bytes(id: u64) -> usize {
                     .sum::<usize>()
         })
         .sum();
-    tiles + unfiltered + labels + crate::facet_index::bytes(id)
+    tiles + unfiltered + labels + features::bytes(id) + crate::facet_index::bytes(id)
 }
 
 /// Bytes a kept tile is counted for besides its own and its layer name's: the rest of its key
@@ -675,6 +677,14 @@ pub(crate) fn route(
             warm_in_background(state, entry);
         }
         let mut reply = Reply::bytes(200, "application/json", counts.to_string().into_bytes());
+        reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+        return Ok(reply);
+    }
+    if rest == ["features"] {
+        let (collections, made_for) = shown()?;
+        let version = made_for.filter(|v| Some(*v) == data_version(state, entry));
+        let list = features::list(entry, &collections, params, timeout, view, version, lang)?;
+        let mut reply = Reply::bytes(200, "application/json", list.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));
         return Ok(reply);
     }
