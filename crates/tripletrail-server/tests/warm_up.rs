@@ -824,7 +824,14 @@ ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ; tts:key "section" ;
 "#;
 
 /// A server on `ttl` with [`SECTION_SHAPES`], warmed.
-fn sections_served(ttl: &str, name: &str) -> (String, tripletrail_server::Handle) {
+fn sections_served(
+    ttl: &str,
+    name: &str,
+) -> (
+    String,
+    tripletrail_server::Handle,
+    tripletrail_testdir::TestDir,
+) {
     let dir = tripletrail_testdir::tempdir(name);
     let engine = Engine::new_tripletrail();
     engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
@@ -848,9 +855,7 @@ fn sections_served(ttl: &str, name: &str) -> (String, tripletrail_server::Handle
         .unwrap();
     let done = handle.warm_map("kg").unwrap();
     assert!(!done.contains("failed"), "{done}");
-    // The server outlives the test's end; so does its folder.
-    std::mem::forget(dir);
-    (base, handle)
+    (base, handle, dir)
 }
 
 #[test]
@@ -874,7 +879,9 @@ fn after_a_write_a_computed_facet_is_brought_up_to_date_as_a_new_one_would_be_ma
             80 + (i * 53) % 100,
         ));
     }
-    let (base, handle) = sections_served(&ttl, "warm-computed-live");
+    let (base, handle, _dir) = sections_served(&ttl, "warm-computed-live");
+    // The cold servers' folders, kept until the test ends.
+    let mut folders = Vec::new();
     let paths = [
         "facets/section?bbox=0.2,0.2,2.8,2.8",
         "facets/section?bbox=1.6,1.6,4.9,4.9",
@@ -904,7 +911,8 @@ fn after_a_write_a_computed_facet_is_brought_up_to_date_as_a_new_one_would_be_ma
             "{what}: {done}"
         );
         cold_count += 1;
-        let (cold, _) = sections_served(data, &format!("warm-computed-cold{cold_count}"));
+        let (cold, _, folder) = sections_served(data, &format!("warm-computed-cold{cold_count}"));
+        folders.push(folder);
         for path in paths {
             let now = get(&base, path);
             assert!(now["stale"].is_null(), "{what}: {now}");
