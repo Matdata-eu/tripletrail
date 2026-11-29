@@ -175,7 +175,12 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   dataset's warm-up at most five minutes in all: the collections left then are made by the
   first request that needs them. The log says `{ds}: map ready: N collections and their facets
   in S s`, or which collections ran out of time, with the facets that failed (a computed facet
-  that times out). After a load, an update or a change of the shapes, it makes the map again
+  that times out). Then, in five more minutes of their own, it counts each named graph's
+  facets as `graph=IRI` asks for them (#478), when the dataset has at most 32 named graphs,
+  and keeps them as the unfiltered ones; the log line ends `, and in each of its N named
+  graphs`, or says how many it had time for. On RINF's eight countries (14 named graphs, 4
+  cores) that took 115 s, and the facets of all 31 collections for one country then answer
+  in 10 to 13 ms instead of 4 to 9 s. After a load, an update or a change of the shapes, it makes the map again
   once the dataset has kept still for 30 s (#258), and logs `{ds}: after a change, map ready:
   …`, so the first visitor after a nightly load does not wait for the facet counts either
   (on RINF's eight countries, 0.13 s instead of 68 s for the facets of all 31 collections).
@@ -3763,7 +3768,10 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   literal in the [full-text index](full-text-search.md) that holds every word (up to 8, the
   last as a prefix; case and Latin accents aside), as `/{ds}/tiles/search` matches them. A
   bad box or graph IRI is `400`. A facet named `bbox`, `graph` or `q` is no longer filtered by
-  that bare name: use `{collection}.{key}`.
+  that bare name: use `{collection}.{key}`. Facet counts under `graph` alone are kept until
+  the next write, as the unfiltered ones are, and the warm-up makes them (above); after a
+  write they are answered `"stale": true` in the same way. Under `graph` alone the other
+  facets count over up to 50,000 kept features by name, instead of 5,000.
 - `datetime` (#37) applies the same way: an instant or `start/end` (`..` for an open end),
   read as the [OGC API's `datetime`](#ogc-api--features), keeps the features whose `tts:time`
   meets it. A collection whose shapes mark no time keeps all of its features; a bad value is
