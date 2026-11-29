@@ -3537,6 +3537,14 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
 - The layers are the collections the `map` reader reads (`?reader=map` on the shapes), as for
   the OGC API but with the map's choices: a collection with `tts:minZoom` is left out of
   tiles below that zoom (generated shapes give 10 from 5,000 instances and 12 from 50,000).
+- `all` takes `collection=ID`, repeated, for a tile of only those layers (in the map's order,
+  as `all` has them), and `allZoom=ID`, repeated, to draw those collections at every zoom,
+  ignoring their `tts:minZoom` in this request (#444). An `allZoom` collection has to be one
+  of those asked for, or any when none are; a name that is no collection, or an `allZoom`
+  outside the ones asked for, is `400` and names it. Layer tiles are cached per collection
+  and are the same whichever layers a request picks, so the two only choose which kept
+  layers make up the answer; without them a tile is the one `all` always gave. A collection
+  drawn far below its `tts:minZoom` can hit the 200,000-feature limit below.
 - Each feature has one geometry (of the first alternative with one, the most detailed, as in
   the items), clipped to the tile
   with a 64-unit buffer in a 4096 extent, and its IRI as the attribute `iri`. Below zoom 14,
