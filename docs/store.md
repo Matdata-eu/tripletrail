@@ -493,7 +493,15 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   namespace already kept wins over a longer one not kept yet; the answers do not. The
   namespaces are held on the heap, with a hash table of them. A piece that may hold such keys is format 6
   (`OXGSDIC6`), or 7 (`OXGSDIC7`) when it may also hold WKT in binary form, so a binary from
-  before refuses it; earlier formats open and grow. `Store::dictionary_usage()` reads every
+  before refuses it; earlier formats open and grow. Since #456 a geometry record names the
+  CRSs of a fixed table (Belgian Lambert 72 and 2008, the UTM zones of Europe, Web Mercator and
+  other national grids) in one byte and any other EPSG CRS by its code in five, instead of its
+  IRI in full (a Lambert 72 point: 18 bytes instead of 65), and the large geometries of the
+  table's CRSs get a saved box as CRS84's do. The pieces that may hold WKT in binary form are
+  then format 8 (`OXGSDIC8`), or 9 (`OXGSDIC9`) with namespaces, and record the highest CRS
+  tag their keys use, so a binary from before refuses them; the geometries files are format 4
+  (`OXGSGEO4`), which older binaries leave, parsing the geometries from their keys again. See
+  [store formats](store-formats.md). `Store::dictionary_usage()` reads every
   key and counts keys and bytes by kind of term (`tripletrail disk-usage`, #152).
 - **Upgrades in place.** A dataset written by a release opens with every later release as it
   is, and is then written in the newer formats. A dataset of a newer `FORMAT` than this build

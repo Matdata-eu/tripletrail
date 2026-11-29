@@ -2634,7 +2634,8 @@ fn wkt_literals_kept_in_binary_form_read_back_exactly() {
     assert!(current(&dir).join("compact-keys").exists());
     // Pieces that may hold compact keys have a magic of their own, which a binary from before
     // them refuses (#428), v5 since their records may be packed (#152); the others keep the
-    // v3 one. Both keep their IRIs' namespaces once (#152), so they are v7 and v6.
+    // v3 one. Both keep their IRIs' namespaces once (#152), so they are v7 and v6; v9 since
+    // the records' CRS tags may be short ones (#456).
     let magics = |d: &Path| -> Vec<Vec<u8>> {
         let mut m: Vec<Vec<u8>> = std::fs::read_dir(current(d))
             .unwrap()
@@ -2649,7 +2650,7 @@ fn wkt_literals_kept_in_binary_form_read_back_exactly() {
     };
     assert_eq!(magics(&plain), [b"OXGSDIC6".to_vec()]);
     assert!(
-        magics(&dir).contains(&b"OXGSDIC7".to_vec()),
+        magics(&dir).contains(&b"OXGSDIC9".to_vec()),
         "{:?}",
         magics(&dir)
     );
@@ -3512,9 +3513,12 @@ fn a_format_4_store_with_compact_keys_opens_and_grows() {
         if !(name.starts_with("dict") && name.ends_with(".bin")) {
             continue;
         }
-        let mut bytes = std::fs::read(e.path()).unwrap();
-        assert_eq!(&bytes[..8], b"OXGSDIC5", "{name}");
-        bytes[..8].copy_from_slice(b"OXGSDIC4");
+        let written = std::fs::read(e.path()).unwrap();
+        // Format 8 (#456): format 5 with the highest CRS tag as a third header field.
+        assert_eq!(&written[..8], b"OXGSDIC8", "{name}");
+        let mut bytes = b"OXGSDIC4".to_vec();
+        bytes.extend_from_slice(&written[8..24]);
+        bytes.extend_from_slice(&written[32..]);
         std::fs::write(e.path(), &bytes).unwrap();
         sums = sums
             .lines()
@@ -4030,4 +4034,125 @@ fn string_ranks_count_in_memory_use() {
     assert!(store.snapshot().warm_string_ranks(1 << 20).is_some());
     // An IRI or a string a rank each, and the order of each kind.
     assert!(store.memory_use().string_ranks >= 200 * 4);
+}
+
+/// Geometries in national CRSs keep short CRS tags (#456): those of the table (Lambert 72) in
+/// one byte, other EPSG CRSs by their code, any other IRI whole. They read back as they were
+/// written after a checkpoint and a reopen, kept as compact keys and as records alike. The
+/// dictionary records the highest tag its compact keys use, and a store whose tags are past
+/// this build's table is refused as newer, not as damaged; a geometries file past it is left
+/// out and its geometries parsed again.
+#[test]
+fn geometries_in_national_crss_keep_short_crs_tags() {
+    let wkt_type = NamedNodeRef::new_unchecked("http://www.opengis.net/ont/geosparql#wktLiteral");
+    let wkt = |v: &str| Literal::new_typed_literal(v, wkt_type);
+    let literals: Vec<Literal> = [
+        "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000.25 170000)",
+        "<http://www.opengis.net/def/crs/EPSG/0/31370> POLYGON((150000 170000, 150100 170000, 150100 170100, 150000 170100, 150000 170000))",
+        "<http://www.opengis.net/def/crs/EPSG/0/25832> LINESTRING(597000.25 6643000.5, 597100 6643100, 597200 6643150, 597300 6643300)",
+        "<http://www.opengis.net/def/crs/EPSG/0/2193> POINT(1570000 5180000)",
+        "<http://www.opengis.net/def/crs/EPSG/0/031370> POINT(1 2)",
+        "<http://example.com/crs/local> POINT(1 2)",
+        "POINT(4.35 50.85)",
+    ]
+    .iter()
+    .map(|t| wkt(t))
+    .collect();
+    let current = |d: &Path| {
+        let n = std::fs::read_to_string(d.join("CURRENT")).unwrap();
+        d.join(format!("checkpoint-{}", n.trim()))
+    };
+    for render_wkt in [true, false] {
+        let dir = temp_dir(if render_wkt {
+            "crs-tags-compact"
+        } else {
+            "crs-tags"
+        });
+        let geometries = {
+            let store = Store::open(&dir).unwrap();
+            store.set_render_wkt(render_wkt).unwrap();
+            for (i, l) in literals.iter().enumerate() {
+                store
+                    .insert(
+                        Quad::new(
+                            oxigraph::model::NamedNode::new_unchecked(format!(
+                                "http://example.com/f{i}"
+                            )),
+                            oxigraph::model::NamedNode::new_unchecked(
+                                "http://www.opengis.net/ont/geosparql#asWKT",
+                            ),
+                            l.clone(),
+                            oxigraph::model::GraphName::DefaultGraph,
+                        )
+                        .as_ref(),
+                    )
+                    .unwrap();
+            }
+            let geometries: Vec<_> = literals
+                .iter()
+                .map(|l| store.geometry(l.as_ref().into()).unwrap())
+                .collect();
+            store.checkpoint().unwrap();
+            geometries
+        };
+        let check = |store: &Store| {
+            for (l, g) in literals.iter().zip(&geometries) {
+                let id = store.term_id(l.as_ref().into()).expect("found by its text");
+                assert_eq!(store.snapshot().term(id).unwrap(), Term::from(l.clone()));
+                let back = store.geometry(l.as_ref().into()).unwrap();
+                assert_eq!(back.crs, g.crs, "{l}");
+                assert_eq!(back.geometry, g.geometry, "{l}");
+            }
+        };
+        check(&Store::open(&dir).unwrap());
+        let cp = current(&dir);
+        let sums_path = cp.join("checksums");
+        let patch = |name: &str, at: usize, value: u64| {
+            let path = cp.join(name);
+            let mut bytes = std::fs::read(&path).unwrap();
+            let at = if at == usize::MAX {
+                bytes.len() - 8
+            } else {
+                at
+            };
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+            std::fs::write(&path, &bytes).unwrap();
+            let sums: String = std::fs::read_to_string(&sums_path)
+                .unwrap()
+                .lines()
+                .map(|line| match line.split(' ').next() {
+                    Some(n) if n == name => {
+                        format!("{name} {} {:08x}\n", bytes.len(), crc32fast::hash(&bytes))
+                    }
+                    _ => format!("{line}\n"),
+                })
+                .collect();
+            std::fs::write(&sums_path, sums).unwrap();
+        };
+        // The geometries file: the highest tag of its records and boxes, last. Past the
+        // table, the file is left out and the geometries are parsed from their text again.
+        let geoms = std::fs::read(cp.join("geoms.bin")).unwrap();
+        assert_eq!(&geoms[..8], b"OXGSGEO4");
+        let tag = u64::from_le_bytes(geoms[geoms.len() - 8..].try_into().unwrap());
+        assert_eq!(tag, 10, "ETRS89 / UTM 32N, the highest of the table's used");
+        patch("geoms.bin", usize::MAX, 99);
+        check(&Store::open(&dir).unwrap());
+        let dict = std::fs::read(cp.join("dict.bin")).unwrap();
+        if !render_wkt {
+            // No compact keys: the dictionary is as before.
+            assert_eq!(&dict[..8], b"OXGSDIC6");
+            continue;
+        }
+        // The dictionary: the highest tag of its compact keys, a third header field.
+        assert_eq!(&dict[..8], b"OXGSDIC9");
+        assert_eq!(u64::from_le_bytes(dict[24..32].try_into().unwrap()), 10);
+        patch("dict.bin", 24, 99);
+        let refused = Store::open(&dir).err().expect("refused");
+        let message = refused.to_string();
+        assert!(
+            matches!(refused, tripletrail_store::StoreError::Unsupported(_))
+                && message.contains("newer TripleTrail (CRS tag 99)"),
+            "{message}"
+        );
+    }
 }

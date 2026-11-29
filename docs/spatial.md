@@ -266,6 +266,11 @@ nearest points in longitude and latitude; on a projected one, the planar distanc
 CRS: CRS84 (default) and EPSG:4326 (axis order handled) are geographic; metric functions on them
 are geodesic for points and lengths, and use a local projection for distance and buffer between
 other geometries. Any other CRS gets planar operations, and mixing CRSs is an error.
+A geometry in one of the common national CRSs (Belgian Lambert 72 and 2008, the ETRS89 and WGS 84
+UTM zones 28N to 38N, Web Mercator, ETRS89-LAEA, RD New, British National Grid, Lambert-93,
+LV95, Austria Lambert, Poland CS92, SWEREF99 TM) is stored with its CRS in one byte, and any
+other EPSG CRS by its code (#456), when the IRI is written `http://www.opengis.net/def/crs/EPSG/0/<n>`.
+Its text is answered as it was loaded either way.
 `geof:transform` converts between CRS84, EPSG:4326, EPSG:3857 (Web Mercator), UTM (EPSG:326zz,
 327zz and ETRS89 258zz), EPSG:3006 (SWEREF99 TM) and EPSG:3035 (ETRS89-LAEA), computed in
 TripleTrail, and 65 national and regional CRSs through `proj4rs` (pure Rust, no PROJ library):

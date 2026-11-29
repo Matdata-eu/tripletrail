@@ -10,6 +10,11 @@
 //! `f64` coordinate pairs (`x y x y ...`), parts and rings nested in order. Decoding reads the
 //! coordinates straight into `geo` structures, with none of the number parsing WKT needs.
 //!
+//! The CRS is one byte for CRS84 (0), EPSG:4326 (1) and the EPSG CRSs of [`CRS_TABLE`] (4 to
+//! 99), five for any other EPSG CRS ([`EPSG_CODE`], 3), and the IRI in full for the rest
+//! ([`OTHER`], 2). Tags 100 to 127 are kept for later. The dictionary and geometry files
+//! record the highest tag they use, so that a build with a shorter table refuses them.
+//!
 //! Only plain 2-D geometries are saved; literals with Z or M ordinates, or 3-D surfaces, are
 //! parsed from their text as before.
 //!
@@ -44,7 +49,95 @@ pub(crate) const TRIANGLE: u8 = 10;
 
 pub(crate) const CRS84: u8 = 0;
 pub(crate) const EPSG4326: u8 = 1;
+/// Another CRS, its IRI written out: a `u32` length, then the IRI.
 pub(crate) const OTHER: u8 = 2;
+/// An EPSG CRS outside [`CRS_TABLE`] (#456): `http://www.opengis.net/def/crs/EPSG/0/<n>`,
+/// with `n` as a `u32`.
+pub(crate) const EPSG_CODE: u8 = 3;
+/// The tag of the first entry of [`CRS_TABLE`].
+const TABLE_FIRST: u8 = 4;
+/// Tags 4 to 99 are [`CRS_TABLE`]'s, 100 to 127 are kept for CRSs a store names itself (not
+/// built: refused on read), and 128 is [`PACKED`].
+const TABLE_END: u8 = 100;
+
+/// The EPSG codes of the CRSs a geometry record names in one byte (#456, decision record
+/// 0007): entry `i` is tag `4 + i`. Part of the store format: entries are only ever added at
+/// the end, never renumbered or removed, so that a store keeps its meaning (the test
+/// `the_crs_table_only_grows` pins them). EPSG:4258 (ETRS89) is not here, as it is read as
+/// EPSG:4326.
+pub(crate) const CRS_TABLE: [u32; 33] = [
+    31370, // Belgian Lambert 72
+    3812,  // Belgian Lambert 2008
+    // ETRS89 / UTM zones 28N to 38N
+    25828, 25829, 25830, 25831, 25832, 25833, 25834, 25835, 25836, 25837, 25838,
+    // WGS 84 / UTM zones 28N to 38N
+    32628, 32629, 32630, 32631, 32632, 32633, 32634, 32635, 32636, 32637, 32638,
+    3857,  // Web Mercator
+    3035,  // ETRS89 / LAEA Europe
+    28992, // Amersfoort / RD New
+    27700, // British National Grid
+    2154,  // RGF93 / Lambert-93
+    2056,  // CH1903+ / LV95
+    31287, // MGI / Austria Lambert
+    2180,  // ETRS89 / Poland CS92
+    3006,  // SWEREF99 TM
+];
+
+/// The highest CRS tag this build reads: a store whose records use a higher one was written
+/// by a newer TripleTrail, with a longer [`CRS_TABLE`].
+pub(crate) const MAX_CRS_TAG: u8 = TABLE_FIRST + CRS_TABLE.len() as u8 - 1;
+const _: () = assert!(MAX_CRS_TAG < TABLE_END);
+
+/// What an EPSG CRS's IRI starts with, before its code.
+const EPSG_PREFIX: &str = "http://www.opengis.net/def/crs/EPSG/0/";
+
+/// The EPSG code of `iri`, when it is exactly `EPSG_PREFIX` and the code in canonical digits
+/// (no sign, no leading zero) that fit a `u32`: any other spelling keeps its IRI, so that the
+/// literal is written back as it was.
+fn epsg_code(iri: &str) -> Option<u32> {
+    let digits = iri.strip_prefix(EPSG_PREFIX)?;
+    let canonical = !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && !digits.starts_with('0');
+    canonical.then(|| digits.parse().ok()).flatten()
+}
+
+/// The tag of a CRS of [`CRS_TABLE`] or of [`EPSG_CODE`], and its code.
+fn tag_of(iri: &str) -> Option<(u8, u32)> {
+    let code = epsg_code(iri)?;
+    let tag = CRS_TABLE
+        .iter()
+        .position(|&c| c == code)
+        .map_or(EPSG_CODE, |i| TABLE_FIRST + i as u8);
+    Some((tag, code))
+}
+
+/// The IRI of the EPSG CRS `code`.
+pub(crate) fn epsg_iri(code: u32) -> String {
+    format!("{EPSG_PREFIX}{code}")
+}
+
+/// The EPSG code of the table tag `tag`, if it is one.
+pub(crate) fn table_code(tag: u8) -> Option<u32> {
+    CRS_TABLE
+        .get(usize::from(tag.checked_sub(TABLE_FIRST)?))
+        .copied()
+}
+
+/// Whether `code` after [`EPSG_CODE`] is one the encoder writes so: not a table entry, nor
+/// one read as EPSG:4326.
+pub(crate) fn valid_code(code: u32) -> bool {
+    code != 4326 && code != 4258 && !CRS_TABLE.contains(&code) && code != 0
+}
+
+/// The CRS tag of `record`, plain or packed, if it has one.
+pub(crate) fn crs_tag(record: &[u8]) -> Option<u8> {
+    if record.first() == Some(&PACKED) {
+        record.get(2).copied()
+    } else {
+        record.first().copied()
+    }
+}
 
 /// Appends the record of `geom` to `out`; `false` (and nothing appended) for a geometry this
 /// form does not hold.
@@ -55,11 +148,18 @@ pub(crate) fn encode(geom: &Geom, out: &mut Vec<u8>) -> bool {
     match &geom.crs {
         Crs::Crs84 => out.push(CRS84),
         Crs::Epsg4326 => out.push(EPSG4326),
-        Crs::Other(iri) => {
-            out.push(OTHER);
-            len(out, iri.len());
-            out.extend_from_slice(iri.as_bytes());
-        }
+        Crs::Other(iri) => match tag_of(iri) {
+            Some((EPSG_CODE, code)) => {
+                out.push(EPSG_CODE);
+                out.extend_from_slice(&code.to_le_bytes());
+            }
+            Some((tag, _)) => out.push(tag),
+            None => {
+                out.push(OTHER);
+                len(out, iri.len());
+                out.extend_from_slice(iri.as_bytes());
+            }
+        },
     }
     geometry(&geom.geometry, out);
     true
@@ -184,8 +284,8 @@ pub(crate) fn bbox(bytes: &[u8]) -> Option<(Crs, Option<[f64; 4]>)> {
 pub(crate) const BOX_MIN: usize = 64;
 
 /// The box saved for `record` (see [`BOX_MIN`]): its CRS tag and its corners, all NaN for an
-/// empty geometry. `None` for a short record, or one in another CRS (whose IRI the record
-/// holds): those are read from the record.
+/// empty geometry. `None` for a short record, or one whose CRS takes more than its tag (an
+/// IRI or an EPSG code outside [`CRS_TABLE`]): those are read from the record.
 pub(crate) fn saved_box(record: &[u8]) -> Option<(u8, [u64; 4])> {
     // A packed record takes about a third of the bytes of the plain one it is read as.
     let min = if record.first() == Some(&PACKED) {
@@ -196,12 +296,11 @@ pub(crate) fn saved_box(record: &[u8]) -> Option<(u8, [u64; 4])> {
     if record.len() <= min {
         return None;
     }
-    let (crs, b) = bbox(record)?;
-    let tag = match crs {
-        Crs::Crs84 => CRS84,
-        Crs::Epsg4326 => EPSG4326,
-        Crs::Other(_) => return None,
-    };
+    let tag = crs_tag(record)?;
+    if tag != CRS84 && tag != EPSG4326 && table_code(tag).is_none() {
+        return None;
+    }
+    let (_, b) = bbox(record)?;
     Some((tag, b.unwrap_or([f64::NAN; 4]).map(f64::to_bits)))
 }
 
@@ -225,7 +324,14 @@ impl Reader<'_> {
                 let n = self.len()?;
                 Crs::Other(String::from_utf8(self.take(n)?.to_vec()).ok()?)
             }
-            _ => return None,
+            EPSG_CODE => {
+                let code = u32::from_le_bytes(self.take(4)?.try_into().ok()?);
+                if !valid_code(code) {
+                    return None;
+                }
+                Crs::Other(epsg_iri(code))
+            }
+            tag => Crs::Other(epsg_iri(table_code(tag)?)),
         })
     }
 
@@ -420,7 +526,7 @@ impl SavedBoxes {
         let crs = match self.tags[i] {
             CRS84 => Crs::Crs84,
             EPSG4326 => Crs::Epsg4326,
-            _ => return None,
+            tag => Crs::Other(epsg_iri(table_code(tag)?)),
         };
         let b = self.corners[i].map(f64::from_bits);
         Some((crs, (!b[0].is_nan()).then_some(b)))
@@ -649,7 +755,17 @@ impl Transcode<'_, '_> {
                 self.r = rest;
                 Some(())
             }
-            _ => None,
+            // The code as it is, in both forms.
+            EPSG_CODE => {
+                let (code, rest) = self.r.split_first_chunk::<4>()?;
+                if !valid_code(u32::from_le_bytes(*code)) {
+                    return None;
+                }
+                self.out.extend_from_slice(code);
+                self.r = rest;
+                Some(())
+            }
+            tag => table_code(tag).map(|_| ()),
         }
     }
 
@@ -861,5 +977,128 @@ mod tests {
         }
         // Z ordinates are not held: the literal is parsed from its text instead.
         assert!(!encode(&parse("POINT Z(1 2 3)"), &mut Vec::new()));
+    }
+
+    /// The table's entries keep their tags (#456, decision record 0007): a store names its
+    /// CRSs by them, so an entry may only ever be added at the end.
+    #[test]
+    fn the_crs_table_only_grows() {
+        let first: [u32; 33] = [
+            31370, 3812, 25828, 25829, 25830, 25831, 25832, 25833, 25834, 25835, 25836, 25837,
+            25838, 32628, 32629, 32630, 32631, 32632, 32633, 32634, 32635, 32636, 32637, 32638,
+            3857, 3035, 28992, 27700, 2154, 2056, 31287, 2180, 3006,
+        ];
+        assert_eq!(CRS_TABLE[..first.len()], first);
+        assert_eq!(table_code(4), Some(31370));
+        assert_eq!(table_code(10), Some(25832));
+        assert_eq!(table_code(MAX_CRS_TAG), CRS_TABLE.last().copied());
+        assert_eq!(table_code(MAX_CRS_TAG + 1), None);
+        let mut sorted = CRS_TABLE.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), CRS_TABLE.len(), "an entry twice");
+        // Read as EPSG:4326, so never chosen.
+        assert!(!CRS_TABLE.contains(&4258) && !CRS_TABLE.contains(&4326));
+    }
+
+    /// Each kind of CRS tag (#456): its first byte, its size, and the same geometry and CRS
+    /// back, plain and packed. Other spellings of an EPSG IRI keep it whole.
+    #[test]
+    fn each_kind_of_crs_tag_round_trips() {
+        let point = "POINT(150000.25 170000)";
+        for (crs, tag, crs_bytes) in [
+            ("", CRS84, 1),
+            ("<http://www.opengis.net/def/crs/OGC/1.3/CRS84> ", CRS84, 1),
+            ("<http://www.opengis.net/def/crs/EPSG/0/4326> ", EPSG4326, 1),
+            ("<http://www.opengis.net/def/crs/EPSG/0/31370> ", 4, 1),
+            (
+                "<http://www.opengis.net/def/crs/EPSG/0/3006> ",
+                MAX_CRS_TAG,
+                1,
+            ),
+            (
+                "<http://www.opengis.net/def/crs/EPSG/0/2193> ",
+                EPSG_CODE,
+                5,
+            ),
+            (
+                "<http://www.opengis.net/def/crs/EPSG/0/4294967295> ",
+                EPSG_CODE,
+                5,
+            ),
+            // Not canonical, or not a u32: the IRI as it is.
+            ("<http://www.opengis.net/def/crs/EPSG/0/031370> ", OTHER, 0),
+            (
+                "<http://www.opengis.net/def/crs/EPSG/0/4294967296> ",
+                OTHER,
+                0,
+            ),
+            ("<http://www.opengis.net/def/crs/EPSG/31370> ", OTHER, 0),
+            ("<http://www.opengis.net/def/crs/EPSG/0/+31370> ", OTHER, 0),
+            ("<http://example.com/crs/local> ", OTHER, 0),
+        ] {
+            let text = format!("{crs}{point}");
+            let g = parse(&text);
+            let mut record = Vec::new();
+            assert!(encode(&g, &mut record), "{text}");
+            assert_eq!(record[0], tag, "{text}");
+            assert_eq!(crs_tag(&record), Some(tag), "{text}");
+            // The point: a type tag and two f64s; an IRI kept whole after its length.
+            let crs_bytes = if tag == OTHER {
+                5 + crs.trim().len() - 2
+            } else {
+                crs_bytes
+            };
+            assert_eq!(record.len(), crs_bytes + 17, "{text}");
+            let back = decode(&record).unwrap();
+            assert_eq!(back.crs, g.crs, "{text}");
+            assert_eq!(back.geometry, g.geometry, "{text}");
+            assert_eq!(bbox(&record).unwrap().0, g.crs, "{text}");
+            let mut packed = Vec::new();
+            assert!(pack(&record, 2, &mut packed), "{text}");
+            assert_eq!(crs_tag(&packed), Some(tag), "{text}");
+            assert_eq!(
+                plain(&packed).unwrap().as_ref(),
+                record.as_slice(),
+                "{text}"
+            );
+        }
+        // A Lambert 72 point: 18 B instead of 65 B.
+        let mut record = Vec::new();
+        encode(
+            &parse("<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000.25 170000)"),
+            &mut record,
+        );
+        assert_eq!(record.len(), 18);
+    }
+
+    /// Tags this build does not know, and codes the encoder never writes after
+    /// [`EPSG_CODE`], read as malformed: the files that hold them say so before (see
+    /// [`MAX_CRS_TAG`]).
+    #[test]
+    fn unknown_crs_tags_are_not_read() {
+        let point = |crs: &[u8]| {
+            let mut r = crs.to_vec();
+            r.push(POINT);
+            r.extend_from_slice(&1f64.to_le_bytes());
+            r.extend_from_slice(&2f64.to_le_bytes());
+            r
+        };
+        assert!(decode(&point(&[MAX_CRS_TAG])).is_some());
+        for crs in [
+            vec![MAX_CRS_TAG + 1],
+            vec![99],
+            vec![100],
+            vec![127],
+            [&[EPSG_CODE][..], &31370u32.to_le_bytes()].concat(),
+            [&[EPSG_CODE][..], &4326u32.to_le_bytes()].concat(),
+            [&[EPSG_CODE][..], &4258u32.to_le_bytes()].concat(),
+            [&[EPSG_CODE][..], &0u32.to_le_bytes()].concat(),
+        ] {
+            let r = point(&crs);
+            assert!(decode(&r).is_none(), "{crs:?}");
+            assert!(bbox(&r).is_none(), "{crs:?}");
+            assert!(!pack(&r, 0, &mut Vec::new()), "{crs:?}");
+        }
     }
 }
