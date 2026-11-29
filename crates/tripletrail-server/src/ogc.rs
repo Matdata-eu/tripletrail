@@ -2013,6 +2013,30 @@ pub(crate) fn run(
     rows_of(&engine, query, view)
 }
 
+/// The rows of `query`, as [`run`] gives them, one at a time to `each` rather than all kept:
+/// for a query of millions of rows, such as a facet's values of every feature (#483).
+pub(crate) fn each_row(
+    entry: &Entry,
+    query: &str,
+    timeout: Option<Duration>,
+    view: &View,
+    mut each: impl FnMut(&[Option<Term>]),
+) -> Result<(), HttpError> {
+    let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
+    let QueryResults::Solutions(rows) = query_in(&engine, query, view)? else {
+        return Err(HttpError(500, "Expected solutions".to_owned()));
+    };
+    let variables: Vec<_> = rows.variables().to_vec();
+    let mut row = Vec::with_capacity(variables.len());
+    for solution in rows {
+        let solution = solution.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
+        row.clear();
+        row.extend(variables.iter().map(|v| solution.get(v).cloned()));
+        each(&row);
+    }
+    Ok(())
+}
+
 /// The rows `query` gives on `engine` (as [`run`]).
 fn rows_of(
     engine: &tripletrail::Engine,

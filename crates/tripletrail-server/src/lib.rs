@@ -43,6 +43,7 @@ pub mod database_sources;
 mod dcat;
 mod describe_view;
 pub mod examples;
+mod facet_index;
 pub mod fuseki_config;
 mod geometry_ways;
 mod id_results;

@@ -128,7 +128,7 @@ pub(crate) fn cache_bytes(id: u64) -> usize {
                     .sum::<usize>()
         })
         .sum();
-    tiles + unfiltered + labels
+    tiles + unfiltered + labels + crate::facet_index::bytes(id)
 }
 
 /// Bytes a kept tile is counted for besides its own and its layer name's: the rest of its key
@@ -296,6 +296,8 @@ pub(crate) struct Warmed {
     /// dataset has, or 0 when it has more than [`WARM_GRAPHS`].
     pub(crate) graphs: usize,
     pub(crate) of_graphs: usize,
+    /// The collections whose facet values were read into memory (#483).
+    pub(crate) indexed: usize,
 }
 
 /// Named graphs a dataset has at most for the warm-up to count the facets of each (#478).
@@ -330,6 +332,7 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
         left: Vec::new(),
         graphs: 0,
         of_graphs: 0,
+        indexed: 0,
     };
     // The boxes of the lines that collections draw between two ends, read in the background
     // while the facets are counted and waited for below: a window's first request would
@@ -397,6 +400,30 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
     graphs.sort_unstable();
     // In a time of their own, after the rest: the first visitor's map comes first.
     let deadline = std::time::Instant::now() + within;
+    // Each collection's facet values in memory (#483), which a box's facets (and a graph's,
+    // below) count in, rather than a query per facet.
+    if let Some(version) = version {
+        let view = View::default();
+        for c in collections.iter() {
+            if crate::facet_index::has(entry, &view, version, &c.id) {
+                continue;
+            }
+            let timeout = || {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                (!left.is_zero()).then(|| limit.map_or(left, |t| t.min(left)))
+            };
+            if timeout().is_none() {
+                break;
+            }
+            match crate::facet_index::make(entry, c, timeout, &view) {
+                Ok(index) => {
+                    crate::facet_index::keep(entry, &view, version, &c.id, index);
+                    out.indexed += 1;
+                }
+                Err(e) => out.failed.push(format!("{} values: {}", c.id, e.1)),
+            }
+        }
+    }
     if graphs.len() <= WARM_GRAPHS {
         out.of_graphs = graphs.len();
         'graphs: for g in &graphs {
@@ -581,26 +608,56 @@ pub(crate) fn route(
         }
         // One deadline for the whole request, not a timeout per collection.
         let deadline = timeout.map(|t| std::time::Instant::now() + t);
+        // The collections on as many threads as tiles use (#483): with their facets counted
+        // in memory, what is left of each is its features' query, 0.1 to 0.3 s for a box.
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let slots: Vec<Mutex<Option<Result<serde_json::Value, HttpError>>>> =
+            chosen.iter().map(|_| Mutex::new(None)).collect();
+        std::thread::scope(|scope| {
+            for _ in 0..chosen.len().clamp(1, PARALLEL) {
+                scope.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(c) = chosen.get(i) else {
+                            break;
+                        };
+                        let result = match deadline {
+                            Some(d) => match d.checked_duration_since(std::time::Instant::now()) {
+                                Some(left) if !left.is_zero() => Ok(Some(left)),
+                                _ => Err(HttpError(503, crate::TIMED_OUT.to_owned())),
+                            },
+                            None => Ok(None),
+                        }
+                        .and_then(|left| {
+                            facet_counts(
+                                entry,
+                                c,
+                                &collections,
+                                params,
+                                left,
+                                view,
+                                version,
+                                stale_for,
+                                false,
+                            )
+                        });
+                        let failed = result.is_err();
+                        *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+                        if failed {
+                            // The others stop at their next collection.
+                            next.store(chosen.len(), std::sync::atomic::Ordering::Relaxed);
+                            break;
+                        }
+                    }
+                });
+            }
+        });
         let mut each = Vec::with_capacity(chosen.len());
-        for c in &chosen {
-            let left = match deadline {
-                Some(d) => match d.checked_duration_since(std::time::Instant::now()) {
-                    Some(left) if !left.is_zero() => Some(left),
-                    _ => return Err(HttpError(503, crate::TIMED_OUT.to_owned())),
-                },
-                None => None,
-            };
-            each.push(facet_counts(
-                entry,
-                c,
-                &collections,
-                params,
-                left,
-                view,
-                version,
-                stale_for,
-                false,
-            )?);
+        for slot in slots {
+            match slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                Some(result) => each.push(result?),
+                None => return Err(HttpError(503, crate::TIMED_OUT.to_owned())),
+            }
         }
         label_values(
             entry,
@@ -1209,6 +1266,10 @@ struct Scope {
     /// No filter but `graph`, if any: counts under it are kept as the unfiltered ones are
     /// (#478).
     graphs_only: bool,
+    /// The `bbox` window (a CRS84 WKT polygon) and its part of `sparql`: a collection's
+    /// [facet index](crate::facet_index) finds the features it meets (#483), and the other
+    /// filters are tested on those only.
+    window: Option<(String, String)>,
 }
 
 /// The parameters of [`scope_filter`], which a facet of the same key takes only as
@@ -1246,6 +1307,7 @@ fn scope_filter(
     let mut out_located = false;
     // Any filter besides `graph`.
     let mut other = false;
+    let mut bbox_window = None;
     let mut sign = |part: String| {
         if !out.signature.is_empty() {
             out.signature.push('&');
@@ -1259,11 +1321,13 @@ fn scope_filter(
         // The test beside each way, where the spatial index answers it (#436): after their
         // union it was made on every geometry of the store.
         let meets = format!("FILTER(<{GEOF}sfIntersects>(?scopeW, \"{window}\"^^<{WKT}>))");
-        sparql.push_str(&format!(
+        let part = format!(
             " {{ SELECT DISTINCT ?f WHERE {{ {} }} }}",
             ways.filtered("?f", "?scopeW", &meets),
-        ));
+        );
+        sparql.push_str(&part);
         sign(format!("bbox={window}"));
+        bbox_window = Some((window, part));
         out_located = true;
         other = true;
     }
@@ -1340,6 +1404,7 @@ fn scope_filter(
     out.sparql = sparql;
     out.located = out_located;
     out.graphs_only = !other;
+    out.window = bbox_window;
     Ok(out)
 }
 
@@ -1676,20 +1741,67 @@ fn facet_counts(
     } else {
         KEPT_NAMED
     };
-    let kept: Option<Vec<String>> = if all.sparql.is_empty() {
+    // With the collection's facet values in memory (#483), the facets not filtered count over
+    // the kept features there, however many: then they are all read.
+    let index = version.and_then(|v| crate::facet_index::of(entry, view, v, &collection.id));
+    let read_up_to = if index.is_some() {
+        KEPT_INDEXED
+    } else {
+        named_up_to
+    };
+    // A window's features found from their boxes in the index (#483): its query took 0.2 to
+    // 0.4 s a collection on RINF's Norway, a geometry test per way. The other filters (a
+    // graph, the facets') are then tested on those features only.
+    let windowed: Option<Vec<u32>> = match (&index, &scope.window) {
+        (Some(index), Some((window, part))) => {
+            match index
+                .in_window(entry, window, &collection.geometry, timeout, view)
+                .transpose()?
+            {
+                Some(met) if all.sparql.len() == part.len() => Some(met),
+                Some(met) if met.is_empty() => Some(met),
+                Some(met) if met.len() <= KEPT_INDEXED_WINDOW => {
+                    let names: Vec<String> = met.iter().map(|&i| index.name(i)).collect();
+                    let rows = run(
+                        entry,
+                        &format!(
+                            "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} ?f a <{class}> .{} }}",
+                            names.join(" "),
+                            all.sparql.replacen(part.as_str(), "", 1)
+                        ),
+                        capped(timeout, all.computed),
+                        view,
+                    )?;
+                    let kept: Vec<&str> = rows
+                        .iter()
+                        .filter_map(|r| match r.first() {
+                            Some(Some(Term::NamedNode(n))) => Some(n.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    Some(index.positions(kept))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let all_kept: Option<Vec<String>> = if all.sparql.is_empty() {
         None
+    } else if let (Some(index), Some(windowed)) = (&index, &windowed) {
+        Some(windowed.iter().map(|&i| index.name(i)).collect())
     } else {
         let rows = run(
             entry,
             &format!(
                 "SELECT DISTINCT ?f WHERE {{ ?f a <{class}> .{}{drawn} }} LIMIT {}",
                 all.sparql,
-                named_up_to + 1
+                read_up_to + 1
             ),
             capped(timeout, all.computed),
             view,
         )?;
-        (rows.len() <= named_up_to)
+        (rows.len() <= read_up_to)
             .then(|| {
                 rows.iter()
                     .map(|r| match r.first() {
@@ -1700,11 +1812,18 @@ fn facet_counts(
             })
             .flatten()
     };
-    let features = match &kept {
+    let positions: Option<Vec<u32>> = windowed.or_else(|| {
+        index
+            .as_ref()
+            .zip(all_kept.as_ref())
+            .map(|(index, kept)| index.positions(kept.iter().map(String::as_str)))
+    });
+    let features = match &all_kept {
         _ if all.sparql.is_empty() => drawable,
         Some(kept) => kept.len() as u64,
         None => count(&all, &drawn)?,
     };
+    let kept: Option<Vec<String>> = all_kept.filter(|k| k.len() <= named_up_to);
     // The features without a geometry under the same filters (#445): the map draws none of
     // them, but a list shows them. A filter on the geometry keeps none, and says so with null.
     // Under other filters, one more count, on its own thread beside the facets' queries.
@@ -1799,6 +1918,41 @@ fn facet_counts(
             }
             return Ok(out);
         }
+        // Counted in the collection's facet index (#483), over the features the filters keep,
+        // when no filter of its own leaves out others.
+        if other.signature == all.signature
+            && all.color_key.as_deref() != Some(facet.key.as_str())
+            && let (Some(index), Some(positions)) = (&index, &positions)
+        {
+            if facet.range {
+                if let Some(span) = index.span(&facet.key, positions) {
+                    let mut out = json!({
+                        "key": facet.key,
+                        "title": facet.title,
+                        "range": true,
+                        "min": span.min,
+                        "max": span.max,
+                        "count": span.count,
+                    });
+                    if let Some(unit) = &facet.unit {
+                        out["unit"] = unit.clone().into();
+                    }
+                    if let Some(n) = facet.color_by {
+                        out["colorBy"] = n.into();
+                    }
+                    if !facet.classes.is_empty() {
+                        out["classes"] = facet
+                            .classes
+                            .iter()
+                            .map(|(up_to, label)| json!({ "upTo": up_to, "label": label }))
+                            .collect();
+                    }
+                    return Ok(out);
+                }
+            } else if let Some(counted) = index.values(&facet.key, positions, FACET_VALUES + 1) {
+                return Ok(values_out(facet, &counted.values));
+            }
+        }
         let facet_where = match &kept_values {
             Some(values) if over_kept => facet_last(facet, values, ""),
             _ => facet_last(facet, &other.sparql, &drawn),
@@ -1870,30 +2024,14 @@ fn facet_counts(
             FACET_VALUES + 1,
         );
         let rows = run(&query)?;
-        let more = rows.len() > FACET_VALUES;
-        let values: Vec<serde_json::Value> = rows
-            .iter()
-            .take(FACET_VALUES)
-            .filter_map(|r| {
-                let value = match r[0].as_ref()? {
-                    Term::NamedNode(n) => n.as_str().to_owned(),
-                    Term::Literal(l) => l.value().to_owned(),
-                    _ => return None,
-                };
-                // Labelled for the reader's language by `label_values` (#260).
-                Some(json!({ "value": value, "label": null, "count": number(&r[1]) }))
+        let counted: Vec<(Option<Term>, u64)> = rows
+            .into_iter()
+            .map(|mut r| {
+                let n = number(&r[1]);
+                (r.swap_remove(0), n)
             })
             .collect();
-        let mut out = json!({
-            "key": facet.key,
-            "title": facet.title,
-            "values": values,
-            "more": more,
-        });
-        if let Some(n) = facet.color_by {
-            out["colorBy"] = n.into();
-        }
-        Ok(out)
+        Ok(values_out(facet, &counted))
     };
     // A query per facet, on as many threads as tiles use: a collection of RINF's running
     // tracks has over 40 facets.
@@ -1999,6 +2137,35 @@ fn facet_counts(
 /// class (#256: an ERTMS check over all 40,000 running tracks for the 1,258 of one country
 /// above a speed). A computed facet's variables are its own (renamed by `inline_select`), and
 /// `drawn` names only `?f`, so the order changes no answer.
+/// A values facet's answer from its most frequent values and their counts, the first
+/// [`FACET_VALUES`] of them and `more` when there are others.
+fn values_out(facet: &Facet, counted: &[(Option<Term>, u64)]) -> serde_json::Value {
+    use serde_json::json;
+    let values: Vec<serde_json::Value> = counted
+        .iter()
+        .take(FACET_VALUES)
+        .filter_map(|(v, n)| {
+            let value = match v.as_ref()? {
+                Term::NamedNode(n) => n.as_str().to_owned(),
+                Term::Literal(l) => l.value().to_owned(),
+                _ => return None,
+            };
+            // Labelled for the reader's language by `label_values` (#260).
+            Some(json!({ "value": value, "label": null, "count": n }))
+        })
+        .collect();
+    let mut out = json!({
+        "key": facet.key,
+        "title": facet.title,
+        "values": values,
+        "more": counted.len() > FACET_VALUES,
+    });
+    if let Some(n) = facet.color_by {
+        out["colorBy"] = n.into();
+    }
+    out
+}
+
 fn facet_last(facet: &Facet, filters: &str, drawn: &str) -> String {
     format!("{filters}{drawn}{}", facet.bind("?f", "?v"))
 }
@@ -2517,6 +2684,11 @@ const UNDRAWN_NAMED: usize = 1000;
 /// Most features kept by a request's filters that its facet queries name, rather than test
 /// the filters again (#257).
 const KEPT_NAMED: usize = 5000;
+/// Most kept features read to count the facets in a collection's [facet
+/// index](crate::facet_index) (#483).
+const KEPT_INDEXED: usize = 1_000_000;
+/// Most features in a window that the other filters are tested on by name (#483).
+const KEPT_INDEXED_WINDOW: usize = 50_000;
 /// [`KEPT_NAMED`] when the only filter is `graph` (#478).
 const KEPT_NAMED_IN_GRAPHS: usize = 50_000;
 
