@@ -213,6 +213,13 @@ fn index_follows_updates() {
     assert_eq!(e.spatial_index().unwrap().stats().skipped, 1);
     e.update(&format!("{PREFIXES} INSERT DATA {{ ex:new geo:hasGeometry [ geo:asWKT \"POINT(10.05 60.02)\"^^geo:wktLiteral ] }}")).unwrap();
     assert_eq!(check(&e, &q, true), before + 1);
+    // The index keeps what the same test against the same area passed (#436), until a write.
+    assert_eq!(check(&e, &q, true), before + 1);
+    e.update(&format!(
+        "{PREFIXES} DELETE WHERE {{ ex:p3_4 geo:hasGeometry ?g . ?g geo:asWKT ?w }}"
+    ))
+    .unwrap();
+    assert_eq!(check(&e, &q, true), before);
 }
 
 /// Zones (3 x 3 squares of 0.02°) and 20 x 20 points, plus a feature with a default geometry

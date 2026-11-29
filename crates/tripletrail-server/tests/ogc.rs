@@ -3639,7 +3639,7 @@ fn a_feature_takes_its_own_geometry_before_its_parents() {
     engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
     let server = Server::bind(
         "127.0.0.1:0",
-        vec![("kg".to_owned(), engine)],
+        vec![("kg".to_owned(), engine.clone())],
         Options {
             threads: 4,
             admin_token: Some("t".to_owned()),
@@ -3699,6 +3699,17 @@ fn a_feature_takes_its_own_geometry_before_its_parents() {
         .find(|f| f["id"].as_str().is_some_and(|id| id.ends_with("t1")))
         .unwrap();
     assert_eq!(t1["geometry"]["type"], "GeometryCollection", "{t1}");
+    // The facets of a box (#436) count a feature with a geometry in it on any alternative, as
+    // filters do: both near t1's own line, both on the section's far from it, none away from
+    // both. The box is tested beside each alternative, so that the spatial index answers it
+    // rather than a test of every geometry in the store after their union.
+    let features = |bbox: &str| {
+        get(&format!("{base}/kg/tiles/facets/track?bbox={bbox}")).2["features"].clone()
+    };
+    assert_eq!(features("1.2,1.2,1.4,1.4"), 2);
+    assert_eq!(engine.last_spatial_stats().filters, 2);
+    assert_eq!(features("39,36,41,37"), 2);
+    assert_eq!(features("-10,-10,-9,-9"), 0);
 }
 
 /// The items' properties (#356): by default the collection's facets, each IRI value as its

@@ -1703,22 +1703,31 @@ impl<'a> Rewriter<'a> {
         let envelope = plan.margin.envelope(&geom)?;
         let index = self.index()?;
         let start = Instant::now();
-        let candidates: Vec<_> = index.candidates(&geom.crs, envelope).collect();
-        let threads = tripletrail_store::par::cores();
         let ctx = self.ctx;
-        let found: Vec<Literal> = sweep::par_map(&candidates, threads, 256, |e| {
-            (!ctx.cancelled() && plan.accepts_one(index.geom(e))).then(|| index.literal(e).clone())
-        })
-        .into_iter()
-        .flatten()
-        .collect();
+        // The test as the FILTER has it (its function, argument order and extras), and the
+        // constant: the same key, the same geometries.
+        let key = format!("{}\n{}", plan.conjunct, constant);
+        let found = index.tested(key, || {
+            let candidates: Vec<_> = index.candidates(&geom.crs, envelope).collect();
+            let threads = tripletrail_store::par::cores();
+            let found: Vec<_> = sweep::par_map(&candidates, threads, 256, |e| {
+                (!ctx.cancelled() && plan.accepts_one(index.geom(e))).then_some(*e)
+            })
+            .into_iter()
+            .flatten()
+            .collect();
+            (!ctx.cancelled()).then_some(found)
+        });
         self.stats.lookup += start.elapsed();
-        if ctx.cancelled() {
-            return None;
-        }
+        let found = found?;
         self.stats.filters += 1;
         self.stats.candidates += found.len();
-        Some(found)
+        Some(
+            found
+                .iter()
+                .map(|&slot| index.slot_literal(slot).clone())
+                .collect(),
+        )
     }
 
     /// The geometries a join side can take: from a constant test of the same FILTER, or by
