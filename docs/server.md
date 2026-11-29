@@ -117,7 +117,7 @@ how that request runs (#238). Other engines read them as comments.
 |---|---|
 | `#pragma tt.optimizer off` (or `tt.join-order fixed`) | Join the patterns in the written order: no join reordering, and no planning of `EXISTS` patterns. |
 | `#pragma tt.spatial-rewrite off` | Evaluate GeoSPARQL filters and joins as written, without the spatial index. |
-| `#pragma tt.range-rewrite off` | Evaluate numeric range `FILTER`s without the range index. |
+| `#pragma tt.range-rewrite off` | Evaluate numeric, date and date-time range `FILTER`s without the range index. |
 | `#pragma tt.id-rewrites off` | Evaluate counts and rows without the shortcuts on term ids. These shortcuts order their own joins, so a `COUNT` keeps its order under `tt.optimizer off` unless this hint is given too. |
 | `#pragma tt.result-cache off` | The result cache neither answers nor keeps the query. |
 | `#pragma tt.executor ids` (or `spareval`) | Which executor answers the query, over `--executor`: `ids` answers a `SELECT` or `CONSTRUCT` whose pattern runs on term ids straight from the id tables; `spareval` hands it to the evaluator. `/{ds}/explain` says which one did under `executor`. |
@@ -1529,6 +1529,22 @@ does).
   at start. With `--auth-config`, every name is answered.
 - Set `--timeout` so a single query cannot hold a worker for long; queries, updates, routing
   functions and long geo functions stop at the deadline with a 503.
+- Every answer carries `X-Content-Type-Options: nosniff`. Every HTML page carries
+  `Referrer-Policy: same-origin` and a `Content-Security-Policy`, so a value from the data
+  never runs as script on the server's origin, even if a page's escaping slipped. This covers
+  the describe, Linked Data and OGC API pages and the update's answer. The policy allows script
+  only from the server itself and never inline. It allows styles inline, images from anywhere
+  (pictures the data links to), the describe map's tiles from the `--map-tiles` host, and
+  MapLibre's workers from `blob:`:
+
+  ```text
+  default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src * data: blob:;
+  connect-src 'self' https://*.tile.example.org; worker-src 'self' blob:; object-src 'none';
+  frame-ancestors 'self'; base-uri 'self'; form-action 'self'
+  ```
+
+  The web UI, REST API and GraphQL pages keep their own policies. A link on a page built from
+  data is a link only for an `http` or `https` IRI.
 
 ## Authentication
 
@@ -3521,6 +3537,14 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
 - The layers are the collections the `map` reader reads (`?reader=map` on the shapes), as for
   the OGC API but with the map's choices: a collection with `tts:minZoom` is left out of
   tiles below that zoom (generated shapes give 10 from 5,000 instances and 12 from 50,000).
+- `all` takes `collection=ID`, repeated, for a tile of only those layers (in the map's order,
+  as `all` has them), and `allZoom=ID`, repeated, to draw those collections at every zoom,
+  ignoring their `tts:minZoom` in this request (#444). An `allZoom` collection has to be one
+  of those asked for, or any when none are; a name that is no collection, or an `allZoom`
+  outside the ones asked for, is `400` and names it. Layer tiles are cached per collection
+  and are the same whichever layers a request picks, so the two only choose which kept
+  layers make up the answer; without them a tile is the one `all` always gave. A collection
+  drawn far below its `tts:minZoom` can hit the 200,000-feature limit below.
 - Each feature has one geometry (of the first alternative with one, the most detailed, as in
   the items), clipped to the tile
   with a 64-unit buffer in a 4096 extent, and its IRI as the attribute `iri`. Below zoom 14,
