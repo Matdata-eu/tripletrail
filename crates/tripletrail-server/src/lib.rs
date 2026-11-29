@@ -4602,10 +4602,16 @@ fn graph_store_rows(
 }
 
 /// Graph Store uploads of at most this many quads are written as one transaction, which keeps
-/// the spatial index and cached counts (#702) and writes only the quads that change, so the
-/// map's facet index is brought up to date from them (#508: a country of RINF is 676,000
-/// quads); larger ones are bulk-loaded.
-const SMALL_UPLOAD: usize = 1_000_000;
+/// the spatial index and cached counts (#702); larger ones are bulk-loaded.
+const SMALL_UPLOAD: usize = 100_000;
+
+/// A `PUT` of at most this many quads that replaces a graph holding quads on the tripletrail
+/// store is one transaction too: it writes only the quads that change, so the map's facet
+/// index is brought up to date from them (#508: one country of RINF is 676,000 quads; with
+/// one triple more, 2.4 s instead of 3.3 s, holding 828 MB at its peak instead of 616 MB).
+/// Into a new graph, a bulk load is quicker and holds less (676,000 quads: 1.7 s and 355 MB
+/// at its peak, against 2.3 s and 557 MB as one transaction).
+const SMALL_REPLACE: usize = 1_000_000;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn graph_store(
@@ -4755,6 +4761,20 @@ pub(crate) fn graph_store(
                 Some(g) => !exists(g)?,
                 None => false,
             };
+            let small_up_to = match &target {
+                Some(g)
+                    if replace
+                        && !created
+                        && matches!(store, tripletrail::store::Dataset::TripleTrail(_))
+                        && store
+                            .quads_for_pattern(None, None, None, Some(g.as_ref()))
+                            .next()
+                            .is_some() =>
+                {
+                    SMALL_REPLACE
+                }
+                _ => SMALL_UPLOAD,
+            };
             let parser = |format: RdfFormat| -> Result<RdfParser, HttpError> {
                 let mut parser = RdfParser::from_format(format);
                 if let Some(GraphName::NamedNode(n)) = &target {
@@ -4785,7 +4805,7 @@ pub(crate) fn graph_store(
                         ));
                     }
                     if let Some(quads) = &mut small {
-                        if quads.len() < SMALL_UPLOAD {
+                        if quads.len() < small_up_to {
                             quads.push(quad);
                         } else {
                             small = None;

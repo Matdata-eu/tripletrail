@@ -3508,7 +3508,7 @@ fn changes_are_written_to_the_audit_log() {
     );
     // A large upload is a bulk load, and so is a dataset made from a file: what they wrote is
     // not counted, which the line says.
-    let big: String = (0..1_000_001)
+    let big: String = (0..100_001)
         .map(|i| format!("<urn:s{i}> <urn:p> <urn:o> .\n"))
         .collect();
     let put = ureq::put(&format!("{base}/kg/data?graph=urn:big"))
