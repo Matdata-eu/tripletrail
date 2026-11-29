@@ -217,8 +217,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   is, and the facets they do not narrow are counted over the features they keep in that index
   (#559), with `"stale": true`: a feature the write added is in `features`, but not yet in
   those facets' counts. On RINF's eight countries after a `PUT` of one country's graph, the
-  facets of `running-track` filtered by a country took 8.2 s before this, against 0.4 to 0.8 s
-  once warm. The warm-up after a write first brings each index up to date from the one before
+  facets of `running-track` filtered by a country take 2.8 s instead of 8.3 s (0.4 s once
+  warm): what is left is the filter's own query on the new data, beside the warm-up. The warm-up after a write first brings each index up to date from the one before
   it (#508), before it makes the collections again: it re-reads only the features whose facet
   or geometry paths reach a subject or object of a quad the writes since added or removed
   (the store remembers those of its last 64 commits of up to 65,536 quads each), and a
@@ -3841,9 +3841,8 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   write, pages may shift. The kept features are read on the data as it is; after a write and
   until the map is warmed again, their boxes come from the facet index of the data before it,
   and only the features added since have their geometries read (#559), so the answer has
-  `"stale": true` (a box filter keeps features by those boxes too), and is not kept. Reading
-  every feature's geometry for the first page took 16.7 s for all of RINF's collections,
-  against 0.4 s once warm. The same access as
+  `"stale": true` (a box filter keeps features by those boxes too), and is not kept. The first
+  page for all of RINF's collections then takes 0.74 s instead of 15.1 s (0.5 s once warm). The same access as
   the facets: a collection the caller cannot see is `404`.
 - `/{ds}/tiles/search?q=…` finds the map's features by name, with the
   [full-text index](full-text-search.md): those with a label holding every word of `q` (the
