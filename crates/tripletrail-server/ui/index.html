@@ -53,6 +53,10 @@
     <a href="/$/ui/tasks" data-route data-page="tasks">Tasks &amp; backups</a>
     <a href="/$/ui/server" data-route data-page="server">Server</a>
   </nav>
+  <div class="tabs-more" id="tabs-more" hidden>
+    <button type="button" class="tabs-more-btn" id="tabs-more-btn" aria-haspopup="true" aria-expanded="false" aria-controls="tabs-more-list"><span>More</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+    <nav class="tabs-more-list" id="tabs-more-list" aria-label="More pages" hidden></nav>
+  </div>
   <div class="top-search" id="top-search" role="search" hidden>
     <svg class="top-search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
     <input type="search" placeholder="Search by name  /" aria-label="Search resources by name" autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="top-search-list">
