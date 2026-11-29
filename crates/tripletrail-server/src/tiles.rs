@@ -1024,8 +1024,15 @@ pub(crate) fn labels_of(
         && !iris.is_empty()
     {
         let mut kept = LABELLED.lock().unwrap_or_else(|e| e.into_inner());
-        // The dataset's older data versions are labelled no more.
-        kept.retain(|k, _| k.0 != key.0 || k.2 == key.2);
+        // Of the dataset's other data versions only the newest stays: after a write the
+        // facets are answered stale, with the counts and labels of the version before, until
+        // the warm-up has made them again for the new one (#540).
+        let other = kept
+            .keys()
+            .filter(|k| k.0 == key.0 && k.2 != key.2)
+            .map(|k| k.2)
+            .max();
+        kept.retain(|k, _| k.0 != key.0 || k.2 == key.2 || Some(k.2) == other);
         if kept.len() >= LABELLED_KEPT {
             kept.clear();
         }
