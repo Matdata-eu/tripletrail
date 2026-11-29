@@ -1,3 +1,4 @@
+{{- include "tripletrail.checkOpen" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -68,6 +69,10 @@ spec:
             {{- end }}
             {{- if .Values.readOnly }}
             - name: TRIPLETRAIL_READ_ONLY
+              value: "true"
+            {{- end }}
+            {{- if .Values.open }}
+            - name: TRIPLETRAIL_OPEN
               value: "true"
             {{- end }}
             {{- include "tripletrail.tokenEnv" (list .Values.adminToken "TRIPLETRAIL_ADMIN_TOKEN" .) | nindent 12 }}

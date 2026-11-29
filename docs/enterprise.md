@@ -24,8 +24,10 @@ in a private repository, which builds this repository's code with that crate add
 features.
 
 The enterprise image is public: anyone can pull it, with no account or token.
-`docker run ghcr.io/matdata-eu/tripletrail-enterprise` starts a server that checks its licence
-at start (below). Without a licence that covers them, the enterprise features stay off and the
+`docker run -e TRIPLETRAIL_UPDATE_TOKEN=… -e TRIPLETRAIL_ADMIN_TOKEN=…
+ghcr.io/matdata-eu/tripletrail-enterprise` starts a server that checks its licence at start
+(below); like the open image, it needs both tokens or `--auth-config` (single sign-on included)
+to start on its open port. Without a licence that covers them, the enterprise features stay off and the
 server works as the open edition, with the reason in the log.
 
 ## The licence key

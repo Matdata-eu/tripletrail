@@ -441,6 +441,40 @@ impl Default for Options {
     }
 }
 
+/// The changes a server without credentials lets anyone make (#401): see
+/// [`Server::open_for_changes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenFor {
+    /// Writes (updates and uploads): no `--update-token`.
+    Writes,
+    /// Admin changes (datasets, backups, limits): no `--admin-token`.
+    Admin,
+    /// Both.
+    Both,
+}
+
+impl OpenFor {
+    /// Open for changes without `--auth-config` (which identifies every caller), with the
+    /// update token (`update`) or the admin token (`admin`) missing.
+    pub fn of(auth: bool, update: bool, admin: bool) -> Option<Self> {
+        match (auth, update, admin) {
+            (true, _, _) | (false, true, true) => None,
+            (false, false, true) => Some(Self::Writes),
+            (false, true, false) => Some(Self::Admin),
+            (false, false, false) => Some(Self::Both),
+        }
+    }
+
+    /// What is open, as messages say it.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Writes => "writes (no --update-token)",
+            Self::Admin => "admin changes (no --admin-token)",
+            Self::Both => "writes and admin changes (no --update-token and no --admin-token)",
+        }
+    }
+}
+
 /// An HTTP server over named engines.
 pub struct Server {
     http: Arc<tiny_http::Server>,
@@ -907,6 +941,17 @@ impl Server {
     /// Whether callers are identified (`--auth-config`): without it, reads are open.
     pub fn has_auth(&self) -> bool {
         self.state.auth.is_some()
+    }
+
+    /// What anyone who reaches the server may change without credentials (#401, decision
+    /// record 0004): `None` with `--auth-config` or both tokens. The one place that works it
+    /// out, from the server's start-up settings, which do not change while it runs.
+    pub fn open_for_changes(&self) -> Option<OpenFor> {
+        OpenFor::of(
+            self.has_auth(),
+            self.state.options.update_token.is_some(),
+            self.state.options.admin_token.is_some(),
+        )
     }
 
     /// Whether users sign in with passwords (HTTP Basic, #825).
@@ -4836,6 +4881,20 @@ pub(crate) fn http_config() -> ureq3::config::ConfigBuilder<ureq3::typestate::Ag
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Open for changes unless every caller is identified or both tokens are set (#401).
+    #[test]
+    fn a_server_is_open_for_what_no_token_guards() {
+        assert_eq!(OpenFor::of(false, false, false), Some(OpenFor::Both));
+        assert_eq!(OpenFor::of(false, true, false), Some(OpenFor::Admin));
+        assert_eq!(OpenFor::of(false, false, true), Some(OpenFor::Writes));
+        assert_eq!(OpenFor::of(false, true, true), None);
+        for update in [false, true] {
+            for admin in [false, true] {
+                assert_eq!(OpenFor::of(true, update, admin), None);
+            }
+        }
+    }
 
     /// A header tiny_http refuses is left out instead of panicking the worker (#400).
     #[test]

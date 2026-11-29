@@ -580,7 +580,9 @@ reject but not propose or approve, and no change is accepted while viewing as so
 ## Before you open the port
 
 - Bind to the network only when access control is on: `--bind 0.0.0.0:7878` listens on every
-  interface (the Docker image does).
+  interface (the Docker image does). The server refuses to start there with writes or admin
+  calls open; with both tokens and no `--auth-config` it starts with the note
+  `reads are public; use --auth-config to limit who may read`.
 - Serve HTTPS, from a reverse proxy or with `--tls-cert` and `--tls-key`, so keys do not cross
   the network in clear text.
 - Set `--cors https://your.app` rather than `--cors` alone.

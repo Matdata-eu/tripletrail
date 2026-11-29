@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1.7
-# The tripletrail server: `docker run -p 7878:7878 -v tripletrail-data:/data ghcr.io/matdata-eu/tripletrail`
+# The tripletrail server: `docker run -p 7878:7878 -v tripletrail-data:/data
+# -e TRIPLETRAIL_UPDATE_TOKEN=… -e TRIPLETRAIL_ADMIN_TOKEN=… ghcr.io/matdata-eu/tripletrail`
+# (it listens on every interface, so it starts only when changes need a token, #401),
 # then open http://localhost:7878/ for the web UI. Configure with TRIPLETRAIL_* environment
 # variables (see `tripletrail serve --help`).
 #

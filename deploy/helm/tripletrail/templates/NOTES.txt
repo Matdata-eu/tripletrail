@@ -11,10 +11,5 @@ TripleTrail is starting as {{ include "tripletrail.fullname" . }}.
 {{- range .Values.datasets }}
   SPARQL endpoint for {{ . }}: /{{ . }}/sparql
 {{- end }}
-{{- if not (or .Values.adminToken.value .Values.adminToken.existingSecret .Values.authConfig.enabled) }}
-
-WARNING: no admin token and no auth config: anyone who reaches the server can create,
-detach and back up datasets. Set adminToken or authConfig.
-{{- end }}
 
 Check it with: helm test {{ .Release.Name }}
