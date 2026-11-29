@@ -4817,3 +4817,20 @@ pub(crate) fn http_config() -> ureq3::config::ConfigBuilder<ureq3::typestate::Ag
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
         .max_redirects(5)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A header tiny_http refuses is left out instead of panicking the worker (#400).
+    #[test]
+    fn a_header_value_outside_ascii_is_left_out() {
+        assert!(header("Location", "/ds/describe?iri=http://example.org/a").is_some());
+        assert!(header("Location", "http://example.org/Liège").is_none());
+    }
+
+    #[test]
+    fn json_strings_are_quoted_and_escaped() {
+        assert_eq!(json_string("a \"b\"\n"), r#""a \"b\"\n""#);
+    }
+}

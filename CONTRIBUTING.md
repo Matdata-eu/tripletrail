@@ -33,6 +33,12 @@ approach; to work on an open issue, say so in a comment on it.
   `LICENSE`, `NOTICE`) skips the `test`, `audit` and `licenses` jobs, which still count as
   passed for the merge; any other file runs them all (`.github/scripts/code-changed.sh`).
 
+  `tripletrail-server` denies `unwrap`, `expect` and `panic!` outside tests (#400): return an
+  error instead (`crate::internal` for a 500 that should not happen). Where one truly cannot
+  fail, allow it on that statement with a reason:
+  `#[allow(clippy::expect_used, reason = "writing to a Vec cannot fail")]`. Tests may use them
+  (`clippy.toml`).
+
   A change to the REST API or OGC API Features also passes `.github/scripts/lint-openapi.sh target/debug/tripletrail`
   (after `cargo build -p tripletrail-server`; needs Node.js): Spectral's OpenAPI rules on the
   definitions it makes, with no warning.
