@@ -161,6 +161,39 @@ fn distances_match_full_scan() {
 }
 
 #[test]
+fn distances_in_a_feet_crs_are_metres() {
+    // EPSG:2263 is in US survey feet: points 100 ft (30.48 m) apart (#529).
+    let ny = "<http://www.opengis.net/def/crs/EPSG/0/2263>";
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..20 {
+        for j in 0..20 {
+            ttl += &format!(
+                "ex:f{i}_{j} geo:hasGeometry [ geo:asWKT \"{ny} POINT({} {})\"^^geo:wktLiteral ] .\n",
+                985_000 + i * 100,
+                200_000 + j * 100,
+            );
+        }
+    }
+    let e = Engine::new().unwrap();
+    e.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let c = format!(r#""{ny} POINT(986000 201000)"^^geo:wktLiteral"#);
+    // 50 m is 164 ft: the centre, 4 neighbours at 100 ft and 4 diagonals at 141 ft.
+    for filter in [
+        format!("geof:distance(?w, {c}, uom:metre) <= 50"),
+        format!("geof:distance(?w, {c}, uom:kilometre) <= 0.05"),
+        format!("st:ST_DWithinSphere(?w, {c}, 50)"),
+    ] {
+        let q = format!("SELECT ?w WHERE {{ ?g geo:asWKT ?w FILTER({filter}) }}");
+        assert_eq!(check(&e, &q, true), 9, "{filter}");
+    }
+    // ST_DWithin stays in feet: 150 ft takes in the same nine.
+    let q = format!("SELECT ?w WHERE {{ ?g geo:asWKT ?w FILTER(st:ST_DWithin(?w, {c}, 150)) }}");
+    assert_eq!(check(&e, &q, true), 9);
+}
+
+#[test]
 fn rewrite_respects_scope_and_composition() {
     let e = Engine::new().unwrap();
     e.load(RdfFormat::Turtle, data().as_bytes()).unwrap();
@@ -558,21 +591,24 @@ fn nearest_neighbours_match_full_sort() {
             ),
             true,
         ),
+        // Each line starts at a point of the grid, so the two are at the same distance: no
+        // window may cut such a tie (the invalid literal first, then 6_7's line and
+        // point, then 6_8's pair and 5_7's line).
         (
             format!(
-                "SELECT ?f WHERE {{ ?f geo:hasGeometry/geo:asWKT ?w }} ORDER BY (geof:distance(?w, {p})) LIMIT 3 OFFSET 4"
+                "SELECT ?f WHERE {{ ?f geo:hasGeometry/geo:asWKT ?w }} ORDER BY (geof:distance(?w, {p})) LIMIT 3 OFFSET 3"
             ),
             true,
         ),
         (
             format!(
-                "SELECT ?f ?d WHERE {{ ?f geo:hasGeometry/geo:asWKT ?w BIND(geof:distance(?w, {p}, uom:kilometre) AS ?d) }} ORDER BY ?d LIMIT 7"
+                "SELECT ?f ?d WHERE {{ ?f geo:hasGeometry/geo:asWKT ?w BIND(geof:distance(?w, {p}, uom:kilometre) AS ?d) }} ORDER BY ?d LIMIT 6"
             ),
             true,
         ),
         (
             format!(
-                "SELECT ?f (st:ST_DistanceSphere(?w, {p}) AS ?d) WHERE {{ ?f geo:hasGeometry/geo:asWKT ?w }} ORDER BY ?d LIMIT 4"
+                "SELECT ?f (st:ST_DistanceSphere(?w, {p}) AS ?d) WHERE {{ ?f geo:hasGeometry/geo:asWKT ?w }} ORDER BY ?d LIMIT 5"
             ),
             true,
         ),
@@ -1125,7 +1161,9 @@ fn tests_across_crss_match_full_scan_and_an_explicit_transform() {
             },
             "{q}"
         );
-        if *join {
+        // Oxigraph's store answers these joins by probing the index either way.
+        let oxigraph = std::env::var("TRIPLETRAIL_STORE").as_deref() == Ok("oxigraph");
+        if *join && !oxigraph {
             assert_eq!(stats.sweeps > 0, sweep, "{q}");
         }
         // Both CRSs answer: the test reached the other CRS's geometries.

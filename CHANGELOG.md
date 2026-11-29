@@ -15,6 +15,7 @@ versions may change the store format and the API; the release notes say how to u
 ### Fixed
 
 - The nearest geometries to a point (`ORDER BY geof:distance(?w, point) LIMIT k`) are the nearest on a dataset that mixes CRSs (#520). Before, every geometry in another CRS came first: its distance was an error, which SPARQL sorts before every value, so on a dataset with CRS84 and Lambert 72 data the Lambert 72 geometries filled the answer. They are now at their distance (#525). With `st:ST_Distance` or `st:ST_DistanceSphere`, which refuse other CRSs, the nearest geometries the spatial index answers leave them out, count them in `last_spatial_stats().other_crs` and log how many (`tripletrail-spatial: nearest geometries: left out N in another CRS …`). See [docs/spatial-index.md](docs/spatial-index.md#nearest-neighbours).
+- `geof:distance` in metres or kilometres between geometries of a projected CRS whose unit is not the metre was the planar distance in the CRS's unit, called metres (#529): US survey feet for EPSG:2263 (New York Long Island), 3.28 times too large. It is now converted from the unit the CRS's definition gives, and matches PROJ to well under 1 mm per km on EPSG:2263. `geof:buffer` in metres, `st:ST_DistanceSphere`, `st:ST_DWithinSphere` and the spatial index's distance search convert alike. A CRS of unknown unit gives no value instead of a mislabelled number. See [CRS](docs/spatial.md#jena-spatialf).
 
 ## 0.3.0 - 2026-11-29
 

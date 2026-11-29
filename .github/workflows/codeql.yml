@@ -1,0 +1,51 @@
+name: CodeQL
+
+# CodeQL's code scanning, as advanced setup (replaces GitHub's default setup, #547). The
+# languages that take a minute (actions, JavaScript/TypeScript, Python) are scanned on every
+# pull request. Rust takes about 25 minutes, so it is scanned on main, weekly and by hand,
+# not on pull requests: clippy, `cargo audit` and `cargo deny` check those in CI. An alert that
+# a merge brings shows on the Security tab after main's scan.
+#
+# GitHub refuses this workflow's results while the default setup is on: turn it off in
+# Settings → Code security → CodeQL analysis when this workflow lands.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Tuesday 04:17 UTC.
+    - cron: "17 4 * * 2"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # Rust only outside pull requests.
+        language: ${{ fromJSON(github.event_name == 'pull_request' && '["actions", "javascript-typescript", "python"]' || '["actions", "javascript-typescript", "python", "rust"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          category: /language:${{ matrix.language }}

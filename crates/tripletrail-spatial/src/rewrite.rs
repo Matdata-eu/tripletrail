@@ -424,7 +424,12 @@ impl Margin {
                 };
                 (dx, dy)
             }
-            Margin::Metres(d) => (d, d),
+            // In the CRS's own unit (#529); a CRS of unknown unit gives no distance at all,
+            // so any box will do.
+            Margin::Metres(d) => {
+                let d = d / tripletrail_geo::metres_per_unit(crs).unwrap_or(1.0);
+                (d, d)
+            }
         };
         AABB::from_corners([x0 - dx, y0 - dy], [x1 + dx, y1 + dy])
     }
@@ -3461,8 +3466,8 @@ impl Knn {
         let index = ctx.index()?;
         let centre = [rect.center().x, rect.center().y];
         let Some(d) = index.nth_nearest_distance(&geom.crs, centre, 4 * self.limit) else {
-            // None in the constant's own space: a distance in metres to the geometries of a
-            // projected space it transforms to (#525), whose units are metres.
+            // None in the constant's own space: a distance to the geometries of a projected
+            // space it transforms to (#525), in metres from that CRS's unit.
             if !matches!(plan.margin, Margin::Metres(_)) || !plan.crosses_crs() {
                 return None;
             }
@@ -3476,7 +3481,8 @@ impl Knn {
                     return None;
                 };
                 let d = index.nth_nearest_distance(&crs, [p.x(), p.y()], 4 * self.limit)?;
-                Some(d.max(1e-9))
+                let metres = tripletrail_geo::metres_per_unit(&crs).unwrap_or(1.0);
+                Some((d * metres).max(1e-9))
             });
         };
         // From the centre: add the constant's own half diagonal so its far edge is covered.
@@ -3485,6 +3491,7 @@ impl Knn {
         // distance, so the radius takes in at least those geometries.
         let scale = match plan.margin {
             Margin::Metres(_) if geom.crs.is_geographic() => METRES_PER_DEGREE * 1.02,
+            Margin::Metres(_) => tripletrail_geo::metres_per_unit(&geom.crs).unwrap_or(1.0),
             _ => 1.0,
         };
         Some((d * scale).max(1e-9))

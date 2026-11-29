@@ -39,7 +39,9 @@ mod wkt_out;
 /// Cooperative cancellation, shared with the routing algorithms.
 pub use tripletrail_routing::cancel;
 
-pub use crs::{crs_arg, is_supported as is_supported_crs, transform, transform_geom};
+pub use crs::{
+    crs_arg, is_supported as is_supported_crs, metres_per_unit, transform, transform_geom,
+};
 pub use dggs::H3_LITERAL;
 pub use functions::{
     Func, FunctionTable, GEOF, ST, function, function_table, register, register_with,
