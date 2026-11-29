@@ -1503,6 +1503,33 @@ struct ServeArgs {
         value_name = "FILE"
     )]
     outbound_proxy_password_file: Option<PathBuf>,
+    /// Also trust the CA certificates in FILE (PEM, any number, or DER) or in the .pem, .crt,
+    /// .cer and .der files of a directory, for the server's outbound HTTPS calls, as a
+    /// TLS-inspecting proxy needs. Added to Mozilla's roots, which stay trusted. May be given
+    /// more than once (comma-separated in the environment variable).
+    #[cfg(any(
+        feature = "git",
+        feature = "otel",
+        feature = "replication",
+        feature = "enterprise"
+    ))]
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_OUTBOUND_CA",
+        value_name = "FILE|DIR",
+        value_delimiter = ','
+    )]
+    outbound_ca: Vec<PathBuf>,
+    /// Also trust the operating system's trust store for the server's outbound HTTPS calls,
+    /// beside Mozilla's roots (and `--outbound-ca`).
+    #[cfg(any(
+        feature = "git",
+        feature = "otel",
+        feature = "replication",
+        feature = "enterprise"
+    ))]
+    #[arg(long, env = "TRIPLETRAIL_OUTBOUND_CA_SYSTEM")]
+    outbound_ca_system: bool,
     /// Most rows (solutions, or triples of a CONSTRUCT / DESCRIBE) a query may answer. A
     /// request may ask for less with `max-rows=`; a larger result is refused with 413, or cut
     /// to the first rows with `partial=true` (header X-Result-Incomplete).
@@ -2514,6 +2541,20 @@ fn serve(args: ServeArgs) -> Result<()> {
             feature = "enterprise"
         ))]
         outbound_proxy_password_file,
+        #[cfg(any(
+            feature = "git",
+            feature = "otel",
+            feature = "replication",
+            feature = "enterprise"
+        ))]
+        outbound_ca,
+        #[cfg(any(
+            feature = "git",
+            feature = "otel",
+            feature = "replication",
+            feature = "enterprise"
+        ))]
+        outbound_ca_system,
         #[cfg(feature = "otel")]
         otlp_sample,
         max_rows,
@@ -2594,6 +2635,16 @@ fn serve(args: ServeArgs) -> Result<()> {
             eprintln!("{}", o.log_line());
         }
         tripletrail_server::outbound::install(outbound);
+        let roots = tripletrail_server::outbound::Roots::from_options(
+            &tripletrail_server::outbound::TrustOptions {
+                ca: outbound_ca,
+                system: outbound_ca_system,
+            },
+        )?;
+        if let Some(r) = &roots {
+            eprintln!("{}", r.log_line());
+        }
+        tripletrail_server::outbound::install_roots(roots);
     }
     #[cfg(feature = "postgres")]
     let database_sources = database_sources(

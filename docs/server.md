@@ -2553,7 +2553,7 @@ the default `tls` feature has no TLS support.
 
 The server's own outbound calls connect directly unless `--outbound-proxy` is set (#141).
 Without it, `HTTPS_PROXY` and the other proxy variables are ignored. With it, every one of
-these calls goes through the proxy:
+these calls goes through the proxy, and `--outbound-ca` changes the roots they trust:
 
 - single sign-on: the OIDC discovery documents, the signing keys (JWKS) and the token
   endpoint,
@@ -2570,13 +2570,27 @@ connect directly.
 | `--outbound-no-proxy LIST` (`TRIPLETRAIL_OUTBOUND_NO_PROXY`) | The hosts that go direct, separated by commas. Without it, `env` takes `NO_PROXY` / `no_proxy`. |
 | `--outbound-proxy-password PASSWORD` (`TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD`) | The proxy's Basic password, replacing any in the URL. The URL must name the user. |
 | `--outbound-proxy-password-file FILE` (`TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD_FILE`) | The same, from the first line of a file. |
+| `--outbound-ca FILE\|DIR` (`TRIPLETRAIL_OUTBOUND_CA`) | Also trust these CA certificates for outbound HTTPS (#433): a PEM file (any number of certificates), a DER file (one), or a directory, whose `.pem`, `.crt`, `.cer` and `.der` files are read in name order. May be given more than once; comma-separated in the variable. Works with or without `--outbound-proxy`. |
+| `--outbound-ca-system` (`TRIPLETRAIL_OUTBOUND_CA_SYSTEM`) | Also trust the operating system's trust store (on Linux the file or directory `SSL_CERT_FILE` / `SSL_CERT_DIR` name, or the distribution's). |
 
 **How the proxy is used**
 
-- Every target, `https://` and `http://`, goes through an HTTP `CONNECT` tunnel. TLS to an
-  `https://` target runs inside the tunnel, so it is still checked against the target's
-  certificate.
+- With an `http://` or `https://` proxy, every target, `https://` and `http://`, goes through an
+  HTTP `CONNECT` tunnel. TLS to an `https://` target runs inside the tunnel, so it is still
+  checked against the target's certificate.
 - When the proxy URL has credentials, the `CONNECT` request carries `Proxy-Authorization: Basic`.
+- A `socks5h://` proxy is handed the target's host name, and a `socks5://` proxy the address
+  the server resolved it to. A user name and password in the URL sign in (RFC 1929), and
+  without them no authentication is offered. The default port is 1080.
+
+**Trusted roots.** Outbound HTTPS trusts Mozilla's root certificates (webpki) and nothing else,
+whatever the operating system trusts. A TLS-inspecting proxy signs each site again with its
+own CA, so calls through it fail with `UnknownIssuer` until that CA is added with
+`--outbound-ca`. `--outbound-ca-system` adds the system's store instead or as well. Mozilla's
+roots always stay. Each certificate of a file is checked as a root at start: one that webpki
+rejects (for example `BadEncoding`), a file without a certificate, or a directory without a
+certificate file stops the server, with the setting and the file named. The start-up log
+counts the roots by source: `outbound TLS roots: 112 from Mozilla, 1 from /etc/corp/ca.pem (…)`.
 
 **The bypass list.** The list is matched by TripleTrail itself, on the host and port of each
 request's URL:
@@ -2607,7 +2621,7 @@ request's URL:
 **Not supported**
 
 - NTLM or Kerberos (Negotiate) proxy authentication, and proxy auto-config (PAC or WPAD). Run a local helper proxy such as `px` or `cntlm`, which does the Windows sign-in, and point `--outbound-proxy` at it.
-- Extra trusted CA certificates for TLS-inspecting proxies, and SOCKS5 proxies, are tracked in #433.
+- SOCKS4, and SOCKS5's GSS-API authentication.
 
 ### Kubernetes
 
