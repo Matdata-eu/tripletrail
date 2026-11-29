@@ -29,7 +29,7 @@ const MAX_LIMIT: usize = 500;
 const NAMED_CHUNK: usize = 5_000;
 /// Lists kept at most, and features in all of them: past either, they are let go.
 const KEPT_LISTS: usize = 256;
-const KEPT_ROWS: usize = 4_000_000;
+const KEPT_ROWS: usize = 2_000_000;
 
 /// The features a collection's filters keep, by IRI, each with its box in CRS84 when it has
 /// a geometry, and the box around all of them.
