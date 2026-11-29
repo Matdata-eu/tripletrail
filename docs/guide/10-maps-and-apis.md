@@ -2090,9 +2090,24 @@ curl -s 'http://localhost:7878/ds/ogc/collections/Station/items?f=json' | grep -
 "numberMatched":10
 ```
 
-The tiles, the OGC API and the searches follow the same collections. Classes that are
-subclasses of each other leave nothing out, and a feature of two unrelated classes stays in
-both. `shapes import-atlas` writes the setting in the `_set.ttl` it makes.
+The tiles, the OGC API and the searches follow the same collections, and so do the REST API,
+GraphQL and the Records page: Brussels-Central is a record of the main stations now, and no
+longer one of the stations:
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' 'http://localhost:7878/ds/api/v1/Station/https%3A%2F%2Fexample.org%2Frail%23BXC'
+curl -s -o /dev/null -w '%{http_code}\n' 'http://localhost:7878/ds/api/v1/MainStation/https%3A%2F%2Fexample.org%2Frail%23BXC'
+```
+
+<!-- test: output -->
+```text
+404
+200
+```
+
+Classes that are subclasses of each other leave nothing out, and a feature of two unrelated
+classes stays in both. `shapes import-atlas` writes the setting in the `_set.ttl` it makes.
 
 ## What you learnt
 

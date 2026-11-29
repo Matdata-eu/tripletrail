@@ -269,7 +269,7 @@ fn features_from_the_shapes() {
     let latlon: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
     assert_eq!(
         latlon["features"][0]["geometry"]["coordinates"],
-        serde_json::json!([1, 3])
+        json!([1, 3])
     );
     // x 2.5..3.5 and y 0.5..1.5 degrees, in metres.
     let (_, _, mercator) = get(&format!(
@@ -287,7 +287,7 @@ fn features_from_the_shapes() {
     let station = with_extent(&format!("{ogc}/collections/Station"));
     assert_eq!(
         station["extent"]["spatial"]["bbox"],
-        serde_json::json!([[0.0, 1.0, 24.0, 3.25]]),
+        json!([[0.0, 1.0, 24.0, 3.25]]),
         "{station}"
     );
     assert!(station["extent"]["temporal"].is_null(), "{station}");
@@ -661,10 +661,7 @@ fn a_style_draws_each_collection_over_the_tiles() {
     );
     // No base map unless the server names one: a plain background.
     assert!(style["sources"]["basemap"].is_null());
-    assert_eq!(
-        style["metadata"]["tripletrail:basemaps"],
-        serde_json::json!([])
-    );
+    assert_eq!(style["metadata"]["tripletrail:basemaps"], json!([]));
     assert_eq!(style["layers"][0]["type"], "background");
     // A collection per class with a geometry, for the legend, in its generated colour.
     let legend = style["metadata"]["tripletrail:collections"]
@@ -1310,13 +1307,13 @@ fn datetime_filters_on_the_time_shapes() {
     let work = with_extent(&format!("{ogc}/collections/Work"));
     assert_eq!(
         work["extent"]["temporal"]["interval"],
-        serde_json::json!([["2026-01-01T00:00:00Z", null]]),
+        json!([["2026-01-01T00:00:00Z", null]]),
         "{work}"
     );
     let event = with_extent(&format!("{ogc}/collections/Event"));
     assert_eq!(
         event["extent"]["temporal"]["interval"],
-        serde_json::json!([["2026-02-01T10:00:00Z", "2026-02-01T12:00:00Z"]]),
+        json!([["2026-02-01T10:00:00Z", "2026-02-01T12:00:00Z"]]),
         "{event}"
     );
     // Start and end: the intervals overlap, a date covering its day, no end still open,
@@ -1418,7 +1415,7 @@ fn datetime_filters_on_the_time_shapes() {
     );
     assert_eq!(
         page["conformsTo"],
-        serde_json::json!(["http://www.opengis.net/spec/json-fg-1/1.0/conf/core"])
+        json!(["http://www.opengis.net/spec/json-fg-1/1.0/conf/core"])
     );
     assert_eq!(page["featureType"], "Work");
     let time = |page: &Value, id: &str| -> Value {
@@ -1432,11 +1429,11 @@ fn datetime_filters_on_the_time_shapes() {
     };
     assert_eq!(
         time(&page, "w1"),
-        serde_json::json!({ "interval": ["2026-01-01", "2026-03-31"] })
+        json!({ "interval": ["2026-01-01", "2026-03-31"] })
     );
     assert_eq!(
         time(&page, "w2"),
-        serde_json::json!({ "interval": ["2026-06-01", ".."] })
+        json!({ "interval": ["2026-06-01", ".."] })
     );
     assert_eq!(time(&page, "w3"), Value::Null);
     assert_eq!(page["features"][0]["place"], Value::Null);
@@ -1445,22 +1442,18 @@ fn datetime_filters_on_the_time_shapes() {
     ));
     assert_eq!(
         time(&events, "e1"),
-        serde_json::json!({ "timestamp": "2026-02-01T10:00:00Z" })
+        json!({ "timestamp": "2026-02-01T10:00:00Z" })
     );
     assert_eq!(
         time(&events, "e2"),
-        serde_json::json!({ "timestamp": "2026-02-01T12:00:00Z" })
+        json!({ "timestamp": "2026-02-01T12:00:00Z" })
     );
     assert_eq!(
         events["coordRefSys"],
         "http://www.opengis.net/def/crs/EPSG/0/3857"
     );
     let e = &events["features"][0];
-    assert_eq!(
-        e["geometry"]["coordinates"],
-        serde_json::json!([1, 1]),
-        "{e}"
-    );
+    assert_eq!(e["geometry"]["coordinates"], json!([1, 1]), "{e}");
     assert!(
         e["place"]["coordinates"][0].as_f64().unwrap() > 100_000.0,
         "{e}"
@@ -1473,10 +1466,7 @@ fn datetime_filters_on_the_time_shapes() {
         (status, kind.as_str()),
         (200, "application/vnd.ogc.fg+json")
     );
-    assert_eq!(
-        one["time"],
-        serde_json::json!({ "timestamp": "2026-02-01T10:00:00Z" })
-    );
+    assert_eq!(one["time"], json!({ "timestamp": "2026-02-01T10:00:00Z" }));
     assert_eq!(
         one["conformsTo"][0],
         "http://www.opengis.net/spec/json-fg-1/1.0/conf/core"
@@ -3145,6 +3135,34 @@ fn a_set_files_each_instance_under_its_most_specific_collection() {
                 let mut sorted = drawn.clone();
                 sorted.sort_unstable();
                 assert_eq!(listed, sorted, "{key}");
+                // The REST API, GraphQL and the search builder (the Records page) list the
+                // same records (#534).
+                let short = |v: &Value| v.as_str().unwrap().replace("http://example.com/", "");
+                let sort = |mut v: Vec<String>| {
+                    v.sort_unstable();
+                    v
+                };
+                let (status, _, rest) = get(&format!("{base}/kg/api/v1/{key}?limit=100"));
+                assert_eq!(status, 200, "{key}: {rest}");
+                let rest = sort(rest["@graph"].as_array().unwrap().iter().map(|r| short(&r["id"])).collect());
+                assert_eq!(rest, sorted, "REST {key}");
+                let many = format!("{key}s");
+                let r = ureq::post(&format!("{base}/kg/graphql"))
+                    .set("Content-Type", "application/json")
+                    .send_string(
+                        &json!({ "query": format!("{{ {many}(first: 100) {{ nodes {{ id }} }} }}") })
+                            .to_string(),
+                    )
+                    .unwrap();
+                let answer: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+                assert!(answer["errors"].is_null(), "{key}: {answer}");
+                let graphql = sort(answer["data"][&many]["nodes"].as_array().unwrap().iter().map(|n| short(&n["id"])).collect());
+                assert_eq!(graphql, sorted, "GraphQL {key}");
+                let m = json!({ "class": key, "where": [] }).to_string();
+                let r = ureq::get(&format!("{base}/kg/search/results")).query("m", &m).call().unwrap();
+                let found: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+                let search = sort(found["rows"].as_array().unwrap().iter().map(|r| short(&r["iri"])).collect());
+                assert_eq!(search, sorted, "search {key}");
                 (
                     facets["features"].as_u64().unwrap(),
                     items["numberMatched"].as_u64().unwrap(),
@@ -3172,6 +3190,8 @@ fn a_set_files_each_instance_under_its_most_specific_collection() {
         "http%3A%2F%2Fexample.com%2Ft1"
     );
     assert_eq!(get(&element_item).0, 200);
+    let element_record = format!("{base}/kg/api/v1/element/http%3A%2F%2Fexample.com%2Ft1");
+    assert_eq!(get(&element_record).0, 200);
     // With it, a track is in `track` only, and so is an instance of a class below one through
     // a class with no collection (ex:Sub in the data, ex:Mid in the shapes); the instance of
     // two unrelated classes and that of mutual subclasses stay in both.
@@ -3188,6 +3208,7 @@ fn a_set_files_each_instance_under_its_most_specific_collection() {
         ]
     );
     assert_eq!(get(&element_item).0, 404);
+    assert_eq!(get(&element_record).0, 404);
     let all = tile(&format!("{base}/kg/tiles/all/0/0/0.mvt")).1;
     assert!(holds(&all, "http://example.com/t1") && holds(&all, "http://example.com/s1"));
     // Off again: every answer as before.

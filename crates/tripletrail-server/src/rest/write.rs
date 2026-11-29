@@ -254,8 +254,8 @@ pub(crate) fn write(
     let writing = lock.lock().unwrap_or_else(|e| e.into_inner());
     let exists = {
         let is = format!(
-            "SELECT ?f WHERE {{ VALUES ?f {{ {named} }} ?f a <{}> }}",
-            set.class.as_str()
+            "SELECT ?f WHERE {{ VALUES ?f {{ {named} }} {} }}",
+            set.members("?f")
         );
         !crate::ogc::run(entry, &is, timeout, view)?.is_empty()
     };

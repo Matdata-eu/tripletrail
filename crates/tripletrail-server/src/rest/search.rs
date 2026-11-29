@@ -78,11 +78,21 @@ pub(crate) fn labels(
         if *n == per_class {
             continue;
         }
-        *n += 1;
         // The first dataset of that class (a resource found through one of its classes).
         let Some(set) = chosen.iter().find(|s| s.class == class) else {
             continue;
         };
+        // Not under a class whose more specific class it also has (#534).
+        if !set.excludes.is_empty() {
+            let query = format!(
+                "SELECT ?f WHERE {{ VALUES ?f {{ {iri} }} {} }}",
+                set.members("?f")
+            );
+            if crate::ogc::run(entry, &query, timeout, view)?.is_empty() {
+                continue;
+            }
+        }
+        *n += 1;
         results.push(json!({
             "iri": iri.as_str(),
             "label": label,
@@ -458,7 +468,7 @@ fn pattern<'a>(
         .iter()
         .find(|s| s.slug == m.class || s.class.as_str() == m.class)
         .ok_or_else(|| HttpError(404, format!("No class {} to search", m.class)))?;
-    let mut pattern = vec![format!("?s a {} .", set.class)];
+    let mut pattern = vec![set.members("?s")];
     if let Some(wkt) = &m.area {
         let geometry = set.geometry.as_ref().ok_or_else(|| {
             HttpError(
@@ -500,7 +510,7 @@ fn pattern<'a>(
                 let (p, _) = condition(sets, set, a, &format!("?w{i}_{j}"), i * 100 + j)?;
                 // ?s is bound in each branch: a branch evaluates on its own, and an
                 // EXISTS filter on an unbound ?s would match as soon as anything matches.
-                branches.push(format!("{{ ?s a {} . {p} }}", set.class));
+                branches.push(format!("{{ {} {p} }}", set.members("?s")));
             }
             pattern.push(branches.join(" UNION "));
         }
