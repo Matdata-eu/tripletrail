@@ -278,6 +278,103 @@ Coordinates in a national grid are good to about a metre where the grid's datum 
 (Lambert 72's BD72, for one): TripleTrail shifts them with the EPSG's 7-parameter transformation,
 as PROJ does without its grid files.
 
+## Kilometres along a line
+
+A railway gives places by kilometre along a line, not by coordinates. The `rail:` functions
+(`http://w3id.org/tripletrail/rail#`) go between the two. A position along a line is a number
+from 0 at its start to 1 at its end, and a **kilometre table** says which kilometre is where: a
+string of `position:km` anchors, interpolated in between. Leuven–Liège (S07) runs from kilometre
+30 to 94 of its line here, so its table is `"0:30.0 1:94.0"`. In real data the table is a
+property of the section, or the line carries the kilometres as M ordinates, and the table
+argument is left out.
+
+Where along S07 is a point, and at which kilometre:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX st:   <http://w3id.org/tripletrail/st#>
+PREFIX rail: <http://w3id.org/tripletrail/rail#>
+SELECT ?postgis ?rail ?km WHERE {
+  ex:S07 geo:hasGeometry/geo:asWKT ?wkt .
+  BIND("POINT(5.0 50.8)"^^geo:wktLiteral AS ?point)
+  BIND(ROUND(st:ST_LineLocatePoint(?wkt, ?point) * 1000) / 1000 AS ?postgis)
+  BIND(rail:intrinsicAt(?wkt, ?point) AS ?at)
+  BIND(ROUND(?at * 1000) / 1000 AS ?rail)
+  BIND(ROUND(rail:kmAt(?wkt, ?at, "0:30.0 1:94.0") * 10) / 10 AS ?km)
+}
+```
+
+<!-- test: output -->
+```text
+postgis,rail,km
+0.333,0.331,51.2
+```
+
+`st:ST_LineLocatePoint` is PostGIS's, and measures in degrees as PostGIS does on a geometry.
+`rail:intrinsicAt` measures along the Earth, so its position matches the metres, and the
+kilometre comes from that. Only the `st:` names work: PostGIS's own IRIs, such as
+`<http://postgis.net/ST_LineLocatePoint>`, are unknown functions.
+
+The other way, the point at kilometre 50. `rail:intrinsicAtKm` gives its position,
+`rail:locate` the point there, and `st:ST_LineInterpolatePoint` the same point (on a line of two
+vertices, degrees and metres agree):
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX st:   <http://w3id.org/tripletrail/st#>
+PREFIX rail: <http://w3id.org/tripletrail/rail#>
+SELECT ?at ?point ?postgis WHERE {
+  ex:S07 geo:hasGeometry/geo:asWKT ?wkt .
+  BIND(rail:intrinsicAtKm(?wkt, 50, "0:30.0 1:94.0") AS ?i)
+  BIND(ROUND(?i * 1000) / 1000 AS ?at)
+  BIND(st:ST_AsText(st:ST_ReducePrecision(rail:locate(?wkt, ?i), 0.0001)) AS ?point)
+  BIND(st:ST_AsText(st:ST_ReducePrecision(st:ST_LineInterpolatePoint(?wkt, ?i), 0.0001)) AS ?postgis)
+}
+```
+
+<!-- test: output -->
+```text
+at,point,postgis
+0.313,POINT(4.9817 50.8011),POINT(4.9817 50.8011)
+```
+
+The piece of the line between two kilometres, such as a speed restriction from kilometre 40 to
+45, is `rail:geomBetweenKm`. `st:ST_LineSubstring` cuts between two positions instead:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX st:   <http://w3id.org/tripletrail/st#>
+PREFIX rail: <http://w3id.org/tripletrail/rail#>
+SELECT ?restriction ?metres ?quarter WHERE {
+  ex:S07 geo:hasGeometry/geo:asWKT ?wkt .
+  BIND(rail:geomBetweenKm(?wkt, 40, 45, "0:30.0 1:94.0") AS ?piece)
+  BIND(st:ST_AsText(st:ST_ReducePrecision(?piece, 0.0001)) AS ?restriction)
+  BIND(ROUND(geof:metricLength(?piece)) AS ?metres)
+  BIND(st:ST_AsText(st:ST_ReducePrecision(st:ST_LineSubstring(?wkt, 0.25, 0.5), 0.0001)) AS ?quarter)
+}
+```
+
+<!-- test: output -->
+```text
+restriction,metres,quarter
+"LINESTRING(4.8488 50.8412,4.9152 50.8211)",5188,"LINESTRING(4.9285 50.8171,5.1412 50.7529)"
+```
+
+Five kilometres of the table are 5,188 m on the map. The section's line is 66.5 km long, and its
+table spreads 64 kilometres over it. Kilometre posts are rarely exactly a kilometre apart, which
+is why the table, not the length, decides.
+
+A table can have more anchors, and a jump where the kilometres restart. `rail:offsetGeom` moves a
+piece of line to one side, for a track beside its line. All of them, with jumps and overlaps,
+are in [linear referencing](../spatial.md#linear-referencing).
+
 ## On the map
 
 Two places in the web UI draw geometries:
@@ -294,6 +391,8 @@ Two places in the web UI draw geometries:
   spatial index answers them.
 - `geo:hasMetricLength` and the other computed properties measure, and `st:` has PostGIS's
   functions.
+- `rail:intrinsicAt`, `rail:kmAt`, `rail:intrinsicAtKm`, `rail:locate` and `rail:geomBetweenKm`
+  go between points and kilometres along a line, with a kilometre table.
 
 Every function, with what it supports, is in [spatial functions](../spatial.md) and the
 [function matrix](../function-matrix.md).
