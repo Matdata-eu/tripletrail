@@ -1,0 +1,8 @@
+# Stations within a box: reads the spatial index.
+PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX ex: <http://example.org/up/>
+SELECT ?s WHERE {
+  ?s a ex:Station ; geo:hasGeometry/geo:asWKT ?w .
+  FILTER(geof:sfWithin(?w, "POLYGON((4.045 50.045, 4.075 50.045, 4.075 50.065, 4.045 50.065, 4.045 50.045))"^^geo:wktLiteral))
+} ORDER BY ?s
