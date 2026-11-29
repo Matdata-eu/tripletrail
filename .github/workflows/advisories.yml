@@ -1,0 +1,130 @@
+name: Advisories
+
+# A daily `cargo audit` of both lock files (#441, part 2 of #403), also when no code changed:
+# CI's `audit` job runs only on a push or a pull request, so a new advisory against an unchanged
+# lock file would go unnoticed. It takes the advisories that .cargo/audit.toml ignores out, as
+# CI does. On an advisory it opens one issue (type Bug, label `security`), and on a later day
+# with other advisories it comments on that issue; it never opens a second one while the first
+# is open. A day without advisories changes nothing: close the issue when it is fixed.
+#
+# A push to a branch named advisories-test/… runs it too, issue and all, to test it with a lock
+# file that has an advisory (CONTRIBUTING.md, "Dependencies").
+
+on:
+  schedule:
+    - cron: "25 5 * * *"
+  workflow_dispatch:
+  push:
+    branches: ["advisories-test/**"]
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TITLE: "cargo audit: advisories against the lock files"
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      # To start the Project workflow for a new issue.
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-audit
+      - name: cargo audit
+        id: audit
+        run: |
+          status=0
+          cargo audit --json > "$RUNNER_TEMP/workspace.json" || status=1
+          cargo audit --json --file python/Cargo.lock > "$RUNNER_TEMP/python.json" || status=1
+          cargo audit --file Cargo.lock || true
+          cargo audit --file python/Cargo.lock || true
+          echo "found=$status" >> "$GITHUB_OUTPUT"
+      - name: Open or update the issue
+        if: steps.audit.outputs.found == '1'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          REPORTS: ${{ runner.temp }}
+        with:
+          script: |
+            const fs = await import('node:fs');
+            const { owner, repo } = context.repo;
+            const title = process.env.TITLE;
+            const run = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            // Every vulnerability of both lock files, once each: id, crate, version, title.
+            const found = new Map();
+            for (const [lock, file] of [['Cargo.lock', 'workspace.json'], ['python/Cargo.lock', 'python.json']]) {
+              let report;
+              try {
+                report = JSON.parse(fs.readFileSync(`${process.env.REPORTS}/${file}`, 'utf8'));
+              } catch (e) {
+                core.setFailed(`${lock}: cargo audit gave no report (${e.message})`);
+                return;
+              }
+              // Vulnerabilities only, as CI fails on them; warnings (unmaintained crates) don't.
+              for (const v of report.vulnerabilities?.list ?? []) {
+                const a = v.advisory;
+                const key = a.id;
+                const entry = found.get(key) ?? { a, where: new Set() };
+                entry.where.add(`${v.package.name} ${v.package.version} (${lock})`);
+                found.set(key, entry);
+              }
+            }
+            if (found.size === 0) {
+              core.setFailed('cargo audit failed without an advisory: see the log');
+              return;
+            }
+            const ids = [...found.keys()].sort();
+            const marker = `<!-- advisories: ${ids.join(',')} -->`;
+            const rows = ids.map((id) => {
+              const { a, where } = found.get(id);
+              return `- [${id}](https://rustsec.org/advisories/${id}): ${a.title} — ${[...where].join(', ')}`;
+            });
+            const body = `${marker}\nThe daily \`cargo audit\` found advisories against the lock files ([run](${run})):\n\n` +
+              rows.join('\n') +
+              '\n\nUpdate the dependency, or add the advisory to `.cargo/audit.toml` with the issue that removes it.';
+            await github.rest.issues.getLabel({ owner, repo, name: 'security' }).catch(() =>
+              github.rest.issues.createLabel({ owner, repo, name: 'security', color: 'b60205',
+                description: 'A security advisory or finding' }));
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'open', labels: 'security', per_page: 100,
+            });
+            const issue = open.find((i) => !i.pull_request && i.title === title);
+            if (!issue) {
+              const made = await github.rest.issues.create({
+                owner, repo, title, body, labels: ['security'], type: 'Bug',
+              });
+              core.notice(`Opened #${made.data.number}`);
+              // An issue opened with this job's token starts no workflow, so the Project
+              // workflow, which puts new issues on the board (Inbox), is started by hand.
+              await github.rest.actions.createWorkflowDispatch({
+                owner, repo, workflow_id: 'project.yml', ref: context.payload.repository?.default_branch ?? 'main',
+              });
+              return;
+            }
+            // The same advisories as last said: nothing new to say.
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number: issue.number, per_page: 100,
+            });
+            const last = [issue.body ?? '', ...comments.map((c) => c.body ?? '')]
+              .map((b) => b.match(/<!-- advisories: ([^ ]*) -->/))
+              .filter(Boolean)
+              .pop();
+            if (last && last[1] === ids.join(',')) {
+              core.notice(`#${issue.number} already lists these advisories`);
+              return;
+            }
+            await github.rest.issues.createComment({ owner, repo, issue_number: issue.number, body });
+            core.notice(`Commented on #${issue.number}`);
