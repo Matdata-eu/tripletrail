@@ -29,9 +29,19 @@ approach; to work on an open issue, say so in a comment on it.
   cargo deny check
   ```
 
-  A pull request that changes only documentation (top-level Markdown, `docs/`, `bench/`,
-  `LICENSE`, `NOTICE`) skips the `test`, `audit` and `licenses` jobs, which still count as
-  passed for the merge; any other file runs them all (`.github/scripts/code-changed.sh`).
+  CI runs only the jobs a pull request needs (`.github/scripts/ci-scope.py`, #547); a skipped
+  job still counts as passed for the merge:
+  - documentation (top-level Markdown, `docs/`, `bench/`, `LICENSE`, `NOTICE`), `.github/`
+    files that `ci.yml` does not use (other workflows, templates, `board.sh`), the Helm chart
+    and `fuzz/` skip `test`, `audit` and `licenses`;
+  - a release's version bump (manifests and lock files that differ only in the workspace's own
+    versions, a new What's new entry) skips `test` and runs `audit` and `licenses`, which also
+    run `.github/scripts/release-notes.sh --check` for the workspace version;
+  - anything else runs them all: code, `ci.yml`, `.github/scripts/`, `docs/conformance.md`,
+    the guide's sample data, and a guide chapter whose tested examples (`<!-- test: … -->`)
+    change.
+
+  After a merge, main runs everything (except for documentation alone).
 
   `tripletrail-server` denies `unwrap`, `expect` and `panic!` outside tests (#400): return an
   error instead (`crate::internal` for a 500 that should not happen). Where one truly cannot
@@ -99,8 +109,9 @@ approach; to work on an open issue, say so in a comment on it.
    UI's "What's new"; a test checks that its newest entry is the crate version), and set the
    same version in `python/Cargo.toml` (then `cargo update --manifest-path python/Cargo.toml -w`)
    and `clients/js/package.json`.
-4. Check with `.github/scripts/release-notes.sh --check 1.2.3`, merge, then tag `v1.2.3`
-   on main and push the tag. The tag is `v` and the version exactly as `Cargo.toml` has it: a
+4. Check with `.github/scripts/release-notes.sh --check 1.2.3`, merge, wait until main's CI
+   run passes (the release pull request itself skips `test` when it only bumps versions), then
+   tag `v1.2.3` on main and push the tag. The tag is `v` and the version exactly as `Cargo.toml` has it: a
    release candidate is `v0.1.0-rc.2`, with the dot, not `v0.1.0-rc2`.
    Creating the release on GitHub's Releases page with that new tag on main works too: it
    pushes the tag, and the workflow adds the files and, when the release has none, the notes.
