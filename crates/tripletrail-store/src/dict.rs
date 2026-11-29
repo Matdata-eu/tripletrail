@@ -478,6 +478,12 @@ fn hash_parts(hasher: &Hasher, prefix: &[u8], value: &[u8]) -> u64 {
     h.finish()
 }
 
+/// The hash under which every dictionary files the full key `key` (one [`encode`] wrote, never
+/// a compact IRI key): it depends on the key alone, so it can be worked out on any thread.
+pub(crate) fn full_key_hash(key: &[u8]) -> u64 {
+    hash_key(&Hasher::default(), key)
+}
+
 fn hash_key(hasher: &Hasher, key: &[u8]) -> u64 {
     if let Some(h) = compact_hash(key) {
         return h;
@@ -880,7 +886,12 @@ impl Dictionary {
     }
 
     pub(crate) fn get(&self, key: &[u8]) -> Option<u32> {
-        let h = self.hash(key);
+        self.get_hashed(key, self.hash(key))
+    }
+
+    /// [`Dictionary::get`] of the full key `key` whose [`full_key_hash`] is `h`.
+    pub(crate) fn get_hashed(&self, key: &[u8], h: u64) -> Option<u32> {
+        debug_assert_eq!(h, self.hash(key));
         find(&self.table, &self.pieces, h, |o| self.key_is(o, key, &[]))
     }
 
@@ -894,7 +905,13 @@ impl Dictionary {
     }
 
     pub(crate) fn get_or_insert(&mut self, key: &[u8]) -> (u32, bool) {
-        let h = self.hash(key);
+        self.get_or_insert_hashed(key, self.hash(key))
+    }
+
+    /// [`Dictionary::get_or_insert`] of the full key `key` whose [`full_key_hash`] is `h`: a
+    /// bulk load works the hash out on the parsing threads, not on the one adding the keys.
+    pub(crate) fn get_or_insert_hashed(&mut self, key: &[u8], h: u64) -> (u32, bool) {
+        debug_assert_eq!(h, self.hash(key));
         if let Some(o) = find(&self.table, &self.pieces, h, |o| self.key_is(o, key, &[])) {
             return (o, false);
         }
