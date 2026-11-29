@@ -78,6 +78,7 @@ mod reason;
 #[cfg(feature = "replication")]
 mod replication;
 mod rest;
+pub mod routes;
 mod row_policies;
 pub mod schema_lift;
 pub mod schema_tools;
@@ -2296,10 +2297,8 @@ fn route(
             return rdf4j::route(state, request, rest, &mut params, context);
         }
     }
-    const SERVICES: [&str; 13] = [
-        "sparql", "query", "update", "data", "get", "explain", "void", "describe", "graphql",
-        "shacl", "patch", "mcp", "examples",
-    ];
+    // Every route is in `routes.rs`, which the leak suite reads (#402).
+    use routes::{DATASET_SERVICES as SERVICES, DATASET_TREES};
     let (entry, service) = {
         let registry = state.registry.read_unpoisoned();
         match segments.as_slice() {
@@ -2371,20 +2370,8 @@ fn route(
                 return Ok(reply);
             }
             [ds] if registry.resolve(ds).is_some() => (registry.resolve(ds).unwrap(), "sparql"),
-            [ds, "ogc", ..] if registry.resolve(ds).is_some() => {
-                (registry.resolve(ds).unwrap(), "ogc")
-            }
-            [ds, "tiles", ..] if registry.resolve(ds).is_some() => {
-                (registry.resolve(ds).unwrap(), "tiles")
-            }
-            [ds, "api", ..] if registry.resolve(ds).is_some() => {
-                (registry.resolve(ds).unwrap(), "api")
-            }
-            [ds, "search", ..] if registry.resolve(ds).is_some() => {
-                (registry.resolve(ds).unwrap(), "search")
-            }
-            [ds, "import", ..] if registry.resolve(ds).is_some() => {
-                (registry.resolve(ds).unwrap(), "import")
+            [ds, tree, ..] if DATASET_TREES.contains(tree) && registry.resolve(ds).is_some() => {
+                (registry.resolve(ds).unwrap(), *tree)
             }
             [ds, service] if SERVICES.contains(service) && registry.resolve(ds).is_some() => {
                 (registry.resolve(ds).unwrap(), *service)
@@ -2699,9 +2686,7 @@ fn route(
         }
         "search" => {
             let what = match segments.get(2..) {
-                Some(
-                    [w @ ("labels" | "classes" | "results" | "sparql" | "values" | "similar")],
-                ) => *w,
+                Some([w]) if routes::SEARCH.contains(w) => *w,
                 _ => return Err(HttpError(404, "Not found".to_owned())),
             };
             let mut params = params;

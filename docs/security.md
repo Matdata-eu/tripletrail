@@ -168,7 +168,9 @@ A pull request that adds an endpoint, an outbound request, an option naming a fi
 directory, or HTML built from data answers the security checklist in
 [the pull request template](../.github/pull_request_template.md):
 
-- **Leaks:** an entry in `tests/leaks.rs` for anything that reads the data.
+- **Leaks:** an entry in `tests/leaks.rs` for anything that reads the data. A new endpoint is
+  also an entry in `crates/tripletrail-server/src/routes.rs`: the leak suite fails on a route
+  of that table it does not ask, and on a router arm missing from it (#402).
 - **Auth group:** the group or dataset access the endpoint needs.
 - **Cross-site requests:** changes go through the `Origin` and `Sec-Fetch-Site` check.
 - **Outbound requests:** they go through an allowlist and set no redirects, user info or
