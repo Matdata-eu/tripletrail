@@ -313,13 +313,27 @@ const WARM_GRAPHS: usize = 32;
 /// results stay in the collection and result caches, as a request's would. Each facet query
 /// gets the dataset's timeout, as a map request does, and the whole warm-up at most `within`:
 /// the collections left when it is over are made by the first request that needs them.
+///
+/// Once it is over, done, failed or out of time, what is kept of the data before the one it
+/// was for is dropped (#511): the facet indexes and unfiltered counts that answer stale after
+/// a write until the warm-up makes them again. A collection it could not make them for is then
+/// counted on the data as it is (slow, but current), not answered stale for ever, and the
+/// indexes of collections the shapes no longer have give their memory back.
 pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<Warmed, HttpError> {
-    if data_version(state, entry).is_none() {
+    let Some(started) = data_version(state, entry) else {
         return Err(HttpError(
             400,
             "its store keeps no map caches (only TripleTrail's store does)".to_owned(),
         ));
-    }
+    };
+    let warmed = warm_caches(state, entry, within);
+    crate::facet_index::forget_older(entry.id, started);
+    forget_older_counts(entry.id, started);
+    warmed
+}
+
+/// The work of [`warm`].
+fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed, HttpError> {
     let deadline = std::time::Instant::now() + within;
     let limit = crate::limits::Limits::of(state, &entry.name).timeout(None);
     let mut out = Warmed {
@@ -2539,6 +2553,23 @@ type PreviousKey = (u64, Option<u64>, String);
 static PREVIOUS: LazyLock<
     Mutex<HashMap<PreviousKey, (crate::ogc::DataVersion, serde_json::Value)>>,
 > = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Drops the unfiltered counts of the dataset `id` kept for data versions before `than` (an
+/// older store generation, or the same with other shapes), which [`PREVIOUS`] answers stale
+/// after a write: once the warm-up for `than` is over, a collection it could not count is
+/// counted on request (#511).
+fn forget_older_counts(id: u64, than: crate::ogc::DataVersion) {
+    PREVIOUS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|k, (v, _)| k.0 != id || !older(*v, than));
+}
+
+/// Whether the data version `v` is one before `than`: an older store generation, or the same
+/// with other shapes. A newer generation, written while a warm-up ran, is not.
+pub(crate) fn older(v: crate::ogc::DataVersion, than: crate::ogc::DataVersion) -> bool {
+    v != than && v.0 <= than.0
+}
 
 /// Failures of computed facets kept, at most.
 const FAILED_KEPT: usize = 1024;

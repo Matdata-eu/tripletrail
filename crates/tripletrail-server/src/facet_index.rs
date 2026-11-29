@@ -1044,6 +1044,17 @@ pub(crate) fn keep(
     );
 }
 
+/// Drops the indexes of the dataset `id` made for data versions before `than`, whatever the
+/// grants and collection: once the warm-up for `than` is over, a window of a collection it
+/// could not index is counted on the data (#511), and the index of a collection the shapes no
+/// longer have is not kept until the restart.
+pub(crate) fn forget_older(id: u64, than: DataVersion) {
+    INDEXES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|k, _| k.0 != id || !crate::tiles::older(k.2, than));
+}
+
 /// Bytes the indexes of the dataset `id` hold.
 pub(crate) fn bytes(id: u64) -> usize {
     INDEXES

@@ -105,7 +105,10 @@ before the write at once, marked `"stale": true`, the unfiltered ones and those 
 alike, and the server starts making the map again right away; the panel then shows the new
 counts on its next request. A box's counts come back first: the server brings what it keeps
 of each feature up to date for the features the write could have changed only, so after a
-small write to one graph a new box is counted on the new data within seconds. `--no-warm-up` leaves it all to the first visitor:
+small write to one graph a new box is counted on the new data within seconds. Once that
+warm-up is over, the counts from before the write are answered no more, even for a
+collection it ran out of time for: those are counted on the new data while the visitor
+waits. `--no-warm-up` leaves it all to the first visitor:
 
 <!-- test: run -->
 ```sh
