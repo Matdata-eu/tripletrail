@@ -61,6 +61,11 @@ Releases publish ready-made binaries for Linux, macOS and Windows on the
 [releases page](https://github.com/Matdata-eu/tripletrail/releases). Unpack the archive and put
 `tripletrail` (`tripletrail.exe` on Windows) somewhere on your `PATH`.
 
+Each release also has `SHA256SUMS`, to check a download with `sha256sum --check --ignore-missing
+SHA256SUMS`, and two CycloneDX SBOMs that list every crate built in and its version:
+`tripletrail-<version>.cdx.json` for the binary and `tripletrail-python-<version>.cdx.json` for the
+Python package. A dependency scanner such as Dependency-Track or Grype reads them.
+
 ## Python
 
 TripleTrail is also a Python package that runs the engine inside your Python process, with the

@@ -8,7 +8,7 @@ name: Advisories
 # is open. A day without advisories changes nothing: close the issue when it is fixed.
 #
 # A push to a branch named advisories-test/… runs it too, issue and all, to test it with a lock
-# file that has an advisory (CONTRIBUTING.md, "Dependencies").
+# file that has an advisory (CONTRIBUTING.md, "Security issues").
 
 on:
   schedule:
