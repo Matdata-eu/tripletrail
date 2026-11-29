@@ -45,6 +45,10 @@ second terminal for the commands below.
 
 Open <http://localhost:7878/> in a browser.
 
+The top bar holds a tab for each page. When the window is too narrow for all of them, the
+last ones go into a **More** menu at the end of the row; when you are on one of those pages, the
+menu's button carries its name.
+
 - **Datasets** lists `ds` with its number of triples.
 - **Query** is where you write SPARQL. Results show as a table, and the **Map** tab of the
   results draws the geometries they hold.
