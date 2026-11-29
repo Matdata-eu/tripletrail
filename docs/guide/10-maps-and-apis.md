@@ -1811,6 +1811,32 @@ curl -s 'http://localhost:7878/ds/tiles/facets/Section' | grep -o '"key":"qualit
 It is computed on the map only, as a `tts:select` facet: the OGC API and the other readers
 have no such property. A class whose shape has a facet of key `quality` keeps its own.
 
+A dataset validated graph by graph, one report per provider for instance, names each report
+graph; their results count together, without a graph that combines them. A second report,
+about another section:
+
+<!-- test: file report-2.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+[] a sh:ValidationReport ; sh:conforms false ;
+  sh:result [ sh:focusNode ex:S03 ; sh:resultSeverity sh:Info ] .
+```
+
+<!-- test: run -->
+```sh
+curl -s -X PUT 'http://localhost:7878/ds/data?graph=urn:report-2' -H 'Content-Type: text/turtle' --data-binary @report-2.ttl -o /dev/null
+echo '@prefix tts: <http://w3id.org/tripletrail/shapes#> . <urn:my:set> a tts:ShapeSet ; tts:qualityReport <urn:report>, <urn:report-2> .' > quality.ttl
+curl -s -X PUT 'http://localhost:7878/$/datasets/ds/shapes/files/_set.ttl' --data-binary @quality.ttl -o /dev/null
+curl -s 'http://localhost:7878/ds/tiles/facets/Section' | grep -o '"key":"quality"[^]]*]'
+```
+
+<!-- test: output -->
+```text
+"key":"quality","more":false,"title":"Data quality","values":[{"count":9,"label":null,"value":"ok"},{"count":1,"label":null,"value":"info"},{"count":1,"label":null,"value":"violation"},{"count":1,"label":null,"value":"warning"}]
+```
+
 ### Filter a line by its tracks
 
 Some properties belong to the parts of a feature: a section of line has tracks, and each
