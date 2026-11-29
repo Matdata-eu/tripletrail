@@ -2468,7 +2468,11 @@ version.
   `memoryBytes` and `sizeOnDisk`. `memory` splits `memoryBytes` by part: `dictionary`,
   `quads`, `geometries`, `spatialIndex`, `textIndex`, `vectorIndexes` (the copies of
   vectors that `tt:nearest` keeps), `rangeIndexes`, `resultCache`,
-  `routingNetworks` and `unionCopies`. `/$/metrics` has `tripletrail_dataset_requests_running`,
+  `routingNetworks`, `unionCopies`, `stringRanks` (the order of the IRIs and strings that
+  `MIN`, `MAX` and `ORDER BY` read) and `mapCaches` (the map's and the OGC API's collections,
+  tiles, facet counts and labels of the dataset, #392). A memory quota counts all of them;
+  over it, the indexes and caches the engine can build again are dropped, the map's caches
+  stay. `/$/metrics` has `tripletrail_dataset_requests_running`,
   `tripletrail_dataset_requests_queued`, `tripletrail_dataset_requests_rejected_total`,
   `tripletrail_dataset_writes_rejected_quota_total`, and `tripletrail_dataset_memory_bytes` with
   the same parts as a `part` label.
@@ -3537,6 +3541,14 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
 - The layers are the collections the `map` reader reads (`?reader=map` on the shapes), as for
   the OGC API but with the map's choices: a collection with `tts:minZoom` is left out of
   tiles below that zoom (generated shapes give 10 from 5,000 instances and 12 from 50,000).
+- `all` takes `collection=ID`, repeated, for a tile of only those layers (in the map's order,
+  as `all` has them), and `allZoom=ID`, repeated, to draw those collections at every zoom,
+  ignoring their `tts:minZoom` in this request (#444). An `allZoom` collection has to be one
+  of those asked for, or any when none are; a name that is no collection, or an `allZoom`
+  outside the ones asked for, is `400` and names it. Layer tiles are cached per collection
+  and are the same whichever layers a request picks, so the two only choose which kept
+  layers make up the answer; without them a tile is the one `all` always gave. A collection
+  drawn far below its `tts:minZoom` can hit the 200,000-feature limit below.
 - Each feature has one geometry (of the first alternative with one, the most detailed, as in
   the items), clipped to the tile
   with a 64-unit buffer in a 4096 extent, and its IRI as the attribute `iri`. Below zoom 14,
@@ -3660,7 +3672,9 @@ Facets (#139) count and filter a collection's features by its property shapes wi
 contain (generated for other plain and language-tagged strings, such as names):
 
 - `/{ds}/tiles/facets/{collection}` answers the number of features the filters keep
-  (`features`; only those with a geometry, which the map draws and the OGC API serves) and per facet its 50 most frequent values (`value`, the IRI or text; `label`,
+  (`features`; only those with a geometry, which the map draws and the OGC API serves), those
+  without a geometry under the same filters (`unlocated`, #445; `null` with a `bbox` or `area`
+  filter, which keeps only features with a geometry: ask without it to count them), and per facet its 50 most frequent values (`value`, the IRI or text; `label`,
   from `rdfs:label` or `skos:prefLabel`: the one in the request's language, `lang=…` or else
   the first of `Accept-Language`, then English, then one without a language, then any, without
   what the shapes' `tts:labelStrip` matches (#260); `count`), with `more` when it has others. A facet's
@@ -3715,7 +3729,8 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   a value within it. A filtered collection's tiles are made and kept apart.
 - `/{ds}/tiles/facets?collection=A&collection=B` counts several collections in one request
   (#92, up to 64): `collections` holds each one's answer, as `/{ds}/tiles/facets/{id}` gives
-  it; `features` their sum; and `shared` the facets whose key more than one of them has,
+  it; `features` their sum; `unlocated` the sum of theirs (`null` when every one is `null`);
+  and `shared` the facets whose key more than one of them has,
   with `collections` naming them. A shared values facet adds up the counts of each value (its
   50 most frequent kept, `more` when any collection had more; then the sums are lower bounds,
   as each collection counts only its own 50 most frequent values), a range takes the lowest
