@@ -117,7 +117,7 @@ how that request runs (#238). Other engines read them as comments.
 |---|---|
 | `#pragma tt.optimizer off` (or `tt.join-order fixed`) | Join the patterns in the written order: no join reordering, and no planning of `EXISTS` patterns. |
 | `#pragma tt.spatial-rewrite off` | Evaluate GeoSPARQL filters and joins as written, without the spatial index. |
-| `#pragma tt.range-rewrite off` | Evaluate numeric range `FILTER`s without the range index. |
+| `#pragma tt.range-rewrite off` | Evaluate numeric, date and date-time range `FILTER`s without the range index. |
 | `#pragma tt.id-rewrites off` | Evaluate counts and rows without the shortcuts on term ids. These shortcuts order their own joins, so a `COUNT` keeps its order under `tt.optimizer off` unless this hint is given too. |
 | `#pragma tt.result-cache off` | The result cache neither answers nor keeps the query. |
 | `#pragma tt.executor ids` (or `spareval`) | Which executor answers the query, over `--executor`: `ids` answers a `SELECT` or `CONSTRUCT` whose pattern runs on term ids straight from the id tables; `spareval` hands it to the evaluator. `/{ds}/explain` says which one did under `executor`. |
@@ -360,7 +360,9 @@ of a newer one.
   `/$/replication`, until it is upgraded too. So upgrade the replicas before the leader.
 
 A change of format that needs more than the next checkpoint will come with a migration command
-and its release notes.
+and its release notes. The steps of an upgrade, and of a rollback from a store backup, are in
+[upgrading and rolling back](guide/13-production.md#upgrading-and-rolling-back); what a release
+may change is in the [compatibility and deprecation policy](compatibility.md).
 
 ## Releasing a new version without downtime
 
@@ -1535,6 +1537,22 @@ does).
   at start. With `--auth-config`, every name is answered.
 - Set `--timeout` so a single query cannot hold a worker for long; queries, updates, routing
   functions and long geo functions stop at the deadline with a 503.
+- Every answer carries `X-Content-Type-Options: nosniff`. Every HTML page carries
+  `Referrer-Policy: same-origin` and a `Content-Security-Policy`, so a value from the data
+  never runs as script on the server's origin, even if a page's escaping slipped. This covers
+  the describe, Linked Data and OGC API pages and the update's answer. The policy allows script
+  only from the server itself and never inline. It allows styles inline, images from anywhere
+  (pictures the data links to), the describe map's tiles from the `--map-tiles` host, and
+  MapLibre's workers from `blob:`:
+
+  ```text
+  default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src * data: blob:;
+  connect-src 'self' https://*.tile.example.org; worker-src 'self' blob:; object-src 'none';
+  frame-ancestors 'self'; base-uri 'self'; form-action 'self'
+  ```
+
+  The web UI, REST API and GraphQL pages keep their own policies. A link on a page built from
+  data is a link only for an `http` or `https` IRI.
 
 ## Authentication
 
@@ -2458,7 +2476,11 @@ version.
   `memoryBytes` and `sizeOnDisk`. `memory` splits `memoryBytes` by part: `dictionary`,
   `quads`, `geometries`, `spatialIndex`, `textIndex`, `vectorIndexes` (the copies of
   vectors that `tt:nearest` keeps), `rangeIndexes`, `resultCache`,
-  `routingNetworks` and `unionCopies`. `/$/metrics` has `tripletrail_dataset_requests_running`,
+  `routingNetworks`, `unionCopies`, `stringRanks` (the order of the IRIs and strings that
+  `MIN`, `MAX` and `ORDER BY` read) and `mapCaches` (the map's and the OGC API's collections,
+  tiles, facet counts and labels of the dataset, #392). A memory quota counts all of them;
+  over it, the indexes and caches the engine can build again are dropped, the map's caches
+  stay. `/$/metrics` has `tripletrail_dataset_requests_running`,
   `tripletrail_dataset_requests_queued`, `tripletrail_dataset_requests_rejected_total`,
   `tripletrail_dataset_writes_rejected_quota_total`, and `tripletrail_dataset_memory_bytes` with
   the same parts as a `part` label.
@@ -2526,6 +2548,66 @@ whether the server is ready. Kubernetes `httpGet` probes need `scheme: HTTPS`.
 
 Behind a reverse proxy or an Ingress that ends TLS itself, leave these out. A build without
 the default `tls` feature has no TLS support.
+
+### Outbound proxy
+
+The server's own outbound calls connect directly unless `--outbound-proxy` is set (#141).
+Without it, `HTTPS_PROXY` and the other proxy variables are ignored. With it, every one of
+these calls goes through the proxy:
+
+- single sign-on: the OIDC discovery documents, the signing keys (JWKS) and the token
+  endpoint,
+- OTLP traces (`--otlp-endpoint`),
+- replication from a leader (`--follow`),
+- shapes from git, and shape reviews on a forge.
+
+`SERVICE` calls to remote SPARQL endpoints (`--service-allow`) are not covered: they still
+connect directly.
+
+| Option (environment variable) | Means |
+|---|---|
+| `--outbound-proxy env\|URL` (`TRIPLETRAIL_OUTBOUND_PROXY`) | `env` reads the proxy URL from `HTTPS_PROXY`, then `ALL_PROXY`, then `HTTP_PROXY`, in upper and then lower case. Otherwise give the URL: `http://proxy.corp:8080`, `https://` for TLS to the proxy, or `http://user:pass@proxy:8080`, with the user name and password %-escaped. A URL without a scheme is `http://`. `off` is the same as leaving it out. |
+| `--outbound-no-proxy LIST` (`TRIPLETRAIL_OUTBOUND_NO_PROXY`) | The hosts that go direct, separated by commas. Without it, `env` takes `NO_PROXY` / `no_proxy`. |
+| `--outbound-proxy-password PASSWORD` (`TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD`) | The proxy's Basic password, replacing any in the URL. The URL must name the user. |
+| `--outbound-proxy-password-file FILE` (`TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD_FILE`) | The same, from the first line of a file. |
+
+**How the proxy is used**
+
+- Every target, `https://` and `http://`, goes through an HTTP `CONNECT` tunnel. TLS to an
+  `https://` target runs inside the tunnel, so it is still checked against the target's
+  certificate.
+- When the proxy URL has credentials, the `CONNECT` request carries `Proxy-Authorization: Basic`.
+
+**The bypass list.** The list is matched by TripleTrail itself, on the host and port of each
+request's URL:
+
+| Entry | Matches |
+|---|---|
+| `corp.local`, `.corp.local`, `*.corp.local` | that host and all its subdomains |
+| `*` | every host |
+| `192.168.1.7`, `2001:db8::1` | that address, written as an IP in the URL |
+| `10.0.0.0/8`, `fd00::/8` | addresses in that range, written as an IP in the URL |
+| any of these with `:port`, IPv6 as `[2001:db8::1]:8443` | only that port |
+
+- `localhost`, its subdomains, 127.0.0.0/8 and `::1` always go direct.
+- Host names are not resolved to match a CIDR range.
+- A redirect follows the first request's choice.
+- An entry that is none of these stops the server at start.
+
+**What the server reports**
+
+- At start, the log says once which proxy is active and what bypasses it, for example `outbound proxy: http://svc:***@proxy.corp:8080 …; bypassed: localhost, 127.0.0.0/8, ::1, .corp.local`.
+- The password is never shown: not in the log, not in errors, not in `--help`, where the environment variable's value is hidden.
+- A call that fails at the proxy names the proxy (without the password) and the host asked for. Such a call fails when the proxy:
+  - cannot be reached,
+  - refuses the tunnel, or
+  - answers 407 (credentials missing or wrong).
+- The error also suggests checking the proxy's address and credentials, or adding the host to `--outbound-no-proxy`.
+
+**Not supported**
+
+- NTLM or Kerberos (Negotiate) proxy authentication, and proxy auto-config (PAC or WPAD). Run a local helper proxy such as `px` or `cntlm`, which does the Windows sign-in, and point `--outbound-proxy` at it.
+- Extra trusted CA certificates for TLS-inspecting proxies, and SOCKS5 proxies, are tracked in #433.
 
 ### Kubernetes
 
@@ -3467,6 +3549,14 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
 - The layers are the collections the `map` reader reads (`?reader=map` on the shapes), as for
   the OGC API but with the map's choices: a collection with `tts:minZoom` is left out of
   tiles below that zoom (generated shapes give 10 from 5,000 instances and 12 from 50,000).
+- `all` takes `collection=ID`, repeated, for a tile of only those layers (in the map's order,
+  as `all` has them), and `allZoom=ID`, repeated, to draw those collections at every zoom,
+  ignoring their `tts:minZoom` in this request (#444). An `allZoom` collection has to be one
+  of those asked for, or any when none are; a name that is no collection, or an `allZoom`
+  outside the ones asked for, is `400` and names it. Layer tiles are cached per collection
+  and are the same whichever layers a request picks, so the two only choose which kept
+  layers make up the answer; without them a tile is the one `all` always gave. A collection
+  drawn far below its `tts:minZoom` can hit the 200,000-feature limit below.
 - Each feature has one geometry (of the first alternative with one, the most detailed, as in
   the items), clipped to the tile
   with a 64-unit buffer in a 4096 extent, and its IRI as the attribute `iri`. Below zoom 14,
@@ -3590,7 +3680,9 @@ Facets (#139) count and filter a collection's features by its property shapes wi
 contain (generated for other plain and language-tagged strings, such as names):
 
 - `/{ds}/tiles/facets/{collection}` answers the number of features the filters keep
-  (`features`; only those with a geometry, which the map draws and the OGC API serves) and per facet its 50 most frequent values (`value`, the IRI or text; `label`,
+  (`features`; only those with a geometry, which the map draws and the OGC API serves), those
+  without a geometry under the same filters (`unlocated`, #445; `null` with a `bbox` or `area`
+  filter, which keeps only features with a geometry: ask without it to count them), and per facet its 50 most frequent values (`value`, the IRI or text; `label`,
   from `rdfs:label` or `skos:prefLabel`: the one in the request's language, `lang=…` or else
   the first of `Accept-Language`, then English, then one without a language, then any, without
   what the shapes' `tts:labelStrip` matches (#260); `count`), with `more` when it has others. A facet's
@@ -3645,7 +3737,8 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   a value within it. A filtered collection's tiles are made and kept apart.
 - `/{ds}/tiles/facets?collection=A&collection=B` counts several collections in one request
   (#92, up to 64): `collections` holds each one's answer, as `/{ds}/tiles/facets/{id}` gives
-  it; `features` their sum; and `shared` the facets whose key more than one of them has,
+  it; `features` their sum; `unlocated` the sum of theirs (`null` when every one is `null`);
+  and `shared` the facets whose key more than one of them has,
   with `collections` naming them. A shared values facet adds up the counts of each value (its
   50 most frequent kept, `more` when any collection had more; then the sums are lower bounds,
   as each collection counts only its own 50 most frequent values), a range takes the lowest

@@ -95,6 +95,42 @@ impl TileCache {
     }
 }
 
+/// The bytes the map's caches of the dataset `id` hold (#392): its kept tiles, its collections'
+/// unfiltered facet counts, and the labels of their values.
+pub(crate) fn cache_bytes(id: u64) -> usize {
+    let tiles: usize = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .tiles
+        .iter()
+        .filter(|(k, _)| k.0 == id)
+        .map(|(k, t)| cost(k, t))
+        .sum();
+    let unfiltered: usize = UNFILTERED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(k, _)| k.0 == id)
+        .map(|(k, v)| KEY_BYTES + k.3.capacity() + crate::memory::json_bytes(v))
+        .sum();
+    // A label: its IRI, its text and a map entry of both.
+    const LABEL: usize = 2 * size_of::<String>() + size_of::<Option<String>>() + 16;
+    let labels: usize = LABELLED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(k, _)| k.0 == id)
+        .map(|(k, m)| {
+            KEY_BYTES
+                + k.3.capacity()
+                + m.iter()
+                    .map(|(iri, l)| LABEL + iri.capacity() + l.as_ref().map_or(0, String::capacity))
+                    .sum::<usize>()
+        })
+        .sum();
+    tiles + unfiltered + labels
+}
+
 /// Bytes a kept tile is counted for besides its own and its layer name's: the rest of its key
 /// and the bookkeeping. So empty tiles, and filtered ones with long names, fill the cache too.
 const KEY_BYTES: usize = 96;
@@ -527,18 +563,18 @@ pub(crate) fn route(
     let (collections, made_for) = shown()?;
     let version = made_for.filter(|v| Some(*v) == data_version(state, entry));
     let grants = view.fingerprint();
-    let chosen: Vec<&Collection> = if *layer == "all" {
-        collections.iter().collect()
+    let (chosen, every_zoom) = if *layer == "all" {
+        all_selection(&collections, params)?
     } else {
         let one = collections
             .iter()
             .find(|c| c.id == *layer)
             .ok_or_else(|| HttpError(404, format!("No collection {layer}")))?;
-        vec![one]
+        (vec![one], Vec::new())
     };
     let shown: Vec<&Collection> = chosen
         .into_iter()
-        .filter(|c| c.min_zoom.is_none_or(|min| z >= min))
+        .filter(|c| c.min_zoom.is_none_or(|min| z >= min) || every_zoom.contains(&c.id.as_str()))
         .collect();
     // Facet filters of the collections, and with them the cache key's layer name.
     let single = *layer != "all";
@@ -594,6 +630,49 @@ pub(crate) fn route(
         }
     }
     Ok(Reply::bytes(200, MEDIA_TYPE, body))
+}
+
+/// The collections an `all` tile draws (#444), in the map's order: those `collection=ID` names
+/// (repeated), or every one when it names none. And those `allZoom=ID` names, drawn below their
+/// `tts:minZoom` too: each one of the collections named, or any one when none are. A name that
+/// is no collection is a 400 that says which.
+///
+/// Tiles are kept per layer, and a layer's tile is the same whichever collections are asked
+/// for and whatever zoom they are drawn from: the two only choose the layers of the answer,
+/// which is put together for each request and never kept as a whole.
+fn all_selection<'a>(
+    collections: &'a [Collection],
+    params: &'a Params,
+) -> Result<(Vec<&'a Collection>, Vec<&'a str>), HttpError> {
+    let named = |key: &str| -> Result<Vec<&'a str>, HttpError> {
+        let mut ids = Vec::new();
+        for (k, id) in &params.0 {
+            if k != key {
+                continue;
+            }
+            if !collections.iter().any(|c| c.id == *id) {
+                return Err(HttpError::bad_request(format!(
+                    "{key}={id}: no collection {id}"
+                )));
+            }
+            ids.push(id.as_str());
+        }
+        Ok(ids)
+    };
+    let asked = named("collection")?;
+    let every_zoom = named("allZoom")?;
+    if !asked.is_empty()
+        && let Some(id) = every_zoom.iter().find(|id| !asked.contains(id))
+    {
+        return Err(HttpError::bad_request(format!(
+            "allZoom={id}: {id} is not one of the collections asked for"
+        )));
+    }
+    let chosen = collections
+        .iter()
+        .filter(|c| asked.is_empty() || asked.contains(&c.id.as_str()))
+        .collect();
+    Ok((chosen, every_zoom))
 }
 
 /// Values of one facet a filter takes at most.
@@ -999,6 +1078,8 @@ fn class_sums(classes: &[(Option<f64>, Option<String>)]) -> String {
 struct Scope {
     sparql: String,
     signature: String,
+    /// A filter on the geometry (`bbox`, `area`): it keeps only features with one (#445).
+    located: bool,
 }
 
 /// The parameters of [`scope_filter`], which a facet of the same key takes only as
@@ -1033,6 +1114,7 @@ fn scope_filter(
     many: bool,
 ) -> Result<Scope, HttpError> {
     let mut out = Scope::default();
+    let mut out_located = false;
     let mut sign = |part: String| {
         if !out.signature.is_empty() {
             out.signature.push('&');
@@ -1048,12 +1130,14 @@ fn scope_filter(
             ways.pattern("?f", "?scopeW"),
         ));
         sign(format!("bbox={window}"));
+        out_located = true;
     }
     if let Some(area) =
         crate::area::area_filter(entry, view, collection, layers, window, params, many)?
     {
         sparql.push_str(&area.sparql);
         sign(area.signature);
+        out_located = true;
     }
     let mut graphs: Vec<&str> = params
         .0
@@ -1113,6 +1197,7 @@ fn scope_filter(
         }
     }
     out.sparql = sparql;
+    out.located = out_located;
     Ok(out)
 }
 
@@ -1397,6 +1482,7 @@ fn facet_counts(
                 .collect()
         })
         .flatten();
+    let undrawn_named = named.clone();
     let drawable = match named {
         Some(named) => {
             drawn = if named.is_empty() {
@@ -1440,6 +1526,23 @@ fn facet_counts(
         Some(kept) => kept.len() as u64,
         None => count(&all, &drawn)?,
     };
+    // The features without a geometry under the same filters (#445): the map draws none of
+    // them, but a list shows them. A filter on the geometry keeps none, and says so with null.
+    // Under other filters, one more count, on its own thread beside the facets' queries.
+    let mut unlocated = if scope.located {
+        None
+    } else if all.sparql.is_empty() || undrawn_named.as_ref().is_some_and(|n| n.is_empty()) {
+        Some(total.saturating_sub(drawable))
+    } else {
+        None
+    };
+    let unlocated_apart = (!scope.located && unlocated.is_none()).then(|| match &undrawn_named {
+        Some(named) => format!(" VALUES ?f {{ {} }}", named.join(" ")),
+        None => format!(
+            " FILTER NOT EXISTS {{ {} }}",
+            collection.geometry.pattern("?f", "?w")
+        ),
+    });
     let kept_values = kept
         .as_ref()
         .filter(|k| !k.is_empty())
@@ -1614,7 +1717,10 @@ fn facet_counts(
     let slots: Vec<Mutex<Option<Result<serde_json::Value, HttpError>>>> =
         collection.facets.iter().map(|_| Mutex::new(None)).collect();
     let workers = collection.facets.len().clamp(1, PARALLEL);
-    std::thread::scope(|scope| {
+    let apart = std::thread::scope(|scope| {
+        let apart = unlocated_apart
+            .as_deref()
+            .map(|undrawn| scope.spawn(|| count(&all, undrawn)));
         for _ in 0..workers {
             scope.spawn(|| {
                 loop {
@@ -1647,7 +1753,11 @@ fn facet_counts(
                 }
             });
         }
+        apart.map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
     });
+    if let Some(n) = apart {
+        unlocated = Some(n?);
+    }
     let mut facets = Vec::with_capacity(slots.len());
     for slot in slots {
         // Empty only after another facet failed, which then returns its error.
@@ -1662,7 +1772,7 @@ fn facet_counts(
         collection.geometry.pattern("?f", "?g"),
         all.sparql,
     );
-    let counts = json!({ "collection": collection.id, "features": features, "facets": facets, "query": query });
+    let counts = json!({ "collection": collection.id, "features": features, "unlocated": unlocated, "facets": facets, "query": query });
     // Kept only when every facet was counted: a computed facet that failed may pass next time.
     if let Some(key) = unfiltered
         && counts["facets"]
@@ -1703,6 +1813,11 @@ const MAX_FACET_COLLECTIONS: usize = 64;
 fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
     use serde_json::{Value, json};
     let total: u64 = each.iter().filter_map(|c| c["features"].as_u64()).sum();
+    // Null when a filter on the geometry left them out of every collection.
+    let unlocated: Option<u64> = each
+        .iter()
+        .filter_map(|c| c["unlocated"].as_u64())
+        .reduce(|a, b| a + b);
     // Facets by key, in the order they first come.
     let mut keys: Vec<String> = Vec::new();
     let mut by_key: HashMap<String, Vec<(&str, &Value)>> = HashMap::new();
@@ -1815,7 +1930,7 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
         }
         shared.push(out);
     }
-    json!({ "collections": each, "features": total, "shared": shared })
+    json!({ "collections": each, "features": total, "unlocated": unlocated, "shared": shared })
 }
 
 /// The longest a computed facet's values are counted: on a large dataset its pattern can run

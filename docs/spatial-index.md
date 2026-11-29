@@ -8,7 +8,7 @@ rewrite that uses it.
 
 `tripletrail-spatial::SpatialIndex` collects every geometry literal in the store (`geo:wktLiteral`,
 `geo:geoJSONLiteral`, `geo:gmlLiteral`, `geo:kmlLiteral`, H3), whatever predicate carries it,
-parses each distinct literal once, and bulk-loads its envelope into an R-tree (`rstar`). The
+parses each distinct literal once, and bulk-loads its envelope into a packed R-tree. The
 TripleTrail store keeps geometry literals as their own kind of term, so it finds them from the quad
 ids and decodes only the geometries; Oxigraph's store is scanned. Geographic geometries (CRS84,
 EPSG:4326) share one tree; each other CRS gets its own tree. Literals that are not valid, or are
@@ -107,8 +107,15 @@ So a join of 1.25 million tracks with 33 million landuse polygons reads only the
 a track, each once, and holds few of them at a time (#754). On a synthetic set of 8 million
 polygons and 308,000 lines (`cargo run --release -p tripletrail --example landuse_join`), the
 join answers in 23 to 26 s at 6 GB peak; before, it kept every polygon it tested and ran out of
-the machine's 15 GB. Beyond 64 million candidates, pairs are tested as the sweep finds them, as
-before. A constant test of the FILTER still parses its side's geometries first. This join
+the machine's 15 GB. Beyond 64 million candidates (1 GB), the probe side is split in two along
+x and each half is swept again against the polygons within its reach, until each part's
+candidates fit (#340). Before, the pairs were then tested as the sweep found them, which kept
+every polygon it read: on the synthetic set above with 2 million polygons and the cap lowered to
+300,000, the join took 4.4 s at 3.4 GB before and takes 4.4 s at 450 MB now. On OSM Europe
+(1.25 million tracks, 33 million landuse polygons) the heap reached 55 GB on a 64 GB machine
+and the join timed out. Only a single probe geometry with more candidates than the cap still
+tests them as they are found. A constant test of the FILTER still parses its side's geometries
+first. This join
 doesn't read the R-tree, and so doesn't wait for the index to be built or loaded.
 
 ### Exact tests
@@ -276,6 +283,18 @@ a join whose side was given up on for the timeout ends there: it does not fall b
 the index, which would evaluate both sides again and, on a large dataset, run for minutes past
 the timeout (#338).
 
+A join on term ids that has run for 5 s logs each of its steps to standard error as the step
+ends (#340), so a join cut off by its timeout still shows where its time went:
+
+```text
+tripletrail-spatial: slow join, at <seconds> s: sides read: ?w1 <n> rows (<n> geometries), ?w2 <n> rows (<n> geometries)
+tripletrail-spatial: slow join, at <seconds> s: <n> probes swept against <n> geometries: more than 67108864 candidates
+```
+
+The steps are reading the sides, the constant tests, each sweep (with its candidates, or
+"more than" the cap when the probes are split), the tests of the candidates and the table of
+rows.
+
 A join side may start from a `SERVICE`, such as a route from the in-process `pgr` service. The
 planner (`plan.rs`) starts the join from the service rows and looks up the triples connected to
 them once per row, with `LATERAL` joins, instead of Oxigraph's join with a full scan of those
@@ -299,6 +318,24 @@ Building the index takes 2.3–2.9 s for 242k geometries. About 1.1 s of that is
 `geo:asWKT` quads from Oxigraph's in-memory store (about 4.5 µs per quad), about 0.6 s is WKT
 parsing (spread over all cores) and about 0.3 s is the R-tree bulk load. The large-polygon query
 is dominated by evaluating the remaining FILTER and joins for its 1269 hits.
+
+### The packed R-tree (#393)
+
+Each tree is packed once, sort-tile-recursive: the entries are sorted by the centre of their box
+along x, cut into vertical slices, each slice sorted along y, and every 16 entries share one box in
+the level above, up to a single root. An entry is a box in `f32`, rounded outwards, and the slot
+of its literal: 20 bytes, kept in one flat vector, and the levels above add about 5% to that.
+Geometries inserted later go into a small `rstar` tree beside it, and removed ones are marked as
+removed; once the changes pass an eighth of the entries (or 1,024), the tree is packed again.
+Window queries read both, and nearest-neighbour queries merge both in order of distance.
+
+It replaced an `rstar` tree, whose nodes cost about 47 bytes an entry. On OSM Norway (store from
+`bench/`, two alternating runs each) the index's size in `/$/stats` went from 17,754,578 to
+8,450,792 bytes, the server's anonymous memory at start from 137–141 MB to 123–124 MB, and every
+query answered the same rows, at the same speed (warm best times: k nearest 9.9–11.2 ms before,
+9.0–10.7 ms after; a window over Oslo 50.8–56.7 ms before, 48.5–52.7 ms after). On 4 million
+random boxes, the pack takes 0.42–0.48 s instead of 0.68–0.77 s, 2,000 windows 275–281 ms instead
+of 293–315 ms, and 2,000 10-nearest queries 23 ms instead of 39–42 ms.
 
 Joins, same data, one run:
 

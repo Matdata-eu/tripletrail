@@ -42,7 +42,28 @@ approach; to work on an open issue, say so in a comment on it.
   [crates/tripletrail-server/ui-tests](crates/tripletrail-server/ui-tests/README.md) (needs
   Node.js; Playwright is a dev dependency only, never shipped).
 
+  The `Security` workflow also runs on every pull request:
+  - gitleaks scans the pull request's commits for secrets, with `.gitleaks.toml`. A test fixture that only looks like a secret goes in its allowlist, with a reason.
+  - When `.github/` changes, zizmor lints the workflows and `dependabot.yml`. A rule turned off in `.github/zizmor.yml` says why.
+
+  To run zizmor locally, use `pip install zizmor` and then `zizmor --offline --config .github/zizmor.yml .github/`.
+
+  CodeQL (GitHub's default setup) analyses Rust, JavaScript, Python and the workflows.
+
+  In workflows:
+  - Pin each third-party action to a commit SHA with its version as a comment, for example `uses: actions/checkout@<sha> # v7.0.1`. Dependabot updates the pins.
+  - Pass `${{ … }}` values to `run:` through `env:`, not inline.
+  - Check out with `persist-credentials: false`.
+
 - Add a test that fails without your change.
+- A new endpoint (a path the server answers) is an entry in
+  [`src/routes.rs`](crates/tripletrail-server/src/routes.rs) and a request in the access-control
+  leak suite, `cargo test -p tripletrail-server --test leaks`. The suite asks two servers the
+  same things as a caller who may read only some of the data, one server holding more than
+  the caller may see, and fails when the answers differ. It also fails when a route of the
+  routers is not in `routes.rs`, and when a route there is not asked: add the request to
+  `compare()` in `tests/leaks.rs`, or, for a route that reads no data, an entry in its
+  `EXEMPT` list with the reason.
 - A test or bench that needs a folder on disk makes it with
   `tripletrail_testdir::tempdir("name")` (crate `tripletrail-testdir`, a dev-dependency), not
   with `std::env::temp_dir().join(...)`: the folder is named `tripletrail-name-<random>` and is
@@ -56,6 +77,9 @@ approach; to work on an open issue, say so in a comment on it.
   run in CI (`cargo test -p tripletrail-server --test guide`), so a change that alters an answer
   the guide shows fails until the guide follows; see the guide's README for how its blocks are
   tested.
+- A change that removes or changes public API (SPARQL extensions, endpoints, CLI options,
+  configuration keys, the store format, client libraries) deprecates it first: see the
+  [compatibility and deprecation policy](docs/compatibility.md).
 - Don't commit data you may not publish, such as data received from a customer under a
   confidentiality agreement.
 

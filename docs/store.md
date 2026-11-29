@@ -406,8 +406,9 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   transaction added and removed. The engine uses them to keep routing networks that don't read
   the changed predicates and to patch the spatial index instead of rebuilding it.
   `Changes::generation` is the `Store::generation` the commit made.
-- **Value columns and snapshots.** The engine's numeric value columns (the range rewrite, #71,
-  and the first values of `ORDER BY ?v LIMIT k`, #297) are per predicate, built from a
+- **Value columns and snapshots.** The engine's value columns (the range rewrite on numbers,
+  #71, and on dates and date-times, #312, and the first values of `ORDER BY ?v LIMIT k`, #297)
+  are per predicate and kind of value, built from a
   snapshot and kept with its generation (#328). A query takes its snapshot first and reads a
   column only for that generation, or for one whose commits in between left the predicate
   alone (`Store::touched_between`). Otherwise the column is built from the query's snapshot.
@@ -455,6 +456,15 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
     against their sums in the background (#436). The check pauses while the store is being
     written, rests after each read as long as the read took, and tells the kernel to drop the
     pages it read, so that it does not push the store's own pages out of memory (#437).
+- **Memory counted.** `Store::memory_use()` gives roughly the heap bytes of the dictionary, the
+  quads in memory (segments in a mapped checkpoint are files, not heap), the parsed geometries,
+  the union default graph's copies and, once built, the string ranks (#392: 4 bytes per term
+  and 4 more per IRI or string). `Engine::memory_use` adds the indexes and caches queries
+  build, and the server the map's caches; `/$/stats` and the memory quota read the sum. On
+  RINF Germany (11.7 M triples, served from disk, after the map's warm-up) it is 152.6 MiB
+  against the 145.1 MiB heap heaptrack measures, 5 % over. Before #392 it was 110.7 MiB of
+  146.0 MiB, 24 % under: the string ranks were not counted, and the full-text index's word
+  lists were counted by their length rather than their capacity.
 - **Saved and read-only datasets.** `Store::save_to(dir)` writes a store to a new directory
   (a checkpoint and an empty log, written to a temporary directory first and renamed into
   place). `Store::open_read_only(dir)` memory-maps the checkpoint files instead of reading
@@ -654,6 +664,22 @@ Without readahead each page fault reads less, but there are about four times as 
 with the lookups side by side does that pay. The passes that read those keys in order (the
 checkpoint at the end of the load, a rebuild of the dictionary's table) turn readahead back on
 for their length: without it the checkpoint of the load above took 15 to 23 s instead of 10.
+
+The one thread that adds the terms to the dictionary also bounded a load held in memory. A
+profile of a load of 20M synthetic RINF-like triples (`crates/tripletrail-store/benches/gen_load.py
+2000000`, 2.5 GB of N-Triples; 4 cores) showed it busy 13 of the load's 20 s, a third of that
+hashing keys and a sixth comparing them with the keys they matched, while each operational
+point's subject came 9 times and the predicates, classes and countries on most lines (#419).
+Now the parsing threads hash each key and give each block part's keys once, in the order the
+part first has them; the adding thread looks up each key once a part, with the hash it was
+given, and numbers the terms as it did before, so the store's files are byte for byte the same. That
+thread is now busy 7.6 s instead of 13.1 s.
+Median of three runs, `tripletrail load` of that file, before and after:
+
+| | load | peak memory (RSS) |
+|---|---:|---:|
+| before | 20.7 s | 2,210 MB |
+| after | 14.5 s | 2,293 MB |
 
 The checkpoint at the end of such a load then wrote the dictionary's hash index (`dict.idx`,
 12 bytes a key) by filling a mapped file at random. That took minutes, and under memory pressure
