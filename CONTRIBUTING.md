@@ -104,12 +104,19 @@ approach; to work on an open issue, say so in a comment on it.
    release candidate is `v0.1.0-rc.2`, with the dot, not `v0.1.0-rc2`.
    Creating the release on GitHub's Releases page with that new tag on main works too: it
    pushes the tag, and the workflow adds the files and, when the release has none, the notes.
+5. Once the release is tagged and built, add its upgrade fixture in a pull request, so that
+   every later build is tested on the datasets it writes (#431):
+   `crates/tripletrail-server/tests/upgrade/make-fixture.sh 1.2.3 path/to/tripletrail-1.2.3`,
+   with the release's own binary (built from the tag). Then add its store format to `FORMATS` in
+   `tests/upgrade_in_place.rs`. See [docs/store.md](docs/store.md) ("Upgrades in place").
 
 The "Release" workflow then builds `tripletrail` for Linux (x86_64, aarch64), macOS (x86_64,
 arm64) and Windows (x86_64). Each archive holds `LICENSE`, `NOTICE` and
 `THIRD_PARTY_LICENSES.md`: every crate linked into the binary with its license and the license
 texts it ships, written by `.github/scripts/third-party-licenses.py` (run it locally after
-`cargo fetch --locked` to see the list). It publishes them as a GitHub release with `SHA256SUMS`, and
+`cargo fetch --locked` to see the list). It publishes them as a GitHub release with `SHA256SUMS` and
+a CycloneDX 1.5 SBOM each for the binary and the Python package, made by `cargo-cyclonedx` from the
+lock files (`tripletrail-1.2.3.cdx.json`, `tripletrail-python-1.2.3.cdx.json`), and
 the notes are the CHANGELOG section followed by the commits since the last tag, grouped by
 type. Starting the workflow by hand does a dry run that keeps everything as a workflow
 artifact. The tag also starts "Docker image", which publishes the image as `1.2.3`, `1.2` and
@@ -132,3 +139,11 @@ build on the patched Oxigraph crates in `vendor/`, which a published crate canno
 ## Security issues
 
 Please don't report vulnerabilities in public issues. See [SECURITY.md](SECURITY.md).
+
+Advisories against dependencies are checked every day, also when no code changed: the
+"Advisories" workflow runs `cargo audit` on `Cargo.lock` and `python/Cargo.lock` and, on an
+advisory, opens one issue labelled `security` (or comments on the open one when the list of
+advisories changes). Fix it by updating the dependency, or by adding the advisory to
+`.cargo/audit.toml` with the issue that removes it, and close the issue. A push to a branch named
+`advisories-test/…` runs the workflow too, to try a change to it with a lock file that has an
+advisory; close the issue it opens and delete the branch after.

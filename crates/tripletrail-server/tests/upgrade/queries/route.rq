@@ -1,0 +1,10 @@
+# A shortest path over the named network ex:net, kept with the store.
+PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+PREFIX ex: <http://example.org/up/>
+SELECT ?seq ?node ?agg_cost WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] pgr:function pgr:pgr_dijkstra ; pgr:network ex:net ;
+       pgr:start_vid ex:s0_0 ; pgr:end_vid ex:s4_6 ; pgr:directed true ;
+       pgr:seq ?seq ; pgr:node ?node ; pgr:agg_cost ?agg_cost .
+  }
+} ORDER BY ?seq

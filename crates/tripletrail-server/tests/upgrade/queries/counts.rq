@@ -1,0 +1,4 @@
+# Triples per graph: the default graph and the named graph ex:meta.
+SELECT ?g (COUNT(*) AS ?n) WHERE {
+  { ?s ?p ?o BIND("default" AS ?g) } UNION { GRAPH ?g { ?s ?p ?o } }
+} GROUP BY ?g ORDER BY ?g

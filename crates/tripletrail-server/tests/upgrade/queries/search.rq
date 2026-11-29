@@ -1,0 +1,6 @@
+# Full-text search: resources whose label has "junction", and those with a word starting "hal".
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT ?q (COUNT(DISTINCT ?s) AS ?n) WHERE {
+  VALUES ?q { "junction" "hal*" }
+  ?s tt:search ?q
+} GROUP BY ?q ORDER BY ?q

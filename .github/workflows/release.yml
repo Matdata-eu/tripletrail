@@ -100,6 +100,30 @@ jobs:
           python3 .github/scripts/third-party-licenses.py --package tripletrail-python \
             --manifest-path python/Cargo.toml --product '`tripletrail` Python package' \
             -o python-third-party/THIRD_PARTY_LICENSES.md
+      # A CycloneDX SBOM of the server binary's dependencies and one of the Python package's,
+      # published with the release (#441). From the lock files as committed: the run fails if
+      # cargo-cyclonedx would change one, since it resolves without `--locked`.
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-cyclonedx@0.5.10
+      - name: SBOMs
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          flags=(-f json --spec-version 1.5 --target all --no-build-deps -q)
+          cargo cyclonedx --manifest-path crates/tripletrail-server/Cargo.toml "${flags[@]}" \
+            --override-filename sbom-server
+          cargo cyclonedx --manifest-path python/Cargo.toml "${flags[@]}" \
+            --override-filename sbom-python
+          git diff --exit-code -- Cargo.lock python/Cargo.lock
+          mkdir -p sbom
+          mv crates/tripletrail-server/sbom-server.json "sbom/tripletrail-$VERSION.cdx.json"
+          mv python/sbom-python.json "sbom/tripletrail-python-$VERSION.cdx.json"
+          jq -r '"\(input_filename): \(.components | length) components"' sbom/*.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: sbom/*.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: third-party
@@ -327,7 +351,7 @@ jobs:
       # Only the release's own artifacts, by name.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: "{linux,macos,windows,notes,third-party}"
+          pattern: "{linux,macos,windows,notes,third-party,sbom}"
           path: artifacts
       - name: Checksums
         run: |
@@ -335,6 +359,7 @@ jobs:
           find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec mv {} dist/ \;
           mv artifacts/notes/notes.md .
           mv artifacts/third-party/THIRD_PARTY_LICENSES.md dist/
+          mv artifacts/sbom/*.cdx.json dist/
           (cd dist && sha256sum * > SHA256SUMS)
           cat dist/SHA256SUMS
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
