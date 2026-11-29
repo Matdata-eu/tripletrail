@@ -1461,6 +1461,20 @@ pub(crate) fn fresh_collections(
     Ok((collections, version))
 }
 
+/// The collections of `entry` kept for `reader`, whatever data version they were made for,
+/// with that version: those the map shows until the warm-up after a write makes new ones.
+pub(crate) fn kept_collections(
+    entry: &Entry,
+    reader: Reader,
+) -> Option<(DataVersion, Collections)> {
+    COLLECTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|c| c.get(&(entry.id, reader)))
+        .map(|(v, c)| (*v, Arc::clone(c)))
+}
+
 fn rebuilding(key: (u64, Reader)) -> bool {
     REBUILDING
         .lock()

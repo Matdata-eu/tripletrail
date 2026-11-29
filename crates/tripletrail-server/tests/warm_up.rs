@@ -601,3 +601,131 @@ fn stale_counts_keep_the_labels_of_their_version() {
     });
     assert_eq!(kind(&fresh), (3, "Main station".to_owned()), "{fresh}");
 }
+
+/// The stations of a graph, as TriG: `(i, status, x, y)` each, its geometry a node of its own.
+fn stations(graph: &str, of: &[(usize, &str, f64, f64)]) -> String {
+    let mut out = String::new();
+    for (i, status, x, y) in of {
+        out.push_str(&format!(
+            "ex:{graph} {{ ex:s{i} a ex:Station ; ex:status ex:{status} ; ex:length {i} ; \
+             geo:hasGeometry ex:gs{i} . ex:gs{i} geo:asWKT \"POINT({x} {y})\"^^geo:wktLiteral . }}\n"
+        ));
+    }
+    out
+}
+
+#[test]
+fn after_a_write_the_facet_index_is_brought_up_to_date_as_a_new_one_would_be_made() {
+    // Stations in two graphs (#508): after each write, the warm-up re-reads only the features
+    // it could have changed, and the windows' facets are those of a server started on the
+    // data as it is then.
+    const PREFIXES: &str = "@prefix ex: <http://example.com/> .\n\
+                            @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n";
+    let grid = |from: usize, to: usize, skip: &[usize]| -> Vec<(usize, &'static str, f64, f64)> {
+        (from..to)
+            .filter(|i| !skip.contains(i))
+            .map(|i| {
+                let k = i % 25;
+                (
+                    i,
+                    ["open", "closed"][i % 2],
+                    (k % 5) as f64 + 0.5,
+                    (k / 5) as f64 + 0.5,
+                )
+            })
+            .collect()
+    };
+    let g1 = grid(0, 25, &[]);
+    let g2 = grid(25, 40, &[]);
+    let trig = format!("{PREFIXES}{}{}", stations("g1", &g1), stations("g2", &g2));
+    let engine = Engine::new_tripletrail();
+    engine.set_union_default_graph(true);
+    engine.load(RdfFormat::TriG, trig.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    handle.warm_map("kg").unwrap();
+    let paths = [
+        "facets?collection=Station&bbox=0.2,0.2,2.8,2.8",
+        "facets?collection=Station&bbox=1.6,1.6,4.9,4.9",
+        "facets?collection=Station&bbox=-10,-10,10,10",
+        "facets?collection=Station&bbox=0,0,3,3&graph=http%3A%2F%2Fexample.com%2Fg2",
+    ];
+    let get = |base: &str, path: &str| -> serde_json::Value {
+        serde_json::from_str(
+            &ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap()
+                .into_string()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let graph = |g: &str| format!("{base}/kg/data?graph=http%3A%2F%2Fexample.com%2F{g}");
+    let nt = |trig: &str| -> String {
+        // The graph's triples alone, as Turtle.
+        trig.lines()
+            .filter_map(|l| {
+                let inner = l.split_once("{ ")?.1.rsplit_once(" }")?.0;
+                Some(format!("{inner}\n"))
+            })
+            .collect()
+    };
+    let check = |data: &str, what: &str| {
+        let done = handle.warm_map("kg").unwrap();
+        assert!(
+            done.contains("facet values of 1 collections brought up to date"),
+            "{what}: {done}"
+        );
+        let (cold, _) = served(data, false);
+        for path in paths {
+            let now = get(&base, path);
+            assert!(now["stale"].is_null(), "{what}: {now}");
+            assert_eq!(now, get(&cold, path), "{what}: {path}");
+        }
+    };
+    // One graph replaced: a station's status changed, one gone, one new, one moved by its
+    // geometry's node alone (the station's own triples are as they were).
+    let mut g1 = grid(0, 25, &[4]);
+    g1[3].1 = "open";
+    g1.push((60, "closed", 1.5, 1.5));
+    let moved = g1.iter().position(|s| s.0 == 7).unwrap();
+    g1[moved].2 = 4.5;
+    let replaced = format!("{PREFIXES}{}", stations("g1", &g1));
+    ureq::put(&graph("g1"))
+        .set("Content-Type", "text/turtle")
+        .send_string(&format!("{PREFIXES}{}", nt(&replaced)))
+        .unwrap();
+    let mut data = format!("{replaced}{}", stations("g2", &g2));
+    check(&data, "replaced");
+    // A graph added.
+    let g3 = stations("g3", &grid(70, 80, &[]));
+    ureq::put(&graph("g3"))
+        .set("Content-Type", "text/turtle")
+        .send_string(&format!("{PREFIXES}{}", nt(&g3)))
+        .unwrap();
+    data.push_str(&g3);
+    check(&data, "added");
+    // A graph removed.
+    ureq::delete(&graph("g2")).call().unwrap();
+    data = format!("{replaced}{g3}");
+    check(&data, "removed");
+    // A write to the default graph.
+    let default = "ex:s90 a ex:Station ; ex:status ex:open ; ex:length 90 ; \
+                   geo:hasGeometry ex:gs90 . ex:gs90 geo:asWKT \"POINT(2.5 2.5)\"^^geo:wktLiteral .\n";
+    ureq::post(&format!("{base}/kg/data"))
+        .set("Content-Type", "text/turtle")
+        .send_string(&format!("{PREFIXES}{default}"))
+        .unwrap();
+    data.push_str(default);
+    check(&data, "default graph");
+}
