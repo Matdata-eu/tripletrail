@@ -672,6 +672,13 @@ impl Handle {
                 warmed.graphs, warmed.of_graphs
             ));
         }
+        if warmed.updated > 0 {
+            done.push_str(&format!(
+                ", with the facet values of {} collections brought up to date from the writes \
+                 since",
+                warmed.updated
+            ));
+        }
         if !warmed.failed.is_empty() {
             done.push_str(&format!(
                 "; facets that failed: {}",
@@ -4595,8 +4602,10 @@ fn graph_store_rows(
 }
 
 /// Graph Store uploads of at most this many quads are written as one transaction, which keeps
-/// the spatial index and cached counts (#702); larger ones are bulk-loaded.
-const SMALL_UPLOAD: usize = 100_000;
+/// the spatial index and cached counts (#702) and writes only the quads that change, so the
+/// map's facet index is brought up to date from them (#508: a country of RINF is 676,000
+/// quads); larger ones are bulk-loaded.
+const SMALL_UPLOAD: usize = 1_000_000;
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn graph_store(

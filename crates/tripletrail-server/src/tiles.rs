@@ -300,6 +300,8 @@ pub(crate) struct Warmed {
     pub(crate) of_graphs: usize,
     /// The collections whose facet values were read into memory (#483).
     pub(crate) indexed: usize,
+    /// Those of them brought up to date from the index before a write (#508).
+    pub(crate) updated: usize,
 }
 
 /// Named graphs a dataset has at most for the warm-up to count the facets of each (#478).
@@ -319,23 +321,60 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
         ));
     }
     let deadline = std::time::Instant::now() + within;
-    // Made for the data as it is now, not the ones from before a write that requests answer
-    // while new ones are made in the background: the counts are kept for their version.
-    let (collections, made_for) = crate::ogc::fresh_collections(state, entry, Reader::Map)?;
-    // The OGC API's collections are made from the same profile: cheap once it is cached.
-    crate::ogc::fresh_collections(state, entry, Reader::OgcFeatures)?;
-    let version = made_for.filter(|v| Some(*v) == data_version(state, entry));
     let limit = crate::limits::Limits::of(state, &entry.name).timeout(None);
-    let none = Params(Vec::new());
     let mut out = Warmed {
-        collections: collections.len(),
+        collections: 0,
         counted: 0,
         failed: Vec::new(),
         left: Vec::new(),
         graphs: 0,
         of_graphs: 0,
         indexed: 0,
+        updated: 0,
     };
+    // After a write, first each collection's facet index brought up to date from the one
+    // before it (#508), with the collections the map shows until new ones are made (90 s on
+    // RINF's eight countries): a new box's facets are then fresh within seconds of a write,
+    // where the whole index below comes after the counts (minutes on RINF).
+    let mut early: Vec<(String, String)> = Vec::new();
+    if let Some(now) = data_version(state, entry)
+        && let Some((made_for, kept)) = crate::ogc::kept_collections(entry, Reader::Map)
+        && made_for.1 == now.1
+        && made_for.0 < now.0
+    {
+        let updated = update_indexes(entry, &kept, now, deadline, limit, &mut out);
+        early = kept
+            .iter()
+            .filter(|c| updated.contains(&c.id))
+            .map(|c| (c.id.clone(), crate::facet_index::signature(c)))
+            .collect();
+    }
+    // Made for the data as it is now, not the ones from before a write that requests answer
+    // while new ones are made in the background: the counts are kept for their version.
+    let (collections, made_for) = crate::ogc::fresh_collections(state, entry, Reader::Map)?;
+    // The OGC API's collections are made from the same profile: cheap once it is cached.
+    crate::ogc::fresh_collections(state, entry, Reader::OgcFeatures)?;
+    let version = made_for.filter(|v| Some(*v) == data_version(state, entry));
+    let none = Params(Vec::new());
+    out.collections = collections.len();
+    // Those brought up to date early from the collections before the write, which must be
+    // those made now.
+    for (id, signature) in &early {
+        if let Some(version) = version
+            && collections
+                .iter()
+                .find(|c| &c.id == id)
+                .is_none_or(|c| crate::facet_index::signature(c) != *signature)
+        {
+            crate::facet_index::forget(entry, &View::default(), version, id);
+            out.updated -= 1;
+            out.indexed -= 1;
+        }
+    }
+    // Then the others, from the collections made now.
+    if let Some(version) = version {
+        update_indexes(entry, &collections, version, deadline, limit, &mut out);
+    }
     // The boxes of the lines that collections draw between two ends, read in the background
     // while the facets are counted and waited for below: a window's first request would
     // otherwise make every line (#479).
@@ -454,6 +493,43 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
         }
     }
     Ok(out)
+}
+
+/// Brings the facet index of each of `collections` without one for `version` up to date from
+/// the one before it (#508), within `deadline`. Answers the collections updated.
+fn update_indexes(
+    entry: &Entry,
+    collections: &[Collection],
+    version: crate::ogc::DataVersion,
+    deadline: std::time::Instant,
+    limit: Option<Duration>,
+    out: &mut Warmed,
+) -> Vec<String> {
+    let view = View::default();
+    let mut updated = Vec::new();
+    for c in collections {
+        if crate::facet_index::has(entry, &view, version, &c.id) {
+            continue;
+        }
+        let Some((from, before)) = crate::facet_index::before(entry, &view, version, &c.id) else {
+            continue;
+        };
+        let timeout = || {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            (!left.is_zero()).then(|| limit.map_or(left, |t| t.min(left)))
+        };
+        match crate::facet_index::update(entry, c, &before, from, version, timeout, &view) {
+            Ok(Some(index)) => {
+                crate::facet_index::keep(entry, &view, version, &c.id, index);
+                out.indexed += 1;
+                out.updated += 1;
+                updated.push(c.id.clone());
+            }
+            Ok(None) => {}
+            Err(e) => out.failed.push(format!("{} values: {}", c.id, e.1)),
+        }
+    }
+    updated
 }
 
 /// The datasets whose map is being warmed again after a write, by [`warm_in_background`] or
@@ -1738,8 +1814,9 @@ fn facet_counts(
         counts["stale"] = true.into();
         return Ok(counts);
     }
-    // After a write, until the warm-up makes this version's facet index (#501): a window alone
-    // is answered from the index of the version before, boxes, edge geometries and values
+    // After a write, until the collections are made again: a window alone is answered from
+    // this version's facet index once the warm-up brought it up to date (#508), and until
+    // then (#501) from the index of the version before, boxes, edge geometries and values
     // alike, marked stale as the unfiltered counts are (#438). Its features' query per facet
     // took 0.8 to 4 s for RINF Atlas's 31 collections, for the 5 minutes of the warm-up.
     if let Some(now) = stale_for
@@ -1749,7 +1826,11 @@ fn facet_counts(
         && version
             .and_then(|v| crate::facet_index::of(entry, view, v, &collection.id))
             .is_none()
-        && let Some(before) = crate::facet_index::before(entry, view, now, &collection.id)
+        && let Some((before, stale)) = crate::facet_index::of(entry, view, now, &collection.id)
+            .map(|i| (i, false))
+            .or_else(|| {
+                crate::facet_index::before(entry, view, now, &collection.id).map(|(_, i)| (i, true))
+            })
         && before.covers(collection)
         && let Some(met) = before.in_window(window)
     {
@@ -1770,14 +1851,17 @@ fn facet_counts(
                 collection.geometry.pattern("?f", "?g"),
                 all.sparql,
             );
-            return Ok(json!({
+            let mut answer = json!({
                 "collection": collection.id,
                 "features": met.len(),
                 "unlocated": null,
                 "facets": facets,
                 "query": query,
-                "stale": true,
-            }));
+            });
+            if stale {
+                answer["stale"] = true.into();
+            }
+            return Ok(answer);
         }
     }
     let number = |t: &Option<Term>| match t {

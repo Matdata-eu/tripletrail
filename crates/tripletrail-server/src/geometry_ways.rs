@@ -52,6 +52,37 @@ enum Way {
 pub(crate) struct Ways(Vec<Way>);
 
 impl Ways {
+    /// These ways with none narrowed to the instances the data left without a geometry on
+    /// the ways before it ([`Ways::narrowed`]): the same answers, on any data.
+    pub(crate) fn widened(&self) -> Self {
+        Ways(
+            self.0
+                .iter()
+                .map(|w| match w {
+                    Way::Few(p, _) => Way::Path(p.clone()),
+                    w => w.clone(),
+                })
+                .collect(),
+        )
+    }
+
+    /// [`path_prefixes`] of every way's paths, or None when one cannot be followed.
+    pub(crate) fn prefixes(&self) -> Option<Vec<String>> {
+        let mut out = Vec::new();
+        for way in &self.0 {
+            match way {
+                Way::Path(p) | Way::Few(p, _) => out.extend(path_prefixes(p)?),
+                Way::Line(a, b, _) => {
+                    out.extend(path_prefixes(a)?);
+                    out.extend(path_prefixes(b)?);
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        Some(out)
+    }
+
     /// The ways of `node`: `None` when it has none the readers can read.
     pub(crate) fn of(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> Option<Self> {
         let iri = |ns: &str, local: &str| NamedNode::new_unchecked(format!("{ns}{local}"));
@@ -424,6 +455,68 @@ fn alternatives(path: &str) -> Vec<String> {
     out
 }
 
+/// The paths from a node to every node before the last one on `path` (SPARQL): a quad of a
+/// solution of `path` from `f` is a quad of the node one of these reaches from `f`, or of `f`
+/// itself (#508). `<a>/(<b>|<c>)/<d>` gives `<a>` and `<a>/(<b>|<c>)`. None for a path this
+/// cannot follow: one that repeats (`*`, `+`), or inverts a group.
+pub(crate) fn path_prefixes(path: &str) -> Option<Vec<String>> {
+    let mut path = path.trim();
+    while path.starts_with('(') && path.ends_with(')') && closes_at_end(path) {
+        path = path[1..path.len() - 1].trim();
+    }
+    let alternatives = alternatives(path);
+    if alternatives.len() > 1 {
+        let mut out = Vec::new();
+        for a in &alternatives {
+            out.extend(path_prefixes(a)?);
+        }
+        out.sort_unstable();
+        out.dedup();
+        return Some(out);
+    }
+    // The steps of the sequence, split at the `/` outside IRIs and parentheses.
+    let (mut steps, mut depth, mut start, mut iri) = (Vec::new(), 0i32, 0, false);
+    for (i, c) in path.char_indices() {
+        match c {
+            '<' if !iri => iri = true,
+            '>' if iri => iri = false,
+            '(' if !iri => depth += 1,
+            ')' if !iri => depth -= 1,
+            '*' | '+' if !iri => return None,
+            '/' if !iri && depth == 0 => {
+                steps.push(path[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    steps.push(path[start..].trim());
+    let mut out = Vec::new();
+    for (i, step) in steps.iter().enumerate() {
+        let before = steps[..i].join("/");
+        if !before.is_empty() {
+            out.push(before.clone());
+        }
+        if step.starts_with("^(") {
+            return None;
+        }
+        // A group, optional or not: the nodes inside it. A negated set (`!(…)`) is one step.
+        let group = step.strip_suffix('?').unwrap_or(step);
+        if group.starts_with('(') && closes_at_end(group) {
+            for inner in path_prefixes(group)? {
+                out.push(if before.is_empty() {
+                    inner
+                } else {
+                    format!("{before}/{inner}")
+                });
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    Some(out)
+}
+
 /// Whether the parenthesis opening `path` closes at its end.
 fn closes_at_end(path: &str) -> bool {
     let (mut depth, mut iri) = (0i32, false);
@@ -643,6 +736,27 @@ fn read_boxes(engine: &tripletrail::Engine, view: &View, query: &str) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paths_prefixes_reach_every_node_before_its_end() {
+        assert_eq!(path_prefixes("<p>"), Some(vec![]));
+        assert_eq!(
+            path_prefixes("<a>/(<b>|^<c>)/<d>"),
+            Some(vec!["<a>".to_owned(), "<a>/(<b>|^<c>)".to_owned()])
+        );
+        assert_eq!(path_prefixes("<x>|<a>/<b>"), Some(vec!["<a>".to_owned()]));
+        assert_eq!(
+            path_prefixes("(<a>/<b>)?/<c>"),
+            Some(vec!["(<a>/<b>)?".to_owned(), "<a>".to_owned()])
+        );
+        assert_eq!(
+            path_prefixes("!(<a>|<b>)/<c>"),
+            Some(vec!["!(<a>|<b>)".to_owned()])
+        );
+        assert_eq!(path_prefixes("<a/b*>/<c>"), Some(vec!["<a/b*>".to_owned()]));
+        assert_eq!(path_prefixes("<a>/<b>*"), None);
+        assert_eq!(path_prefixes("^(<a>/<b>)"), None);
+    }
 
     #[test]
     fn a_path_alone_is_a_triple_pattern_and_a_line_is_the_fallback() {

@@ -67,9 +67,12 @@ for Fuseki or oxigraph-server work unchanged:
   fastest way to write millions of triples), `DELETE`. `/{ds}/get` is read only. An upload is
   parsed in full before anything is written, so a body with a syntax error is answered with
   400 and changes nothing (`PUT` does not empty the graph). `--max-upload` (bytes) caps its size.
-  An upload of up to 100,000 quads is one transaction: a `PUT` replaces the graph at once
+  An upload of up to 1,000,000 quads (100,000 before #508) is one transaction: a `PUT` replaces the graph at once
   (readers never see it empty), and the spatial index and cached counts are updated rather
-  than rebuilt. A larger one is bulk-loaded. Each upload's blank nodes are its own, as on
+  than rebuilt. Only the quads it changes are written, so the map's warm-up after it re-reads
+  only the features they touch (#508): a `PUT` of one of RINF's countries (676,000 quads)
+  with one triple more takes 2.5 s instead of 10.4 s bulk-loaded, holding the graph's old and
+  new quads in memory while it writes. A larger one is bulk-loaded. Each upload's blank nodes are its own, as on
   Fuseki: `_:b1` in two uploads (or in two parts of a multipart upload) is two blank nodes.
 - A `GET` of `/{ds}/query`, `/{ds}/sparql`, `/{ds}/update` or `/{ds}` without a query or
   update returns the [SPARQL 1.1 Service Description](https://www.w3.org/TR/sparql11-service-description/)
@@ -206,7 +209,18 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   until the warm-up has made the new one, and a box is answered from it with `"stale": true`
   (on RINF's eight countries, after a `PUT` of one country's graph: 12 to 37 ms for the
   facets of all 31 collections in a new box, instead of 0.8 to 4 s for the 5 minutes of the
-  warm-up). Other filtered counts are always counted on the data
+  warm-up). The warm-up after a write first brings each index up to date from the one before
+  it (#508), before it makes the collections again: it re-reads only the features whose facet
+  or geometry paths reach a subject or object of a quad the writes since added or removed
+  (the store remembers those of its last 64 commits of up to 65,536 quads each), and a
+  computed facet (`tts:select`) only for them when it reads none of the predicates written;
+  a box is answered from the new index without `stale` as soon as it is made. On RINF's eight
+  countries, after a `PUT` of one country's graph with one triple more, a new box's facets
+  are fresh within 6 s instead of 5 minutes; with 1,000 of its triples removed, within 140 s,
+  as computed facets that read the predicates written are read again whole (74 s for sections
+  of line). An index is made whole instead after a bulk load, a commit of more quads, a
+  write of a blank node or of `rdfs:subClassOf` and the like, or when half of the features
+  changed. Other filtered counts are always counted on the data
   as it is.
   `--no-warm-up`
   (`TRIPLETRAIL_NO_WARM_UP`) leaves both to the first query or map request that needs them. A dataset that is not on
@@ -2315,7 +2329,7 @@ version.
   "added": N, "removed": N}`, net: a quad removed and inserted again is neither; at most 100,
   `moreGraphs` counts the rest) and the totals `added` and `removed`. They count the
   request's own writes on the tripletrail store: SPARQL updates and Graph Store Protocol
-  writes of up to 100,000 quads. A bulk load (a larger upload, a dataset made `from` a
+  writes of up to 1,000,000 quads. A bulk load (a larger upload, a dataset made `from` a
   file or a backup) and a write to another store are not counted: the line has
   `"uncounted": true` instead. A line with neither wrote no quads (an update that changed
   nothing; an admin call that holds no data, or removes a whole dataset, which its `path`
