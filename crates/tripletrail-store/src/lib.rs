@@ -80,7 +80,7 @@ pub fn scan_log(bytes: &[u8], f: impl FnMut(LogEntry) -> bool) -> Result<u64, St
 }
 pub use id::{DateTimeValue, Kind, Numeric, TermId};
 pub use ranks::StringRanks;
-pub use rows::{RowFilter, SharedHidden};
+pub use rows::{RowChanges, RowFilter, SharedHidden};
 pub use table::{is_table_column, register_table, table_scope};
 pub use update::{
     PrepareWhere, RowGuard, RowsOn, RunWhere, STORED_DEFAULT_GRAPH, UpdateError, WhereRead,
@@ -315,6 +315,22 @@ impl TripleTermIds {
     pub const ABSENT: u64 = u64::MAX;
 }
 
+/// The triple terms of [`Snapshot::triple_terms`] by the ids of their parts
+/// ([`Snapshot::triple_term_index`]), so that a filter brought up to date after a write judges
+/// again only those whose subject, predicate or object it changed (#251).
+#[derive(Clone, Debug, Default)]
+pub struct TripleTermIndex {
+    by_part: FxHashMap<u64, Vec<u32>>,
+}
+
+impl TripleTermIndex {
+    /// The positions in [`Snapshot::triple_terms`] of the triple terms that are `id` or have it
+    /// as subject, predicate or object, in order.
+    pub fn with_part(&self, id: u64) -> &[u32] {
+        self.by_part.get(&id).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// The most copies of triples in several graphs [`Snapshot::union_copies`] keeps (32 bytes and
 /// a hash slot each); past them the union is left to the evaluator's merge.
 pub const MAX_UNION_COPIES: usize = 4_000_000;
@@ -356,6 +372,8 @@ struct Inner {
     /// The triple terms of the dictionary, found by scanning its keys up to the count kept
     /// here (see [`Snapshot::triple_terms`]): the dictionary only grows, and keeps its ordinals.
     triple_terms: Mutex<(usize, Arc<Vec<TripleTermIds>>)>,
+    /// [`Snapshot::triple_term_index`]: how many of the triple terms it holds, and the index.
+    triple_term_index: Mutex<(usize, Arc<TripleTermIndex>)>,
     /// The shared lock of a store opened read-only (a writable store's is in its writer).
     _lock: Option<std::fs::File>,
     /// A merge of runs into the segments is running in the background (see
@@ -545,6 +563,7 @@ impl Store {
             ranks_building: Default::default(),
             union_copies: Default::default(),
             triple_terms: Default::default(),
+            triple_term_index: Default::default(),
             _lock: None,
             merging: Default::default(),
             background_merges: std::sync::atomic::AtomicBool::new(true),
@@ -3458,16 +3477,6 @@ impl SnapshotReader<'_> {
 }
 
 impl Snapshot {
-    /// A filter hiding the quads that repeat a triple already in a graph of a lower id (the
-    /// default graph first): this view with it and [`GraphSelector::All`] reads the union of
-    /// all graphs as an RDF merge, each triple once, with the scans on ids (#808). `Some(None)`
-    /// when no triple is in two graphs.
-    ///
-    /// Found by one scan of all quads, then kept up to date after each commit from the subjects
-    /// it touched ([`Store::touched_between`]), so that a write costs a scan of what it changed.
-    /// The scan of the whole store is only made when `scan` says it is worth it; without it, and
-    /// when the commits since the last result are not known, `None`. Also `None` for a
-    /// transaction's view, once `cancelled` says so, or past [`MAX_UNION_COPIES`] copies.
     /// The RDF 1.2 triple terms of the store's dictionary, each with the ids of its subject,
     /// predicate and object (#9 of the enterprise tracker): row rules hide a triple term whose
     /// triple they hide, as the readers of the triple would otherwise see it there. Found once
@@ -3508,6 +3517,38 @@ impl Snapshot {
         Arc::clone(&kept.1)
     }
 
+    /// [`Snapshot::triple_terms`] and their [`TripleTermIndex`], made once and then for the
+    /// triple terms added since.
+    pub fn triple_term_index(&self) -> (Arc<Vec<TripleTermIds>>, Arc<TripleTermIndex>) {
+        let terms = self.triple_terms();
+        let mut kept = self.inner.triple_term_index.lock_unpoisoned();
+        if kept.0 < terms.len() {
+            let from = kept.0;
+            let index = Arc::make_mut(&mut kept.1);
+            for (at, t) in terms.iter().enumerate().skip(from) {
+                let mut parts = [t.id, t.subject, t.predicate, t.object];
+                parts.sort_unstable();
+                for (n, part) in parts.into_iter().enumerate() {
+                    if part != TripleTermIds::ABSENT && (n == 0 || parts[n - 1] != part) {
+                        index.by_part.entry(part).or_default().push(at as u32);
+                    }
+                }
+            }
+            kept.0 = terms.len();
+        }
+        (terms, Arc::clone(&kept.1))
+    }
+
+    /// A filter hiding the quads that repeat a triple already in a graph of a lower id (the
+    /// default graph first): this view with it and [`GraphSelector::All`] reads the union of
+    /// all graphs as an RDF merge, each triple once, with the scans on ids (#808). `Some(None)`
+    /// when no triple is in two graphs.
+    ///
+    /// Found by one scan of all quads, then kept up to date after each commit from the subjects
+    /// it touched ([`Store::touched_between`]), so that a write costs a scan of what it changed.
+    /// The scan of the whole store is only made when `scan` says it is worth it; without it, and
+    /// when the commits since the last result are not known, `None`. Also `None` for a
+    /// transaction's view, once `cancelled` says so, or past [`MAX_UNION_COPIES`] copies.
     pub fn union_copies(
         &self,
         scan: bool,

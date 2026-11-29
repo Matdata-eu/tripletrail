@@ -177,6 +177,24 @@ pub struct RowFilter {
     /// store version, and each would otherwise sort and hash the whole hidden set again.
     /// Every change takes it.
     fingerprint: OnceLock<u64>,
+    /// What changed since [`RowFilter::track_changes`]; `None` when not tracked. Kept by a
+    /// clone, so a filter brought up to date from a tracked one says what was judged again.
+    changes: Option<Box<RowChanges>>,
+}
+
+/// What a [`RowFilter`] changed since [`RowFilter::track_changes`] (tripletrail#251): the
+/// resources whose hiding was added or taken away, as subject, object or subject of a hidden
+/// predicate, and the predicates hidden everywhere. A triple whose parts are none of these is
+/// hidden as before.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowChanges {
+    /// Resources hidden, forgotten, or given a hidden predicate, in no order.
+    pub resources: Vec<u64>,
+    /// Predicates hidden everywhere.
+    pub predicates: Vec<u64>,
+    /// A change that is not one of those (a shared set or the graphs shown): anything may be
+    /// hidden differently.
+    pub all: bool,
 }
 
 impl PartialEq for RowFilter {
@@ -205,9 +223,12 @@ impl RowFilter {
     /// point to it (as object). A literal is never hidden: its id is never given here.
     pub fn hide_resource(&mut self, resource: crate::TermId, references: bool) {
         self.fingerprint.take();
-        self.subjects.insert(resource.0);
+        let mut changed = self.subjects.insert(resource.0);
         if references {
-            self.objects.insert(resource.0);
+            changed |= self.objects.insert(resource.0);
+        }
+        if changed && let Some(c) = &mut self.changes {
+            c.resources.push(resource.0);
         }
     }
 
@@ -262,6 +283,9 @@ impl RowFilter {
         if hidden.is_empty() {
             return;
         }
+        if let Some(c) = &mut self.changes {
+            c.all = true;
+        }
         self.shared
             .push(Shared::new(hidden, shown.into_iter().collect(), references));
     }
@@ -282,18 +306,29 @@ impl RowFilter {
     /// Hides `predicate` everywhere.
     pub fn hide_predicate(&mut self, predicate: crate::TermId) {
         self.fingerprint.take();
-        self.predicates.insert(predicate.0);
+        if self.predicates.insert(predicate.0)
+            && let Some(c) = &mut self.changes
+        {
+            c.predicates.push(predicate.0);
+        }
     }
 
     /// Hides `predicate` on `subject` only.
     pub fn hide_predicate_on(&mut self, subject: crate::TermId, predicate: crate::TermId) {
         self.fingerprint.take();
-        self.subject_predicates.insert((subject.0, predicate.0));
+        if self.subject_predicates.insert((subject.0, predicate.0))
+            && let Some(c) = &mut self.changes
+        {
+            c.resources.push(subject.0);
+        }
     }
 
     /// Hides the quad `[s, p, o, g]`.
     pub fn hide_quad(&mut self, quad: [u64; 4]) {
         self.fingerprint.take();
+        if let Some(c) = &mut self.changes {
+            c.resources.push(quad[0]);
+        }
         self.quads.insert(quad);
     }
 
@@ -301,6 +336,9 @@ impl RowFilter {
     /// hides. Asked again, only the graphs in both sets are shown.
     pub fn show_only_graphs(&mut self, graphs: impl IntoIterator<Item = u64>) {
         self.fingerprint.take();
+        if let Some(c) = &mut self.changes {
+            c.all = true;
+        }
         let graphs: FxHashSet<u64> = graphs.into_iter().collect();
         self.graphs = Some(match self.graphs.take() {
             Some(before) => before.intersection(&graphs).copied().collect(),
@@ -312,6 +350,7 @@ impl RowFilter {
     pub fn merged(&self, other: &RowFilter) -> RowFilter {
         let mut out = self.clone();
         out.fingerprint.take();
+        out.changes = None;
         out.subjects.extend(&other.subjects);
         out.objects.extend(&other.objects);
         out.predicates.extend(&other.predicates);
@@ -343,10 +382,29 @@ impl RowFilter {
     /// hidden predicate. For bringing a filter up to date, those resources judged again.
     pub fn forget(&mut self, resources: &[u64]) {
         self.fingerprint.take();
+        if let Some(c) = &mut self.changes {
+            c.resources.extend_from_slice(resources);
+        }
         let gone = |id: &u64| resources.binary_search(id).is_ok();
-        self.subjects.retain(|id| !gone(id));
-        self.objects.retain(|id| !gone(id));
-        self.subject_predicates.retain(|(s, _)| !gone(s));
+        // A few resources out of many hidden: taken out one by one rather than by a walk of
+        // every hidden one (#251: a filter brought up to date after one write).
+        if resources.len() < self.subjects.len() / 8 {
+            for id in resources {
+                self.subjects.remove(id);
+            }
+        } else {
+            self.subjects.retain(|id| !gone(id));
+        }
+        if resources.len() < self.objects.len() / 8 {
+            for id in resources {
+                self.objects.remove(id);
+            }
+        } else {
+            self.objects.retain(|id| !gone(id));
+        }
+        if !self.subject_predicates.is_empty() {
+            self.subject_predicates.retain(|(s, _)| !gone(s));
+        }
         if !self.quads.is_empty() {
             self.quads.retain(|q| !gone(&q[0]));
         }
@@ -358,6 +416,44 @@ impl RowFilter {
             shared.shown.dedup();
             shared.index();
         }
+    }
+
+    /// Tracks what changes from now on ([`RowFilter::take_changes`]), in this filter and its
+    /// clones, emptying what was tracked before.
+    pub fn track_changes(&mut self) {
+        self.changes = Some(Box::default());
+    }
+
+    /// What changed since [`RowFilter::track_changes`], which stops tracking; `None` when
+    /// nothing was tracked.
+    pub fn take_changes(&mut self) -> Option<RowChanges> {
+        self.changes.take().map(|c| *c)
+    }
+
+    /// Shows `resource` again as a subject and an object: undoes
+    /// [`RowFilter::hide_resource`] of one resource without a walk of the others (shared sets
+    /// and hidden predicates untouched).
+    pub fn show_resource(&mut self, resource: u64) {
+        self.fingerprint.take();
+        if let Some(c) = &mut self.changes {
+            c.resources.push(resource);
+        }
+        self.subjects.remove(&resource);
+        self.objects.remove(&resource);
+    }
+
+    /// The resources `other` hides as subjects and as objects, hidden here too.
+    pub fn hide_resources_of(&mut self, other: &RowFilter) {
+        if other.subjects.is_empty() && other.objects.is_empty() {
+            return;
+        }
+        self.fingerprint.take();
+        if let Some(c) = &mut self.changes {
+            c.resources
+                .extend(other.subjects.iter().chain(&other.objects));
+        }
+        self.subjects.extend(&other.subjects);
+        self.objects.extend(&other.objects);
     }
 
     /// Whether this hides `predicate` on some subject.

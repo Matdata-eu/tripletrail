@@ -379,16 +379,8 @@ impl Engine {
         let incremental = match (&base, self.store()) {
             (Some((from, before)), Dataset::TripleTrail(store)) => {
                 match store.touched_between(*from, generation) {
-                    Some((mut resources, predicates)) => {
-                        // The triple terms are judged again too: what hides them may have
-                        // changed with any write (hide_triple_terms adds them back).
-                        let terms = snapshot.triple_terms();
-                        if !terms.is_empty() {
-                            resources.extend(terms.iter().map(|t| t.id));
-                            resources.sort_unstable();
-                            resources.dedup();
-                        }
-                        compiler()?.compile_incremental(
+                    Some((resources, predicates)) => compiler()?
+                        .compile_incremental(
                             snapshot,
                             rules,
                             before,
@@ -396,17 +388,29 @@ impl Engine {
                             &predicates,
                             &cancelled,
                         )?
-                    }
+                        .map(|filter| (filter, resources)),
                     None => None,
                 }
             }
             _ => None,
         };
         let mut filter = match incremental {
-            Some(filter) => filter,
-            None => compiler()?.compile(snapshot, rules, &cancelled)?,
+            Some((mut filter, touched)) => {
+                // The filter kept says what the compiler changed (it tracks its changes, and
+                // so does its clone): only the triple terms with a part among those, or
+                // among what was written, are judged again (#251).
+                let changes = filter.take_changes();
+                rejudge_triple_terms(snapshot, rules, &mut filter, &touched, changes, &cancelled)?;
+                filter
+            }
+            None => {
+                let mut filter = compiler()?.compile(snapshot, rules, &cancelled)?;
+                hide_triple_terms(snapshot, rules, &mut filter);
+                filter
+            }
         };
-        hide_triple_terms(snapshot, rules, &mut filter);
+        // What a filter brought up to date from this one changes (see above).
+        filter.track_changes();
         let filter = Arc::new(filter);
         let mut cache = self.spatial.row_filters.lock_unpoisoned();
         // Only a newer generation replaces what is kept: a query on an older snapshot does
@@ -440,6 +444,71 @@ fn hide_triple_terms(snapshot: &Snapshot, rules: &RowRules, filter: &mut RowFilt
     if !terms.is_empty() {
         filter.hide_triple_terms(&terms, true);
     }
+}
+
+/// Judges again the triple terms of a filter brought up to date (`filter`, from one with
+/// [`hide_triple_terms`] applied) that the writes or the compiler's `changes` may hide
+/// differently: those with a part (subject, predicate or object) among the `touched` resources
+/// or the changed ones, or that are one of them, and the triple terms naming those. Each is
+/// shown again, judged by the compiler as a resource (what it hides of them), and hidden when
+/// its triple is. Without `changes` (a compiler whose filter was not cloned from the tracked
+/// one), or after a change of a shared set or the graphs, every triple term is judged again.
+fn rejudge_triple_terms(
+    snapshot: &Snapshot,
+    rules: &RowRules,
+    filter: &mut RowFilter,
+    touched: &[u64],
+    changes: Option<tripletrail_store::RowChanges>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), Error> {
+    if rules.rules.is_empty() {
+        return Ok(());
+    }
+    let (terms, index) = snapshot.triple_term_index();
+    if terms.is_empty() {
+        return Ok(());
+    }
+    let picked: Vec<tripletrail_store::TripleTermIds> = match changes {
+        Some(changes) if !changes.all => {
+            let mut at: Vec<u32> = Vec::new();
+            for id in touched
+                .iter()
+                .chain(&changes.resources)
+                .chain(&changes.predicates)
+            {
+                at.extend_from_slice(index.with_part(*id));
+            }
+            // And the triple terms naming those, to the top.
+            let mut next = 0;
+            while next < at.len() {
+                let here = at[next];
+                if let Some(t) = terms.get(here as usize) {
+                    at.extend(index.with_part(t.id).iter().filter(|&&a| a != here));
+                }
+                next += 1;
+                if at.len() > terms.len() * 4 {
+                    break;
+                }
+            }
+            at.sort_unstable();
+            at.dedup();
+            at.iter()
+                .filter_map(|&a| terms.get(a as usize))
+                .copied()
+                .collect()
+        }
+        _ => terms.as_ref().clone(),
+    };
+    if picked.is_empty() {
+        return Ok(());
+    }
+    let mut ids: Vec<u64> = picked.iter().map(|t| t.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    filter.forget(&ids);
+    filter.hide_resources_of(&compiler()?.judge(snapshot, rules, &ids, cancelled)?);
+    filter.hide_triple_terms(&picked, true);
+    Ok(())
 }
 
 fn need_tripletrail() -> Error {
