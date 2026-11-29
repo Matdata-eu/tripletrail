@@ -300,7 +300,11 @@ impl State {
         }
         let mut input = match from {
             0 => limits.start.clone().unwrap_or_else(Engine::new_tripletrail),
-            n => self.steps[n - 1].snapshot.clone().expect("checked above"),
+            // The loop above stops at a step with a snapshot.
+            n => self.steps[n - 1]
+                .snapshot
+                .clone()
+                .ok_or_else(|| format!("step {n} has no snapshot to start from"))?,
         };
         for s in &mut self.steps[from..] {
             *s = StepState::default();

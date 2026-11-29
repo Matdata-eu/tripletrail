@@ -424,7 +424,8 @@ fn add_value(kind: &mut Kind, key: &str, array: bool, l: &Literal) {
                 texts: Some(Vec::new()),
                 present: 0,
             });
-            kind.columns.last_mut().expect("pushed")
+            let last = kind.columns.len() - 1;
+            &mut kind.columns[last]
         }
     };
     if !plain {

@@ -68,7 +68,10 @@ pub fn xml_construct(
             .ok_or_else(|| format!("the schema has no top-level element {r}"))?,
         None => match roots.len() {
             0 => return Err("the shapes have no top-level element with its provenance: make them with `tripletrail schema xsd`".into()),
-            1 => roots.into_iter().next().unwrap(),
+            1 => roots
+                .into_iter()
+                .next()
+                .ok_or("the shapes have no top-level element")?,
             _ => {
                 let names: Vec<_> = roots.iter().map(|(_, (l, _))| l.as_str()).collect();
                 return Err(format!(

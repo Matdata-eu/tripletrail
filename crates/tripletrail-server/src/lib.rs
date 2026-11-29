@@ -20,6 +20,11 @@
 //! for health checks, and `/$/status` says whether each dataset's spatial index is built
 //! (`"ready": true` once all are), for clients that want to wait for it.
 
+// No `unwrap`, `expect` or `panic!` outside tests (#400): a request or a load answers with an
+// error instead. Where one truly cannot fail, a local `#[allow]` says why. Tests may use them
+// (clippy.toml).
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod access;
 mod access_history;
 mod access_review;
@@ -795,7 +800,7 @@ impl Server {
                 let inner = http
                     .server_addr()
                     .to_ip()
-                    .expect("listening on an IP address");
+                    .ok_or("--tls-cert: the HTTP listener has no IP address")?;
                 tls.serve(listener, inner);
                 Some(tls)
             }
@@ -908,6 +913,10 @@ impl Server {
     }
 
     /// The address the server listens on.
+    #[allow(
+        clippy::expect_used,
+        reason = "bind() listens on a TCP address, which is always an IP address"
+    )]
     pub fn address(&self) -> SocketAddr {
         self.public.unwrap_or_else(|| {
             self.http
@@ -1219,8 +1228,26 @@ impl Reply {
     }
 }
 
-fn header(name: &str, value: &str) -> Header {
-    Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("valid header")
+/// A response header, or `None` (and a log line) for one tiny_http refuses, such as a value
+/// with a character outside ASCII: the answer goes out without it rather than not at all.
+fn header(name: &str, value: &str) -> Option<Header> {
+    match Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+        Ok(h) => Some(h),
+        Err(()) => {
+            eprintln!("left out the response header {name}: its value is not valid in HTTP");
+            None
+        }
+    }
+}
+
+/// An answer the server cannot give for a reason of its own: a 500, rather than a panic.
+pub(crate) fn internal(what: &str) -> HttpError {
+    HttpError(500, format!("Internal error: {what}"))
+}
+
+/// `s` as a JSON string literal, quotes and escapes included.
+pub(crate) fn json_string(s: &str) -> String {
+    serde_json::Value::from(s).to_string()
 }
 
 /// Answers smaller than this go as they are: gzip would save little on them.
@@ -1549,7 +1576,7 @@ fn handle(state: &Arc<State>, mut request: Request) {
         && let tripletrail::store::Dataset::TripleTrail(store) = entry.engine.store()
         && let Some(p) = store.log_position()
     {
-        headers.push(header(
+        headers.extend(header(
             "TripleTrail-Version",
             &format!("{}:{}:{}", p.timeline, p.generation, p.length),
         ));
@@ -1589,7 +1616,7 @@ fn handle(state: &Arc<State>, mut request: Request) {
                 waiting.options.sync_timeout,
             );
             let mut headers = headers;
-            headers.push(header("TripleTrail-Replicas", &held.to_string()));
+            headers.extend(header("TripleTrail-Replicas", &held.to_string()));
             send_reply(&waiting, request, reply, headers, context, started);
         };
         if state.sync_waiters.fetch_add(1, Ordering::SeqCst) < MAX_SYNC_WAITERS {
@@ -1721,14 +1748,14 @@ fn send_reply(
         .any(|(name, _)| *name == "X-Result-Incomplete");
     let close = !finish_expected_body(&mut request);
     if let Some(t) = &reply.content_type {
-        headers.push(header("Content-Type", t));
+        headers.extend(header("Content-Type", t));
     }
     for (name, value) in &reply.headers {
-        headers.push(header(name, value));
+        headers.extend(header(name, value));
     }
     // Names the engine, where tiny_http would say "tiny-http (Rust)": MatGUI's Explain view
     // recognises TripleTrail by it, and asks /{ds}/explain for the plan.
-    headers.push(header(
+    headers.extend(header(
         "Server",
         if state.options.hide_version {
             "TripleTrail"
@@ -1748,21 +1775,21 @@ fn send_reply(
         })
     };
     if !state.options.cors && !state.options.cors_origins.is_empty() {
-        headers.push(header("Vary", "Origin"));
+        headers.extend(header("Vary", "Origin"));
     }
     if let Some(origin) = origin {
-        headers.push(header("Access-Control-Allow-Origin", origin));
+        headers.extend(header("Access-Control-Allow-Origin", origin));
         // Headers a page on that origin may read (#223: the JavaScript client's `incomplete`).
-        headers.push(header(
+        headers.extend(header(
             "Access-Control-Expose-Headers",
             "X-Result-Incomplete, X-Cache, X-Truncated, Server",
         ));
         if *request.method() == Method::Options {
-            headers.push(header(
+            headers.extend(header(
                 "Access-Control-Allow-Methods",
                 "GET, HEAD, POST, PUT, DELETE, OPTIONS",
             ));
-            headers.push(header(
+            headers.extend(header(
                 "Access-Control-Allow-Headers",
                 "Authorization, Content-Type, Accept, X-API-Key",
             ));
@@ -2370,19 +2397,27 @@ fn route(
                 reply.headers.push(("Location", "/$/ui/".to_owned()));
                 return Ok(reply);
             }
-            [ds] if registry.resolve(ds).is_some() => (registry.resolve(ds).unwrap(), "sparql"),
-            [ds, tree, ..] if DATASET_TREES.contains(tree) && registry.resolve(ds).is_some() => {
-                (registry.resolve(ds).unwrap(), *tree)
-            }
-            [ds, service] if SERVICES.contains(service) && registry.resolve(ds).is_some() => {
-                (registry.resolve(ds).unwrap(), *service)
-            }
-            [service] if SERVICES.contains(service) && registry.single().is_some() => {
-                (registry.single().unwrap(), *service)
-            }
             _ => {
-                drop(registry);
-                return dereference(state, request, &params, &method, path, context);
+                let named = segments.first().and_then(|ds| registry.resolve(ds));
+                // `/{service}` on the only dataset, when the first segment names none.
+                let single = match segments.as_slice() {
+                    [service] if named.is_none() && SERVICES.contains(service) => registry.single(),
+                    _ => None,
+                };
+                match (segments.as_slice(), named, single) {
+                    ([_], Some(entry), _) => (entry, "sparql"),
+                    ([_, tree, ..], Some(entry), _) if DATASET_TREES.contains(tree) => {
+                        (entry, *tree)
+                    }
+                    ([_, service], Some(entry), _) if SERVICES.contains(service) => {
+                        (entry, *service)
+                    }
+                    ([service], None, Some(entry)) => (entry, *service),
+                    _ => {
+                        drop(registry);
+                        return dereference(state, request, &params, &method, path, context);
+                    }
+                }
             }
         }
     };
@@ -2440,7 +2475,7 @@ fn route(
             let iri = NamedNode::new(iri)
                 .map_err(|e| HttpError::bad_request(format!("Invalid IRI {iri}: {e}")))?;
             let doc = linked_data::negotiate(request, &params)?;
-            let entry = context.dataset.clone().expect("set above");
+            let entry = Arc::clone(&entry);
             let rows = row_view(engine, context)?;
             // `reader=forms`: the rows the record forms show (Records, #81), with the shapes'
             // `tts:hiddenFrom`/`tts:onlyFor` for forms in place of those for describe pages.
@@ -2510,7 +2545,7 @@ fn route(
                 Method::Delete => Some(rest::WriteMethod::Delete),
                 _ => return Err(HttpError(405, format!("{method} is not allowed here"))),
             };
-            let entry = context.dataset.clone().expect("set above");
+            let entry = Arc::clone(&entry);
             // With `preview=`, the shapes of a preview in place of the dataset's own; reads only.
             let _preview = match write {
                 None => rest::PreviewScope::of(&entry, &params)?,
@@ -2608,7 +2643,7 @@ fn route(
             }
             context.operation = Some(Operation::Read);
             let body = read_bytes(request, state.options.max_body)?;
-            let entry = context.dataset.clone().expect("set above");
+            let entry = Arc::clone(&entry);
             let call = mcp::Call {
                 state,
                 context,
@@ -2647,7 +2682,7 @@ fn route(
                     .push(("Location", format!("/$/ui/graphql/{}", segments[0])));
                 return Ok(reply);
             }
-            let entry = context.dataset.clone().expect("set above");
+            let entry = Arc::clone(&entry);
             let base = format!("{}/{}/api", origin(state, request), segments[0]);
             let timeout = context
                 .limits
@@ -2719,7 +2754,7 @@ fn route(
                 _ => return Err(HttpError(405, format!("{method} is not allowed here"))),
             }
             context.operation = Some(Operation::Read);
-            let entry = context.dataset.clone().expect("set above");
+            let entry = Arc::clone(&entry);
             // With `preview=`, the shapes of a preview in place of the dataset's own.
             let _preview = rest::PreviewScope::of(&entry, &params)?;
             let timeout = context
@@ -2778,7 +2813,7 @@ fn route(
         "tiles" if method == Method::Post && segments.get(2..) == Some(&["preview"][..]) => {
             // Proposed shapes to draw the map with (#146): reads, changes nothing.
             context.operation = Some(Operation::Read);
-            let entry = context.dataset.clone().expect("set above");
+            let entry = Arc::clone(&entry);
             let json = content_type(request).as_deref() == Some("application/json");
             let body = read_body(request, state.options.max_body)?;
             let base = format!("{}/{}/tiles", origin(state, request), segments[0]);
@@ -2790,7 +2825,7 @@ fn route(
                 return Err(HttpError(405, format!("{method} is not allowed here")));
             }
             context.operation = Some(Operation::Read);
-            let entry = context.dataset.clone().expect("set above");
+            let entry = Arc::clone(&entry);
             let base = format!("{}/{}/ogc", origin(state, request), segments[0]);
             let timeout = context
                 .limits
@@ -2869,7 +2904,7 @@ fn route(
             ));
         }
         "void" => {
-            let entry = context.dataset.clone().expect("set above");
+            let entry = Arc::clone(&entry);
             return describe_datasets(
                 state,
                 request,
@@ -4329,7 +4364,9 @@ impl Pulled {
                 match rows.next() {
                     Some(row) => write(serializer, &row?)?,
                     None => {
-                        let (_, serializer, finish) = state.take().expect("still serializing");
+                        let Some((_, serializer, finish)) = state.take() else {
+                            return Ok(false);
+                        };
                         finish(serializer)?;
                         return Ok(false);
                     }
@@ -4779,4 +4816,21 @@ pub(crate) fn http_config() -> ureq3::config::ConfigBuilder<ureq3::typestate::Ag
     outbound::apply(ureq3::Agent::config_builder())
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
         .max_redirects(5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A header tiny_http refuses is left out instead of panicking the worker (#400).
+    #[test]
+    fn a_header_value_outside_ascii_is_left_out() {
+        assert!(header("Location", "/ds/describe?iri=http://example.org/a").is_some());
+        assert!(header("Location", "http://example.org/Liège").is_none());
+    }
+
+    #[test]
+    fn json_strings_are_quoted_and_escaped() {
+        assert_eq!(json_string("a \"b\"\n"), r#""a \"b\"\n""#);
+    }
 }
