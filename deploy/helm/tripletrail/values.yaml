@@ -29,8 +29,8 @@ aliases: []
 readOnly: false
 
 # Bearer token for admin changes (/$/datasets, backups, swaps, /$/limits). Set value, or name
-# an existing Secret and its key. Without either, admin changes are open to anyone who
-# reaches the server: set one for anything but a test.
+# an existing Secret and its key. The chart installs only with both tokens, with authConfig,
+# or with open: true (#401).
 adminToken:
   value: ""
   existingSecret: ""
@@ -41,6 +41,11 @@ updateToken:
   value: ""
   existingSecret: ""
   key: update-token
+
+# Serve open for changes (TRIPLETRAIL_OPEN): anyone who reaches the server may then write and
+# manage datasets wherever a token is missing. Without both tokens or authConfig, the install
+# fails unless this is true. Only for a test.
+open: false
 
 # Who may call (--auth-config): a sparql-guard configuration with API key hashes, trusted
 # proxy headers and anonymous access, stored in a Secret. Give it inline (config) or name an

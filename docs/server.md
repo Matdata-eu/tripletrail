@@ -229,6 +229,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   copies count in the dataset's memory as `unionCopies`.
 - `--update-token <token>` makes writes (updates, and `POST`/`PUT`/`DELETE` on `/{ds}/data`)
   need `Authorization: Bearer <token>` (or the admin token); queries stay open.
+- `--open` (`TRIPLETRAIL_OPEN`) serves an address other machines reach although writes or
+  admin calls need no token, with one warning naming what is open. Without it, such a server
+  refuses to start; see [running it in production](#running-it-in-production).
 - `--network-cache-mb` (2048 by default, 0 for no limit) caps the memory of routing networks
   built from inline edge sub-selects; past it the least recently used are dropped. Named
   networks (`pgr:network`) are always kept.
@@ -1534,6 +1537,15 @@ Graph Store endpoints: anyone who can reach the port can query, update and delet
 `127.0.0.1` by default (`--bind 0.0.0.0:7878` to listen on every interface; the Docker image
 does).
 
+On any address other than loopback, the server is secure by default (#401). It refuses to
+start, with exit status 2 and an error naming what would be open, while writes or admin calls
+need no credential: without `--auth-config`, it needs both `--update-token` and
+`--admin-token` there (an empty token counts as none), or `--open` to serve it open for
+changes anyway, which starts with one warning. With both tokens and no `--auth-config` it
+starts with the note `reads are public; use --auth-config to limit who may read`. Loopback
+addresses (`127.0.0.1`, `localhost`, `::1`) start as before. Tokens set only in a `--config`
+file count like the options; `open: true` there is `--open`.
+
 - To serve other machines, put it behind a reverse proxy that authenticates (and terminates
   TLS), bind it to a private network only, or turn on [HTTPS](#https) and
   [authentication](#authentication) in the server itself.
@@ -2665,6 +2677,9 @@ containers:
       - { name: TRIPLETRAIL_ALIASES, value: "network=network_20261107" }
       - name: TRIPLETRAIL_ADMIN_TOKEN
         valueFrom: { secretKeyRef: { name: tripletrail, key: admin-token } }
+      # Listening on every interface, it starts only when writes need a token too.
+      - name: TRIPLETRAIL_UPDATE_TOKEN
+        valueFrom: { secretKeyRef: { name: tripletrail, key: update-token } }
     ports: [{ containerPort: 7878 }]
     readinessProbe: { httpGet: { path: /$/ready, port: 7878 }, periodSeconds: 5 }
     livenessProbe: { httpGet: { path: /$/ping, port: 7878 }, periodSeconds: 15 }
