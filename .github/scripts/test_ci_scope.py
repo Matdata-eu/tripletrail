@@ -148,6 +148,9 @@ class Scope(unittest.TestCase):
         self.assertEqual(scope((path, "[]", "[{")), (True, True))
         self.assertEqual(scope((path, "[]", '[{"title": "x"}]')), (True, True))
         self.assertEqual(scope((path, "[]", None)), (True, True))
+        # A valid one alone still runs `audit`, which compares its newest entry with the
+        # crate version.
+        self.assertEqual(scope((path, "[]", '[{"version": "0.3.0"}]')), (False, True))
 
     def test_a_guide_example_is_code(self):
         path = "docs/guide/02-first-steps.md"
