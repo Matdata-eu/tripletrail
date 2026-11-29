@@ -44,10 +44,15 @@ serve() {
   "$bin" serve --location "$out/data" --dataset kg --bind "127.0.0.1:$port" --no-warm-up 2>"$out/serve.log" &
   server=$!
   trap 'kill $server 2>/dev/null || true' EXIT
-  for _ in $(seq 100); do
-    curl -sf "http://127.0.0.1:$port/\$/ping" >/dev/null && break
+  # Until the dataset is open (a debug build takes a while), for at most a minute.
+  for _ in $(seq 600); do
+    curl -sf "http://127.0.0.1:$port/\$/ready" >/dev/null && return
+    kill -0 $server 2>/dev/null || break
     sleep 0.1
   done
+  cat "$out/serve.log" >&2
+  echo "make-fixture.sh: $bin serve did not get ready" >&2
+  exit 1
 }
 
 # Stop it as an operator would, so it closes the store and writes what it keeps.
@@ -58,7 +63,7 @@ stop() {
 }
 
 serve
-curl -sf "http://127.0.0.1:$port/kg/update" --data-urlencode "update@$here/writes.ru" >/dev/null
+curl -sS --fail-with-body "http://127.0.0.1:$port/kg/update" --data-urlencode "update@$here/writes.ru" >/dev/null
 stop
 
 serve
