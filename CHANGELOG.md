@@ -7,6 +7,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Fixed
+
+- The web UI's top-bar tabs no longer run into the search box on laptop screens (#549). Tabs that don't fit go into a **More** menu at the end of the row, which carries the current page's name when that page is in it, instead of scrolling sideways out of sight behind a fade (#365). Screens 760 px wide and less keep their own row of tabs that scrolls.
+
 ## 0.3.0 - 2026-11-29
 
 The map's facets at PostGIS speed, for every box, graph filter and write, with what RINF Atlas needs to draw its map from TripleTrail alone: a list of the features the filters keep with their extent, a pick of layers on one tile, counts of features without a location and instances filed under their most specific class. A server other machines reach no longer starts open for changes, every HTML page carries a content security policy, and outbound calls go through your proxy.
@@ -80,7 +84,6 @@ The map's facets answer at PostGIS speed. On RINF's eight countries with RINF At
 
 ### Fixed
 
-- The web UI's top-bar tabs no longer run into the search box on laptop screens (#549). Tabs that don't fit go into a **More** menu at the end of the row, which carries the current page's name when that page is in it, instead of scrolling sideways out of sight behind a fade (#365). Screens 760 px wide and less keep their own row of tabs that scrolls.
 - The map's facets are no longer answered stale with no end when the warm-up after a write cannot finish (#511). When it ran out of its five minutes, or a collection's facet index or counts failed (a memory limit, a query error), the counts and facet index from before the write stayed, and every request for that collection was answered from them, marked `"stale": true`, until the next write or restart, each starting the whole warm-up again. Now, when a warm-up is over, done, failed or out of time, what is kept of the data before it is dropped: such a collection is counted on the data as it is (slow, but current, as before #501), and the facet indexes of collections the shapes no longer have give their memory back. See [docs/server.md](docs/server.md).
 - A section of line lists its rolled-up facets in the same order on every start (#503). When two parts roll up a facet of the same key, as RINF's running tracks and tracks both have `lineCategory`, the parts now go in the order of their shapes' IRIs instead of the order the shapes graph gave them, which changed from one start to the next. Before, `lineCategory` came with the running tracks' `sh:order` (820) or the tracks' (680), so it moved in the list. Now it is always the running tracks'.
 - The Map page's count beside a layer is what the map draws (#464): the features under the layer's filters and the drawn area, from the facets, whether its filter panel is open or not. Before, a closed panel showed the class's instance count, which ignored the filters and the area and included features without a geometry. Those are now shown apart under the layer, "· 2 without a location". See [the guide](docs/guide/10-maps-and-apis.md#the-map-page).
