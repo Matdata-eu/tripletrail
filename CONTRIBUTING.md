@@ -43,6 +43,11 @@ approach; to work on an open issue, say so in a comment on it.
 
   After a merge, main runs everything (except for documentation alone).
 
+  The required `test` check is two jobs side by side (#586): `test-main` (format, clippy,
+  `cargo test --all`, conformance, browser, client and Python tests) and `test-oxigraph` (the
+  engine and server tests on Oxigraph's store, `TRIPLETRAIL_STORE=oxigraph`). A small job
+  named `test` passes when both did, so a failure in either blocks the merge.
+
   CodeQL (`.github/workflows/codeql.yml`) scans actions, JavaScript/TypeScript and Python on
   every pull request, and Rust (about 25 minutes) only on main, weekly and by hand.
 
