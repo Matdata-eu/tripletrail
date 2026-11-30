@@ -564,7 +564,9 @@ percent-encoded, so a customised set can override it by IRI) with:
 left out, deactivated shapes (`sh:deactivated true`) left out, a data-quality facet added to
 each node shape for the map when a pack or the own set names a named graph holding a stored
 SHACL validation report with `tts:qualityReport` (key `quality`, a `tts:select` facet: the
-worst `sh:resultSeverity` of the report's results whose `sh:focusNode` is the feature,
+worst `sh:resultSeverity` of the report's results whose `sh:focusNode` is the feature; with
+several `tts:qualityReport` graphs, one per validated graph for instance, of all their results
+(#562),
 `violation`, `warning` or `info`, else `ok`; a shape with a facet of that key keeps its own)
 (#92), the generated node shapes left
 out when a pack or the dataset's own set names the reader with `tts:hidesGenerated` (on a
