@@ -28,6 +28,38 @@ impl MapState {
         self.tiles.forget_older(version);
     }
 
+    /// Drops the dataset's map caches until they hold at most `target` bytes, under its memory
+    /// quota and before the engine's indexes (#583), cheapest to make again first: the kept
+    /// tiles and facet counts, the kept feature lists, the facet indexes of limited views, then
+    /// the default view's. Answers what went, by its name in the log. The OGC API's
+    /// collections stay: every request reads them.
+    pub(crate) fn shrink(&self, target: usize) -> Vec<&'static str> {
+        let steps: [(&'static str, &dyn Fn()); 4] = [
+            ("mapTiles", &|| self.tiles.clear()),
+            ("mapFeatureLists", &|| {
+                crate::tiles::features::forget(self.id)
+            }),
+            ("facetIndexesOfLimitedViews", &|| {
+                crate::facet_index::forget_views(self.id, true);
+            }),
+            ("facetIndexes", &|| {
+                crate::facet_index::forget_views(self.id, false);
+            }),
+        ];
+        let mut dropped = Vec::new();
+        for (name, step) in steps {
+            let before = self.bytes();
+            if before <= target {
+                break;
+            }
+            step();
+            if self.bytes() < before {
+                dropped.push(name);
+            }
+        }
+        dropped
+    }
+
     /// The bytes the dataset's map caches hold (`mapCaches` in `/$/stats` and `/$/metrics`).
     pub(crate) fn bytes(&self) -> usize {
         self.tiles.bytes()

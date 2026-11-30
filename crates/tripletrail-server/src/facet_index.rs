@@ -1493,9 +1493,20 @@ pub(crate) static SLOW: LazyLock<Mutex<HashMap<u64, Duration>>> =
 /// Dataset, grants' fingerprint, data version and collection.
 type Key = (u64, Option<u64>, DataVersion, String);
 
+/// An index made, and the stamp of its last use.
+type Kept = (Arc<Index>, u64);
+
 /// The indexes made, for the data version they were made on.
-static INDEXES: LazyLock<Mutex<HashMap<Key, Arc<Index>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static INDEXES: LazyLock<Mutex<HashMap<Key, Kept>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The stamp of the last use of an index.
+static STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The limited views (a caller under row policies or graph grants) of a dataset that keep
+/// their facet indexes, at most (#583): each is a whole copy of the collections' facet values
+/// and boxes. The index of the view used least recently goes when another one is kept; the
+/// default view's is never counted, and goes only under the dataset's memory quota.
+pub(crate) const LIMITED_VIEWS: usize = 8;
 
 /// The index of `collection` for the data version `version`, if the warm-up made it.
 pub(crate) fn of(
@@ -1507,8 +1518,11 @@ pub(crate) fn of(
     INDEXES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(&(entry.id, view.fingerprint(), version, collection.to_owned()))
-        .cloned()
+        .get_mut(&(entry.id, view.fingerprint(), version, collection.to_owned()))
+        .map(|(index, used)| {
+            *used = STAMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Arc::clone(index)
+        })
 }
 
 /// The index of `collection` for the newest data version before `now` with the same shapes,
@@ -1531,7 +1545,7 @@ pub(crate) fn before(
                 && k.2.0 < now.0
         })
         .max_by_key(|(k, _)| k.2.0)
-        .map(|(k, i)| (k.2, Arc::clone(i)))
+        .map(|(k, (i, _))| (k.2, Arc::clone(i)))
 }
 
 /// Forgets the index of `collection` for `version`, made from collections that turned out to
@@ -1581,10 +1595,49 @@ pub(crate) fn keep(
     kept.retain(|k, _| {
         k.0 != entry.id || k.1 != view.fingerprint() || k.3 != collection || k.2 == version
     });
+    let used = STAMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     kept.insert(
         (entry.id, view.fingerprint(), version, collection.to_owned()),
-        Arc::new(index),
+        (Arc::new(index), used),
     );
+    // At most LIMITED_VIEWS limited views keep indexes (#583), this one among them.
+    if let Some(this) = view.fingerprint() {
+        loop {
+            let mut last_use: HashMap<u64, u64> = HashMap::new();
+            for (k, (_, used)) in kept.iter().filter(|(k, _)| k.0 == entry.id) {
+                if let Some(fp) = k.1 {
+                    let at = last_use.entry(fp).or_default();
+                    *at = (*at).max(*used);
+                }
+            }
+            if last_use.len() <= LIMITED_VIEWS {
+                break;
+            }
+            let Some((&oldest, _)) = last_use
+                .iter()
+                .filter(|(fp, _)| **fp != this)
+                .min_by_key(|(_, used)| **used)
+            else {
+                break;
+            };
+            kept.retain(|k, _| k.0 != entry.id || k.1 != Some(oldest));
+        }
+    }
+}
+
+/// Drops the indexes of the dataset `id`: those of limited views only, or every one (#583).
+/// Answers the bytes they held.
+pub(crate) fn forget_views(id: u64, limited_only: bool) -> usize {
+    let mut kept = INDEXES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut freed = 0;
+    kept.retain(|k, (i, _)| {
+        let goes = k.0 == id && (!limited_only || k.1.is_some());
+        if goes {
+            freed += k.3.capacity() + i.bytes();
+        }
+        !goes
+    });
+    freed
 }
 
 /// Drops the indexes of the dataset `id` made for data versions before `than`, whatever the
@@ -1605,13 +1658,72 @@ pub(crate) fn bytes(id: u64) -> usize {
         .unwrap_or_else(|e| e.into_inner())
         .iter()
         .filter(|(k, _)| k.0 == id)
-        .map(|(k, i)| k.3.capacity() + i.bytes())
+        .map(|(k, (i, _))| k.3.capacity() + i.bytes())
         .sum()
 }
 
 #[cfg(test)]
 mod tests {
     use super::predicates_of;
+
+    /// Facet indexes of at most [`super::LIMITED_VIEWS`] limited views are kept per dataset
+    /// (#583), the one used least recently going first; the default view's is not counted.
+    #[test]
+    fn limited_views_keep_at_most_the_cap_of_indexes() {
+        use super::{Index, LIMITED_VIEWS, View, forget_views, keep, of};
+        let entry = crate::admin::Entry::new(
+            "views".to_owned(),
+            tripletrail::Engine::new_tripletrail(),
+            None,
+            crate::admin::Mode::ReadWrite,
+        );
+        let empty = || Index {
+            features: Default::default(),
+            names: Vec::new(),
+            columns: Default::default(),
+            boxes: None,
+            shapes: Default::default(),
+            drawn: Vec::new(),
+            lengths: Vec::new(),
+            ties: Default::default(),
+            grid: Default::default(),
+        };
+        let view = |i: usize| View {
+            graphs: Some(tripletrail::ReadableGraphs {
+                default_graph: false,
+                named: vec![tripletrail::oxigraph::model::NamedNode::new_unchecked(
+                    format!("http://example.com/g{i}"),
+                )],
+            }),
+            rows: None,
+        };
+        let version = (1, None);
+        keep(&entry, &View::default(), version, "c", empty());
+        for i in 0..LIMITED_VIEWS {
+            keep(&entry, &view(i), version, "c", empty());
+        }
+        // View 0 used again: view 1 is now the one used least recently.
+        assert!(of(&entry, &view(0), version, "c").is_some());
+        keep(&entry, &view(LIMITED_VIEWS), version, "c", empty());
+        keep(&entry, &view(LIMITED_VIEWS + 1), version, "c", empty());
+        let kept: Vec<bool> = (0..LIMITED_VIEWS + 2)
+            .map(|i| of(&entry, &view(i), version, "c").is_some())
+            .collect();
+        assert_eq!(
+            kept.iter().filter(|k| **k).count(),
+            LIMITED_VIEWS,
+            "{kept:?}"
+        );
+        assert!(kept[0] && !kept[1] && !kept[2], "{kept:?}");
+        assert!(kept[LIMITED_VIEWS] && kept[LIMITED_VIEWS + 1], "{kept:?}");
+        assert!(of(&entry, &View::default(), version, "c").is_some());
+        // Under the memory quota: limited views first, then the default view's.
+        forget_views(entry.id, true);
+        assert!((0..LIMITED_VIEWS + 2).all(|i| of(&entry, &view(i), version, "c").is_none()));
+        assert!(of(&entry, &View::default(), version, "c").is_some());
+        forget_views(entry.id, false);
+        assert!(of(&entry, &View::default(), version, "c").is_none());
+    }
 
     /// The lengths match PostGIS 3.4.2's `ST_Length(geom::geography)` (#591), short segments
     /// (the fast path of `geof:metricLength`) and long ones alike.

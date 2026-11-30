@@ -200,6 +200,20 @@ impl TileCaches {
     pub(crate) fn forget_older(&self, than: crate::ogc::DataVersion) {
         lock(&self.previous).retain(|_, (v, _)| !older(*v, than));
     }
+
+    /// Drops what [`TileCaches::bytes`] counts, under the dataset's memory quota (#583): the
+    /// kept tiles, the unfiltered facet counts and the labels, made again on request.
+    pub(crate) fn clear(&self) {
+        {
+            let mut cache = lock(&self.cache);
+            cache.tiles.clear();
+            cache.order.clear();
+            cache.bytes = 0;
+        }
+        lock(&self.unfiltered).clear();
+        lock(&self.measured).clear();
+        lock(&self.labelled).clear();
+    }
 }
 
 /// `m` locked, also when a thread panicked while holding it.

@@ -877,11 +877,19 @@ pub(crate) fn check_quota_unless(
     if let (Some(used), Some(quota)) = (usage.memory, limits.max_memory)
         && used >= quota
     {
-        // The engine's part of the quota: the map's caches of the dataset (#392) stay.
+        // The map's caches of the dataset (#392) go first (#583): they are made again on
+        // request, where the engine's indexes are what queries run on. Then the engine's
+        // part of the quota is what the caches left.
         let caches = crate::memory::of(entry).map_or(0, |m| m.map_caches) as u64;
+        let engine = used.saturating_sub(caches);
+        let for_caches = quota.saturating_sub(1).saturating_sub(engine);
+        let mut dropped = entry
+            .map
+            .shrink(usize::try_from(for_caches).unwrap_or(usize::MAX));
+        let caches = entry.map.bytes() as u64;
         let target =
             usize::try_from(quota.saturating_sub(1).saturating_sub(caches)).unwrap_or(usize::MAX);
-        let dropped = entry.engine.evict_derived(target);
+        dropped.extend(entry.engine.evict_derived(target));
         if !dropped.is_empty() {
             entry.gate.evictions.fetch_add(1, Ordering::Relaxed);
             usage.memory = Usage::memory(entry);
