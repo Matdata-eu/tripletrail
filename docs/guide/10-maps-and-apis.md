@@ -1943,10 +1943,11 @@ A scorecard asks how much of the network meets each value, not only how many fea
 kilometres at ETCS level 1, so many without ETCS. `measure=length` adds `km` beside every count
 of `/tiles/facets`: the geodesic length on the WGS 84 ellipsoid of the lines of the features
 counted, as PostGIS gives `ST_Length(geom::geography)`. A feature's line is the geometry its
-tiles draw; points and polygons add 0. The answer's `features` gets its `km` too. Each facet
-also gets `missing`, the features that have no value of it, with their `count` and `km`. The
-filters and `bbox` apply as they do to the counts. `measure=count` gives `missing` without the
-lengths. Without `measure` the answer is as before.
+tiles draw; points and polygons add 0. The answer's `features` gets its `km` too. With
+`missing=true`, each facet also gets `missing`, the features that have no value of it, with
+their `count` (and `km` with `measure=length`). The filters and `bbox` apply as they do to the
+counts. Without `measure` and `missing` the answer is as before. `measure` takes a
+comma-separated list; `length` is the only measure for now.
 
 `{key}.missing=true` keeps the features without a value of the facet, in the facets, the tiles
 and the feature list alike. Beside values of the same facet, a feature is kept when it has one of
@@ -1954,7 +1955,7 @@ them or none. The sections by ETCS level, in kilometres, then the sections witho
 
 <!-- test: run -->
 ```sh
-curl -s 'http://localhost:7878/ds/tiles/facets/Section?measure=length' | grep -o '"key":"etcs"[^]]*]'
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?measure=length&missing=true' | grep -o '"key":"etcs"[^]]*]'
 curl -s 'http://localhost:7878/ds/tiles/facets/Section?etcs.missing=true&measure=length' | grep -o '"features":[0-9]*,"km":[0-9.]*'
 ```
 
@@ -1969,7 +1970,7 @@ metre). A section on both levels counts in both, so the values' kilometres can a
 than the network's.
 
 The lengths are those of the facet index the map's warm-up makes, so they cost nothing per
-request; until it is made, the first request with `measure` makes it. A collection whose
+request; until it is made, the first request with `measure` or `missing` makes it. A collection whose
 geometries are not in CRS84 (or EPSG:4326) has no facet index: its `km` are `null`, and its
 `missing` counts are queried.
 

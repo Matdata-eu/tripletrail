@@ -535,53 +535,12 @@ impl Column {
 fn lengths_of(drawn: &[Option<Arc<Geom>>]) -> Vec<f64> {
     drawn
         .iter()
-        .map(|g| g.as_ref().map_or(0.0, |g| line_metres(&g.geometry)))
+        .map(|g| {
+            g.as_ref()
+                .map_or(0.0, |g| tripletrail::geo::line_metres(&g.geometry))
+        })
         .collect()
 }
-
-/// The geodesic length in metres on the WGS 84 ellipsoid of the lines of `g` (CRS84), as
-/// PostGIS's `ST_Length(geom::geography)` gives it; points and polygons add 0 (#591).
-pub(crate) fn line_metres(g: &geo::Geometry<f64>) -> f64 {
-    use geo::Geometry;
-    match g {
-        Geometry::Line(l) => segment_metres(l.start, l.end),
-        Geometry::LineString(l) => l.0.windows(2).map(|w| segment_metres(w[0], w[1])).sum(),
-        Geometry::MultiLineString(m) => {
-            m.0.iter()
-                .flat_map(|l| l.0.windows(2))
-                .map(|w| segment_metres(w[0], w[1]))
-                .sum()
-        }
-        Geometry::GeometryCollection(c) => c.0.iter().map(line_metres).sum(),
-        _ => 0.0,
-    }
-}
-
-/// The geodesic distance in metres between two CRS84 points. A segment of a railway's line is
-/// short: on it the ellipsoid's radii of curvature at the middle latitude give the distance to
-/// well under a millimetre a kilometre, at a few multiplications instead of the iterations of
-/// the exact solution, which longer ones take.
-fn segment_metres(a: geo::Coord<f64>, b: geo::Coord<f64>) -> f64 {
-    use geo::line_measures::{Distance, Geodesic};
-    let (dlon, dlat) = ((b.x - a.x).abs(), (b.y - a.y).abs());
-    if dlon > SHORT_SEGMENT || dlat > SHORT_SEGMENT {
-        return Geodesic.distance(geo::Point(a), geo::Point(b));
-    }
-    // WGS 84.
-    const A: f64 = 6_378_137.0;
-    const E2: f64 = 0.006_694_379_990_141_317;
-    let phi = ((a.y + b.y) / 2.0).to_radians();
-    let w = 1.0 - E2 * phi.sin().powi(2);
-    // Meridian and prime vertical radii of curvature.
-    let m = A * (1.0 - E2) / (w * w.sqrt());
-    let n = A / w.sqrt();
-    let dlon = (b.x - a.x).to_radians();
-    let dlat = (b.y - a.y).to_radians();
-    ((m * dlat).powi(2) + (n * phi.cos() * dlon).powi(2)).sqrt()
-}
-
-/// Degrees of longitude or latitude a segment spans at most to be measured as a short one.
-const SHORT_SEGMENT: f64 = 0.05;
 
 /// The XSD numeric datatypes, as SPARQL compares them by value.
 fn is_numeric(datatype: &str) -> bool {
@@ -1471,7 +1430,7 @@ mod tests {
     use super::predicates_of;
 
     /// The lengths match PostGIS 3.4.2's `ST_Length(geom::geography)` (#591), short segments
-    /// (under [`super::SHORT_SEGMENT`] degrees, the fast path) and long ones alike.
+    /// (the fast path of `geof:metricLength`) and long ones alike.
     #[test]
     fn line_lengths_match_postgis_geography() {
         let cases = [
@@ -1503,7 +1462,7 @@ mod tests {
                 ),
             )
             .unwrap();
-            let got = super::line_metres(&g.geometry);
+            let got = tripletrail::geo::line_metres(&g.geometry);
             // Far within the 0.1 % asked: a millimetre a kilometre.
             assert!(
                 (got - postgis).abs() <= postgis * 1e-6,

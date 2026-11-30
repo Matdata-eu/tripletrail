@@ -2045,24 +2045,46 @@ fn indexed_facet(
 /// keep (#591).
 type Kept = (Arc<crate::facet_index::Index>, Vec<u32>);
 
-/// What `measure=` adds to the facets (#591).
+/// What `measure=` and `missing=true` add to the facets (#591, decision record 0010).
 #[derive(Clone, Copy, PartialEq)]
-enum Measure {
-    /// `measure=count`: each facet's `missing`, the features without a value of it.
-    Count,
-    /// `measure=length`: also `km` beside every count, the length of the features' lines.
-    Length,
+struct Measure {
+    /// `missing=true`: each facet's `missing`, the features without a value of it.
+    missing: bool,
+    /// `measure=length`: `km` beside every count, the length of the features' lines.
+    length: bool,
 }
 
+/// The measures `measure=` takes, a comma-separated list of them.
+const MEASURES: [&str; 1] = ["length"];
+
 fn measure_of(params: &Params) -> Result<Option<Measure>, HttpError> {
-    match params.get("measure") {
-        None => Ok(None),
-        Some("count") => Ok(Some(Measure::Count)),
-        Some("length") => Ok(Some(Measure::Length)),
-        Some(other) => Err(HttpError::bad_request(format!(
-            "measure: {other} is not count or length"
-        ))),
+    let mut out = Measure {
+        missing: false,
+        length: false,
+    };
+    if let Some(list) = params.get("measure") {
+        for m in list.split(',').map(str::trim) {
+            match m {
+                "length" => out.length = true,
+                other => {
+                    return Err(HttpError::bad_request(format!(
+                        "measure: {other} is none of {}",
+                        MEASURES.join(", ")
+                    )));
+                }
+            }
+        }
     }
+    match params.get("missing") {
+        None => {}
+        Some("true") => out.missing = true,
+        Some(other) => {
+            return Err(HttpError::bad_request(format!(
+                "missing: {other} is not true"
+            )));
+        }
+    }
+    Ok((out.missing || out.length).then_some(out))
 }
 
 /// Kilometres from metres, to the metre.
@@ -2070,7 +2092,7 @@ fn km(metres: f64) -> serde_json::Value {
     serde_json::json!(metres.round() / 1000.0)
 }
 
-/// The facets of [`counted_facets`], and with `measure=` (#591) each facet's `missing` (the
+/// The facets of [`counted_facets`], and with `missing=true` (#591) each facet's `missing` (the
 /// features its own filters keep that have no value of it, `{key}.missing=true`) and, with
 /// `measure=length`, `km` beside each value's count, the missing count and the answer's
 /// `features`: the geodesic length of the lines of those features' drawn geometries, which
@@ -2148,7 +2170,7 @@ fn measure_facets(
                     "{}\n{}\n{}",
                     collection.id,
                     scope.signature,
-                    measure == Measure::Length
+                    u8::from(measure.missing) + 2 * u8::from(measure.length)
                 ),
             )
         });
@@ -2218,7 +2240,7 @@ fn measure_answer(
             crate::facet_index::of(entry, view, version, &collection.id)
         })
         .filter(|i| i.has_boxes());
-    let lengths = measure == Measure::Length;
+    let lengths = measure.length;
     let Some(index) = index else {
         // Counted by a query each, without lengths.
         let drawn = format!(
@@ -2229,6 +2251,10 @@ fn measure_answer(
         for facet in &collection.facets {
             if facet.text {
                 missing.push(None);
+                continue;
+            }
+            if !measure.missing {
+                missing.push(Some(0));
                 continue;
             }
             let other = facet_filter(collection, params, true, Some(&facet.key), scope)?;
@@ -2258,9 +2284,13 @@ fn measure_answer(
             if out.get("error").is_some() {
                 continue;
             }
-            out["missing"] = json!({ "count": n });
+            if measure.missing {
+                out["missing"] = json!({ "count": n });
+            }
             if lengths {
-                out["missing"]["km"] = serde_json::Value::Null;
+                if measure.missing {
+                    out["missing"]["km"] = serde_json::Value::Null;
+                }
                 if let Some(values) = out.get_mut("values").and_then(|v| v.as_array_mut()) {
                     for v in values {
                         v["km"] = serde_json::Value::Null;
@@ -2343,7 +2373,15 @@ fn measure_answer(
         };
         let out = &mut answer["facets"][at];
         let Some(measured) = index.measured(&facet.key, positions) else {
-            // A computed facet the index could not read: its own query.
+            // A computed facet the index could not read: its own query, and no lengths.
+            if lengths && let Some(values) = out.get_mut("values").and_then(|v| v.as_array_mut()) {
+                for v in values {
+                    v["km"] = serde_json::Value::Null;
+                }
+            }
+            if !measure.missing {
+                continue;
+            }
             let rows = run(
                 entry,
                 &format!(
@@ -2362,17 +2400,16 @@ fn measure_answer(
             out["missing"] = json!({ "count": n });
             if lengths {
                 out["missing"]["km"] = serde_json::Value::Null;
-                if let Some(values) = out.get_mut("values").and_then(|v| v.as_array_mut()) {
-                    for v in values {
-                        v["km"] = serde_json::Value::Null;
-                    }
-                }
             }
             continue;
         };
-        out["missing"] = json!({ "count": measured.missing.0 });
+        if measure.missing {
+            out["missing"] = json!({ "count": measured.missing.0 });
+            if lengths {
+                out["missing"]["km"] = km(measured.missing.1);
+            }
+        }
         if lengths {
-            out["missing"]["km"] = km(measured.missing.1);
             // By the value's text, as the answer lists it: only the values it lists.
             let mut metres: HashMap<String, f64> = out
                 .get("values")

@@ -4563,7 +4563,9 @@ fn facets_measure_kilometres_and_features_without_a_value() {
     }
     // Geometries outside CRS84 have no facet index: `missing` is counted by a query of its
     // own, and there are no lengths.
-    let (status, _, sites) = get(&format!("{base}/kg/tiles/facets/sites?measure=length"));
+    let (status, _, sites) = get(&format!(
+        "{base}/kg/tiles/facets/sites?measure=length&missing=true"
+    ));
     assert_eq!(status, 200, "{sites}");
     assert!(sites["km"].is_null(), "{sites}");
     let corridor = facet(&sites, "corridor");
@@ -4576,14 +4578,14 @@ fn facets_measure_kilometres_and_features_without_a_value() {
     // Before the warm-up made the facet index, the first request makes it; the warm-up then
     // finds it made.
     for made in ["by the request", "by the warm-up"] {
-        let all = answer("measure=length");
+        let all = answer("measure=length&missing=true");
         close(all["km"].as_f64(), s1 + s2 + s3 + s4 + s8, made);
         if made == "by the request" {
             let done = handle.warm_map("kg").unwrap();
             assert!(!done.contains("failed"), "{done}");
         }
     }
-    let all = answer("measure=length");
+    let all = answer("measure=length&missing=true");
     assert_eq!(all["features"], 7, "{all}");
     close(all["km"].as_f64(), s1 + s2 + s3 + s4 + s8, "all");
     let corridor = facet(&all, "corridor");
@@ -4611,15 +4613,25 @@ fn facets_measure_kilometres_and_features_without_a_value() {
     assert_eq!(speed["missing"]["count"], 5, "{speed}");
     assert!(speed.get("values").is_none(), "{speed}");
     close(speed["missing"]["km"].as_f64(), s3 + s4 + s8, "no speed");
-    // `measure=count`: `missing` alone.
-    let counted = answer("measure=count");
+    // `missing=true` alone: no lengths; `measure=length` alone: no `missing`.
+    let lengths = answer("measure=length");
+    assert!(
+        facet(&lengths, "corridor").get("missing").is_none(),
+        "{lengths}"
+    );
+    close(
+        values(&facet(&lengths, "corridor"))[0].2,
+        s1 + s2,
+        "corridor A, lengths alone",
+    );
+    let counted = answer("missing=true");
     assert_eq!(
         facet(&counted, "corridor")["missing"],
         json!({ "count": 2 })
     );
     assert!(counted.get("km").is_none(), "{counted}");
     // Under a filter: the other facets count over the features it keeps, its own does not.
-    let a = answer("corridor=http%3A%2F%2Fexample.com%2FA&measure=length");
+    let a = answer("corridor=http%3A%2F%2Fexample.com%2FA&measure=length&missing=true");
     assert_eq!(a["features"], 3, "{a}");
     close(a["km"].as_f64(), s1 + s2, "on A");
     let check = facet(&a, "check");
@@ -4634,7 +4646,7 @@ fn facets_measure_kilometres_and_features_without_a_value() {
     );
     assert_eq!(facet(&a, "corridor")["missing"]["count"], 2);
     // `{key}.missing=true`: the features without a value, alone or beside values.
-    let none = answer("corridor.missing=true&measure=length");
+    let none = answer("corridor.missing=true&measure=length&missing=true");
     assert_eq!(none["features"], 2, "{none}");
     close(none["km"].as_f64(), s3 + s8, "on no corridor");
     let check = facet(&none, "check");
@@ -4647,7 +4659,7 @@ fn facets_measure_kilometres_and_features_without_a_value() {
     assert_eq!(speedless["features"], 5, "{speedless}");
     assert_eq!(answer("speed.min=150&speed.missing=true")["features"], 6);
     // In a box, from the boxes.
-    let boxed = answer("bbox=3.9,49.9,4.15,50.05&measure=length");
+    let boxed = answer("bbox=3.9,49.9,4.15,50.05&measure=length&missing=true");
     assert_eq!(boxed["features"], 2, "{boxed}");
     close(boxed["km"].as_f64(), s1 + s2, "in the box");
     // The feature list and the tiles keep the same features.
@@ -4666,7 +4678,7 @@ fn facets_measure_kilometres_and_features_without_a_value() {
     assert_eq!(held("corridor.missing=true"), ["s3", "s8"]);
     // Several collections: the kilometres summed, as the counts are.
     let (status, _, both) = get(&format!(
-        "{base}/kg/tiles/facets?collection=sections&collection=lines&measure=length"
+        "{base}/kg/tiles/facets?collection=sections&collection=lines&measure=length&missing=true"
     ));
     assert_eq!(status, 200, "{both}");
     close(both["km"].as_f64(), 2.0 * s1 + s2 + s3 + s4 + s8, "both");
@@ -4680,7 +4692,13 @@ fn facets_measure_kilometres_and_features_without_a_value() {
     assert_eq!((v[0].0.as_str(), v[0].1), ("A", 4), "{shared}");
     close(v[0].2, 2.0 * s1 + s2, "both, corridor A");
     assert_eq!(shared["missing"]["count"], 2, "{shared}");
-    for bad in ["measure=area", "corridor.missing=yes"] {
+    for bad in [
+        "measure=area",
+        "measure=length,count",
+        "measure=count",
+        "missing=yes",
+        "corridor.missing=yes",
+    ] {
         let (status, _, answer) = get(&format!("{base}/kg/tiles/facets/sections?{bad}"));
         assert_eq!(status, 400, "{bad}: {answer}");
     }
