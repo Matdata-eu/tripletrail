@@ -815,8 +815,8 @@ curl -X PUT -H "Authorization: Bearer $ADMIN" http://localhost:7878/$/datasets/r
   facet KEY of CLASS (fields …)`, for RINF Atlas to keep. What else TripleTrail has no reader
   for (`atlas:geometry`, the group pickers and listed facets of views, the vehicle
   compatibility rules) is left out and counted on standard error. The same folder gives the
-  same files again. `--hidden-from READER`
-  (repeatable) adds `tts:hiddenFrom` to the node shapes and their property shapes, for a pack
+  same files again, byte for byte (#560): the lists built from several values follow their
+  text, not the order a parse gives them. `--hidden-from READER` (repeatable) adds `tts:hiddenFrom` to the node shapes and their property shapes, for a pack
   with other shapes for that reader (a subclass's shape for that reader inherits none of them), and
   `--prefix` starts each file name.
 
