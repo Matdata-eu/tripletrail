@@ -38,6 +38,8 @@ fn purge_freed_memory_sooner() {
         unsafe { libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DELAY, 100) };
     }
 }
+#[cfg(test)]
+mod api_surface;
 mod offline;
 
 /// The default base map of the maps: OpenStreetMap's standard tiles.

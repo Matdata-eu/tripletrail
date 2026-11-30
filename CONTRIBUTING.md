@@ -98,7 +98,13 @@ approach; to work on an open issue, say so in a comment on it.
   tested.
 - A change that removes or changes public API (SPARQL extensions, endpoints, CLI options,
   configuration keys, the store format, client libraries) deprecates it first: see the
-  [compatibility and deprecation policy](docs/compatibility.md).
+  [compatibility and deprecation policy](docs/compatibility.md). The commands and options,
+  HTTP routes and SPARQL extension functions are listed in
+  [`crates/tripletrail-server/api/surface.txt`](crates/tripletrail-server/api/surface.txt),
+  and a test fails when they differ from it. Adding to them only updates the file:
+  `UPDATE_API_SURFACE=1 cargo test -p tripletrail-server --bin tripletrail api_surface`. A
+  line that goes away, by a removal or a rename, also needs its entry in `api/deprecations.txt`
+  with the release that deprecated it.
 - Don't commit data you may not publish, such as data received from a customer under a
   confidentiality agreement.
 
