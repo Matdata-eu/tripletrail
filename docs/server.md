@@ -3429,7 +3429,9 @@ reader's shapes, and a limited caller sees only what it can read.
   `title`, `class` (IRI), `count` of instances, `geometry`, and `properties`, each with `key`,
   `title`, `path` (SPARQL), `single`, and `kind`: `text`, `number`, `boolean`, `date`,
   `reference` (with the `target` class's id), `iri`, `object` or `geometry`, and `required`
-  (`sh:minCount` 1 or more). When the caller may write the dataset (#82), a class also has
+  (`sh:minCount` 1 or more in a shape that is not generated, #576: the dataset's own shapes or
+  its pack's, which a write is checked against; a generated shape's `sh:minCount` constrains
+  no write, so it makes no key required). When the caller may write the dataset (#82), a class also has
   `writable` and `rest`, the REST API's dataset its records are written to, and each property
   `writable` (its path is one predicate or the inverse of one there); `iriTemplate` is the
   class's `tts:iriTemplate`. The **Records** page edits a record through these: `+ New` and

@@ -221,6 +221,16 @@ fn the_builder_lists_classes_and_their_properties() {
         .find(|p| p["key"] == "from")
         .unwrap();
     assert_eq!(from["target"], "Station");
+    // Every section has a length, so the generated shape says `sh:minCount 1`; but generated
+    // shapes constrain no write, so no key is required (#576).
+    assert!(
+        section["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["required"] == false),
+        "{section}"
+    );
     let station = classes.iter().find(|c| c["id"] == "Station").unwrap();
     assert_eq!(station["count"], 10);
 }
