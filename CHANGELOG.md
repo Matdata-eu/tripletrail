@@ -7,6 +7,12 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Fixed
+
+- A collection's facet index is built once when a measured facets request (`measure=length`)
+  and the warm-up, or several such requests, find none at the same time: the others wait for that
+  build instead of reading every feature again each (#628).
+
 ## 0.3.1 - 2026-11-30
 
 Map tiles at PostGIS speed, so that RINF Atlas can draw its whole map from TripleTrail. A warmed dataset draws its tiles, plain, filtered or coloured, from the map's facet index with no SPARQL query, and every uncached z9 and coloured z12 tile measured on RINF's eight countries is faster than PostGIS on the same machine. Tiles carry several facets per feature, can be revalidated with an `ETag`, and the facets give kilometres and counts per colour class. The server runs under a path behind a reverse proxy, and `tripletrail store info` and `store upgrade` show and bring a dataset to the formats a build writes. Writes that break the dataset's shapes are now saved and flagged instead of refused.
