@@ -243,7 +243,7 @@
     const box = $("#sso-box");
     box.hidden = !sso;
     if (!sso) return;
-    const here = location.pathname + location.search + location.hash;
+    const here = (window.ttPath?.() ?? location.pathname) + location.search + location.hash;
     const who = $("#sso-who"), buttons = $("#sso-buttons");
     if (sso.signedIn) {
       const g = sso.signedIn.groups || [];
@@ -382,7 +382,7 @@
     if (!d.open) d.showModal();
   }
   $("#ds-dialog").addEventListener("close", () => {
-    if (/\/datasets\/./.test(location.pathname)) history.replaceState(null, "", UI + "datasets");
+    if (/\/datasets\/./.test((window.ttPath?.() ?? location.pathname))) history.replaceState(null, "", UI + "datasets");
     current = null;
     if (page === "datasets") renderDatasets();
   });
@@ -862,8 +862,8 @@
   // The page / and /$/ui/ open (--ui-home).
   const HOME = document.documentElement.dataset.uiHome || "datasets";
   function route() {
-    if (HOME !== "datasets" && /^\/\$\/ui\/(index\.html)?$/.test(location.pathname)) history.replaceState(null, "", UI + HOME + location.search + location.hash);
-    const [p = HOME, arg] = location.pathname.slice(UI.length).split("/").filter(Boolean);
+    if (HOME !== "datasets" && /^\/\$\/ui\/(index\.html)?$/.test((window.ttPath?.() ?? location.pathname))) history.replaceState(null, "", UI + HOME + location.search + location.hash);
+    const [p = HOME, arg] = (window.ttPath?.() ?? location.pathname).slice(UI.length).split("/").filter(Boolean);
     const name = arg ? decodeURIComponent(arg) : null;
     page = ["datasets", "query", "map", "search", "explore", "tasks", "server", "workbench", "access", "shapes", "import", "records"].includes(p) ? p : "datasets";
     if (page !== "workbench" && document.body.dataset.page === "workbench" && window.TripleTrailWorkbench) window.TripleTrailWorkbench.leave();
@@ -906,17 +906,17 @@
     }
     else if (page === "tasks") renderTasks();
     else if (page === "workbench") {
-      const args = location.pathname.slice(UI.length).split("/").filter(Boolean).slice(1);
+      const args = (window.ttPath?.() ?? location.pathname).slice(UI.length).split("/").filter(Boolean).slice(1);
       if (window.TripleTrailWorkbench) window.TripleTrailWorkbench.render(shared, args);
       else $("#page-workbench").replaceChildren(el("p", { class: "error loading" }, "The Workbench could not be loaded."));
     }
     else if (page === "shapes") {
-      const args = location.pathname.slice(UI.length).split("/").filter(Boolean).slice(1);
+      const args = (window.ttPath?.() ?? location.pathname).slice(UI.length).split("/").filter(Boolean).slice(1);
       if (window.TripleTrailShapes) window.TripleTrailShapes.render(shared, args);
       else $("#page-shapes").replaceChildren(el("p", { class: "error loading" }, "The Shapes page could not be loaded."));
     }
     else if (page === "access") {
-      const args = location.pathname.slice(UI.length).split("/").filter(Boolean).slice(1);
+      const args = (window.ttPath?.() ?? location.pathname).slice(UI.length).split("/").filter(Boolean).slice(1);
       if (window.TripleTrailAccess) window.TripleTrailAccess.render(shared, args);
       else $("#page-access").replaceChildren(el("p", { class: "error loading" }, "The access pages could not be loaded."));
     }
@@ -1017,14 +1017,15 @@
   // MatGUI keeps its share links and map position in the URL's hash, so pages are paths.
   function go(path, replace) {
     const url = UI + path;
-    if (url !== location.pathname) history[replace ? "replaceState" : "pushState"](null, "", url);
+    if (url !== (window.ttPath?.() ?? location.pathname)) history[replace ? "replaceState" : "pushState"](null, "", url);
     route();
   }
   document.addEventListener("click", (e) => {
     const a = e.target.closest("a[data-route]");
     if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault();
-    go(a.getAttribute("href").slice(UI.length));
+    const href = a.getAttribute("href");
+    go((window.ttPath?.(href) ?? href).slice(UI.length));
   });
 
   applyTheme();

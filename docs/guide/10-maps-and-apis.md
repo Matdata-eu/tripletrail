@@ -969,6 +969,49 @@ curl -s 'http://localhost:7878/ds/tiles/facets/Section?color=lengthKm' | grep -o
 The features with no number, drawn grey, are `features` less the classes' counts. A values facet
 needs nothing more: its `values` already count the features of each colour.
 
+A range facet with `tts:colorClasses` has these counts without `color` too, under the other
+facets' filters as its `min` and `max` are, so a legend can show them before the map is
+coloured (#590). Its `withValue` is how many features have a number, the sum of the classes'
+counts; `count` also counts the features whose only value is no number. For a range facet
+without colour classes, `bins=N` (2 to 50) asks for `N` classes of even width from `min` to
+`max`, each with its `count`. The sections' lengths in four bins:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?bins=4' | grep -o '"classes":\[[^]]*\]'
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?bins=4' | grep -o '"withValue":[0-9]*'
+```
+
+<!-- test: output -->
+```text
+"classes":[{"count":2,"label":null,"upTo":17.5},{"count":6,"label":null,"upTo":33.0},{"count":0,"label":null,"upTo":48.5},{"count":4,"label":null,"upTo":null}]
+"withValue":12
+```
+
+### Carry more facets on each feature
+
+A tile coloured by a facet gives each feature its value as `value`. To draw a second facet too,
+such as a halo for data quality while the colour shows the speed, `prop.{collection}={key}`
+adds that facet's value as a property named after its key. It can be repeated, for several
+facets. On a collection's own tile it is `prop={key}`. The sections coloured by their speed,
+with whether they are electrified:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/all/8/131/86.mvt?color.Section=maxSpeed&prop.Section=electrified' | grep -ao 'value\|electrified' | sort -u
+```
+
+<!-- test: output -->
+```text
+electrified
+value
+```
+
+A feature with more than one value of a values facet, such as a track with two gauges, gets
+`__mixed__`, in `value` and in a `prop.` property alike, at every zoom. A range facet gives the
+feature's highest number, as its colour does. A key that is no values or range facet of the
+collection is left out, as for `color`.
+
 ## The REST API
 
 `/ds/api/v1` is a JSON API for developers: one list per class, records by id, with an OpenAPI

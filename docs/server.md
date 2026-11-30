@@ -2561,7 +2561,9 @@ version.
   vectors that `tt:nearest` keeps), `rangeIndexes`, `resultCache`,
   `routingNetworks`, `unionCopies`, `stringRanks` (the order of the IRIs and strings that
   `MIN`, `MAX` and `ORDER BY` read) and `mapCaches` (the map's and the OGC API's collections,
-  tiles, facet counts and labels of the dataset, #392). A memory quota counts all of them;
+  tiles, facet counts and labels of the dataset, #392, and its facet index: each feature's
+  facet values, box and drawn geometry, with the grid that finds them in a window, #573,
+  #598). A memory quota counts all of them;
   over it, the indexes and caches the engine can build again are dropped, the map's caches
   stay. `/$/metrics` has `tripletrail_dataset_requests_running`,
   `tripletrail_dataset_requests_queued`, `tripletrail_dataset_requests_rejected_total`,
@@ -2631,6 +2633,28 @@ whether the server is ready. Kubernetes `httpGet` probes need `scheme: HTTPS`.
 
 Behind a reverse proxy or an Ingress that ends TLS itself, leave these out. A build without
 the default `tls` feature has no TLS support.
+
+### Under a path (`--base-path`)
+
+Behind a reverse proxy that serves the server under a path of another site, such as `/tt/`,
+`--base-path /tt` (`TRIPLETRAIL_BASE_PATH`) tells the server the path (#588). The proxy takes
+the path off before it passes a request on (nginx: `location /tt/ { proxy_pass
+http://127.0.0.1:7878/; }`), so the server's routes stay the same. The server puts the path in
+front of:
+
+- the root paths in the attributes of its HTML pages (`href`, `src`, `action`, `data-…`): the
+  describe pages, the web UI, the REST API and GraphQL pages;
+- a `Location` header that starts at the root, and the root paths a `Link` header names;
+- the URLs in its answers: the OGC API's and the tiles' links and style, the REST API's and
+  search's links, the service description's and VoID's endpoints, RDF4J's repository and
+  transaction URLs.
+
+Each HTML page loads `/$/ui/base.js` first (with the path), which puts the path in front of
+the root paths the web UI's scripts ask for: `fetch`, `XMLHttpRequest`, `EventSource`, the
+address bar, `window.open`, and the `href`, `src` and `action` of the elements they add. IRIs
+keep to the server's own URL: a base IRI for relative IRIs and Linked Data's `--base-iri` are
+not changed. The path is letters, digits and `-_.~`, in segments; `/tt`, `tt` and `/tt/` are
+the same. Without the option, nothing changes.
 
 ### Outbound proxy
 
@@ -3811,9 +3835,15 @@ contain (generated for other plain and language-tagged strings, such as names):
   what the shapes' `tts:labelStrip` matches (#260); `count`), with `more` when it has others. A facet's
   counts are under the filters of the other facets only, so they show what choosing another of
   its values gives. A range facet instead has `range: true` and the `min` and `max` of its
-  values, with `count`, the features that have one, `unit` (the symbol of its property
-  shape's `qudt:hasUnit`, such as `km/h`) and `classes` (its `tts:colorClasses`: `upTo` and
-  `label` each, low to high, the last `upTo` null) when it has them. With `color={key}`
+  values, with `count`, the features that have one, `withValue`, the features that have a
+  number (#590; a feature whose values are no number is in `count` only), `unit` (the symbol
+  of its property shape's `qudt:hasUnit`, such as `km/h`) and `classes` (its
+  `tts:colorClasses`: `upTo` and `label` each, low to high, the last `upTo` null) when it has
+  them, each with its `count`: the features whose highest number is in that class (above the
+  `upTo` before it, up to its own), under the other facets' filters as `min` and `max` are, so
+  that the counts add up to `withValue`. `bins=N` (2 to 50; another value is `400`) gives each
+  range facet without colour classes `N` classes of even width from `min` to `max`, `label`
+  null, counted the same way. With `color={key}`
   (`color.{collection}={key}`) naming a range facet, as the map's *Colour by* sends it, its
   `classes` are those the map colours by (its `tts:colorClasses` when they are 2 to 8, else up
   to 8 of one round width over `min` to `max`) and each has a `count`: the features drawn in
@@ -3871,10 +3901,15 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   the first search: about 7 s on RINF's eight countries); a search then takes milliseconds. As
   `tt:search`, a caller limited to some graphs or rows searches only what it can read.
 - `color.{collection}={key}` on the `all` tiles (`color={key}` on a collection's own) gives
-  each feature of the collection the value of that values facet as the property `value` (the
-  least as text, when it has several), or of a range facet its highest number, for a map
-  coloured by it. A key that is no values or range facet of the collection is left out, as
-  filters on such keys are.
+  each feature of the collection the value of that values facet as the property `value`, or of
+  a range facet its highest number, for a map coloured by it. A feature with more than one
+  distinct value of a values facet gets `__mixed__` (#589). A key that is no values or range
+  facet of the collection is left out, as filters on such keys are.
+- `prop.{collection}={key}` on the `all` tiles (`prop={key}` on a collection's own), repeatable,
+  gives each feature that facet's value as a property named after the key, by the same rules as
+  `value` (#589), so a map can colour by one facet and draw another, such as a quality halo.
+  Unknown keys are left out as for `color`. The facets' `values` count a `__mixed__` feature
+  under each of its values.
 - Filters are query parameters, `{key}=value` on the facets and on a collection's own tiles,
   and `{collection}.{key}=value` on the `all` tiles. Values of one key are alternatives (up to
   1,000), keys must all hold, and values compare with the property's values as text, as the OGC
@@ -3888,7 +3923,7 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   with `collections` naming them. A shared values facet adds up the counts of each value (its
   50 most frequent kept, `more` when any collection had more; then the sums are lower bounds,
   as each collection counts only its own 50 most frequent values), a range takes the lowest
-  `min`, the highest `max` and the sum of `count` (numbers, or dates and times compared as
+  `min`, the highest `max` and the sums of `count` and `withValue` (numbers, or dates and times compared as
   text), and a text facet is listed as such. A facet of different kinds in different
   collections, a range with different units, or with numbers in one and dates in another, is
   not shared. The request has one timeout for all its collections. After a write and before
