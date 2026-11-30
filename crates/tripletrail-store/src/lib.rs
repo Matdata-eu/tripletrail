@@ -32,6 +32,7 @@ mod segment;
 mod stats;
 mod table;
 mod update;
+mod upgrade;
 mod wkt;
 
 pub use bgp::{
@@ -41,7 +42,8 @@ pub use bgp::{
 pub use dataset::{Dataset, DatasetError, QuadIter, RowView};
 pub use dict::KindUsage;
 pub use labels::BlankNodes;
-pub use persist::{LogEntry, STORE_FORMAT};
+pub use persist::{LogEntry, STORE_FORMAT, Version};
+pub use upgrade::{FORMAT_STEPS, FileVersion, FormatStep, PlannedStep, StoreInfo, bytes_text};
 
 /// Where a store's write-ahead log stands (see [`Store::log_position`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2246,6 +2248,28 @@ impl Store {
     /// log, which the next one tries again; with `wait` (a bulk load, which is not in the
     /// log), it waits for the check. Damaged data is never written into a checkpoint.
     fn checkpoint_with(&self, disk: &mut persist::Disk, wait: bool) -> Result<(), StoreError> {
+        self.checkpoint_writing(disk, wait, false)
+    }
+
+    /// Writes a checkpoint whose every file is written anew in the formats of this build
+    /// (#516), waiting for the files of the current one to be checked first. No-op for
+    /// in-memory stores.
+    pub(crate) fn rewrite_checkpoint(&self) -> Result<(), StoreError> {
+        let mut writer = self.inner.writer.lock_unpoisoned();
+        if let Some(disk) = writer.as_mut() {
+            self.checkpoint_writing(disk, true, true)?;
+        }
+        Ok(())
+    }
+
+    /// [`Store::checkpoint_with`]; with `rewrite`, no file of the current checkpoint is
+    /// linked into the new one.
+    fn checkpoint_writing(
+        &self,
+        disk: &mut persist::Disk,
+        wait: bool,
+        rewrite: bool,
+    ) -> Result<(), StoreError> {
         if wait {
             self.wait_verified()?;
         } else if self.verification() == Verification::Checking {
@@ -2260,7 +2284,7 @@ impl Store {
         {
             let dict = self.inner.dict.read_unpoisoned();
             let encode = |o: u32, out: &mut Vec<u8>| self.inner.encode_geometry(&dict, o, out);
-            disk.checkpoint(&dict, &quads, &encode, self.render_wkt())?;
+            disk.checkpoint(&dict, &quads, &encode, self.render_wkt(), rewrite)?;
         }
         // The data just written takes the place of its copies on the heap: mapped, it can
         // stay in the page cache or leave it (#218). The writer lock keeps it unchanged.

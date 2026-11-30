@@ -359,6 +359,15 @@ cli shapes import-atlas --hidden-from
 cli shapes import-atlas --out
 cli shapes import-atlas --prefix [default: ]
 cli shapes import-atlas <folder>
+cli store
+cli store info
+cli store info --dataset [default: ds]
+cli store info --json
+cli store info --location
+cli store upgrade
+cli store upgrade --dataset [default: ds]
+cli store upgrade --dry-run
+cli store upgrade --location
 cli test
 cli test --junit
 cli test --record
