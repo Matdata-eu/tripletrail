@@ -646,6 +646,14 @@ pub(crate) fn make(
     timeout: impl Fn() -> Option<Duration>,
     view: &View,
 ) -> Result<Index, HttpError> {
+    #[cfg(test)]
+    {
+        *MADE.lock().unwrap().entry(entry.id).or_default() += 1;
+        let slow = SLOW.lock().unwrap().get(&entry.id).copied();
+        if let Some(slow) = slow {
+            std::thread::sleep(slow);
+        }
+    }
     // The pattern of its features (#448).
     let members = collection.members("?f");
     let mut features = Features::default();
@@ -1408,6 +1416,99 @@ fn read(
     })?;
     Ok((pairs, values, numeric))
 }
+
+/// The collections whose index is being made or updated, by dataset, grants' fingerprint and
+/// collection: whether each build is done, and a signal when it is (#628).
+type Makings = HashMap<(u64, Option<u64>, String), Arc<(Mutex<bool>, std::sync::Condvar)>>;
+static MAKING: LazyLock<Mutex<Makings>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The one build of a collection's index that runs (#628), by the warm-up or the request that
+/// makes it: dropped when that is done, however it ends, which wakes those waiting for it.
+/// Reading every feature of a collection takes minutes on RINF, and a measured request and the
+/// warm-up that both found no index made it twice at once before.
+pub(crate) struct Making(
+    (u64, Option<u64>, String),
+    Arc<(Mutex<bool>, std::sync::Condvar)>,
+);
+
+/// Makes the build of `collection`'s index the caller's, or, when another builds it, waits
+/// until that one is done or `wait` passes and gives `None`: its index is then kept, unless
+/// that build failed or ran out of time.
+pub(crate) fn making(
+    entry: &Entry,
+    view: &View,
+    collection: &str,
+    wait: Duration,
+) -> Option<Making> {
+    let key = (entry.id, view.fingerprint(), collection.to_owned());
+    let other = {
+        let mut makings = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+        match makings.get(&key) {
+            Some(other) => Arc::clone(other),
+            None => {
+                let mine = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+                makings.insert(key.clone(), Arc::clone(&mine));
+                return Some(Making(key, mine));
+            }
+        }
+    };
+    let (done, signal) = &*other;
+    let guard = done.lock().unwrap_or_else(|e| e.into_inner());
+    drop(
+        signal
+            .wait_timeout_while(guard, wait, |done| !*done)
+            .unwrap_or_else(|e| e.into_inner()),
+    );
+    None
+}
+
+/// The build of `collection`'s index for `version` for the warm-up to run: `None` once the
+/// index is made, by another build it waited for, or when `timeout` passes first. A build that
+/// failed is run again by the next caller.
+pub(crate) fn to_make(
+    entry: &Entry,
+    view: &View,
+    version: DataVersion,
+    collection: &str,
+    timeout: impl Fn() -> Option<Duration>,
+) -> Option<Making> {
+    loop {
+        if has(entry, view, version, collection) {
+            return None;
+        }
+        if let Some(mine) = making(entry, view, collection, timeout()?) {
+            // Made while this one looked.
+            return (!has(entry, view, version, collection)).then_some(mine);
+        }
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        let mut makings = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+        // Only this build's: one that gave up waiting may have started the next.
+        if makings
+            .get(&self.0)
+            .is_some_and(|m| Arc::ptr_eq(m, &self.1))
+        {
+            makings.remove(&self.0);
+        }
+        drop(makings);
+        let (done, signal) = &*self.1;
+        *done.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        signal.notify_all();
+    }
+}
+
+/// The builds [`make`] ran, by dataset, for the tests.
+#[cfg(test)]
+pub(crate) static MADE: LazyLock<Mutex<HashMap<u64, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Datasets whose builds [`make`] slows down, for the tests: so that two of them would overlap.
+#[cfg(test)]
+pub(crate) static SLOW: LazyLock<Mutex<HashMap<u64, Duration>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Dataset, grants' fingerprint, data version and collection.
 type Key = (u64, Option<u64>, DataVersion, String);
