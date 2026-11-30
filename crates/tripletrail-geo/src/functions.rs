@@ -185,6 +185,39 @@ pub(crate) fn same_space(a: &Geom, b: &Geom) -> bool {
     a.crs == b.crs || (a.crs.is_geographic() && b.crs.is_geographic())
 }
 
+/// Whether GeoSPARQL functions refuse geometries in different CRSs, as before #525 (see
+/// [`set_strict_crs`]).
+static STRICT_CRS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Makes the GeoSPARQL functions (`geof:`) on two geometries in different CRSs an error, as
+/// the PostGIS-style ones (`st:`) always are, instead of computing in the first one's CRS
+/// (#525). For the whole process: `tripletrail serve --strict-crs`.
+///
+/// It is one switch for every engine in the process (Python's too): set it once, before the
+/// first query. A per-engine setting is #564.
+pub fn set_strict_crs(strict: bool) {
+    STRICT_CRS.store(strict, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`set_strict_crs`] is on.
+pub fn strict_crs() -> bool {
+    STRICT_CRS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `b` in the coordinate space of `a`, for a GeoSPARQL function of both: itself when they
+/// share one, otherwise transformed into the CRS of `a`, as GeoSPARQL 1.1 computes a function
+/// of two geometries "in the spatial reference system of geom1" (#525). `None`, an error, when
+/// either CRS has no transformation here or [`strict_crs`] is on.
+pub(crate) fn aligned<'b>(a: &Geom, b: &'b Geom) -> Option<std::borrow::Cow<'b, Geom>> {
+    if same_space(a, b) {
+        return Some(std::borrow::Cow::Borrowed(b));
+    }
+    if strict_crs() {
+        return None;
+    }
+    crate::crs::transform_geom(b, &a.crs).map(std::borrow::Cow::Owned)
+}
+
 fn unit_iri(t: Option<&Term>) -> Option<&str> {
     match t {
         None => Some("metre"),
@@ -748,16 +781,20 @@ pub fn function_table() -> FunctionTable {
         ("", "ST_Covers"),
         ("", "ST_CoveredBy"),
     ];
+    // The `geof:` form computes in the first geometry's CRS (#525); the `st:` one refuses
+    // two CRSs, as PostGIS does.
     for (geof_name, st_name) in relations {
-        let f: Func = func(move |args: &[Term]| {
-            let [a, b] = args else { return None };
-            let (a, b) = (geom(a)?, geom(b)?);
-            boolean(crate::predicate::simple_features(st_name, &a, &b)?)
-        });
-        if !geof_name.is_empty() {
-            add(GEOF, geof_name, Arc::clone(&f));
+        for name in [geof_name, st_name] {
+            if name.is_empty() {
+                continue;
+            }
+            let f: Func = func(move |args: &[Term]| {
+                let [a, b] = args else { return None };
+                let (a, b) = (geom(a)?, geom(b)?);
+                boolean(crate::predicate::simple_features(name, &a, &b)?)
+            });
+            add(if name == geof_name { GEOF } else { ST }, name, f);
         }
-        add(ST, st_name, f);
     }
 
     // Whether the bounding boxes of two geometries meet, as PostGIS's `&&` operator: the
@@ -780,7 +817,7 @@ pub fn function_table() -> FunctionTable {
                 return None;
             };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            let b = aligned(&a, &b)?;
             boolean(a.geometry.relate(&b.geometry).matches(p.value()).ok()?)
         }),
     );
@@ -796,10 +833,11 @@ pub fn function_table() -> FunctionTable {
                 _ => return None,
             };
             let (a, b) = (geom(a)?, geom(b)?);
+            let b = aligned(&a, &b)?;
             match unit_iri(unit)? {
                 "metre" => double(metric_distance(&a, &b)?),
                 "kilometre" => double(metric_distance(&a, &b)? / 1000.0),
-                "degree" if a.crs.is_geographic() && same_space(&a, &b) => {
+                "degree" if a.crs.is_geographic() => {
                     double(Euclidean.distance(&a.geometry, &b.geometry))
                 }
                 _ => None,
@@ -1175,15 +1213,25 @@ pub fn function_table() -> FunctionTable {
         ("symDifference", "ST_SymDifference", SetOp::SymDifference),
     ];
     for (geof_name, st_name, op) in ops {
-        let f: Func = func(move |args| {
-            let [a, b] = args else { return None };
-            let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
-            let r = crate::setops::set_operation(op, &a, &b)?;
-            Some(literal_like(&r, &a.crs, &args[0]))
-        });
-        add(GEOF, geof_name, Arc::clone(&f));
-        add(ST, st_name, f);
+        for geosparql in [true, false] {
+            let f: Func = func(move |args| {
+                let [a, b] = args else { return None };
+                let (a, b) = (geom(a)?, geom(b)?);
+                // In the first geometry's CRS for `geof:` (#525); one CRS for `st:`.
+                let b = if geosparql {
+                    aligned(&a, &b)?
+                } else {
+                    same_space(&a, &b).then_some(std::borrow::Cow::Borrowed(&*b))?
+                };
+                let r = crate::setops::set_operation(op, &a, &b)?;
+                Some(literal_like(&r, &a.crs, &args[0]))
+            });
+            if geosparql {
+                add(GEOF, geof_name, f);
+            } else {
+                add(ST, st_name, f);
+            }
+        }
     }
     add(
         ST,
@@ -1924,7 +1972,110 @@ mod tests {
 
     #[test]
     fn crs_mismatch_is_an_error() {
-        let a = wkt("<http://www.opengis.net/def/crs/EPSG/0/25833> POINT(1 1)");
+        // A CRS with no transformation here, and the PostGIS forms: an error, as before.
+        let a = wkt("<http://example.com/crs/local> POINT(1 1)");
         assert!(call(&format!("{GEOF}sfIntersects"), &[a, wkt("POINT(1 1)")]).is_none());
+        let a = wkt("<http://www.opengis.net/def/crs/EPSG/0/25833> POINT(1 1)");
+        for f in [
+            "ST_Intersects",
+            "ST_Distance",
+            "ST_DistanceSphere",
+            "ST_Union",
+        ] {
+            assert!(
+                call(&format!("{ST}{f}"), &[a.clone(), wkt("POINT(1 1)")]).is_none(),
+                "{f}"
+            );
+        }
+    }
+
+    /// GeoSPARQL functions of two geometries in different CRSs compute in the first one's
+    /// (#525, GeoSPARQL 1.1: "in the spatial reference system of geom1"), as with the second
+    /// transformed by `geof:transform`.
+    #[test]
+    fn geosparql_functions_compute_in_the_first_geometry_s_crs() {
+        let lambert = "<http://www.opengis.net/def/crs/EPSG/0/31370>";
+        // Brussels' Grand-Place in Lambert 72, and a box around it in CRS84.
+        let point = wkt(&format!("{lambert} POINT(149000 170000)"));
+        let area = wkt("POLYGON((4.30 50.80, 4.40 50.80, 4.40 50.90, 4.30 50.90, 4.30 50.80))");
+        let far = wkt("POINT(5.57 50.63)");
+        let transformed = |t: &Term| {
+            call(
+                &format!("{GEOF}transform"),
+                &[
+                    t.clone(),
+                    NamedNode::new_unchecked(lambert[1..lambert.len() - 1].to_owned()).into(),
+                ],
+            )
+            .unwrap()
+        };
+        let yes = Some(Term::from(Literal::from(true)));
+        let no = Some(Term::from(Literal::from(false)));
+        assert_eq!(
+            call(&format!("{GEOF}sfWithin"), &[point.clone(), area.clone()]),
+            yes
+        );
+        assert_eq!(
+            call(&format!("{GEOF}sfContains"), &[area.clone(), point.clone()]),
+            yes
+        );
+        assert_eq!(
+            call(
+                &format!("{GEOF}sfIntersects"),
+                &[point.clone(), far.clone()]
+            ),
+            no
+        );
+        assert_eq!(
+            call(&format!("{GEOF}ehInside"), &[point.clone(), area.clone()]),
+            yes
+        );
+        assert_eq!(
+            call(
+                &format!("{GEOF}relate"),
+                &[
+                    point.clone(),
+                    area.clone(),
+                    Literal::from("T*F**F***").into()
+                ]
+            ),
+            yes
+        );
+        // Distances: the same as with the second geometry transformed first.
+        for (a, b) in [(&point, &far), (&far, &point)] {
+            let (x, y) = if a == &point {
+                (a.clone(), transformed(b))
+            } else {
+                (
+                    a.clone(),
+                    call(
+                        &format!("{GEOF}transform"),
+                        &[
+                            b.clone(),
+                            NamedNode::new_unchecked(
+                                "http://www.opengis.net/def/crs/OGC/1.3/CRS84",
+                            )
+                            .into(),
+                        ],
+                    )
+                    .unwrap(),
+                )
+            };
+            let mixed = call(&format!("{GEOF}distance"), &[a.clone(), b.clone()]).unwrap();
+            let explicit = call(&format!("{GEOF}distance"), &[x, y]).unwrap();
+            assert_eq!(mixed, explicit);
+            let Term::Literal(l) = mixed else { panic!() };
+            let metres: f64 = l.value().parse().unwrap();
+            // Grand-Place to Liège: about 90 km.
+            assert!((85_000.0..95_000.0).contains(&metres), "{metres}");
+        }
+        // A set operation's answer is in the first geometry's CRS.
+        let Some(Term::Literal(u)) = call(
+            &format!("{GEOF}intersection"),
+            &[point.clone(), area.clone()],
+        ) else {
+            panic!()
+        };
+        assert!(u.value().starts_with(lambert), "{}", u.value());
     }
 }

@@ -265,13 +265,26 @@ nearest points in longitude and latitude; on a projected one, the planar distanc
 
 CRS: CRS84 (default) and EPSG:4326 (axis order handled) are geographic; metric functions on them
 are geodesic for points and lengths, and use a local projection for distance and buffer between
-other geometries. Any other CRS gets planar operations, and mixing CRSs is an error. On a projected
+other geometries. Any other CRS gets planar operations. On a projected
 CRS a distance or buffer asked in metres or kilometres (`geof:distance`, `geof:buffer`,
 `st:ST_DistanceSphere`, `st:ST_DWithinSphere`) is converted from the CRS's own unit, which its
 definition gives (`+units` or `+to_meter`: US survey feet for EPSG:2263, say). A CRS whose unit is
 not known (one `geof:transform` cannot convert either, or a unit PROJ does not list) gives no
 value rather than a number in the wrong unit. `st:ST_Distance` and `st:ST_DWithin` stay in the CRS's
 unit, as in PostGIS.
+
+Mixing CRSs: a `geof:` function of two geometries in different CRSs (a relation, `geof:distance`,
+`geof:intersection` and the other set operations) transforms the second into the first's CRS
+and computes there, as GeoSPARQL 1.1 asks: `geof:distance(?lambert72, ?crs84, uom:metre)` is
+measured in Lambert 72, and the intersection of a Lambert 72 and a CRS84 geometry is in Lambert 72
+(#525). A pair that cannot be transformed (a CRS the list below does not have) is still an error,
+which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does. The
+spatial index answers these tests the same way (see
+[spatial-index.md](spatial-index.md#crss)). `serve --strict-crs` (`TRIPLETRAIL_STRICT_CRS`) makes
+every mix an error again, as before 0.4.0; `tripletrail::set_strict_crs(true)` does it in the
+library.
+
+
 A geometry in one of the common national CRSs (Belgian Lambert 72 and 2008, the ETRS89 and WGS 84
 UTM zones 28N to 38N, Web Mercator, ETRS89-LAEA, RD New, British National Grid, Lambert-93,
 LV95, Austria Lambert, Poland CS92, SWEREF99 TM) is stored with its CRS in one byte, and any
@@ -546,8 +559,10 @@ SELECT ?f WHERE { ?f geo:hasGeometry/geo:asWKT ?w }
 ORDER BY (geof:distance(?w, "POINT(5.7 58.4)"^^geo:wktLiteral)) LIMIT 10
 ```
 
-The FILTER is still evaluated on the candidates, so results are identical to a full scan. The
-same applies to the `WHERE` of `Engine::update` (`INSERT { ... } WHERE { ... FILTER(geof:...) }`;
+Geometries in another CRS than the query's point are found too, when the distance transforms
+them (`geof:distance`); an `st:ST_Distance` or `st:ST_DistanceSphere` refuses them, and the
+nearest geometries leave them out (#520) rather than sorting them first as errors. The FILTER is
+still evaluated on the candidates, so results are identical to a full scan. The same applies to the `WHERE` of `Engine::update` (`INSERT { ... } WHERE { ... FILTER(geof:...) }`;
 for the first operation of a request, since later ones may read what earlier ones wrote). The
 index is built on the first spatial query after a write. A cost model decides from triple counts
 and a histogram of the index whether a constant test is worth its candidates, which side of a
