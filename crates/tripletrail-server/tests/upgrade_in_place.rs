@@ -237,14 +237,17 @@ fn every_release_opens_answers_and_takes_writes_in_place() {
         let after = std::fs::read_to_string(dir.join("kg/FORMAT")).unwrap();
         assert!(after.trim().parse::<u32>().is_ok(), "{after}");
         // The checkpoints after the writes carry the release's dictionary over (#519): the
-        // first piece is linked as it was, and a new piece holds the new terms in the same
-        // dictionary version (0.1.0's OXGSDIC3 stays OXGSDIC3). Every file is in a version this
-        // build writes, so `store upgrade` has nothing to do.
+        // first piece is linked as it was, and a new piece holds the new terms. In a dataset
+        // that keeps WKT in binary form that piece is in the format of the CRS tags (#456:
+        // `OXGSDIC8`, or 9 with namespaces), geometries or not; otherwise it stays in the
+        // dictionary's own version (0.1.0's OXGSDIC3 stays OXGSDIC3). The files still older
+        // than this build writes are the release's own geometries and dictionaries with
+        // geometry keys, which `store upgrade` rewrites (the next test), never a file these
+        // checkpoints wrote.
         let info = store_info(&dir);
+        let files = |info: &serde_json::Value| info["files"].as_array().unwrap().clone();
         let tag = |info: &serde_json::Value, name: &str| {
-            info["files"]
-                .as_array()
-                .unwrap()
+            files(info)
                 .iter()
                 .find(|f| f["name"] == name)
                 .map(|f| f["tag"].as_str().unwrap().to_owned())
@@ -255,37 +258,47 @@ fn every_release_opens_answers_and_takes_writes_in_place() {
             Some(&dict),
             "{version}: {info}"
         );
-        let pieces: Vec<String> = info["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|f| f["name"].as_str())
-            .filter(|n| n.starts_with("dict-") && n.ends_with(".bin"))
-            .map(str::to_owned)
-            .collect();
+        let pieces = |info: &serde_json::Value| -> Vec<String> {
+            files(info)
+                .iter()
+                .filter_map(|f| f["name"].as_str())
+                .filter(|n| n.starts_with("dict-") && n.ends_with(".bin"))
+                .map(str::to_owned)
+                .collect()
+        };
+        let (had, has) = (pieces(&before), pieces(&info));
         assert!(
-            pieces.len()
-                > before["files"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|f| f["name"]
-                        .as_str()
-                        .is_some_and(|n| n.starts_with("dict-") && n.ends_with(".bin")))
-                    .count(),
+            has.len() > had.len(),
             "{version}: a new dictionary piece: {info}"
         );
-        assert!(
-            pieces.iter().all(|p| tag(&info, p).as_ref() == Some(&dict)),
-            "{version}: {info}"
-        );
-        assert_eq!(info["upToDate"], true, "{version}: {info}");
-        assert!(
-            info["files"]
-                .as_array()
-                .unwrap()
+        for piece in has.iter().filter(|p| !had.contains(p)) {
+            let t = tag(&info, piece).unwrap();
+            assert!(
+                t == dict || t == "OXGSDIC8" || t == "OXGSDIC9",
+                "{version}: {piece} is {t}: {info}"
+            );
+        }
+        let older = |info: &serde_json::Value| -> Vec<(String, String)> {
+            files(info)
                 .iter()
-                .all(|f| f["version"] != "older"),
+                .filter(|f| f["version"] == "older")
+                .map(|f| {
+                    (
+                        f["name"].as_str().unwrap().to_owned(),
+                        f["tag"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect()
+        };
+        let was_older = older(&before);
+        let still_older = older(&info);
+        assert!(
+            still_older.iter().all(|f| was_older.contains(f)),
+            "{version}: a checkpoint wrote an older file: {info}"
+        );
+        assert_eq!(
+            info["upToDate"],
+            still_older.is_empty(),
             "{version}: {info}"
         );
     }
