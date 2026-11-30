@@ -2634,7 +2634,8 @@ fn wkt_literals_kept_in_binary_form_read_back_exactly() {
     assert!(current(&dir).join("compact-keys").exists());
     // Pieces that may hold compact keys have a magic of their own, which a binary from before
     // them refuses (#428), v5 since their records may be packed (#152); the others keep the
-    // v3 one. Both keep their IRIs' namespaces once (#152), so they are v7 and v6.
+    // v3 one. Both keep their IRIs' namespaces once (#152), so they are v7 and v6; v9 since
+    // the records' CRS tags may be short ones (#456).
     let magics = |d: &Path| -> Vec<Vec<u8>> {
         let mut m: Vec<Vec<u8>> = std::fs::read_dir(current(d))
             .unwrap()
@@ -2649,7 +2650,7 @@ fn wkt_literals_kept_in_binary_form_read_back_exactly() {
     };
     assert_eq!(magics(&plain), [b"OXGSDIC6".to_vec()]);
     assert!(
-        magics(&dir).contains(&b"OXGSDIC7".to_vec()),
+        magics(&dir).contains(&b"OXGSDIC9".to_vec()),
         "{:?}",
         magics(&dir)
     );
@@ -3355,6 +3356,31 @@ fn a_store_file_of_a_newer_version_is_named_as_such() {
     );
 }
 
+/// After `OXGSDIC9` a dictionary's tag goes on with a letter (`OXGSDICA` is version 10), and
+/// this build refuses it as newer, not as damaged, as every build from #456 on does.
+#[test]
+fn a_dictionary_past_version_9_is_newer() {
+    let dir = temp_dir("newer-dict");
+    {
+        let store = Store::open(&dir).unwrap();
+        store.insert(&one_quad()).unwrap();
+        store.checkpoint().unwrap();
+    }
+    let path = dir.join("checkpoint-1/dict.bin");
+    let mut bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.starts_with(b"OXGSDIC"));
+    bytes[7] = b'A';
+    std::fs::write(&path, bytes).unwrap();
+    let refused = Store::open(&dir).err().expect("refused");
+    let message = refused.to_string();
+    assert!(
+        matches!(refused, tripletrail_store::StoreError::Unsupported(_))
+            && message.contains("OXGSDICA")
+            && message.contains("newer TripleTrail"),
+        "{message}"
+    );
+}
+
 /// A base backup carries its format, and a newer TripleTrail's base is refused by a restore,
 /// a copy and an open, before its log is read (#221).
 #[test]
@@ -3512,9 +3538,12 @@ fn a_format_4_store_with_compact_keys_opens_and_grows() {
         if !(name.starts_with("dict") && name.ends_with(".bin")) {
             continue;
         }
-        let mut bytes = std::fs::read(e.path()).unwrap();
-        assert_eq!(&bytes[..8], b"OXGSDIC5", "{name}");
-        bytes[..8].copy_from_slice(b"OXGSDIC4");
+        let written = std::fs::read(e.path()).unwrap();
+        // Format 8 (#456): format 5 with the highest CRS tag as a third header field.
+        assert_eq!(&written[..8], b"OXGSDIC8", "{name}");
+        let mut bytes = b"OXGSDIC4".to_vec();
+        bytes.extend_from_slice(&written[8..24]);
+        bytes.extend_from_slice(&written[32..]);
         std::fs::write(e.path(), &bytes).unwrap();
         sums = sums
             .lines()
@@ -4032,6 +4061,127 @@ fn string_ranks_count_in_memory_use() {
     assert!(store.memory_use().string_ranks >= 200 * 4);
 }
 
+/// Geometries in national CRSs keep short CRS tags (#456): those of the table (Lambert 72) in
+/// one byte, other EPSG CRSs by their code, any other IRI whole. They read back as they were
+/// written after a checkpoint and a reopen, kept as compact keys and as records alike. The
+/// dictionary records the highest tag its compact keys use, and a store whose tags are past
+/// this build's table is refused as newer, not as damaged; a geometries file past it is left
+/// out and its geometries parsed again.
+#[test]
+fn geometries_in_national_crss_keep_short_crs_tags() {
+    let wkt_type = NamedNodeRef::new_unchecked("http://www.opengis.net/ont/geosparql#wktLiteral");
+    let wkt = |v: &str| Literal::new_typed_literal(v, wkt_type);
+    let literals: Vec<Literal> = [
+        "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000.25 170000)",
+        "<http://www.opengis.net/def/crs/EPSG/0/31370> POLYGON((150000 170000, 150100 170000, 150100 170100, 150000 170100, 150000 170000))",
+        "<http://www.opengis.net/def/crs/EPSG/0/25832> LINESTRING(597000.25 6643000.5, 597100 6643100, 597200 6643150, 597300 6643300)",
+        "<http://www.opengis.net/def/crs/EPSG/0/2193> POINT(1570000 5180000)",
+        "<http://www.opengis.net/def/crs/EPSG/0/031370> POINT(1 2)",
+        "<http://example.com/crs/local> POINT(1 2)",
+        "POINT(4.35 50.85)",
+    ]
+    .iter()
+    .map(|t| wkt(t))
+    .collect();
+    let current = |d: &Path| {
+        let n = std::fs::read_to_string(d.join("CURRENT")).unwrap();
+        d.join(format!("checkpoint-{}", n.trim()))
+    };
+    for render_wkt in [true, false] {
+        let dir = temp_dir(if render_wkt {
+            "crs-tags-compact"
+        } else {
+            "crs-tags"
+        });
+        let geometries = {
+            let store = Store::open(&dir).unwrap();
+            store.set_render_wkt(render_wkt).unwrap();
+            for (i, l) in literals.iter().enumerate() {
+                store
+                    .insert(
+                        Quad::new(
+                            oxigraph::model::NamedNode::new_unchecked(format!(
+                                "http://example.com/f{i}"
+                            )),
+                            oxigraph::model::NamedNode::new_unchecked(
+                                "http://www.opengis.net/ont/geosparql#asWKT",
+                            ),
+                            l.clone(),
+                            oxigraph::model::GraphName::DefaultGraph,
+                        )
+                        .as_ref(),
+                    )
+                    .unwrap();
+            }
+            let geometries: Vec<_> = literals
+                .iter()
+                .map(|l| store.geometry(l.as_ref().into()).unwrap())
+                .collect();
+            store.checkpoint().unwrap();
+            geometries
+        };
+        let check = |store: &Store| {
+            for (l, g) in literals.iter().zip(&geometries) {
+                let id = store.term_id(l.as_ref().into()).expect("found by its text");
+                assert_eq!(store.snapshot().term(id).unwrap(), Term::from(l.clone()));
+                let back = store.geometry(l.as_ref().into()).unwrap();
+                assert_eq!(back.crs, g.crs, "{l}");
+                assert_eq!(back.geometry, g.geometry, "{l}");
+            }
+        };
+        check(&Store::open(&dir).unwrap());
+        let cp = current(&dir);
+        let sums_path = cp.join("checksums");
+        let patch = |name: &str, at: usize, value: u64| {
+            let path = cp.join(name);
+            let mut bytes = std::fs::read(&path).unwrap();
+            let at = if at == usize::MAX {
+                bytes.len() - 8
+            } else {
+                at
+            };
+            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+            std::fs::write(&path, &bytes).unwrap();
+            let sums: String = std::fs::read_to_string(&sums_path)
+                .unwrap()
+                .lines()
+                .map(|line| match line.split(' ').next() {
+                    Some(n) if n == name => {
+                        format!("{name} {} {:08x}\n", bytes.len(), crc32fast::hash(&bytes))
+                    }
+                    _ => format!("{line}\n"),
+                })
+                .collect();
+            std::fs::write(&sums_path, sums).unwrap();
+        };
+        // The geometries file: the highest tag of its records and boxes, last. Past the
+        // table, the file is left out and the geometries are parsed from their text again.
+        let geoms = std::fs::read(cp.join("geoms.bin")).unwrap();
+        assert_eq!(&geoms[..8], b"OXGSGEO4");
+        let tag = u64::from_le_bytes(geoms[geoms.len() - 8..].try_into().unwrap());
+        assert_eq!(tag, 10, "ETRS89 / UTM 32N, the highest of the table's used");
+        patch("geoms.bin", usize::MAX, 99);
+        check(&Store::open(&dir).unwrap());
+        let dict = std::fs::read(cp.join("dict.bin")).unwrap();
+        if !render_wkt {
+            // No compact keys: the dictionary is as before.
+            assert_eq!(&dict[..8], b"OXGSDIC6");
+            continue;
+        }
+        // The dictionary: the highest tag of its compact keys, a third header field.
+        assert_eq!(&dict[..8], b"OXGSDIC9");
+        assert_eq!(u64::from_le_bytes(dict[24..32].try_into().unwrap()), 10);
+        patch("dict.bin", 24, 99);
+        let refused = Store::open(&dir).err().expect("refused");
+        let message = refused.to_string();
+        assert!(
+            matches!(refused, tripletrail_store::StoreError::Unsupported(_))
+                && message.contains("newer TripleTrail (CRS tag 99)"),
+            "{message}"
+        );
+    }
+}
+
 /// `X` lines in a write-ahead log (#513), as a later version may write them: the store opens
 /// and replays the log as without them, goes on writing after them, and a follower reading
 /// the log's bytes skips them too.
@@ -4083,4 +4233,119 @@ fn x_lines_in_the_log_are_skipped() {
     drop(store);
     let store = Store::open(&dir).unwrap();
     assert_eq!(store.quads_for_pattern(None, None, None, None).count(), 3);
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// The bytes of the WKT keys kept in binary form, by `dictionary_usage`.
+fn binary_wkt_bytes(store: &Store) -> u64 {
+    store
+        .dictionary_usage()
+        .iter()
+        .filter(|u| u.kind == "wktBinary")
+        .map(|u| u.bytes)
+        .sum()
+}
+
+/// A store TripleTrail 0.3.0 wrote, before the CRS tags (#456), with geometries in table CRSs
+/// (Lambert 72, ETRS89 / UTM 32N), another EPSG CRS, a spelling the table does not take and
+/// CRS84: `tests/fixtures/crs-tags-0.3.0`, which that release's `tripletrail load --location
+/// data --dataset kg crs-tags-0.3.0.ttl` wrote. Its geometry records name their CRS by IRI
+/// (tag 2). `store info` lists its dictionary and geometry files as older, and `store upgrade`
+/// writes them again with the short tags, every literal answered as before byte for byte. A
+/// checkpoint of such a store that is not upgraded writes a new dictionary piece in this
+/// build's version.
+#[test]
+fn an_upgrade_gives_old_geometries_their_short_crs_tags() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crs-tags-0.3.0");
+    let dir = temp_dir("crs-tags-upgrade");
+    copy_dir(&fixture, &dir);
+    let quads = |dir: &Path| {
+        let store = Store::open_read_only(dir).unwrap();
+        let mut q: Vec<String> = store.iter().map(|q| q.to_string()).collect();
+        q.sort();
+        (q, binary_wkt_bytes(&store))
+    };
+    let (before, wkt_before) = quads(&dir);
+    assert_eq!(before.len(), 6);
+    let info = Store::store_info(&dir).unwrap();
+    let tag = |info: &tripletrail_store::StoreInfo, name: &str| {
+        let f = info.files.iter().find(|f| f.name == name).unwrap();
+        (f.tag.clone().unwrap(), f.version)
+    };
+    use tripletrail_store::Version::{Current, Older};
+    assert_eq!(tag(&info, "dict.bin"), ("OXGSDIC7".into(), Older));
+    assert_eq!(tag(&info, "geoms.bin"), ("OXGSGEO3".into(), Older));
+    let dict_before = info
+        .files
+        .iter()
+        .find(|f| f.name == "dict.bin")
+        .unwrap()
+        .bytes;
+
+    let after = Store::upgrade(&dir, &mut |_| {}).unwrap();
+    assert!(after.up_to_date(), "{after:?}");
+    assert_eq!(tag(&after, "dict.bin"), ("OXGSDIC9".into(), Current));
+    assert_eq!(tag(&after, "geoms.bin"), ("OXGSGEO4".into(), Current));
+    let (quads_after, wkt_after) = quads(&dir);
+    assert_eq!(quads_after, before, "every literal as it was loaded");
+    // Three records in table CRSs lose their 44 or 46-byte IRI for one byte, the EPSG:2193
+    // point for a five-byte code; the CRS84 point and the `031370` spelling are as they were.
+    assert!(
+        wkt_before - wkt_after >= 3 * 43 + 40,
+        "{wkt_before} -> {wkt_after}"
+    );
+    let dict_after = after
+        .files
+        .iter()
+        .find(|f| f.name == "dict.bin")
+        .unwrap()
+        .bytes;
+    assert!(dict_after < dict_before, "{dict_before} -> {dict_after}");
+    // A second upgrade has nothing to do: the records are short now.
+    let mut lines = 0;
+    Store::upgrade(&dir, &mut |_| lines += 1).unwrap();
+    assert_eq!(lines, 0);
+
+    // Not upgraded, the store gets a new dictionary piece in this build's version.
+    let dir = temp_dir("crs-tags-new-piece");
+    copy_dir(&fixture, &dir);
+    {
+        let store = Store::open(&dir).unwrap();
+        let wkt = NamedNodeRef::new_unchecked("http://www.opengis.net/ont/geosparql#wktLiteral");
+        store
+            .insert(&Quad::new(
+                NamedNodeRef::new_unchecked("http://example.com/p2"),
+                NamedNodeRef::new_unchecked("http://www.opengis.net/ont/geosparql#asWKT"),
+                Literal::new_typed_literal(
+                    "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(1 2)",
+                    wkt,
+                ),
+                GraphNameRef::DefaultGraph,
+            ))
+            .unwrap();
+        store.checkpoint().unwrap();
+    }
+    let info = Store::store_info(&dir).unwrap();
+    assert_eq!(
+        tag(&info, "dict.bin"),
+        ("OXGSDIC7".into(), Older),
+        "{info:?}"
+    );
+    assert_eq!(
+        tag(&info, "dict-1.bin"),
+        ("OXGSDIC9".into(), Current),
+        "{info:?}"
+    );
 }

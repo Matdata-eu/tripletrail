@@ -74,6 +74,11 @@ struct Served {
 impl Served {
     /// `what` names the release whose dataset it opens, for the messages.
     fn start(location: &Path, what: &str) -> Self {
+        Self::start_with(location, what, &[])
+    }
+
+    /// [`Served::start`] with more options of `serve`.
+    fn start_with(location: &Path, what: &str, more: &[&str]) -> Self {
         let port = free_port();
         let child = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
             // The releases wrote TripleTrail stores: not Oxigraph's, which CI runs the
@@ -83,6 +88,7 @@ impl Served {
             .arg(format!("127.0.0.1:{port}"))
             .arg("--location")
             .arg(location)
+            .args(more)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
@@ -203,7 +209,10 @@ fn every_release_opens_answers_and_takes_writes_in_place() {
 
         let dir = tripletrail_testdir::tempdir("upgrade");
         copy(&fixture.join("data"), &dir);
-        let served = Served::start(&dir, &version);
+        let before = store_info(&dir);
+        // Opened as it is (`--upgrade manual`): this test is of the files the release wrote,
+        // and `serve`'s own upgrade (#517) has tests of its own below.
+        let served = Served::start_with(&dir, &version, &["--upgrade", "manual"]);
         same_answers(&version, &fixture, &served);
         // A write on the old files: an insert, and a delete of a station's label.
         assert_eq!(served.csv(COUNT_S0), "n\n4\n");
@@ -217,7 +226,7 @@ fn every_release_opens_answers_and_takes_writes_in_place() {
 
         // After a restart, the writes are there, and the rest answers as before: the search
         // finds one junction fewer, the route and the box are the same.
-        let served = Served::start(&dir, &version);
+        let served = Served::start_with(&dir, &version, &["--upgrade", "manual"]);
         assert_eq!(served.csv(COUNT_NEW), "n\n1\n", "{version} after reopen");
         assert_eq!(served.csv(COUNT_S0), "n\n3\n", "{version} after reopen");
         let search = served.csv(
@@ -235,6 +244,71 @@ fn every_release_opens_answers_and_takes_writes_in_place() {
         // This build may have rewritten files, but a dataset stays of a format it reads.
         let after = std::fs::read_to_string(dir.join("kg/FORMAT")).unwrap();
         assert!(after.trim().parse::<u32>().is_ok(), "{after}");
+        // The checkpoints after the writes carry the release's dictionary over (#519): the
+        // first piece is linked as it was, and a new piece holds the new terms. In a dataset
+        // that keeps WKT in binary form that piece is in the format of the CRS tags (#456:
+        // `OXGSDIC8`, or 9 with namespaces), geometries or not; otherwise it stays in the
+        // dictionary's own version (0.1.0's OXGSDIC3 stays OXGSDIC3). The files still older
+        // than this build writes are the release's own geometries and dictionaries with
+        // geometry keys, which `store upgrade` rewrites (the next test), never a file these
+        // checkpoints wrote.
+        let info = store_info(&dir);
+        let files = |info: &serde_json::Value| info["files"].as_array().unwrap().clone();
+        let tag = |info: &serde_json::Value, name: &str| {
+            files(info)
+                .iter()
+                .find(|f| f["name"] == name)
+                .map(|f| f["tag"].as_str().unwrap().to_owned())
+        };
+        let dict = tag(&before, "dict.bin").unwrap();
+        assert_eq!(
+            tag(&info, "dict.bin").as_ref(),
+            Some(&dict),
+            "{version}: {info}"
+        );
+        let pieces = |info: &serde_json::Value| -> Vec<String> {
+            files(info)
+                .iter()
+                .filter_map(|f| f["name"].as_str())
+                .filter(|n| n.starts_with("dict-") && n.ends_with(".bin"))
+                .map(str::to_owned)
+                .collect()
+        };
+        let (had, has) = (pieces(&before), pieces(&info));
+        assert!(
+            has.len() > had.len(),
+            "{version}: a new dictionary piece: {info}"
+        );
+        for piece in has.iter().filter(|p| !had.contains(p)) {
+            let t = tag(&info, piece).unwrap();
+            assert!(
+                t == dict || t == "OXGSDIC8" || t == "OXGSDIC9",
+                "{version}: {piece} is {t}: {info}"
+            );
+        }
+        let older = |info: &serde_json::Value| -> Vec<(String, String)> {
+            files(info)
+                .iter()
+                .filter(|f| f["version"] == "older")
+                .map(|f| {
+                    (
+                        f["name"].as_str().unwrap().to_owned(),
+                        f["tag"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect()
+        };
+        let was_older = older(&before);
+        let still_older = older(&info);
+        assert!(
+            still_older.iter().all(|f| was_older.contains(f)),
+            "{version}: a checkpoint wrote an older file: {info}"
+        );
+        assert_eq!(
+            info["upToDate"],
+            still_older.is_empty(),
+            "{version}: {info}"
+        );
     }
 }
 
@@ -300,6 +374,7 @@ fn store_info(location: &Path) -> serde_json::Value {
 /// no older file and the same answers, in a dataset that opens to write and to read.
 #[test]
 fn every_release_is_upgraded_in_place_with_the_same_answers() {
+    let mut older_files = 0;
     for (version, fixture) in fixtures() {
         let dir = tripletrail_testdir::tempdir("store-upgrade");
         copy(&fixture.join("data"), &dir);
@@ -312,16 +387,26 @@ fn every_release_is_upgraded_in_place_with_the_same_answers() {
                     && f["tag"].as_str().unwrap().starts_with("OXGSDIC")),
             "{version}: {info}"
         );
-        // Every file of a release so far is in a version this build writes.
-        assert_eq!(info["upToDate"], true, "{version}: {info}");
+        // The releases' older files are their geometries (before the CRS tags of #456) and
+        // dictionaries with geometry keys: versions this build reads and no longer writes.
+        for f in files.iter().filter(|f| f["version"] == "older") {
+            older_files += 1;
+            let name = f["name"].as_str().unwrap();
+            let tag = f["tag"].as_str().unwrap();
+            assert!(
+                (name.starts_with("geoms") && tag == "OXGSGEO3")
+                    || (name.starts_with("dict") && ["OXGSDIC5", "OXGSDIC7"].contains(&tag)),
+                "{version}: {info}"
+            );
+        }
         assert!(
-            files.iter().all(|f| f["version"] != "older"),
+            files.iter().all(|f| f["version"] != "newer"),
             "{version}: {info}"
         );
-        let (ok, out, err) = store_command(&["upgrade"], &dir);
-        assert!(
-            ok && out.contains("up to date: nothing to do"),
-            "{out}{err}"
+        assert_eq!(
+            info["upToDate"],
+            files.iter().all(|f| f["version"] != "older"),
+            "{version}: {info}"
         );
 
         // stats.bin of version 1, which this build reads (and counts again).
@@ -389,6 +474,8 @@ fn every_release_is_upgraded_in_place_with_the_same_answers() {
         assert_eq!(served.csv(COUNT_NEW), "n\n1\n");
         served.stop();
     }
+    // The releases' geometries are older than the CRS tags: rewritten here for real.
+    assert!(older_files > 0);
 }
 
 #[test]
@@ -415,7 +502,8 @@ fn the_admin_task_upgrades_a_dataset_while_it_is_served() {
     bytes[..8].copy_from_slice(b"OXGSSTA1");
     std::fs::write(&stats, bytes).unwrap();
 
-    let served = Served::start(&dir, &version);
+    // As it is: not upgraded as it opens (#517).
+    let served = Served::start_with(&dir, &version, &["--upgrade", "manual"]);
     let url = format!("{}/$/datasets/kg/upgrade", served.base);
     let json = |r: ureq::Response| -> serde_json::Value {
         serde_json::from_str(&r.into_string().unwrap()).unwrap()
@@ -476,4 +564,216 @@ fn the_admin_task_upgrades_a_dataset_while_it_is_served() {
     served.stop();
     // The store is up to date on disk too.
     assert_eq!(store_info(&dir)["upToDate"], true);
+}
+
+/// Marks `stats.bin` of the current checkpoint of `kg` at `location` as of version 1, which
+/// this build reads and an upgrade rewrites: an upgrade to run even where every file of the
+/// release is current. Returns the checkpoint's generation.
+fn age_stats(location: &Path) -> u64 {
+    let generation = store_info(location)["checkpoint"].as_u64().unwrap();
+    let stats = location.join(format!("kg/checkpoint-{generation}/stats.bin"));
+    let mut bytes = std::fs::read(&stats).unwrap();
+    bytes[..8].copy_from_slice(b"OXGSSTA1");
+    std::fs::write(&stats, bytes).unwrap();
+    generation
+}
+
+/// Every file under `dir` with its bytes, by path relative to it.
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            if e.file_type().unwrap().is_dir() {
+                stack.push(e.path());
+            } else {
+                let rel = e.path().strip_prefix(dir).unwrap().to_owned();
+                out.push((rel, std::fs::read(e.path()).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `serve --upgrade auto` (#517), the default, on each release's dataset: upgraded as it
+/// opens, with a restore point beside it and the release's answers; `store rollback` then
+/// brings back the checkpoint of before, byte for byte.
+#[test]
+fn every_release_is_upgraded_as_it_opens_and_rolled_back() {
+    for (version, fixture) in fixtures() {
+        let dir = tripletrail_testdir::tempdir("auto-upgrade");
+        copy(&fixture.join("data"), &dir);
+        let generation = age_stats(&dir);
+        let before = files(&dir.join(format!("kg/checkpoint-{generation}")));
+
+        let served = Served::start(&dir, &version);
+        same_answers(&version, &fixture, &served);
+        served.stop();
+        let info = store_info(&dir);
+        assert_eq!(info["upToDate"], true, "{version}: {info}");
+        assert_eq!(info["checkpoint"], generation + 1, "{version}: {info}");
+        let point = &info["restorePoint"];
+        let name = format!("pre-upgrade-{}", env!("CARGO_PKG_VERSION"));
+        assert_eq!(point["name"], name.as_str(), "{version}: {info}");
+        assert_eq!(point["checkpoint"], generation, "{version}: {info}");
+        assert_eq!(
+            point["upgradedCheckpoint"],
+            generation + 1,
+            "{version}: {info}"
+        );
+        assert!(dir.join("kg").join(&name).is_dir());
+        let (ok, out, _) = store_command(&["info"], &dir);
+        assert!(
+            ok && out.contains(&format!("restore point {name}")),
+            "{out}"
+        );
+
+        let (ok, out, err) = store_command(&["rollback"], &dir);
+        assert!(ok, "{version}: {err}");
+        assert!(
+            out.contains(&format!("rolled back to checkpoint-{generation}"))
+                && out.contains("nothing was written since the upgrade"),
+            "{version}: {out}"
+        );
+        let info = store_info(&dir);
+        assert_eq!(info["checkpoint"], generation, "{version}: {info}");
+        assert!(info["restorePoint"].is_null(), "{version}: {info}");
+        assert_eq!(
+            files(&dir.join(format!("kg/checkpoint-{generation}"))),
+            before,
+            "{version}: the checkpoint of before the upgrade"
+        );
+        // Served as it is now (the release's own binary does so in the Upgrade forward
+        // workflow, .github/scripts/upgrade-rollback.sh).
+        let served = Served::start_with(&dir, &version, &["--upgrade", "manual"]);
+        same_answers(&version, &fixture, &served);
+        served.stop();
+    }
+}
+
+/// Writes after the upgrade: `store rollback` says what it would drop and changes nothing
+/// without --force; `store upgrade --finish` removes the restore point.
+#[test]
+fn a_rollback_that_drops_writes_needs_force() {
+    let (version, fixture) = fixtures().pop().unwrap();
+    let dir = tripletrail_testdir::tempdir("rollback-force");
+    copy(&fixture.join("data"), &dir);
+    let generation = age_stats(&dir);
+    let served = Served::start(&dir, &version);
+    served.update(
+        "INSERT DATA { <http://example.org/up/new> <http://www.w3.org/2000/01/rdf-schema#label> \"Added after the upgrade\" }",
+    );
+    served.stop();
+    let unchanged = files(&dir);
+    let (ok, _, err) = store_command(&["rollback"], &dir);
+    assert!(!ok, "{err}");
+    // The insert, and the checkpoint the server wrote of it as it stopped.
+    assert!(
+        err.contains("1 transaction logged and 1 checkpoint with all it folded in")
+            && err.contains("--force"),
+        "{err}"
+    );
+    assert_eq!(files(&dir), unchanged);
+    let (ok, out, err) = store_command(&["rollback", "--force"], &dir);
+    assert!(ok, "{err}");
+    assert!(out.contains("dropped 1 transaction logged"), "{out}");
+    assert_eq!(store_info(&dir)["checkpoint"], generation);
+    let served = Served::start_with(&dir, &version, &["--upgrade", "manual"]);
+    assert_eq!(served.csv(COUNT_NEW), "n\n0\n");
+    same_answers(&version, &fixture, &served);
+    served.stop();
+
+    // Upgraded again, then finished: no restore point, and no rollback.
+    let served = Served::start(&dir, &version);
+    served.stop();
+    assert!(!store_info(&dir)["restorePoint"].is_null());
+    let (ok, out, err) = store_command(&["upgrade", "--finish"], &dir);
+    assert!(ok && out.contains("restore point removed"), "{out}{err}");
+    assert!(store_info(&dir)["restorePoint"].is_null());
+    let (ok, _, err) = store_command(&["rollback", "--force"], &dir);
+    assert!(!ok && err.contains("no restore point"), "{err}");
+}
+
+/// `serve --upgrade refuse`: the server stops, naming `store upgrade`, and the dataset is
+/// byte for byte as it was.
+#[test]
+fn refuse_leaves_the_dataset_unchanged() {
+    let (version, fixture) = fixtures().pop().unwrap();
+    let dir = tripletrail_testdir::tempdir("upgrade-refuse");
+    copy(&fixture.join("data"), &dir);
+    age_stats(&dir);
+    let before = files(&dir);
+    let out = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+        .env_remove("TRIPLETRAIL_STORE")
+        .args([
+            "serve",
+            "--dataset",
+            "kg",
+            "--no-warm-up",
+            "--upgrade",
+            "refuse",
+            "--bind",
+        ])
+        .arg(format!("127.0.0.1:{}", free_port()))
+        .arg("--location")
+        .arg(&*dir)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{version}: {err}");
+    assert!(err.contains("tripletrail store upgrade"), "{err}");
+    assert_eq!(
+        files(&dir),
+        before,
+        "{version}: --upgrade refuse changed the dataset"
+    );
+}
+
+/// A kill during the automatic upgrade, wherever it lands: the dataset opens at the next
+/// start, which finishes the upgrade, and the restore point is the dataset of before.
+#[test]
+fn a_kill_during_the_automatic_upgrade_is_finished_by_the_next_start() {
+    use std::io::BufRead;
+    let (version, fixture) = fixtures().pop().unwrap();
+    let dir = tripletrail_testdir::tempdir("upgrade-kill");
+    copy(&fixture.join("data"), &dir);
+    let generation = age_stats(&dir);
+    let before = files(&dir.join(format!("kg/checkpoint-{generation}")));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+        .env_remove("TRIPLETRAIL_STORE")
+        .args(["serve", "--dataset", "kg", "--no-warm-up", "--bind"])
+        .arg(format!("127.0.0.1:{}", free_port()))
+        .arg("--location")
+        .arg(&*dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Killed as soon as it says it upgrades.
+    let mut err = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    while err.read_line(&mut line).unwrap() > 0 && !line.contains("upgrade:") {
+        line.clear();
+    }
+    assert!(line.contains("upgrade:"), "{line}");
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let served = Served::start(&dir, &version);
+    same_answers(&version, &fixture, &served);
+    served.stop();
+    let info = store_info(&dir);
+    assert_eq!(info["upToDate"], true, "{info}");
+    assert_eq!(info["restorePoint"]["checkpoint"], generation, "{info}");
+    assert!(
+        !info["restorePoint"]["upgradedCheckpoint"].is_null(),
+        "{info}"
+    );
+    let (ok, _, err) = store_command(&["rollback"], &dir);
+    assert!(ok, "{err}");
+    assert_eq!(
+        files(&dir.join(format!("kg/checkpoint-{generation}"))),
+        before
+    );
 }

@@ -150,3 +150,48 @@ fn a_loopback_server_starts_as_before() {
         }
     }
 }
+
+/// The DNS-rebinding warning a server reachable from other machines, without `--auth-config`
+/// or `--allowed-host`, prints after it listens: of `serve` with `args`.
+fn rebinding_warning(args: &[&str]) -> String {
+    let mut child = serve(EVERYWHERE, args);
+    let stderr = child.stderr.take().unwrap();
+    let (send, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut seen = String::new();
+    let found = loop {
+        match lines.recv_timeout(Duration::from_secs(60)) {
+            Ok(line) if line.contains("every host name is answered") => break Some(line),
+            Ok(line) => {
+                seen.push_str(&line);
+                seen.push('\n');
+            }
+            Err(_) => break None,
+        }
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    found.unwrap_or_else(|| panic!("{args:?}: no rebinding warning: {seen}"))
+}
+
+#[test]
+fn the_rebinding_warning_says_what_has_no_authentication() {
+    // Both tokens guard writes and admin changes: only reads go without (#579).
+    let warning = rebinding_warning(&["--update-token", "u", "--admin-token", "a"]);
+    assert!(
+        warning.starts_with("warning: reads need no authentication, and every host name"),
+        "{warning}"
+    );
+    // --open with no token: nothing is authenticated.
+    let warning = rebinding_warning(&["--open"]);
+    assert!(
+        warning.starts_with("warning: no authentication, and every host name"),
+        "{warning}"
+    );
+}
