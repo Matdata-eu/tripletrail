@@ -3154,15 +3154,17 @@ fn group_tiles(
     let mut classes: Vec<&NamedNode> = group.iter().map(|c| &c.class).collect();
     classes.sort();
     classes.dedup();
-    let values: Vec<String> = classes.iter().map(|c| c.to_string()).collect();
-    // The window first, so the spatial index picks the candidates; the classes are a check on
-    // each. (With `VALUES ?c` the planner takes the classes for a few rows and scans them all.)
-    let classes_check = if values.len() == 1 {
-        format!("?f a {0} . BIND({0} AS ?c)", values[0])
-    } else {
-        format!("?f a ?c . FILTER(?c IN ({}))", values.join(", "))
-    };
     let limit = MAX_FEATURES * classes.len();
+    // Classes without an instance are left out of the query, and with none left there is
+    // nothing to read (#558). On a store that cannot say when its data changed, nothing is
+    // counted and every class is read from the window.
+    let sizes = class_sizes(entry, &classes, timeout)?;
+    let values: Vec<String> = classes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| sizes.as_ref().is_none_or(|n| n[*i] > 0))
+        .map(|(_, c)| c.to_string())
+        .collect();
     let mut ways = group[0].geometry.near(entry, view, "?f", &window);
     // The features near the tile, when the facet index tells them (#557): the instances a
     // narrowed way names cut to them, and a few of them named first. Many named made the
@@ -3179,13 +3181,46 @@ fn group_tiles(
         }
         None => String::new(),
     };
+    // Few instances: the classes first, and each instance's geometry checked against the
+    // window (#558), unless a few features near the tile are named first (#557).
+    let few = sizes
+        .as_ref()
+        .is_none_or(|n| n.iter().sum::<u64>() <= CLASS_FIRST_BELOW);
+    let class_first = only.is_empty() && sizes.is_some() && few;
     let intersects = format!("FILTER(<{GEOF}sfIntersects>(?w, \"{window}\"^^<{WKT}>))");
-    let query = format!(
-        "SELECT ?c ?f ?w ?r WHERE {{ {only}{} {classes_check}{filter} }} LIMIT {}",
-        ways.ranked("?f", "?w", &intersects, "?r"),
-        limit + 1,
-    );
-    let rows = run(entry, &query, timeout, view)?;
+    let rows = if values.is_empty() {
+        Vec::new()
+    } else {
+        let pattern = ways.ranked("?f", "?w", &intersects, "?r");
+        // Else the features named or the window first, so the spatial index picks the
+        // candidates, and the classes a check on each: read first, RINF's 289,000 running
+        // tracks took 0.9 s of a z12 tile whose window holds 200 of them (#558).
+        let query = if class_first {
+            let classes_first = if values.len() == 1 {
+                format!("?f a {0} . BIND({0} AS ?c)", values[0])
+            } else {
+                format!("VALUES ?c {{ {} }} ?f a ?c .", values.join(" "))
+            };
+            format!(
+                "SELECT ?c ?f ?w ?r WHERE {{ {classes_first} {pattern}{filter} }} LIMIT {}",
+                limit + 1
+            )
+        } else {
+            // One class of few instances, or uncounted (a store without a generation), is
+            // bound: `FILTER(?c IN (…))` took 0.69 s instead of 0.09 s on 435 hot axle box
+            // detectors near Paris at z9. A large one is a filter, or the class is read whole.
+            let check = if few && values.len() == 1 {
+                format!("?f a {0} . BIND({0} AS ?c)", values[0])
+            } else {
+                format!("?f a ?c . FILTER(?c IN ({}))", values.join(", "))
+            };
+            format!(
+                "SELECT ?c ?f ?w ?r WHERE {{ {only}{pattern} {check}{filter} }} LIMIT {}",
+                limit + 1
+            )
+        };
+        run(entry, &query, timeout, view)?
+    };
     if rows.len() > limit {
         return Err(too_many(&group[0].id, z, x, y));
     }
@@ -3404,6 +3439,99 @@ fn group_tiles(
         ));
     }
     Ok(out)
+}
+
+/// Instances of the tile's classes up to which a tile reads the classes first (#558). On RINF,
+/// classes of up to 38,000 instances (operational points) are read faster that way at every
+/// zoom, and the 289,000 running tracks faster from the window.
+const CLASS_FIRST_BELOW: u64 = 100_000;
+
+/// Dataset and class: the store generation counted at, and the class's instances.
+type ClassSizes = HashMap<(u64, NamedNode), (u64, u64)>;
+/// Instances of classes per dataset (#558). A class with instances keeps its count across
+/// writes, as the count only chooses how a tile is read; a class with none is counted again
+/// after each write, cheaply, so the first instance a write adds is drawn.
+static CLASS_SIZES: LazyLock<Mutex<ClassSizes>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Class sizes kept at most.
+const CLASS_SIZES_KEPT: usize = 10_000;
+
+/// The instances of each of `classes` in the dataset: in its default graph or in its named
+/// graphs taken together, whichever holds more (under a union default graph the two are the
+/// same instances, and their sum read RINF's 53,679 hot axle box detectors as over 100,000),
+/// whoever asks: the counts only choose how a
+/// tile is read, and a class with no instance anywhere has none for any caller, whatever graphs
+/// the caller may read or the request names. Counting RINF's large classes again after each
+/// write made the 9 tiles after it take 8 to 11 s instead of 2.5 to 3 s. `None` on a store
+/// without a generation to keep them by.
+fn class_sizes(
+    entry: &Entry,
+    classes: &[&NamedNode],
+    timeout: Option<Duration>,
+) -> Result<Option<Vec<u64>>, HttpError> {
+    let generation = match entry.engine.store() {
+        tripletrail::store::Dataset::TripleTrail(store) => store.generation(),
+        _ => return Ok(None),
+    };
+    let key = |c: &NamedNode| (entry.id, c.clone());
+    let mut known: HashMap<&NamedNode, u64> = HashMap::new();
+    {
+        let kept = CLASS_SIZES.lock().unwrap_or_else(|e| e.into_inner());
+        for c in classes {
+            match kept.get(&key(c)) {
+                Some(&(_, n)) if n > 0 => {
+                    known.insert(c, n);
+                }
+                Some(&(at, 0)) if at == generation => {
+                    known.insert(c, 0);
+                }
+                _ => {}
+            }
+        }
+    }
+    let missing: Vec<&NamedNode> = classes
+        .iter()
+        .copied()
+        .filter(|c| !known.contains_key(c))
+        .collect();
+    if !missing.is_empty() {
+        // Each class a constant in its own counts: with `VALUES ?c` one count took 0.7 to 0.9 s
+        // on RINF whatever the class's size, as a constant 10 ms.
+        let parts: Vec<String> = missing
+            .iter()
+            .map(|c| {
+                format!(
+                    "{{ {{ SELECT (COUNT(?f) AS ?d) WHERE {{ ?f a {c} }} }} \
+                     {{ SELECT (COUNT(?h) AS ?n) WHERE {{ GRAPH ?g {{ ?h a {c} }} }} }} \
+                     BIND({c} AS ?c) }}"
+                )
+            })
+            .collect();
+        let query = format!("SELECT ?c ?d ?n WHERE {{ {} }}", parts.join(" UNION "));
+        let everything = View {
+            graphs: None,
+            rows: None,
+        };
+        let count = |t: &Option<Term>| match t {
+            Some(Term::Literal(n)) => n.value().parse().unwrap_or(u64::MAX),
+            _ => 0,
+        };
+        let mut counted: HashMap<NamedNode, u64> = HashMap::new();
+        for row in run(entry, &query, timeout, &everything)? {
+            if let Some(Term::NamedNode(c)) = &row[0] {
+                counted.insert(c.clone(), count(&row[1]).max(count(&row[2])));
+            }
+        }
+        let mut kept = CLASS_SIZES.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.len() + missing.len() > CLASS_SIZES_KEPT {
+            kept.clear();
+        }
+        for c in missing {
+            let n = counted.get(c).copied().unwrap_or(0);
+            kept.insert(key(c), (generation, n));
+            known.insert(c, n);
+        }
+    }
+    Ok(Some(classes.iter().map(|c| known[c]).collect()))
 }
 
 /// Bits of a feature's number: two features of a class of a million share one about once
