@@ -86,9 +86,11 @@ jobs:
   # The required check `test`: passes when `test-main` and `test-oxigraph` passed, or were
   # skipped (a pull request without code, #547). Two jobs side by side, under one required
   # name, so neither waits for the other (#586) and branch protection needs no change.
+  # `always()`, not `!cancelled()`: a skipped required check counts as passed, so a cancelled
+  # run would leave `test` green without a test having run. This way it runs and fails.
   test:
     needs: [changes, test-main, test-oxigraph]
-    if: ${{ !cancelled() }}
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
