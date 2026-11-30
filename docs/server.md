@@ -3869,10 +3869,15 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   the first search: about 7 s on RINF's eight countries); a search then takes milliseconds. As
   `tt:search`, a caller limited to some graphs or rows searches only what it can read.
 - `color.{collection}={key}` on the `all` tiles (`color={key}` on a collection's own) gives
-  each feature of the collection the value of that values facet as the property `value` (the
-  least as text, when it has several), or of a range facet its highest number, for a map
-  coloured by it. A key that is no values or range facet of the collection is left out, as
-  filters on such keys are.
+  each feature of the collection the value of that values facet as the property `value`, or of
+  a range facet its highest number, for a map coloured by it. A feature with more than one
+  distinct value of a values facet gets `__mixed__` (#589). A key that is no values or range
+  facet of the collection is left out, as filters on such keys are.
+- `prop.{collection}={key}` on the `all` tiles (`prop={key}` on a collection's own), repeatable,
+  gives each feature that facet's value as a property named after the key, by the same rules as
+  `value` (#589), so a map can colour by one facet and draw another, such as a quality halo.
+  Unknown keys are left out as for `color`. The facets' `values` count a `__mixed__` feature
+  under each of its values.
 - Filters are query parameters, `{key}=value` on the facets and on a collection's own tiles,
   and `{collection}.{key}=value` on the `all` tiles. Values of one key are alternatives (up to
   1,000), keys must all hold, and values compare with the property's values as text, as the OGC
