@@ -234,6 +234,49 @@ fn a_sub_select_takes_the_best_values_too() {
     }
 }
 
+/// #533: inside `GRAPH <g>`, the best values of that graph's own column. Another graph and
+/// the default graph hold faster things, which a column of theirs would put first.
+#[test]
+fn a_top_k_inside_a_graph_reads_that_graph() {
+    let e = Engine::new_tripletrail();
+    let d = format!(
+        "@prefix ex: <http://example.com/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\nex:g {{\n{}\n}}\nex:h {{ ex:h1 a ex:Track ; ex:speed 900 ; rdfs:label \"h\" }}\nex:d1 a ex:Track ; ex:speed 800 ; rdfs:label \"d\" .\n",
+        data(5000)
+    );
+    e.load(RdfFormat::TriG, d.as_bytes()).unwrap();
+    // The graph's column is built by the first top-k.
+    assert_eq!(e.memory_use().unwrap().range_indexes, 0);
+    rows(
+        &e,
+        &format!(
+            "{IDS}SELECT ?t ?v WHERE {{ GRAPH ex:g {{ ?t ex:speed ?v ; rdfs:label ?l }} }} ORDER BY DESC(?v) LIMIT 5"
+        ),
+    );
+    assert!(e.memory_use().unwrap().range_indexes > 0);
+    for (order, limit) in [
+        ("DESC(?v) ?t", "LIMIT 20"),
+        ("?v ?t", "LIMIT 20"),
+        ("DESC(?v) ?label", "LIMIT 260"),
+    ] {
+        for executor in [IDS, "#pragma tt.executor spareval\n"] {
+            let q = |pragma: &str| {
+                format!(
+                    "{pragma}SELECT ?t ?v ?label WHERE {{ GRAPH ex:g {{ ?t a ex:Track ; ex:speed ?v ; rdfs:label ?label }} }} ORDER BY {order} {limit}"
+                )
+            };
+            let got = rows(&e, &q(executor));
+            assert_eq!(got, rows(&e, &q(ORACLE)), "{order} {limit}");
+            assert!(!got.iter().any(|r| r.contains("/h1>") || r.contains("/d1>")));
+        }
+    }
+    // A faster track written to the graph comes first; one in the other graph does not.
+    e.update("PREFIX ex: <http://example.com/> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { GRAPH ex:g { ex:fast a ex:Track ; ex:speed 999 ; rdfs:label \"fast\" } GRAPH ex:h { ex:h2 a ex:Track ; ex:speed 1000 ; rdfs:label \"h2\" } }").unwrap();
+    let q = "SELECT ?t ?v WHERE { GRAPH ex:g { ?t a ex:Track ; ex:speed ?v ; rdfs:label ?l } } ORDER BY DESC(?v) ?t LIMIT 3";
+    let after = rows(&e, &format!("{IDS}{q}"));
+    assert_eq!(after, rows(&e, &format!("{ORACLE}{q}")));
+    assert!(after[0].contains("fast"), "{after:?}");
+}
+
 /// Timings on a larger copy: `cargo test --release --test top_values -- --ignored --nocapture`.
 #[test]
 #[ignore]
