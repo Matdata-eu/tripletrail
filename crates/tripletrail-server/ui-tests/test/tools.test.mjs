@@ -273,10 +273,12 @@ test("Records: a record is created, edited, kept on a conflict and deleted in it
 
 test("Records: a reference is picked by name, and the server's problems show at their fields", async (t) => {
   const page = await open(t);
-  // The shapes of the sample network ask nothing more, so the check's answer is the server's 422 as a shape would give it.
+  // The shapes of the sample network ask nothing more, so the check's answer is the server's as a
+  // shape would give it: the record breaks it, and can be saved all the same.
   await page.route(/\/ds\/api\/v1\/Section\/[^?]+\?dry=true/, (route) => route.fulfill({
-    status: 422, contentType: "application/problem+json",
-    body: JSON.stringify({ title: "Not valid", errors: [{ key: "maxSpeed", value: 900, message: "At most 350", constraint: "sh:maxInclusive" }] }),
+    status: 200, contentType: "application/json",
+    body: JSON.stringify({ dry: true, id: EX + "S07", created: false, violations: route.request().postDataJSON().maxSpeed === 900
+      ? [{ key: "maxSpeed", value: 900, message: "At most 350", constraint: "sh:maxInclusive" }] : [] }),
   }));
   await page.goto(base + "/$/ui/records/ds?class=Section&iri=" + encodeURIComponent(EX + "S07"));
   await page.click("#records-edit");
@@ -303,10 +305,16 @@ test("Records: a reference is picked by name, and the server's problems show at 
   assert.equal(await field.filter({ hasText: "Pick a record" }).count(), 0);
   await page.fill("#records-edit-maxSpeed-0", "900");
   await page.locator("#records-edit-maxSpeed-0").blur();
-  await page.locator('.records-edit-field[data-key="maxSpeed"] .records-edit-problem', { hasText: "At most 350" }).waitFor();
-  assert.match(await page.locator(".records-edit-status").innerText(), /Fix the fields/);
-  // Left without saving: the record is as it was.
-  await page.click("text=Cancel");
+  // A warning under its field (#624): the record can be saved all the same.
+  await page.locator('.records-edit-field[data-key="maxSpeed"] .records-edit-problem.warn', { hasText: "At most 350" }).waitFor();
+  assert.match(await page.locator(".records-edit-status").innerText(), /Can be saved, but breaks the shapes/);
+  // Saved, and flagged: the write answers as the server does for a record that breaks its shape.
+  await page.route(/\/ds\/api\/v1\/Section\/[^?]+$/, (route) => route.request().method() === "PATCH"
+    ? route.fulfill({ status: 200, contentType: "application/ld+json", headers: { "TripleTrail-Violations": "1" }, body: JSON.stringify({ id: EX + "S07" }) })
+    : route.continue());
+  const saved = page.waitForRequest((r) => r.method() === "PATCH" && !r.url().includes("dry=true"));
+  await page.click("#records-save");
+  assert.deepEqual((await saved).postDataJSON(), { to: EX + "LV", maxSpeed: 900 });
+  await page.locator(".toast.warn", { hasText: "Saved, but it breaks the shapes in one place." }).waitFor();
   await page.locator("#records-edit").waitFor();
-  assert.match(await page.locator("#records-record").innerText(), /Liège-Guillemins/);
 });

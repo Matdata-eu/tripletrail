@@ -3430,13 +3430,14 @@ reader's shapes, and a limited caller sees only what it can read.
   `title`, `path` (SPARQL), `single`, and `kind`: `text`, `number`, `boolean`, `date`,
   `reference` (with the `target` class's id), `iri`, `object` or `geometry`, and `required`
   (`sh:minCount` 1 or more in a shape that is not generated, #576: the dataset's own shapes or
-  its pack's, which a write is checked against; a generated shape's `sh:minCount` constrains
-  no write, so it makes no key required). When the caller may write the dataset (#82), a class also has
+  its pack's, which a write is checked against and flagged by; a generated shape's
+  `sh:minCount` asks nothing of a write, so it makes no key required). When the caller may write the dataset (#82), a class also has
   `writable` and `rest`, the REST API's dataset its records are written to, and each property
   `writable` (its path is one predicate or the inverse of one there); `iriTemplate` is the
   class's `tts:iriTemplate`. The **Records** page edits a record through these: `+ New` and
   `Edit` only for a `writable` class, a field for each `writable` key, checked with
-  `?dry=true` on the REST API's writes and saved with `If-Match`. The `count` is what a
+  `?dry=true` on the REST API's writes (its `violations` shown as warnings under their fields,
+  a 422's `errors` as errors) and saved with `If-Match`. The `count` is what a
   search of the class without conditions finds (#577): its instances in the graphs a query
   reads, the default graph or, with `--union-default-graph`, every graph; so the Records page's
   list, its grid and the OGC API's `numberMatched` agree. It is counted once per data version,
@@ -4082,7 +4083,8 @@ curl http://localhost:7878/kg/api/openapi.json
   - `DELETE` removes the record's type and its writable keys' values (204).
   - `?dry=true` on any of them (#82) runs every check (the body, `If-Match`, the shape, the
     graphs the caller may write) and writes nothing: 200 with `{"dry": true, "id": …,
-    "created": …}`, and for `DELETE` `referencedBy`, the links to the record that would be
+    "created": …, "violations": […]}` (the record's violations of its shape, which the write
+    would flag, #624), and for `DELETE` `referencedBy`, the links to the record that would be
     left; a refusal is the same as the write's.
 
   A record read alone has an `ETag` (plain JSON a tag of its own), and so has the answer of a write. `PUT`, `PATCH` and
@@ -4093,12 +4095,16 @@ curl http://localhost:7878/kg/api/openapi.json
   keys, `truncated`, and an `id` or `type` that isn't the record's are refused. A record that
   was read, changed and written back with `PUT` stays as it was.
   Before writing, the record as it would be is validated against its node shape in the
-  dataset's [own shapes](#a-datasets-own-shapes), over the data the caller can read, and a
-  record with a violation is refused: 422, `application/problem+json`, with `errors` naming
-  each `key`, `value`, `constraint` (`sh:minCount`), `message` (the shape's `sh:message`, when
-  it has one) and `shape`. The generated shapes describe the data as it is, so they constrain
-  nothing: they only decide how values are read (a text in an `xsd:integer` key is still
-  refused). The record's triples are in the default graph. When the default graph is the
+  dataset's [own shapes](#a-datasets-own-shapes), over the data the caller can read. A record
+  with a violation is written all the same, and flagged (#624): the write's answer has
+  `TripleTrail-Violations` with the number of violations (exposed to other origins by CORS),
+  and a dry run lists them in `violations`, each with its `key`, `value`, `constraint`
+  (`sh:minCount`), `message` (the shape's `sh:message`, when it has one) and `shape`. What
+  cannot be written at all is refused with 422, `application/problem+json`, with `errors` of
+  the same form: an unknown or read-only key, a value that is not of its key's datatype (a
+  text in an `xsd:integer` key), a wrong `id` or `type`. (Refusing a write that breaks the
+  shapes, per dataset or per shape, is #625.) The generated shapes describe the data as it is,
+  so they constrain nothing: they only decide how values are read. The record's triples are in the default graph. When the default graph is the
   union of all graphs, a key's values are removed from every graph that holds them, new values
   go to the graph of the record's type triple, and a new record to the default graph or
   `?graph=`. Removing an embedded blank node removes its triples too, and those of the blank
@@ -4165,14 +4171,17 @@ generated shapes unless the dataset has its own), and writes them with mutations
   `updateStation(id: ID!, record: JSON!)` and `deleteStation(id: ID!)`, which are the REST
   API's `POST`, `PATCH` and `DELETE` of the record: the same keys (a `JSON` object, as the REST
   body: references as IRIs or `{"id": …}`, language maps, embedded objects), the same IRIs for
-  new records, the same check against the dataset's own shapes before anything is written, and
+  new records, the same check against the dataset's own shapes, and
   the same rights, quotas and refusals as a SPARQL update (401 or 403 for the whole request,
   405 on a read-only dataset; row-level rules refuse writes). A mutation is sent with `POST`;
   by `GET` it is a 405. Create and update answer the record as it now is, delete its id. A
-  write the shapes refuse changes nothing and fails with a GraphQL error whose message names
-  each key and problem, with `extensions.violations` (the REST API's `errors`: `key`, `constraint`, `message`,
-  `shape`). Every refused write has the REST API's status in `extensions.status` (422, 409
-  for a new record whose id exists, 403). The fields of one mutation run one after the other, each its own transaction.
+  record that breaks its shape is written all the same (#624): the field answers the record,
+  and a GraphQL error beside it names each key and problem ("The record was written, but does
+  not conform to its shape: …"), with `extensions.violations` (the REST API's `violations`:
+  `key`, `constraint`, `message`, `shape`) and `extensions.status` 200. A refused write changes
+  nothing and fails with a GraphQL error of the same form, with the REST API's status in
+  `extensions.status` (422 for a value that cannot be written, 409 for a new record whose id
+  exists, 403). The fields of one mutation run one after the other, each its own transaction.
 - Queries run under the caller's access like SPARQL queries, with the dataset's query timeout
   (`timeout=` too). The schema is kept until the data, the shapes or the caller's view change.
 
