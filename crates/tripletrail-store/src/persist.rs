@@ -1648,9 +1648,12 @@ fn write_checkpoint_files(
                     let file = format!("{name}.seg");
                     let path = target.join(&file);
                     let base: Job = match graph_first_source(p) {
-                        Some(source) => {
-                            Box::new(move || write_graph_first(&path, quads, p, source, link))
-                        }
+                        Some(source) => Box::new(move || {
+                            let t630 = std::time::Instant::now();
+                            let r = write_graph_first(&path, quads, p, source, link);
+                            eprintln!("tt630 write-view {} {:?}", p, t630.elapsed());
+                            r
+                        }),
                         None => Box::new(move || write_segment(&path, &perm.segment, link)),
                     };
                     std::iter::once((file, base)).chain(runs.map(|(file, segment)| {
@@ -1663,10 +1666,12 @@ fn write_checkpoint_files(
                 }),
         )
         .collect();
+    let t630 = std::time::Instant::now();
     let mut sums = jobs
         .par_iter()
         .map(|(name, job)| Ok((name, job()?)))
         .collect::<io::Result<Vec<_>>>()?;
+    eprintln!("tt630 write-all {:?}", t630.elapsed());
     let new_geoms_name = new_piece.as_ref().map(|(file, ..)| geoms_name(file));
     if let (Some(name), Some(&sum)) = (&new_geoms_name, new_geoms.get()) {
         sums.push((name, sum));
@@ -2504,7 +2509,9 @@ pub(crate) type SavedSegments = Vec<(Segment, Vec<(Segment, Segment)>)>;
 fn write_stats(path: &Path, quads: &QuadIndex) -> io::Result<Sum> {
     let mut values = Vec::new();
     for perm in 0..quads.perms.len() {
+        let before = values.len();
         quads.stored_stats(perm).encode(&mut values);
+        eprintln!("tt630 stats-bytes {} {}", perm, (values.len() - before) * 8);
     }
     let mut w = summing(path)?;
     w.write_all(STATS_MAGIC)?;
@@ -3410,6 +3417,7 @@ fn read_parts(dir: &Path, keep_mapped: bool, check: Check) -> Result<Parts, Stor
     let runs = runs?;
     // Graph-first segments take the blocks of their source (read as a placeholder with only
     // its `firsts`); runs never are such segments.
+    let t630 = std::time::Instant::now();
     let views: Vec<usize> = (0..segments.len())
         .filter(|&i| segments[i].graph_first)
         .collect();
@@ -3427,6 +3435,7 @@ fn read_parts(dir: &Path, keep_mapped: bool, check: Check) -> Result<Parts, Stor
         let file = segments[i].file.take();
         segments[i] = Segment { file, ..view };
     }
+    eprintln!("tt630 open-views {:?}", t630.elapsed());
     if runs
         .iter()
         .flatten()

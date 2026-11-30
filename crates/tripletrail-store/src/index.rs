@@ -108,6 +108,11 @@ pub(crate) const GRAPH_LAST: [usize; 4] = [SPOG, POSG, OSPG, PSOG];
 /// Sets each permutation of [`GRAPH_FIRST`] to its source read graph first, the quads being
 /// all in the default graph, and takes their counts on every core.
 fn graph_first_from_sources(segments: &mut [Option<Arc<Segment>>; PERMS]) {
+    let t630 = std::time::Instant::now();
+    graph_first_from_sources_(segments);
+    eprintln!("tt630 build-views {:?}", t630.elapsed());
+}
+fn graph_first_from_sources_(segments: &mut [Option<Arc<Segment>>; PERMS]) {
     for (perm, source) in DERIVED {
         if !GRAPH_FIRST.contains(&perm) {
             continue;
@@ -119,9 +124,11 @@ fn graph_first_from_sources(segments: &mut [Option<Arc<Segment>>; PERMS]) {
             .expect("a segment of the default graph only, held once");
         segments[perm] = Some(Arc::new(view));
     }
+    let t630 = std::time::Instant::now();
     GRAPH_FIRST.par_iter().for_each(|&perm| {
         segments[perm].as_ref().expect("set").stats();
     });
+    eprintln!("tt630 view-stats {:?}", t630.elapsed());
 }
 
 pub(crate) const PERM_NAMES: [&str; PERMS] = [
