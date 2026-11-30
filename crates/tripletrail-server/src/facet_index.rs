@@ -46,6 +46,37 @@ pub(crate) struct Index {
     /// window's edge are tested on them (a point's box is the point). In memory, so a
     /// window is answered from this version's data alone, also after a write (#501).
     shapes: HashMap<u32, Vec<Arc<Geom>>>,
+    /// Where the boxes are, made on the first tile that asks (#557).
+    grid: std::sync::OnceLock<Grid>,
+}
+
+/// The features whose boxes meet each cell of [`CELL`] degrees, by position, and those
+/// whose boxes meet more than [`CELLS_PER_BOX`] of them, apart.
+#[derive(Default)]
+struct Grid {
+    cells: HashMap<(i32, i32), Vec<u32>>,
+    large: Vec<u32>,
+}
+
+/// A cell of the grid, in degrees: about 2 km, a z15 tile and its buffer meet one to four.
+const CELL: f64 = 0.02;
+/// A box that meets more cells is kept apart, so a long line does not fill the grid.
+const CELLS_PER_BOX: i64 = 256;
+
+fn cells_of(r: &Rect<f64>) -> (i32, i32, i32, i32) {
+    let at = |v: f64| {
+        (v / CELL)
+            .floor()
+            .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+    };
+    (at(r.min().x), at(r.min().y), at(r.max().x), at(r.max().y))
+}
+
+fn meet(r: &Rect<f64>, w: &Rect<f64>) -> bool {
+    r.min().x <= w.max().x
+        && w.min().x <= r.max().x
+        && r.min().y <= w.max().y
+        && w.min().y <= r.max().y
 }
 
 /// One facet's values: those of feature `i` are `values[ids[offsets[i]..offsets[i + 1]]]`,
@@ -203,6 +234,73 @@ impl Index {
             }
         }
         Some(kept)
+    }
+
+    /// The grid of the boxes (#557), made on the first call: empty without boxes.
+    fn grid(&self) -> &Grid {
+        let boxes: &[Option<Rect<f64>>] = self.boxes.as_deref().unwrap_or(&[]);
+        self.grid.get_or_init(|| {
+            let mut grid = Grid::default();
+            for (i, r) in boxes.iter().enumerate() {
+                let Some(r) = r else {
+                    continue;
+                };
+                let (x0, y0, x1, y1) = cells_of(r);
+                if (i64::from(x1) - i64::from(x0) + 1) * (i64::from(y1) - i64::from(y0) + 1)
+                    > CELLS_PER_BOX
+                {
+                    grid.large.push(i as u32);
+                    continue;
+                }
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        grid.cells.entry((x, y)).or_default().push(i as u32);
+                    }
+                }
+            }
+            grid.cells.shrink_to_fit();
+            grid
+        })
+    }
+
+    /// The features whose boxes meet `window` (CRS84), by position, in order: None without
+    /// boxes, or when more than `limit` do. A tile is drawn from these alone (#557): a
+    /// feature's box holds every geometry it has on the collection's ways.
+    pub(crate) fn near(&self, window: &Rect<f64>, limit: usize) -> Option<Vec<u32>> {
+        let boxes = self.boxes.as_ref()?;
+        let at = |i: &u32| boxes.get(*i as usize).copied().flatten();
+        let (x0, y0, x1, y1) = cells_of(window);
+        let mut out: Vec<u32> = Vec::new();
+        if (i64::from(x1) - i64::from(x0) + 1) * (i64::from(y1) - i64::from(y0) + 1) > CELLS_PER_BOX
+        {
+            // A window of a low zoom: each box.
+            for (i, r) in boxes.iter().enumerate() {
+                if r.is_some_and(|r| meet(&r, window)) {
+                    if out.len() == limit {
+                        return None;
+                    }
+                    out.push(i as u32);
+                }
+            }
+            return Some(out);
+        }
+        let grid = self.grid();
+        let mut seen: HashSet<u32> = HashSet::new();
+        let cells = (x0..=x1).flat_map(|x| (y0..=y1).map(move |y| (x, y)));
+        let found = cells
+            .filter_map(|c| grid.cells.get(&c))
+            .flatten()
+            .chain(&grid.large);
+        for i in found {
+            if at(i).is_some_and(|r| meet(&r, window)) && seen.insert(*i) {
+                if out.len() == limit {
+                    return None;
+                }
+                out.push(*i);
+            }
+        }
+        out.sort_unstable();
+        Some(out)
     }
 
     /// Whether every values or range facet of `collection` was read.
@@ -384,6 +482,7 @@ pub(crate) fn make(
         columns,
         boxes,
         shapes,
+        grid: Default::default(),
     })
 }
 
@@ -666,6 +765,7 @@ pub(crate) fn update(
         columns,
         boxes,
         shapes,
+        grid: Default::default(),
     }))
 }
 
@@ -1034,6 +1134,9 @@ pub(crate) fn keep(
     collection: &str,
     index: Index,
 ) {
+    // Its grid made now, by the warm-up, not by the first tile that asks (about 0.1 s for
+    // RINF's 31 collections).
+    index.grid();
     let mut kept = INDEXES.lock().unwrap_or_else(|e| e.into_inner());
     kept.retain(|k, _| {
         k.0 != entry.id || k.1 != view.fingerprint() || k.3 != collection || k.2 == version

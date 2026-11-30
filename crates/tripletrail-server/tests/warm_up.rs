@@ -798,3 +798,118 @@ fn a_warm_up_that_cannot_finish_ends_the_stale_answers() {
     assert_ne!(after.0, before.0);
     assert_ne!(after.1, before.1);
 }
+
+/// A server on `ttl` with tunnels drawn from their own geometry or, for a few, from that of
+/// the line they are part of, warmed or not.
+fn tunnels_served(ttl: &str, name: &str, warmed: bool) -> (String, tripletrail_testdir::TestDir) {
+    let dir = tripletrail_testdir::tempdir(name);
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    let shapes = "@prefix ex: <http://example.com/> .\n\
+                  @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                  @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                  @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+                  ex:TunnelShape a sh:NodeShape ; sh:targetClass ex:Tunnel ; tts:key \"tunnel\" ;\n\
+                    tts:geometry [ sh:order 0 ; sh:path [ sh:alternativePath (\n\
+                      ( geo:hasGeometry geo:asWKT ) ( ex:isPartOf geo:hasGeometry geo:asWKT ) ) ] ] ;\n\
+                    sh:property [ sh:path ex:kind ; tts:key \"kind\" ; tts:facet tts:Facet-Values ] .\n";
+    ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Tunnel.ttl"))
+        .set("Authorization", "Bearer t")
+        .send_string(shapes)
+        .unwrap();
+    if warmed {
+        let done = handle.warm_map("kg").unwrap();
+        assert!(!done.contains("failed"), "{done}");
+    }
+    (base, dir)
+}
+
+/// The warm-up's facet index draws a tile from the features near it (#557): it skips layers
+/// with none and names those it has, and the tiles are the same bytes as those drawn without
+/// it, at every zoom, empty or not.
+#[test]
+fn tiles_drawn_from_the_facet_index_are_those_drawn_without_it() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..40 {
+        let (x, y) = (
+            4.0 + f64::from(i % 8) * 0.01,
+            50.8 + f64::from(i / 8) * 0.01,
+        );
+        ttl.push_str(&format!(
+            "ex:s{i} a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT({x} {y})\"^^geo:wktLiteral ] .\n"
+        ));
+        if i % 4 == 0 {
+            // A tunnel drawn from its line.
+            ttl.push_str(&format!(
+                "ex:t{i} a ex:Tunnel ; ex:kind ex:k{} ; ex:isPartOf ex:l{i} .\n\
+                 ex:l{i} a ex:Line ; geo:hasGeometry [ geo:asWKT \"LINESTRING({x} {y}, {} {})\"^^geo:wktLiteral ] .\n",
+                i % 3,
+                x + 0.004,
+                y + 0.004
+            ));
+        } else if i % 4 == 1 {
+            ttl.push_str(&format!(
+                "ex:t{i} a ex:Tunnel ; ex:kind ex:k{} ; \
+                 geo:hasGeometry [ geo:asWKT \"LINESTRING({x} {y}, {} {})\"^^geo:wktLiteral ] .\n",
+                i % 3,
+                x + 0.003,
+                y
+            ));
+        }
+    }
+    let (warm, _warm_dir) = tunnels_served(&ttl, "warm-tiles-index", true);
+    let (cold, _cold_dir) = tunnels_served(&ttl, "warm-tiles-cold", false);
+    let tile = |base: &str, path: &str| -> Vec<u8> {
+        let mut bytes = Vec::new();
+        ureq::get(&format!("{base}/kg/tiles/{path}"))
+            .call()
+            .unwrap()
+            .into_reader()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        bytes
+    };
+    use std::io::Read;
+    let xy = |lon: f64, lat: f64, z: u32| -> (u32, u32) {
+        let n = f64::from(1u32 << z);
+        let x = ((lon + 180.0) / 360.0 * n) as u32;
+        let lat = lat.to_radians();
+        let y =
+            ((1.0 - (lat.tan() + 1.0 / lat.cos()).ln() / std::f64::consts::PI) / 2.0 * n) as u32;
+        (x, y)
+    };
+    let mut drawn = 0;
+    for z in [8, 12, 14, 15, 16, 17] {
+        let (cx, cy) = xy(4.03, 50.82, z);
+        for dx in -2i32..=2 {
+            for dy in -2i32..=2 {
+                let (x, y) = (cx.wrapping_add_signed(dx), cy.wrapping_add_signed(dy));
+                for layer in ["all", "tunnel"] {
+                    let path = format!("{layer}/{z}/{x}/{y}.mvt");
+                    let (a, b) = (tile(&warm, &path), tile(&cold, &path));
+                    assert_eq!(a, b, "{path}");
+                    drawn += usize::from(!a.is_empty() && layer == "tunnel");
+                }
+            }
+        }
+    }
+    // Tunnels were drawn, not only empty tiles compared.
+    assert!(drawn > 10, "{drawn}");
+}

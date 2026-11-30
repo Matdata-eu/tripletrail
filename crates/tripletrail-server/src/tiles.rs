@@ -899,7 +899,43 @@ pub(crate) fn route(
         .copied()
         .filter(|c| !tiles.contains_key(c.id.as_str()))
         .collect();
-    for (id, tile) in make_tiles(entry, &missing, &filters, z, x, y, timeout, view)? {
+    // The features whose boxes, in the collection's facet index for the data as it is,
+    // meet the tile's window (#557): a layer with none is empty, and one with a few is read
+    // for those alone, where the window's query found every feature of the store's spatial
+    // index whose ways lead to one of the class (most z15 tiles of RINF: 2 to 6 of 31 layers
+    // hold a feature).
+    let near = tile_rect(z, x, y);
+    let mut candidates: HashMap<&str, Vec<String>> = HashMap::new();
+    let (empty, missing): (Vec<&Collection>, Vec<&Collection>) =
+        missing.into_iter().partition(|c| {
+            let Some(found) = version.and_then(|v| {
+                let index = crate::facet_index::of(entry, view, v, &c.id)?;
+                let near = index.near(&near, MAX_FEATURES)?;
+                Some(near.into_iter().map(|i| index.name(i)).collect::<Vec<_>>())
+            }) else {
+                return false;
+            };
+            let none = found.is_empty();
+            candidates.insert(&c.id, found);
+            none
+        });
+    let made: Layers = empty
+        .iter()
+        .map(|c| (c.id.clone(), encode_tile(&c.id, EXTENT, &[])))
+        .collect();
+    let made = made.into_iter().chain(make_tiles(
+        entry,
+        &missing,
+        &filters,
+        &candidates,
+        z,
+        x,
+        y,
+        timeout,
+        view,
+    )?);
+    let missing: Vec<&Collection> = empty.into_iter().chain(missing).collect();
+    for (id, tile) in made {
         let tile = Arc::new(tile);
         if let Some(collection) = missing.iter().find(|c| c.id == id)
             && let Some(key) = key(collection)
@@ -2872,6 +2908,18 @@ fn map_views(collections: &[Collection]) -> Vec<serde_json::Value> {
     views.into_iter().map(|(_, _, v)| v).collect()
 }
 
+/// [`tile_window`] as a box (CRS84).
+fn tile_rect(z: u32, x: u32, y: u32) -> geo::Rect<f64> {
+    let grow = f64::from(BUFFER) / f64::from(EXTENT);
+    let (minx, miny, maxx, maxy) = bounds(z, x, y, grow);
+    let (west, south) = lon_lat(minx, miny);
+    let (east, north) = lon_lat(maxx, maxy);
+    geo::Rect::new(
+        geo::coord! { x: west, y: south },
+        geo::coord! { x: east, y: north },
+    )
+}
+
 /// The Web Mercator bounds of a tile: `(minx, miny, maxx, maxy)`, grown by `grow` of its width.
 /// The area tile `z/x/y` draws, with its buffer, as CRS84 WKT.
 fn tile_window(z: u32, x: u32, y: u32) -> String {
@@ -2915,6 +2963,9 @@ type Chosen = HashMap<NamedNode, (Rank, Term)>;
 /// Layer tiles by collection id.
 type Layers = Vec<(String, Vec<u8>)>;
 
+/// Most features near a tile that its query names (#557).
+const NAMED_IN_TILE: usize = 64;
+
 /// Queries run at once for the layers of one tile.
 const PARALLEL: usize = 4;
 
@@ -2941,6 +2992,7 @@ fn make_tiles(
     entry: &Entry,
     collections: &[&Collection],
     filters: &HashMap<&str, Filter>,
+    candidates: &HashMap<&str, Vec<String>>,
     z: u32,
     x: u32,
     y: u32,
@@ -2972,7 +3024,30 @@ fn make_tiles(
                     let color = own.and_then(|f| f.color.as_ref().map(|(p, r)| (p.as_str(), *r)));
                     // Filtered or coloured by a computed facet: capped as its counts are.
                     let timeout = capped(timeout, own.is_some_and(|f| f.computed));
-                    let result = group_tiles(entry, group, filter, color, z, x, y, timeout, view);
+                    // The group's features near the tile, when each of its collections has them.
+                    let only: Option<Vec<&str>> = group
+                        .iter()
+                        .map(|c| candidates.get(c.id.as_str()))
+                        .collect::<Option<Vec<_>>>()
+                        .map(|names| {
+                            let mut names: Vec<&str> =
+                                names.into_iter().flatten().map(String::as_str).collect();
+                            names.sort_unstable();
+                            names.dedup();
+                            names
+                        });
+                    let result = group_tiles(
+                        entry,
+                        group,
+                        only.as_deref(),
+                        filter,
+                        color,
+                        z,
+                        x,
+                        y,
+                        timeout,
+                        view,
+                    );
                     let failed = result.is_err();
                     results
                         .lock()
@@ -3009,6 +3084,7 @@ fn too_many(id: &str, z: u32, x: u32, y: u32) -> HttpError {
 fn group_tiles(
     entry: &Entry,
     group: &[&Collection],
+    only: Option<&[&str]>,
     filter: &str,
     color: Option<(&str, bool)>,
     z: u32,
@@ -3030,10 +3106,25 @@ fn group_tiles(
         format!("?f a ?c . FILTER(?c IN ({}))", values.join(", "))
     };
     let limit = MAX_FEATURES * classes.len();
-    let ways = group[0].geometry.near(entry, view, "?f", &window);
+    let mut ways = group[0].geometry.near(entry, view, "?f", &window);
+    // The features near the tile, when the facet index tells them (#557): the instances a
+    // narrowed way names cut to them, and a few of them named first. Many named made the
+    // query slower than the spatial index's candidates (435 hot axle box detectors in a tile
+    // of Zurich: 0.33 s).
+    let only = match only {
+        Some(names) => {
+            ways = ways.among(&names.iter().copied().collect());
+            if names.len() <= NAMED_IN_TILE {
+                format!("VALUES ?f {{ {} }} ", names.join(" "))
+            } else {
+                String::new()
+            }
+        }
+        None => String::new(),
+    };
     let intersects = format!("FILTER(<{GEOF}sfIntersects>(?w, \"{window}\"^^<{WKT}>))");
     let query = format!(
-        "SELECT ?c ?f ?w ?r WHERE {{ {} {classes_check}{filter} }} LIMIT {}",
+        "SELECT ?c ?f ?w ?r WHERE {{ {only}{} {classes_check}{filter} }} LIMIT {}",
         ways.ranked("?f", "?w", &intersects, "?r"),
         limit + 1,
     );
