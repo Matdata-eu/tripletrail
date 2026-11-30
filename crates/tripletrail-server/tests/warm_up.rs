@@ -913,6 +913,163 @@ fn a_warm_up_that_cannot_finish_ends_the_stale_answers() {
     assert_ne!(after.1, before.1);
 }
 
+/// A computed facet of sections that reads their tracks' classes and speeds (#508), the shape
+/// of RINF's train checks.
+const SECTION_SHAPES: &str = r#"@prefix ex: <http://example.com/> .
+@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix tts: <http://w3id.org/tripletrail/shapes#> .
+ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ; tts:key "section" ;
+  tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ; sh:order 0 ] ;
+  sh:property [ sh:path ex:kind ; tts:key "kind" ; tts:facet tts:Facet-Values ] ,
+    [ sh:path ex:fast ; tts:key "fast" ; tts:facet tts:Facet-Values ;
+      tts:select """BIND(IF(EXISTS {
+            { ?t (<http://example.com/isPartOf>|^<http://example.com/hasPart>) $this .
+              ?t a <http://example.com/Track> .
+              FILTER(EXISTS { ?t <http://example.com/speed> ?s FILTER(?s >= 160) }) }
+            UNION
+            { ?t (<http://example.com/isPartOf>|^<http://example.com/hasPart>) $this .
+              ?t a <http://example.com/RunningTrack> .
+              FILTER(EXISTS { ?t <http://example.com/speed> ?s FILTER(?s >= 160) }) } },
+          <http://example.com/Meets>,
+          IF(EXISTS { ?t (<http://example.com/isPartOf>|^<http://example.com/hasPart>) $this .
+                      ?t <http://example.com/speed> ?s },
+            <http://example.com/DoesNotMeet>, <http://example.com/NoData>)) AS ?value)""" ] .
+"#;
+
+/// A server on `ttl` with [`SECTION_SHAPES`], warmed.
+fn sections_served(
+    ttl: &str,
+    name: &str,
+) -> (
+    String,
+    tripletrail_server::Handle,
+    tripletrail_testdir::TestDir,
+) {
+    let dir = tripletrail_testdir::tempdir(name);
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Section.ttl"))
+        .set("Authorization", "Bearer t")
+        .send_string(SECTION_SHAPES)
+        .unwrap();
+    let done = handle.warm_map("kg").unwrap();
+    assert!(!done.contains("failed"), "{done}");
+    (base, handle, dir)
+}
+
+#[test]
+fn after_a_write_a_computed_facet_is_brought_up_to_date_as_a_new_one_would_be_made() {
+    // Sections whose computed facet reads their tracks (#508): after each write, which
+    // changes only a track's triples, the warm-up brings the index up to date, and the
+    // windows' facets are those of a server started on the data as it is then.
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..20 {
+        let (x, y) = (i % 5, i / 5);
+        ttl.push_str(&format!(
+            "ex:s{i} a ex:Section ; ex:kind ex:k{} ; \
+             geo:hasGeometry [ geo:asWKT \"POINT({x}.5 {y}.5)\"^^geo:wktLiteral ] .\n\
+             ex:t{i}a a ex:Track ; ex:isPartOf ex:s{i} ; ex:speed {} .\n\
+             ex:s{i} ex:hasPart ex:t{i}b . ex:t{i}b a ex:RunningTrack ; ex:speed {} .\n",
+            i % 3,
+            100 + (i * 37) % 120,
+            80 + (i * 53) % 100,
+        ));
+    }
+    let (base, handle, _dir) = sections_served(&ttl, "warm-computed-live");
+    // The cold servers' folders, kept until the test ends.
+    let mut folders = Vec::new();
+    let paths = [
+        "facets/section?bbox=0.2,0.2,2.8,2.8",
+        "facets/section?bbox=1.6,1.6,4.9,4.9",
+        "facets/section",
+    ];
+    let get = |base: &str, path: &str| -> serde_json::Value {
+        serde_json::from_str(
+            &ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap()
+                .into_string()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let update = |sparql: &str| {
+        ureq::post(&format!("{base}/kg/update"))
+            .set("Content-Type", "application/sparql-update")
+            .send_string(&format!("PREFIX ex: <http://example.com/> {sparql}"))
+            .unwrap();
+    };
+    let mut cold_count = 0;
+    let mut check = |data: &str, what: &str| {
+        let done = handle.warm_map("kg").unwrap();
+        assert!(
+            done.contains("collections brought up to date"),
+            "{what}: {done}"
+        );
+        cold_count += 1;
+        let (cold, _, folder) = sections_served(data, &format!("warm-computed-cold{cold_count}"));
+        folders.push(folder);
+        for path in paths {
+            let now = get(&base, path);
+            assert!(now["stale"].is_null(), "{what}: {now}");
+            assert_eq!(now, get(&cold, path), "{what}: {path}");
+        }
+    };
+    let mut data = ttl.clone();
+    let change = |data: &mut String, from: &str, to: &str| {
+        assert!(data.contains(from), "{from}");
+        *data = data.replace(from, to);
+    };
+    // A track's speed (from slow to fast): only the track's own triple changes.
+    update(
+        "DELETE { ex:t4a ex:speed ?s } INSERT { ex:t4a ex:speed 300 } WHERE { ex:t4a ex:speed ?s }",
+    );
+    change(
+        &mut data,
+        &format!(
+            "ex:t4a a ex:Track ; ex:isPartOf ex:s4 ; ex:speed {} .",
+            100 + (4 * 37) % 120
+        ),
+        "ex:t4a a ex:Track ; ex:isPartOf ex:s4 ; ex:speed 300 .",
+    );
+    check(&data, "speed");
+    // The class of a section's one fast track.
+    update("DELETE DATA { ex:t2a a ex:Track } ; INSERT DATA { ex:t2a a ex:Other }");
+    change(&mut data, "ex:t2a a ex:Track ;", "ex:t2a a ex:Other ;");
+    check(&data, "class");
+    // A section's tracks taken away, one of them through the section's own hasPart.
+    update("DELETE WHERE { ex:t5a ex:isPartOf ex:s5 } ; DELETE WHERE { ex:s5 ex:hasPart ex:t5b }");
+    change(
+        &mut data,
+        "ex:t5a a ex:Track ; ex:isPartOf ex:s5 ;",
+        "ex:t5a a ex:Track ;",
+    );
+    change(&mut data, "ex:s5 ex:hasPart ex:t5b .", "");
+    check(&data, "parts removed");
+    // A new fast track on a section.
+    update("INSERT DATA { ex:s7 ex:hasPart ex:t7c . ex:t7c a ex:RunningTrack ; ex:speed 250 }");
+    data.push_str("ex:s7 ex:hasPart ex:t7c . ex:t7c a ex:RunningTrack ; ex:speed 250 .\n");
+    check(&data, "part added");
+}
+
 /// A server on `ttl` with tunnels drawn from their own geometry or, for a few, from that of
 /// the line they are part of, warmed or not.
 fn tunnels_served(ttl: &str, name: &str, warmed: bool) -> (String, tripletrail_testdir::TestDir) {
