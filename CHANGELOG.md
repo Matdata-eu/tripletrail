@@ -14,6 +14,9 @@ versions may change the store format and the API; the release notes say how to u
 ### Fixed
 
 - The upgrade docs said a newer TripleTrail writes an older store's files in the newer formats at its next checkpoint (#519). A checkpoint links the files it does not change, and adds a write's new terms as a new dictionary piece (in the format of the CRS tags for a dataset that keeps WKT in binary form, above): a 0.1.0 store keeps its `dict.bin` of dictionary format 3. The release's files a checkpoint does not change keep their versions, so its geometry files and dictionaries with geometry keys stay older until `tripletrail store upgrade` rewrites them. The upgrade-in-place test now checks the version of every file after the post-upgrade checkpoint, and [the store](docs/store.md) and [upgrading TripleTrail](docs/server.md#upgrading-tripletrail) say what it finds.
+- A collection's facet index is built once when a measured facets request (`measure=length`)
+  and the warm-up, or several such requests, find none at the same time: the others wait for that
+  build instead of reading every feature again each (#628).
 
 ## 0.3.1 - 2026-11-30
 
