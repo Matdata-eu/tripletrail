@@ -2126,10 +2126,73 @@ fn measure_facets(
     version: Option<crate::ogc::DataVersion>,
     stale_for: Option<crate::ogc::DataVersion>,
 ) -> Result<(), HttpError> {
-    use serde_json::json;
     let members = collection.members("?f");
     let scope = scope_filter(entry, view, collection, layers, None, params, true)?;
     let all = facet_filter(collection, params, true, None, &scope)?;
+    // Unfiltered (or under a graph alone), as the counts themselves are kept: kept for the
+    // data version. Measuring RINF's 289,389 running tracks takes about 0.2 s.
+    let kept_as = version
+        .filter(|_| {
+            answer["stale"] != true
+                && scope.graphs_only
+                && all.signature == scope.signature
+                && all.color_key.is_none()
+                && params.get("bins").is_none()
+        })
+        .map(|v| {
+            (
+                entry.id,
+                view.fingerprint(),
+                v,
+                format!(
+                    "{}\n{}\n{}",
+                    collection.id,
+                    scope.signature,
+                    measure == Measure::Length
+                ),
+            )
+        });
+    if let Some(key) = &kept_as
+        && let Some(kept) = MEASURED.lock().unwrap_or_else(|e| e.into_inner()).get(key)
+    {
+        *answer = kept.clone();
+        return Ok(());
+    }
+    let result = measure_answer(
+        answer, measure, used, entry, collection, params, timeout, view, version, stale_for,
+        &members, &scope, &all,
+    );
+    if result.is_ok()
+        && let Some(key) = kept_as
+    {
+        let mut kept = MEASURED.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|k, _| k.0 != key.0 || k.2 == key.2);
+        if kept.len() >= UNFILTERED_KEPT {
+            kept.clear();
+        }
+        kept.insert(key, answer.clone());
+    }
+    result
+}
+
+/// The measures of [`measure_facets`], added to `answer`.
+#[allow(clippy::too_many_arguments)]
+fn measure_answer(
+    answer: &mut serde_json::Value,
+    measure: Measure,
+    used: Option<Kept>,
+    entry: &Entry,
+    collection: &Collection,
+    params: &Params,
+    timeout: Option<Duration>,
+    view: &View,
+    version: Option<crate::ogc::DataVersion>,
+    stale_for: Option<crate::ogc::DataVersion>,
+    members: &str,
+    scope: &Scope,
+    all: &Filter,
+) -> Result<(), HttpError> {
+    use serde_json::json;
     // The index the counts were taken from, as `counted_facets` finds it.
     let index = version
         .and_then(|v| crate::facet_index::of(entry, view, v, &collection.id))
@@ -2168,7 +2231,7 @@ fn measure_facets(
                 missing.push(None);
                 continue;
             }
-            let other = facet_filter(collection, params, true, Some(&facet.key), &scope)?;
+            let other = facet_filter(collection, params, true, Some(&facet.key), scope)?;
             let rows = run(
                 entry,
                 &format!(
@@ -2258,7 +2321,7 @@ fn measure_facets(
             positions.retain(|&i| index.is_drawn(i));
             positions
         }
-        _ => kept(&all)?,
+        _ => kept(all)?,
     };
     if lengths {
         answer["km"] = km(index.metres(&kept_all));
@@ -2270,7 +2333,7 @@ fn measure_facets(
         }) else {
             continue;
         };
-        let other = facet_filter(collection, params, true, Some(&facet.key), &scope)?;
+        let other = facet_filter(collection, params, true, Some(&facet.key), scope)?;
         let own;
         let positions = if other.signature == all.signature {
             &kept_all
@@ -3225,6 +3288,9 @@ fn capped(timeout: Option<Duration>, computed: bool) -> Option<Duration> {
 const UNFILTERED_KEPT: usize = 4096;
 /// Dataset, grants' fingerprint, data version and collection.
 type UnfilteredKey = (u64, Option<u64>, crate::ogc::DataVersion, String);
+/// The unfiltered facets of each collection with `measure=` (#591), and whether with lengths.
+static MEASURED: LazyLock<Mutex<HashMap<UnfilteredKey, serde_json::Value>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 /// The unfiltered facet counts of each collection, for the data version they were counted on.
 static UNFILTERED: LazyLock<Mutex<HashMap<UnfilteredKey, serde_json::Value>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
