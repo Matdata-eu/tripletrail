@@ -512,7 +512,7 @@ pub(crate) fn compact_record(key: &[u8]) -> Option<&[u8]> {
 }
 
 /// The full key of a compact key: the WKT text written from its record.
-fn expand(key: &[u8]) -> Vec<u8> {
+pub(crate) fn expand(key: &[u8]) -> Vec<u8> {
     let mut full = String::with_capacity(WKT_LITERAL.as_str().len() + 2 + key.len() * 2);
     full.push(Kind::Geometry as u8 as char);
     full.push_str(WKT_LITERAL.as_str());
