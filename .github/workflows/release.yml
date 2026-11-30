@@ -486,9 +486,14 @@ jobs:
 
   # PyPI with trusted publishing: the project's publisher on pypi.org names this repository,
   # this workflow (release.yml) and the environment `pypi`. Only after the GitHub release.
+  # A wheel that failed to build (most often macOS, when GitHub has no macOS runner free) does
+  # not hold back the others: they are published, and re-running the failed jobs builds the
+  # missing wheel and runs this job again, which uploads it and skips the wheels already there.
   publish-pypi:
     needs: [release, python-wheels]
-    if: github.event_name == 'push' && vars.PUBLISH_PYPI == 'true'
+    if: >-
+      !cancelled() && github.event_name == 'push' && vars.PUBLISH_PYPI == 'true'
+      && needs.release.result == 'success' && needs.python-wheels.result != 'skipped'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -502,11 +507,16 @@ jobs:
           pattern: python-wheels-*
           path: dist
           merge-multiple: true
-      - run: ls -l dist
+      - run: ls -l dist && ls dist/*.whl > /dev/null
       # Pinned by commit: it runs with id-token: write. v1.14.3.
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist
+          skip-existing: true
+      - name: Missing wheels
+        if: needs.python-wheels.result != 'success'
+        run: |
+          echo "::warning::Some wheels did not build and are not on PyPI yet. Re-run the failed jobs to build and upload them."
 
   # npm with trusted publishing (npm 11.5 or later; the package's publisher on npmjs.com names
   # this repository, release.yml and the environment `npm`). The provenance statement links

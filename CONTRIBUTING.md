@@ -167,7 +167,9 @@ is no source package, which would need the workspace and `vendor/` around `pytho
 the JavaScript client.
 After the GitHub release, it publishes them to PyPI (`tripletrail`) and npm
 (`@matdata/tripletrail-client`, a pre-release under the `next` tag), each only while the repository
-variable `PUBLISH_PYPI` or `PUBLISH_NPM` is `true`. Both use trusted publishing (no token):
+variable `PUBLISH_PYPI` or `PUBLISH_NPM` is `true`. A wheel that fails to build, such as the macOS wheel when
+GitHub has no macOS runner free, does not hold back PyPI: the other wheels are published, and
+re-running the failed jobs uploads the missing one later. Both use trusted publishing (no token):
 the publisher on pypi.org and npmjs.com names `Matdata-eu/tripletrail`, the workflow
 `release.yml` and the environment `pypi` or `npm`. PyPI takes a "pending" publisher before the
 project exists. npm does not, so the client's first version is published once by hand, by a
