@@ -516,7 +516,12 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   before refuses it; earlier formats open and grow. `Store::dictionary_usage()` reads every
   key and counts keys and bytes by kind of term (`tripletrail disk-usage`, #152).
 - **Upgrades in place.** A dataset written by a release opens with every later release as it
-  is, and is then written in the newer formats. A dataset of a newer `FORMAT` than this build
+  is. Its checkpoints carry its files over: a checkpoint links the dictionary pieces and
+  segments it did not change, and adds the new terms of a write as a new dictionary piece in
+  the dictionary's own version (#519). After a write and a checkpoint, 0.1.0's dataset still has
+  its `dict.bin` of `OXGSDIC3` and a `dict-1.bin` of `OXGSDIC3` beside it. Every file of a
+  release so far is in a version this build still writes, so `tripletrail store upgrade` finds
+  nothing to do; it is what rewrites every file once a release stops writing a version. A dataset of a newer `FORMAT` than this build
   reads is refused before anything in it changes, with "written by a newer TripleTrail", not
   as corrupt. This is tested on the files releases actually wrote (#431). Each release has a
   fixture in `crates/tripletrail-server/tests/upgrade/fixtures/<version>/`: about 6,500 triples
@@ -525,7 +530,8 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   to `tests/upgrade/queries/*.rq`: triples per graph, a spatial filter, a route and a full-text
   search. `cargo test -p tripletrail-server --test upgrade_in_place` serves a copy of each with
   the current code, checks those answers and the `FORMAT` the release notes give, inserts and
-  deletes, and checks the writes after a restart. It also checks that `FORMAT` 99 is refused as
+  deletes, checks the writes after a restart, and the version of every file of the checkpoint
+  after them (`store info`). It also checks that `FORMAT` 99 is refused as
   newer. 0.1.0 wrote store format 1 with dictionary format 3, and 0.2.0 and 0.3.0 wrote store
   format 1 with dictionary format 7. The full-text index has no files in these releases: it is
   built again at the first search, which the fixture's search checks.

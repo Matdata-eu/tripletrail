@@ -418,9 +418,12 @@ of a newer one.
   crash or a kill meanwhile leaves a dataset that opens, and the next start finishes the
   upgrade. `--upgrade refuse` (`TRIPLETRAIL_UPGRADE`, or `upgrade:` in the configuration file)
   stops the server instead, naming `tripletrail store upgrade`, and changes nothing;
-  `--upgrade manual` opens such a dataset as it is: files of older versions are read, and a
-  checkpoint writes in the current version the files it changes. Read-only datasets, and the
-  other commands (`load`, `query`, …), always open a dataset as it is.
+  `--upgrade manual` opens such a dataset as it is. Read-only datasets, and the other commands
+  (`load`, `query`, …), always open a dataset as it is. A dataset opened as it is reads files of
+  older versions; a checkpoint writes the files it changes and links the others as they are,
+  and the new terms of a write go into a new dictionary piece in the version of the store's
+  dictionary (a store of 0.1.0 keeps dictionary format 3). Every version a release has written
+  so far is one this build still writes, so no release's dataset has steps to run yet.
 - **Older TripleTrail, newer store:** refused before anything is read, replayed or cut, in both
   modes, with `… is in format 2, written by a newer TripleTrail: this one (0.x) reads up to
   format 1. Open it with a newer tripletrail (it was not changed)`. A single store file of a newer
@@ -3793,7 +3796,7 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   5.4 MB (RINF Atlas: 3.8 s and 5.4 MB).
 - Collections that read their geometry through the same path are fetched with one query
   (the spatial index is asked once per tile), and those queries run on up to four threads.
-- Tiles are kept in memory, 256 MiB at most over all datasets (least recently used out first,
+- Tiles are kept in memory, 256 MiB at most per dataset (least recently used out first,
   #595; a layer tile over 4 MiB is not kept), with each gzipped answer as it was sent, so a
   repeat gzipped request is a lookup too. They are kept per store generation and version of
   the dataset's shapes: the

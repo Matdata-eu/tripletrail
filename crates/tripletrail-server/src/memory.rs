@@ -32,7 +32,7 @@ pub(crate) fn of(entry: &Entry) -> Option<Usage> {
     let engine = entry.engine.memory_use()?;
     Some(Usage {
         engine,
-        map_caches: crate::tiles::cache_bytes(entry.id) + crate::ogc::cache_bytes(entry.id),
+        map_caches: entry.map.bytes(),
     })
 }
 

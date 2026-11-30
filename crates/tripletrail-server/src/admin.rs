@@ -160,13 +160,17 @@ pub(crate) struct Entry {
     pub(crate) timings: crate::metrics::Timings,
     /// Running and waiting requests, for the dataset's limits.
     pub(crate) gate: crate::limits::Gate,
+    /// What the map, its tiles and the OGC API keep of the dataset (#584), dropped with it.
+    pub(crate) map: crate::map_state::MapState,
 }
 
 impl Entry {
     pub(crate) fn new(name: String, engine: Engine, location: Option<PathBuf>, mode: Mode) -> Self {
         static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = IDS.fetch_add(1, Ordering::Relaxed);
         Self {
-            id: IDS.fetch_add(1, Ordering::Relaxed),
+            id,
+            map: crate::map_state::MapState::new(id),
             name,
             engine,
             location,

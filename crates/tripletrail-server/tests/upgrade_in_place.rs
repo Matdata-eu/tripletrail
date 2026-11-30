@@ -209,7 +209,10 @@ fn every_release_opens_answers_and_takes_writes_in_place() {
 
         let dir = tripletrail_testdir::tempdir("upgrade");
         copy(&fixture.join("data"), &dir);
-        let served = Served::start(&dir, &version);
+        let before = store_info(&dir);
+        // Opened as it is (`--upgrade manual`): this test is of the files the release wrote,
+        // and `serve`'s own upgrade (#517) has tests of its own below.
+        let served = Served::start_with(&dir, &version, &["--upgrade", "manual"]);
         same_answers(&version, &fixture, &served);
         // A write on the old files: an insert, and a delete of a station's label.
         assert_eq!(served.csv(COUNT_S0), "n\n4\n");
@@ -223,7 +226,7 @@ fn every_release_opens_answers_and_takes_writes_in_place() {
 
         // After a restart, the writes are there, and the rest answers as before: the search
         // finds one junction fewer, the route and the box are the same.
-        let served = Served::start(&dir, &version);
+        let served = Served::start_with(&dir, &version, &["--upgrade", "manual"]);
         assert_eq!(served.csv(COUNT_NEW), "n\n1\n", "{version} after reopen");
         assert_eq!(served.csv(COUNT_S0), "n\n3\n", "{version} after reopen");
         let search = served.csv(
@@ -241,6 +244,58 @@ fn every_release_opens_answers_and_takes_writes_in_place() {
         // This build may have rewritten files, but a dataset stays of a format it reads.
         let after = std::fs::read_to_string(dir.join("kg/FORMAT")).unwrap();
         assert!(after.trim().parse::<u32>().is_ok(), "{after}");
+        // The checkpoints after the writes carry the release's dictionary over (#519): the
+        // first piece is linked as it was, and a new piece holds the new terms in the same
+        // dictionary version (0.1.0's OXGSDIC3 stays OXGSDIC3). Every file is in a version this
+        // build writes, so `store upgrade` has nothing to do.
+        let info = store_info(&dir);
+        let tag = |info: &serde_json::Value, name: &str| {
+            info["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == name)
+                .map(|f| f["tag"].as_str().unwrap().to_owned())
+        };
+        let dict = tag(&before, "dict.bin").unwrap();
+        assert_eq!(
+            tag(&info, "dict.bin").as_ref(),
+            Some(&dict),
+            "{version}: {info}"
+        );
+        let pieces: Vec<String> = info["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["name"].as_str())
+            .filter(|n| n.starts_with("dict-") && n.ends_with(".bin"))
+            .map(str::to_owned)
+            .collect();
+        assert!(
+            pieces.len()
+                > before["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|f| f["name"]
+                        .as_str()
+                        .is_some_and(|n| n.starts_with("dict-") && n.ends_with(".bin")))
+                    .count(),
+            "{version}: a new dictionary piece: {info}"
+        );
+        assert!(
+            pieces.iter().all(|p| tag(&info, p).as_ref() == Some(&dict)),
+            "{version}: {info}"
+        );
+        assert_eq!(info["upToDate"], true, "{version}: {info}");
+        assert!(
+            info["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["version"] != "older"),
+            "{version}: {info}"
+        );
     }
 }
 
