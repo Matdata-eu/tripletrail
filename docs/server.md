@@ -3728,14 +3728,28 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   5.4 MB (RINF Atlas: 3.8 s and 5.4 MB).
 - Collections that read their geometry through the same path are fetched with one query
   (the spatial index is asked once per tile), and those queries run on up to four threads.
-- Tiles are kept in memory, 256 MiB at most over all datasets (oldest out first; a layer tile
-  over 4 MiB is not kept), per store generation and version of the dataset's shapes: the
+- Tiles are kept in memory, 256 MiB at most over all datasets (least recently used out first,
+  #595; a layer tile over 4 MiB is not kept), with each gzipped answer as it was sent, so a
+  repeat gzipped request is a lookup too. They are kept per store generation and version of
+  the dataset's shapes: the
   first write or shapes change after a tile was made gives a new one. The collections are
   kept the same way, so a cached tile is a lookup; after a write, the collections made
   before it are used while new ones are made in the background (making them profiles the
   data), so a class a write adds shows up a moment later. Tiles made meanwhile are not kept,
   and the extents follow the collections they were made for. A layer with more than 200,000 features
   in one tile is refused with `413`: zoom in, or set an `tts:minZoom`.
+- A tile answer has a weak `ETag` (#595), made from the data version, the caller's grants,
+  the layer, the tile and every query parameter (in any order), with `Cache-Control: no-cache`.
+  A request whose `If-None-Match` names it gets `304` with no body, before any tile is looked
+  up or drawn, so a browser or a proxy in front revalidates its tiles cheaply. A caller who
+  reads only some graphs or rows gets `private, no-cache` and a tag of the answer's bytes, as
+  the data version would tell it when hidden data changed: its `304` comes after the tiles are
+  taken from the cache, and saves the sending. After a write the tag changes
+  (and while the collections are made again the tiles have none). A restart or a new server
+  version gives new tags too.
+- When several requests ask for the same tile answer at once, one draws it and the others
+  wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
+  `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
 - An empty tile is `200` with an empty body.
 
 `/{ds}/tiles/style.json` is a [MapLibre style](https://maplibre.org/maplibre-style-spec/) of the
