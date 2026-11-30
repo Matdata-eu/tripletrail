@@ -551,15 +551,16 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
                 _ => None,
             };
             let named = |n: oxigraph::model::NamedNodeRef<'_>| Some(Ok(Term::from(n.into_owned())));
-            let by_kind: [Option<Result<Term, ()>>; 16] = std::array::from_fn(|k| match k {
-                k if k == Kind::Iri as usize || k == Kind::Blank as usize => Some(Err(())),
-                k if k == Kind::String as usize => named(xsd::STRING),
-                k if k == Kind::Integer as usize => named(xsd::INTEGER),
-                k if k == Kind::Boolean as usize => named(xsd::BOOLEAN),
-                k if k == Kind::Double as usize => named(xsd::DOUBLE),
-                k if k == Kind::Decimal as usize => named(xsd::DECIMAL),
-                _ => None,
-            });
+            let by_kind: [Option<Result<Term, ()>>; Kind::COUNT] =
+                std::array::from_fn(|k| match k {
+                    k if k == Kind::Iri as usize || k == Kind::Blank as usize => Some(Err(())),
+                    k if k == Kind::String as usize => named(xsd::STRING),
+                    k if k == Kind::Integer as usize => named(xsd::INTEGER),
+                    k if k == Kind::Boolean as usize => named(xsd::BOOLEAN),
+                    k if k == Kind::Double as usize => named(xsd::DOUBLE),
+                    k if k == Kind::Decimal as usize => named(xsd::DECIMAL),
+                    _ => None,
+                });
             Box::new(move |row| {
                 if let Some(id) = column.map(|c| row[c]).filter(|id| *id != TermId(0))
                     && let Some(known) = &by_kind[id.kind() as usize]

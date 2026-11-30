@@ -29,6 +29,8 @@ mod access;
 mod access_history;
 mod access_review;
 mod admin;
+#[doc(hidden)]
+pub use admin::store_info_json;
 mod archive;
 mod area;
 #[cfg(feature = "enterprise")]
@@ -1969,7 +1971,7 @@ fn send_reply(
         // Headers a page on that origin may read (#223: the JavaScript client's `incomplete`).
         headers.extend(header(
             "Access-Control-Expose-Headers",
-            "X-Result-Incomplete, X-Cache, X-Truncated, Server",
+            "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations",
         ));
         if *request.method() == Method::Options {
             headers.extend(header(

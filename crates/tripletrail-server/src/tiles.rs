@@ -463,6 +463,14 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
         out.failed
             .extend(crate::ogc::count_features(state, entry, timeout));
     }
+    // The search's class counts, the Records page's and the search builder's (#577).
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    if !left.is_zero() {
+        let timeout = limit.map_or(left, |t| t.min(left));
+        if let Err(e) = crate::rest::search::count_classes(state, entry, timeout) {
+            out.failed.push(format!("class counts: {e}"));
+        }
+    }
     // Then each named graph's facets, as `graph=` asks for them (#478), when the dataset has
     // few graphs: kept as the unfiltered counts are, until the next write. Counting them on
     // request took 4 to 9 s for the 31 collections of one of RINF's countries.
@@ -1027,24 +1035,60 @@ pub(crate) fn route(
     // index whose ways lead to one of the class (most z15 tiles of RINF: 2 to 6 of 31 layers
     // hold a feature).
     let near = tile_rect(z, x, y);
-    let mut candidates: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut found: HashMap<&str, (Arc<crate::facet_index::Index>, Vec<u32>)> = HashMap::new();
     let (empty, missing): (Vec<&Collection>, Vec<&Collection>) =
         missing.into_iter().partition(|c| {
-            let Some(found) = version.and_then(|v| {
+            let Some((index, positions)) = version.and_then(|v| {
                 let index = crate::facet_index::of(entry, view, v, &c.id)?;
-                let near = index.near(&near, MAX_FEATURES)?;
-                Some(near.into_iter().map(|i| index.name(i)).collect::<Vec<_>>())
+                let positions = index.near(&near, MAX_FEATURES)?;
+                Some((index, positions))
             }) else {
                 return false;
             };
-            let none = found.is_empty();
-            candidates.insert(&c.id, found);
+            let none = positions.is_empty();
+            found.insert(&c.id, (index, positions));
             none
         });
-    let made: Layers = empty
+    // An unfiltered layer is drawn from the geometries its facet index holds (#599), with
+    // no query; a filtered or coloured one, or one whose index holds no geometries (one
+    // outside CRS84), is read with its query, for the features near the tile.
+    let (from_index, missing): (Vec<&Collection>, Vec<&Collection>) =
+        missing.into_iter().partition(|c| {
+            found.get(c.id.as_str()).is_some_and(|(i, _)| {
+                i.draws() && filters.get(c.id.as_str()).is_none_or(|f| f.answered_by(i))
+            })
+        });
+    let candidates: HashMap<&str, Vec<String>> = found
+        .iter()
+        .filter(|(id, _)| missing.iter().any(|c| c.id == **id))
+        .map(|(id, (index, positions))| (*id, positions.iter().map(|i| index.name(*i)).collect()))
+        .collect();
+    let mut made: Layers = empty
         .iter()
         .map(|c| (c.id.clone(), encode_tile(&c.id, EXTENT, &[])))
         .collect();
+    for c in &from_index {
+        let (index, positions) = &found[c.id.as_str()];
+        let filter = filters.get(c.id.as_str());
+        if let Some(tile) = index_tile(c, index, positions, filter, z, x, y)? {
+            made.push((c.id.clone(), tile));
+        }
+    }
+    // A layer whose window test could not be made is read with its query.
+    let (from_index, read): (Vec<&Collection>, Vec<&Collection>) = from_index
+        .into_iter()
+        .partition(|c| made.iter().any(|(id, _)| *id == c.id));
+    let candidates: HashMap<&str, Vec<String>> = candidates
+        .into_iter()
+        .chain(read.iter().map(|c| {
+            let (index, positions) = &found[c.id.as_str()];
+            (
+                c.id.as_str(),
+                positions.iter().map(|i| index.name(*i)).collect(),
+            )
+        }))
+        .collect();
+    let missing: Vec<&Collection> = missing.into_iter().chain(read).collect();
     let made = made.into_iter().chain(make_tiles(
         entry,
         &missing,
@@ -1056,7 +1100,7 @@ pub(crate) fn route(
         timeout,
         view,
     )?);
-    let missing: Vec<&Collection> = empty.into_iter().chain(missing).collect();
+    let missing: Vec<&Collection> = empty.into_iter().chain(from_index).chain(missing).collect();
     for (id, tile) in made {
         let tile = Arc::new(tile);
         if let Some(collection) = missing.iter().find(|c| c.id == id)
@@ -1449,6 +1493,113 @@ struct Filter {
     /// Whether a computed facet (`tts:select`) is among the filters or is the colour: queries
     /// that read it get at most [`COMPUTED_TIMEOUT`], as the facet's own counts do.
     computed: bool,
+    /// The facet filters as tests on a feature's values in the facet index (#600), which a
+    /// tile then tests without a query: None when one cannot be (a text facet, a range of
+    /// dates, a filter of the scope: graph, area, other layers).
+    tests: Option<Vec<Test>>,
+}
+
+impl Filter {
+    /// Whether a tile can test it and read its colour and `prop.` values in `index` (#600):
+    /// each facet it tests or carries was read there.
+    fn answered_by(&self, index: &crate::facet_index::Index) -> bool {
+        self.tests
+            .as_ref()
+            .is_some_and(|t| t.iter().all(|t| index.has_column(t.key())))
+            && self.color_key.as_ref().is_none_or(|k| index.has_column(k))
+            && self.props.iter().all(|(k, _, _)| index.has_column(k))
+    }
+}
+
+/// One facet filter of a [`Filter`], on the values of the facet `key` (#600).
+enum Test {
+    /// A value whose text is one of these, or (`missing`) no value at all.
+    Values {
+        key: String,
+        texts: HashSet<String>,
+        missing: bool,
+    },
+    /// A number from `min` to `max`, or (`missing`) no value at all.
+    Range {
+        key: String,
+        min: Option<f64>,
+        max: Option<f64>,
+        missing: bool,
+    },
+    /// No value at all.
+    Missing { key: String },
+}
+
+impl Test {
+    fn key(&self) -> &str {
+        match self {
+            Test::Values { key, .. } | Test::Range { key, .. } | Test::Missing { key } => key,
+        }
+    }
+
+    /// Whether a feature with `values` (its bound values of the facet) passes, as the SPARQL
+    /// of [`facet_filter`] tests it.
+    fn passes(&self, values: &[&Term]) -> bool {
+        let text = |t: &Term| match t {
+            Term::NamedNode(n) => Some(n.as_str().to_owned()),
+            Term::Literal(l) => Some(l.value().to_owned()),
+            _ => None,
+        };
+        match self {
+            Test::Missing { .. } => values.is_empty(),
+            Test::Values { texts, missing, .. } => {
+                (*missing && values.is_empty())
+                    || values
+                        .iter()
+                        .any(|v| text(v).is_some_and(|t| texts.contains(&t)))
+            }
+            Test::Range {
+                min, max, missing, ..
+            } => {
+                (*missing && values.is_empty())
+                    || values.iter().any(|v| {
+                        number(v).is_some_and(|n| {
+                            min.is_none_or(|m| n >= m) && max.is_none_or(|m| n <= m)
+                        })
+                    })
+            }
+        }
+    }
+}
+
+/// The number a literal of an XSD numeric datatype holds, as `isNumeric` takes it.
+fn number(t: &Term) -> Option<f64> {
+    use oxsdatatypes::{Decimal, Double, Float, Integer};
+    const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
+    let Term::Literal(l) = t else {
+        return None;
+    };
+    let text = l.value();
+    // As the evaluator reads a literal (`isNumeric`): a lexical form its datatype does not
+    // parse is no number.
+    match l.datatype().as_str().strip_prefix(XSD)? {
+        "float" => Some(f64::from(Double::from(text.parse::<Float>().ok()?))),
+        "double" => Some(f64::from(text.parse::<Double>().ok()?)),
+        "decimal" => {
+            // Decimals of more than 18 fraction digits are rounded, not refused.
+            let valid = text.parse::<Decimal>().is_ok()
+                || text.split_once('.').is_some_and(|(head, fraction)| {
+                    fraction
+                        .split_at_checked(18)
+                        .is_some_and(|(kept, dropped)| {
+                            dropped.bytes().all(|c| c.is_ascii_digit())
+                                && format!("{head}.{kept}").parse::<Decimal>().is_ok()
+                        })
+                });
+            valid.then(|| text.parse().ok()).flatten()
+        }
+        "integer" | "nonPositiveInteger" | "negativeInteger" | "long" | "int" | "short"
+        | "byte" | "nonNegativeInteger" | "unsignedLong" | "unsignedInt" | "unsignedShort"
+        | "unsignedByte" | "positiveInteger" => {
+            Some(f64::from(Double::from(text.parse::<Integer>().ok()?)))
+        }
+        _ => None,
+    }
 }
 
 /// The facet filters of `collection` in `params`: `{id}.{key}=value`, and `{key}=value` too
@@ -1475,10 +1626,38 @@ fn facet_filter(
     };
     let mut sparql = scope.sparql.clone();
     let mut computed = false;
+    let mut tests: Option<Vec<Test>> = scope.sparql.is_empty().then(Vec::new);
     for (i, facet) in collection.facets.iter().enumerate() {
         if except == Some(facet.key.as_str()) {
             continue;
         }
+        // `{key}.missing=true` (#591): the features without a value of it, alone or beside
+        // the values or bounds chosen.
+        let missing = if facet.text {
+            false
+        } else {
+            let dotted = format!("{}.{}.missing", collection.id, facet.key);
+            let bare_name = format!("{}.missing", facet.key);
+            match params
+                .0
+                .iter()
+                .find(|(k, _)| *k == dotted || (bare && *k == bare_name))
+            {
+                None => false,
+                Some((_, v)) if v == "true" => true,
+                Some((_, v)) => {
+                    return Err(HttpError::bad_request(format!(
+                        "{bare_name}: {v} is not true"
+                    )));
+                }
+            }
+        };
+        let absent = || {
+            format!(
+                "NOT EXISTS {{{} FILTER(BOUND(?facet{i}m)) }}",
+                facet.bind("?f", &format!("?facet{i}m"))
+            )
+        };
         if facet.range {
             let bound = |end: &str| -> Result<Option<String>, HttpError> {
                 let dotted = format!("{}.{}.{end}", collection.id, facet.key);
@@ -1498,26 +1677,60 @@ fn facet_filter(
             };
             let (min, max) = (bound("min")?, bound("max")?);
             if min.is_none() && max.is_none() {
+                if missing {
+                    if let Some(t) = tests.as_mut() {
+                        t.push(Test::Missing {
+                            key: facet.key.clone(),
+                        });
+                    }
+                    sparql.push_str(&format!(" FILTER {}", absent()));
+                    computed |= facet.select.is_some();
+                    sign(format!("{}.missing", facet.key));
+                }
                 continue;
             }
-            let mut tests = Vec::new();
+            // A number's bound is its text as Rust prints an f64; a date's is quoted.
+            let as_number = |b: &Option<String>| match b {
+                None => Some(None),
+                Some(b) => b.parse::<f64>().ok().map(Some),
+            };
+            match (tests.as_mut(), as_number(&min), as_number(&max)) {
+                (Some(t), Some(lo), Some(hi)) => t.push(Test::Range {
+                    key: facet.key.clone(),
+                    min: lo,
+                    max: hi,
+                    missing,
+                }),
+                _ => tests = None,
+            }
+            let mut conditions = Vec::new();
             if let Some(min) = &min {
-                tests.push(format!("?facet{i} >= {min}"));
+                conditions.push(format!("?facet{i} >= {min}"));
             }
             if let Some(max) = &max {
-                tests.push(format!("?facet{i} <= {max}"));
+                conditions.push(format!("?facet{i} <= {max}"));
             }
-            sparql.push_str(&format!(
-                "{} FILTER({})",
-                facet.bind("?f", &format!("?facet{i}")),
-                tests.join(" && ")
-            ));
+            if missing {
+                sparql.push_str(&format!(
+                    " FILTER(EXISTS {{{} FILTER({}) }} || {})",
+                    facet.bind("?f", &format!("?facet{i}")),
+                    conditions.join(" && "),
+                    absent()
+                ));
+            } else {
+                sparql.push_str(&format!(
+                    "{} FILTER({})",
+                    facet.bind("?f", &format!("?facet{i}")),
+                    conditions.join(" && ")
+                ));
+            }
             computed |= facet.select.is_some();
             sign(format!(
-                "{}={}..{}",
+                "{}={}..{}{}",
                 facet.key,
                 min.unwrap_or_default(),
-                max.unwrap_or_default()
+                max.unwrap_or_default(),
+                if missing { ",missing" } else { "" }
             ));
             continue;
         }
@@ -1533,6 +1746,7 @@ fn facet_filter(
                 continue;
             };
             let needle = crate::json_string(&needle.trim().to_lowercase());
+            tests = None;
             sparql.push_str(&format!(
                 " FILTER EXISTS {{{} FILTER(CONTAINS(LCASE(STR(?facet{i})), {needle})) }}",
                 facet.bind("?f", &format!("?facet{i}"))
@@ -1551,6 +1765,16 @@ fn facet_filter(
             .map(|(_, v)| v.as_str())
             .collect();
         if values.is_empty() {
+            if missing {
+                if let Some(t) = tests.as_mut() {
+                    t.push(Test::Missing {
+                        key: facet.key.clone(),
+                    });
+                }
+                sparql.push_str(&format!(" FILTER {}", absent()));
+                computed |= facet.select.is_some();
+                sign(format!("{}.missing", facet.key));
+            }
             continue;
         }
         values.sort_unstable();
@@ -1561,17 +1785,39 @@ fn facet_filter(
                 facet.key
             )));
         }
+        if let Some(t) = tests.as_mut() {
+            t.push(Test::Values {
+                key: facet.key.clone(),
+                texts: values.iter().map(|v| (*v).to_owned()).collect(),
+                missing,
+            });
+        }
         let texts: Vec<String> = values.iter().map(|v| crate::json_string(v)).collect();
-        sparql.push_str(&format!(
-            "{} FILTER(STR(?facet{i}) IN ({}))",
-            facet.bind("?f", &format!("?facet{i}")),
-            texts.join(", ")
-        ));
+        if missing {
+            sparql.push_str(&format!(
+                " FILTER(EXISTS {{{} FILTER(STR(?facet{i}) IN ({})) }} || {})",
+                facet.bind("?f", &format!("?facet{i}")),
+                texts.join(", "),
+                absent()
+            ));
+        } else {
+            sparql.push_str(&format!(
+                "{} FILTER(STR(?facet{i}) IN ({}))",
+                facet.bind("?f", &format!("?facet{i}")),
+                texts.join(", ")
+            ));
+        }
         computed |= facet.select.is_some();
-        sign(format!("{}={}", facet.key, texts.join(",")));
+        sign(format!(
+            "{}={}{}",
+            facet.key,
+            texts.join(","),
+            if missing { ",missing" } else { "" }
+        ));
     }
     out.sparql = sparql;
     out.computed = computed;
+    out.tests = tests;
     if except.is_none() {
         let dotted = format!("color.{}", collection.id);
         let key = params
@@ -2202,15 +2448,64 @@ fn indexed_facet(
     None
 }
 
-/// `GET /{ds}/tiles/facets/{collection}`: the features of the collection that the facet
-/// filters in `params` keep, and per `tts:Facet-Values` facet its most frequent values with
-/// how many of those features have each, under the filters of the other facets (so a facet
-/// shows what choosing another of its values would give). A computed facet (`tts:select`)
-/// gets at most [`COMPUTED_TIMEOUT`], and its failure is remembered for the data version
-/// (`version`, None for a preview or while collections are made again): the map asks again
-/// on every filter change, and would otherwise wait the whole time again each time.
-/// `warming`: called by [`warm`], whose counts under a graph filter alone are kept for the
-/// data version (#478); a request's are not.
+/// The index a facets answer was counted in, and the positions of the features its filters
+/// keep (#591).
+type Kept = (Arc<crate::facet_index::Index>, Vec<u32>);
+
+/// What `measure=` and `missing=true` add to the facets (#591, decision record 0010).
+#[derive(Clone, Copy, PartialEq)]
+struct Measure {
+    /// `missing=true`: each facet's `missing`, the features without a value of it.
+    missing: bool,
+    /// `measure=length`: `km` beside every count, the length of the features' lines.
+    length: bool,
+}
+
+/// The measures `measure=` takes, a comma-separated list of them.
+const MEASURES: [&str; 1] = ["length"];
+
+fn measure_of(params: &Params) -> Result<Option<Measure>, HttpError> {
+    let mut out = Measure {
+        missing: false,
+        length: false,
+    };
+    if let Some(list) = params.get("measure") {
+        for m in list.split(',').map(str::trim) {
+            match m {
+                "length" => out.length = true,
+                other => {
+                    return Err(HttpError::bad_request(format!(
+                        "measure: {other} is none of {}",
+                        MEASURES.join(", ")
+                    )));
+                }
+            }
+        }
+    }
+    match params.get("missing") {
+        None => {}
+        Some("true") => out.missing = true,
+        Some(other) => {
+            return Err(HttpError::bad_request(format!(
+                "missing: {other} is not true"
+            )));
+        }
+    }
+    Ok((out.missing || out.length).then_some(out))
+}
+
+/// Kilometres from metres, to the metre.
+fn km(metres: f64) -> serde_json::Value {
+    serde_json::json!(metres.round() / 1000.0)
+}
+
+/// The facets of [`counted_facets`], and with `missing=true` (#591) each facet's `missing` (the
+/// features its own filters keep that have no value of it, `{key}.missing=true`) and, with
+/// `measure=length`, `km` beside each value's count, the missing count and the answer's
+/// `features`: the geodesic length of the lines of those features' drawn geometries, which
+/// the collection's facet index holds; one the warm-up has not made yet is made then. Without
+/// one (for geometries outside CRS84, a preview, or while the collections are made again
+/// after a write) each `km` is null, and `missing` is counted by a query.
 #[allow(clippy::too_many_arguments)]
 fn facet_counts(
     entry: &Entry,
@@ -2222,6 +2517,356 @@ fn facet_counts(
     version: Option<crate::ogc::DataVersion>,
     stale_for: Option<crate::ogc::DataVersion>,
     warming: bool,
+) -> Result<serde_json::Value, HttpError> {
+    let measure = measure_of(params)?;
+    let mut used = None;
+    let mut answer = counted_facets(
+        entry, collection, layers, params, timeout, view, version, stale_for, warming, &mut used,
+    )?;
+    if let Some(measure) = measure {
+        measure_facets(
+            &mut answer,
+            measure,
+            used,
+            entry,
+            collection,
+            layers,
+            params,
+            timeout,
+            view,
+            version,
+            stale_for,
+        )?;
+    }
+    Ok(answer)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measure_facets(
+    answer: &mut serde_json::Value,
+    measure: Measure,
+    used: Option<Kept>,
+    entry: &Entry,
+    collection: &Collection,
+    layers: &[Collection],
+    params: &Params,
+    timeout: Option<Duration>,
+    view: &View,
+    version: Option<crate::ogc::DataVersion>,
+    stale_for: Option<crate::ogc::DataVersion>,
+) -> Result<(), HttpError> {
+    let members = collection.members("?f");
+    let scope = scope_filter(entry, view, collection, layers, None, params, true)?;
+    let all = facet_filter(collection, params, true, None, &scope)?;
+    // Unfiltered (or under a graph alone), as the counts themselves are kept: kept for the
+    // data version. Measuring RINF's 289,389 running tracks takes about 0.2 s.
+    let kept_as = version
+        .filter(|_| {
+            answer["stale"] != true
+                && scope.graphs_only
+                && all.signature == scope.signature
+                && all.color_key.is_none()
+                && params.get("bins").is_none()
+        })
+        .map(|v| {
+            (
+                entry.id,
+                view.fingerprint(),
+                v,
+                format!(
+                    "{}\n{}\n{}",
+                    collection.id,
+                    scope.signature,
+                    u8::from(measure.missing) + 2 * u8::from(measure.length)
+                ),
+            )
+        });
+    if let Some(key) = &kept_as
+        && let Some(kept) = MEASURED.lock().unwrap_or_else(|e| e.into_inner()).get(key)
+    {
+        *answer = kept.clone();
+        return Ok(());
+    }
+    let result = measure_answer(
+        answer, measure, used, entry, collection, params, timeout, view, version, stale_for,
+        &members, &scope, &all,
+    );
+    if result.is_ok()
+        && let Some(key) = kept_as
+    {
+        let mut kept = MEASURED.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|k, _| k.0 != key.0 || k.2 == key.2);
+        if kept.len() >= UNFILTERED_KEPT {
+            kept.clear();
+        }
+        kept.insert(key, answer.clone());
+    }
+    result
+}
+
+/// The measures of [`measure_facets`], added to `answer`.
+#[allow(clippy::too_many_arguments)]
+fn measure_answer(
+    answer: &mut serde_json::Value,
+    measure: Measure,
+    used: Option<Kept>,
+    entry: &Entry,
+    collection: &Collection,
+    params: &Params,
+    timeout: Option<Duration>,
+    view: &View,
+    version: Option<crate::ogc::DataVersion>,
+    stale_for: Option<crate::ogc::DataVersion>,
+    members: &str,
+    scope: &Scope,
+    all: &Filter,
+) -> Result<(), HttpError> {
+    use serde_json::json;
+    // The index the counts were taken from, as `counted_facets` finds it.
+    let index = version
+        .and_then(|v| crate::facet_index::of(entry, view, v, &collection.id))
+        .or_else(|| {
+            let now = stale_for?;
+            crate::facet_index::of(entry, view, now, &collection.id)
+                .or_else(|| {
+                    crate::facet_index::before(entry, view, now, &collection.id).map(|(_, i)| i)
+                })
+                .filter(|i| i.covers(collection))
+        })
+        .or_else(|| {
+            // Not made yet (the warm-up has not come to it): made now, and kept for the
+            // warm-up and the next requests, as the warm-up makes it.
+            let version = version?;
+            let deadline = std::time::Instant::now() + timeout.unwrap_or(Duration::from_secs(60));
+            let left = || {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                (!left.is_zero()).then_some(left)
+            };
+            let made = crate::facet_index::make(entry, collection, left, view).ok()?;
+            crate::facet_index::keep(entry, view, version, &collection.id, made);
+            crate::facet_index::of(entry, view, version, &collection.id)
+        })
+        .filter(|i| i.has_boxes());
+    let lengths = measure.length;
+    let Some(index) = index else {
+        // Counted by a query each, without lengths.
+        let drawn = format!(
+            " FILTER EXISTS {{ {} }}",
+            collection.geometry.pattern("?f", "?w")
+        );
+        let mut missing: Vec<Option<u64>> = Vec::new();
+        for facet in &collection.facets {
+            if facet.text {
+                missing.push(None);
+                continue;
+            }
+            if !measure.missing {
+                missing.push(Some(0));
+                continue;
+            }
+            let other = facet_filter(collection, params, true, Some(&facet.key), scope)?;
+            let rows = run(
+                entry,
+                &format!(
+                    "SELECT (COUNT(DISTINCT ?f) AS ?n) WHERE {{ {members}{}{drawn} FILTER NOT EXISTS {{{} FILTER(BOUND(?ttMissing)) }} }}",
+                    other.sparql,
+                    facet.bind("?f", "?ttMissing"),
+                ),
+                capped(timeout, facet.select.is_some() || other.computed),
+                view,
+            )?;
+            missing.push(Some(match rows.first().and_then(|r| r.first()) {
+                Some(Some(Term::Literal(l))) => l.value().parse().unwrap_or(0),
+                _ => 0,
+            }));
+        }
+        for (facet, missing) in collection.facets.iter().zip(missing) {
+            let Some(n) = missing else { continue };
+            let Some(out) = answer["facets"]
+                .as_array_mut()
+                .and_then(|fs| fs.iter_mut().find(|f| f["key"] == facet.key.as_str()))
+            else {
+                continue;
+            };
+            if out.get("error").is_some() {
+                continue;
+            }
+            if measure.missing {
+                out["missing"] = json!({ "count": n });
+            }
+            if lengths {
+                if measure.missing {
+                    out["missing"]["km"] = serde_json::Value::Null;
+                }
+                if let Some(values) = out.get_mut("values").and_then(|v| v.as_array_mut()) {
+                    for v in values {
+                        v["km"] = serde_json::Value::Null;
+                    }
+                }
+            }
+        }
+        if lengths {
+            answer["km"] = serde_json::Value::Null;
+        }
+        return Ok(());
+    };
+    // The drawn features a filter keeps, by position in the index.
+    let kept = |filter: &Filter| -> Result<Vec<u32>, HttpError> {
+        if filter.sparql.is_empty() {
+            return Ok(index.drawn_positions());
+        }
+        let mut only = String::new();
+        let mut sparql = filter.sparql.as_str();
+        if let Some((window, part)) = &scope.window
+            && filter.sparql.contains(part.as_str())
+            && let Some(met) = index.in_window(window)
+        {
+            if filter.sparql.len() == part.len() || met.is_empty() {
+                return Ok(met.into_iter().filter(|&i| index.is_drawn(i)).collect());
+            }
+            if met.len() <= KEPT_INDEXED_WINDOW {
+                let names: Vec<String> = met.iter().map(|&i| index.name(i)).collect();
+                only = format!("VALUES ?f {{ {} }} ", names.join(" "));
+                sparql = "";
+            }
+        }
+        let rest;
+        if sparql.is_empty() && !only.is_empty() {
+            rest = filter.sparql.replacen(
+                scope.window.as_ref().map_or("", |(_, p)| p.as_str()),
+                "",
+                1,
+            );
+            sparql = &rest;
+        }
+        let rows = run(
+            entry,
+            &format!("SELECT DISTINCT ?f WHERE {{ {only}{members}{sparql} }}"),
+            capped(timeout, filter.computed),
+            view,
+        )?;
+        let mut out = index.positions(rows.iter().filter_map(|r| match r.first() {
+            Some(Some(Term::NamedNode(n))) => Some(n.as_str()),
+            _ => None,
+        }));
+        out.retain(|&i| index.is_drawn(i));
+        Ok(out)
+    };
+    // Those `counted_facets` found already, in the same index, are not looked up again.
+    let kept_all = match used {
+        Some((from, mut positions)) if Arc::ptr_eq(&from, &index) => {
+            positions.retain(|&i| index.is_drawn(i));
+            positions
+        }
+        _ => kept(all)?,
+    };
+    if lengths {
+        answer["km"] = km(index.metres(&kept_all));
+    }
+    for facet in collection.facets.iter().filter(|f| !f.text) {
+        let Some(at) = answer["facets"].as_array().and_then(|fs| {
+            fs.iter()
+                .position(|f| f["key"] == facet.key.as_str() && f.get("error").is_none())
+        }) else {
+            continue;
+        };
+        let other = facet_filter(collection, params, true, Some(&facet.key), scope)?;
+        let own;
+        let positions = if other.signature == all.signature {
+            &kept_all
+        } else {
+            own = kept(&other)?;
+            &own
+        };
+        let out = &mut answer["facets"][at];
+        let Some(measured) = index.measured(&facet.key, positions) else {
+            // A computed facet the index could not read: its own query, and no lengths.
+            if lengths && let Some(values) = out.get_mut("values").and_then(|v| v.as_array_mut()) {
+                for v in values {
+                    v["km"] = serde_json::Value::Null;
+                }
+            }
+            if !measure.missing {
+                continue;
+            }
+            let rows = run(
+                entry,
+                &format!(
+                    "SELECT (COUNT(DISTINCT ?f) AS ?n) WHERE {{ {members}{} FILTER EXISTS {{ {} }} FILTER NOT EXISTS {{{} FILTER(BOUND(?ttMissing)) }} }}",
+                    other.sparql,
+                    collection.geometry.pattern("?f", "?w"),
+                    facet.bind("?f", "?ttMissing"),
+                ),
+                capped(timeout, facet.select.is_some() || other.computed),
+                view,
+            )?;
+            let n: u64 = match rows.first().and_then(|r| r.first()) {
+                Some(Some(Term::Literal(l))) => l.value().parse().unwrap_or(0),
+                _ => 0,
+            };
+            out["missing"] = json!({ "count": n });
+            if lengths {
+                out["missing"]["km"] = serde_json::Value::Null;
+            }
+            continue;
+        };
+        if measure.missing {
+            out["missing"] = json!({ "count": measured.missing.0 });
+            if lengths {
+                out["missing"]["km"] = km(measured.missing.1);
+            }
+        }
+        if lengths {
+            // By the value's text, as the answer lists it: only the values it lists.
+            let mut metres: HashMap<String, f64> = out
+                .get("values")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| Some((v["value"].as_str()?.to_owned(), 0.0)))
+                .collect();
+            for (term, (_, m)) in &measured.values {
+                let text = match term {
+                    Term::NamedNode(n) => n.as_str(),
+                    Term::Literal(l) => l.value(),
+                    _ => continue,
+                };
+                if let Some(at) = metres.get_mut(text) {
+                    *at += m;
+                }
+            }
+            if let Some(values) = out.get_mut("values").and_then(|v| v.as_array_mut()) {
+                for v in values {
+                    let m = v["value"].as_str().and_then(|t| metres.get(t)).copied();
+                    v["km"] = km(m.unwrap_or(0.0));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `GET /{ds}/tiles/facets/{collection}`: the features of the collection that the facet
+/// filters in `params` keep, and per `tts:Facet-Values` facet its most frequent values with
+/// how many of those features have each, under the filters of the other facets (so a facet
+/// shows what choosing another of its values would give). A computed facet (`tts:select`)
+/// gets at most [`COMPUTED_TIMEOUT`], and its failure is remembered for the data version
+/// (`version`, None for a preview or while collections are made again): the map asks again
+/// on every filter change, and would otherwise wait the whole time again each time.
+/// `warming`: called by [`warm`], whose counts under a graph filter alone are kept for the
+/// data version (#478); a request's are not.
+#[allow(clippy::too_many_arguments)]
+fn counted_facets(
+    entry: &Entry,
+    collection: &Collection,
+    layers: &[Collection],
+    params: &Params,
+    timeout: Option<Duration>,
+    view: &View,
+    version: Option<crate::ogc::DataVersion>,
+    stale_for: Option<crate::ogc::DataVersion>,
+    warming: bool,
+    used: &mut Option<Kept>,
 ) -> Result<serde_json::Value, HttpError> {
     use serde_json::json;
     let members = collection.members("?f");
@@ -2494,6 +3139,10 @@ fn facet_counts(
             .zip(all_kept.as_ref())
             .map(|(index, kept)| index.positions(kept.iter().map(String::as_str)))
     });
+    // For `measure=` (#591): the features the filters keep, in the index they were found in.
+    if let (Some(index), Some(positions)) = (&index, &positions) {
+        *used = Some((Arc::clone(index), positions.clone()));
+    }
     let features = match &all_kept {
         _ if all.sparql.is_empty() => drawable,
         Some(kept) => kept.len() as u64,
@@ -2988,19 +3637,30 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
                 out["unit"] = unit.into();
             }
         } else if facets.iter().all(|(_, f)| f["values"].is_array()) {
-            let mut values: Vec<(String, Value, u64)> = Vec::new();
+            // With `measure=length` (#591), each value's kilometres summed too: null when a
+            // collection has none.
+            let measured = facets.iter().any(|(_, f)| {
+                f["values"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|v| v.get("km").is_some())
+            });
+            let mut values: Vec<(String, Value, u64, Option<f64>)> = Vec::new();
             for (_, f) in facets {
                 for v in f["values"].as_array().into_iter().flatten() {
                     let value = v["value"].as_str().unwrap_or_default().to_owned();
                     let n = v["count"].as_u64().unwrap_or(0);
-                    match values.iter_mut().find(|(x, _, _)| *x == value) {
+                    let km = v["km"].as_f64();
+                    match values.iter_mut().find(|(x, _, _, _)| *x == value) {
                         Some(found) => {
                             found.2 += n;
+                            found.3 = found.3.zip(km).map(|(a, b)| a + b);
                             if found.1.is_null() {
                                 found.1 = v["label"].clone();
                             }
                         }
-                        None => values.push((value, v["label"].clone(), n)),
+                        None => values.push((value, v["label"].clone(), n, km)),
                     }
                 }
             }
@@ -3009,16 +3669,51 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
             values.truncate(FACET_VALUES);
             out["values"] = values
                 .into_iter()
-                .map(|(value, label, count)| json!({ "value": value, "label": label, "count": count }))
+                .map(|(value, label, count, km)| {
+                    let mut v = json!({ "value": value, "label": label, "count": count });
+                    if measured {
+                        v["km"] = km.map(|k| (k * 1000.0).round() / 1000.0).into();
+                    }
+                    v
+                })
                 .collect();
             out["more"] = more.into();
         } else {
             // Of different kinds in different collections: not summed.
             continue;
         }
+        // The features without a value (#591), summed when each collection counted them.
+        if facets.iter().all(|(_, f)| f["missing"].is_object()) {
+            out["missing"] = json!({
+                "count": facets
+                    .iter()
+                    .filter_map(|(_, f)| f["missing"]["count"].as_u64())
+                    .sum::<u64>(),
+            });
+            if facets.iter().any(|(_, f)| f["missing"].get("km").is_some()) {
+                out["missing"]["km"] = sum_km(facets.iter().map(|(_, f)| &f["missing"]["km"]));
+            }
+        }
         shared.push(out);
     }
-    json!({ "collections": each, "features": total, "unlocated": unlocated, "shared": shared })
+    let mut out =
+        json!({ "collections": each, "features": total, "unlocated": unlocated, "shared": shared });
+    if each.iter().any(|c| c.get("km").is_some()) {
+        out["km"] = sum_km(each.iter().map(|c| &c["km"]));
+    }
+    out
+}
+
+/// The sum of kilometres, to the metre; null when one is not a number (#591).
+fn sum_km<'a>(each: impl Iterator<Item = &'a serde_json::Value>) -> serde_json::Value {
+    let mut sum = 0.0;
+    for km in each {
+        match km.as_f64() {
+            Some(k) => sum += k,
+            None => return serde_json::Value::Null,
+        }
+    }
+    serde_json::json!((sum * 1000.0).round() / 1000.0)
 }
 
 /// The longest a computed facet's values are counted: on a large dataset its pattern can run
@@ -3037,6 +3732,9 @@ fn capped(timeout: Option<Duration>, computed: bool) -> Option<Duration> {
 const UNFILTERED_KEPT: usize = 4096;
 /// Dataset, grants' fingerprint, data version and collection.
 type UnfilteredKey = (u64, Option<u64>, crate::ogc::DataVersion, String);
+/// The unfiltered facets of each collection with `measure=` (#591), and whether with lengths.
+static MEASURED: LazyLock<Mutex<HashMap<UnfilteredKey, serde_json::Value>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 /// The unfiltered facet counts of each collection, for the data version they were counted on.
 static UNFILTERED: LazyLock<Mutex<HashMap<UnfilteredKey, serde_json::Value>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -3074,9 +3772,11 @@ type FailedKey = (u64, Option<u64>, crate::ogc::DataVersion, String);
 static FAILED: LazyLock<Mutex<HashMap<FailedKey, HttpError>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Zoom past which a map overzooms the tiles of the deepest zoom it fetches: 4096 units over a
-/// tile at zoom 18 are under 4 cm.
-const STYLE_MAX_ZOOM: u32 = 18;
+/// Zoom past which a map overzooms the tiles of the deepest zoom it fetches (#595): 4096 units
+/// over a tile at zoom 16 are 15 cm or less, half a pixel when the map shows zoom 18. Tiles from
+/// zoom 14 are not simplified, so zoom 17 and 18 tiles drew the same shapes on a finer grid,
+/// and each was a level of uncached requests more while a user zoomed in.
+const STYLE_MAX_ZOOM: u32 = 16;
 /// Colours of collections without an `tts:color`, in turn.
 const PALETTE: [&str; 12] = [
     "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#17becf",
@@ -3564,34 +4264,12 @@ fn group_tiles(
     view: &View,
 ) -> Result<Layers, HttpError> {
     let mut drawn = drawn_in_tile(entry, group, only, filter, z, x, y, timeout, view)?;
-    let (x1, y1, x2, y2) = bounds(z, x, y, 0.0);
-    let tile_bounds = Term::from(Literal::new_typed_literal(
-        format!("<{EPSG3857}> POLYGON(({x1} {y1}, {x2} {y1}, {x2} {y2}, {x1} {y2}, {x1} {y1}))"),
-        NamedNode::new_unchecked(WKT),
-    ));
-    let tile_bounds = parse_wkt_literal(&tile_bounds)
-        .ok_or_else(|| HttpError(500, "Could not build the tile's bounds".to_owned()))?;
-    // Detail finer than this many tile units is dropped; deep zooms keep all of it.
-    let tolerance = if z < SIMPLIFY_BELOW {
-        SIMPLIFY_UNITS
-    } else {
-        0.0
-    };
     let mut out = Vec::new();
     for collection in group {
-        let mut order = drawn.remove(collection.id.as_str()).unwrap_or_default();
+        let order = drawn.remove(collection.id.as_str()).unwrap_or_default();
         if order.len() > MAX_FEATURES {
             return Err(too_many(&collection.id, z, x, y));
         }
-        let low = z < LOW_ZOOM_BELOW && order.len() > CROWDED;
-        let (extent, buffer) = if low {
-            (LOW_EXTENT, BUFFER * LOW_EXTENT / EXTENT)
-        } else {
-            (EXTENT, BUFFER)
-        };
-        // By IRI, so a tile has the same bytes whatever order the query gave the rows in
-        // (which differs between stores and runs).
-        order.sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
         // The colouring facet's value of each feature, then those of the `prop.` facets.
         let names: Vec<&NamedNode> = order.iter().map(|(f, _)| f).collect();
         let colored = match color {
@@ -3605,75 +4283,222 @@ fn group_tiles(
                 feature_values(entry, &names, bind, *range, timeout, view)?,
             ));
         }
-        let mut features = Vec::with_capacity(order.len());
-        // At low zooms, the index in `features` of the feature at each position, so a later one
-        // there replaces it.
-        let mut at: HashMap<String, usize> = HashMap::new();
-        for (f, w) in &order {
-            let Some(geometry) = parse_wkt_literal(w) else {
-                continue;
-            };
-            let Some(geometry) = as_mvt_geom_simplified(
-                &geometry,
-                &tile_bounds,
-                f64::from(extent),
-                f64::from(buffer),
-                true,
-                tolerance,
-            ) else {
-                continue;
-            };
-            let replaces = if low {
-                // In whole tile units already: equal shapes are drawn on the same pixels.
-                let key = format!("{geometry:?}");
-                match at.get(&key) {
-                    Some(i) => Some(*i),
-                    None => {
-                        at.insert(key, features.len());
-                        None
+        let features = order
+            .iter()
+            .map(|(f, w)| {
+                let mut extra = Vec::new();
+                if let Some(value) = colored.get(f) {
+                    extra.push(("value", value.clone()));
+                }
+                for (key, values) in &propped {
+                    if let Some(value) = values.get(f) {
+                        extra.push((*key, value.clone()));
                     }
                 }
-            } else {
-                None
-            };
-            let mut properties = if low {
-                // No IRI: the feature's number instead (#261), which
-                // `/{ds}/tiles/iris/{collection}` turns back into it. Most of a generalised
-                // tile's bytes were IRIs; RINF Atlas sends a number too.
-                Vec::new()
-            } else {
-                vec![(
-                    "iri".to_owned(),
-                    Literal::new_simple_literal(f.as_str()).into(),
-                )]
-            };
-            if let Some(value) = colored.get(f) {
-                properties.push((
-                    "value".to_owned(),
-                    Literal::new_simple_literal(value).into(),
-                ));
-            }
-            for (key, values) in &propped {
-                if let Some(value) = values.get(f) {
-                    properties.push(((*key).to_owned(), Literal::new_simple_literal(value).into()));
+                Drawn {
+                    iri: f.as_str(),
+                    geometry: parse_wkt_literal(w),
+                    extra,
                 }
-            }
-            let feature = Feature {
-                geometry,
-                id: low.then(|| feature_number(f.as_str())),
-                properties,
-            };
-            match replaces {
-                Some(i) => features[i] = feature,
-                None => features.push(feature),
-            }
-        }
+            })
+            .collect();
         out.push((
             collection.id.clone(),
-            encode_tile(&collection.id, extent, &features),
+            encode_layer(&collection.id, features, z, x, y)?,
         ));
     }
     Ok(out)
+}
+
+/// The layer of `collection` drawn from its facet index (#599): the features at `positions`
+/// (those whose boxes meet the tile's window) with the geometry each draws there, as
+/// [`group_tiles`] encodes the rows of its query. None when a geometry's window test cannot
+/// be made: the layer is then read with the query.
+fn index_tile(
+    collection: &Collection,
+    index: &crate::facet_index::Index,
+    positions: &[u32],
+    filter: Option<&Filter>,
+    z: u32,
+    x: u32,
+    y: u32,
+) -> Result<Option<Vec<u8>>, HttpError> {
+    let window = tripletrail::geo::parse_wkt_literal_uncached(
+        &Literal::new_typed_literal(tile_window(z, x, y), NamedNode::new_unchecked(WKT)).into(),
+    )
+    .ok_or_else(|| HttpError(500, "Could not build the tile's window".to_owned()))?;
+    let mut features = Vec::with_capacity(positions.len());
+    let tests = filter.and_then(|f| f.tests.as_deref()).unwrap_or_default();
+    // The facets whose values the features carry: `value` from `color.`, then `prop.`'s.
+    let mut carried: Vec<(&str, &str, bool)> = Vec::new();
+    if let Some(f) = filter {
+        if let (Some(key), Some((_, range))) = (&f.color_key, &f.color) {
+            carried.push(("value", key.as_str(), *range));
+        }
+        for (key, _, range) in &f.props {
+            carried.push((key.as_str(), key.as_str(), *range));
+        }
+    }
+    'features: for &i in positions {
+        for test in tests {
+            let values = index.values_at(test.key(), i).unwrap_or_default();
+            if !test.passes(&values) {
+                continue 'features;
+            }
+        }
+        let g = match index.drawn_in(i, &window) {
+            Ok(Some(g)) => g,
+            Ok(None) => continue,
+            Err(()) => return Ok(None),
+        };
+        let mut extra = Vec::new();
+        for (name, key, range) in &carried {
+            let values = index.values_at(key, i).unwrap_or_default();
+            if let Some(value) = carried_value(&values, *range) {
+                extra.push((*name, value));
+            }
+        }
+        features.push(Drawn {
+            iri: index.iri(i),
+            geometry: Some(Arc::clone(g)),
+            extra,
+        });
+    }
+    encode_layer(&collection.id, features, z, x, y).map(Some)
+}
+
+/// The value a tile carries of a feature's `values` of a facet, as [`feature_values`] reads
+/// it (#600): a range facet's highest number (its text), a values facet's one text, or
+/// [`MIXED`] when it has several; None without one.
+fn carried_value(values: &[&Term], range: bool) -> Option<String> {
+    if range {
+        // `MAX` orders equal numbers by lexical form, then datatype (Jena's order, #517):
+        // of 140 and 140.0 it gives 140.0.
+        let mut best: Option<(f64, &str, &str)> = None;
+        for v in values {
+            if let (Some(n), Term::Literal(l)) = (number(v), v) {
+                let this = (n, l.value(), l.datatype().as_str());
+                if best.is_none_or(|b| n > b.0 || (n == b.0 && (this.1, this.2) > (b.1, b.2))) {
+                    best = Some(this);
+                }
+            }
+        }
+        return best.map(|(_, text, _)| text.to_owned());
+    }
+    let mut texts: Vec<&str> = values
+        .iter()
+        .filter_map(|v| match v {
+            Term::NamedNode(n) => Some(n.as_str()),
+            Term::Literal(l) => Some(l.value()),
+            _ => None,
+        })
+        .collect();
+    texts.sort_unstable();
+    texts.dedup();
+    match texts.as_slice() {
+        [] => None,
+        [one] => Some((*one).to_owned()),
+        _ => Some(MIXED.to_owned()),
+    }
+}
+
+/// A feature of a layer: its IRI, the geometry it draws (None when its WKT did not parse:
+/// left out), and the properties a filter adds (`value`, those of `prop.`).
+struct Drawn<'a> {
+    iri: &'a str,
+    geometry: Option<Arc<tripletrail::geo::Geom>>,
+    extra: Vec<(&'a str, String)>,
+}
+
+/// The layer `id` of tile `z`/`x`/`y` with `order`'s features.
+fn encode_layer(
+    id: &str,
+    mut order: Vec<Drawn<'_>>,
+    z: u32,
+    x: u32,
+    y: u32,
+) -> Result<Vec<u8>, HttpError> {
+    if order.len() > MAX_FEATURES {
+        return Err(too_many(id, z, x, y));
+    }
+    let (x1, y1, x2, y2) = bounds(z, x, y, 0.0);
+    let tile_bounds = Term::from(Literal::new_typed_literal(
+        format!("<{EPSG3857}> POLYGON(({x1} {y1}, {x2} {y1}, {x2} {y2}, {x1} {y2}, {x1} {y1}))"),
+        NamedNode::new_unchecked(WKT),
+    ));
+    let tile_bounds = parse_wkt_literal(&tile_bounds)
+        .ok_or_else(|| HttpError(500, "Could not build the tile's bounds".to_owned()))?;
+    // Detail finer than this many tile units is dropped; deep zooms keep all of it.
+    let tolerance = if z < SIMPLIFY_BELOW {
+        SIMPLIFY_UNITS
+    } else {
+        0.0
+    };
+    let low = z < LOW_ZOOM_BELOW && order.len() > CROWDED;
+    let (extent, buffer) = if low {
+        (LOW_EXTENT, BUFFER * LOW_EXTENT / EXTENT)
+    } else {
+        (EXTENT, BUFFER)
+    };
+    // By IRI, so a tile has the same bytes whatever order the query gave the rows in
+    // (which differs between stores and runs).
+    order.sort_unstable_by(|a, b| a.iri.cmp(b.iri));
+    let mut features = Vec::with_capacity(order.len());
+    // At low zooms, the index in `features` of the feature at each position, so a later one
+    // there replaces it.
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for f in &order {
+        let Some(geometry) = &f.geometry else {
+            continue;
+        };
+        let Some(geometry) = as_mvt_geom_simplified(
+            geometry,
+            &tile_bounds,
+            f64::from(extent),
+            f64::from(buffer),
+            true,
+            tolerance,
+        ) else {
+            continue;
+        };
+        let replaces = if low {
+            // In whole tile units already: equal shapes are drawn on the same pixels.
+            let key = format!("{geometry:?}");
+            match at.get(&key) {
+                Some(i) => Some(*i),
+                None => {
+                    at.insert(key, features.len());
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let mut properties = if low {
+            // No IRI: the feature's number instead (#261), which
+            // `/{ds}/tiles/iris/{collection}` turns back into it. Most of a generalised
+            // tile's bytes were IRIs; RINF Atlas sends a number too.
+            Vec::new()
+        } else {
+            vec![("iri".to_owned(), Literal::new_simple_literal(f.iri).into())]
+        };
+        for (key, value) in &f.extra {
+            properties.push((
+                (*key).to_owned(),
+                Literal::new_simple_literal(value.as_str()).into(),
+            ));
+        }
+        let feature = Feature {
+            geometry,
+            id: low.then(|| feature_number(f.iri)),
+            properties,
+        };
+        match replaces {
+            Some(i) => features[i] = feature,
+            None => features.push(feature),
+        }
+    }
+    Ok(encode_tile(id, extent, &features))
 }
 
 /// The features each collection of `group` draws in tile `z`/`x`/`y`, with the geometry
@@ -3731,34 +4556,28 @@ pub(crate) fn drawn_in_tile(
     let rows = if values.is_empty() {
         Vec::new()
     } else {
-        let pattern = ways.ranked("?f", "?w", &intersects, "?r");
-        // Else the features named or the window first, so the spatial index picks the
-        // candidates, and the classes a check on each: read first, RINF's 289,000 running
-        // tracks took 0.9 s of a z12 tile whose window holds 200 of them (#558).
-        let query = if class_first {
-            let classes_first = if values.len() == 1 {
-                format!("?f a {0} . BIND({0} AS ?c)", values[0])
-            } else {
-                format!("VALUES ?c {{ {} }} ?f a ?c .", values.join(" "))
-            };
-            format!(
-                "SELECT ?c ?f ?w ?r WHERE {{ {classes_first} {pattern}{filter} }} LIMIT {}",
-                limit + 1
-            )
+        // Few instances: the classes first (#558). Else the features named or the window
+        // first, so the spatial index picks the candidates, and the classes a check on each:
+        // read first, RINF's 289,000 running tracks took 0.9 s of a z12 tile whose window
+        // holds 200 of them (#558). One class of few instances, or uncounted (a store without
+        // a generation), is bound: `FILTER(?c IN (…))` took 0.69 s instead of 0.09 s on 435
+        // hot axle box detectors near Paris at z9. A large one is a filter.
+        let check = if class_first && values.len() > 1 {
+            format!("VALUES ?c {{ {} }} ?f a ?c .", values.join(" "))
+        } else if few && values.len() == 1 {
+            format!("?f a {0} . BIND({0} AS ?c)", values[0])
         } else {
-            // One class of few instances, or uncounted (a store without a generation), is
-            // bound: `FILTER(?c IN (…))` took 0.69 s instead of 0.09 s on 435 hot axle box
-            // detectors near Paris at z9. A large one is a filter, or the class is read whole.
-            let check = if few && values.len() == 1 {
-                format!("?f a {0} . BIND({0} AS ?c)", values[0])
-            } else {
-                format!("?f a ?c . FILTER(?c IN ({}))", values.join(", "))
-            };
-            format!(
-                "SELECT ?c ?f ?w ?r WHERE {{ {only}{pattern} {check}{filter} }} LIMIT {}",
-                limit + 1
-            )
+            format!("?f a ?c . FILTER(?c IN ({}))", values.join(", "))
         };
+        // The classes inside each alternative of the geometry's path, beside its window: outside
+        // the alternatives' union, the union was read whole before the join, every geometry
+        // in the window of every class (#603: a z3 tile of RINF's sections of line read
+        // 378,000 rows for 44,000, in 3.4 s and 500 MB instead of 0.6 s and none).
+        let pattern = ways.ranked("?f", "?w", &format!("{intersects} {check}"), "?r");
+        let query = format!(
+            "SELECT ?c ?f ?w ?r WHERE {{ {only}{pattern}{filter} }} LIMIT {}",
+            limit + 1
+        );
         run(entry, &query, timeout, view)?
     };
     if rows.len() > limit {
@@ -4221,6 +5040,337 @@ mod tests {
         let warmed = warm(&state, &entry, Duration::from_secs(60)).unwrap();
         assert!(warmed.updated > 0, "brought up to date");
         check(&state, &entry, (1, 4.6));
+    }
+
+    /// An unfiltered tile of a warmed dataset is drawn from the facet index with no query
+    /// (#599), and has the bytes its query gave; a feature with two lines on the same
+    /// alternative (t5, on two sections) is drawn in the tiles of each, with the one there.
+    #[test]
+    fn an_unfiltered_tile_is_drawn_from_the_index_with_no_query() {
+        use std::sync::atomic::Ordering;
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-from-index");
+        let line = |x: f64, n: usize| {
+            let points: Vec<String> = (0..n)
+                .map(|i| format!("{} {}", x + i as f64 * 0.01, 50.0 + i as f64 * 0.01))
+                .collect();
+            format!("\"LINESTRING({})\"^^geo:wktLiteral", points.join(", "))
+        };
+        let ttl = format!(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             ex:sec1 ex:own [ geo:asWKT {sec1} ] .\n\
+             ex:sec2 ex:own [ geo:asWKT {sec2} ] .\n\
+             ex:t1 a ex:Track ; ex:own [ geo:asWKT {t1} ] ; ex:partOf ex:sec1 .\n\
+             ex:t2 a ex:Track ; ex:partOf ex:sec2 .\n\
+             ex:t3 a ex:Track ; ex:own [ geo:asWKT {t3a} ], [ geo:asWKT {t3b} ] .\n\
+             ex:t4 a ex:Track ; ex:own [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .\n\
+             ex:t5 a ex:Track ; ex:partOf ex:sec1, ex:sec2 .\n\
+             ex:t6 a ex:Track ; ex:own [ geo:asWKT \"POINT(4.32 50.3)\"^^geo:wktLiteral ] ; ex:partOf ex:sec1 .\n\
+             ex:s1 a ex:Site ; ex:own [ geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(149000 170000)\"^^geo:wktLiteral ] .\n",
+            sec1 = line(4.0, 2),
+            sec2 = line(4.1, 5),
+            t1 = line(4.2, 2),
+            t3a = line(4.3, 2),
+            t3b = line(4.3, 3),
+        );
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let shapes = "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map .\n\
+             <urn:my:track> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ;\n\
+               tts:geometry [ sh:path [ sh:alternativePath ( ( ex:own geo:asWKT ) ( ex:partOf ex:own geo:asWKT ) ) ] ] .\n\
+             <urn:my:site> a sh:NodeShape ; sh:targetClass ex:Site ; tts:key \"site\" ;\n\
+               tts:geometry [ sh:path ( ex:own geo:asWKT ) ] .\n";
+        let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(shapes)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        // The tiles of each vertex, at several zooms.
+        let tile_of = |lon: f64, lat: f64, z: u32| {
+            let n = f64::from(1u32 << z);
+            let x = ((lon + 180.0) / 360.0 * n).floor() as u32;
+            let r = lat.to_radians();
+            let y = ((1.0 - (r.tan() + 1.0 / r.cos()).ln() / std::f64::consts::PI) / 2.0 * n)
+                .floor() as u32;
+            (z, x, y)
+        };
+        let mut tiles: Vec<(u32, u32, u32)> = Vec::new();
+        for (lon, lat) in [
+            (4.0, 50.0),
+            (4.1, 50.0),
+            (4.14, 50.04),
+            (4.2, 50.0),
+            (4.3, 50.0),
+            (4.32, 50.3),
+            (4.5, 50.5),
+        ] {
+            for z in [0, 5, 9, 12, 15] {
+                tiles.push(tile_of(lon, lat, z));
+            }
+        }
+        tiles.sort_unstable();
+        tiles.dedup();
+        let get = |path: &str| {
+            let r = ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap();
+            let mut body = Vec::new();
+            std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
+            body
+        };
+        let queries = || entry.stats.own_queries.load(Ordering::Relaxed);
+        // Before the warm-up has made the index, a tile is read with its query.
+        let (z, x, y) = tiles[tiles.len() - 1];
+        let before = queries();
+        let early = get(&format!("track/{z}/{x}/{y}.mvt"));
+        assert!(queries() > before, "no index yet: the query");
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        // No warm-up in the background while the queries are counted.
+        let _slot = warm_slot(entry.id).expect("no warm-up runs");
+        let (collections, version) =
+            crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        let version = version.expect("a data version");
+        let view = View::default();
+        let track = collections.iter().find(|c| c.id == "track").unwrap();
+        let index = crate::facet_index::of(&entry, &view, version, "track").unwrap();
+        assert!(index.draws());
+        let mut sec1_only = false;
+        for &(z, x, y) in &tiles {
+            let positions = index.near(&tile_rect(z, x, y), MAX_FEATURES).unwrap();
+            let drawn = index_tile(track, &index, &positions, None, z, x, y)
+                .unwrap()
+                .expect("a window test");
+            let queried = group_tiles(&entry, &[track], None, "", None, &[], z, x, y, None, &view)
+                .unwrap()
+                .remove(0)
+                .1;
+            assert_eq!(drawn, queried, "track {z}/{x}/{y}");
+            if (z, x, y) == tiles[tiles.len() - 1] {
+                assert_eq!(drawn, early, "the same bytes before the index");
+            }
+            let holds = |f: &str| drawn.windows(f.len()).any(|w| w == f.as_bytes());
+            // The tile of sec1's line, without sec2's: t5 is drawn there too, with sec1's line.
+            if (z, x, y) == tile_of(4.0, 50.0, 12) {
+                assert!(!holds("example.com/t2"), "sec2 is not in {z}/{x}/{y}");
+                assert!(holds("example.com/t5"), "t5 in {z}/{x}/{y}");
+                sec1_only = true;
+            }
+        }
+        assert!(sec1_only, "a tile of sec1 alone");
+        // Unfiltered tiles over HTTP run no query.
+        let before = queries();
+        for &(z, x, y) in &tiles {
+            get(&format!("all/{z}/{x}/{y}.mvt?collection=track"));
+        }
+        assert_eq!(queries(), before, "an unfiltered tile ran a query");
+        // A collection whose geometry is outside CRS84 has no table: its query.
+        let site = crate::facet_index::of(&entry, &view, version, "site").unwrap();
+        assert!(!site.draws());
+        get("site/0/0/0.mvt");
+        let after = queries();
+        assert!(after > before, "site: the query");
+        // A limited caller has no index of its own: the query (leaks.rs checks its tiles).
+        let limited = View {
+            graphs: Some(Default::default()),
+            rows: None,
+        };
+        assert!(crate::facet_index::of(&entry, &limited, version, "track").is_none());
+    }
+
+    /// A filtered, coloured or `prop.` tile of a warmed dataset is drawn from the facet index
+    /// with no query (#600), with the bytes its query gave; a text filter keeps the query.
+    #[test]
+    fn a_filtered_or_coloured_tile_is_drawn_from_the_index_with_no_query() {
+        use std::sync::atomic::Ordering;
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-filtered-from-index");
+        let line = |i: usize| {
+            let x = 4.30 + i as f64 * 0.003;
+            format!(
+                "\"LINESTRING({x} 50.80, {} 50.81)\"^^geo:wktLiteral",
+                x + 0.002
+            )
+        };
+        // Two gauges and two speeds, one of each, none, a decimal, a gauge as text, a speed
+        // that is no number and one its datatype does not parse, and the same speed twice in two
+        // forms.
+        let tracks = [
+            "ex:gauge ex:standard , ex:broad ; ex:speed 80 , 120 ; ex:note \"Old line\"",
+            "ex:gauge ex:standard ; ex:speed 160",
+            "ex:note \"new\"",
+            "ex:gauge ex:standard ; ex:speed 95.5",
+            "ex:gauge \"metre\" ; ex:speed 100",
+            "ex:gauge ex:broad ; ex:speed \"fast\" , \"2e2\"^^<http://www.w3.org/2001/XMLSchema#integer>",
+            "ex:speed 140 , 140.0",
+        ];
+        let mut ttl = String::from(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+        );
+        for (i, t) in tracks.iter().enumerate() {
+            ttl += &format!(
+                "ex:t{i} a ex:Track ; {t} ; geo:hasGeometry [ geo:asWKT {} ] .\n",
+                line(i)
+            );
+        }
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let shapes = "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             ex:TrackShape a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"Track\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+               sh:property [ sh:path ex:gauge ; tts:key \"gauge\" ; tts:facet tts:Facet-Values ] ,\n\
+                 [ sh:path ex:speed ; tts:key \"speed\" ; tts:facet tts:Facet-Range ] ,\n\
+                 [ sh:path ex:note ; tts:key \"note\" ; tts:facet tts:Facet-Text ] .\n";
+        let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Track.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(shapes)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let _slot = warm_slot(entry.id).expect("no warm-up runs");
+        let (collections, version) =
+            crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        let version = version.expect("a data version");
+        let view = View::default();
+        let track = collections.iter().find(|c| c.id == "Track").unwrap();
+        let index = crate::facet_index::of(&entry, &view, version, "Track").unwrap();
+        let tiles = [(0, 0, 0), (10, 524, 343), (14, 8388, 5499)];
+        let cases = [
+            "color.Track=speed",
+            "color.Track=gauge&prop.Track=speed",
+            "prop.Track=gauge&prop.Track=speed",
+            "Track.gauge=http://example.com/standard",
+            "Track.gauge=metre&Track.gauge=http://example.com/broad&color.Track=speed",
+            "Track.speed.min=100",
+            "Track.speed.min=90&Track.speed.max=130&color.Track=gauge",
+            "Track.speed.max=100&Track.speed.missing=true",
+            "Track.gauge.missing=true",
+            "Track.speed.missing=true&prop.Track=gauge",
+            "Track.gauge=nothing",
+        ];
+        let params_of = |q: &str| {
+            crate::Params(
+                q.split('&')
+                    .map(|kv| {
+                        let (k, v) = kv.split_once('=').unwrap();
+                        (k.to_owned(), v.to_owned())
+                    })
+                    .collect(),
+            )
+        };
+        let mut drawn_any = 0;
+        for q in cases {
+            let params = params_of(q);
+            for &(z, x, y) in &tiles {
+                let window = tile_window(z, x, y);
+                let scope = scope_filter(
+                    &entry,
+                    &view,
+                    track,
+                    &collections,
+                    Some(&window),
+                    &params,
+                    false,
+                )
+                .unwrap();
+                let filter = facet_filter(track, &params, false, None, &scope).unwrap();
+                assert!(filter.answered_by(&index), "{q}");
+                let positions = index.near(&tile_rect(z, x, y), MAX_FEATURES).unwrap();
+                let from_index = index_tile(track, &index, &positions, Some(&filter), z, x, y)
+                    .unwrap()
+                    .unwrap();
+                let color = filter.color.as_ref().map(|(p, r)| (p.as_str(), *r));
+                let props: Vec<(&str, &str, bool)> = filter
+                    .props
+                    .iter()
+                    .map(|(k, p, r)| (k.as_str(), p.as_str(), *r))
+                    .collect();
+                let queried = group_tiles(
+                    &entry,
+                    &[track],
+                    None,
+                    &filter.sparql,
+                    color,
+                    &props,
+                    z,
+                    x,
+                    y,
+                    None,
+                    &view,
+                )
+                .unwrap()
+                .remove(0)
+                .1;
+                assert_eq!(from_index, queried, "{q} at {z}/{x}/{y}");
+                drawn_any += usize::from(from_index.len() > 40);
+            }
+        }
+        assert!(drawn_any > 10, "the tiles draw features");
+        // Over HTTP: no query for any of them, and a text filter keeps its query.
+        let get = |path: &str| {
+            let r = ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap();
+            let mut body = Vec::new();
+            std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
+            body
+        };
+        let queries = || entry.stats.own_queries.load(Ordering::Relaxed);
+        let before = queries();
+        for q in cases {
+            get(&format!("all/10/524/343.mvt?{q}"));
+        }
+        assert_eq!(queries(), before, "a filtered tile ran a query");
+        let text = "Track.note.text=old";
+        let params = params_of(text);
+        let scope = scope_filter(&entry, &view, track, &collections, None, &params, false).unwrap();
+        assert!(
+            !facet_filter(track, &params, false, None, &scope)
+                .unwrap()
+                .answered_by(&index)
+        );
+        get(&format!("all/10/524/343.mvt?{text}"));
+        assert!(queries() > before, "a text filter: the query");
     }
 
     /// See [`the_feature_table_holds_what_a_tile_draws`]: t2's drawn geometry has `t2`'s

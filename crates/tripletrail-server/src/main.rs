@@ -419,6 +419,12 @@ enum Command {
         #[command(subcommand)]
         command: ShapesCommand,
     },
+    /// The files of a dataset on disk (#516): which versions they are in, and bringing them to
+    /// those of this build without a dump and reload.
+    Store {
+        #[command(subcommand)]
+        command: StoreCommand,
+    },
     /// Validates data against SHACL shapes and writes the W3C validation report. Data and
     /// shapes come from files (loaded in memory), or from the graphs of an on-disk dataset.
     /// Exits with status 1 when the data does not conform.
@@ -802,6 +808,39 @@ struct SchemaToolArgs {
     /// Stop the tool after this many seconds.
     #[arg(long, default_value_t = 300, value_name = "SECONDS")]
     timeout: u64,
+}
+
+#[derive(Subcommand)]
+enum StoreCommand {
+    /// The store's format, the version (tag) of every file of its current checkpoint against
+    /// those this build writes, and "up to date" or the steps `store upgrade` would run, with
+    /// the bytes each writes. Reads the start of each file and changes nothing; a dataset a
+    /// server has open is refused.
+    Info {
+        /// Directory of the on-disk datasets.
+        #[arg(long)]
+        location: PathBuf,
+        #[arg(long, default_value = "ds")]
+        dataset: String,
+        /// Prints JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rewrites a dataset on disk in the formats of this build, offline: its checkpoint with
+    /// every file new when one is of an older version, then a step per store format. Each
+    /// step goes from checkpoint to checkpoint: a crash leaves the dataset as it was before the
+    /// step, and running the command again finishes it. Needs room for one more checkpoint;
+    /// a dataset a server has open is refused.
+    Upgrade {
+        /// Directory of the on-disk datasets.
+        #[arg(long)]
+        location: PathBuf,
+        #[arg(long, default_value = "ds")]
+        dataset: String,
+        /// Prints the steps and changes nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -4357,6 +4396,22 @@ fn run() -> Result<()> {
             dataset,
             json,
         } => offline::disk_usage(&location, &dataset, json),
+        Command::Store {
+            command:
+                StoreCommand::Info {
+                    location,
+                    dataset,
+                    json,
+                },
+        } => offline::store_info(&location, &dataset, json),
+        Command::Store {
+            command:
+                StoreCommand::Upgrade {
+                    location,
+                    dataset,
+                    dry_run,
+                },
+        } => offline::store_upgrade(&location, &dataset, dry_run),
         Command::Convert {
             inputs,
             syntax,

@@ -668,8 +668,8 @@ stops applying the log of a leader newer than itself until it is upgraded too.
 
 ### 3. Check
 
-The new TripleTrail opens the dataset directories of the older one as they are, and the next
-checkpoint writes their files in its own format. Check the version, that the server is ready,
+The new TripleTrail opens the dataset directories of the older one as they are, and each
+checkpoint writes what changed in its own formats. Check the version, that the server is ready,
 and the answer you noted:
 
 <!-- test: run -->
@@ -705,6 +705,76 @@ cat data/rail_v1/FORMAT
 ```text
 1
 ```
+
+Files the new release did not need to change stay in the versions the older one wrote, which
+it reads. `tripletrail store info` shows the version of each file of a dataset and whether any
+is older than this release writes; `tripletrail store upgrade` rewrites them, without a dump and
+a reload. Both work on a dataset no server has open: stop the server first, or try them on a
+copy, as here:
+
+<!-- test: run -->
+```sh
+mkdir -p copy && cp -r data/rail_v1 copy/
+tripletrail store info --location copy --dataset rail_v1 | grep -E 'dict.bin|spog.seg|up to date'
+```
+
+<!-- test: output contains -->
+```text
+OXGSDIC
+current
+OXGSSEG4
+up to date
+```
+
+<!-- test: run -->
+```sh
+tripletrail store upgrade --location copy --dataset rail_v1
+```
+
+<!-- test: output -->
+```text
+dataset rail_v1 is up to date: nothing to do
+```
+
+When a file is older, `store upgrade` writes the dataset's checkpoint again with every file in
+this release's versions, then raises the store's format when the release says so, a step at a
+time, and prints each step as it goes (`--dry-run` prints the steps and changes nothing). Each
+step writes a new checkpoint and makes it current only once it is complete, so a crash or a
+full disk leaves the dataset as it was, and running the command again finishes the work. It
+needs room for one more checkpoint (about the size of the dataset directory). Take the backup of
+step 1 before you run it: a store upgraded to a newer format no longer opens with the older
+release.
+
+A dataset the server has open can be checked and rewritten without stopping it, through the
+admin API. `GET /$/datasets/{name}/upgrade` answers what `store info --json` prints:
+
+<!-- test: run -->
+```sh
+curl -s -H 'Authorization: Bearer adm1n' 'http://localhost:7878/$/datasets/rail_v1/upgrade' \
+  | grep -o '"upToDate":[a-z]*'
+```
+
+<!-- test: output -->
+```text
+"upToDate":true
+```
+
+`POST` to the same path starts the rewrite as a task (`?dry=true` gives the plan instead),
+while the dataset keeps answering queries and taking writes. `GET /$/tasks/{id}` says how it
+ended, with what `store info` says afterwards as `store`:
+
+<!-- test: run -->
+```sh
+curl -s -X POST -H 'Authorization: Bearer adm1n' 'http://localhost:7878/$/datasets/rail_v1/upgrade'
+```
+
+<!-- test: output contains -->
+```text
+"taskId":
+```
+
+A raise of the store format needs the dataset closed: the server answers `409` for it, and
+`tripletrail store upgrade` runs it once the server is stopped.
 
 ### 4. Roll back
 

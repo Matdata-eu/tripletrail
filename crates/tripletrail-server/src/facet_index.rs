@@ -52,6 +52,14 @@ pub(crate) struct Index {
     /// member of the collection (now, after `tts:mostSpecificOnly`), or has no geometry, has
     /// None.
     pub(crate) drawn: Vec<Option<Arc<Geom>>>,
+    /// The geodesic length in metres of the lines of each feature's drawn geometry, by
+    /// position (#591): its points and polygons add 0. Computed once, when the index is made.
+    lengths: Vec<f64>,
+    /// The features with more than one geometry on the alternative `drawn` is of, by position:
+    /// all of them, most detailed first (then by their WKT), the first being `drawn`'s. A tile
+    /// draws the first of these in its window, as its query chose among the rows in the window
+    /// (#599), so a track on two sections is drawn in the tiles of each.
+    ties: HashMap<u32, Vec<Arc<Geom>>>,
     /// Where the boxes are, made on the first tile that asks (#557).
     grid: std::sync::OnceLock<Grid>,
 }
@@ -99,6 +107,13 @@ struct Column {
 /// have each, most first (then by their text), the first `up_to` of them.
 pub(crate) struct Counted {
     pub(crate) values: Vec<(Option<Term>, u64)>,
+}
+
+/// A facet over the features, measured (#591): each value with how many of the features have
+/// it and the length in metres of their lines, and the same for the features without a value.
+pub(crate) struct Measured {
+    pub(crate) values: Vec<(Term, (u64, f64))>,
+    pub(crate) missing: (u64, f64),
 }
 
 /// A range facet over the features: the lowest and highest number and how many features have
@@ -330,6 +345,25 @@ impl Index {
         Some(out)
     }
 
+    /// The values of the facet `key` of the feature at `position` (those bound), or None when
+    /// the facet's values were not read (#600).
+    pub(crate) fn values_at(&self, key: &str, position: u32) -> Option<Vec<&Term>> {
+        let column = self.columns.get(key)?;
+        // A feature numbered after the column was read (by the geometries) has none.
+        let (from, to) = column.span(position);
+        Some(
+            column.ids[from..to]
+                .iter()
+                .filter_map(|&v| column.values[v as usize].as_ref())
+                .collect(),
+        )
+    }
+
+    /// Whether the values of the facet `key` were all read.
+    pub(crate) fn has_column(&self, key: &str) -> bool {
+        self.columns.contains_key(key)
+    }
+
     /// Whether every values or range facet of `collection` was read.
     pub(crate) fn covers(&self, collection: &Collection) -> bool {
         collection
@@ -342,6 +376,65 @@ impl Index {
     /// none when [`Index::box_of`] finds none.
     pub(crate) fn has_boxes(&self) -> bool {
         self.boxes.is_some()
+    }
+
+    /// The positions of the features the map draws (#591): those with a geometry. Empty
+    /// without boxes.
+    pub(crate) fn drawn_positions(&self) -> Vec<u32> {
+        (0..self.drawn.len() as u32)
+            .filter(|&i| self.drawn[i as usize].is_some())
+            .collect()
+    }
+
+    /// Whether the feature at `position` is drawn.
+    pub(crate) fn is_drawn(&self, position: u32) -> bool {
+        self.drawn
+            .get(position as usize)
+            .is_some_and(Option::is_some)
+    }
+
+    /// The length in metres of the lines of the features at `positions` (#591).
+    pub(crate) fn metres(&self, positions: &[u32]) -> f64 {
+        positions
+            .iter()
+            .filter_map(|&i| self.lengths.get(i as usize))
+            .sum()
+    }
+
+    /// The facet `key` over the features at `positions`, measured (#591): per value, the
+    /// features that have it and the length of their lines; and the features without a value,
+    /// and the length of theirs. None when the index does not hold the facet.
+    pub(crate) fn measured(&self, key: &str, positions: &[u32]) -> Option<Measured> {
+        let column = self.columns.get(key)?;
+        // By value id: a pass over the features without hashing.
+        let mut by_id: Vec<(u64, f64)> = vec![(0, 0.0); column.values.len()];
+        let mut missing = (0, 0.0);
+        for &f in positions {
+            let length = self.lengths.get(f as usize).copied().unwrap_or(0.0);
+            let (from, to) = column.span(f);
+            let mut any = false;
+            for &v in &column.ids[from..to] {
+                if column.values[v as usize].is_some() {
+                    any = true;
+                    let at = &mut by_id[v as usize];
+                    at.0 += 1;
+                    at.1 += length;
+                }
+            }
+            if !any {
+                missing.0 += 1;
+                missing.1 += length;
+            }
+        }
+        Some(Measured {
+            values: by_id
+                .into_iter()
+                .enumerate()
+                .filter(|(_, n)| n.0 > 0)
+                .filter_map(|(v, n)| Some((column.values[v].clone()?, n)))
+                .collect(),
+            missing,
+        })
     }
 
     /// Whether the index holds the feature `iri` (bare): one an index of an older data version
@@ -366,6 +459,35 @@ impl Index {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn drawn_at(&self, position: u32) -> Option<&Arc<Geom>> {
         self.drawn.get(position as usize)?.as_ref()
+    }
+
+    /// Whether it holds the geometry each feature draws (#598), so that an unfiltered tile can
+    /// be drawn from it (#599).
+    pub(crate) fn draws(&self) -> bool {
+        self.boxes.is_some()
+    }
+
+    /// The geometry the feature at `position` draws in a tile whose window (CRS84) is
+    /// `window` (#599): of its geometries on the alternative it is drawn from, the first (most
+    /// detailed) that meets the window, as the tile's query chose it among the rows in the
+    /// window. None when none does; `Err` when the test cannot be made.
+    pub(crate) fn drawn_in(&self, position: u32, window: &Geom) -> Result<Option<&Arc<Geom>>, ()> {
+        let test = tripletrail::geo::geom_predicate(SF_INTERSECTS).ok_or(())?;
+        let all: &[Arc<Geom>] = match self.ties.get(&position) {
+            Some(all) => all,
+            None => match self.drawn.get(position as usize) {
+                Some(Some(g)) => std::slice::from_ref(g),
+                _ => return Ok(None),
+            },
+        };
+        for g in all {
+            match test(g, window, &[]) {
+                Some(v) if v > 0.5 => return Ok(Some(g)),
+                Some(_) => {}
+                None => return Err(()),
+            }
+        }
+        Ok(None)
     }
 
     /// The IRI of the feature at `position`, bare.
@@ -418,13 +540,20 @@ impl Index {
                 .filter(|g| matches!(g.geometry, geo::Geometry::Point(_)))
                 .map(|_| 64 + 16)
                 .sum::<usize>();
+        // A tie's geometries other than points are in `shapes` too.
+        let ties: usize = self
+            .ties
+            .values()
+            .map(|v| 32 + v.capacity() * size_of::<Arc<Geom>>())
+            .sum();
         // The grid, once a tile made it (#573): a cell's key and list, and its positions.
         let grid = self.grid.get().map_or(0, |g| {
             g.cells.capacity() * (size_of::<(i32, i32)>() + size_of::<Vec<u32>>() + 8)
                 + g.cells.values().map(|v| 4 * v.capacity()).sum::<usize>()
                 + 4 * g.large.capacity()
         });
-        features + columns + shapes + drawn + grid
+        let lengths = 8 * self.lengths.capacity();
+        features + columns + shapes + drawn + ties + grid + lengths
     }
 }
 
@@ -459,6 +588,17 @@ impl Column {
             _ => (0, 0),
         }
     }
+}
+
+/// The geodesic length in metres of the lines of each geometry (#591).
+fn lengths_of(drawn: &[Option<Arc<Geom>>]) -> Vec<f64> {
+    drawn
+        .iter()
+        .map(|g| {
+            g.as_ref()
+                .map_or(0.0, |g| tripletrail::geo::line_metres(&g.geometry))
+        })
+        .collect()
 }
 
 /// The XSD numeric datatypes, as SPARQL compares them by value.
@@ -510,7 +650,7 @@ pub(crate) fn make(
             Err(e) => return Err(e),
         }
     }
-    let (boxes, shapes, drawn) = match timeout() {
+    let (boxes, shapes, drawn, ties) = match timeout() {
         Some(t) => read_boxes(
             entry,
             &members,
@@ -520,7 +660,7 @@ pub(crate) fn make(
             view,
             &mut features,
         )?,
-        None => (None, HashMap::new(), Vec::new()),
+        None => (None, HashMap::new(), Vec::new(), HashMap::new()),
     };
     let n = features.names.len();
     let columns = pairs_of
@@ -535,7 +675,9 @@ pub(crate) fn make(
         columns,
         boxes,
         shapes,
+        lengths: lengths_of(&drawn),
         drawn,
+        ties,
         grid: Default::default(),
     })
 }
@@ -761,6 +903,7 @@ pub(crate) fn update(
     let mut new_boxes: Vec<(u32, Rect<f64>)> = Vec::new();
     let mut new_shapes: HashMap<u32, Vec<Arc<Geom>>> = HashMap::new();
     let mut new_drawn: Vec<(u32, Arc<Geom>)> = Vec::new();
+    let mut new_ties: HashMap<u32, Vec<Arc<Geom>>> = HashMap::new();
     let mut boxes_usable = true;
     for chunk in affected.chunks(NAMED_CHUNK) {
         let only = format!("VALUES ?f {{ {} }} ", names(chunk));
@@ -785,7 +928,7 @@ pub(crate) fn update(
                 return Ok(None);
             };
             match read_boxes(entry, &members, &only, &geometry, t, view, &mut features)? {
-                (Some(boxes), shapes, drawn) => {
+                (Some(boxes), shapes, drawn, ties) => {
                     new_boxes.extend(
                         boxes
                             .iter()
@@ -799,6 +942,7 @@ pub(crate) fn update(
                             .enumerate()
                             .filter_map(|(i, g)| g.map(|g| (i as u32, g))),
                     );
+                    new_ties.extend(ties);
                 }
                 (None, ..) => boxes_usable = false,
             }
@@ -815,14 +959,15 @@ pub(crate) fn update(
             Err(e) => return Err(e),
         }
     }
-    let (whole_boxes, whole_shapes, whole_drawn) = if boxes_partial || before.boxes.is_none() {
-        (None, HashMap::new(), Vec::new())
-    } else {
-        match timeout() {
-            Some(t) => read_boxes(entry, &members, "", &geometry, t, view, &mut features)?,
-            None => return Ok(None),
-        }
-    };
+    let (whole_boxes, whole_shapes, whole_drawn, whole_ties) =
+        if boxes_partial || before.boxes.is_none() {
+            (None, HashMap::new(), Vec::new(), HashMap::new())
+        } else {
+            match timeout() {
+                Some(t) => read_boxes(entry, &members, "", &geometry, t, view, &mut features)?,
+                None => return Ok(None),
+            }
+        };
     let n = features.names.len();
     let replaced: HashSet<u32> = affected
         .iter()
@@ -865,20 +1010,22 @@ pub(crate) fn update(
     for (key, (pairs, values, numeric)) in whole_read {
         columns.insert(key, Column::of(pairs, values, numeric, n));
     }
-    let (boxes, shapes, drawn) = if !boxes_partial {
-        (whole_boxes, whole_shapes, whole_drawn)
+    let (boxes, shapes, drawn, ties) = if !boxes_partial {
+        (whole_boxes, whole_shapes, whole_drawn, whole_ties)
     } else if !boxes_usable {
-        (None, HashMap::new(), Vec::new())
+        (None, HashMap::new(), Vec::new(), HashMap::new())
     } else {
         let mut boxes = before.boxes.clone().unwrap_or_default();
         boxes.resize(n, None);
         let mut shapes = before.shapes.clone();
         let mut drawn = before.drawn.clone();
         drawn.resize(n, None);
+        let mut ties = before.ties.clone();
         for &f in &replaced {
             boxes[f as usize] = None;
             shapes.remove(&f);
             drawn[f as usize] = None;
+            ties.remove(&f);
         }
         for (f, b) in new_boxes {
             boxes[f as usize] = Some(b);
@@ -887,7 +1034,8 @@ pub(crate) fn update(
             drawn[f as usize] = Some(g);
         }
         shapes.extend(new_shapes);
-        (Some(boxes), shapes, drawn)
+        ties.extend(new_ties);
+        (Some(boxes), shapes, drawn, ties)
     };
     let Features { ids, names } = features;
     Ok(Some(Index {
@@ -896,7 +1044,9 @@ pub(crate) fn update(
         columns,
         boxes,
         shapes,
+        lengths: lengths_of(&drawn),
         drawn,
+        ties,
         grid: Default::default(),
     }))
 }
@@ -1071,11 +1221,15 @@ type Boxes = (
     Option<Vec<Option<Rect<f64>>>>,
     HashMap<u32, Vec<Arc<Geom>>>,
     Vec<Option<Arc<Geom>>>,
+    HashMap<u32, Vec<Arc<Geom>>>,
 );
 
-/// A feature's geometry so far as the one a tile draws: its alternative's rank, how detailed
-/// its WKT is, and the WKT (for ties).
-type Best = (crate::geometry_ways::Rank, (usize, usize), Term, Arc<Geom>);
+/// A feature's geometries so far on the alternative a tile draws it from: that alternative's
+/// rank, and each geometry with how detailed its WKT is and the WKT (for ties).
+type Best = (
+    crate::geometry_ways::Rank,
+    Vec<((usize, usize), Term, Arc<Geom>)>,
+);
 
 fn read_boxes(
     entry: &Entry,
@@ -1127,14 +1281,16 @@ fn read_boxes(
             Term::Literal(l) => crate::tiles::detail(l.value()),
             _ => (0, 0),
         };
-        let better = |(old_rank, old_detail, old_w, _): &Best| {
-            rank < *old_rank
-                || (rank == *old_rank
-                    && (detail > *old_detail
-                        || (detail == *old_detail && literal_text(w) < literal_text(old_w))))
-        };
-        if best.get(&(i as u32)).is_none_or(better) {
-            best.insert(i as u32, (rank, detail, w.clone(), Arc::clone(&g)));
+        match best.get_mut(&(i as u32)) {
+            Some((old_rank, all)) if *old_rank == rank => {
+                if !all.iter().any(|(_, _, h)| Arc::ptr_eq(h, &g)) {
+                    all.push((detail, w.clone(), Arc::clone(&g)));
+                }
+            }
+            Some((old_rank, _)) if *old_rank < rank => {}
+            _ => {
+                best.insert(i as u32, (rank, vec![(detail, w.clone(), Arc::clone(&g))]));
+            }
         }
         // Every geometry of a feature; that of a feature of one point is dropped below.
         let had = shapes.entry(i as u32).or_default();
@@ -1163,13 +1319,23 @@ fn read_boxes(
             boxes.resize(features.names.len(), None);
             boxes.shrink_to_fit();
             let mut drawn: Vec<Option<Arc<Geom>>> = vec![None; features.names.len()];
-            for (i, (.., g)) in best {
-                drawn[i as usize] = Some(g);
+            let mut ties: HashMap<u32, Vec<Arc<Geom>>> = HashMap::new();
+            for (i, (_, mut all)) in best {
+                // Most detailed first, then by the WKT, as the tiles choose (#316).
+                all.sort_by(|(da, wa, _), (db, wb, _)| {
+                    db.cmp(da)
+                        .then_with(|| literal_text(wa).cmp(literal_text(wb)))
+                });
+                drawn[i as usize] = Some(Arc::clone(&all[0].2));
+                if all.len() > 1 {
+                    ties.insert(i, all.into_iter().map(|(.., g)| g).collect());
+                }
             }
-            Ok((Some(boxes), shapes, drawn))
+            ties.shrink_to_fit();
+            Ok((Some(boxes), shapes, drawn, ties))
         }
-        Ok(()) => Ok((None, HashMap::new(), Vec::new())),
-        Err(e) if e.1 == crate::TIMED_OUT => Ok((None, HashMap::new(), Vec::new())),
+        Ok(()) => Ok((None, HashMap::new(), Vec::new(), HashMap::new())),
+        Err(e) if e.1 == crate::TIMED_OUT => Ok((None, HashMap::new(), Vec::new(), HashMap::new())),
         Err(e) => Err(e),
     }
 }
@@ -1345,6 +1511,48 @@ pub(crate) fn bytes(id: u64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::predicates_of;
+
+    /// The lengths match PostGIS 3.4.2's `ST_Length(geom::geography)` (#591), short segments
+    /// (the fast path of `geof:metricLength`) and long ones alike.
+    #[test]
+    fn line_lengths_match_postgis_geography() {
+        let cases = [
+            ("LINESTRING(4.0 50.0, 4.1 50.0)", 7169.574827595785),
+            (
+                "LINESTRING(10.75 59.91, 10.7501 59.9102, 10.76 59.92, 10.8 59.95)",
+                5268.75147651523,
+            ),
+            ("LINESTRING(18.9 69.6, 18.95 69.65)", 5906.7836507323245),
+            (
+                "LINESTRING(-3.7 40.4, -3.69 40.41, -3.6 40.5, -0.4 39.5)",
+                308907.70210924436,
+            ),
+            ("LINESTRING(25.0 35.0, 25.049 35.049)", 7039.045788725639),
+            (
+                "MULTILINESTRING((3.0 51.0, 3.01 51.02), (3.02 51.0, 3.03 51.0))",
+                3035.0108980427603,
+            ),
+            ("POLYGON((4.3 50.3, 4.4 50.3, 4.4 50.4, 4.3 50.3))", 0.0),
+            ("POINT(4.2 50.2)", 0.0),
+        ];
+        for (wkt, postgis) in cases {
+            let g = tripletrail::geo::parse_wkt_literal_uncached(
+                &tripletrail::oxigraph::model::Term::Literal(
+                    tripletrail::oxigraph::model::Literal::new_typed_literal(
+                        wkt,
+                        tripletrail::oxigraph::model::NamedNode::new_unchecked(super::WKT),
+                    ),
+                ),
+            )
+            .unwrap();
+            let got = tripletrail::geo::line_metres(&g.geometry);
+            // Far within the 0.1 % asked: a millimetre a kilometre.
+            assert!(
+                (got - postgis).abs() <= postgis * 1e-6,
+                "{wkt}: {got} m, PostGIS {postgis} m"
+            );
+        }
+    }
 
     #[test]
     fn a_pattern_s_predicates_are_read_from_its_exists_too() {

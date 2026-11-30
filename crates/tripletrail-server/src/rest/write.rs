@@ -18,7 +18,9 @@
 //! replaces go with the blank nodes below them that nothing else links to. Before writing,
 //! the record as it would be is checked against its node shape in the dataset's own shapes
 //! (the generated shapes describe the data as it is, so they constrain nothing): a record
-//! that does not conform is refused with 422 and the results.
+//! that does not conform is written all the same, and flagged: a dry run lists the results in
+//! `violations`, a write counts them in `TripleTrail-Violations`. Only what cannot be written
+//! (an unknown key, a value that is not of its datatype) is refused with 422.
 //!
 //! The record's triples are in the default graph; when the default graph is the union of all
 //! graphs, a key's values are removed from every graph that holds them, and new values go to
@@ -79,6 +81,32 @@ pub(crate) fn write(
     timeout: Option<Duration>,
     view: &View,
     request: &Request<'_>,
+) -> Result<Reply, HttpError> {
+    flagged_write(
+        state,
+        entry,
+        rest,
+        params,
+        base,
+        timeout,
+        view,
+        request,
+        &mut Vec::new(),
+    )
+}
+
+/// [`write`], with the violations of a record written that breaks its shapes in `flagged`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn flagged_write(
+    state: &State,
+    entry: &Entry,
+    rest: &[&str],
+    params: &Params,
+    base: &str,
+    timeout: Option<Duration>,
+    view: &View,
+    request: &Request<'_>,
+    flagged: &mut Vec<Value>,
 ) -> Result<Reply, HttpError> {
     let allowed: &[&str] = if request.method == Method::Create {
         &["graph", "timeout", "dry"]
@@ -436,8 +464,12 @@ pub(crate) fn write(
         _ if !exists => added.push(Triple::new(named.clone(), rdf::TYPE, set.class.clone())),
         _ => {}
     }
-    if request.method != Method::Delete
-        && let Some(refused) = check(
+    // A record that breaks its shapes is written all the same, with the violations flagged
+    // in the answer: the shapes describe the data, they do not stand guard over it.
+    let violations = if request.method == Method::Delete {
+        Vec::new()
+    } else {
+        check(
             state,
             entry,
             set,
@@ -447,9 +479,7 @@ pub(crate) fn write(
             &added,
             union,
         )?
-    {
-        return Ok(refused);
-    }
+    };
     if dry {
         drop(writing);
         for (g, _) in removed.iter().chain(&dropped) {
@@ -466,7 +496,12 @@ pub(crate) fn write(
                 format!("The write changes {target}, which you may not write"),
             ));
         }
-        let mut answer = json!({ "dry": true, "id": named.as_str(), "created": !exists });
+        let mut answer = json!({
+            "dry": true,
+            "id": named.as_str(),
+            "created": !exists,
+            "violations": violations,
+        });
         if request.method == Method::Delete {
             // The links to the record that a delete leaves behind.
             let count = format!(
@@ -554,6 +589,12 @@ pub(crate) fn write(
         record.to_string().into_bytes(),
     );
     reply.headers.push(("ETag", tag));
+    if !violations.is_empty() {
+        reply
+            .headers
+            .push((VIOLATIONS, violations.len().to_string()));
+    }
+    *flagged = violations;
     if created {
         let id = percent_encode(named.as_str());
         reply
@@ -914,8 +955,11 @@ fn checked(literal: Literal) -> Result<Term, String> {
     }
 }
 
-/// The refusal (422) when the record as it would be does not conform to its node
-/// shape in the dataset's own shapes.
+/// The header that counts the violations of a record written that breaks its shapes.
+pub(crate) const VIOLATIONS: &str = "TripleTrail-Violations";
+
+/// The violations of the record as it would be against its node shape in the dataset's own
+/// shapes, as errors by key (empty when it conforms).
 #[allow(clippy::too_many_arguments)]
 fn check(
     state: &State,
@@ -926,14 +970,14 @@ fn check(
     removed: &[(GraphName, Triple)],
     added: &[Triple],
     union: bool,
-) -> Result<Option<Reply>, HttpError> {
+) -> Result<Vec<Value>, HttpError> {
     let projected = crate::shapes::projected(state, entry, Reader::RestApi, view)?;
     let shapes = own(&projected);
     let Ok(compiled) = Shapes::compile_with(&shapes, std::slice::from_ref(&set.node)) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let Some(shape) = compiled.shape(&set.node) else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let store = entry.engine.store();
     // The graphs the record is read from.
@@ -986,8 +1030,7 @@ fn check(
     if let Some(e) = validator.take_error() {
         return Err(HttpError(500, format!("Checking the record failed: {e}")));
     }
-    Ok((!errors.is_empty())
-        .then(|| problem(422, "The record does not conform to its shape", errors)))
+    Ok(errors)
 }
 
 /// An embedded object that fails its `sh:node`: the object, its key's keys, and the node

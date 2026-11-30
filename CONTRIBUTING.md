@@ -43,6 +43,11 @@ approach; to work on an open issue, say so in a comment on it.
 
   After a merge, main runs everything (except for documentation alone).
 
+  The required `test` check is two jobs side by side (#586): `test-main` (format, clippy,
+  `cargo test --all`, conformance, browser, client and Python tests) and `test-oxigraph` (the
+  engine and server tests on Oxigraph's store, `TRIPLETRAIL_STORE=oxigraph`). A small job
+  named `test` passes when both did, so a failure in either blocks the merge.
+
   CodeQL (`.github/workflows/codeql.yml`) scans actions, JavaScript/TypeScript and Python on
   every pull request, and Rust (about 25 minutes) only on main, weekly and by hand.
 
@@ -83,6 +88,12 @@ approach; to work on an open issue, say so in a comment on it.
   routers is not in `routes.rs`, and when a route there is not asked: add the request to
   `compare()` in `tests/leaks.rs`, or, for a route that reads no data, an entry in its
   `EXEMPT` list with the reason.
+- A change to the id executor (`crates/tripletrail/src/id*.rs`, the kernels) passes
+  `cargo test -p tripletrail --test id_executor_diff` (#585): random datasets and queries,
+  each answered by the id executor and by the evaluator alone, before and after random writes,
+  which must agree. A failure names the seed; `ID_DIFF_SEED=n` reruns it alone, and
+  `ID_DIFF_SEEDS=200` runs more seeds than CI's 24. A query shape the executor gains is worth
+  adding to its generator.
 - A test or bench that needs a folder on disk makes it with
   `tripletrail_testdir::tempdir("name")` (crate `tripletrail-testdir`, a dev-dependency), not
   with `std::env::temp_dir().join(...)`: the folder is named `tripletrail-name-<random>` and is

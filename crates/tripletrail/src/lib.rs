@@ -2807,12 +2807,14 @@ impl Engine {
             };
             if let Some((snapshot, graph)) = on {
                 // The value-ordered columns of predicates (#297), for a top-k of the query
-                // and of its sub-selects, counted or not (#360). Not for a caller with a
+                // and of its sub-selects, counted or not (#360): the default graph's, or a
+                // named graph's for a top-k inside `GRAPH <g>` (#533). Not for a caller with a
                 // dataset (readable graphs): as the range rewrite, the columns are the whole
-                // default graph's.
-                let columns = |p: &NamedNode| self.spatial.ranges.column(self, p, Some(at));
-                let columns: Option<&idtree::Columns> =
-                    (dataset.is_none() && graph == GraphSelector::Default).then_some(&columns);
+                // graph's.
+                let columns = |p: &NamedNode, g: Option<&NamedNode>| {
+                    self.spatial.ranges.column(self, p, g, Some(at))
+                };
+                let columns: Option<&idtree::Columns> = dataset.is_none().then_some(&columns);
                 query = count::rewrite(
                     query,
                     &snapshot,
@@ -3036,9 +3038,10 @@ impl Engine {
                 Some((snapshot, GraphSelector::Default))
             };
             if let Some((snapshot, graph)) = on {
-                let columns = |p: &NamedNode| self.spatial.ranges.column(self, p, Some(at));
-                let columns: Option<&idtree::Columns> =
-                    (graph == GraphSelector::Default).then_some(&columns);
+                let columns = |p: &NamedNode, g: Option<&NamedNode>| {
+                    self.spatial.ranges.column(self, p, g, Some(at))
+                };
+                let columns: Option<&idtree::Columns> = Some(&columns);
                 query = count::rewrite(
                     query,
                     &snapshot,

@@ -21,7 +21,11 @@
 //! - `POST /$/digest/{name}`: a task that computes the SHA-256 of the dataset's RDFC-1.0
 //!   canonical N-Quads (#191), the same for isomorphic datasets; `/$/tasks/{id}` gives it as
 //!   `sha256`; `POST /$/diff/{name}?to={other}`: a task that compares two datasets (two
-//!   releases) the same way, with counts per graph, predicate and class as `diff`.
+//!   releases) the same way, with counts per graph, predicate and class as `diff`;
+//! - `GET /$/datasets/{name}/upgrade`: the versions of the dataset's store files against those
+//!   this build writes, as `tripletrail store info --json`; `POST /$/datasets/{name}/upgrade`:
+//!   a task that rewrites the files of older versions while the dataset stays in use (#516),
+//!   with `dry=true` the plan instead.
 //!
 //! With an admin token, every request that changes something here (`POST`, `PUT`, `DELETE`)
 //! needs `Authorization: Bearer <token>`.
@@ -102,6 +106,9 @@ pub(crate) struct Stats {
     pub(crate) updates: AtomicU64,
     pub(crate) reads: AtomicU64,
     pub(crate) uploads: AtomicU64,
+    /// SPARQL queries the map and the OGC API ran for themselves: a test sees that a tile
+    /// drawn from the facet index ran none (#599).
+    pub(crate) own_queries: AtomicU64,
     /// Layer tiles of the map drawn (not answered from the tile cache), #595.
     pub(crate) map_tiles_made: AtomicU64,
     pub(crate) last_write: Mutex<Option<SystemTime>>,
@@ -231,6 +238,8 @@ struct TaskState {
     sha256: Option<String>,
     /// The summary a `Diff` task computed.
     diff: Option<Value>,
+    /// What `store info` says after an `Upgrade` task.
+    store: Option<Value>,
 }
 
 #[derive(Default)]
@@ -307,6 +316,9 @@ impl Task {
         }
         if let Some(d) = &s.diff {
             v["diff"] = d.clone();
+        }
+        if let Some(d) = &s.store {
+            v["store"] = d.clone();
         }
         v
     }
@@ -657,6 +669,8 @@ pub(crate) fn route(
             | (Method::Post, ["backup", name])
             | (Method::Post, ["compact", name])
             | (Method::Post, ["digest", name]) => dataset_admin(name),
+            // File names and sizes of the store: its admins only, reads included.
+            (_, ["datasets", name, "upgrade"]) => dataset_admin(name),
             (Method::Post, ["diff", name]) => {
                 dataset_admin(name) && params.get("to").is_some_and(dataset_admin)
             }
@@ -925,6 +939,11 @@ pub(crate) fn route(
         }
         ["backup", name] if method == Method::Post => backup(state, name, params),
         ["compact", name] if method == Method::Post => compact(state, name),
+        ["datasets", name, "upgrade"] if get => {
+            let entry = resolve(state, name)?;
+            Ok(json_reply(200, &upgrade_info(&entry)?))
+        }
+        ["datasets", name, "upgrade"] if method == Method::Post => upgrade(state, name, params),
         ["sleep"] if method == Method::Post => sleep(state, params),
         ["logs"] if get => Ok(Reply::bytes(
             200,
@@ -2020,6 +2039,132 @@ fn compact(state: &State, name: &str) -> Result<Reply, HttpError> {
         match done {
             Ok(n) => {
                 s.quads = n;
+                s.success = Some(true);
+            }
+            Err(e) => {
+                s.success = Some(false);
+                s.message = Some(e.to_string());
+            }
+        }
+        s.finished = Some(SystemTime::now());
+    });
+    Ok(json_reply(
+        202,
+        &json!({"taskId": task.id.to_string(), "requestId": task.id}),
+    ))
+}
+
+/// What `tripletrail store info --json` and `GET /$/datasets/{name}/upgrade` answer (#516).
+pub fn store_info_json(dataset: &str, info: &tripletrail::store::StoreInfo) -> serde_json::Value {
+    use tripletrail::store::{StepKind, Version};
+    serde_json::json!({
+        "dataset": dataset,
+        "format": info.format,
+        "buildFormat": info.build_format,
+        "checkpoint": info.generation,
+        "logBytes": info.log_bytes,
+        "upToDate": info.up_to_date(),
+        "files": info.files.iter().map(|f| serde_json::json!({
+            "name": f.name,
+            "tag": f.tag,
+            "bytes": f.bytes,
+            "version": match f.version {
+                Version::Current => "current",
+                Version::Older => "older",
+                Version::Newer => "newer",
+                Version::None => "none",
+            },
+        })).collect::<Vec<_>>(),
+        "steps": info.steps.iter().map(|s| serde_json::json!({
+            "kind": match s.kind {
+                StepKind::Rewrite => "rewrite",
+                StepKind::Format { .. } => "format",
+            },
+            "what": s.what,
+            "bytes": s.bytes,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// What `store info --json` says of the store of `entry`, or why it has none (409).
+fn upgrade_info(entry: &Entry) -> Result<Value, HttpError> {
+    let Dataset::TripleTrail(store) = entry.engine.store() else {
+        return Err(HttpError(
+            409,
+            format!("Dataset {} is not in TripleTrail's store", entry.name),
+        ));
+    };
+    let info = match store.upgrade_info() {
+        Ok(Some(info)) => Ok(info),
+        Ok(None) => match &entry.location {
+            Some(dir) if store.is_read_only() => tripletrail::store::Store::store_info(dir),
+            _ => {
+                return Err(HttpError(
+                    409,
+                    format!("Dataset {} is in memory: it has no files", entry.name),
+                ));
+            }
+        },
+        Err(e) => Err(e),
+    }
+    .map_err(|e| HttpError(409, e.to_string()))?;
+    Ok(store_info_json(&entry.name, &info))
+}
+
+/// `POST /$/datasets/{name}/upgrade[?dry=true]` (#516): `tripletrail store upgrade` on a
+/// dataset the server has open, in a task. Only the rewrite of files of older versions runs
+/// this way, while queries and writes go on; a plan with a store format step answers 409, as
+/// that step needs the dataset closed (`tripletrail store upgrade` with the server stopped).
+fn upgrade(state: &State, name: &str, params: &Params) -> Result<Reply, HttpError> {
+    let entry = resolve(state, name)?;
+    let info = upgrade_info(&entry)?;
+    if params.get("dry") == Some("true") {
+        return Ok(json_reply(200, &info));
+    }
+    if entry.mode == Mode::ReadOnly {
+        return Err(HttpError(
+            409,
+            format!(
+                "Dataset {} is read-only: detach it and run tripletrail store upgrade",
+                entry.name
+            ),
+        ));
+    }
+    if let Some(step) = info["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| s["kind"] == "format")
+    {
+        return Err(HttpError(
+            409,
+            format!(
+                "{} needs the dataset closed: stop the server and run tripletrail store upgrade",
+                step["what"].as_str().unwrap_or("A store format step")
+            ),
+        ));
+    }
+    let task = state.tasks.start("Upgrade", &entry.name);
+    let worker = Arc::clone(&task);
+    thread::spawn(move || {
+        let done: Result<(Value, Vec<String>), BoxError> = (|| {
+            let Dataset::TripleTrail(store) = entry.engine.store() else {
+                return Err("not in TripleTrail's store".into());
+            };
+            let mut lines = Vec::new();
+            let after = store.upgrade_open(&mut |l| lines.push(l.trim().to_owned()))?;
+            Ok((store_info_json(&entry.name, &after), lines))
+        })();
+        let mut s = worker.state.lock_unpoisoned();
+        match done {
+            Ok((after, lines)) => {
+                s.quads = entry.engine.store().len().unwrap_or(0) as u64;
+                s.message = Some(if lines.is_empty() {
+                    "up to date: nothing to do".to_owned()
+                } else {
+                    lines.join("; ")
+                });
+                s.store = Some(after);
                 s.success = Some(true);
             }
             Err(e) => {

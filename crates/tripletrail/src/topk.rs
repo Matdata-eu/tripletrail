@@ -24,14 +24,14 @@
 //! The pattern may be that one triple pattern alone, its triples then looked up for the best
 //! values only, and the top-k a sub-select, counted or joined with the rest (#360).
 //!
-//! Only for predicates whose objects are all numbers (others order apart from them), and only
-//! on the default graph (the columns cover it).
+//! Only for predicates whose objects are all numbers (others order apart from them), on the
+//! default graph or inside `GRAPH <g>` (#533), each with columns of its own.
 
 use crate::idtree::{Eval, Table};
 use oxigraph::sparql::Variable;
 use spargebra::algebra::GraphPattern;
 use spargebra::term::{NamedNodePattern, TermPattern, TriplePattern};
-use tripletrail_store::TermId;
+use tripletrail_store::{GraphSelector, TermId};
 
 /// The values first picked hold this many times `k` triples.
 const FIRST: u64 = 4;
@@ -58,6 +58,48 @@ pub(crate) fn table(
     eval: &Eval,
 ) -> Option<Table> {
     let columns = eval.columns?;
+    // Inside `GRAPH <g>`: that graph's columns, its patterns joined in it (#533).
+    if let GraphPattern::Graph {
+        name: NamedNodePattern::NamedNode(name),
+        inner,
+    } = body
+    {
+        // As `GRAPH` over the union reads the graphs (#437).
+        let snapshot = match eval.graph {
+            GraphSelector::Default => eval.snapshot,
+            GraphSelector::All => eval.named?,
+            _ => return None,
+        };
+        let within = Eval {
+            snapshot,
+            cancelled: eval.cancelled,
+            graph: GraphSelector::Graph(snapshot.term_id(name.as_ref().into())?),
+            columns: None,
+            named: None,
+        };
+        return picked(inner, by, keep, distinct, &within, &|p| {
+            columns(p, Some(name))
+        });
+    }
+    // The default graph's columns hold the default graph alone, not the union.
+    if eval.graph != GraphSelector::Default {
+        return None;
+    }
+    picked(body, by, keep, distinct, eval, &|p| columns(p, None))
+}
+
+/// [`table`] over a basic graph pattern (or a `FILTER` over one) of `eval`'s graph, whose
+/// columns `columns` gives.
+fn picked(
+    body: &GraphPattern,
+    by: &[(&Variable, bool)],
+    keep: usize,
+    distinct: Option<&[Variable]>,
+    eval: &Eval,
+    columns: &dyn Fn(
+        &oxigraph::model::NamedNode,
+    ) -> Option<std::sync::Arc<crate::range::NumericColumn>>,
+) -> Option<Table> {
     let (filter, patterns) = match body {
         GraphPattern::Bgp { patterns } => (None, patterns),
         GraphPattern::Filter { expr, inner } => match &**inner {
