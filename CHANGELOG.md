@@ -10,6 +10,7 @@ versions may change the store format and the API; the release notes say how to u
 ### Added
 
 - Vector tiles carry more than one facet per feature (#589): `prop.{collection}={key}` on the `all` tiles (`prop={key}` on a collection's own), repeatable, adds that facet's value as a property named after its key, next to `value` from `color.`. RINF Atlas can then colour by speed and draw the data quality halo. See [Carry more facets on each feature](docs/guide/10-maps-and-apis.md#carry-more-facets-on-each-feature).
+- Release files, the Docker image and the Helm chart are signed with cosign, keyless, by the GitHub workflow that built them (#552). Each file of a release has `<file>.sigstore.json` beside it, `SHA256SUMS` included, and the release workflow checks every signature before it publishes. The image and the chart are signed unless the repository variable `COSIGN_SIGN` is `false`. See [Check a download](docs/guide/01-install.md#check-a-download).
 
 ### Changed
 
