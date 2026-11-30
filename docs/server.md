@@ -2632,6 +2632,28 @@ whether the server is ready. Kubernetes `httpGet` probes need `scheme: HTTPS`.
 Behind a reverse proxy or an Ingress that ends TLS itself, leave these out. A build without
 the default `tls` feature has no TLS support.
 
+### Under a path (`--base-path`)
+
+Behind a reverse proxy that serves the server under a path of another site, such as `/tt/`,
+`--base-path /tt` (`TRIPLETRAIL_BASE_PATH`) tells the server the path (#588). The proxy takes
+the path off before it passes a request on (nginx: `location /tt/ { proxy_pass
+http://127.0.0.1:7878/; }`), so the server's routes stay the same. The server puts the path in
+front of:
+
+- the root paths in the attributes of its HTML pages (`href`, `src`, `action`, `data-…`): the
+  describe pages, the web UI, the REST API and GraphQL pages;
+- a `Location` header that starts at the root, and the root paths a `Link` header names;
+- the URLs in its answers: the OGC API's and the tiles' links and style, the REST API's and
+  search's links, the service description's and VoID's endpoints, RDF4J's repository and
+  transaction URLs.
+
+Each HTML page loads `/$/ui/base.js` first (with the path), which puts the path in front of
+the root paths the web UI's scripts ask for: `fetch`, `XMLHttpRequest`, `EventSource`, the
+address bar, `window.open`, and the `href`, `src` and `action` of the elements they add. IRIs
+keep to the server's own URL: a base IRI for relative IRIs and Linked Data's `--base-iri` are
+not changed. The path is letters, digits and `-_.~`, in segments; `/tt`, `tt` and `/tt/` are
+the same. Without the option, nothing changes.
+
 ### Outbound proxy
 
 The server's own outbound calls connect directly unless `--outbound-proxy` is set (#141).
