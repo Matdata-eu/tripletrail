@@ -28,6 +28,12 @@ test("a 422's problems by key", () => {
   assert.deepStrictEqual(byKey, { name: ["Required", "sh:pattern"], "": ["Closed shape"] });
 });
 
+test("a dry run's violations by key", () => {
+  const byKey = edit.problemsByKey({ dry: true, violations: [{ key: "lengthKm", constraint: "sh:minCount", message: "Fails sh:minCount" }] });
+  assert.deepStrictEqual(byKey, { lengthKm: ["Fails sh:minCount"] });
+  assert.deepStrictEqual(edit.problemsByKey({ dry: true, violations: [] }), {});
+});
+
 test("a property of /search/classes as a form field", () => {
   const f = edit.formField({ key: "opened", title: "Opened", kind: "date", datatype: "http://www.w3.org/2001/XMLSchema#date", single: true, required: true });
   assert.strictEqual(f.label, "Opened");

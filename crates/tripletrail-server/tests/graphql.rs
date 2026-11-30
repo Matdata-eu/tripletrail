@@ -444,39 +444,62 @@ fn records_are_written_with_mutations_and_checked_against_the_shapes() {
         "ASK { <http://example.com/s2> <http://example.com/tracks> 12 }"
     ));
 
-    // A record that breaks its shape changes nothing; the violations come as an error.
+    // A record that breaks its shape is written all the same; the violations come as an error
+    // beside the data.
     let update = "mutation($id: ID!, $r: JSON!) { updateStation(id: $id, record: $r) { tracks } }";
-    let (_, refused) = post_as(
+    let (_, flagged) = post_as(
         &base,
         w,
         update,
         json!({ "id": "http://example.com/s2", "r": { "tracks": 0 } }),
     );
-    let error = &refused["errors"][0];
+    assert_eq!(
+        flagged["data"]["updateStation"],
+        json!({ "tracks": 0 }),
+        "{flagged}"
+    );
+    let error = &flagged["errors"][0];
     assert_eq!(
         error["message"],
-        "The record does not conform to its shape: tracks: A station has at least one track",
-        "{refused}"
+        "The record was written, but does not conform to its shape: tracks: A station has at least one track",
+        "{flagged}"
     );
-    assert_eq!(error["extensions"]["status"], 422);
+    assert_eq!(error["extensions"]["status"], 200);
     assert_eq!(
         error["extensions"]["violations"][0]["constraint"],
         "sh:minInclusive"
     );
-    assert_eq!(refused["data"]["updateStation"], Value::Null);
     assert!(ask(
-        "ASK { <http://example.com/s2> <http://example.com/tracks> 12 }"
+        "ASK { <http://example.com/s2> <http://example.com/tracks> 0 }"
     ));
-    let (_, refused) = post_as(
+    let (_, flagged) = post_as(
         &base,
         w,
         update,
         json!({ "id": "http://example.com/s2", "r": { "operator": "http://example.com/s1" } }),
     );
+    let constraints: Vec<&Value> = flagged["errors"][0]["extensions"]["violations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| &v["constraint"])
+        .collect();
+    assert!(constraints.contains(&&json!("sh:class")), "{flagged}");
+    // A value that cannot be written is refused, and nothing is written.
+    let (_, refused) = post_as(
+        &base,
+        w,
+        update,
+        json!({ "id": "http://example.com/s2", "r": { "tracks": "many" } }),
+    );
     assert_eq!(
-        refused["errors"][0]["extensions"]["violations"][0]["constraint"], "sh:class",
+        refused["errors"][0]["extensions"]["status"], 422,
         "{refused}"
     );
+    assert_eq!(refused["data"]["updateStation"], Value::Null);
+    assert!(ask(
+        "ASK { <http://example.com/s2> <http://example.com/tracks> 0 }"
+    ));
 
     // Only the keys given change.
     let (_, changed) = post_as(
