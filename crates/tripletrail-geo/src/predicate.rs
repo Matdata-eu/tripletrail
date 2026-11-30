@@ -60,10 +60,35 @@ pub(crate) fn envelopes_intersect(a: &Geom, b: &Geom) -> Option<bool> {
     )
 }
 
+/// Two geometries in different CRSs brought into one, as Jena relates them (its
+/// GeometryWrapper transforms one geometry into the other's SRS), so that a CRS84 box finds
+/// the features stored only in a projected CRS (#521): `Some(None)` when they are in one space
+/// already, `Some(Some((true, a')))` or `Some(Some((false, b')))` for the one transformed, and
+/// `None` (an error) when either CRS cannot be transformed. A projected geometry is moved into
+/// a geographic one's CRS, as the collections' extents are computed, so that a feature on the
+/// edge of an extent is in a box of that extent; between two projected CRSs, `b` into `a`'s.
+pub(crate) fn in_one_space(a: &Geom, b: &Geom) -> Option<Option<(bool, Geom)>> {
+    if same_space(a, b) {
+        return Some(None);
+    }
+    Some(Some(if b.crs.is_geographic() && !a.crs.is_geographic() {
+        (true, crate::crs::transform_geom(a, &b.crs)?)
+    } else {
+        (false, crate::crs::transform_geom(b, &a.crs)?)
+    }))
+}
+
 /// A Simple Features relation (`sfIntersects`, `ST_Covers`, ...) between two geometries.
 pub(crate) fn simple_features(local: &str, a: &Geom, b: &Geom) -> Option<bool> {
     let &(geof, _, rel) = SF.iter().find(|(g, s, _)| *g == local || *s == local)?;
-    same_space(a, b).then_some(())?;
+    let moved;
+    let (a, b) = match in_one_space(a, b)? {
+        Some((first, g)) => {
+            moved = g;
+            if first { (&moved, b) } else { (a, &moved) }
+        }
+        None => (a, b),
+    };
     let disjoint = geof == "sfDisjoint";
     // Bounding boxes first: most pairs in a FILTER are far apart.
     if apart(a, b) {
@@ -95,7 +120,15 @@ pub(crate) fn simple_features(local: &str, a: &Geom, b: &Geom) -> Option<bool> {
 
 /// An Egenhofer or RCC8 relation, as DE-9IM patterns of which any may match.
 pub(crate) fn patterns(patterns: &[&str], a: &Geom, b: &Geom) -> Option<bool> {
-    same_space(a, b).then_some(())?;
+    // Across CRSs, as the Simple Features relations (#521).
+    let moved;
+    let (a, b) = match in_one_space(a, b)? {
+        Some((first, g)) => {
+            moved = g;
+            if first { (&moved, b) } else { (a, &moved) }
+        }
+        None => (a, b),
+    };
     if crate::geosparql11::needs_contact(patterns) && apart(a, b) {
         return Some(false);
     }

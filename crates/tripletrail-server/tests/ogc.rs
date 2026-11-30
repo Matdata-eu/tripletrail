@@ -4175,3 +4175,68 @@ fn items_carry_the_facets_as_labels_unless_asked_for_properties() {
     let (_, _, one) = get(&format!("{items}/{id}?f=json"));
     assert_eq!(one["properties"]["name"], "Köln Hbf", "{one}");
 }
+
+#[test]
+fn a_box_finds_features_stored_only_in_a_projected_crs() {
+    // Sites whose only geometry is in Belgian Lambert 72 (EPSG:31370) or UTM 32N (EPSG:25832)
+    // (#521): a CRS84 box around them, on the OGC API and on the map, finds them as it finds
+    // one in CRS84, and the collection's extent covers them all.
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:brussels a ex:Site ; geo:hasGeometry [ geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(149000 170000)\"^^geo:wktLiteral ] .\n\
+         ex:oslo a ex:Site ; geo:hasGeometry [ geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/25832> POINT(500000 6651411)\"^^geo:wktLiteral ] .\n\
+         ex:ghent a ex:Site ; geo:hasGeometry [ geo:asWKT \"POINT(3.72 51.05)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine);
+    let ogc = format!("{base}/kg/ogc");
+    let site = with_extent(&format!("{ogc}/collections/Site"));
+    let extent = site["extent"]["spatial"]["bbox"][0].clone();
+    let ids = |bbox: &str| -> Vec<String> {
+        let (status, _, page) = get(&format!("{ogc}/collections/Site/items?bbox={bbox}"));
+        assert_eq!(status, 200, "{page}");
+        let mut ids: Vec<String> = page["features"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{page}"))
+            .iter()
+            .map(|f| f["id"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let has = |ids: &[String], name: &str| ids.iter().any(|i| i.ends_with(name));
+    // Around Brussels only, around Belgium, around Oslo only, and the whole extent.
+    let brussels = ids("4.2,50.7,4.5,51.0");
+    assert!(
+        has(&brussels, "brussels") && brussels.len() == 1,
+        "{brussels:?}"
+    );
+    let belgium = ids("2.5,49.5,6.4,51.5");
+    assert!(
+        has(&belgium, "brussels") && has(&belgium, "ghent") && belgium.len() == 2,
+        "{belgium:?}"
+    );
+    let oslo = ids("8.5,59.5,9.5,60.5");
+    assert!(has(&oslo, "oslo") && oslo.len() == 1, "{oslo:?}");
+    let e: Vec<f64> = extent
+        .as_array()
+        .unwrap_or_else(|| panic!("{site}"))
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    let all = ids(&format!("{},{},{},{}", e[0], e[1], e[2], e[3]));
+    assert_eq!(all.len(), 3, "extent {e:?}: {all:?}");
+    // The tiles that cover them, at z10, and the facets of a box.
+    assert!(holds(
+        &tile(&format!("{base}/kg/tiles/Site/10/524/343.mvt")).1,
+        "brussels"
+    ));
+    assert!(holds(
+        &tile(&format!("{base}/kg/tiles/Site/10/537/297.mvt")).1,
+        "oslo"
+    ));
+    let (_, _, facets) = get(&format!(
+        "{base}/kg/tiles/facets/Site?bbox=4.2,50.7,4.5,51.0"
+    ));
+    assert_eq!(facets["features"], 1, "{facets}");
+}

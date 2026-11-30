@@ -768,7 +768,12 @@ pub fn function_table() -> FunctionTable {
                 return None;
             };
             let (a, b) = (geom(a)?, geom(b)?);
-            same_space(&a, &b).then_some(())?;
+            // In different CRSs, one transformed into the other's, as the relations (#521).
+            let (a, b) = match crate::predicate::in_one_space(&a, &b)? {
+                Some((true, g)) => (Arc::new(g), b),
+                Some((false, g)) => (a, Arc::new(g)),
+                None => (a, b),
+            };
             boolean(a.geometry.relate(&b.geometry).matches(p.value()).ok()?)
         }),
     );
@@ -1911,8 +1916,30 @@ mod tests {
     }
 
     #[test]
-    fn crs_mismatch_is_an_error() {
-        let a = wkt("<http://www.opengis.net/def/crs/EPSG/0/25833> POINT(1 1)");
-        assert!(call(&format!("{GEOF}sfIntersects"), &[a, wkt("POINT(1 1)")]).is_none());
+    fn relations_across_crss_transform_the_second_geometry() {
+        // As Jena (#521): Brussels in Belgian Lambert 72 is within a CRS84 box around it, and
+        // the box contains it; a CRS that cannot be transformed is still an error.
+        let brussels = wkt("<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(149000 170000)");
+        let around = wkt("POLYGON((4.2 50.7, 4.5 50.7, 4.5 51, 4.2 51, 4.2 50.7))");
+        let away = wkt("POLYGON((5 52, 6 52, 6 53, 5 53, 5 52))");
+        let yes = |f: &str, a: &Term, b: &Term| {
+            call(&format!("{GEOF}{f}"), &[a.clone(), b.clone()]) == Some(Literal::from(true).into())
+        };
+        assert!(yes("sfIntersects", &brussels, &around));
+        assert!(yes("sfWithin", &brussels, &around));
+        assert!(yes("sfContains", &around, &brussels));
+        assert!(!yes("sfIntersects", &brussels, &away));
+        assert!(yes("sfDisjoint", &away, &brussels));
+        let relate = call(
+            &format!("{GEOF}relate"),
+            &[
+                around.clone(),
+                brussels.clone(),
+                Literal::new_simple_literal("T*****FF*").into(),
+            ],
+        );
+        assert_eq!(relate, Some(Literal::from(true).into()));
+        let plane = wkt("<http://example.org/plane> POINT(1 1)");
+        assert!(call(&format!("{GEOF}sfIntersects"), &[plane, wkt("POINT(1 1)")]).is_none());
     }
 }

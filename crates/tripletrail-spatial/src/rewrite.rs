@@ -1713,7 +1713,8 @@ impl<'a> Rewriter<'a> {
         // constant: the same key, the same geometries.
         let key = format!("{}\n{}", plan.conjunct, constant);
         let found = index.tested(key, || {
-            let candidates: Vec<_> = index.candidates(&geom.crs, envelope).collect();
+            // In every CRS: a projected geometry inside a CRS84 box passes (#521).
+            let candidates: Vec<_> = index.candidates_everywhere(&geom.crs, envelope);
             let threads = tripletrail_store::par::cores();
             let found: Vec<_> = sweep::par_map(&candidates, threads, 256, |e| {
                 (!ctx.cancelled() && plan.accepts_one(index.geom(e))).then_some(*e)

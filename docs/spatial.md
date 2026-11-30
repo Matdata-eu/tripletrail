@@ -265,7 +265,12 @@ nearest points in longitude and latitude; on a projected one, the planar distanc
 
 CRS: CRS84 (default) and EPSG:4326 (axis order handled) are geographic; metric functions on them
 are geodesic for points and lengths, and use a local projection for distance and buffer between
-other geometries. Any other CRS gets planar operations, and mixing CRSs is an error. On a projected
+other geometries. Any other CRS gets planar operations. The topological relations (`geof:sf*`,
+`geof:eh*`, `geof:rcc8*`, `geof:relate` and their `st:ST_*` forms) compare geometries in
+different CRSs as Jena does, with one transformed into the other's CRS (a projected one into a
+geographic one's, else the second into the first's), so a CRS84 box finds a feature stored only
+in Belgian Lambert 72 (#521); with a CRS that cannot be transformed they are an error. Other
+functions given two CRSs are an error. On a projected
 CRS a distance or buffer asked in metres or kilometres (`geof:distance`, `geof:buffer`,
 `st:ST_DistanceSphere`, `st:ST_DWithinSphere`) is converted from the CRS's own unit, which its
 definition gives (`+units` or `+to_meter`: US survey feet for EPSG:2263, say). A CRS whose unit is

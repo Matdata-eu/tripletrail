@@ -279,6 +279,27 @@ Coordinates in a national grid are good to about a metre where the grid's datum 
 (Lambert 72's BD72, for one): TripleTrail shifts them with the EPSG's 7-parameter transformation,
 as PROJ does without its grid files.
 
+The relations compare geometries in different coordinate systems, transforming one of them as
+Jena does, so a box in longitude and latitude finds a point given only in Lambert 72. That
+covers a map's box and the OGC API's `bbox` too:
+
+<!-- test: query -->
+```sparql
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+SELECT ?inside WHERE {
+  BIND("<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(204511.47 160549.38)"^^geo:wktLiteral AS ?lambert72)
+  BIND("POLYGON((5.1 50.7, 5.2 50.7, 5.2 50.8, 5.1 50.8, 5.1 50.7))"^^geo:wktLiteral AS ?box)
+  BIND(geof:sfWithin(?lambert72, ?box) AS ?inside)
+}
+```
+
+<!-- test: output -->
+```text
+inside
+true
+```
+
 ## Kilometres along a line
 
 A railway gives places by kilometre along a line, not by coordinates. The `rail:` functions

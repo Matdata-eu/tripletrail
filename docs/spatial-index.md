@@ -40,8 +40,12 @@ taken out of `e` (`e'` is the rest of the FILTER, and without a rest there is no
 row the block lets through passes it, and evaluating it again on each row would only parse and
 test the same geometries a second time. A metre margin on
 geographic data is converted to degrees conservatively (110 km per degree, widened for longitude
-by the latitude). Only geometries in the constant's CRS are candidates, which matches the
-functions: mixing CRSs is an error, and an error filters the row out.
+by the latitude). The candidates come from every CRS the index holds (#521): from the tree of
+the constant's CRS with its box, and from each other CRS's tree with the box transformed into
+that CRS (16 points along each edge, and the box around them), as the relations compare
+geometries in different CRSs with one of them transformed. A CRS that cannot be transformed
+gives no candidates, as the test across it is an error. Distances across CRSs are still an
+error, so they find candidates in the constant's CRS only.
 
 The Egenhofer and RCC8 relations are rewritten like their Simple Features counterparts. Not
 rewritten: `sfDisjoint`, `ehDisjoint` and `rcc8dc` (most geometries qualify), `?w` bound only

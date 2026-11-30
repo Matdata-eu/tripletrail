@@ -30,6 +30,53 @@ pub(crate) struct Entry {
 }
 
 /// `envelope` in `f32`, rounded outwards so that it holds `envelope`.
+/// Points along each edge of a box transformed into another CRS: enough for the box around
+/// them to hold the box's image for the boxes of a map or a query, whose edges bend little.
+const EDGE_POINTS: usize = 16;
+
+/// The box (in `to`) around `envelope` (in `from`) transformed, its edges densified and the
+/// result widened by a millionth of its size; `None` if either CRS cannot be transformed.
+fn transform_envelope(from: &Crs, to: &Crs, envelope: AABB<[f64; 2]>) -> Option<AABB<[f64; 2]>> {
+    let ([x0, y0], [x1, y1]) = (envelope.lower(), envelope.upper());
+    let mut ring = Vec::with_capacity(4 * EDGE_POINTS + 1);
+    for i in 0..EDGE_POINTS {
+        let t = i as f64 / EDGE_POINTS as f64;
+        ring.push(geo::Coord {
+            x: x0 + (x1 - x0) * t,
+            y: y0,
+        });
+    }
+    for i in 0..EDGE_POINTS {
+        let t = i as f64 / EDGE_POINTS as f64;
+        ring.push(geo::Coord {
+            x: x1,
+            y: y0 + (y1 - y0) * t,
+        });
+    }
+    for i in 0..EDGE_POINTS {
+        let t = i as f64 / EDGE_POINTS as f64;
+        ring.push(geo::Coord {
+            x: x1 - (x1 - x0) * t,
+            y: y1,
+        });
+    }
+    for i in 0..EDGE_POINTS {
+        let t = i as f64 / EDGE_POINTS as f64;
+        ring.push(geo::Coord {
+            x: x0,
+            y: y1 - (y1 - y0) * t,
+        });
+    }
+    let line = geo::Geometry::LineString(geo::LineString::new(ring));
+    let r = tripletrail_geo::transform(&line, from, to)?.bounding_rect()?;
+    let (w, h) = (r.width().abs() * 1e-6, r.height().abs() * 1e-6);
+    let (lo, hi) = (r.min(), r.max());
+    [lo.x, lo.y, hi.x, hi.y]
+        .iter()
+        .all(|v| v.is_finite())
+        .then(|| AABB::from_corners([lo.x - w, lo.y - h], [hi.x + w, hi.y + h]))
+}
+
 fn widen(envelope: &AABB<[f64; 2]>) -> AABB<[f32; 2]> {
     let down = |v: f64| {
         let f = v as f32;
@@ -844,11 +891,19 @@ impl SpatialIndex {
         }
     }
 
-    /// About how many entries in the coordinate space of `crs` have a bounding box meeting
+    /// About how many entries, in every coordinate space ([`SpatialIndex::spaces`]), have a bounding box meeting
     /// `envelope` (the candidates [`SpatialIndex::candidates`] would return, before any exact
     /// test). Read from a coarse grid histogram of the tree, so it costs the same however many
     /// entries match; small answers are counted exactly in the R-tree instead.
     pub fn estimate_candidates(&self, crs: &Crs, envelope: AABB<[f64; 2]>) -> usize {
+        self.spaces(crs, envelope)
+            .into_iter()
+            .map(|(space, envelope)| self.estimate_in(&space, envelope))
+            .sum()
+    }
+
+    /// [`SpatialIndex::estimate_candidates`] in the coordinate space of `crs` only.
+    fn estimate_in(&self, crs: &Crs, envelope: AABB<[f64; 2]>) -> usize {
         let position = match crs {
             Crs::Other(iri) => match self.projected.iter().position(|(i, _)| i == iri) {
                 Some(p) => p + 1,
@@ -920,6 +975,48 @@ impl SpatialIndex {
     /// The geometry literal of a slot that [`SpatialIndex::tested`] gave.
     pub(crate) fn slot_literal(&self, slot: u32) -> &Literal {
         self.slots.literal(slot, &self.store)
+    }
+
+    /// `envelope` (in `crs`) in each coordinate space the index holds geometries in: as it
+    /// is in that of `crs`, and transformed into each other one, as the box around the
+    /// transformed edges (#521). A space it cannot be transformed into is left out: a test
+    /// across those CRSs is an error.
+    pub(crate) fn spaces(&self, crs: &Crs, envelope: AABB<[f64; 2]>) -> Vec<(Crs, AABB<[f64; 2]>)> {
+        let own = match crs {
+            Crs::Other(iri) => Crs::Other(iri.clone()),
+            _ => Crs::Crs84,
+        };
+        let mut out = vec![(own.clone(), envelope)];
+        let others = std::iter::once(Crs::Crs84)
+            .filter(|_| self.geographic.size() > 0)
+            .chain(
+                self.projected
+                    .iter()
+                    .filter(|(_, t)| t.size() > 0)
+                    .map(|(iri, _)| Crs::Other(iri.clone())),
+            )
+            .filter(|c| *c != own);
+        for other in others {
+            if let Some(moved) = transform_envelope(crs, &other, envelope) {
+                out.push((other, moved));
+            }
+        }
+        out
+    }
+
+    /// [`SpatialIndex::candidates`] in every coordinate space ([`SpatialIndex::spaces`]):
+    /// those a test with a constant in `crs` can pass, now that geometries in other CRSs are
+    /// compared with it transformed (#521).
+    pub(crate) fn candidates_everywhere<'a>(
+        &'a self,
+        crs: &Crs,
+        envelope: AABB<[f64; 2]>,
+    ) -> Vec<&'a Entry> {
+        let mut out = Vec::new();
+        for (space, envelope) in self.spaces(crs, envelope) {
+            out.extend(self.candidates(&space, envelope));
+        }
+        out
     }
 
     /// Entries in the same coordinate space as `crs` whose bounding box intersects `envelope`.
