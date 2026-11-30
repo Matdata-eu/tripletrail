@@ -415,9 +415,17 @@ from before the file, is format 1 too, and gets the file the next time it opens 
 The format goes up only when an older TripleTrail would misread the files or the write-ahead log
 of a newer one.
 
-- **Newer TripleTrail, older store:** it opens as it is. Files of older versions are read, and
-  a checkpoint writes in the current version the files it changes; the others stay as they
-  are. Nothing to do. `tripletrail store upgrade` rewrites them all (see below).
+- **Newer TripleTrail, older store:** it opens as it is. Files of older versions are read. A
+  checkpoint writes the files it changes and links the others as they are. Nothing has to be
+  done. `tripletrail store info` lists the files still in an older version, and
+  `tripletrail store upgrade` rewrites them (see below). A store with geometries from before
+  0.4.0 shows its dictionary and geometry files as older: the upgrade writes its geometries
+  with the short CRS tags of #456, smaller on disk. The new terms of a write go into a new
+  dictionary piece. In a dataset that keeps WKT in binary form (the default) that piece is in
+  the format of #456 (`OXGSDIC8` or `OXGSDIC9`), geometries or not, so from the first
+  checkpoint that adds a term 0.3.1 and earlier refuse the store: keep a backup from before the
+  upgrade to go back. Otherwise it is in the version of the store's dictionary (a store of
+  0.1.0 keeps dictionary format 3).
 - **Older TripleTrail, newer store:** refused before anything is read, replayed or cut, in both
   modes, with `… is in format 2, written by a newer TripleTrail: this one (0.x) reads up to
   format 1. Open it with a newer tripletrail (it was not changed)`. A single store file of a newer

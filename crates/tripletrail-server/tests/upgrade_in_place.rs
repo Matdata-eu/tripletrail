@@ -203,6 +203,7 @@ fn every_release_opens_answers_and_takes_writes_in_place() {
 
         let dir = tripletrail_testdir::tempdir("upgrade");
         copy(&fixture.join("data"), &dir);
+        let before = store_info(&dir);
         let served = Served::start(&dir, &version);
         same_answers(&version, &fixture, &served);
         // A write on the old files: an insert, and a delete of a station's label.
@@ -235,6 +236,71 @@ fn every_release_opens_answers_and_takes_writes_in_place() {
         // This build may have rewritten files, but a dataset stays of a format it reads.
         let after = std::fs::read_to_string(dir.join("kg/FORMAT")).unwrap();
         assert!(after.trim().parse::<u32>().is_ok(), "{after}");
+        // The checkpoints after the writes carry the release's dictionary over (#519): the
+        // first piece is linked as it was, and a new piece holds the new terms. In a dataset
+        // that keeps WKT in binary form that piece is in the format of the CRS tags (#456:
+        // `OXGSDIC8`, or 9 with namespaces), geometries or not; otherwise it stays in the
+        // dictionary's own version (0.1.0's OXGSDIC3 stays OXGSDIC3). The files still older
+        // than this build writes are the release's own geometries and dictionaries with
+        // geometry keys, which `store upgrade` rewrites (the next test), never a file these
+        // checkpoints wrote.
+        let info = store_info(&dir);
+        let files = |info: &serde_json::Value| info["files"].as_array().unwrap().clone();
+        let tag = |info: &serde_json::Value, name: &str| {
+            files(info)
+                .iter()
+                .find(|f| f["name"] == name)
+                .map(|f| f["tag"].as_str().unwrap().to_owned())
+        };
+        let dict = tag(&before, "dict.bin").unwrap();
+        assert_eq!(
+            tag(&info, "dict.bin").as_ref(),
+            Some(&dict),
+            "{version}: {info}"
+        );
+        let pieces = |info: &serde_json::Value| -> Vec<String> {
+            files(info)
+                .iter()
+                .filter_map(|f| f["name"].as_str())
+                .filter(|n| n.starts_with("dict-") && n.ends_with(".bin"))
+                .map(str::to_owned)
+                .collect()
+        };
+        let (had, has) = (pieces(&before), pieces(&info));
+        assert!(
+            has.len() > had.len(),
+            "{version}: a new dictionary piece: {info}"
+        );
+        for piece in has.iter().filter(|p| !had.contains(p)) {
+            let t = tag(&info, piece).unwrap();
+            assert!(
+                t == dict || t == "OXGSDIC8" || t == "OXGSDIC9",
+                "{version}: {piece} is {t}: {info}"
+            );
+        }
+        let older = |info: &serde_json::Value| -> Vec<(String, String)> {
+            files(info)
+                .iter()
+                .filter(|f| f["version"] == "older")
+                .map(|f| {
+                    (
+                        f["name"].as_str().unwrap().to_owned(),
+                        f["tag"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect()
+        };
+        let was_older = older(&before);
+        let still_older = older(&info);
+        assert!(
+            still_older.iter().all(|f| was_older.contains(f)),
+            "{version}: a checkpoint wrote an older file: {info}"
+        );
+        assert_eq!(
+            info["upToDate"],
+            still_older.is_empty(),
+            "{version}: {info}"
+        );
     }
 }
 
@@ -300,6 +366,7 @@ fn store_info(location: &Path) -> serde_json::Value {
 /// no older file and the same answers, in a dataset that opens to write and to read.
 #[test]
 fn every_release_is_upgraded_in_place_with_the_same_answers() {
+    let mut older_files = 0;
     for (version, fixture) in fixtures() {
         let dir = tripletrail_testdir::tempdir("store-upgrade");
         copy(&fixture.join("data"), &dir);
@@ -312,16 +379,26 @@ fn every_release_is_upgraded_in_place_with_the_same_answers() {
                     && f["tag"].as_str().unwrap().starts_with("OXGSDIC")),
             "{version}: {info}"
         );
-        // Every file of a release so far is in a version this build writes.
-        assert_eq!(info["upToDate"], true, "{version}: {info}");
+        // The releases' older files are their geometries (before the CRS tags of #456) and
+        // dictionaries with geometry keys: versions this build reads and no longer writes.
+        for f in files.iter().filter(|f| f["version"] == "older") {
+            older_files += 1;
+            let name = f["name"].as_str().unwrap();
+            let tag = f["tag"].as_str().unwrap();
+            assert!(
+                (name.starts_with("geoms") && tag == "OXGSGEO3")
+                    || (name.starts_with("dict") && ["OXGSDIC5", "OXGSDIC7"].contains(&tag)),
+                "{version}: {info}"
+            );
+        }
         assert!(
-            files.iter().all(|f| f["version"] != "older"),
+            files.iter().all(|f| f["version"] != "newer"),
             "{version}: {info}"
         );
-        let (ok, out, err) = store_command(&["upgrade"], &dir);
-        assert!(
-            ok && out.contains("up to date: nothing to do"),
-            "{out}{err}"
+        assert_eq!(
+            info["upToDate"],
+            files.iter().all(|f| f["version"] != "older"),
+            "{version}: {info}"
         );
 
         // stats.bin of version 1, which this build reads (and counts again).
@@ -389,6 +466,8 @@ fn every_release_is_upgraded_in_place_with_the_same_answers() {
         assert_eq!(served.csv(COUNT_NEW), "n\n1\n");
         served.stop();
     }
+    // The releases' geometries are older than the CRS tags: rewritten here for real.
+    assert!(older_files > 0);
 }
 
 #[test]
