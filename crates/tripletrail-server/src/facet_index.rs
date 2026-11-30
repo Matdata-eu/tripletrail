@@ -95,12 +95,13 @@ pub(crate) struct Counted {
     pub(crate) values: Vec<(Option<Term>, u64)>,
 }
 
-/// A range facet over the features: the lowest and highest number and how many features have
-/// a literal value.
+/// A range facet over the features: the lowest and highest number, how many features have
+/// a literal value, and each feature's highest number (#590), for those with one.
 pub(crate) struct Span {
     pub(crate) min: Option<f64>,
     pub(crate) max: Option<f64>,
     pub(crate) count: u64,
+    pub(crate) highest: Vec<f64>,
 }
 
 impl Index {
@@ -160,10 +161,12 @@ impl Index {
             min: None,
             max: None,
             count: 0,
+            highest: Vec::new(),
         };
         for &f in positions {
             let (from, to) = column.span(f);
             let mut literal = false;
+            let mut highest: Option<f64> = None;
             for &v in &column.ids[from..to] {
                 let Some(Term::Literal(l)) = &column.values[v as usize] else {
                     continue;
@@ -174,9 +177,14 @@ impl Index {
                 {
                     out.min = Some(out.min.map_or(n, |m| m.min(n)));
                     out.max = Some(out.max.map_or(n, |m| m.max(n)));
+                    // A number by its datatype, as SPARQL's isNumeric and the tiles' colour.
+                    if is_numeric(l.datatype().as_str()) {
+                        highest = Some(highest.map_or(n, |m| m.max(n)));
+                    }
                 }
             }
             out.count += u64::from(literal);
+            out.highest.extend(highest);
         }
         Some(out)
     }

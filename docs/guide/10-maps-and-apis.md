@@ -762,13 +762,13 @@ around Mechelen and Antwerp, as GeoJSON items:
 
 <!-- test: run -->
 ```sh
-curl -s 'http://localhost:7878/ds/tiles/facets/Section?area=https%3A%2F%2Fexample.org%2Frail%23BXN&rel=touches' | grep -o '"features":[0-9]*'
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?area=https%3A%2F%2Fexample.org%2Frail%23BXN&rel=touches' | grep -o '"features":[0-9]*,"query"'
 curl -s 'http://localhost:7878/ds/ogc/collections/Station/items?area=POLYGON((4.3%2050.95,%204.6%2050.95,%204.6%2051.3,%204.3%2051.3,%204.3%2050.95))&rel=disjoint' | grep -o '"numberReturned":[0-9]*'
 ```
 
 <!-- test: output -->
 ```text
-"features":3
+"features":3,"query"
 "numberReturned":8
 ```
 
@@ -783,14 +783,14 @@ The ten stations and twelve sections:
 
 <!-- test: run -->
 ```sh
-curl -s 'http://localhost:7878/ds/tiles/facets?collection=Station&collection=Section' | grep -o '"features":[0-9]*'
+curl -s 'http://localhost:7878/ds/tiles/facets?collection=Station&collection=Section' | grep -oE '"features":[0-9]+,"(query|shared)"'
 ```
 
 <!-- test: output -->
 ```text
-"features":10
-"features":12
-"features":22
+"features":10,"query"
+"features":12,"query"
+"features":22,"shared"
 ```
 
 Features without a geometry are not on the map, so `features` leaves them out, but each
@@ -879,13 +879,13 @@ Brussels to the east:
 <!-- test: run -->
 ```sh
 curl -s 'http://localhost:7878/ds/tiles/facets/Station?area=POINT(4.3571%2050.8455)&rel=dwithin&dist=2000' | grep -o '"features":[0-9]*'
-curl -s 'http://localhost:7878/ds/tiles/facets/Section?area=LINESTRING(4.35%2050.86,%204.48%2050.90)&rel=dwithin&dist=500' | grep -o '"features":[0-9]*'
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?area=LINESTRING(4.35%2050.86,%204.48%2050.90)&rel=dwithin&dist=500' | grep -o '"features":[0-9]*,"query"'
 ```
 
 <!-- test: output -->
 ```text
 "features":3
-"features":3
+"features":3,"query"
 ```
 
 In a layer's **OGC API** and **Copy GIS link**, a drawn rectangle or polygon goes into the
@@ -966,8 +966,24 @@ curl -s 'http://localhost:7878/ds/tiles/facets/Section?color=lengthKm' | grep -o
 "classes":[{"count":3,"label":null,"upTo":20.0},{"count":5,"label":null,"upTo":40.0},{"count":3,"label":null,"upTo":60.0},{"count":1,"label":null,"upTo":null}]
 ```
 
-The features with no number, drawn grey, are `features` less the classes' counts. A values facet
-needs nothing more: its `values` already count the features of each colour.
+A range facet also has `features`, the features with a number (its `count` takes in any value,
+a text such as `"unknown"` too), so the features drawn grey are the answer's `features` less the
+facet's `features`. The classes' counts add up to the facet's `features`:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/facets/Section' | grep -o '"count":[0-9]*,"features":[0-9]*,"key":"lengthKm"'
+```
+
+<!-- test: output -->
+```text
+"count":12,"features":12,"key":"lengthKm"
+```
+
+A range facet whose shape has `tts:colorClasses` has these `classes` with their counts without
+`color` too, under the other facets' filters as its `count` (#590), so a legend can show them
+before the map is coloured. A values facet needs nothing more: its `values` already count the
+features of each colour.
 
 ## The REST API
 

@@ -1413,6 +1413,30 @@ fn color_classes(
     classes
 }
 
+/// How many of `highest` (each feature's highest number) fall in each of `classes`: up to its
+/// bound, inclusive, above the one before (#590), as [`class_sums`] counts them.
+fn class_counts(classes: &[(Option<f64>, Option<String>)], highest: &[f64]) -> Vec<u64> {
+    let mut counts = vec![0u64; classes.len()];
+    for &m in highest {
+        if let Some(i) = classes
+            .iter()
+            .position(|(up_to, _)| up_to.is_none_or(|b| m <= b))
+        {
+            counts[i] += 1;
+        }
+    }
+    counts
+}
+
+/// A range facet's `classes` with each one's `count` (#590).
+fn classes_out(classes: &[(Option<f64>, Option<String>)], counts: &[u64]) -> serde_json::Value {
+    classes
+        .iter()
+        .zip(counts)
+        .map(|((up_to, label), n)| serde_json::json!({ "upTo": up_to, "label": label, "count": n }))
+        .collect()
+}
+
 /// The SELECT expressions that count the features whose highest number `?m` is in each of
 /// `classes` (each up to its bound, inclusive, above the one before).
 fn class_sums(classes: &[(Option<f64>, Option<String>)]) -> String {
@@ -1815,6 +1839,7 @@ fn indexed_facet(
                 "min": span.min,
                 "max": span.max,
                 "count": span.count,
+                "features": span.highest.len(),
             });
             if let Some(unit) = &facet.unit {
                 out["unit"] = unit.clone().into();
@@ -1823,11 +1848,8 @@ fn indexed_facet(
                 out["colorBy"] = n.into();
             }
             if !facet.classes.is_empty() {
-                out["classes"] = facet
-                    .classes
-                    .iter()
-                    .map(|(up_to, label)| json!({ "upTo": up_to, "label": label }))
-                    .collect();
+                let classes = color_classes(&facet.classes, span.min, span.max);
+                out["classes"] = classes_out(&classes, &class_counts(&classes, &span.highest));
             }
             return Some(out);
         }
@@ -2156,7 +2178,7 @@ fn facet_counts(
         {
             let mut out = if facet.range {
                 json!({ "key": facet.key, "title": facet.title, "range": true,
-                        "min": null, "max": null, "count": 0 })
+                        "min": null, "max": null, "count": 0, "features": 0 })
             } else {
                 json!({ "key": facet.key, "title": facet.title, "values": [], "more": false })
             };
@@ -2166,11 +2188,8 @@ fn facet_counts(
                 out["unit"] = unit.clone().into();
             }
             if facet.range && !facet.classes.is_empty() {
-                out["classes"] = facet
-                    .classes
-                    .iter()
-                    .map(|(up_to, label)| json!({ "upTo": up_to, "label": label }))
-                    .collect();
+                let classes = color_classes(&facet.classes, None, None);
+                out["classes"] = classes_out(&classes, &vec![0; classes.len()]);
             }
             if let Some(n) = facet.color_by {
                 out["colorBy"] = n.into();
@@ -2240,9 +2259,12 @@ fn facet_counts(
         };
         if facet.range {
             // The span of the values, under the other facets' filters; numbers as numbers.
+            // `?numbered`: the feature when the value is a number, else unbound (#590).
             let query = format!(
-                "SELECT (MIN(?v) AS ?min) (MAX(?v) AS ?max) (COUNT(DISTINCT ?f) AS ?n) WHERE {{ \
-                   {members}{facet_where} FILTER(isLiteral(?v)) }}",
+                "SELECT (MIN(?v) AS ?min) (MAX(?v) AS ?max) (COUNT(DISTINCT ?f) AS ?n) \
+                   (COUNT(DISTINCT ?numbered) AS ?features) WHERE {{ \
+                   {members}{facet_where} FILTER(isLiteral(?v)) \
+                   BIND(IF(isNumeric(?v), ?f, ?no_number) AS ?numbered) }}",
             );
             let rows = run(&query)?;
             let bound = |t: &Option<Term>| match t {
@@ -2260,6 +2282,7 @@ fn facet_counts(
                 "min": row.map_or(serde_json::Value::Null, |r| bound(&r[0])),
                 "max": row.map_or(serde_json::Value::Null, |r| bound(&r[1])),
                 "count": row.map_or(0, |r| number(&r[2])),
+                "features": row.map_or(0, |r| number(&r[3])),
             });
             if let Some(unit) = &facet.unit {
                 out["unit"] = unit.clone().into();
@@ -2267,32 +2290,29 @@ fn facet_counts(
             if let Some(n) = facet.color_by {
                 out["colorBy"] = n.into();
             }
-            if all.color_key.as_deref() == Some(facet.key.as_str()) {
-                // The map is coloured by it: its legend, with the features drawn in each class.
+            let coloured = all.color_key.as_deref() == Some(facet.key.as_str());
+            if coloured || !facet.classes.is_empty() {
+                // Its classes with the features in each: coloured by it, the map's legend under
+                // all the filters, its own too; else under the other facets' filters, as its
+                // other fields (#590).
                 let (min, max) = (out["min"].as_f64(), out["max"].as_f64());
                 let classes = color_classes(&facet.classes, min, max);
                 // Each feature in the class of its highest number, as its tiles colour it.
+                let counted_where = if coloured {
+                    facet_last(facet, &all.sparql, &drawn)
+                } else {
+                    facet_where.clone()
+                };
                 let query = format!(
                     "SELECT {} WHERE {{ {{ SELECT ?f (MAX(?v) AS ?m) WHERE {{ \
-                       {members}{} FILTER(isNumeric(?v)) }} GROUP BY ?f }} }}",
+                       {members}{counted_where} FILTER(isNumeric(?v)) }} GROUP BY ?f }} }}",
                     class_sums(&classes),
-                    facet_last(facet, &all.sparql, &drawn),
                 );
                 let rows = run(&query)?;
                 let counts: Vec<u64> = (0..classes.len())
                     .map(|i| rows.first().map_or(0, |r| number(&r[i])))
                     .collect();
-                out["classes"] = classes
-                    .iter()
-                    .zip(counts)
-                    .map(|((up_to, label), n)| json!({ "upTo": up_to, "label": label, "count": n }))
-                    .collect();
-            } else if !facet.classes.is_empty() {
-                out["classes"] = facet
-                    .classes
-                    .iter()
-                    .map(|(up_to, label)| json!({ "upTo": up_to, "label": label }))
-                    .collect();
+                out["classes"] = classes_out(&classes, &counts);
             }
             return Ok(out);
         }
@@ -2581,6 +2601,11 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
             out["count"] = facets
                 .iter()
                 .filter_map(|(_, f)| f["count"].as_u64())
+                .sum::<u64>()
+                .into();
+            out["features"] = facets
+                .iter()
+                .filter_map(|(_, f)| f["features"].as_u64())
                 .sum::<u64>()
                 .into();
             if let Some(unit) = units.first().and_then(|u| u.as_str()) {

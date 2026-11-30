@@ -1326,7 +1326,10 @@ fn tiles_follow_the_shapes() {
     assert_eq!(speed["unit"], "km/h", "{speed}");
     assert_eq!(
         speed["classes"],
-        json!([{ "upTo": 100.0, "label": "slow" }, { "upTo": null, "label": "fast" }])
+        json!([
+            { "upTo": 100.0, "label": "slow", "count": 0 },
+            { "upTo": null, "label": "fast", "count": 1 },
+        ])
     );
 }
 
@@ -3358,7 +3361,8 @@ fn legend_counts_of_a_map_coloured_by_a_range() {
                ex:l3 a ex:Line ; ex:speed 120 ; ex:len 250 ; geo:hasGeometry [ geo:asWKT \"POINT(3 3)\"^^geo:wktLiteral ] .\n\
                ex:l4 a ex:Line ; ex:speed 200 ; ex:len 350 ; geo:hasGeometry [ geo:asWKT \"POINT(4 4)\"^^geo:wktLiteral ] .\n\
                ex:l5 a ex:Line ; ex:speed 80, 150 ; ex:len 200 ; geo:hasGeometry [ geo:asWKT \"POINT(5 5)\"^^geo:wktLiteral ] .\n\
-               ex:l6 a ex:Line ; ex:len 0 ; geo:hasGeometry [ geo:asWKT \"POINT(6 6)\"^^geo:wktLiteral ] .\n";
+               ex:l6 a ex:Line ; ex:len 0 ; geo:hasGeometry [ geo:asWKT \"POINT(6 6)\"^^geo:wktLiteral ] .\n\
+               ex:l7 a ex:Line ; ex:speed \"unknown\" ; geo:hasGeometry [ geo:asWKT \"POINT(7 7)\"^^geo:wktLiteral ] .\n";
     let engine = Engine::new_tripletrail();
     engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
     let server = Server::bind(
@@ -3399,11 +3403,33 @@ fn legend_counts_of_a_map_coloured_by_a_range() {
             .cloned()
             .unwrap()
     };
-    // Not coloured by it: the shape's classes, without counts.
+    // Not coloured by it: the shape's classes, each with its features under the other facets'
+    // filters (#590), by each feature's highest number. `count` has the 6 features with a
+    // value, `features` the 5 with a number (l7's "unknown" is none).
+    let speed = facet("", "speed");
     assert_eq!(
-        facet("", "speed")["classes"],
-        json!([{ "upTo": 100.0, "label": "slow" }, { "upTo": null, "label": "fast" }])
+        speed["classes"],
+        json!([
+            { "upTo": 100.0, "label": "slow", "count": 2 },
+            { "upTo": null, "label": "fast", "count": 3 },
+        ])
     );
+    assert_eq!(
+        (&speed["count"], &speed["features"]),
+        (&json!(6), &json!(5)),
+        "{speed}"
+    );
+    // Its own filter leaves its counts as they are; another facet's narrows them.
+    assert_eq!(facet("speed.min=110", "speed")["classes"], speed["classes"]);
+    let short = facet("len.max=150", "speed");
+    assert_eq!(
+        short["classes"],
+        json!([
+            { "upTo": 100.0, "label": "slow", "count": 2 },
+            { "upTo": null, "label": "fast", "count": 0 },
+        ])
+    );
+    assert_eq!(short["features"], 2, "{short}");
     // Coloured by it: l5 is fast by its 150; l6, with no speed, is in no class.
     assert_eq!(
         facet("color=speed", "speed")["classes"],
@@ -3438,6 +3464,83 @@ fn legend_counts_of_a_map_coloured_by_a_range() {
             { "upTo": null, "label": null, "count": 1 },
         ])
     );
+}
+
+/// A range facet's class counts and `features` from the warm-up's facet index (#483) are those
+/// its query gives (#590).
+#[test]
+fn range_class_counts_from_the_facet_index_are_those_of_its_query() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..40 {
+        // Some with two speeds, some with none.
+        let speeds = match i % 4 {
+            0 => String::new(),
+            1 => format!("ex:speed {} ; ", i * 7),
+            _ => format!("ex:speed {}, {} ; ", i * 3, i * 9),
+        };
+        ttl += &format!(
+            "ex:l{i} a ex:Line ; {speeds}geo:hasGeometry [ geo:asWKT \"POINT({} {})\"^^geo:wktLiteral ] .\n",
+            i % 8,
+            i / 8
+        );
+    }
+    let shapes = "@prefix ex: <http://example.com/> .\n\
+                  @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                  @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                  @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                  @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+                  ex:LineShape a sh:NodeShape ; sh:targetClass ex:Line ; tts:key \"line\" ;\n\
+                    tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+                    sh:property [ sh:path ex:speed ; tts:key \"speed\" ; tts:facet tts:Facet-Range ;\n\
+                      tts:colorClasses ( [ tts:upTo 60 ] [ tts:upTo 120 ] [ tts:upTo 200 ] [ ] ) ] .\n";
+    let serve = |warmed: bool| -> (String, tripletrail_testdir::TestDir) {
+        let dir = tripletrail_testdir::tempdir("ogc-range-index");
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let handle = server.handle();
+        server.spawn();
+        ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Line.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(shapes)
+            .unwrap();
+        if warmed {
+            let done = handle.warm_map("kg").unwrap();
+            assert!(!done.contains("failed"), "{done}");
+        }
+        (base, dir)
+    };
+    let ((warm, _warm_dir), (cold, _cold_dir)) = (serve(true), serve(false));
+    for window in ["-1,-1,9,9", "0.5,0.5,4.5,3.5", "6.5,-1,9,9"] {
+        let speed = |base: &str| -> Value {
+            let mut f =
+                get(&format!("{base}/kg/tiles/facets/line?bbox={window}")).2["facets"][0].clone();
+            f.as_object_mut().unwrap().remove("stale");
+            f
+        };
+        let (a, b) = (speed(&warm), speed(&cold));
+        assert_eq!(a, b, "{window}");
+        let counted: u64 = a["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["count"].as_u64().unwrap())
+            .sum();
+        assert_eq!(Some(counted), a["features"].as_u64(), "{a}");
+    }
 }
 
 /// The map's spatial filter (#33): `area` (WKT or the IRI of a resource with a geometry),

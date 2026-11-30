@@ -7,6 +7,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Added
+
+- A range facet in `/{ds}/tiles/facets` has `features`, the features with a number, next to `count`, the features with any value (a text such as `"unknown"` counts there only) (#590). When its shape has `tts:colorClasses`, each of its `classes` has a `count` without `color=` too: the features whose highest number falls in it, under the other facets' filters and the box, as the map colours them. A legend needs one request, not one per class. See [the facets](docs/server.md#vector-tiles) and [the guide](docs/guide/10-maps-and-apis.md#count-the-classes-of-a-coloured-map).
+
 ### Changed
 
 - Uncached map tiles coloured by a facet, and tiles of collections that share a geometry path, are read faster (#558). A tile leaves out the classes that have no instance at all, reads classes of up to 100,000 instances first (unless the facet index names a few features near the tile, #557), and checks a single class of few instances as a bound value rather than a filter. On RINF's eight countries with RINF Atlas's shapes (31 collections, 4 cores, after #557), 9 tiles of `all` at z12 with running tracks coloured by speed take 0.35 s instead of 1.0 s around Paris, 0.24 s instead of 0.49 s around Brussels and 0.28 s instead of 0.56 s around Zurich; z9 and z15 stay as they were, within the runs' spread (z9 Zurich 1.0 to 1.4 s on both). The classes are counted on the first tile after a start (about 50 ms) and kept across writes; after a write only the classes that had no instance are counted again, so the first instance a write adds is drawn. The tiles are byte for byte the same.
