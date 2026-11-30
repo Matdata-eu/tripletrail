@@ -320,6 +320,7 @@ cli serve --site-logo-dark [env: TRIPLETRAIL_SITE_LOGO_DARK]
 cli serve --site-name [env: TRIPLETRAIL_SITE_NAME]
 cli serve --slow-query-ms [env: TRIPLETRAIL_SLOW_QUERY_MS]
 cli serve --store [env: TRIPLETRAIL_STORE] [default: tripletrail]
+cli serve --strict-crs [env: TRIPLETRAIL_STRICT_CRS]
 cli serve --support-url [env: TRIPLETRAIL_SUPPORT_URL]
 cli serve --sync-replicas [env: TRIPLETRAIL_SYNC_REPLICAS] [default: 0]
 cli serve --sync-timeout [env: TRIPLETRAIL_SYNC_TIMEOUT] [default: 10]
@@ -334,6 +335,7 @@ cli serve --ui-home [env: TRIPLETRAIL_UI_HOME]
 cli serve --ui-theme [env: TRIPLETRAIL_UI_THEME]
 cli serve --union-default-graph [env: TRIPLETRAIL_UNION_DEFAULT_GRAPH]
 cli serve --update-token [env: TRIPLETRAIL_UPDATE_TOKEN]
+cli serve --upgrade [env: TRIPLETRAIL_UPGRADE] [default: auto]
 cli serve --vector-graph-min [env: TRIPLETRAIL_VECTOR_GRAPH_MIN] [default: 20000]
 cli serve --wal-archive [env: TRIPLETRAIL_WAL_ARCHIVE]
 cli serve --workspace-dir [env: TRIPLETRAIL_WORKSPACE_DIR]
@@ -364,9 +366,14 @@ cli store info
 cli store info --dataset [default: ds]
 cli store info --json
 cli store info --location
+cli store rollback
+cli store rollback --dataset [default: ds]
+cli store rollback --force
+cli store rollback --location
 cli store upgrade
 cli store upgrade --dataset [default: ds]
 cli store upgrade --dry-run
+cli store upgrade --finish
 cli store upgrade --location
 cli test
 cli test --junit

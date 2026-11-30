@@ -521,6 +521,28 @@ fn store_info_text(dataset: &str, info: &tripletrail::store::StoreInfo) -> Strin
             let _ = writeln!(out, "  {} (about {})", step.what, bytes_text(step.bytes));
         }
     }
+    if let Some(point) = &info.restore_point {
+        let name = point.path.file_name().unwrap_or_default().to_string_lossy();
+        let _ = writeln!(
+            out,
+            "restore point {name}: checkpoint-{} of before the upgrade by {}{}{}",
+            point.generation,
+            point.upgraded_by,
+            if point.upgraded.is_none() {
+                " (the upgrade is not done)"
+            } else {
+                ""
+            },
+            point
+                .bytes_alone
+                .map(|b| format!(", {} of its own", bytes_text(b)))
+                .unwrap_or_default()
+        );
+        let _ = writeln!(
+            out,
+            "  store rollback goes back to it; store upgrade --finish removes it"
+        );
+    }
     out
 }
 
@@ -538,8 +560,21 @@ pub(crate) fn store_info(location: &Path, dataset: &str, json: bool) -> Result<(
 }
 
 /// `tripletrail store upgrade` (#516).
-pub(crate) fn store_upgrade(location: &Path, dataset: &str, dry_run: bool) -> Result<()> {
+pub(crate) fn store_upgrade(
+    location: &Path,
+    dataset: &str,
+    dry_run: bool,
+    finish: bool,
+) -> Result<()> {
     let dir = store_dir(location, dataset)?;
+    if finish {
+        if tripletrail::store::Store::finish_upgrade(&dir).map_err(|e| store_error(dataset, e))? {
+            println!("dataset {dataset}: restore point removed");
+        } else {
+            println!("dataset {dataset} has no restore point: nothing to do");
+        }
+        return Ok(());
+    }
     if dry_run {
         let info =
             tripletrail::store::Store::store_info(&dir).map_err(|e| store_error(dataset, e))?;
@@ -579,6 +614,23 @@ pub(crate) fn store_upgrade(location: &Path, dataset: &str, dry_run: bool) -> Re
     } else {
         println!("dataset {dataset} is up to date: nothing to do");
     }
+    Ok(())
+}
+
+/// `tripletrail store rollback` (#517).
+pub(crate) fn store_rollback(location: &Path, dataset: &str, force: bool) -> Result<()> {
+    let dir = store_dir(location, dataset)?;
+    let done =
+        tripletrail::store::Store::rollback(&dir, force).map_err(|e| store_error(dataset, e))?;
+    println!(
+        "dataset {dataset} rolled back to checkpoint-{}: {}",
+        done.generation,
+        if done.drops_writes() {
+            format!("dropped {}", done.text())
+        } else {
+            done.text()
+        }
+    );
     Ok(())
 }
 

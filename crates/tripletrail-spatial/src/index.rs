@@ -420,7 +420,7 @@ impl SpatialIndex {
     ) -> Result<Self, DatasetError> {
         let start = Instant::now();
         // `geo:asWKT` objects that are not geometry literals: the nearest-neighbour rewrite
-        // needs every `geo:asWKT` value in the index (see `outside`).
+        // needs every `geo:asWKT` value in the index (see `Knn::bounded`).
         let non_literals = if predicates.covers(AS_WKT.as_str()) {
             store.non_geometry_objects(AS_WKT)?
         } else {
@@ -790,6 +790,19 @@ impl SpatialIndex {
         }
     }
 
+    /// The coordinate spaces the index has geometries in, each named by a CRS of it
+    /// (CRS84 for the geographic one), with their number of entries.
+    pub(crate) fn spaces(&self) -> Vec<(Crs, usize)> {
+        std::iter::once((Crs::Crs84, self.geographic.size()))
+            .chain(
+                self.projected
+                    .iter()
+                    .map(|(iri, t)| (Crs::Other(iri.clone()), t.size())),
+            )
+            .filter(|(_, n)| *n > 0)
+            .collect()
+    }
+
     /// Every indexed entry.
     pub(crate) fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.geographic
@@ -816,32 +829,9 @@ impl SpatialIndex {
             .map(|(_, d2)| f64::from(d2).sqrt())
     }
 
-    /// Every indexed literal that is not in the coordinate space of `crs`: indexed in another
-    /// CRS, invalid, or empty.
-    pub(crate) fn outside(&self, crs: &Crs) -> Vec<Literal> {
-        let geographic = !matches!(crs, Crs::Other(_));
-        let mut out: Vec<Literal> = self.unindexed.clone();
-        if !geographic {
-            out.extend(self.geographic.iter().map(|e| self.literal(e).clone()));
-        }
-        for (iri, tree) in &self.projected {
-            if geographic || !matches!(crs, Crs::Other(i) if i == iri) {
-                out.extend(tree.iter().map(|e| self.literal(e).clone()));
-            }
-        }
-        out
-    }
-
-    /// The number of indexed geometries in the coordinate space of `crs`.
-    pub(crate) fn len_in(&self, crs: &Crs) -> usize {
-        match crs {
-            Crs::Other(iri) => self
-                .projected
-                .iter()
-                .find(|(i, _)| i == iri)
-                .map_or(0, |(_, t)| t.size()),
-            _ => self.geographic.size(),
-        }
+    /// The geometry literals the index could not read: invalid, or empty.
+    pub(crate) fn unreadable(&self) -> &[Literal] {
+        &self.unindexed
     }
 
     /// About how many entries in the coordinate space of `crs` have a bounding box meeting
