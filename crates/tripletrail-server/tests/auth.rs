@@ -1499,6 +1499,28 @@ fn ogc_api_and_tiles_keep_to_a_graph_grant() {
     // Asked again (from the cache), the same.
     assert_eq!(get(world, "contractor").unwrap(), mine);
     assert_eq!(get("/assets/tiles/Line/0/0/0.mvt", "contractor"), Err(404));
+    // Each caller's tile has its own tag, private to it (#595): the contractor's tag gets a
+    // 304, the team's tag gets the contractor its own tile.
+    let tagged = |key: &str, tag: Option<&str>| {
+        let mut request = ureq::get(&format!("{base}{world}")).set("X-API-Key", key);
+        if let Some(tag) = tag {
+            request = request.set("If-None-Match", tag);
+        }
+        let r = request.call().unwrap();
+        (
+            r.status(),
+            r.header("ETag").map(str::to_owned),
+            r.header("Cache-Control").map(str::to_owned),
+        )
+    };
+    let (_, team_tag, team_cache) = tagged("team", None);
+    let (_, my_tag, my_cache) = tagged("contractor", None);
+    assert!(team_tag.is_some() && my_tag.is_some());
+    assert_ne!(team_tag, my_tag);
+    assert_eq!(team_cache.as_deref(), Some("no-cache"));
+    assert_eq!(my_cache.as_deref(), Some("private, no-cache"));
+    assert_eq!(tagged("contractor", my_tag.as_deref()).0, 304);
+    assert_eq!(tagged("contractor", team_tag.as_deref()).0, 200);
 }
 
 /// Tiles count the classes in every named graph (#558): with the data only in a named graph

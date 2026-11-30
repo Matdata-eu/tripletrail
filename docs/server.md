@@ -2561,7 +2561,9 @@ version.
   vectors that `tt:nearest` keeps), `rangeIndexes`, `resultCache`,
   `routingNetworks`, `unionCopies`, `stringRanks` (the order of the IRIs and strings that
   `MIN`, `MAX` and `ORDER BY` read) and `mapCaches` (the map's and the OGC API's collections,
-  tiles, facet counts and labels of the dataset, #392). A memory quota counts all of them;
+  tiles, facet counts and labels of the dataset, #392, and its facet index: each feature's
+  facet values, box and drawn geometry, with the grid that finds them in a window, #573,
+  #598). A memory quota counts all of them;
   over it, the indexes and caches the engine can build again are dropped, the map's caches
   stay. `/$/metrics` has `tripletrail_dataset_requests_running`,
   `tripletrail_dataset_requests_queued`, `tripletrail_dataset_requests_rejected_total`,
@@ -3671,6 +3673,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   next to the reading of its geometries and properties, within 2 s (or the dataset's
   timeout, if shorter). A count that takes longer is left out of the page, as OGC API
   Features allows.
+- **Paging.** `limit` and `offset` page the items. A filtered page (`bbox`, properties,
+  `datetime`, `area`, `filter`) is in the order of the features' IRIs, so paging with `offset`
+  gives each matching feature once (#592). A page without filters keeps the store's order,
+  which is the same from page to page.
 - **`/{ds}/ogc/api`** is an OpenAPI 3.0 definition with a path per collection, and
   `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
   and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,
@@ -3731,14 +3737,28 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   5.4 MB (RINF Atlas: 3.8 s and 5.4 MB).
 - Collections that read their geometry through the same path are fetched with one query
   (the spatial index is asked once per tile), and those queries run on up to four threads.
-- Tiles are kept in memory, 256 MiB at most over all datasets (oldest out first; a layer tile
-  over 4 MiB is not kept), per store generation and version of the dataset's shapes: the
+- Tiles are kept in memory, 256 MiB at most over all datasets (least recently used out first,
+  #595; a layer tile over 4 MiB is not kept), with each gzipped answer as it was sent, so a
+  repeat gzipped request is a lookup too. They are kept per store generation and version of
+  the dataset's shapes: the
   first write or shapes change after a tile was made gives a new one. The collections are
   kept the same way, so a cached tile is a lookup; after a write, the collections made
   before it are used while new ones are made in the background (making them profiles the
   data), so a class a write adds shows up a moment later. Tiles made meanwhile are not kept,
   and the extents follow the collections they were made for. A layer with more than 200,000 features
   in one tile is refused with `413`: zoom in, or set an `tts:minZoom`.
+- A tile answer has a weak `ETag` (#595), made from the data version, the caller's grants,
+  the layer, the tile and every query parameter (in any order), with `Cache-Control: no-cache`.
+  A request whose `If-None-Match` names it gets `304` with no body, before any tile is looked
+  up or drawn, so a browser or a proxy in front revalidates its tiles cheaply. A caller who
+  reads only some graphs or rows gets `private, no-cache` and a tag of the answer's bytes, as
+  the data version would tell it when hidden data changed: its `304` comes after the tiles are
+  taken from the cache, and saves the sending. After a write the tag changes
+  (and while the collections are made again the tiles have none). A restart or a new server
+  version gives new tags too.
+- When several requests ask for the same tile answer at once, one draws it and the others
+  wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
+  `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
 - An empty tile is `200` with an empty body.
 
 `/{ds}/tiles/style.json` is a [MapLibre style](https://maplibre.org/maplibre-style-spec/) of the
@@ -3838,9 +3858,15 @@ contain (generated for other plain and language-tagged strings, such as names):
   what the shapes' `tts:labelStrip` matches (#260); `count`), with `more` when it has others. A facet's
   counts are under the filters of the other facets only, so they show what choosing another of
   its values gives. A range facet instead has `range: true` and the `min` and `max` of its
-  values, with `count`, the features that have one, `unit` (the symbol of its property
-  shape's `qudt:hasUnit`, such as `km/h`) and `classes` (its `tts:colorClasses`: `upTo` and
-  `label` each, low to high, the last `upTo` null) when it has them. With `color={key}`
+  values, with `count`, the features that have one, `withValue`, the features that have a
+  number (#590; a feature whose values are no number is in `count` only), `unit` (the symbol
+  of its property shape's `qudt:hasUnit`, such as `km/h`) and `classes` (its
+  `tts:colorClasses`: `upTo` and `label` each, low to high, the last `upTo` null) when it has
+  them, each with its `count`: the features whose highest number is in that class (above the
+  `upTo` before it, up to its own), under the other facets' filters as `min` and `max` are, so
+  that the counts add up to `withValue`. `bins=N` (2 to 50; another value is `400`) gives each
+  range facet without colour classes `N` classes of even width from `min` to `max`, `label`
+  null, counted the same way. With `color={key}`
   (`color.{collection}={key}`) naming a range facet, as the map's *Colour by* sends it, its
   `classes` are those the map colours by (its `tts:colorClasses` when they are 2 to 8, else up
   to 8 of one round width over `min` to `max`) and each has a `count`: the features drawn in
@@ -3920,7 +3946,7 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   with `collections` naming them. A shared values facet adds up the counts of each value (its
   50 most frequent kept, `more` when any collection had more; then the sums are lower bounds,
   as each collection counts only its own 50 most frequent values), a range takes the lowest
-  `min`, the highest `max` and the sum of `count` (numbers, or dates and times compared as
+  `min`, the highest `max` and the sums of `count` and `withValue` (numbers, or dates and times compared as
   text), and a text facet is listed as such. A facet of different kinds in different
   collections, a range with different units, or with numbers in one and dates in another, is
   not shared. The request has one timeout for all its collections. After a write and before

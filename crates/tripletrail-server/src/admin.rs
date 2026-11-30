@@ -102,6 +102,8 @@ pub(crate) struct Stats {
     pub(crate) updates: AtomicU64,
     pub(crate) reads: AtomicU64,
     pub(crate) uploads: AtomicU64,
+    /// Layer tiles of the map drawn (not answered from the tile cache), #595.
+    pub(crate) map_tiles_made: AtomicU64,
     pub(crate) last_write: Mutex<Option<SystemTime>>,
 }
 
@@ -499,6 +501,7 @@ fn stats_json(state: &State, registry: &Registry, entry: &Entry) -> Value {
         "updates": n(&s.updates),
         "graphStoreReads": n(&s.reads),
         "graphStoreWrites": n(&s.uploads),
+        "mapTilesMade": n(&s.map_tiles_made),
         "triples": store.len().ok(),
         "graphs": store.named_graphs().ok().map(|g| g.len()),
         "mode": entry.mode.as_str(),

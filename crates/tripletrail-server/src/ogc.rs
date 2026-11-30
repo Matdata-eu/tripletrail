@@ -2407,8 +2407,13 @@ fn items(
         }
         .filtered("?f", "?w", &inside),
     );
+    // A box or a filter reads the features from the spatial index and from several ways at
+    // once, in no fixed order, so pages by `offset` repeated some features and left others
+    // out (#592): those pages are in the order of the features' IRIs. Without either, the
+    // members come in the store's order, the same from page to page, and need no sort.
     let query = format!(
-        "SELECT DISTINCT ?f WHERE {{ {pattern} }} LIMIT {} OFFSET {offset}",
+        "SELECT DISTINCT ?f WHERE {{ {pattern} }} {}LIMIT {} OFFSET {offset}",
+        if filtered { "ORDER BY ?f " } else { "" },
         limit + 1,
     );
     let rows = run(entry, &query, timeout, view)?;
