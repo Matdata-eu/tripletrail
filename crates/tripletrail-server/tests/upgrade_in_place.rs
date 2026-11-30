@@ -401,3 +401,79 @@ fn store_upgrade_refuses_a_dataset_a_server_has_open() {
     assert!(!ok && err.contains("open in a server"), "{err}");
     served.stop();
 }
+
+/// `POST /$/datasets/{name}/upgrade` (#516): the rewrite on a dataset the server has open, in
+/// a task, while it keeps answering; `GET` gives what `store info --json` gives.
+#[test]
+fn the_admin_task_upgrades_a_dataset_while_it_is_served() {
+    let (version, fixture) = fixtures().pop().unwrap();
+    let dir = tripletrail_testdir::tempdir("store-upgrade-task");
+    copy(&fixture.join("data"), &dir);
+    let generation = store_info(&dir)["checkpoint"].as_u64().unwrap();
+    let stats = dir.join(format!("kg/checkpoint-{generation}/stats.bin"));
+    let mut bytes = std::fs::read(&stats).unwrap();
+    bytes[..8].copy_from_slice(b"OXGSSTA1");
+    std::fs::write(&stats, bytes).unwrap();
+
+    let served = Served::start(&dir, &version);
+    let url = format!("{}/$/datasets/kg/upgrade", served.base);
+    let json = |r: ureq::Response| -> serde_json::Value {
+        serde_json::from_str(&r.into_string().unwrap()).unwrap()
+    };
+    let info = json(ureq::get(&url).call().unwrap());
+    assert_eq!(info["upToDate"], false, "{info}");
+    assert_eq!(info["steps"][0]["kind"], "rewrite", "{info}");
+    let plan = json(ureq::post(&format!("{url}?dry=true")).call().unwrap());
+    assert_eq!(plan, info);
+
+    let started = ureq::post(&url).call().unwrap();
+    assert_eq!(started.status(), 202);
+    let id = json(started)["taskId"].as_str().unwrap().to_owned();
+    let task_url = format!("{}/$/tasks/{id}", served.base);
+    let begun = Instant::now();
+    let task = loop {
+        let task = json(ureq::get(&task_url).call().unwrap());
+        if task.get("finished").is_some() {
+            break task;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(60), "{task}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(task["task"], "Upgrade", "{task}");
+    assert_eq!(task["success"], true, "{task}");
+    assert!(
+        task["message"]
+            .as_str()
+            .unwrap()
+            .contains("stats.bin is OXGSSTA1"),
+        "{task}"
+    );
+    assert_eq!(task["store"]["upToDate"], true, "{task}");
+    assert_eq!(task["store"]["checkpoint"], generation + 1, "{task}");
+    let info = json(ureq::get(&url).call().unwrap());
+    assert_eq!(info["upToDate"], true, "{info}");
+
+    // Still answering, and to write.
+    same_answers(&version, &fixture, &served);
+    served.update(
+        "INSERT DATA { <http://example.org/up/new> <http://www.w3.org/2000/01/rdf-schema#label> \"Added after the upgrade\" }",
+    );
+    assert_eq!(served.csv(COUNT_NEW), "n\n1\n");
+    // Up to date: the task has nothing to do.
+    let id = json(ureq::post(&url).call().unwrap())["taskId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let task_url = format!("{}/$/tasks/{id}", served.base);
+    let task = loop {
+        let task = json(ureq::get(&task_url).call().unwrap());
+        if task.get("finished").is_some() {
+            break task;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(task["message"], "up to date: nothing to do", "{task}");
+    served.stop();
+    // The store is up to date on disk too.
+    assert_eq!(store_info(&dir)["upToDate"], true);
+}

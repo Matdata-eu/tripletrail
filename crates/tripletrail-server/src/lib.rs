@@ -29,6 +29,8 @@ mod access;
 mod access_history;
 mod access_review;
 mod admin;
+#[doc(hidden)]
+pub use admin::store_info_json;
 mod archive;
 mod area;
 #[cfg(feature = "enterprise")]

@@ -1011,6 +1011,7 @@ route /$/datasets/{}/profile
 route /$/datasets/{}/shapes/**
 route /$/datasets/{}/snapshot
 route /$/datasets/{}/swap
+route /$/datasets/{}/upgrade
 route /$/datasets/{}/validate
 route /$/diff/{}
 route /$/digest/{}
