@@ -134,7 +134,9 @@ The files above hold two encodings, and these are fixed with the files that hold
   its own tags (`37`, and `38` for EPSG:4937), appended to the table under the same
   `OXGSGEO4`. A geometry file of format 1 to 3 may hold such literals under tag `1`, so
   TripleTrail ignores the EPSG:4326 records and boxes of those files and parses those literals
-  again from their keys; the records of the other CRSs are used as before. Dictionary keys
+  again from their keys each time it opens; the records of the other CRSs are used as before.
+  A checkpoint links such a file unchanged, so this lasts until `tripletrail store upgrade`
+  writes it anew in format 4. Dictionary keys
   were never written with tag `1` for an ETRS89 literal (its text differs from the tag's
   spelling, so it stayed tag `2`), and need nothing.
 

@@ -525,7 +525,8 @@ pub(crate) struct SavedPart {
     boxes: SavedBoxes,
     /// Written before #524 (formats 1 to 3), when EPSG:4258 was read as EPSG:4326: its
     /// EPSG:4326 records and boxes may be ETRS89 geometries, so they are not read, and the
-    /// geometries are parsed from their keys again (and saved anew by the next checkpoint).
+    /// geometries are parsed from their keys again, each time the part is read: a checkpoint
+    /// links the part unchanged (#638), and only `tripletrail store upgrade` writes it anew.
     etrs89_as_4326: bool,
 }
 
