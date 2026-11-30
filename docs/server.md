@@ -3711,10 +3711,12 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   and the extents follow the collections they were made for. A layer with more than 200,000 features
   in one tile is refused with `413`: zoom in, or set an `tts:minZoom`.
 - A tile answer has a weak `ETag` (#595), made from the data version, the caller's grants,
-  the layer, the tile and every query parameter (in any order), with `Cache-Control: no-cache`
-  (`private, no-cache` for a caller who reads only some graphs or rows). A request whose
-  `If-None-Match` names it gets `304` with no body, before any tile is looked up or drawn, so
-  a browser or a proxy in front revalidates its tiles cheaply. After a write the tag changes
+  the layer, the tile and every query parameter (in any order), with `Cache-Control: no-cache`.
+  A request whose `If-None-Match` names it gets `304` with no body, before any tile is looked
+  up or drawn, so a browser or a proxy in front revalidates its tiles cheaply. A caller who
+  reads only some graphs or rows gets `private, no-cache` and a tag of the answer's bytes, as
+  the data version would tell it when hidden data changed: its `304` comes after the tiles are
+  taken from the cache, and saves the sending. After a write the tag changes
   (and while the collections are made again the tiles have none). A restart or a new server
   version gives new tags too.
 - When several requests ask for the same tile answer at once, one draws it and the others

@@ -927,9 +927,15 @@ pub(crate) fn route(
         .collect();
     // The answer's tag (#595): of the data version, the caller's view, the layer, the tile and
     // every parameter, so it names one answer's bytes. None while the collections are made
-    // again after a write, as the tiles are then not kept.
+    // again after a write, as the tiles are then not kept. A caller who reads only some graphs
+    // or rows gets a tag of the answer's bytes instead, made once they are: the data version
+    // would tell it when hidden data changed (#203).
     let answer = format!("\u{0}answer:{layer}?{}", canonical(params));
-    let tag = version.map(|v| answer_tag(entry, grants, v, &answer, z, x, y));
+    let building_tag = version.map(|v| answer_tag(entry, grants, v, &answer, z, x, y));
+    let tag = building_tag.clone().filter(|_| grants.is_none());
+    let matched = |tag: &str| {
+        crate::request_header(request, "If-None-Match").is_some_and(|v| matches_tag(v, tag))
+    };
     let mut headers = vec![(
         "Cache-Control",
         if grants.is_some() {
@@ -939,12 +945,15 @@ pub(crate) fn route(
         }
         .to_owned(),
     )];
+    let not_modified = |headers: Vec<(&'static str, String)>| {
+        let mut reply = Reply::empty(304);
+        reply.headers = headers;
+        reply
+    };
     if let Some(tag) = &tag {
         headers.push(("ETag", tag.clone()));
-        if crate::request_header(request, "If-None-Match").is_some_and(|v| matches_tag(v, tag)) {
-            let mut reply = Reply::empty(304);
-            reply.headers = headers;
-            return Ok(reply);
+        if matched(tag) {
+            return Ok(not_modified(headers));
         }
     }
     let gzip = crate::accepts_gzip(request);
@@ -953,7 +962,7 @@ pub(crate) fn route(
     let kept_gzipped = || {
         answer_key
             .as_ref()
-            .filter(|_| gzip)
+            .filter(|_| gzip && tag.is_some())
             .and_then(|k| CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(k))
     };
     let reply_gzipped = |zipped: Arc<Vec<u8>>, headers: Vec<(&'static str, String)>| {
@@ -967,7 +976,7 @@ pub(crate) fn route(
     }
     // One request makes an answer; others for it wait for that one, then take its tiles from
     // the cache (#595).
-    let _building = match &tag {
+    let _building = match &building_tag {
         Some(tag) => {
             let building = Building::start(tag, timeout);
             if building.is_none()
@@ -1068,6 +1077,21 @@ pub(crate) fn route(
             body.extend_from_slice(tile);
         }
     }
+    if grants.is_some() && version.is_some() {
+        let tag = content_tag(&body);
+        headers.push(("ETag", tag.clone()));
+        if matched(&tag) {
+            return Ok(not_modified(headers));
+        }
+        // The same key holds the same bytes: their gzipped copy may be kept already.
+        if gzip
+            && let Some(zipped) = answer_key
+                .as_ref()
+                .and_then(|k| CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(k))
+        {
+            return Ok(reply_gzipped(zipped, headers));
+        }
+    }
     if gzip && let Some(zipped) = crate::gzip(&body) {
         let zipped = Arc::new(zipped);
         if let Some(key) = answer_key {
@@ -1117,6 +1141,15 @@ fn answer_tag(
     version.hash(&mut hasher);
     answer.hash(&mut hasher);
     (z, x, y).hash(&mut hasher);
+    format!("W/\"{:016x}\"", hasher.finish())
+}
+
+/// The tag of a tile answer by its bytes, for a caller who reads only some graphs or rows.
+fn content_tag(body: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    env!("CARGO_PKG_VERSION").hash(&mut hasher);
+    body.hash(&mut hasher);
     format!("W/\"{:016x}\"", hasher.finish())
 }
 
