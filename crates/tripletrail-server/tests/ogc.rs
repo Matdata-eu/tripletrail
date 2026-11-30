@@ -4406,3 +4406,282 @@ fn a_range_facet_counts_its_features_per_class() {
         assert_eq!(status, 400, "{bad}: {answer}");
     }
 }
+
+/// `measure=length` (#591): each facet value's kilometres, the geodesic length of the lines of
+/// the features counted, as PostGIS's `ST_Length(geom::geography)` gives it; `missing`, the
+/// features without a value; and `{key}.missing=true`, which keeps those.
+#[test]
+fn facets_measure_kilometres_and_features_without_a_value() {
+    let dir = tripletrail_testdir::tempdir("ogc-measure");
+    let section = |i: &str, wkt: Option<&str>, rest: &str| {
+        let geometry = wkt.map_or(String::new(), |w| {
+            format!(" geo:hasGeometry [ geo:asWKT \"{w}\"^^geo:wktLiteral ] ;")
+        });
+        format!("ex:{i} a ex:Section ;{geometry}{rest} ex:n 1 .\n")
+    };
+    // ST_Length(geom::geography) of each, PostGIS 3.4.2: s1 7169.574827595785,
+    // s2 14700.34919372005, s3 3035.0108980427603, s4 132115.09014678045 (a segment of over a
+    // degree), s8 1112.3878212884574 (the line of a collection); s5 (a point) and s6 (a
+    // polygon) 0.
+    let ttl = format!(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         {}{}{}{}{}{}{}{}\
+         ex:l1 a ex:Line ; ex:corridor ex:A ; geo:hasGeometry [ geo:asWKT \"LINESTRING(4.0 50.0, 4.1 50.0)\"^^geo:wktLiteral ] .\n\
+         ex:p1 a ex:Site ; ex:corridor ex:A ; geo:hasGeometry [ geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(149000 170000)\"^^geo:wktLiteral ] .\n\
+         ex:p2 a ex:Site ; geo:hasGeometry [ geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000 170000)\"^^geo:wktLiteral ] .\n",
+        section(
+            "s1",
+            Some("LINESTRING(4.0 50.0, 4.1 50.0)"),
+            " ex:corridor ex:A ; ex:check \"ok\" ; ex:speed 100 ;"
+        ),
+        section(
+            "s2",
+            Some("LINESTRING(4.0 50.0, 4.0 50.1, 4.05 50.1)"),
+            " ex:corridor ex:A, ex:B ; ex:check \"no\" ; ex:speed 160 ;"
+        ),
+        section(
+            "s3",
+            Some("MULTILINESTRING((3.0 51.0, 3.01 51.02), (3.02 51.0, 3.03 51.0))"),
+            " ex:check \"ok\" ;"
+        ),
+        section(
+            "s4",
+            Some("LINESTRING(5.0 50.0, 6.0 51.0, 6.002 51.001)"),
+            " ex:corridor ex:B ;"
+        ),
+        section(
+            "s5",
+            Some("POINT(4.2 50.2)"),
+            " ex:corridor ex:A ; ex:check \"ok\" ;"
+        ),
+        section(
+            "s6",
+            Some("POLYGON((4.3 50.3, 4.4 50.3, 4.4 50.4, 4.3 50.3))"),
+            " ex:corridor ex:B ; ex:check \"no\" ;"
+        ),
+        section(
+            "s8",
+            Some("GEOMETRYCOLLECTION(POINT(4.5 50.5), LINESTRING(4.5 50.5, 4.5 50.51))"),
+            ""
+        ),
+        // Not drawn: in no count.
+        section("s7", None, " ex:corridor ex:A ; ex:check \"ok\" ;"),
+    );
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    let shapes = "@prefix ex: <http://example.com/> .\n\
+         @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+         @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map .\n\
+         <urn:my:sections> a sh:NodeShape ; sh:targetClass ex:Section ; tts:key \"sections\" ;\n\
+           tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+           sh:property [ sh:path ex:corridor ; tts:key \"corridor\" ; tts:facet tts:Facet-Values ] ;\n\
+           sh:property [ sh:path ex:check ; tts:key \"check\" ; tts:facet tts:Facet-Values ] ;\n\
+           sh:property [ sh:path ex:speed ; tts:key \"speed\" ; tts:facet tts:Facet-Range ] .\n\
+         <urn:my:lines> a sh:NodeShape ; sh:targetClass ex:Line ; tts:key \"lines\" ;\n\
+           tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+           sh:property [ sh:path ex:corridor ; tts:key \"corridor\" ; tts:facet tts:Facet-Values ] .\n\
+         <urn:my:sites> a sh:NodeShape ; sh:targetClass ex:Site ; tts:key \"sites\" ;\n\
+           tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+           sh:property [ sh:path ex:corridor ; tts:key \"corridor\" ; tts:facet tts:Facet-Values ] .\n";
+    let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+        .set("Authorization", "Bearer t")
+        .send_string(shapes)
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let answer = |query: &str| -> Value {
+        let (status, _, answer) = get(&format!("{base}/kg/tiles/facets/sections?{query}"));
+        assert_eq!(status, 200, "{query}: {answer}");
+        answer
+    };
+    let facet = |answer: &Value, key: &str| -> Value {
+        answer["facets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == key)
+            .unwrap_or_else(|| panic!("{key}: {answer}"))
+            .clone()
+    };
+    // (value, count, km) of a values facet, values by their text.
+    let values = |f: &Value| -> Vec<(String, u64, Option<f64>)> {
+        let mut out: Vec<(String, u64, Option<f64>)> = f["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                (
+                    v["value"]
+                        .as_str()
+                        .unwrap()
+                        .replace("http://example.com/", ""),
+                    v["count"].as_u64().unwrap(),
+                    v["km"].as_f64(),
+                )
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    };
+    // Within 0.1 % of PostGIS, and to the metre.
+    let close = |got: Option<f64>, metres: f64, what: &str| {
+        let got = got.unwrap_or_else(|| panic!("{what}: no km"));
+        assert!(
+            (got * 1000.0 - metres).abs() <= (metres * 0.001).max(1.0),
+            "{what}: {got} km, PostGIS {metres} m"
+        );
+    };
+    let (s1, s2, s3, s4, s8) = (
+        7169.574827595785,
+        14700.34919372005,
+        3035.0108980427603,
+        132115.09014678045,
+        1112.3878212884574,
+    );
+    // Without `measure` the answer is as before: no `missing`, no `km`.
+    let before = answer("");
+    assert!(before.get("km").is_none(), "{before}");
+    for f in before["facets"].as_array().unwrap() {
+        assert!(f.get("missing").is_none(), "{f}");
+        assert!(f.to_string().find("\"km\"").is_none(), "{f}");
+    }
+    // Geometries outside CRS84 have no facet index: `missing` is counted by a query of its
+    // own, and there are no lengths.
+    let (status, _, sites) = get(&format!("{base}/kg/tiles/facets/sites?measure=length"));
+    assert_eq!(status, 200, "{sites}");
+    assert!(sites["km"].is_null(), "{sites}");
+    let corridor = facet(&sites, "corridor");
+    assert_eq!(
+        corridor["missing"],
+        json!({ "count": 1, "km": null }),
+        "{corridor}"
+    );
+    assert_eq!(values(&corridor), [("A".to_owned(), 1, None)], "{corridor}");
+    // Before the warm-up made the facet index, the first request makes it; the warm-up then
+    // finds it made.
+    for made in ["by the request", "by the warm-up"] {
+        let all = answer("measure=length");
+        close(all["km"].as_f64(), s1 + s2 + s3 + s4 + s8, made);
+        if made == "by the request" {
+            let done = handle.warm_map("kg").unwrap();
+            assert!(!done.contains("failed"), "{done}");
+        }
+    }
+    let all = answer("measure=length");
+    assert_eq!(all["features"], 7, "{all}");
+    close(all["km"].as_f64(), s1 + s2 + s3 + s4 + s8, "all");
+    let corridor = facet(&all, "corridor");
+    let v = values(&corridor);
+    assert_eq!(
+        (v[0].0.as_str(), v[0].1, v[1].0.as_str(), v[1].1),
+        ("A", 3, "B", 3),
+        "{corridor}"
+    );
+    close(v[0].2, s1 + s2, "corridor A");
+    close(v[1].2, s2 + s4, "corridor B");
+    assert_eq!(corridor["missing"]["count"], 2, "{corridor}");
+    close(corridor["missing"]["km"].as_f64(), s3 + s8, "no corridor");
+    let check = facet(&all, "check");
+    let v = values(&check);
+    assert_eq!(
+        (v[0].0.as_str(), v[0].1, v[1].0.as_str(), v[1].1),
+        ("no", 2, "ok", 3),
+        "{check}"
+    );
+    close(v[0].2, s2, "check no");
+    close(v[1].2, s1 + s3, "check ok");
+    close(check["missing"]["km"].as_f64(), s4 + s8, "no check");
+    let speed = facet(&all, "speed");
+    assert_eq!(speed["missing"]["count"], 5, "{speed}");
+    assert!(speed.get("values").is_none(), "{speed}");
+    close(speed["missing"]["km"].as_f64(), s3 + s4 + s8, "no speed");
+    // `measure=count`: `missing` alone.
+    let counted = answer("measure=count");
+    assert_eq!(
+        facet(&counted, "corridor")["missing"],
+        json!({ "count": 2 })
+    );
+    assert!(counted.get("km").is_none(), "{counted}");
+    // Under a filter: the other facets count over the features it keeps, its own does not.
+    let a = answer("corridor=http%3A%2F%2Fexample.com%2FA&measure=length");
+    assert_eq!(a["features"], 3, "{a}");
+    close(a["km"].as_f64(), s1 + s2, "on A");
+    let check = facet(&a, "check");
+    let v = values(&check);
+    assert_eq!((v[0].1, v[1].1), (1, 2), "{check}");
+    close(v[0].2, s2, "on A, check no");
+    close(v[1].2, s1, "on A, check ok");
+    assert_eq!(
+        check["missing"],
+        json!({ "count": 0, "km": 0.0 }),
+        "{check}"
+    );
+    assert_eq!(facet(&a, "corridor")["missing"]["count"], 2);
+    // `{key}.missing=true`: the features without a value, alone or beside values.
+    let none = answer("corridor.missing=true&measure=length");
+    assert_eq!(none["features"], 2, "{none}");
+    close(none["km"].as_f64(), s3 + s8, "on no corridor");
+    let check = facet(&none, "check");
+    let v = values(&check);
+    assert_eq!((v.len(), v[0].0.as_str(), v[0].1), (1, "ok", 1), "{check}");
+    close(v[0].2, s3, "on no corridor, check ok");
+    let either = answer("corridor=http%3A%2F%2Fexample.com%2FB&corridor.missing=true");
+    assert_eq!(either["features"], 5, "{either}");
+    let speedless = answer("speed.missing=true");
+    assert_eq!(speedless["features"], 5, "{speedless}");
+    assert_eq!(answer("speed.min=150&speed.missing=true")["features"], 6);
+    // In a box, from the boxes.
+    let boxed = answer("bbox=3.9,49.9,4.15,50.05&measure=length");
+    assert_eq!(boxed["features"], 2, "{boxed}");
+    close(boxed["km"].as_f64(), s1 + s2, "in the box");
+    // The feature list and the tiles keep the same features.
+    let (status, _, list) = get(&format!(
+        "{base}/kg/tiles/features?collection=sections&corridor.missing=true"
+    ));
+    assert_eq!(status, 200, "{list}");
+    assert_eq!(list["total"], 2, "{list}");
+    let held = |query: &str| -> Vec<&str> {
+        let (_, tile) = tile(&format!("{base}/kg/tiles/sections/5/16/10.mvt?{query}"));
+        ["s1", "s2", "s3", "s4", "s5", "s6", "s8"]
+            .into_iter()
+            .filter(|f| holds(&tile, &format!("http://example.com/{f}")))
+            .collect()
+    };
+    assert_eq!(held("corridor.missing=true"), ["s3", "s8"]);
+    // Several collections: the kilometres summed, as the counts are.
+    let (status, _, both) = get(&format!(
+        "{base}/kg/tiles/facets?collection=sections&collection=lines&measure=length"
+    ));
+    assert_eq!(status, 200, "{both}");
+    close(both["km"].as_f64(), 2.0 * s1 + s2 + s3 + s4 + s8, "both");
+    let shared = both["shared"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["key"] == "corridor")
+        .unwrap();
+    let v = values(shared);
+    assert_eq!((v[0].0.as_str(), v[0].1), ("A", 4), "{shared}");
+    close(v[0].2, 2.0 * s1 + s2, "both, corridor A");
+    assert_eq!(shared["missing"]["count"], 2, "{shared}");
+    for bad in ["measure=area", "corridor.missing=yes"] {
+        let (status, _, answer) = get(&format!("{base}/kg/tiles/facets/sections?{bad}"));
+        assert_eq!(status, 400, "{bad}: {answer}");
+    }
+}

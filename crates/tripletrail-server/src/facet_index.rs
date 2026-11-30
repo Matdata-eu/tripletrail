@@ -52,6 +52,9 @@ pub(crate) struct Index {
     /// member of the collection (now, after `tts:mostSpecificOnly`), or has no geometry, has
     /// None.
     pub(crate) drawn: Vec<Option<Arc<Geom>>>,
+    /// The geodesic length in metres of the lines of each feature's drawn geometry, by
+    /// position (#591): its points and polygons add 0. Computed once, when the index is made.
+    lengths: Vec<f64>,
     /// Where the boxes are, made on the first tile that asks (#557).
     grid: std::sync::OnceLock<Grid>,
 }
@@ -99,6 +102,13 @@ struct Column {
 /// have each, most first (then by their text), the first `up_to` of them.
 pub(crate) struct Counted {
     pub(crate) values: Vec<(Option<Term>, u64)>,
+}
+
+/// A facet over the features, measured (#591): each value with how many of the features have
+/// it and the length in metres of their lines, and the same for the features without a value.
+pub(crate) struct Measured {
+    pub(crate) values: Vec<(Term, (u64, f64))>,
+    pub(crate) missing: (u64, f64),
 }
 
 /// A range facet over the features: the lowest and highest number and how many features have
@@ -344,6 +354,62 @@ impl Index {
         self.boxes.is_some()
     }
 
+    /// The positions of the features the map draws (#591): those with a geometry. Empty
+    /// without boxes.
+    pub(crate) fn drawn_positions(&self) -> Vec<u32> {
+        (0..self.drawn.len() as u32)
+            .filter(|&i| self.drawn[i as usize].is_some())
+            .collect()
+    }
+
+    /// Whether the feature at `position` is drawn.
+    pub(crate) fn is_drawn(&self, position: u32) -> bool {
+        self.drawn
+            .get(position as usize)
+            .is_some_and(Option::is_some)
+    }
+
+    /// The length in metres of the lines of the features at `positions` (#591).
+    pub(crate) fn metres(&self, positions: &[u32]) -> f64 {
+        positions
+            .iter()
+            .filter_map(|&i| self.lengths.get(i as usize))
+            .sum()
+    }
+
+    /// The facet `key` over the features at `positions`, measured (#591): per value, the
+    /// features that have it and the length of their lines; and the features without a value,
+    /// and the length of theirs. None when the index does not hold the facet.
+    pub(crate) fn measured(&self, key: &str, positions: &[u32]) -> Option<Measured> {
+        let column = self.columns.get(key)?;
+        let mut by_id: HashMap<u32, (u64, f64)> = HashMap::new();
+        let mut missing = (0, 0.0);
+        for &f in positions {
+            let length = self.lengths.get(f as usize).copied().unwrap_or(0.0);
+            let (from, to) = column.span(f);
+            let mut any = false;
+            for &v in &column.ids[from..to] {
+                if column.values[v as usize].is_some() {
+                    any = true;
+                    let at = by_id.entry(v).or_default();
+                    at.0 += 1;
+                    at.1 += length;
+                }
+            }
+            if !any {
+                missing.0 += 1;
+                missing.1 += length;
+            }
+        }
+        Some(Measured {
+            values: by_id
+                .into_iter()
+                .filter_map(|(v, n)| Some((column.values[v as usize].clone()?, n)))
+                .collect(),
+            missing,
+        })
+    }
+
     /// Whether the index holds the feature `iri` (bare): one an index of an older data version
     /// lacks was added since (#559).
     pub(crate) fn holds(&self, iri: &str) -> bool {
@@ -424,7 +490,8 @@ impl Index {
                 + g.cells.values().map(|v| 4 * v.capacity()).sum::<usize>()
                 + 4 * g.large.capacity()
         });
-        features + columns + shapes + drawn + grid
+        let lengths = 8 * self.lengths.capacity();
+        features + columns + shapes + drawn + grid + lengths
     }
 }
 
@@ -460,6 +527,58 @@ impl Column {
         }
     }
 }
+
+/// The geodesic length in metres of the lines of each geometry (#591).
+fn lengths_of(drawn: &[Option<Arc<Geom>>]) -> Vec<f64> {
+    drawn
+        .iter()
+        .map(|g| g.as_ref().map_or(0.0, |g| line_metres(&g.geometry)))
+        .collect()
+}
+
+/// The geodesic length in metres on the WGS 84 ellipsoid of the lines of `g` (CRS84), as
+/// PostGIS's `ST_Length(geom::geography)` gives it; points and polygons add 0 (#591).
+pub(crate) fn line_metres(g: &geo::Geometry<f64>) -> f64 {
+    use geo::Geometry;
+    match g {
+        Geometry::Line(l) => segment_metres(l.start, l.end),
+        Geometry::LineString(l) => l.0.windows(2).map(|w| segment_metres(w[0], w[1])).sum(),
+        Geometry::MultiLineString(m) => {
+            m.0.iter()
+                .flat_map(|l| l.0.windows(2))
+                .map(|w| segment_metres(w[0], w[1]))
+                .sum()
+        }
+        Geometry::GeometryCollection(c) => c.0.iter().map(line_metres).sum(),
+        _ => 0.0,
+    }
+}
+
+/// The geodesic distance in metres between two CRS84 points. A segment of a railway's line is
+/// short: on it the ellipsoid's radii of curvature at the middle latitude give the distance to
+/// well under a millimetre a kilometre, at a few multiplications instead of the iterations of
+/// the exact solution, which longer ones take.
+fn segment_metres(a: geo::Coord<f64>, b: geo::Coord<f64>) -> f64 {
+    use geo::line_measures::{Distance, Geodesic};
+    let (dlon, dlat) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+    if dlon > SHORT_SEGMENT || dlat > SHORT_SEGMENT {
+        return Geodesic.distance(geo::Point(a), geo::Point(b));
+    }
+    // WGS 84.
+    const A: f64 = 6_378_137.0;
+    const E2: f64 = 0.006_694_379_990_141_317;
+    let phi = ((a.y + b.y) / 2.0).to_radians();
+    let w = 1.0 - E2 * phi.sin().powi(2);
+    // Meridian and prime vertical radii of curvature.
+    let m = A * (1.0 - E2) / (w * w.sqrt());
+    let n = A / w.sqrt();
+    let dlon = (b.x - a.x).to_radians();
+    let dlat = (b.y - a.y).to_radians();
+    ((m * dlat).powi(2) + (n * phi.cos() * dlon).powi(2)).sqrt()
+}
+
+/// Degrees of longitude or latitude a segment spans at most to be measured as a short one.
+const SHORT_SEGMENT: f64 = 0.05;
 
 /// The XSD numeric datatypes, as SPARQL compares them by value.
 fn is_numeric(datatype: &str) -> bool {
@@ -535,6 +654,7 @@ pub(crate) fn make(
         columns,
         boxes,
         shapes,
+        lengths: lengths_of(&drawn),
         drawn,
         grid: Default::default(),
     })
@@ -896,6 +1016,7 @@ pub(crate) fn update(
         columns,
         boxes,
         shapes,
+        lengths: lengths_of(&drawn),
         drawn,
         grid: Default::default(),
     }))
@@ -1345,6 +1466,48 @@ pub(crate) fn bytes(id: u64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::predicates_of;
+
+    /// The lengths match PostGIS 3.4.2's `ST_Length(geom::geography)` (#591), short segments
+    /// (under [`super::SHORT_SEGMENT`] degrees, the fast path) and long ones alike.
+    #[test]
+    fn line_lengths_match_postgis_geography() {
+        let cases = [
+            ("LINESTRING(4.0 50.0, 4.1 50.0)", 7169.574827595785),
+            (
+                "LINESTRING(10.75 59.91, 10.7501 59.9102, 10.76 59.92, 10.8 59.95)",
+                5268.75147651523,
+            ),
+            ("LINESTRING(18.9 69.6, 18.95 69.65)", 5906.7836507323245),
+            (
+                "LINESTRING(-3.7 40.4, -3.69 40.41, -3.6 40.5, -0.4 39.5)",
+                308907.70210924436,
+            ),
+            ("LINESTRING(25.0 35.0, 25.049 35.049)", 7039.045788725639),
+            (
+                "MULTILINESTRING((3.0 51.0, 3.01 51.02), (3.02 51.0, 3.03 51.0))",
+                3035.0108980427603,
+            ),
+            ("POLYGON((4.3 50.3, 4.4 50.3, 4.4 50.4, 4.3 50.3))", 0.0),
+            ("POINT(4.2 50.2)", 0.0),
+        ];
+        for (wkt, postgis) in cases {
+            let g = tripletrail::geo::parse_wkt_literal_uncached(
+                &tripletrail::oxigraph::model::Term::Literal(
+                    tripletrail::oxigraph::model::Literal::new_typed_literal(
+                        wkt,
+                        tripletrail::oxigraph::model::NamedNode::new_unchecked(super::WKT),
+                    ),
+                ),
+            )
+            .unwrap();
+            let got = super::line_metres(&g.geometry);
+            // Far within the 0.1 % asked: a millimetre a kilometre.
+            assert!(
+                (got - postgis).abs() <= postgis * 1e-6,
+                "{wkt}: {got} m, PostGIS {postgis} m"
+            );
+        }
+    }
 
     #[test]
     fn a_pattern_s_predicates_are_read_from_its_exists_too() {
