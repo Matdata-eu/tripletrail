@@ -131,8 +131,9 @@ v0.4.0 for their own reasons: the speed of v1.0, and #493 and #491 sharing a des
 
 ## Checking this page
 
-`cargo test -p tripletrail-server --test upgrade_in_place` serves the files 0.1.0 and 0.2.0
-wrote with the current code (see [the store](store.md)). The tags above are the constants at
+`cargo test -p tripletrail-server --test upgrade_in_place` serves the files every release
+wrote with the current code, and the Upgrade forward workflow has the latest release serve a
+dataset the current code wrote (see [the store](store.md)). The tags above are the constants at
 the top of `persist.rs`:
 
 ```sh

@@ -36,6 +36,9 @@ const KEPT_ROWS: usize = 2_000_000;
 struct Kept {
     rows: Vec<(Arc<str>, Option<[f64; 4]>)>,
     bbox: Option<[f64; 4]>,
+    /// Read with the boxes of an older data version's index, after a write and until the map
+    /// is warmed for it (#559): a feature found in a box by its old box, or not yet found.
+    stale: bool,
 }
 
 /// A collection's kept features, once read.
@@ -72,7 +75,9 @@ pub(super) fn bytes(id: u64) -> usize {
 
 /// The answer of `GET /{ds}/tiles/features`: the collections named by `collection=`
 /// (repeated, in that order) under the filters of their facets, and `limit` (100 by default,
-/// at most 500) features of them from `offset` on.
+/// at most 500) features of them from `offset` on. `now` is the data version as it is, which
+/// `version` (that the collections were made for) is not yet after a write.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn list(
     entry: &Entry,
     collections: &[Collection],
@@ -80,6 +85,7 @@ pub(super) fn list(
     timeout: Option<Duration>,
     view: &View,
     version: Option<DataVersion>,
+    now: Option<DataVersion>,
     lang: &str,
 ) -> Result<serde_json::Value, HttpError> {
     use serde_json::json;
@@ -143,8 +149,9 @@ pub(super) fn list(
                     let Some(c) = chosen.get(i) else {
                         break;
                     };
-                    let result = left()
-                        .and_then(|left| kept(entry, c, collections, params, left, view, version));
+                    let result = left().and_then(|left| {
+                        kept(entry, c, collections, params, left, view, version, now)
+                    });
                     let failed = result.is_err();
                     *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
                     if failed {
@@ -216,13 +223,17 @@ pub(super) fn list(
             })
         })
         .collect();
-    Ok(json!({
+    let mut answer = json!({
         "total": total,
         "bbox": bbox,
         "limit": limit,
         "offset": offset,
         "features": features,
-    }))
+    });
+    if each.iter().any(|k| k.stale) {
+        answer["stale"] = true.into();
+    }
+    Ok(answer)
 }
 
 /// The box around two boxes.
@@ -242,6 +253,12 @@ fn corners(r: Rect<f64>) -> [f64; 4] {
 /// The features of `collection` that the filters of `params` keep, as its facets count them,
 /// with those without a geometry (unless a filter on the geometry leaves them out), sorted by
 /// IRI. Kept for the data version when there is one.
+///
+/// After a write (`now`, with no `version` yet), until the warm-up made the facet index again,
+/// the boxes come from the index made for `now` already or from that of the version before,
+/// and only the features it lacks have their geometries read (#559): reading every feature's
+/// geometry took 16.7 s for RINF's running tracks. Such a list is marked stale and not kept.
+#[allow(clippy::too_many_arguments)]
 fn kept(
     entry: &Entry,
     collection: &Collection,
@@ -250,6 +267,7 @@ fn kept(
     timeout: Option<Duration>,
     view: &View,
     version: Option<DataVersion>,
+    now: Option<DataVersion>,
 ) -> Result<Arc<Kept>, HttpError> {
     let scope = scope_filter(entry, view, collection, layers, None, params, true)?;
     let all = facet_filter(collection, params, true, None, &scope)?;
@@ -271,9 +289,23 @@ fn kept(
     let members = collection.members("?f");
     let filtered = capped(timeout, all.computed);
     // The boxes the warm-up read into the collection's facet index (#483), when it read them.
+    let mut stale = false;
     let index = version
         .and_then(|v| crate::facet_index::of(entry, view, v, &collection.id))
-        .filter(|i| i.has_boxes());
+        .filter(|i| i.has_boxes())
+        .or_else(|| {
+            let now = now?;
+            let (index, older) = crate::facet_index::of(entry, view, now, &collection.id)
+                .map(|i| (i, false))
+                .or_else(|| {
+                    crate::facet_index::before(entry, view, now, &collection.id)
+                        .map(|(_, i)| (i, true))
+                })?;
+            index.has_boxes().then(|| {
+                stale = older;
+                index
+            })
+        });
     let read_iris = |query: &str, iris: &mut Vec<Arc<str>>| {
         crate::ogc::each_row(entry, query, filtered, view, |row| {
             if let Some(Some(Term::NamedNode(f))) = row.first() {
@@ -317,47 +349,70 @@ fn kept(
     iris.sort_unstable();
     iris.dedup();
     // Each feature's box: from the index, or else from its geometries, in CRS84.
+    let read_boxes = |pattern: &str, boxes: &mut HashMap<Arc<str>, [f64; 4]>| {
+        crate::ogc::each_row(
+            entry,
+            &format!(
+                "SELECT ?f ?w WHERE {{ {pattern} {} }}",
+                collection.geometry.pattern("?f", "?w")
+            ),
+            filtered,
+            view,
+            |row| {
+                let (Some(Some(Term::NamedNode(f))), Some(Some(w))) = (row.first(), row.get(1))
+                else {
+                    return;
+                };
+                let Some(g) = parse_wkt_literal_uncached(w) else {
+                    return;
+                };
+                let Some(r) =
+                    transform(&g.geometry, &g.crs, &Crs::Crs84).and_then(|g| g.bounding_rect())
+                else {
+                    return;
+                };
+                let r = corners(r);
+                boxes
+                    .entry(f.as_str().into())
+                    .and_modify(|b| *b = union(*b, r))
+                    .or_insert(r);
+            },
+        )
+    };
+    let mut boxes: HashMap<Arc<str>, [f64; 4]> = HashMap::new();
     let rows: Vec<(Arc<str>, Option<[f64; 4]>)> = match &index {
-        Some(index) => iris
+        // An index of this data version holds every feature: one without a box has none.
+        Some(index) if !stale => iris
             .into_iter()
             .map(|iri| {
                 let b = index.box_of(&iri).map(corners);
                 (iri, b)
             })
             .collect(),
+        // One of the version before: the features added since are read.
+        Some(index) => {
+            let added: Vec<String> = iris
+                .iter()
+                .filter(|iri| !index.holds(iri))
+                .map(|iri| format!("<{iri}>"))
+                .collect();
+            for chunk in added.chunks(NAMED_CHUNK) {
+                read_boxes(&format!("VALUES ?f {{ {} }}", chunk.join(" ")), &mut boxes)?;
+            }
+            iris.into_iter()
+                .map(|iri| {
+                    let b = if index.holds(&iri) {
+                        index.box_of(&iri).map(corners)
+                    } else {
+                        boxes.get(&iri).copied()
+                    };
+                    (iri, b)
+                })
+                .collect()
+        }
         None => {
-            let mut boxes: HashMap<Arc<str>, [f64; 4]> = HashMap::new();
             if !iris.is_empty() {
-                crate::ogc::each_row(
-                    entry,
-                    &format!(
-                        "SELECT ?f ?w WHERE {{ {members}{} {} }}",
-                        all.sparql,
-                        collection.geometry.pattern("?f", "?w")
-                    ),
-                    filtered,
-                    view,
-                    |row| {
-                        let (Some(Some(Term::NamedNode(f))), Some(Some(w))) =
-                            (row.first(), row.get(1))
-                        else {
-                            return;
-                        };
-                        let Some(g) = parse_wkt_literal_uncached(w) else {
-                            return;
-                        };
-                        let Some(r) = transform(&g.geometry, &g.crs, &Crs::Crs84)
-                            .and_then(|g| g.bounding_rect())
-                        else {
-                            return;
-                        };
-                        let r = corners(r);
-                        boxes
-                            .entry(f.as_str().into())
-                            .and_modify(|b| *b = union(*b, r))
-                            .or_insert(r);
-                    },
-                )?;
+                read_boxes(&format!("{members}{}", all.sparql), &mut boxes)?;
             }
             iris.into_iter()
                 .map(|iri| {
@@ -368,9 +423,9 @@ fn kept(
         }
     };
     let bbox = rows.iter().filter_map(|(_, b)| *b).reduce(union);
-    let kept = Arc::new(Kept { rows, bbox });
+    let kept = Arc::new(Kept { rows, bbox, stale });
     // A list longer than all the lists may hold together is read again for each page.
-    if let Some(key) = key.filter(|_| kept.rows.len() <= KEPT_ROWS) {
+    if let Some(key) = key.filter(|_| kept.rows.len() <= KEPT_ROWS && !stale) {
         let mut lists = KEPT.lock().unwrap_or_else(|e| e.into_inner());
         // The dataset's older data versions are listed no more.
         lists.retain(|k, _| k.0 != key.0 || k.2 == key.2);

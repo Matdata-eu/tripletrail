@@ -775,8 +775,23 @@ pub(crate) fn route(
     }
     if rest == ["features"] {
         let (collections, made_for) = shown()?;
-        let version = made_for.filter(|v| Some(*v) == data_version(state, entry));
-        let list = features::list(entry, &collections, params, timeout, view, version, lang)?;
+        let now = data_version(state, entry);
+        let version = made_for.filter(|v| Some(*v) == now);
+        // As for the facets: a preview's list is never stale.
+        let now = now.filter(|_| previewed.is_none());
+        let list = features::list(
+            entry,
+            &collections,
+            params,
+            timeout,
+            view,
+            version,
+            now,
+            lang,
+        )?;
+        if list["stale"] == true {
+            warm_in_background(state, entry);
+        }
         let mut reply = Reply::bytes(200, "application/json", list.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));
         return Ok(reply);
@@ -1991,7 +2006,27 @@ fn facet_counts(
     };
     // With the collection's facet values in memory (#483), the facets not filtered count over
     // the kept features there, however many: then they are all read.
-    let index = version.and_then(|v| crate::facet_index::of(entry, view, v, &collection.id));
+    // After a write, until the warm-up made this version's index (#559): the index made for
+    // this data version already, or that of the version before, marked stale. The filters are
+    // still tested on the data as it is now; the facets they do not name are counted over the
+    // index's values, and features the write added are not counted until the warm-up ends.
+    // Without it each facet ran its own query over every kept feature, 10 to 40 times slower.
+    let mut index_stale = false;
+    let index = version
+        .and_then(|v| crate::facet_index::of(entry, view, v, &collection.id))
+        .or_else(|| {
+            let now = stale_for?;
+            let (index, stale) = crate::facet_index::of(entry, view, now, &collection.id)
+                .map(|i| (i, false))
+                .or_else(|| {
+                    crate::facet_index::before(entry, view, now, &collection.id)
+                        .map(|(_, i)| (i, true))
+                })?;
+            index.covers(collection).then(|| {
+                index_stale = stale;
+                index
+            })
+        });
     let read_up_to = if index.is_some() {
         KEPT_INDEXED
     } else {
@@ -2354,7 +2389,10 @@ fn facet_counts(
         collection.geometry.pattern("?f", "?g"),
         all.sparql,
     );
-    let counts = json!({ "collection": collection.id, "features": features, "unlocated": unlocated, "facets": facets, "query": query });
+    let mut counts = json!({ "collection": collection.id, "features": features, "unlocated": unlocated, "facets": facets, "query": query });
+    if index_stale {
+        counts["stale"] = true.into();
+    }
     // Kept when every facet was counted, or failed for good on this data version: a computed
     // facet that failed for another reason (a memory budget, the request's own deadline) may
     // pass next time. Not kept, a collection with a facet that fails for good would be
@@ -2367,6 +2405,7 @@ fn facet_counts(
     // graphs a request names would fill the map, and its clearing drop the warmed ones.
     if let Some(key) = unfiltered.filter(|_| warming || scope.signature.is_empty())
         && counted
+        && !index_stale
     {
         let mut kept = UNFILTERED.lock().unwrap_or_else(|e| e.into_inner());
         // The dataset's older data versions are answered no more.

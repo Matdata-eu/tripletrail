@@ -44,6 +44,10 @@ on:
         description: Build the Python wheels
         type: boolean
         default: true
+      fixture_pr:
+        description: Open the upgrade fixture's pull request (a tag always does)
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -389,6 +393,75 @@ jobs:
           path: |
             dist/*
             notes.md
+
+  # The release's upgrade fixture (#431, #518): its Linux binary loads and serves
+  # tests/upgrade/input.trig as tests/upgrade/make-fixture.sh does, and a pull request adds the
+  # fixture and its line in tests/upgrade/formats.tsv, so every later build is tested on the
+  # datasets this release writes (and CI's "Upgrade fixtures" check passes again). A dry run
+  # keeps the fixture as a workflow artifact, or opens the pull request with `fixture_pr`.
+  # Release candidates get none. A pull request opened with the workflow's token starts no
+  # workflow: run CI on its branch by hand (Actions → CI → Run workflow) before merging it.
+  # It needs "Allow GitHub Actions to create and approve pull requests" in the repository's
+  # Actions settings.
+  upgrade-fixture:
+    needs: [check, linux, release]
+    if: >-
+      !cancelled() && needs.release.result == 'success'
+      && !contains(needs.check.outputs.version, '-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # A tag's pull request goes onto main; a dry run uses the branch it was started on.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'push' && 'main' || github.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux
+          path: linux
+      - name: Make the fixture
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          tar -C linux -xzf "linux/tripletrail-$VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          crates/tripletrail-server/tests/upgrade/make-fixture.sh "$VERSION" \
+            "linux/tripletrail-$VERSION-x86_64-unknown-linux-gnu/tripletrail"
+          git status --short
+          .github/scripts/upgrade-fixtures.sh "v$VERSION"
+      - name: Open the pull request
+        if: github.event_name == 'push' || inputs.fixture_pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          branch="release/upgrade-fixture-$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add crates/tripletrail-server/tests/upgrade
+          git commit -q -m "test(upgrade): the $VERSION upgrade fixture" \
+            -m "Written by the Release workflow with the $VERSION Linux binary (make-fixture.sh, #518)."
+          # The token only for this push: the checkout keeps no credential (zizmor).
+          git push --force "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" "$branch"
+          if [ -z "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base main --head "$branch" \
+              --title "test(upgrade): the $VERSION upgrade fixture" \
+              --body "The upgrade fixture of $VERSION: its Linux binary loaded and served \`tests/upgrade/input.trig\` with \`make-fixture.sh\`, and \`formats.tsv\` has its store format. Refs #431.
+
+          Run CI on this branch by hand before merging it (Actions → CI → Run workflow): a pull request the workflow opens starts no workflow."
+          fi
+      - name: Keep the fixture
+        if: github.event_name != 'push' && !inputs.fixture_pr
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-fixture
+          path: |
+            crates/tripletrail-server/tests/upgrade/fixtures/${{ needs.check.outputs.version }}
+            crates/tripletrail-server/tests/upgrade/formats.tsv
 
   # PyPI with trusted publishing: the project's publisher on pypi.org names this repository,
   # this workflow (release.yml) and the environment `pypi`. Only after the GitHub release.

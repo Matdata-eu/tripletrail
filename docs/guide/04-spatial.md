@@ -29,7 +29,8 @@ starts with another coordinate system's IRI. Lines are `LINESTRING(x y, x y, …
 ## Distance
 
 The stations within 30 km of Brussels-Central, nearest first. `geof:distance` takes two
-geometries and a unit; `uom:metre` measures on the Earth's surface:
+geometries and a unit; `uom:metre` measures on the Earth's surface (in a projected CRS, the
+plane's distance, in metres whatever unit the CRS's coordinates are in):
 
 <!-- test: query -->
 ```sparql

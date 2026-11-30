@@ -5,17 +5,23 @@ name: CI
 # contributor's run (Settings → Actions → Fork pull request workflows).
 
 on:
+  # Not for documentation alone; the guide's chapters and docs/conformance.md are tested, so
+  # they run it. The last pattern that matches a file decides.
   push:
     branches: [main]
-    paths-ignore:
-      - "*.md"
-      - "docs/**"
-      - "bench/**"
-      - "LICENSE"
-      - "NOTICE"
+    paths:
+      - "**"
+      - "!*.md"
+      - "!docs/**"
+      - "docs/guide/**"
+      - "docs/conformance.md"
+      - "!bench/**"
+      - "!LICENSE"
+      - "!NOTICE"
   # Every pull request, documentation only too: `test`, `audit` and `licenses` are required
   # checks, and a workflow its paths filter skips reports none of them, so the pull request
-  # could never merge (#408). The `changes` job skips them instead, which counts as passing.
+  # could never merge (#408). The `changes` job skips them instead, which counts as passing
+  # (#547).
   pull_request:
   workflow_dispatch:
 
@@ -48,13 +54,16 @@ permissions:
   contents: read
 
 jobs:
-  # Whether a pull request changes more than documentation (the paths the push trigger
-  # ignores); a push or a manual run always runs everything.
+  # Which jobs a pull request needs (.github/scripts/ci-scope.py, #547): `code` runs `test`,
+  # `deps` runs `audit` and `licenses`. Documentation, workflows other than this one and a
+  # release's version bump skip `test`; a skipped job counts as passed for the required checks.
+  # A push or a manual run always runs everything.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      deps: ${{ steps.diff.outputs.deps }}
     steps:
       # A pull request's merge commit: its first parent is the base, so the diff between them is
       # the pull request's change.
@@ -63,12 +72,15 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - name: Tests of the scope script
+        if: github.event_name == 'pull_request'
+        run: python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
       - id: diff
         run: |
           if [ "${{ github.event_name }}" = pull_request ]; then
-            git diff --name-only HEAD^1 HEAD | .github/scripts/code-changed.sh >> "$GITHUB_OUTPUT"
+            python3 -I .github/scripts/ci-scope.py HEAD^1 HEAD | tee -a "$GITHUB_OUTPUT"
           else
-            echo code=true >> "$GITHUB_OUTPUT"
+            printf 'code=true\ndeps=true\n' >> "$GITHUB_OUTPUT"
           fi
 
   # One job builds and tests everything (workspace, every feature, Python binding): one queue
@@ -243,7 +255,7 @@ jobs:
   audit:
     needs: changes
     # A failed `changes` job runs everything rather than skipping it.
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.deps != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -265,12 +277,19 @@ jobs:
       # above while the older version is still in Cargo.lock, and fails the release (--locked).
       - name: python/Cargo.lock is up to date
         run: cargo fetch --locked --manifest-path python/Cargo.toml
+      # The versions of Cargo.toml, python/Cargo.toml and clients/js/package.json agree, with
+      # a CHANGELOG section and the newest What's new entry: what a release's version bump can
+      # break, checked here because such a pull request skips `test` (#547).
+      - name: The release versions agree
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          .github/scripts/release-notes.sh --check "$version"
 
   # Licenses and sources of every dependency, for the workspace and the Python binding (deny.toml).
   licenses:
     needs: changes
     # A failed `changes` job runs everything rather than skipping it.
-    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.deps != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -295,3 +314,21 @@ jobs:
             echo "tripletrail-server's default build depends on enterprise code: keep it behind the feature enterprise"
             exit 1
           fi
+
+  # Every release has its upgrade fixture (#518): fails on main from a tag until the release
+  # workflow's fixture pull request is merged, and on a release pull request (title
+  # "chore(release): …") or the fixture's own when one is missing. Other pull requests skip it,
+  # so a tag does not turn every open pull request red.
+  upgrade-fixtures:
+    if: >-
+      github.event_name != 'pull_request'
+      || startsWith(github.event.pull_request.title, 'chore(release)')
+      || startsWith(github.head_ref, 'release/upgrade-fixture-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Every release has an upgrade fixture
+        run: .github/scripts/upgrade-fixtures.sh

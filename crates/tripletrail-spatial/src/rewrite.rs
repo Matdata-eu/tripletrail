@@ -420,7 +420,12 @@ impl Margin {
                 };
                 (dx, dy)
             }
-            Margin::Metres(d) => (d, d),
+            // In the CRS's own unit (#529); a CRS of unknown unit gives no distance at all,
+            // so any box will do.
+            Margin::Metres(d) => {
+                let d = d / tripletrail_geo::metres_per_unit(crs).unwrap_or(1.0);
+                (d, d)
+            }
         };
         AABB::from_corners([x0 - dx, y0 - dy], [x1 + dx, y1 + dy])
     }
@@ -3290,6 +3295,7 @@ impl Knn {
         // distance, so the radius takes in at least those geometries.
         let scale = match plan.margin {
             Margin::Metres(_) if geom.crs.is_geographic() => METRES_PER_DEGREE * 1.02,
+            Margin::Metres(_) => tripletrail_geo::metres_per_unit(&geom.crs).unwrap_or(1.0),
             _ => 1.0,
         };
         Some((d * scale).max(1e-9))
