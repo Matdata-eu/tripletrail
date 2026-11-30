@@ -351,6 +351,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   2.1 s. On-disk datasets the server creates (`POST /$/datasets` with
   `type=disk`, `serve --location` with a new name) and other storages keep the WKT text, as
   before.
+- `--strict-crs` (`TRIPLETRAIL_STRICT_CRS`) makes a `geof:` test or distance between
+  geometries in different CRSs an error, as before 0.4.0. Without it the second geometry is
+  transformed into the first's CRS (#525; see [spatial.md](spatial.md)).
 - `--threads` (4 by default) is the number of worker threads that answer requests.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,

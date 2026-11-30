@@ -18,6 +18,8 @@ pub use direct::IdSolutions;
 #[doc(hidden)]
 pub use direct::with_answer_cells;
 pub use hints::{Hints, without_defines};
+/// Whether `geof:` tests and distances refuse geometries in different CRSs (#525).
+pub use tripletrail_geo::{set_strict_crs, strict_crs};
 pub mod bind_join;
 mod count;
 mod equality;
@@ -3190,6 +3192,7 @@ impl Engine {
             total.filters += 1;
             total.candidates = bounded.stats.candidates;
             total.lookup += bounded.stats.lookup;
+            total.other_crs = bounded.stats.other_crs;
             let QueryResults::Solutions(solutions) = self
                 .store
                 .execute(self.evaluator().for_query(plan::plan_query(bounded.query)))?
@@ -3199,6 +3202,12 @@ impl Engine {
             let variables: Arc<[Variable]> = solutions.variables().into();
             let rows = solutions.collect::<Result<Vec<_>, _>>()?;
             if rows.len() >= knn.limit() || bounded.complete {
+                if total.other_crs > 0 {
+                    eprintln!(
+                        "tripletrail-spatial: nearest geometries: left out {} in another CRS than the query's, whose distance to it is an error (#520)",
+                        total.other_crs
+                    );
+                }
                 *self.spatial.last.lock_unpoisoned() = total;
                 return Ok(Some(QueryResults::Solutions(QuerySolutionIter::new(
                     variables,
