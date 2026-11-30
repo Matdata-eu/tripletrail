@@ -560,6 +560,11 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
             if timeout().is_none() {
                 break;
             }
+            // Not while a request makes it (#628): its index is then kept, or made here after.
+            let Some(_making) = crate::facet_index::to_make(entry, &view, version, &c.id, timeout)
+            else {
+                continue;
+            };
             match crate::facet_index::make(entry, c, timeout, &view) {
                 Ok(index) => {
                     crate::facet_index::keep(entry, &view, version, &c.id, index);
@@ -621,6 +626,10 @@ fn update_indexes(
         let timeout = || {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             (!left.is_zero()).then(|| limit.map_or(left, |t| t.min(left)))
+        };
+        let Some(_making) = crate::facet_index::to_make(entry, &view, version, &c.id, timeout)
+        else {
+            continue;
         };
         match crate::facet_index::update(entry, c, &before, from, version, timeout, &view) {
             Ok(Some(index)) => {
@@ -2733,13 +2742,22 @@ fn measure_answer(
         })
         .or_else(|| {
             // Not made yet (the warm-up has not come to it): made now, and kept for the
-            // warm-up and the next requests, as the warm-up makes it.
+            // warm-up and the next requests, as the warm-up makes it. Only one build of it
+            // runs (#628): while the warm-up or another request makes it, this one waits for
+            // that index, and counts without one if it is not made in time.
             let version = version?;
             let deadline = std::time::Instant::now() + timeout.unwrap_or(Duration::from_secs(60));
             let left = || {
                 let left = deadline.saturating_duration_since(std::time::Instant::now());
                 (!left.is_zero()).then_some(left)
             };
+            let Some(_making) = crate::facet_index::making(entry, view, &collection.id, left()?)
+            else {
+                return crate::facet_index::of(entry, view, version, &collection.id);
+            };
+            if let Some(made) = crate::facet_index::of(entry, view, version, &collection.id) {
+                return Some(made);
+            }
             let made = crate::facet_index::make(entry, collection, left, view).ok()?;
             crate::facet_index::keep(entry, view, version, &collection.id, made);
             crate::facet_index::of(entry, view, version, &collection.id)
@@ -5061,6 +5079,66 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(tile.upgrade().is_none(), "the tile outlived its dataset");
+    }
+
+    /// A collection's facet index is made once (#628) when measured requests and the warm-up
+    /// all find none: the request that comes first makes it, and the others wait for it.
+    #[test]
+    fn a_measured_request_and_the_warm_up_make_the_index_once() {
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:a a ex:Line ; ex:kind \"x\" ; geo:hasGeometry [ geo:asWKT \"LINESTRING(4.4 50.8, 4.5 50.9)\"^^geo:wktLiteral ] .\n\
+                 ex:b a ex:Line ; ex:kind \"y\" ; geo:hasGeometry [ geo:asWKT \"LINESTRING(4.5 50.9, 4.6 50.9)\"^^geo:wktLiteral ] .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 4,
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let (collections, _) = crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        let id = collections[0].id.clone();
+        // Each build long enough for the others to come while it runs.
+        crate::facet_index::SLOW
+            .lock()
+            .unwrap()
+            .insert(entry.id, Duration::from_millis(1500));
+        let measured = || {
+            let url = format!("{base}/kg/tiles/facets/{id}?measure=length");
+            std::thread::spawn(move || {
+                let r = ureq::get(&url).call().unwrap();
+                assert_eq!(r.status(), 200);
+                r.into_string().unwrap()
+            })
+        };
+        let first = measured();
+        std::thread::sleep(Duration::from_millis(300));
+        let second = measured();
+        let warmed = warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let (first, second) = (first.join().unwrap(), second.join().unwrap());
+        crate::facet_index::SLOW.lock().unwrap().remove(&entry.id);
+        let made = crate::facet_index::MADE.lock().unwrap()[&entry.id];
+        assert_eq!(made, 1, "builds of the index");
+        assert_eq!(warmed.failed, Vec::<String>::new());
+        // Both answered from that index, with lengths.
+        assert_eq!(first, second);
+        assert!(first.contains("\"km\":"), "{first}");
+        assert!(!first.contains("\"km\":null"), "{first}");
     }
 
     /// The kept measured facet answers count in the map's bytes (#627), and a measured answer
