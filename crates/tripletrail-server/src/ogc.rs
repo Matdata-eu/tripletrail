@@ -1186,7 +1186,7 @@ fn bbox_of(
         if ![lo.x, lo.y, hi.x, hi.y].iter().all(|v| v.is_finite()) {
             continue;
         }
-        // A box from another CRS, widened by 1e-7 degrees (about a centimetre): a `bbox` of the
+        // A box from another CRS, widened by 1e-6 degrees (about 10 cm): a `bbox` of the
         // extent is transformed back into that CRS to be compared (#525), and a feature on the
         // extent's edge must stay in it whatever the round trip rounds (#521; Lambert 72's
         // datum shift there and back moves a point by more than 1e-9 degrees).

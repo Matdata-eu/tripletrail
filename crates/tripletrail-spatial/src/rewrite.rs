@@ -487,8 +487,9 @@ fn box_into(bbox: [f64; 4], from: &Crs, to: &Crs) -> Option<[f64; 4]> {
     let moved = tripletrail_geo::transform(&geo::MultiPoint(points).into(), from, to)?;
     let r = moved.bounding_rect()?;
     // An edge bends between its points (a parallel is an arc in Lambert 72), its lowest point
-    // below them all: widened by a hundredth of the box, whose candidates are tested exactly
-    // anyway, so that a feature on the edge is not lost (#521).
+    // below them all: widened by a hundredth of the box so that a feature on the edge is not
+    // lost (#521). Between two projected CRSs the edges bend too, so for every pair; a few
+    // more candidates only, as each is tested exactly.
     let (dx, dy) = (r.width() / 100.0, r.height() / 100.0);
     Some([
         r.min().x - dx,
