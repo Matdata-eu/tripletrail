@@ -2214,7 +2214,7 @@ pub(crate) fn each_row(
 }
 
 /// The rows `query` gives on `engine` (as [`run`]).
-fn rows_of(
+pub(crate) fn rows_of(
     engine: &tripletrail::Engine,
     query: &str,
     view: &View,
