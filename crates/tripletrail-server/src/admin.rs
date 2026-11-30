@@ -102,6 +102,9 @@ pub(crate) struct Stats {
     pub(crate) updates: AtomicU64,
     pub(crate) reads: AtomicU64,
     pub(crate) uploads: AtomicU64,
+    /// SPARQL queries the map and the OGC API ran for themselves: a test sees that a tile
+    /// drawn from the facet index ran none (#599).
+    pub(crate) own_queries: AtomicU64,
     /// Layer tiles of the map drawn (not answered from the tile cache), #595.
     pub(crate) map_tiles_made: AtomicU64,
     pub(crate) last_write: Mutex<Option<SystemTime>>,
