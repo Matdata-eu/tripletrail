@@ -1521,6 +1521,33 @@ fn facet_filter(
         if except == Some(facet.key.as_str()) {
             continue;
         }
+        // `{key}.missing=true` (#591): the features without a value of it, alone or beside
+        // the values or bounds chosen.
+        let missing = if facet.text {
+            false
+        } else {
+            let dotted = format!("{}.{}.missing", collection.id, facet.key);
+            let bare_name = format!("{}.missing", facet.key);
+            match params
+                .0
+                .iter()
+                .find(|(k, _)| *k == dotted || (bare && *k == bare_name))
+            {
+                None => false,
+                Some((_, v)) if v == "true" => true,
+                Some((_, v)) => {
+                    return Err(HttpError::bad_request(format!(
+                        "{bare_name}: {v} is not true"
+                    )));
+                }
+            }
+        };
+        let absent = || {
+            format!(
+                "NOT EXISTS {{{} FILTER(BOUND(?facet{i}m)) }}",
+                facet.bind("?f", &format!("?facet{i}m"))
+            )
+        };
         if facet.range {
             let bound = |end: &str| -> Result<Option<String>, HttpError> {
                 let dotted = format!("{}.{}.{end}", collection.id, facet.key);
@@ -1540,6 +1567,11 @@ fn facet_filter(
             };
             let (min, max) = (bound("min")?, bound("max")?);
             if min.is_none() && max.is_none() {
+                if missing {
+                    sparql.push_str(&format!(" FILTER {}", absent()));
+                    computed |= facet.select.is_some();
+                    sign(format!("{}.missing", facet.key));
+                }
                 continue;
             }
             let mut tests = Vec::new();
@@ -1549,17 +1581,27 @@ fn facet_filter(
             if let Some(max) = &max {
                 tests.push(format!("?facet{i} <= {max}"));
             }
-            sparql.push_str(&format!(
-                "{} FILTER({})",
-                facet.bind("?f", &format!("?facet{i}")),
-                tests.join(" && ")
-            ));
+            if missing {
+                sparql.push_str(&format!(
+                    " FILTER(EXISTS {{{} FILTER({}) }} || {})",
+                    facet.bind("?f", &format!("?facet{i}")),
+                    tests.join(" && "),
+                    absent()
+                ));
+            } else {
+                sparql.push_str(&format!(
+                    "{} FILTER({})",
+                    facet.bind("?f", &format!("?facet{i}")),
+                    tests.join(" && ")
+                ));
+            }
             computed |= facet.select.is_some();
             sign(format!(
-                "{}={}..{}",
+                "{}={}..{}{}",
                 facet.key,
                 min.unwrap_or_default(),
-                max.unwrap_or_default()
+                max.unwrap_or_default(),
+                if missing { ",missing" } else { "" }
             ));
             continue;
         }
@@ -1593,6 +1635,11 @@ fn facet_filter(
             .map(|(_, v)| v.as_str())
             .collect();
         if values.is_empty() {
+            if missing {
+                sparql.push_str(&format!(" FILTER {}", absent()));
+                computed |= facet.select.is_some();
+                sign(format!("{}.missing", facet.key));
+            }
             continue;
         }
         values.sort_unstable();
@@ -1604,13 +1651,27 @@ fn facet_filter(
             )));
         }
         let texts: Vec<String> = values.iter().map(|v| crate::json_string(v)).collect();
-        sparql.push_str(&format!(
-            "{} FILTER(STR(?facet{i}) IN ({}))",
-            facet.bind("?f", &format!("?facet{i}")),
-            texts.join(", ")
-        ));
+        if missing {
+            sparql.push_str(&format!(
+                " FILTER(EXISTS {{{} FILTER(STR(?facet{i}) IN ({})) }} || {})",
+                facet.bind("?f", &format!("?facet{i}")),
+                texts.join(", "),
+                absent()
+            ));
+        } else {
+            sparql.push_str(&format!(
+                "{} FILTER(STR(?facet{i}) IN ({}))",
+                facet.bind("?f", &format!("?facet{i}")),
+                texts.join(", ")
+            ));
+        }
         computed |= facet.select.is_some();
-        sign(format!("{}={}", facet.key, texts.join(",")));
+        sign(format!(
+            "{}={}{}",
+            facet.key,
+            texts.join(","),
+            if missing { ",missing" } else { "" }
+        ));
     }
     out.sparql = sparql;
     out.computed = computed;
@@ -2244,15 +2305,64 @@ fn indexed_facet(
     None
 }
 
-/// `GET /{ds}/tiles/facets/{collection}`: the features of the collection that the facet
-/// filters in `params` keep, and per `tts:Facet-Values` facet its most frequent values with
-/// how many of those features have each, under the filters of the other facets (so a facet
-/// shows what choosing another of its values would give). A computed facet (`tts:select`)
-/// gets at most [`COMPUTED_TIMEOUT`], and its failure is remembered for the data version
-/// (`version`, None for a preview or while collections are made again): the map asks again
-/// on every filter change, and would otherwise wait the whole time again each time.
-/// `warming`: called by [`warm`], whose counts under a graph filter alone are kept for the
-/// data version (#478); a request's are not.
+/// The index a facets answer was counted in, and the positions of the features its filters
+/// keep (#591).
+type Kept = (Arc<crate::facet_index::Index>, Vec<u32>);
+
+/// What `measure=` and `missing=true` add to the facets (#591, decision record 0010).
+#[derive(Clone, Copy, PartialEq)]
+struct Measure {
+    /// `missing=true`: each facet's `missing`, the features without a value of it.
+    missing: bool,
+    /// `measure=length`: `km` beside every count, the length of the features' lines.
+    length: bool,
+}
+
+/// The measures `measure=` takes, a comma-separated list of them.
+const MEASURES: [&str; 1] = ["length"];
+
+fn measure_of(params: &Params) -> Result<Option<Measure>, HttpError> {
+    let mut out = Measure {
+        missing: false,
+        length: false,
+    };
+    if let Some(list) = params.get("measure") {
+        for m in list.split(',').map(str::trim) {
+            match m {
+                "length" => out.length = true,
+                other => {
+                    return Err(HttpError::bad_request(format!(
+                        "measure: {other} is none of {}",
+                        MEASURES.join(", ")
+                    )));
+                }
+            }
+        }
+    }
+    match params.get("missing") {
+        None => {}
+        Some("true") => out.missing = true,
+        Some(other) => {
+            return Err(HttpError::bad_request(format!(
+                "missing: {other} is not true"
+            )));
+        }
+    }
+    Ok((out.missing || out.length).then_some(out))
+}
+
+/// Kilometres from metres, to the metre.
+fn km(metres: f64) -> serde_json::Value {
+    serde_json::json!(metres.round() / 1000.0)
+}
+
+/// The facets of [`counted_facets`], and with `missing=true` (#591) each facet's `missing` (the
+/// features its own filters keep that have no value of it, `{key}.missing=true`) and, with
+/// `measure=length`, `km` beside each value's count, the missing count and the answer's
+/// `features`: the geodesic length of the lines of those features' drawn geometries, which
+/// the collection's facet index holds; one the warm-up has not made yet is made then. Without
+/// one (for geometries outside CRS84, a preview, or while the collections are made again
+/// after a write) each `km` is null, and `missing` is counted by a query.
 #[allow(clippy::too_many_arguments)]
 fn facet_counts(
     entry: &Entry,
@@ -2264,6 +2374,356 @@ fn facet_counts(
     version: Option<crate::ogc::DataVersion>,
     stale_for: Option<crate::ogc::DataVersion>,
     warming: bool,
+) -> Result<serde_json::Value, HttpError> {
+    let measure = measure_of(params)?;
+    let mut used = None;
+    let mut answer = counted_facets(
+        entry, collection, layers, params, timeout, view, version, stale_for, warming, &mut used,
+    )?;
+    if let Some(measure) = measure {
+        measure_facets(
+            &mut answer,
+            measure,
+            used,
+            entry,
+            collection,
+            layers,
+            params,
+            timeout,
+            view,
+            version,
+            stale_for,
+        )?;
+    }
+    Ok(answer)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measure_facets(
+    answer: &mut serde_json::Value,
+    measure: Measure,
+    used: Option<Kept>,
+    entry: &Entry,
+    collection: &Collection,
+    layers: &[Collection],
+    params: &Params,
+    timeout: Option<Duration>,
+    view: &View,
+    version: Option<crate::ogc::DataVersion>,
+    stale_for: Option<crate::ogc::DataVersion>,
+) -> Result<(), HttpError> {
+    let members = collection.members("?f");
+    let scope = scope_filter(entry, view, collection, layers, None, params, true)?;
+    let all = facet_filter(collection, params, true, None, &scope)?;
+    // Unfiltered (or under a graph alone), as the counts themselves are kept: kept for the
+    // data version. Measuring RINF's 289,389 running tracks takes about 0.2 s.
+    let kept_as = version
+        .filter(|_| {
+            answer["stale"] != true
+                && scope.graphs_only
+                && all.signature == scope.signature
+                && all.color_key.is_none()
+                && params.get("bins").is_none()
+        })
+        .map(|v| {
+            (
+                entry.id,
+                view.fingerprint(),
+                v,
+                format!(
+                    "{}\n{}\n{}",
+                    collection.id,
+                    scope.signature,
+                    u8::from(measure.missing) + 2 * u8::from(measure.length)
+                ),
+            )
+        });
+    if let Some(key) = &kept_as
+        && let Some(kept) = MEASURED.lock().unwrap_or_else(|e| e.into_inner()).get(key)
+    {
+        *answer = kept.clone();
+        return Ok(());
+    }
+    let result = measure_answer(
+        answer, measure, used, entry, collection, params, timeout, view, version, stale_for,
+        &members, &scope, &all,
+    );
+    if result.is_ok()
+        && let Some(key) = kept_as
+    {
+        let mut kept = MEASURED.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|k, _| k.0 != key.0 || k.2 == key.2);
+        if kept.len() >= UNFILTERED_KEPT {
+            kept.clear();
+        }
+        kept.insert(key, answer.clone());
+    }
+    result
+}
+
+/// The measures of [`measure_facets`], added to `answer`.
+#[allow(clippy::too_many_arguments)]
+fn measure_answer(
+    answer: &mut serde_json::Value,
+    measure: Measure,
+    used: Option<Kept>,
+    entry: &Entry,
+    collection: &Collection,
+    params: &Params,
+    timeout: Option<Duration>,
+    view: &View,
+    version: Option<crate::ogc::DataVersion>,
+    stale_for: Option<crate::ogc::DataVersion>,
+    members: &str,
+    scope: &Scope,
+    all: &Filter,
+) -> Result<(), HttpError> {
+    use serde_json::json;
+    // The index the counts were taken from, as `counted_facets` finds it.
+    let index = version
+        .and_then(|v| crate::facet_index::of(entry, view, v, &collection.id))
+        .or_else(|| {
+            let now = stale_for?;
+            crate::facet_index::of(entry, view, now, &collection.id)
+                .or_else(|| {
+                    crate::facet_index::before(entry, view, now, &collection.id).map(|(_, i)| i)
+                })
+                .filter(|i| i.covers(collection))
+        })
+        .or_else(|| {
+            // Not made yet (the warm-up has not come to it): made now, and kept for the
+            // warm-up and the next requests, as the warm-up makes it.
+            let version = version?;
+            let deadline = std::time::Instant::now() + timeout.unwrap_or(Duration::from_secs(60));
+            let left = || {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                (!left.is_zero()).then_some(left)
+            };
+            let made = crate::facet_index::make(entry, collection, left, view).ok()?;
+            crate::facet_index::keep(entry, view, version, &collection.id, made);
+            crate::facet_index::of(entry, view, version, &collection.id)
+        })
+        .filter(|i| i.has_boxes());
+    let lengths = measure.length;
+    let Some(index) = index else {
+        // Counted by a query each, without lengths.
+        let drawn = format!(
+            " FILTER EXISTS {{ {} }}",
+            collection.geometry.pattern("?f", "?w")
+        );
+        let mut missing: Vec<Option<u64>> = Vec::new();
+        for facet in &collection.facets {
+            if facet.text {
+                missing.push(None);
+                continue;
+            }
+            if !measure.missing {
+                missing.push(Some(0));
+                continue;
+            }
+            let other = facet_filter(collection, params, true, Some(&facet.key), scope)?;
+            let rows = run(
+                entry,
+                &format!(
+                    "SELECT (COUNT(DISTINCT ?f) AS ?n) WHERE {{ {members}{}{drawn} FILTER NOT EXISTS {{{} FILTER(BOUND(?ttMissing)) }} }}",
+                    other.sparql,
+                    facet.bind("?f", "?ttMissing"),
+                ),
+                capped(timeout, facet.select.is_some() || other.computed),
+                view,
+            )?;
+            missing.push(Some(match rows.first().and_then(|r| r.first()) {
+                Some(Some(Term::Literal(l))) => l.value().parse().unwrap_or(0),
+                _ => 0,
+            }));
+        }
+        for (facet, missing) in collection.facets.iter().zip(missing) {
+            let Some(n) = missing else { continue };
+            let Some(out) = answer["facets"]
+                .as_array_mut()
+                .and_then(|fs| fs.iter_mut().find(|f| f["key"] == facet.key.as_str()))
+            else {
+                continue;
+            };
+            if out.get("error").is_some() {
+                continue;
+            }
+            if measure.missing {
+                out["missing"] = json!({ "count": n });
+            }
+            if lengths {
+                if measure.missing {
+                    out["missing"]["km"] = serde_json::Value::Null;
+                }
+                if let Some(values) = out.get_mut("values").and_then(|v| v.as_array_mut()) {
+                    for v in values {
+                        v["km"] = serde_json::Value::Null;
+                    }
+                }
+            }
+        }
+        if lengths {
+            answer["km"] = serde_json::Value::Null;
+        }
+        return Ok(());
+    };
+    // The drawn features a filter keeps, by position in the index.
+    let kept = |filter: &Filter| -> Result<Vec<u32>, HttpError> {
+        if filter.sparql.is_empty() {
+            return Ok(index.drawn_positions());
+        }
+        let mut only = String::new();
+        let mut sparql = filter.sparql.as_str();
+        if let Some((window, part)) = &scope.window
+            && filter.sparql.contains(part.as_str())
+            && let Some(met) = index.in_window(window)
+        {
+            if filter.sparql.len() == part.len() || met.is_empty() {
+                return Ok(met.into_iter().filter(|&i| index.is_drawn(i)).collect());
+            }
+            if met.len() <= KEPT_INDEXED_WINDOW {
+                let names: Vec<String> = met.iter().map(|&i| index.name(i)).collect();
+                only = format!("VALUES ?f {{ {} }} ", names.join(" "));
+                sparql = "";
+            }
+        }
+        let rest;
+        if sparql.is_empty() && !only.is_empty() {
+            rest = filter.sparql.replacen(
+                scope.window.as_ref().map_or("", |(_, p)| p.as_str()),
+                "",
+                1,
+            );
+            sparql = &rest;
+        }
+        let rows = run(
+            entry,
+            &format!("SELECT DISTINCT ?f WHERE {{ {only}{members}{sparql} }}"),
+            capped(timeout, filter.computed),
+            view,
+        )?;
+        let mut out = index.positions(rows.iter().filter_map(|r| match r.first() {
+            Some(Some(Term::NamedNode(n))) => Some(n.as_str()),
+            _ => None,
+        }));
+        out.retain(|&i| index.is_drawn(i));
+        Ok(out)
+    };
+    // Those `counted_facets` found already, in the same index, are not looked up again.
+    let kept_all = match used {
+        Some((from, mut positions)) if Arc::ptr_eq(&from, &index) => {
+            positions.retain(|&i| index.is_drawn(i));
+            positions
+        }
+        _ => kept(all)?,
+    };
+    if lengths {
+        answer["km"] = km(index.metres(&kept_all));
+    }
+    for facet in collection.facets.iter().filter(|f| !f.text) {
+        let Some(at) = answer["facets"].as_array().and_then(|fs| {
+            fs.iter()
+                .position(|f| f["key"] == facet.key.as_str() && f.get("error").is_none())
+        }) else {
+            continue;
+        };
+        let other = facet_filter(collection, params, true, Some(&facet.key), scope)?;
+        let own;
+        let positions = if other.signature == all.signature {
+            &kept_all
+        } else {
+            own = kept(&other)?;
+            &own
+        };
+        let out = &mut answer["facets"][at];
+        let Some(measured) = index.measured(&facet.key, positions) else {
+            // A computed facet the index could not read: its own query, and no lengths.
+            if lengths && let Some(values) = out.get_mut("values").and_then(|v| v.as_array_mut()) {
+                for v in values {
+                    v["km"] = serde_json::Value::Null;
+                }
+            }
+            if !measure.missing {
+                continue;
+            }
+            let rows = run(
+                entry,
+                &format!(
+                    "SELECT (COUNT(DISTINCT ?f) AS ?n) WHERE {{ {members}{} FILTER EXISTS {{ {} }} FILTER NOT EXISTS {{{} FILTER(BOUND(?ttMissing)) }} }}",
+                    other.sparql,
+                    collection.geometry.pattern("?f", "?w"),
+                    facet.bind("?f", "?ttMissing"),
+                ),
+                capped(timeout, facet.select.is_some() || other.computed),
+                view,
+            )?;
+            let n: u64 = match rows.first().and_then(|r| r.first()) {
+                Some(Some(Term::Literal(l))) => l.value().parse().unwrap_or(0),
+                _ => 0,
+            };
+            out["missing"] = json!({ "count": n });
+            if lengths {
+                out["missing"]["km"] = serde_json::Value::Null;
+            }
+            continue;
+        };
+        if measure.missing {
+            out["missing"] = json!({ "count": measured.missing.0 });
+            if lengths {
+                out["missing"]["km"] = km(measured.missing.1);
+            }
+        }
+        if lengths {
+            // By the value's text, as the answer lists it: only the values it lists.
+            let mut metres: HashMap<String, f64> = out
+                .get("values")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| Some((v["value"].as_str()?.to_owned(), 0.0)))
+                .collect();
+            for (term, (_, m)) in &measured.values {
+                let text = match term {
+                    Term::NamedNode(n) => n.as_str(),
+                    Term::Literal(l) => l.value(),
+                    _ => continue,
+                };
+                if let Some(at) = metres.get_mut(text) {
+                    *at += m;
+                }
+            }
+            if let Some(values) = out.get_mut("values").and_then(|v| v.as_array_mut()) {
+                for v in values {
+                    let m = v["value"].as_str().and_then(|t| metres.get(t)).copied();
+                    v["km"] = km(m.unwrap_or(0.0));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `GET /{ds}/tiles/facets/{collection}`: the features of the collection that the facet
+/// filters in `params` keep, and per `tts:Facet-Values` facet its most frequent values with
+/// how many of those features have each, under the filters of the other facets (so a facet
+/// shows what choosing another of its values would give). A computed facet (`tts:select`)
+/// gets at most [`COMPUTED_TIMEOUT`], and its failure is remembered for the data version
+/// (`version`, None for a preview or while collections are made again): the map asks again
+/// on every filter change, and would otherwise wait the whole time again each time.
+/// `warming`: called by [`warm`], whose counts under a graph filter alone are kept for the
+/// data version (#478); a request's are not.
+#[allow(clippy::too_many_arguments)]
+fn counted_facets(
+    entry: &Entry,
+    collection: &Collection,
+    layers: &[Collection],
+    params: &Params,
+    timeout: Option<Duration>,
+    view: &View,
+    version: Option<crate::ogc::DataVersion>,
+    stale_for: Option<crate::ogc::DataVersion>,
+    warming: bool,
+    used: &mut Option<Kept>,
 ) -> Result<serde_json::Value, HttpError> {
     use serde_json::json;
     let members = collection.members("?f");
@@ -2536,6 +2996,10 @@ fn facet_counts(
             .zip(all_kept.as_ref())
             .map(|(index, kept)| index.positions(kept.iter().map(String::as_str)))
     });
+    // For `measure=` (#591): the features the filters keep, in the index they were found in.
+    if let (Some(index), Some(positions)) = (&index, &positions) {
+        *used = Some((Arc::clone(index), positions.clone()));
+    }
     let features = match &all_kept {
         _ if all.sparql.is_empty() => drawable,
         Some(kept) => kept.len() as u64,
@@ -3030,19 +3494,30 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
                 out["unit"] = unit.into();
             }
         } else if facets.iter().all(|(_, f)| f["values"].is_array()) {
-            let mut values: Vec<(String, Value, u64)> = Vec::new();
+            // With `measure=length` (#591), each value's kilometres summed too: null when a
+            // collection has none.
+            let measured = facets.iter().any(|(_, f)| {
+                f["values"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|v| v.get("km").is_some())
+            });
+            let mut values: Vec<(String, Value, u64, Option<f64>)> = Vec::new();
             for (_, f) in facets {
                 for v in f["values"].as_array().into_iter().flatten() {
                     let value = v["value"].as_str().unwrap_or_default().to_owned();
                     let n = v["count"].as_u64().unwrap_or(0);
-                    match values.iter_mut().find(|(x, _, _)| *x == value) {
+                    let km = v["km"].as_f64();
+                    match values.iter_mut().find(|(x, _, _, _)| *x == value) {
                         Some(found) => {
                             found.2 += n;
+                            found.3 = found.3.zip(km).map(|(a, b)| a + b);
                             if found.1.is_null() {
                                 found.1 = v["label"].clone();
                             }
                         }
-                        None => values.push((value, v["label"].clone(), n)),
+                        None => values.push((value, v["label"].clone(), n, km)),
                     }
                 }
             }
@@ -3051,16 +3526,51 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
             values.truncate(FACET_VALUES);
             out["values"] = values
                 .into_iter()
-                .map(|(value, label, count)| json!({ "value": value, "label": label, "count": count }))
+                .map(|(value, label, count, km)| {
+                    let mut v = json!({ "value": value, "label": label, "count": count });
+                    if measured {
+                        v["km"] = km.map(|k| (k * 1000.0).round() / 1000.0).into();
+                    }
+                    v
+                })
                 .collect();
             out["more"] = more.into();
         } else {
             // Of different kinds in different collections: not summed.
             continue;
         }
+        // The features without a value (#591), summed when each collection counted them.
+        if facets.iter().all(|(_, f)| f["missing"].is_object()) {
+            out["missing"] = json!({
+                "count": facets
+                    .iter()
+                    .filter_map(|(_, f)| f["missing"]["count"].as_u64())
+                    .sum::<u64>(),
+            });
+            if facets.iter().any(|(_, f)| f["missing"].get("km").is_some()) {
+                out["missing"]["km"] = sum_km(facets.iter().map(|(_, f)| &f["missing"]["km"]));
+            }
+        }
         shared.push(out);
     }
-    json!({ "collections": each, "features": total, "unlocated": unlocated, "shared": shared })
+    let mut out =
+        json!({ "collections": each, "features": total, "unlocated": unlocated, "shared": shared });
+    if each.iter().any(|c| c.get("km").is_some()) {
+        out["km"] = sum_km(each.iter().map(|c| &c["km"]));
+    }
+    out
+}
+
+/// The sum of kilometres, to the metre; null when one is not a number (#591).
+fn sum_km<'a>(each: impl Iterator<Item = &'a serde_json::Value>) -> serde_json::Value {
+    let mut sum = 0.0;
+    for km in each {
+        match km.as_f64() {
+            Some(k) => sum += k,
+            None => return serde_json::Value::Null,
+        }
+    }
+    serde_json::json!((sum * 1000.0).round() / 1000.0)
 }
 
 /// The longest a computed facet's values are counted: on a large dataset its pattern can run
@@ -3079,6 +3589,9 @@ fn capped(timeout: Option<Duration>, computed: bool) -> Option<Duration> {
 const UNFILTERED_KEPT: usize = 4096;
 /// Dataset, grants' fingerprint, data version and collection.
 type UnfilteredKey = (u64, Option<u64>, crate::ogc::DataVersion, String);
+/// The unfiltered facets of each collection with `measure=` (#591), and whether with lengths.
+static MEASURED: LazyLock<Mutex<HashMap<UnfilteredKey, serde_json::Value>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 /// The unfiltered facet counts of each collection, for the data version they were counted on.
 static UNFILTERED: LazyLock<Mutex<HashMap<UnfilteredKey, serde_json::Value>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -3116,9 +3629,11 @@ type FailedKey = (u64, Option<u64>, crate::ogc::DataVersion, String);
 static FAILED: LazyLock<Mutex<HashMap<FailedKey, HttpError>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Zoom past which a map overzooms the tiles of the deepest zoom it fetches: 4096 units over a
-/// tile at zoom 18 are under 4 cm.
-const STYLE_MAX_ZOOM: u32 = 18;
+/// Zoom past which a map overzooms the tiles of the deepest zoom it fetches (#595): 4096 units
+/// over a tile at zoom 16 are 15 cm or less, half a pixel when the map shows zoom 18. Tiles from
+/// zoom 14 are not simplified, so zoom 17 and 18 tiles drew the same shapes on a finer grid,
+/// and each was a level of uncached requests more while a user zoomed in.
+const STYLE_MAX_ZOOM: u32 = 16;
 /// Colours of collections without an `tts:color`, in turn.
 const PALETTE: [&str; 12] = [
     "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#17becf",

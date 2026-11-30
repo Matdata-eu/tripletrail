@@ -635,6 +635,18 @@ fn ring_length(l: &LineString<f64>) -> f64 {
     l.0.windows(2).map(|w| segment_length(w[0], w[1])).sum()
 }
 
+/// The geodesic length in metres on WGS 84 of the lines of `g` (CRS84), as `geof:metricLength`
+/// measures them; points and polygons add 0. The map's facets measure with it (#591).
+pub fn line_metres(g: &Geometry<f64>) -> f64 {
+    match g {
+        Geometry::Line(l) => segment_length(l.start, l.end),
+        Geometry::LineString(l) => ring_length(l),
+        Geometry::MultiLineString(l) => l.0.iter().map(ring_length).sum(),
+        Geometry::GeometryCollection(c) => c.iter().map(line_metres).sum(),
+        _ => 0.0,
+    }
+}
+
 fn metric_length(g: &Geom) -> f64 {
     fn planar(g: &Geometry<f64>) -> f64 {
         match g {

@@ -52,6 +52,9 @@ pub(crate) struct Index {
     /// member of the collection (now, after `tts:mostSpecificOnly`), or has no geometry, has
     /// None.
     pub(crate) drawn: Vec<Option<Arc<Geom>>>,
+    /// The geodesic length in metres of the lines of each feature's drawn geometry, by
+    /// position (#591): its points and polygons add 0. Computed once, when the index is made.
+    lengths: Vec<f64>,
     /// The features with more than one geometry on the alternative `drawn` is of, by position:
     /// all of them, most detailed first (then by their WKT), the first being `drawn`'s. A tile
     /// draws the first of these in its window, as its query chose among the rows in the window
@@ -104,6 +107,13 @@ struct Column {
 /// have each, most first (then by their text), the first `up_to` of them.
 pub(crate) struct Counted {
     pub(crate) values: Vec<(Option<Term>, u64)>,
+}
+
+/// A facet over the features, measured (#591): each value with how many of the features have
+/// it and the length in metres of their lines, and the same for the features without a value.
+pub(crate) struct Measured {
+    pub(crate) values: Vec<(Term, (u64, f64))>,
+    pub(crate) missing: (u64, f64),
 }
 
 /// A range facet over the features: the lowest and highest number and how many features have
@@ -349,6 +359,65 @@ impl Index {
         self.boxes.is_some()
     }
 
+    /// The positions of the features the map draws (#591): those with a geometry. Empty
+    /// without boxes.
+    pub(crate) fn drawn_positions(&self) -> Vec<u32> {
+        (0..self.drawn.len() as u32)
+            .filter(|&i| self.drawn[i as usize].is_some())
+            .collect()
+    }
+
+    /// Whether the feature at `position` is drawn.
+    pub(crate) fn is_drawn(&self, position: u32) -> bool {
+        self.drawn
+            .get(position as usize)
+            .is_some_and(Option::is_some)
+    }
+
+    /// The length in metres of the lines of the features at `positions` (#591).
+    pub(crate) fn metres(&self, positions: &[u32]) -> f64 {
+        positions
+            .iter()
+            .filter_map(|&i| self.lengths.get(i as usize))
+            .sum()
+    }
+
+    /// The facet `key` over the features at `positions`, measured (#591): per value, the
+    /// features that have it and the length of their lines; and the features without a value,
+    /// and the length of theirs. None when the index does not hold the facet.
+    pub(crate) fn measured(&self, key: &str, positions: &[u32]) -> Option<Measured> {
+        let column = self.columns.get(key)?;
+        // By value id: a pass over the features without hashing.
+        let mut by_id: Vec<(u64, f64)> = vec![(0, 0.0); column.values.len()];
+        let mut missing = (0, 0.0);
+        for &f in positions {
+            let length = self.lengths.get(f as usize).copied().unwrap_or(0.0);
+            let (from, to) = column.span(f);
+            let mut any = false;
+            for &v in &column.ids[from..to] {
+                if column.values[v as usize].is_some() {
+                    any = true;
+                    let at = &mut by_id[v as usize];
+                    at.0 += 1;
+                    at.1 += length;
+                }
+            }
+            if !any {
+                missing.0 += 1;
+                missing.1 += length;
+            }
+        }
+        Some(Measured {
+            values: by_id
+                .into_iter()
+                .enumerate()
+                .filter(|(_, n)| n.0 > 0)
+                .filter_map(|(v, n)| Some((column.values[v].clone()?, n)))
+                .collect(),
+            missing,
+        })
+    }
+
     /// Whether the index holds the feature `iri` (bare): one an index of an older data version
     /// lacks was added since (#559).
     pub(crate) fn holds(&self, iri: &str) -> bool {
@@ -464,7 +533,8 @@ impl Index {
                 + g.cells.values().map(|v| 4 * v.capacity()).sum::<usize>()
                 + 4 * g.large.capacity()
         });
-        features + columns + shapes + drawn + ties + grid
+        let lengths = 8 * self.lengths.capacity();
+        features + columns + shapes + drawn + ties + grid + lengths
     }
 }
 
@@ -499,6 +569,17 @@ impl Column {
             _ => (0, 0),
         }
     }
+}
+
+/// The geodesic length in metres of the lines of each geometry (#591).
+fn lengths_of(drawn: &[Option<Arc<Geom>>]) -> Vec<f64> {
+    drawn
+        .iter()
+        .map(|g| {
+            g.as_ref()
+                .map_or(0.0, |g| tripletrail::geo::line_metres(&g.geometry))
+        })
+        .collect()
 }
 
 /// The XSD numeric datatypes, as SPARQL compares them by value.
@@ -575,6 +656,7 @@ pub(crate) fn make(
         columns,
         boxes,
         shapes,
+        lengths: lengths_of(&drawn),
         drawn,
         ties,
         grid: Default::default(),
@@ -943,6 +1025,7 @@ pub(crate) fn update(
         columns,
         boxes,
         shapes,
+        lengths: lengths_of(&drawn),
         drawn,
         ties,
         grid: Default::default(),
@@ -1409,6 +1492,48 @@ pub(crate) fn bytes(id: u64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::predicates_of;
+
+    /// The lengths match PostGIS 3.4.2's `ST_Length(geom::geography)` (#591), short segments
+    /// (the fast path of `geof:metricLength`) and long ones alike.
+    #[test]
+    fn line_lengths_match_postgis_geography() {
+        let cases = [
+            ("LINESTRING(4.0 50.0, 4.1 50.0)", 7169.574827595785),
+            (
+                "LINESTRING(10.75 59.91, 10.7501 59.9102, 10.76 59.92, 10.8 59.95)",
+                5268.75147651523,
+            ),
+            ("LINESTRING(18.9 69.6, 18.95 69.65)", 5906.7836507323245),
+            (
+                "LINESTRING(-3.7 40.4, -3.69 40.41, -3.6 40.5, -0.4 39.5)",
+                308907.70210924436,
+            ),
+            ("LINESTRING(25.0 35.0, 25.049 35.049)", 7039.045788725639),
+            (
+                "MULTILINESTRING((3.0 51.0, 3.01 51.02), (3.02 51.0, 3.03 51.0))",
+                3035.0108980427603,
+            ),
+            ("POLYGON((4.3 50.3, 4.4 50.3, 4.4 50.4, 4.3 50.3))", 0.0),
+            ("POINT(4.2 50.2)", 0.0),
+        ];
+        for (wkt, postgis) in cases {
+            let g = tripletrail::geo::parse_wkt_literal_uncached(
+                &tripletrail::oxigraph::model::Term::Literal(
+                    tripletrail::oxigraph::model::Literal::new_typed_literal(
+                        wkt,
+                        tripletrail::oxigraph::model::NamedNode::new_unchecked(super::WKT),
+                    ),
+                ),
+            )
+            .unwrap();
+            let got = tripletrail::geo::line_metres(&g.geometry);
+            // Far within the 0.1 % asked: a millimetre a kilometre.
+            assert!(
+                (got - postgis).abs() <= postgis * 1e-6,
+                "{wkt}: {got} m, PostGIS {postgis} m"
+            );
+        }
+    }
 
     #[test]
     fn a_pattern_s_predicates_are_read_from_its_exists_too() {
