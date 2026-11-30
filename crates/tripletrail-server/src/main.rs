@@ -1458,6 +1458,11 @@ struct ServeOpsArgs {
     /// its document in the negotiated format, instead of with the document.
     #[arg(long, env = "TRIPLETRAIL_SEE_OTHER")]
     see_other: bool,
+    /// Behind a reverse proxy that serves the server under a path, such as `/tt`, and takes
+    /// the path off before it passes a request on: the server puts the path in front of the
+    /// links, scripts and redirects it writes, and of the URLs in its answers.
+    #[arg(long, env = "TRIPLETRAIL_BASE_PATH", value_name = "PATH")]
+    base_path: Option<String>,
     /// A Turtle file with the DCAT-AP catalog's titles, descriptions, publisher, contact
     /// point, licence and keywords, for `/.well-known/dcat`. Its relative IRIs resolve against
     /// the server's URL: `<#catalog>` is the catalog, `<kg/void#dataset>` the dataset kg.
@@ -2573,6 +2578,7 @@ fn serve(args: ServeArgs) -> Result<()> {
                 shutdown_grace,
                 base_iris,
                 see_other,
+                base_path,
                 catalog,
                 slow_query_ms,
                 #[cfg(feature = "otel")]
@@ -3018,6 +3024,7 @@ fn serve(args: ServeArgs) -> Result<()> {
                 .map_err(|_| "--shutdown-grace takes a positive number of seconds")?,
             base_iris: base_iri_pairs,
             see_other,
+            base_path: read_base_path(base_path.as_deref())?,
             catalog: catalog_text,
             slow_query: slow_query_ms.map(Duration::from_millis),
             #[cfg(feature = "otel")]
@@ -4457,6 +4464,27 @@ fn run() -> Result<()> {
 /// The `--map-basemap` values; empty lines are skipped. The attribution is the rest of the
 /// value after the URL, so it may hold a `|` itself; a last field of one or two digits is the
 /// maxzoom (a longer number, such as a year, stays part of the credit).
+/// `--base-path`: `/tt`, from `/tt`, `tt` or `/tt/`; empty for none or `/`.
+fn read_base_path(value: Option<&str>) -> Result<String> {
+    let path = value.unwrap_or_default().trim().trim_matches('/');
+    if path.is_empty() {
+        return Ok(String::new());
+    }
+    if path
+        .split('/')
+        .any(|s| s.is_empty() || s == "." || s == "..")
+        || !path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | '~'))
+    {
+        return Err(format!(
+            "--base-path {path:?}: use a path such as /tt, of letters, digits and - _ . ~"
+        )
+        .into());
+    }
+    Ok(format!("/{path}"))
+}
+
 fn read_basemaps(values: &[String]) -> Result<Vec<tripletrail_server::Basemap>> {
     let mut basemaps = Vec::new();
     for value in values.iter().map(|v| v.trim()).filter(|v| !v.is_empty()) {

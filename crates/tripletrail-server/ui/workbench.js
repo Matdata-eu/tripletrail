@@ -2640,7 +2640,8 @@ How to work:
       const body = JSON.stringify({ files: [...files].map(([path, text]) => ({ name: path.slice("shapes/".length), text })) });
       const r = await json("POST", "/" + encodeURIComponent(ds) + "/tiles/preview", { body, type: "application/json" });
       const url = "/$/ui/map/" + encodeURIComponent(ds) + "?preview=" + encodeURIComponent(r.id);
-      if (tab) tab.location = url; else location.href = url;
+      const to = window.ttUrl?.(url) ?? url;
+      if (tab) tab.location = to; else location.href = to;
     } catch (e) {
       if (tab) tab.close();
       throw e;
