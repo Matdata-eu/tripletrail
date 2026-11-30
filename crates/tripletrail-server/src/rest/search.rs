@@ -128,6 +128,7 @@ pub(crate) fn classes(
     writable: bool,
 ) -> Result<Reply, HttpError> {
     let sets = sets_for(state, entry, view, Reader::Search)?;
+    let counts = counts(state, entry, view, &sets);
     // Where a record is written (#82): the REST API's dataset of the same class.
     let rest = if writable {
         Some(super::sets(state, entry, view)?)
@@ -136,7 +137,10 @@ pub(crate) fn classes(
     };
     let out: Vec<_> = sets
         .iter()
-        .map(|s| {
+        .zip(&counts)
+        // SHACL's own classes are the shapes, not records (as on the map).
+        .filter(|(s, _)| !s.class.as_str().starts_with(SH))
+        .map(|(s, count)| {
             let api = rest
                 .as_ref()
                 .and_then(|r| r.iter().find(|a| a.class == s.class));
@@ -185,8 +189,8 @@ pub(crate) fn classes(
                 "geometry": s.geometry.is_some(),
                 "properties": properties,
             });
-            if let Some(n) = s.instances {
-                c["count"] = n.into();
+            if let Some(n) = count {
+                c["count"] = (*n).into();
             }
             if let Some(a) = api {
                 c["writable"] = true.into();
@@ -209,6 +213,61 @@ pub(crate) fn classes(
         "application/json",
         json!({ "classes": out }).to_string().into_bytes(),
     ))
+}
+
+const SH: &str = "http://www.w3.org/ns/shacl#";
+
+type CountCache = HashMap<(u64, Option<u64>), (crate::ogc::DataVersion, Vec<Option<u64>>)>;
+/// The records of each class per (dataset, grants' fingerprint), with the data version they
+/// were counted for.
+static COUNTS: std::sync::Mutex<Option<CountCache>> = std::sync::Mutex::new(None);
+/// Sets of grants whose counts are kept, over all datasets.
+const COUNTS_KEPT: usize = 64;
+
+/// The number of records of each of `sets`, as the search's results count them (#577): in the
+/// graphs a query reads (the default graph, or all of them where it is the union), where the
+/// profile's `tts:instances` counts every graph. A count that fails is the profile's.
+fn counts(state: &State, entry: &Entry, view: &View, sets: &[ApiSet]) -> Vec<Option<u64>> {
+    use tripletrail::oxigraph::model::Term;
+    let version = crate::ogc::data_version(state, entry);
+    let key = (entry.id, view.fingerprint());
+    if let Some(version) = version
+        && let Some((at, counts)) = COUNTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|c| c.get(&key))
+        && *at == version
+        && counts.len() == sets.len()
+    {
+        return counts.clone();
+    }
+    let counts: Vec<Option<u64>> = sets
+        .iter()
+        .map(|s| {
+            let query = format!(
+                "SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ {} }}",
+                s.members("?s")
+            );
+            match crate::ogc::run(entry, &query, None, view)
+                .ok()
+                .and_then(|rows| rows.into_iter().next())
+                .and_then(|r| r.into_iter().next().flatten())
+            {
+                Some(Term::Literal(l)) => l.value().parse().ok(),
+                _ => s.instances,
+            }
+        })
+        .collect();
+    if let Some(version) = version {
+        let mut cache = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = cache.get_or_insert_with(HashMap::new);
+        if cache.len() >= COUNTS_KEPT {
+            cache.clear();
+        }
+        cache.insert(key, (version, counts.clone()));
+    }
+    counts
 }
 
 /// How the builder offers a property, and the class id a reference points to.

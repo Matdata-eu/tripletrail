@@ -3432,7 +3432,12 @@ reader's shapes, and a limited caller sees only what it can read.
   `writable` (its path is one predicate or the inverse of one there); `iriTemplate` is the
   class's `tts:iriTemplate`. The **Records** page edits a record through these: `+ New` and
   `Edit` only for a `writable` class, a field for each `writable` key, checked with
-  `?dry=true` on the REST API's writes and saved with `If-Match`.
+  `?dry=true` on the REST API's writes and saved with `If-Match`. The `count` is what a
+  search of the class without conditions finds (#577): its instances in the graphs a query
+  reads, the default graph or, with `--union-default-graph`, every graph; so the Records page's
+  list, its grid and the OGC API's `numberMatched` agree. It is counted once per data version.
+  SHACL's own classes (`sh:NodeShape` and the like) are left out, and the Records page opens
+  on the first class with records.
 - `GET /{ds}/search/results?m=…` runs a search, given as JSON:
   `{"class": "Section", "where": [{"key": "maxSpeed", "op": "gt", "value": 120}], "show": ["lengthKm"]}`.
   At most 20 conditions, all of which must hold, and 20 extra columns. A condition can be
