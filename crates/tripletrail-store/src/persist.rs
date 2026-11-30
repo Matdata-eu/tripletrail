@@ -10,7 +10,9 @@
 //! replaced (write to a temporary file, then rename), so a crash leaves either the old or
 //! the new one. The log holds one line per added (`+`) or removed (`-`) quad in N-Quads
 //! syntax, and a `C` line closing each transaction; it is synced before a commit returns.
-//! On open, a transaction without its `C` line is dropped.
+//! On open, a transaction without its `C` line is dropped. An `X name payload` line, inside or
+//! between transactions, holds information a reader may go without: every reader skips it
+//! (#513), so a later version can add such lines without a new `FORMAT`.
 //!
 //! A checkpoint also holds `checksums`: the length and CRC-32 of each of its files, written
 //! last. Opening a checkpoint checks them, so a damaged file is reported as corrupt instead
@@ -1119,7 +1121,10 @@ fn read_log(path: &Path) -> Result<ReadLog, StoreError> {
 /// Calls `f` with each complete entry of a log, until it returns `false`; returns the length
 /// of the log up to the last complete entry read. A log has one `+ <quad> .` or
 /// `- <quad> .` line per change and a `C [millis]` line ending each transaction; an
-/// `L [millis]` line marks a bulk load that bypassed the log.
+/// `L [millis]` line marks a bulk load that bypassed the log. An `X name payload` line is
+/// skipped wherever it is (#513): it is kept for information whose loss is safe, which a later
+/// version may write and an older one ignores. A line of any other kind is damage. Between
+/// transactions an `X` line is complete on its own, so the length returned counts it.
 pub(crate) fn scan_log(path: &Path, f: impl FnMut(LogEntry) -> bool) -> Result<u64, StoreError> {
     let text = match fs::read(path) {
         Ok(t) => t,
@@ -1175,6 +1180,12 @@ pub(crate) fn scan_log_bytes(
                     .ok_or_else(|| corrupt(path))?
                     .map_err(|_| corrupt(path))?;
                 pending.push((op == b'+', quad));
+            }
+            // Information a reader may go without (#513): skipped, by name or not.
+            Some(b'X') => {
+                if pending.is_empty() {
+                    committed = pos as u64;
+                }
             }
             _ => return Err(corrupt(path)),
         }
@@ -3738,6 +3749,50 @@ mod tests {
         assert_eq!((log.len(), len, transactions), (2, committed, 2));
         fs::write(&path, "C soon\n").unwrap();
         assert!(read_log(&path).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn x_lines_are_skipped_inside_and_between_transactions() {
+        let dir = tripletrail_testdir::tempdir("log-x");
+        let plain = "+ <http://e/a> <http://e/p> <http://e/o> .\n\
+                     + <http://e/b> <http://e/p> <http://e/o> .\nC 1700000000000\n\
+                     L 1700000000500\n\
+                     - <http://e/a> <http://e/p> <http://e/o> .\nC\n";
+        let with_x = "X author mathias\n\
+                      + <http://e/a> <http://e/p> <http://e/o> .\n\
+                      X note a line inside a transaction\n\
+                      + <http://e/b> <http://e/p> <http://e/o> .\nC 1700000000000\n\
+                      X\n\
+                      L 1700000000500\n\
+                      Xcrs {\"tag\":1024}\n\
+                      - <http://e/a> <http://e/p> <http://e/o> .\nC\n\
+                      X trailing between transactions\n";
+        let entries = |text: &str| {
+            let mut seen = Vec::new();
+            let len = scan_log_bytes(text.as_bytes(), &dir, |e| {
+                seen.push(e);
+                true
+            })
+            .unwrap();
+            (seen, len)
+        };
+        let (plain_entries, plain_len) = entries(plain);
+        let (x_entries, x_len) = entries(with_x);
+        assert_eq!(x_entries, plain_entries);
+        assert_eq!(plain_len, plain.len() as u64);
+        // A trailing `X` line between transactions is complete: nothing is cut off at open.
+        assert_eq!(x_len, with_x.len() as u64);
+        // Inside a transaction cut short, the `X` line goes with it.
+        let cut = format!("{with_x}+ <http://e/c> <http://e/p> <http://e/o> .\nX more\n");
+        assert_eq!(entries(&cut), (plain_entries.clone(), with_x.len() as u64));
+        // The store's own replay (as on open) gives the same changes.
+        let path = dir.join("wal-0.log");
+        fs::write(&path, with_x).unwrap();
+        let (log, _, transactions) = read_log(&path).unwrap();
+        assert_eq!((log.len(), transactions), (3, 2));
+        // Any other unknown kind is still damage.
+        assert!(scan_log_bytes(b"Y something\n", &dir, |_| true).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

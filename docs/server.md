@@ -3434,7 +3434,16 @@ reader's shapes, and a limited caller sees only what it can read.
   `writable` (its path is one predicate or the inverse of one there); `iriTemplate` is the
   class's `tts:iriTemplate`. The **Records** page edits a record through these: `+ New` and
   `Edit` only for a `writable` class, a field for each `writable` key, checked with
-  `?dry=true` on the REST API's writes and saved with `If-Match`.
+  `?dry=true` on the REST API's writes and saved with `If-Match`. The `count` is what a
+  search of the class without conditions finds (#577): its instances in the graphs a query
+  reads, the default graph or, with `--union-default-graph`, every graph; so the Records page's
+  list, its grid and the OGC API's `numberMatched` agree. It is counted once per data version,
+  in the background, one class after another and each for at most 60 s; the map's warm-up
+  counts them, and after a write the first request waits up to a second for the new counts. A
+  class not counted yet shows its last count, else the profile's `tts:instances`, which counts
+  every graph; so does a class whose count fails or runs out of time.
+  SHACL's own classes (`sh:NodeShape` and the like) are left out, and the Records page opens
+  on the first class with records.
 - `GET /{ds}/search/results?m=…` runs a search, given as JSON:
   `{"class": "Section", "where": [{"key": "maxSpeed", "op": "gt", "value": 120}], "show": ["lengthKm"]}`.
   At most 20 conditions, all of which must hold, and 20 extra columns. A condition can be
@@ -3664,6 +3673,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   next to the reading of its geometries and properties, within 2 s (or the dataset's
   timeout, if shorter). A count that takes longer is left out of the page, as OGC API
   Features allows.
+- **Paging.** `limit` and `offset` page the items. A filtered page (`bbox`, properties,
+  `datetime`, `area`, `filter`) is in the order of the features' IRIs, so paging with `offset`
+  gives each matching feature once (#592). A page without filters keeps the store's order,
+  which is the same from page to page.
 - **`/{ds}/ogc/api`** is an OpenAPI 3.0 definition with a path per collection, and
   `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
   and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,
@@ -3724,14 +3737,28 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   5.4 MB (RINF Atlas: 3.8 s and 5.4 MB).
 - Collections that read their geometry through the same path are fetched with one query
   (the spatial index is asked once per tile), and those queries run on up to four threads.
-- Tiles are kept in memory, 256 MiB at most over all datasets (oldest out first; a layer tile
-  over 4 MiB is not kept), per store generation and version of the dataset's shapes: the
+- Tiles are kept in memory, 256 MiB at most over all datasets (least recently used out first,
+  #595; a layer tile over 4 MiB is not kept), with each gzipped answer as it was sent, so a
+  repeat gzipped request is a lookup too. They are kept per store generation and version of
+  the dataset's shapes: the
   first write or shapes change after a tile was made gives a new one. The collections are
   kept the same way, so a cached tile is a lookup; after a write, the collections made
   before it are used while new ones are made in the background (making them profiles the
   data), so a class a write adds shows up a moment later. Tiles made meanwhile are not kept,
   and the extents follow the collections they were made for. A layer with more than 200,000 features
   in one tile is refused with `413`: zoom in, or set an `tts:minZoom`.
+- A tile answer has a weak `ETag` (#595), made from the data version, the caller's grants,
+  the layer, the tile and every query parameter (in any order), with `Cache-Control: no-cache`.
+  A request whose `If-None-Match` names it gets `304` with no body, before any tile is looked
+  up or drawn, so a browser or a proxy in front revalidates its tiles cheaply. A caller who
+  reads only some graphs or rows gets `private, no-cache` and a tag of the answer's bytes, as
+  the data version would tell it when hidden data changed: its `304` comes after the tiles are
+  taken from the cache, and saves the sending. After a write the tag changes
+  (and while the collections are made again the tiles have none). A restart or a new server
+  version gives new tags too.
+- When several requests ask for the same tile answer at once, one draws it and the others
+  wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
+  `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
 - An empty tile is `200` with an empty body.
 
 `/{ds}/tiles/style.json` is a [MapLibre style](https://maplibre.org/maplibre-style-spec/) of the

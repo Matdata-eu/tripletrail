@@ -74,7 +74,7 @@ window.TripleTrailRecords = (function () {
     catch (e) { root.replaceChildren(el("p", { class: "error loading" }, e.message)); return; }
     const params = new URLSearchParams(location.search);
     const asked = params.get("class");
-    const cls = classes.find((c) => c.id === asked) || classes.find((c) => c.class === asked) || classes[0] || null;
+    const cls = classes.find((c) => c.id === asked) || classes.find((c) => c.class === asked) || classes.find((c) => c.count) || classes[0] || null;
     state = { ds, classes, cls, iri: params.get("iri") || null, q: "", table: null, filter: "" };
     const select = el("select", { id: "records-ds", "aria-label": "Dataset", onchange: (e) => ui.go("records/" + enc(e.target.value)) },
       datasets.map((d) => el("option", { value: d, selected: d === ds }, d)));
