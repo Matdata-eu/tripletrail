@@ -2,6 +2,23 @@
 //!
 //! The low 4 bits are the kind, the other 60 bits the payload. Keeping the kind in the low
 //! bits keeps dictionary ids small, so they compress well as varints in the quad indexes.
+//!
+//! The 16 values of the low bits, as stored ids and the ids of a query use them:
+//!
+//! | value | kind | stored |
+//! |---|---|---|
+//! | 0 | default graph | yes |
+//! | 1 to 8 | IRI, blank node, string, language string, typed, geometry, integer, boolean | yes |
+//! | 9 | ephemeral (a term of one query) | no |
+//! | 10 | RDF 1.2 triple | yes |
+//! | 11 | a query's result table: a row (next bit 0) or a column (next bit 1), see [`TABLE`] | no |
+//! | 12 | [`Kind::Extended`]: free, the escape to further kinds (#514) | not yet |
+//! | 13, 14, 15 | inline double, decimal, date-time | yes |
+//!
+//! Value 12 is kept free so that a later version can add inline types (`xsd:time`, `xsd:gYear`,
+//! a period, …) after 1.0: their ids take value 12 and name their sub-kind in the next bits of
+//! the payload, behind new dictionary and segment versions that older builds refuse. No id has
+//! the value now; [`TermId::kind`] reads it as [`Kind::Extended`], which no code makes.
 
 use std::fmt;
 
@@ -34,9 +51,13 @@ pub enum Kind {
     Ephemeral = 9,
     /// An RDF 1.2 triple term, in the dictionary as its N-Triples text.
     Triple = 10,
-    /// A row of a query's result table (see [`crate::register_table`]): table and row.
+    /// A row of a query's result table (see [`crate::register_table`]): table and row. It
+    /// shares the id value [`TABLE`] with [`Kind::Column`]; the payload's lowest bit tells
+    /// them apart.
     Row = 11,
     /// A column of a query's result table, the predicate that reads it: table and column.
+    /// (This number is the kind's place in tables of kinds, not its value in ids: see
+    /// [`TABLE`].)
     Column = 12,
     /// An `xsd:double` written as a plain decimal number, stored in the id with its lexical
     /// form (see [`TermId::numeric`]).
@@ -46,7 +67,22 @@ pub enum Kind {
     /// An `xsd:dateTime` or `xsd:date` with a 4-digit year, at most 3 fraction digits of a
     /// second and no time zone, `Z` or a whole quarter-hour offset (see [`TermId::date_time`]).
     DateTime = 15,
+    /// Id value 12, the escape to further kinds (#514): free; no id has it now.
+    Extended = 16,
 }
+
+impl Kind {
+    /// The number of kinds, for tables indexed by `kind as usize`.
+    pub const COUNT: usize = 17;
+}
+
+/// The id value of a query's result-table ids, [`Kind::Row`] and [`Kind::Column`].
+pub(crate) const TABLE: u64 = 11;
+/// The id value kept free as the escape to further kinds, [`Kind::Extended`] (#514).
+pub(crate) const EXTENDED: u64 = 12;
+/// The payload bits of a [`Kind::Row`] or [`Kind::Column`] id: one fewer than other kinds',
+/// as the lowest bit tells the two apart.
+pub(crate) const TABLE_PAYLOAD_BITS: u32 = 64 - KIND_BITS - 1;
 
 pub(crate) const KIND_BITS: u32 = 4;
 const KIND_MASK: u64 = (1 << KIND_BITS) - 1;
@@ -58,7 +94,11 @@ impl TermId {
     pub const DEFAULT_GRAPH: Self = Self(0);
 
     pub(crate) fn new(kind: Kind, payload: u64) -> Self {
-        Self((payload << KIND_BITS) | kind as u64)
+        match kind {
+            Kind::Row => Self((payload << (KIND_BITS + 1)) | TABLE),
+            Kind::Column => Self((payload << (KIND_BITS + 1)) | 1 << KIND_BITS | TABLE),
+            _ => Self((payload << KIND_BITS) | kind as u64),
+        }
     }
 
     pub fn kind(self) -> Kind {
@@ -73,8 +113,9 @@ impl TermId {
             7 => Kind::Integer,
             8 => Kind::Boolean,
             10 => Kind::Triple,
-            11 => Kind::Row,
-            12 => Kind::Column,
+            TABLE if self.0 >> KIND_BITS & 1 == 0 => Kind::Row,
+            TABLE => Kind::Column,
+            EXTENDED => Kind::Extended,
             13 => Kind::Double,
             14 => Kind::Decimal,
             15 => Kind::DateTime,
@@ -83,7 +124,11 @@ impl TermId {
     }
 
     pub(crate) fn payload(self) -> u64 {
-        self.0 >> KIND_BITS
+        if self.0 & KIND_MASK == TABLE {
+            self.0 >> (KIND_BITS + 1)
+        } else {
+            self.0 >> KIND_BITS
+        }
     }
 
     /// Whether the term is in the dictionary.
@@ -455,6 +500,41 @@ impl fmt::Debug for TermId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The id values of stored kinds are part of the dictionary and segment formats: they
+    /// never change (#514). Value 12 is free, and rows and columns share value 11.
+    #[test]
+    fn kind_values_are_frozen_and_twelve_is_free() {
+        let stored = [
+            (Kind::DefaultGraph, 0),
+            (Kind::Iri, 1),
+            (Kind::Blank, 2),
+            (Kind::String, 3),
+            (Kind::LangString, 4),
+            (Kind::Typed, 5),
+            (Kind::Geometry, 6),
+            (Kind::Integer, 7),
+            (Kind::Boolean, 8),
+            (Kind::Ephemeral, 9),
+            (Kind::Triple, 10),
+            (Kind::Double, 13),
+            (Kind::Decimal, 14),
+            (Kind::DateTime, 15),
+        ];
+        for (kind, value) in stored {
+            let id = TermId::new(kind, 5);
+            assert_eq!(id.0 & KIND_MASK, value, "{kind:?}");
+            assert_eq!((id.kind(), id.payload()), (kind, 5));
+        }
+        for kind in [Kind::Row, Kind::Column] {
+            let id = TermId::new(kind, 5);
+            assert_eq!(id.0 & KIND_MASK, TABLE);
+            assert_eq!((id.kind(), id.payload()), (kind, 5));
+        }
+        assert_ne!(TermId::new(Kind::Row, 5), TermId::new(Kind::Column, 5));
+        assert_eq!(TermId(EXTENDED | 5 << KIND_BITS).kind(), Kind::Extended);
+        assert!(!TermId(EXTENDED).is_dictionary());
+    }
 
     #[test]
     fn integers_round_trip() {
