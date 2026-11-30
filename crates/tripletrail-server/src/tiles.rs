@@ -1569,39 +1569,36 @@ impl Test {
 
 /// The number a literal of an XSD numeric datatype holds, as `isNumeric` takes it.
 fn number(t: &Term) -> Option<f64> {
+    use oxsdatatypes::{Decimal, Double, Float, Integer};
     const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
     let Term::Literal(l) = t else {
         return None;
     };
-    let local = l.datatype().as_str().strip_prefix(XSD)?;
-    let numeric = matches!(
-        local,
-        "integer"
-            | "decimal"
-            | "float"
-            | "double"
-            | "nonPositiveInteger"
-            | "negativeInteger"
-            | "long"
-            | "int"
-            | "short"
-            | "byte"
-            | "nonNegativeInteger"
-            | "unsignedLong"
-            | "unsignedInt"
-            | "unsignedShort"
-            | "unsignedByte"
-            | "positiveInteger"
-    );
-    if !numeric {
-        return None;
-    }
-    let text = l.value().trim();
-    match text {
-        "INF" | "+INF" => Some(f64::INFINITY),
-        "-INF" => Some(f64::NEG_INFINITY),
-        "NaN" => Some(f64::NAN),
-        _ => text.parse().ok(),
+    let text = l.value();
+    // As the evaluator reads a literal (`isNumeric`): a lexical form its datatype does not
+    // parse is no number.
+    match l.datatype().as_str().strip_prefix(XSD)? {
+        "float" => Some(f64::from(Double::from(text.parse::<Float>().ok()?))),
+        "double" => Some(f64::from(text.parse::<Double>().ok()?)),
+        "decimal" => {
+            // Decimals of more than 18 fraction digits are rounded, not refused.
+            let valid = text.parse::<Decimal>().is_ok()
+                || text.split_once('.').is_some_and(|(head, fraction)| {
+                    fraction
+                        .split_at_checked(18)
+                        .is_some_and(|(kept, dropped)| {
+                            dropped.bytes().all(|c| c.is_ascii_digit())
+                                && format!("{head}.{kept}").parse::<Decimal>().is_ok()
+                        })
+                });
+            valid.then(|| text.parse().ok()).flatten()
+        }
+        "integer" | "nonPositiveInteger" | "negativeInteger" | "long" | "int" | "short"
+        | "byte" | "nonNegativeInteger" | "unsignedLong" | "unsignedInt" | "unsignedShort"
+        | "unsignedByte" | "positiveInteger" => {
+            Some(f64::from(Double::from(text.parse::<Integer>().ok()?)))
+        }
+        _ => None,
     }
 }
 
@@ -5217,14 +5214,15 @@ mod tests {
             )
         };
         // Two gauges and two speeds, one of each, none, a decimal, a gauge as text, a speed
-        // that is no number, and the same speed twice in two forms.
+        // that is no number and one its datatype does not parse, and the same speed twice in two
+        // forms.
         let tracks = [
             "ex:gauge ex:standard , ex:broad ; ex:speed 80 , 120 ; ex:note \"Old line\"",
             "ex:gauge ex:standard ; ex:speed 160",
             "ex:note \"new\"",
             "ex:gauge ex:standard ; ex:speed 95.5",
             "ex:gauge \"metre\" ; ex:speed 100",
-            "ex:gauge ex:broad ; ex:speed \"fast\"",
+            "ex:gauge ex:broad ; ex:speed \"fast\" , \"2e2\"^^<http://www.w3.org/2001/XMLSchema#integer>",
             "ex:speed 140 , 140.0",
         ];
         let mut ttl = String::from(
