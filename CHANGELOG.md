@@ -7,6 +7,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Fixed
+
+- The upgrade docs said a newer TripleTrail writes an older store's files in the newer formats at its next checkpoint (#519). A checkpoint links the files it does not change, and adds a write's new terms as a dictionary piece in the dictionary's own version: a 0.1.0 store keeps dictionary format 3. Every file version a release has written so far is one this build still writes, so `tripletrail store upgrade` finds nothing to do on them. The upgrade-in-place test now checks the version of every file after the post-upgrade checkpoint, and [the store](docs/store.md) and [upgrading TripleTrail](docs/server.md#upgrading-tripletrail) say what it finds.
+
 ## 0.3.1 - 2026-11-30
 
 Map tiles at PostGIS speed, so that RINF Atlas can draw its whole map from TripleTrail. A warmed dataset draws its tiles, plain, filtered or coloured, from the map's facet index with no SPARQL query, and every uncached z9 and coloured z12 tile measured on RINF's eight countries is faster than PostGIS on the same machine. Tiles carry several facets per feature, can be revalidated with an `ETag`, and the facets give kilometres and counts per colour class. The server runs under a path behind a reverse proxy, and `tripletrail store info` and `store upgrade` show and bring a dataset to the formats a build writes. Writes that break the dataset's shapes are now saved and flagged instead of refused.
