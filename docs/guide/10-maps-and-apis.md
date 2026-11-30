@@ -969,6 +969,30 @@ curl -s 'http://localhost:7878/ds/tiles/facets/Section?color=lengthKm' | grep -o
 The features with no number, drawn grey, are `features` less the classes' counts. A values facet
 needs nothing more: its `values` already count the features of each colour.
 
+### Carry more facets on each feature
+
+A tile coloured by a facet gives each feature its value as `value`. To draw a second facet too,
+such as a halo for data quality while the colour shows the speed, `prop.{collection}={key}`
+adds that facet's value as a property named after its key. It can be repeated, for several
+facets. On a collection's own tile it is `prop={key}`. The sections coloured by their speed,
+with whether they are electrified:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/all/8/131/86.mvt?color.Section=maxSpeed&prop.Section=electrified' | grep -ao 'value\|electrified' | sort -u
+```
+
+<!-- test: output -->
+```text
+electrified
+value
+```
+
+A feature with more than one value of a values facet, such as a track with two gauges, gets
+`__mixed__`, in `value` and in a `prop.` property alike, at every zoom. A range facet gives the
+feature's highest number, as its colour does. A key that is no values or range facet of the
+collection is left out, as for `color`.
+
 ## The REST API
 
 `/ds/api/v1` is a JSON API for developers: one list per class, records by id, with an OpenAPI

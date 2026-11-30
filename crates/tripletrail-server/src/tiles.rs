@@ -907,7 +907,7 @@ pub(crate) fn route(
     for c in &shown {
         let scope = scope_filter(entry, view, c, &collections, Some(&window), params, false)?;
         let filter = facet_filter(c, params, single, None, &scope)?;
-        if !filter.sparql.is_empty() || filter.color.is_some() {
+        if !filter.sparql.is_empty() || filter.color.is_some() || !filter.props.is_empty() {
             filters.insert(&c.id, filter);
         }
     }
@@ -1220,6 +1220,10 @@ struct Filter {
     color: Option<(String, bool)>,
     /// The key of the facet the map is coloured by, when it is one.
     color_key: Option<String>,
+    /// The facets whose value each feature also carries as a property named after the facet's
+    /// key (`prop.{id}={key}`, repeatable, or `prop={key}` when bare, #589): the key, the
+    /// pattern that binds `?v`, and whether it is a range facet. In key order, each once.
+    props: Vec<(String, String, bool)>,
     /// Whether a computed facet (`tts:select`) is among the filters or is the colour: queries
     /// that read it get at most [`COMPUTED_TIMEOUT`], as the facet's own counts do.
     computed: bool,
@@ -1365,6 +1369,74 @@ fn facet_filter(
             out.color = Some((facet.bind("?f", "?v"), facet.range));
             out.color_key = Some(key.clone());
             out.computed |= facet.select.is_some();
+        }
+        // More facets' values, each as a property of its own. Keys that are no values or
+        // range facet are left out, as for `color.`.
+        let dotted = format!("prop.{}", collection.id);
+        let mut keys: Vec<&str> = params
+            .0
+            .iter()
+            .filter(|(k, _)| *k == dotted || (bare && k == "prop"))
+            .map(|(_, v)| v.as_str())
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        for key in keys {
+            let Some(facet) = collection.facets.iter().find(|f| f.key == key && !f.text) else {
+                continue;
+            };
+            out.props
+                .push((facet.key.clone(), facet.bind("?f", "?v"), facet.range));
+            out.computed |= facet.select.is_some();
+        }
+        if !out.props.is_empty() {
+            if !out.signature.is_empty() {
+                out.signature.push('&');
+            }
+            let keys: Vec<&str> = out.props.iter().map(|(k, _, _)| k.as_str()).collect();
+            out.signature.push_str(&format!("prop={}", keys.join(",")));
+        }
+    }
+    Ok(out)
+}
+
+/// The value a tile gives a feature with more than one distinct value of a values facet, for
+/// `color.` (`value`) and `prop.` alike (#589).
+pub(crate) const MIXED: &str = "__mixed__";
+
+/// The value of each of `features` of the facet whose pattern `bind` binds `?v`, as a tile
+/// carries it: a range facet's highest number, which the map puts in a class; a values facet's
+/// one value as text, or [`MIXED`] when the feature has several.
+fn feature_values(
+    entry: &Entry,
+    features: &[&NamedNode],
+    bind: &str,
+    range: bool,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<HashMap<NamedNode, String>, HttpError> {
+    let mut out = HashMap::new();
+    if features.is_empty() {
+        return Ok(out);
+    }
+    let iris: Vec<String> = features.iter().map(|f| f.to_string()).collect();
+    let query = if range {
+        format!(
+            "SELECT ?f (STR(MAX(?v)) AS ?value) WHERE {{ VALUES ?f {{ {} }}{bind} FILTER(isNumeric(?v)) }} GROUP BY ?f",
+            iris.join(" ")
+        )
+    } else {
+        format!(
+            "SELECT ?f (MIN(STR(?v)) AS ?value) (COUNT(DISTINCT STR(?v)) AS ?n) WHERE {{ VALUES ?f {{ {} }}{bind} }} GROUP BY ?f",
+            iris.join(" ")
+        )
+    };
+    for row in run(entry, &query, timeout, view)? {
+        if let (Some(Term::NamedNode(f)), Some(Term::Literal(v))) = (&row[0], &row[1]) {
+            let several =
+                !range && matches!(row.get(2), Some(Some(Term::Literal(n))) if n.value() != "1");
+            let value = if several { MIXED } else { v.value() };
+            out.insert(f.clone(), value.to_owned());
         }
     }
     Ok(out)
@@ -3079,6 +3151,12 @@ fn make_tiles(
                     let own = filters.get(group[0].id.as_str());
                     let filter = own.map_or("", |f| f.sparql.as_str());
                     let color = own.and_then(|f| f.color.as_ref().map(|(p, r)| (p.as_str(), *r)));
+                    let props: Vec<(&str, &str, bool)> = own.map_or_else(Vec::new, |f| {
+                        f.props
+                            .iter()
+                            .map(|(k, p, r)| (k.as_str(), p.as_str(), *r))
+                            .collect()
+                    });
                     // Filtered or coloured by a computed facet: capped as its counts are.
                     let timeout = capped(timeout, own.is_some_and(|f| f.computed));
                     // The group's features near the tile, when each of its collections has them.
@@ -3099,6 +3177,7 @@ fn make_tiles(
                         only.as_deref(),
                         filter,
                         color,
+                        &props,
                         z,
                         x,
                         y,
@@ -3144,6 +3223,7 @@ fn group_tiles(
     only: Option<&[&str]>,
     filter: &str,
     color: Option<(&str, bool)>,
+    props: &[(&str, &str, bool)],
     z: u32,
     x: u32,
     y: u32,
@@ -3351,29 +3431,17 @@ fn group_tiles(
         // (which differs between stores and runs).
         let mut order = order;
         order.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
-        // The colouring facet's value of each feature: the least, as text, of its values.
-        let mut colored: HashMap<NamedNode, String> = HashMap::new();
-        if let Some((bind, range)) = color
-            && !order.is_empty()
-        {
-            let iris: Vec<String> = order.iter().map(|f| f.to_string()).collect();
-            // A range: the highest number, which the map puts in a class.
-            let query = if range {
-                format!(
-                    "SELECT ?f (STR(MAX(?v)) AS ?value) WHERE {{ VALUES ?f {{ {} }}{bind} FILTER(isNumeric(?v)) }} GROUP BY ?f",
-                    iris.join(" ")
-                )
-            } else {
-                format!(
-                    "SELECT ?f (MIN(STR(?v)) AS ?value) WHERE {{ VALUES ?f {{ {} }}{bind} }} GROUP BY ?f",
-                    iris.join(" ")
-                )
-            };
-            for row in run(entry, &query, timeout, view)? {
-                if let (Some(Term::NamedNode(f)), Some(Term::Literal(v))) = (&row[0], &row[1]) {
-                    colored.insert(f.clone(), v.value().to_owned());
-                }
-            }
+        // The colouring facet's value of each feature, then those of the `prop.` facets.
+        let colored = match color {
+            Some((bind, range)) => feature_values(entry, &order, bind, range, timeout, view)?,
+            None => HashMap::new(),
+        };
+        let mut propped = Vec::with_capacity(props.len());
+        for (key, bind, range) in props {
+            propped.push((
+                *key,
+                feature_values(entry, &order, bind, *range, timeout, view)?,
+            ));
         }
         let mut features = Vec::with_capacity(order.len());
         // At low zooms, the index in `features` of the feature at each position, so a later one
@@ -3422,6 +3490,11 @@ fn group_tiles(
                     "value".to_owned(),
                     Literal::new_simple_literal(value).into(),
                 ));
+            }
+            for (key, values) in &propped {
+                if let Some(value) = values.get(f) {
+                    properties.push(((*key).to_owned(), Literal::new_simple_literal(value).into()));
+                }
             }
             let feature = Feature {
                 geometry,
