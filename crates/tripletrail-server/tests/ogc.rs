@@ -1326,7 +1326,7 @@ fn tiles_follow_the_shapes() {
     assert_eq!(speed["unit"], "km/h", "{speed}");
     assert_eq!(
         speed["classes"],
-        json!([{ "upTo": 100.0, "label": "slow" }, { "upTo": null, "label": "fast" }])
+        json!([{ "upTo": 100.0, "label": "slow", "count": 0 }, { "upTo": null, "label": "fast", "count": 1 }])
     );
 }
 
@@ -3399,10 +3399,11 @@ fn legend_counts_of_a_map_coloured_by_a_range() {
             .cloned()
             .unwrap()
     };
-    // Not coloured by it: the shape's classes, without counts.
+    // Not coloured by it: the shape's classes, with the features in each under the other
+    // facets' filters (#590).
     assert_eq!(
         facet("", "speed")["classes"],
-        json!([{ "upTo": 100.0, "label": "slow" }, { "upTo": null, "label": "fast" }])
+        json!([{ "upTo": 100.0, "label": "slow", "count": 2 }, { "upTo": null, "label": "fast", "count": 3 }])
     );
     // Coloured by it: l5 is fast by its 150; l6, with no speed, is in no class.
     assert_eq!(
@@ -4272,4 +4273,134 @@ fn items_carry_the_facets_as_labels_unless_asked_for_properties() {
     );
     let (_, _, one) = get(&format!("{items}/{id}?f=json"));
     assert_eq!(one["properties"]["name"], "Köln Hbf", "{one}");
+}
+
+/// A range facet's answer counts its features in each of its colour classes and says how many
+/// have a number (#590), each by its highest number as the tiles colour it; `bins=N` gives
+/// even classes with counts to a range facet without colour classes. The facet index answers
+/// the same as the queries.
+#[test]
+fn a_range_facet_counts_its_features_per_class() {
+    let dir = tripletrail_testdir::tempdir("ogc-range-classes");
+    let track = |i: u32, speeds: &str| {
+        format!(
+            "ex:t{i} a ex:Track ; ex:length {i} ;{speeds} geo:hasGeometry [ geo:asWKT \"POINT({i} 1)\"^^geo:wktLiteral ] .\n"
+        )
+    };
+    let ttl = format!(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         {}{}{}{}{}{}{}",
+        track(1, " ex:speed 30 ;"),
+        track(2, " ex:speed 80 ;"),
+        track(3, " ex:speed 120 ;"),
+        track(4, " ex:speed 300 ;"),
+        // Two numbers: coloured, and counted, by the highest.
+        track(5, " ex:speed 40, 200 ;"),
+        // A value that is no number: in `count`, in no class.
+        track(6, " ex:speed \"unknown\" ;"),
+        track(7, ""),
+    );
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    let shapes = "@prefix ex: <http://example.com/> .\n\
+         @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map .\n\
+         <urn:my:tracks> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"tracks\" ;\n\
+           tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+           sh:property [ sh:path ex:speed ; tts:key \"speed\" ; tts:facet tts:Facet-Range ;\n\
+             tts:colorClasses ( [ tts:upTo 40 ; rdfs:label \"slow\" ] [ tts:upTo 160 ; rdfs:label \"fast\" ]\n\
+                                [ rdfs:label \"high speed\" ] ) ] ;\n\
+           sh:property [ sh:path ex:length ; tts:key \"length\" ; tts:facet tts:Facet-Range ] .\n";
+    let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+        .set("Authorization", "Bearer t")
+        .send_string(shapes)
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let facet = |query: &str, key: &str| -> Value {
+        let (status, _, answer) = get(&format!("{base}/kg/tiles/facets/tracks?{query}"));
+        assert_eq!(status, 200, "{answer}");
+        answer["facets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == key)
+            .unwrap_or_else(|| panic!("{key}: {answer}"))
+            .clone()
+    };
+    // `min` is left out: the queries take the least literal, "unknown", the index the least
+    // number, as before.
+    let speed = json!({
+        "max": 300.0, "count": 6, "withValue": 5,
+        "classes": [
+            { "upTo": 40.0, "label": "slow", "count": 1 },
+            { "upTo": 160.0, "label": "fast", "count": 2 },
+            { "upTo": null, "label": "high speed", "count": 2 },
+        ],
+    });
+    let length = json!({
+        "min": 1.0, "max": 7.0, "count": 7, "withValue": 7,
+        "classes": [
+            { "upTo": 2.5, "label": null, "count": 2 },
+            { "upTo": 4.0, "label": null, "count": 2 },
+            { "upTo": 5.5, "label": null, "count": 1 },
+            { "upTo": null, "label": null, "count": 2 },
+        ],
+    });
+    let picked = |f: Value| -> Value {
+        let mut out = json!({
+            "max": f["max"], "count": f["count"], "withValue": f["withValue"],
+            "classes": f["classes"],
+        });
+        if f["key"] == "length" {
+            out["min"] = f["min"].clone();
+        }
+        out
+    };
+    let bbox = "bbox=0,0,10,2&bins=4";
+    // Counted by queries, then from the facet index the warm-up makes.
+    for counted in ["queries", "index"] {
+        assert_eq!(picked(facet(bbox, "speed")), speed, "{counted}");
+        assert_eq!(picked(facet(bbox, "length")), length, "{counted}");
+        if counted == "queries" {
+            let done = handle.warm_map("kg").unwrap();
+            assert!(!done.contains("failed"), "{done}");
+        }
+    }
+    // Without `bins`, a facet without colour classes has none; unfiltered too.
+    let plain = facet("", "length");
+    assert!(plain["classes"].is_null(), "{plain}");
+    assert_eq!(plain["withValue"], 7);
+    assert_eq!(picked(facet("", "speed")), speed);
+    // The other facets' filters narrow the counts, as `min` and `max`; the facet's own does not.
+    let fast = picked(facet("tracks.length.max=3&tracks.speed.min=100", "speed"));
+    assert_eq!(fast["withValue"], 3, "{fast}");
+    let counts: Vec<&Value> = fast["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["count"])
+        .collect();
+    assert_eq!(counts, [1, 2, 0], "{fast}");
+    for bad in ["bins=1", "bins=51", "bins=many"] {
+        let (status, _, answer) = get(&format!("{base}/kg/tiles/facets/tracks?{bad}"));
+        assert_eq!(status, 400, "{bad}: {answer}");
+    }
 }

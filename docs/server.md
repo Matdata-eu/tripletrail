@@ -3807,9 +3807,15 @@ contain (generated for other plain and language-tagged strings, such as names):
   what the shapes' `tts:labelStrip` matches (#260); `count`), with `more` when it has others. A facet's
   counts are under the filters of the other facets only, so they show what choosing another of
   its values gives. A range facet instead has `range: true` and the `min` and `max` of its
-  values, with `count`, the features that have one, `unit` (the symbol of its property
-  shape's `qudt:hasUnit`, such as `km/h`) and `classes` (its `tts:colorClasses`: `upTo` and
-  `label` each, low to high, the last `upTo` null) when it has them. With `color={key}`
+  values, with `count`, the features that have one, `withValue`, the features that have a
+  number (#590; a feature whose values are no number is in `count` only), `unit` (the symbol
+  of its property shape's `qudt:hasUnit`, such as `km/h`) and `classes` (its
+  `tts:colorClasses`: `upTo` and `label` each, low to high, the last `upTo` null) when it has
+  them, each with its `count`: the features whose highest number is in that class (above the
+  `upTo` before it, up to its own), under the other facets' filters as `min` and `max` are, so
+  that the counts add up to `withValue`. `bins=N` (2 to 50; another value is `400`) gives each
+  range facet without colour classes `N` classes of even width from `min` to `max`, `label`
+  null, counted the same way. With `color={key}`
   (`color.{collection}={key}`) naming a range facet, as the map's *Colour by* sends it, its
   `classes` are those the map colours by (its `tts:colorClasses` when they are 2 to 8, else up
   to 8 of one round width over `min` to `max`) and each has a `count`: the features drawn in

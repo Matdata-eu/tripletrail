@@ -181,6 +181,27 @@ impl Index {
         Some(out)
     }
 
+    /// The highest number of the facet `key` of each feature at `positions` that has one, as a
+    /// tile coloured by it takes it (#590): None when the index does not hold the facet.
+    pub(crate) fn maxima(&self, key: &str, positions: &[u32]) -> Option<Vec<f64>> {
+        let column = self.columns.get(key)?;
+        let mut out = Vec::new();
+        for &f in positions {
+            let (from, to) = column.span(f);
+            let highest = column.ids[from..to]
+                .iter()
+                .filter_map(|&v| match &column.values[v as usize] {
+                    Some(Term::Literal(l)) if is_numeric(l.datatype().as_str()) => {
+                        l.value().parse::<f64>().ok().filter(|n| !n.is_nan())
+                    }
+                    _ => None,
+                })
+                .reduce(f64::max);
+            out.extend(highest);
+        }
+        Some(out)
+    }
+
     /// The features whose geometries meet `window` (CRS84 WKT), read from the boxes and, on
     /// the window's edge, the geometries kept in memory; None without boxes, or with a
     /// geometry in another space.
