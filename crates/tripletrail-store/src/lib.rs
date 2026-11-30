@@ -27,6 +27,7 @@ mod labels;
 pub mod par;
 mod persist;
 mod ranks;
+mod restore;
 mod rows;
 mod segment;
 mod stats;
@@ -43,8 +44,10 @@ pub use dataset::{Dataset, DatasetError, QuadIter, RowView};
 pub use dict::KindUsage;
 pub use labels::BlankNodes;
 pub use persist::{LogEntry, STORE_FORMAT, Version};
+pub use restore::{RestorePoint, Rollback};
 pub use upgrade::{
-    FORMAT_STEPS, FileVersion, FormatStep, PlannedStep, StepKind, StoreInfo, bytes_text,
+    FORMAT_STEPS, FileVersion, FormatStep, PlannedStep, StepKind, StoreInfo, UpgradePolicy,
+    bytes_text, set_upgrade_policy, upgrade_policy,
 };
 
 /// Where a store's write-ahead log stands (see [`Store::log_position`]).
@@ -570,7 +573,16 @@ impl Store {
     /// Opens the store kept in directory `path`, creating it if needed. Every committed
     /// transaction is in the write-ahead log before the commit returns; bulk loads write a
     /// new checkpoint instead. [`Store::checkpoint`] folds the log into a new checkpoint.
+    ///
+    /// A store this build would upgrade ([`Store::store_info`]) is opened as it is, upgraded
+    /// first, or refused, as [`set_upgrade_policy`] says (#517).
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        upgrade::before_open(path.as_ref())?;
+        Self::open_as_is(path)
+    }
+
+    /// [`Store::open`] whatever the [`upgrade_policy`].
+    pub(crate) fn open_as_is(path: impl AsRef<Path>) -> Result<Self, StoreError> {
         let (dict, quads, saved, disk, log) = persist::open(path.as_ref())?;
         let render_wkt = persist::render_wkt(path.as_ref());
         let checkpoint = disk.checkpoint_path();
@@ -594,6 +606,7 @@ impl Store {
     /// [`StoreError::ReadOnly`]. Transactions logged since the checkpoint are applied in
     /// memory.
     pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        restore::check_no_rollback(path.as_ref())?;
         let (dict, quads, saved, log, lock) = persist::open_read_only(path.as_ref())?;
         let store = Self::from_parts(dict, quads, None, saved, false, true);
         let render_wkt = persist::render_wkt(path.as_ref());
@@ -2257,8 +2270,19 @@ impl Store {
     /// (#516), waiting for the files of the current one to be checked first. No-op for
     /// in-memory stores.
     pub(crate) fn rewrite_checkpoint(&self) -> Result<(), StoreError> {
+        self.rewrite_checkpoint_after(|_, _| Ok(()))
+    }
+
+    /// [`Store::rewrite_checkpoint`], calling `before` with the store's directory and
+    /// generation first, under the same writer lock.
+    pub(crate) fn rewrite_checkpoint_after(
+        &self,
+        before: impl FnOnce(&Path, u64) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         let mut writer = self.inner.writer.lock_unpoisoned();
         if let Some(disk) = writer.as_mut() {
+            self.wait_verified()?;
+            before(disk.dir(), disk.generation())?;
             self.checkpoint_writing(disk, true, true)?;
         }
         Ok(())

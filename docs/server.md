@@ -412,14 +412,21 @@ from before the file, is format 1 too, and gets the file the next time it opens 
 The format goes up only when an older TripleTrail would misread the files or the write-ahead log
 of a newer one.
 
-- **Newer TripleTrail, older store:** it opens as it is. Files of older versions are read, and
-  a checkpoint writes in the current version the files it changes; the others stay as they
-  are. Nothing to do. `tripletrail store upgrade` rewrites them all (see below).
+- **Newer TripleTrail, older store:** `serve` upgrades each read-write dataset that `store info`
+  (below) would list steps for as it opens it, before it serves it (#517): it keeps a restore
+  point, then runs the steps of `store upgrade`, with `upgrade:` lines on standard error. A
+  crash or a kill meanwhile leaves a dataset that opens, and the next start finishes the
+  upgrade. `--upgrade refuse` (`TRIPLETRAIL_UPGRADE`, or `upgrade:` in the configuration file)
+  stops the server instead, naming `tripletrail store upgrade`, and changes nothing;
+  `--upgrade manual` opens such a dataset as it is: files of older versions are read, and a
+  checkpoint writes in the current version the files it changes. Read-only datasets, and the
+  other commands (`load`, `query`, …), always open a dataset as it is.
 - **Older TripleTrail, newer store:** refused before anything is read, replayed or cut, in both
   modes, with `… is in format 2, written by a newer TripleTrail: this one (0.x) reads up to
   format 1. Open it with a newer tripletrail (it was not changed)`. A single store file of a newer
   version (its magic number, such as `OXGSSEG5`) is refused with the same message instead of
-  "corrupt store file". To go back, restore a store backup taken before the upgrade.
+  "corrupt store file". To go back, `tripletrail store rollback` (below) with the newer binary,
+  or restore a store backup taken before the upgrade.
 - **Backups and replicas:** store backups and bases carry their `FORMAT` file. A restore or
   copy of a newer TripleTrail's backup is refused the same way, before its logs are read, and so
   is a base copied from a leader of a newer format. A replica that already has its copy stops
@@ -445,7 +452,31 @@ and `POST /$/datasets/{name}/upgrade` runs the rewrite as an `Upgrade` task whil
 stays in use (`?dry=true` answers the plan); a plan with a store format step answers `409`,
 as that step needs the dataset closed. A
 release that raises the store format brings its step to `store upgrade`, with its release
-notes. The steps of an upgrade, and of a rollback from a store backup, are in
+notes.
+
+**Restore points** (#517). Before an upgrade changes anything (at `serve`, `store upgrade` or
+the admin task), the dataset's current checkpoint and log are hard-linked into
+`pre-upgrade-<version>/` in its directory, `<version>` being the TripleTrail that upgrades it,
+with an `UPGRADE` file that says which checkpoint it holds and, once the upgrade is done, the
+checkpoint after it. Links take almost no disk until later checkpoints replace the files; where
+the file system has no hard links, the files are copied. `store info` shows the restore point
+and the bytes only it holds (`restorePoint` in `--json` and `GET /$/datasets/{name}/upgrade`).
+There is one at most: the next upgrade replaces it, and
+`tripletrail store upgrade --finish --location DIR [--dataset ds]` removes it (also while a
+server has the dataset open). An upgrade a crash stopped keeps its restore point, which holds
+the dataset as it was before that upgrade.
+
+`tripletrail store rollback --location DIR [--dataset ds] [--force]`, on a dataset no server has
+open, makes the restore point current again, so that the release that wrote it opens the
+dataset: its checkpoint, log and `FORMAT` come back, and every later checkpoint and log goes. It
+says what that drops: the transactions in the logs since the upgrade, and the checkpoints
+written since the upgrade's own (with whatever they folded in, bulk loads too); when that is
+anything, it refuses and changes nothing unless `--force`. The dataset starts a new timeline
+(its `TIMELINE` file is removed), so that the dropped writes' logs never mix with its own in a
+`--wal-archive` or on a follower: take a new base backup, and seed replicas again. The
+rollback writes a `ROLLBACK` file first and removes it last; a crash in between leaves a dataset
+that every TripleTrail from this one on refuses to open until `store rollback` runs again and
+finishes. The steps of an upgrade, and of a rollback from a store backup, are in
 [upgrading and rolling back](guide/13-production.md#upgrading-and-rolling-back); what a release
 may change is in the [compatibility and deprecation policy](compatibility.md).
 
@@ -502,8 +533,8 @@ admin token is accepted there too. Queries need no token.
 | `POST /$/backups/{file}/verify` | check a backup in the background; 202 with a task id, whose `quads` is what the backup holds |
 | `POST /$/digest/{name}` | compute the SHA-256 of the dataset's RDFC-1.0 canonical N-Quads in the background; 202 with a task id, whose `sha256` is the digest once it finishes. Isomorphic datasets (the same up to blank node labels) have the same digest; see [canonicalization](canonicalization.md). It holds the dataset in memory, so one digest or diff runs at a time (409 otherwise). Needs the admin token, or the dataset's admins |
 | `POST /$/diff/{name}?to={other}` | compare two datasets (two releases) in the background; 202 with a task id, whose `diff` holds the digests and sizes of both, and the added and removed quads in all and per graph, predicate and class of the subject, as `tripletrail diff` prints them. Needs the admin token, or admin of both datasets |
-| `GET /$/datasets/{name}/upgrade` | the versions of the dataset's store files against those this build writes, and the steps an upgrade would run: what `tripletrail store info --json` prints (#516). `409` for a dataset in memory or in Oxigraph's store. Needs the admin token, or the dataset's admins |
-| `POST /$/datasets/{name}/upgrade[?dry=true]` | rewrite the files of older versions of the dataset's store in a new checkpoint, in the background, while the dataset keeps answering and taking writes: 202 with a task id, whose `store` is what `store info` says afterwards (#516). `dry=true` answers the plan and changes nothing. A plan with a store format step, or a read-only dataset, answers `409`: run `tripletrail store upgrade` with the server stopped. Needs the admin token, or the dataset's admins |
+| `GET /$/datasets/{name}/upgrade` | the versions of the dataset's store files against those this build writes, the steps an upgrade would run, and the restore point of the last upgrade (`restorePoint`, #517): what `tripletrail store info --json` prints (#516). `409` for a dataset in memory or in Oxigraph's store. Needs the admin token, or the dataset's admins |
+| `POST /$/datasets/{name}/upgrade[?dry=true]` | rewrite the files of older versions of the dataset's store in a new checkpoint, in the background, while the dataset keeps answering and taking writes, keeping a restore point first: 202 with a task id, whose `store` is what `store info` says afterwards (#516). `dry=true` answers the plan and changes nothing. A plan with a store format step, or a read-only dataset, answers `409`: run `tripletrail store upgrade` with the server stopped. Needs the admin token, or the dataset's admins |
 | `GET /$/tasks`, `GET /$/tasks/{id}` | background tasks and how they ended |
 | `GET /$/stats`, `GET /$/stats/{name}` | requests (Fuseki's keys), queries, updates, uploads, failures, triples, graphs, size on disk, memory-mapped bytes, last write, last swap |
 

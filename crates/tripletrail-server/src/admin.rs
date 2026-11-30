@@ -2083,6 +2083,14 @@ pub fn store_info_json(dataset: &str, info: &tripletrail::store::StoreInfo) -> s
             "what": s.what,
             "bytes": s.bytes,
         })).collect::<Vec<_>>(),
+        "restorePoint": info.restore_point.as_ref().map(|p| serde_json::json!({
+            "name": p.path.file_name().unwrap_or_default().to_string_lossy(),
+            "upgradedBy": p.upgraded_by,
+            "checkpoint": p.generation,
+            "upgradedCheckpoint": p.upgraded,
+            "time": p.time,
+            "bytesAlone": p.bytes_alone,
+        })),
     })
 }
 

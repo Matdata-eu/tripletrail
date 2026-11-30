@@ -61,6 +61,8 @@ spare bytes of an old version.
 | `checkpoint-n/` | the checkpoint, below | | new files | as below |
 | `runs/` | scratch segments of a bulk load, emptied when a load starts (`Spill`) | | | not a format |
 | `stale-…` | an old checkpoint being deleted | `remove_stale` | | not a format |
+| `pre-upgrade-<version>/` | the restore point of the last upgrade (#517): `checkpoint-n/` and `wal-n.log` hard-linked, copies of `CURRENT` and `FORMAT`, and `UPGRADE` with lines `upgraded-by <version>`, `generation <n>`, `time <millis>` and, once done, `upgraded <n>`; `.pre-upgrade-<version>/` while it is being made | `restore::take`, `restore_point`, `rollback` | unknown `UPGRADE` lines are ignored | final |
+| `ROLLBACK` | the generation a `store rollback` goes back to, while it runs: a store with it is refused at open | `restore::rollback`, `check_no_rollback` | none needed | final |
 | `BASE` (in a base backup) | lines `timeline …`, `generation …`, `transactions …`, `time …` | `write_base`, `read_base` | unknown lines are ignored | final |
 | `HISTORY` (followers and promoted leaders) | JSON array of promotions | `crates/tripletrail-server/src/replication.rs` | unknown fields are ignored | final |
 | `shapes/v1/`, `v2/`, … | the dataset's own shape set: Turtle files with JSON beside them | `crates/tripletrail-server/src/shapes.rs` | unknown JSON fields are ignored | final (part of the [configuration files](compatibility.md#what-counts-as-public-api)) |
