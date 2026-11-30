@@ -374,7 +374,10 @@ data version, all in the server and none on disk: collections, extents and count
 (`ogc.rs`), tiles, unfiltered facets and labels (`tiles.rs`), the kept feature lists of
 `/tiles/features` (`tiles/features.rs`, DR 0005), the geometry boxes (`geometry_ways.rs`) and
 the facet index (`facet_index.rs`, #483): every feature's facet values, box and non-point
-geometries in memory, with its own grid for windows (#557). A warm-up after start and after
+geometries in memory, with its own grid for windows (#557), and the one geometry a tile draws
+of each feature, points included (#598): of the first way and alternative that gives it one,
+the most detailed (#316), for the collection's members after `tts:mostSpecificOnly`. A
+collection with a geometry outside CRS84 has no such table, and its tiles keep the query. A warm-up after start and after
 each write builds them (#485, #508, #539, #556); `facet_reach.rs` works out which features a
 write could have changed. They are kept per view (`View::fingerprint`) and counted in
 `/$/stats` as `mapCaches`, but the memory quota does not drop them. A store-level table of

@@ -3082,7 +3082,7 @@ fn lon_lat(x: f64, y: f64) -> (f64, f64) {
 }
 
 /// How detailed a WKT is: its coordinates, then its length (digits).
-fn detail(wkt: &str) -> (usize, usize) {
+pub(crate) fn detail(wkt: &str) -> (usize, usize) {
     (wkt.matches(',').count(), wkt.len())
 }
 
@@ -3230,6 +3230,133 @@ fn group_tiles(
     timeout: Option<Duration>,
     view: &View,
 ) -> Result<Layers, HttpError> {
+    let mut drawn = drawn_in_tile(entry, group, only, filter, z, x, y, timeout, view)?;
+    let (x1, y1, x2, y2) = bounds(z, x, y, 0.0);
+    let tile_bounds = Term::from(Literal::new_typed_literal(
+        format!("<{EPSG3857}> POLYGON(({x1} {y1}, {x2} {y1}, {x2} {y2}, {x1} {y2}, {x1} {y1}))"),
+        NamedNode::new_unchecked(WKT),
+    ));
+    let tile_bounds = parse_wkt_literal(&tile_bounds)
+        .ok_or_else(|| HttpError(500, "Could not build the tile's bounds".to_owned()))?;
+    // Detail finer than this many tile units is dropped; deep zooms keep all of it.
+    let tolerance = if z < SIMPLIFY_BELOW {
+        SIMPLIFY_UNITS
+    } else {
+        0.0
+    };
+    let mut out = Vec::new();
+    for collection in group {
+        let mut order = drawn.remove(collection.id.as_str()).unwrap_or_default();
+        if order.len() > MAX_FEATURES {
+            return Err(too_many(&collection.id, z, x, y));
+        }
+        let low = z < LOW_ZOOM_BELOW && order.len() > CROWDED;
+        let (extent, buffer) = if low {
+            (LOW_EXTENT, BUFFER * LOW_EXTENT / EXTENT)
+        } else {
+            (EXTENT, BUFFER)
+        };
+        // By IRI, so a tile has the same bytes whatever order the query gave the rows in
+        // (which differs between stores and runs).
+        order.sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        // The colouring facet's value of each feature, then those of the `prop.` facets.
+        let names: Vec<&NamedNode> = order.iter().map(|(f, _)| f).collect();
+        let colored = match color {
+            Some((bind, range)) => feature_values(entry, &names, bind, range, timeout, view)?,
+            None => HashMap::new(),
+        };
+        let mut propped = Vec::with_capacity(props.len());
+        for (key, bind, range) in props {
+            propped.push((
+                *key,
+                feature_values(entry, &names, bind, *range, timeout, view)?,
+            ));
+        }
+        let mut features = Vec::with_capacity(order.len());
+        // At low zooms, the index in `features` of the feature at each position, so a later one
+        // there replaces it.
+        let mut at: HashMap<String, usize> = HashMap::new();
+        for (f, w) in &order {
+            let Some(geometry) = parse_wkt_literal(w) else {
+                continue;
+            };
+            let Some(geometry) = as_mvt_geom_simplified(
+                &geometry,
+                &tile_bounds,
+                f64::from(extent),
+                f64::from(buffer),
+                true,
+                tolerance,
+            ) else {
+                continue;
+            };
+            let replaces = if low {
+                // In whole tile units already: equal shapes are drawn on the same pixels.
+                let key = format!("{geometry:?}");
+                match at.get(&key) {
+                    Some(i) => Some(*i),
+                    None => {
+                        at.insert(key, features.len());
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let mut properties = if low {
+                // No IRI: the feature's number instead (#261), which
+                // `/{ds}/tiles/iris/{collection}` turns back into it. Most of a generalised
+                // tile's bytes were IRIs; RINF Atlas sends a number too.
+                Vec::new()
+            } else {
+                vec![(
+                    "iri".to_owned(),
+                    Literal::new_simple_literal(f.as_str()).into(),
+                )]
+            };
+            if let Some(value) = colored.get(f) {
+                properties.push((
+                    "value".to_owned(),
+                    Literal::new_simple_literal(value).into(),
+                ));
+            }
+            for (key, values) in &propped {
+                if let Some(value) = values.get(f) {
+                    properties.push(((*key).to_owned(), Literal::new_simple_literal(value).into()));
+                }
+            }
+            let feature = Feature {
+                geometry,
+                id: low.then(|| feature_number(f.as_str())),
+                properties,
+            };
+            match replaces {
+                Some(i) => features[i] = feature,
+                None => features.push(feature),
+            }
+        }
+        out.push((
+            collection.id.clone(),
+            encode_tile(&collection.id, extent, &features),
+        ));
+    }
+    Ok(out)
+}
+
+/// The features each collection of `group` draws in tile `z`/`x`/`y`, with the geometry
+/// drawn of each (#316): what [`group_tiles`] encodes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn drawn_in_tile(
+    entry: &Entry,
+    group: &[&Collection],
+    only: Option<&[&str]>,
+    filter: &str,
+    z: u32,
+    x: u32,
+    y: u32,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<HashMap<String, Vec<(NamedNode, Term)>>, HttpError> {
     let window = tile_window(z, x, y);
     let mut classes: Vec<&NamedNode> = group.iter().map(|c| &c.class).collect();
     classes.sort();
@@ -3367,19 +3494,6 @@ fn group_tiles(
             chosen.retain(|f, _| !elsewhere.contains(f));
         }
     }
-    let (x1, y1, x2, y2) = bounds(z, x, y, 0.0);
-    let tile_bounds = Term::from(Literal::new_typed_literal(
-        format!("<{EPSG3857}> POLYGON(({x1} {y1}, {x2} {y1}, {x2} {y2}, {x1} {y2}, {x1} {y1}))"),
-        NamedNode::new_unchecked(WKT),
-    ));
-    let tile_bounds = parse_wkt_literal(&tile_bounds)
-        .ok_or_else(|| HttpError(500, "Could not build the tile's bounds".to_owned()))?;
-    // Detail finer than this many tile units is dropped; deep zooms keep all of it.
-    let tolerance = if z < SIMPLIFY_BELOW {
-        SIMPLIFY_UNITS
-    } else {
-        0.0
-    };
     // A collection that leaves out the instances of more specific ones (#448) leaves them out
     // of its layer: those of the tile's features that are.
     let mut left_out: HashMap<&str, HashSet<NamedNode>> = HashMap::new();
@@ -3409,107 +3523,17 @@ fn group_tiles(
         }
         left_out.insert(collection.id.as_str(), gone);
     }
-    let mut out = Vec::new();
+    let mut out: HashMap<String, Vec<(NamedNode, Term)>> = HashMap::new();
     for collection in group {
         let empty = (Vec::new(), HashMap::new());
         let (order, chosen) = by_class.get(&collection.class).unwrap_or(&empty);
         let gone = left_out.get(collection.id.as_str());
-        let order: Vec<&NamedNode> = order
+        let drawn = order
             .iter()
             .filter(|f| gone.is_none_or(|g| !g.contains(*f)))
+            .filter_map(|f| Some((f.clone(), chosen.get(f)?.1.clone())))
             .collect();
-        if order.len() > MAX_FEATURES {
-            return Err(too_many(&collection.id, z, x, y));
-        }
-        let low = z < LOW_ZOOM_BELOW && order.len() > CROWDED;
-        let (extent, buffer) = if low {
-            (LOW_EXTENT, BUFFER * LOW_EXTENT / EXTENT)
-        } else {
-            (EXTENT, BUFFER)
-        };
-        // By IRI, so a tile has the same bytes whatever order the query gave the rows in
-        // (which differs between stores and runs).
-        let mut order = order;
-        order.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
-        // The colouring facet's value of each feature, then those of the `prop.` facets.
-        let colored = match color {
-            Some((bind, range)) => feature_values(entry, &order, bind, range, timeout, view)?,
-            None => HashMap::new(),
-        };
-        let mut propped = Vec::with_capacity(props.len());
-        for (key, bind, range) in props {
-            propped.push((
-                *key,
-                feature_values(entry, &order, bind, *range, timeout, view)?,
-            ));
-        }
-        let mut features = Vec::with_capacity(order.len());
-        // At low zooms, the index in `features` of the feature at each position, so a later one
-        // there replaces it.
-        let mut at: HashMap<String, usize> = HashMap::new();
-        for f in order {
-            let Some(geometry) = chosen.get(f).and_then(|(_, w)| parse_wkt_literal(w)) else {
-                continue;
-            };
-            let Some(geometry) = as_mvt_geom_simplified(
-                &geometry,
-                &tile_bounds,
-                f64::from(extent),
-                f64::from(buffer),
-                true,
-                tolerance,
-            ) else {
-                continue;
-            };
-            let replaces = if low {
-                // In whole tile units already: equal shapes are drawn on the same pixels.
-                let key = format!("{geometry:?}");
-                match at.get(&key) {
-                    Some(i) => Some(*i),
-                    None => {
-                        at.insert(key, features.len());
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            let mut properties = if low {
-                // No IRI: the feature's number instead (#261), which
-                // `/{ds}/tiles/iris/{collection}` turns back into it. Most of a generalised
-                // tile's bytes were IRIs; RINF Atlas sends a number too.
-                Vec::new()
-            } else {
-                vec![(
-                    "iri".to_owned(),
-                    Literal::new_simple_literal(f.as_str()).into(),
-                )]
-            };
-            if let Some(value) = colored.get(f) {
-                properties.push((
-                    "value".to_owned(),
-                    Literal::new_simple_literal(value).into(),
-                ));
-            }
-            for (key, values) in &propped {
-                if let Some(value) = values.get(f) {
-                    properties.push(((*key).to_owned(), Literal::new_simple_literal(value).into()));
-                }
-            }
-            let feature = Feature {
-                geometry,
-                id: low.then(|| feature_number(f.as_str())),
-                properties,
-            };
-            match replaces {
-                Some(i) => features[i] = feature,
-                None => features.push(feature),
-            }
-        }
-        out.push((
-            collection.id.clone(),
-            encode_tile(&collection.id, extent, &features),
-        ));
+        out.insert(collection.id.clone(), drawn);
     }
     Ok(out)
 }
@@ -3743,5 +3767,164 @@ mod tests {
         let (lon, lat) = lon_lat(HALF, HALF);
         assert_eq!(lon, 180.0);
         assert!((lat - 85.051_128_78).abs() < 1e-6);
+    }
+
+    /// The facet index's feature table holds, for each feature of a collection, the geometry its
+    /// tiles draw (#598): of the first alternative with one, the most detailed, points
+    /// included, after `tts:mostSpecificOnly`. A collection with a geometry outside CRS84 has
+    /// no table (its tiles keep the query).
+    #[test]
+    fn the_feature_table_holds_what_a_tile_draws() {
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-drawn");
+        let line = |x: f64, n: usize| {
+            let points: Vec<String> = (0..n)
+                .map(|i| format!("{} {}", x + i as f64 * 0.01, 50.0 + i as f64 * 0.01))
+                .collect();
+            format!("\"LINESTRING({})\"^^geo:wktLiteral", points.join(", "))
+        };
+        let ttl = format!(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             ex:sec1 ex:own [ geo:asWKT {sec1} ] .\n\
+             ex:sec2 ex:own [ geo:asWKT {sec2} ] .\n\
+             ex:t1 a ex:Element, ex:Track ; ex:own [ geo:asWKT {t1} ] ; ex:partOf ex:sec1 .\n\
+             ex:t2 a ex:Element, ex:Track ; ex:partOf ex:sec2 .\n\
+             ex:t3 a ex:Element, ex:Track ; ex:own [ geo:asWKT {t3a} ], [ geo:asWKT {t3b} ] .\n\
+             ex:t4 a ex:Element, ex:Track ; ex:own [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .\n\
+             ex:t5 a ex:Element, ex:Track ; ex:partOf ex:sec1, ex:sec2 .\n\
+             ex:e1 a ex:Element ; ex:own [ geo:asWKT \"POINT(5 51)\"^^geo:wktLiteral ] ; ex:partOf ex:sec1 .\n\
+             ex:e2 a ex:Element .\n\
+             ex:s1 a ex:Site ; ex:own [ geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(149000 170000)\"^^geo:wktLiteral ] .\n\
+             ex:s2 a ex:Site ; ex:own [ geo:asWKT \"POINT(3.72 51.05)\"^^geo:wktLiteral ] .\n",
+            sec1 = line(4.0, 2),
+            sec2 = line(4.1, 5),
+            t1 = line(4.2, 2),
+            t3a = line(4.3, 2),
+            t3b = line(4.3, 3),
+        );
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let shapes = "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             ex:Track rdfs:subClassOf ex:Element .\n\
+             <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map ; tts:mostSpecificOnly true .\n\
+             <urn:my:element> a sh:NodeShape ; sh:targetClass ex:Element ; tts:key \"element\" ;\n\
+               tts:geometry [ sh:path [ sh:alternativePath ( ( ex:own geo:asWKT ) ( ex:partOf ex:own geo:asWKT ) ) ] ] .\n\
+             <urn:my:track> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ;\n\
+               tts:geometry [ sh:path [ sh:alternativePath ( ( ex:own geo:asWKT ) ( ex:partOf ex:own geo:asWKT ) ) ] ] .\n\
+             <urn:my:site> a sh:NodeShape ; sh:targetClass ex:Site ; tts:key \"site\" ;\n\
+               tts:geometry [ sh:path ( ex:own geo:asWKT ) ] .\n";
+        let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(shapes)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        check(&state, &entry, (5, 4.1));
+        // A write: t2 gets a point of its own, which the table brought up to date from the one
+        // before it (#508) draws instead of its section's line.
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", "Bearer t")
+            .set("Content-Type", "application/sparql-update")
+            .send_string(
+                "INSERT DATA { <http://example.com/t2> <http://example.com/own> <http://example.com/g2> . \
+                 <http://example.com/g2> <http://www.opengis.net/ont/geosparql#asWKT> \
+                 \"POINT(4.6 50.6)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> }",
+            )
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let warmed = warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        assert!(warmed.updated > 0, "brought up to date");
+        check(&state, &entry, (1, 4.6));
+    }
+
+    /// See [`the_feature_table_holds_what_a_tile_draws`]: t2's drawn geometry has `t2`'s
+    /// vertices and first longitude.
+    fn check(state: &State, entry: &Entry, t2: (usize, f64)) {
+        let (collections, version) =
+            crate::ogc::fresh_collections(state, entry, Reader::Map).unwrap();
+        let version = version.expect("a data version");
+        let view = View::default();
+        let mut keys: Vec<&str> = collections.iter().map(|c| c.id.as_str()).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["element", "site", "track"]);
+        let short = |f: &str| f.replace("http://example.com/", "");
+        for c in collections.iter() {
+            let index = crate::facet_index::of(entry, &view, version, &c.id)
+                .unwrap_or_else(|| panic!("{}: no index", c.id));
+            // Today's tile query, on the one tile of zoom 0 that holds every feature.
+            let mut tile = drawn_in_tile(entry, &[c], None, "", 0, 0, 0, None, &view).unwrap();
+            let mut tile = tile.remove(&c.id).unwrap_or_default();
+            tile.sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+            if c.id == "site" {
+                // A geometry in Lambert 72: no table, the tiles read it by their query.
+                assert!(!index.has_boxes(), "site");
+                assert!(index.drawn.is_empty(), "site");
+                assert!(!tile.is_empty(), "site");
+                continue;
+            }
+            let mut table: Vec<(String, geo::Geometry<f64>)> = (0..index.names.len() as u32)
+                .filter_map(|i| {
+                    let g = index.drawn_at(i)?;
+                    Some((short(index.iri(i)), g.geometry.clone()))
+                })
+                .collect();
+            table.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            let tile: Vec<(String, geo::Geometry<f64>)> = tile
+                .iter()
+                .map(|(f, w)| {
+                    let g = parse_wkt_literal(w).expect("a geometry");
+                    (short(f.as_str()), g.geometry.clone())
+                })
+                .collect();
+            assert_eq!(table, tile, "{}", c.id);
+            let names: Vec<&str> = table.iter().map(|(f, _)| f.as_str()).collect();
+            match c.id.as_str() {
+                // The tracks are filed under their most specific collection only; e2 has no
+                // geometry.
+                "element" => assert_eq!(names, ["e1"]),
+                "track" => assert_eq!(names, ["t1", "t2", "t3", "t4", "t5"]),
+                other => panic!("{other}"),
+            }
+        }
+        // The choices: t1 its own line before its section's, t3 its more detailed line, t4 its
+        // point, t5 the more detailed of its two sections' lines.
+        let track = collections.iter().find(|c| c.id == "track").unwrap();
+        let index = crate::facet_index::of(entry, &view, version, &track.id).unwrap();
+        let vertices = |f: &str| {
+            use geo::CoordsIter;
+            let i = index.positions([format!("http://example.com/{f}").as_str()])[0];
+            let g = index.drawn_at(i).unwrap();
+            (
+                g.geometry.coords_count(),
+                g.geometry.coords_iter().next().unwrap().x,
+            )
+        };
+        assert_eq!(vertices("t1"), (2, 4.2));
+        assert_eq!(vertices("t2"), t2);
+        assert_eq!(vertices("t3"), (3, 4.3));
+        assert_eq!(vertices("t4"), (1, 4.5));
+        assert_eq!(vertices("t5"), (5, 4.1));
+        assert!(index.bytes() > 0);
     }
 }
