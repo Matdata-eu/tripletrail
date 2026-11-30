@@ -417,7 +417,8 @@ tripletrail_dataset_memory_bytes{dataset="rail_v1",part="mapCaches"}
 
   `/$/stats/rail_v1` has the same parts under `memory`. `stringRanks` is the order of the
   dataset's IRIs and strings that `MIN`, `MAX` and `ORDER BY` read, and `mapCaches` what the
-  map and the OGC API keep of it: collections, tiles, facet counts and their labels.
+  map and the OGC API keep of it: collections, tiles, facet counts and their labels, and each
+  feature's facet values, box and drawn geometry.
 
 - `tripletrail_budget_trips_total` counts, per dataset, the queries that ran into a budget:
   stopped by its query memory (`memory`; the 503 above is one), refused for more rows than `max-rows` (`rows`), or
@@ -464,6 +465,43 @@ tripletrail serve --location /data --dataset rail \
   --tls-cert /etc/letsencrypt/live/kg.example.org/fullchain.pem \
   --tls-key /etc/letsencrypt/live/kg.example.org/privkey.pem
 ```
+
+## Under a path behind a reverse proxy
+
+When a proxy serves TripleTrail under a path of another site, say `/tt/` of an app's
+domain, tell the server the path with `--base-path` (or `TRIPLETRAIL_BASE_PATH`). The proxy
+takes the path off before it passes a request on; nginx does that with a slash at the end of
+`proxy_pass`:
+
+```nginx
+location /tt/ {
+    proxy_pass http://127.0.0.1:7878/;
+    proxy_set_header Host $host;
+}
+```
+
+The server then writes the path in front of every link, script and redirect of its pages and
+of the URLs in its answers, so the describe pages and the whole web UI work under `/tt/`:
+
+<!-- test: run -->
+```sh
+tripletrail serve --bind 127.0.0.1:7879 --dataset rail --load network.ttl --base-path /tt >/dev/null 2>&1 &
+until curl -s 'http://localhost:7879/$/ready' | grep -q '"ready":true'; do sleep 0.1; done
+curl -s -H 'Accept: text/html' \
+  'http://localhost:7879/rail/describe?iri=https%3A%2F%2Fexample.org%2Frail%23BXC' \
+  | grep -o 'src="/tt/[^"]*"' | sort -u
+kill %1
+```
+
+<!-- test: output -->
+```text
+src="/tt/$/ui/base.js"
+src="/tt/$/ui/describe-map.js"
+src="/tt/$/ui/describe.js"
+```
+
+Requests go to the server without the path: `/rail/describe`, not `/tt/rail/describe`. The
+web UI's scripts load `/$/ui/base.js` first, which adds the path to the requests they make.
 
 ## Behind a proxy for outgoing calls
 

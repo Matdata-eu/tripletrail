@@ -66,7 +66,7 @@ window.TripleTrailSearch = (function () {
     let ds = args[0] ? decodeURIComponent(args[0]) : null;
     if (!ds || !datasets.includes(ds)) ds = shown && datasets.includes(shown.ds) ? shown.ds : ui.preferred(datasets);
     if (!ds) { root.replaceChildren(el("p", { class: "muted loading" }, "No dataset to search yet.")); return; }
-    if (decodeURIComponent((location.pathname.split("/")[4] || "")) !== ds) {
+    if (decodeURIComponent(((window.ttPath?.() ?? location.pathname).split("/")[4] || "")) !== ds) {
       history.replaceState(null, "", "/$/ui/search/" + encodeURIComponent(ds) + location.search);
     }
     root.replaceChildren(el("p", { class: "muted loading" }, "Loading the classes…"));
