@@ -3,8 +3,11 @@ name: Upgrade forward
 # The previous release opens a dataset this build wrote (#518, .github/scripts/upgrade-forward.sh):
 # from 1.0, an older 1.x must read what a newer 1.x writes within the same major version
 # (docs/store-formats.md). Before 1.0 the previous release may refuse it, but only as "written
-# by a newer TripleTrail", and the job checks that message. It runs on the changes that can
-# alter what a store writes, and by hand.
+# by a newer TripleTrail", and the job checks that message. Then the rollback (#517,
+# .github/scripts/upgrade-rollback.sh): this build upgrades the previous release's dataset as it
+# opens it, `store rollback` brings back the restore point, and the previous release opens the
+# dataset and answers as it did. It runs on the changes that can alter what a store writes, and
+# by hand.
 
 on:
   pull_request:
@@ -12,6 +15,7 @@ on:
       - "crates/tripletrail-store/**"
       - "crates/tripletrail-server/tests/upgrade/**"
       - ".github/scripts/upgrade-forward.sh"
+      - ".github/scripts/upgrade-rollback.sh"
       - ".github/workflows/upgrade-forward.yml"
   push:
     branches: [main]
@@ -69,3 +73,5 @@ jobs:
           echo "PREVIOUS=previous/tripletrail-$version-x86_64-unknown-linux-gnu/tripletrail" >> "$GITHUB_ENV"
       - name: The latest release reads this version's dataset
         run: .github/scripts/upgrade-forward.sh "$PREVIOUS" target/debug/tripletrail
+      - name: The latest release opens its dataset after this version upgraded it and rolled it back
+        run: .github/scripts/upgrade-rollback.sh "$PREVIOUS" target/debug/tripletrail
