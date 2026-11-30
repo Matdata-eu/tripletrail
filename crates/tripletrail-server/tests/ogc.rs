@@ -4128,11 +4128,6 @@ fn a_feature_takes_its_own_geometry_before_its_parents() {
         json!([[1, 1], [2, 2], [30, 30], [60, 50]]),
         "{items}"
     );
-    // A tile the section's line crosses far from t1's own: t2 alone.
-    let (status, far) = tile(&format!("{base}/kg/tiles/track/3/5/2.mvt"));
-    assert_eq!(status, 200);
-    assert!(holds(&far, "http://example.com/t2"));
-    assert!(!holds(&far, "http://example.com/t1"));
     // With all of them, t1 has both lines.
     let (_, _, all) = get(&format!(
         "{base}/kg/ogc/collections/track/items?geometries=all"
@@ -4144,6 +4139,8 @@ fn a_feature_takes_its_own_geometry_before_its_parents() {
         .find(|f| f["id"].as_str().is_some_and(|id| id.ends_with("t1")))
         .unwrap();
     assert_eq!(t1["geometry"]["type"], "GeometryCollection", "{t1}");
+    // Before any tile: a tile of a collection without a facet index has one made in the
+    // background (#643), which these facets would then be counted in, with no query.
     // The facets of a box (#436) count a feature with a geometry in it on any alternative, as
     // filters do: both near t1's own line, both on the section's far from it, none away from
     // both. The box is tested beside each alternative, so that the spatial index answers it
@@ -4155,6 +4152,11 @@ fn a_feature_takes_its_own_geometry_before_its_parents() {
     assert_eq!(engine.last_spatial_stats().filters, 2);
     assert_eq!(features("39,36,41,37"), 2);
     assert_eq!(features("-10,-10,-9,-9"), 0);
+    // A tile the section's line crosses far from t1's own: t2 alone.
+    let (status, far) = tile(&format!("{base}/kg/tiles/track/3/5/2.mvt"));
+    assert_eq!(status, 200);
+    assert!(holds(&far, "http://example.com/t2"));
+    assert!(!holds(&far, "http://example.com/t1"));
 }
 
 /// A tile of classes whose geometry path has alternatives (#603): each alternative reads the
