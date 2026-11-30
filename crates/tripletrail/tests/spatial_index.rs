@@ -191,6 +191,22 @@ fn distances_in_a_feet_crs_are_metres() {
     // ST_DWithin stays in feet: 150 ft takes in the same nine.
     let q = format!("SELECT ?w WHERE {{ ?g geo:asWKT ?w FILTER(st:ST_DWithin(?w, {c}, 150)) }}");
     assert_eq!(check(&e, &q, true), 9);
+    // The nearest of these to a CRS84 point (#525): no geometry in CRS84, so the first radius
+    // is measured in EPSG:2263's tree, in feet turned into metres. Off the grid, so no two
+    // are at the same distance.
+    let QueryResults::Solutions(mut s) = e
+        .query(&format!(
+            "{PREFIXES}SELECT ?p WHERE {{ BIND(geof:transform(\"{ny} POINT(986030 201011)\"^^geo:wktLiteral, <http://www.opengis.net/def/crs/OGC/1.3/CRS84>) AS ?p) }}"
+        ))
+        .unwrap()
+    else {
+        panic!()
+    };
+    let p = s.next().unwrap().unwrap().get("p").unwrap().to_string();
+    let q = format!(
+        "SELECT ?w WHERE {{ ?g geo:asWKT ?w }} ORDER BY (geof:distance(?w, {p}, uom:metre)) LIMIT 5"
+    );
+    assert_eq!(check(&e, &q, true), 5);
 }
 
 #[test]
