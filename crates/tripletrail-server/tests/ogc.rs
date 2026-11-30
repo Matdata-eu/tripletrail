@@ -4273,3 +4273,66 @@ fn items_carry_the_facets_as_labels_unless_asked_for_properties() {
     let (_, _, one) = get(&format!("{items}/{id}?f=json"));
     assert_eq!(one["properties"]["name"], "Köln Hbf", "{one}");
 }
+
+/// Paging the items of a box with `offset` returns every feature in it once, as paging
+/// without a box does (#592): the pages of a box keep one order from request to request.
+#[test]
+fn pages_of_a_box_return_every_feature_once() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    let n = 3000;
+    for i in 0..n {
+        let (x, y) = (f64::from(i % 60) * 0.1, f64::from(i / 60) * 0.1);
+        ttl.push_str(&format!(
+            "ex:t{i} a ex:Track ; ex:name \"T{i}\" ;\n\
+             geo:hasGeometry [ geo:asWKT \"LINESTRING({x} {y}, {} {})\"^^geo:wktLiteral ] .\n",
+            x + 0.05,
+            y + 0.05
+        ));
+    }
+    // A few tracks have a second geometry.
+    for i in (0..n).step_by(97) {
+        ttl.push_str(&format!(
+            "ex:t{i} geo:hasGeometry [ geo:asWKT \"POINT(1 1)\"^^geo:wktLiteral ] .\n"
+        ));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine);
+    let items = format!("{base}/kg/ogc/collections/Track/items");
+    let all = |query: &str| {
+        let (mut ids, mut offset) = (Vec::new(), 0);
+        loop {
+            let (status, _, page) = get(&format!("{items}?limit=250&offset={offset}{query}"));
+            assert_eq!(status, 200, "{page}");
+            let features = page["features"].as_array().unwrap();
+            ids.extend(features.iter().map(|f| f["id"].to_string()));
+            if features.len() < 250 {
+                return ids;
+            }
+            offset += 250;
+        }
+    };
+    for query in [
+        "",
+        "&bbox=-1,-1,7,6",
+        "&bbox=0.5,0.5,4,3",
+        "&bbox=-1,-1,7,6&name=T7",
+    ] {
+        let ids = all(query);
+        let distinct: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "{query}: a feature came twice");
+        // The same pages again: the same order.
+        assert_eq!(all(query), ids, "{query}: another order the second time");
+        if !query.is_empty() {
+            let mut sorted = ids.clone();
+            sorted.sort();
+            assert_eq!(sorted, ids, "{query}: not in the order of the IRIs");
+        }
+        if query.is_empty() || query == "&bbox=-1,-1,7,6" {
+            assert_eq!(ids.len(), n as usize, "{query}");
+        }
+    }
+}

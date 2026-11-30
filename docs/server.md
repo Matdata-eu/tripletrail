@@ -3640,6 +3640,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   next to the reading of its geometries and properties, within 2 s (or the dataset's
   timeout, if shorter). A count that takes longer is left out of the page, as OGC API
   Features allows.
+- **Paging.** `limit` and `offset` page the items. A filtered page (`bbox`, properties,
+  `datetime`, `area`, `filter`) is in the order of the features' IRIs, so paging with `offset`
+  gives each matching feature once (#592). A page without filters keeps the store's order,
+  which is the same from page to page.
 - **`/{ds}/ogc/api`** is an OpenAPI 3.0 definition with a path per collection, and
   `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
   and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,
