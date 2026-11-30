@@ -903,6 +903,8 @@ pub(crate) fn raise_format(
     fs::create_dir_all(&target)?;
     convert(&from_dir, &target)?;
     write_format_number(&target, to)?;
+    // What `convert` wrote is on disk before `CURRENT` names it.
+    sync_tree(&target)?;
     File::create(&log)?.sync_all()?;
     let tmp = dir.join("CURRENT.tmp");
     {
@@ -993,6 +995,19 @@ pub(crate) fn lock(dir: &Path, exclusive: bool) -> Result<Option<File>, StoreErr
         Err(fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Unsupported => Ok(None),
         Err(fs::TryLockError::Error(e)) => Err(e.into()),
     }
+}
+
+/// Syncs every file under `dir`, and the directories that hold them.
+fn sync_tree(dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            sync_tree(&entry.path())?;
+        } else {
+            File::open(entry.path())?.sync_all()?;
+        }
+    }
+    sync_dir(dir)
 }
 
 fn sync_dir(dir: &Path) -> io::Result<()> {

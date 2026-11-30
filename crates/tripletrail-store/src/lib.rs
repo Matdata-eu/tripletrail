@@ -43,7 +43,9 @@ pub use dataset::{Dataset, DatasetError, QuadIter, RowView};
 pub use dict::KindUsage;
 pub use labels::BlankNodes;
 pub use persist::{LogEntry, STORE_FORMAT, Version};
-pub use upgrade::{FORMAT_STEPS, FileVersion, FormatStep, PlannedStep, StoreInfo, bytes_text};
+pub use upgrade::{
+    FORMAT_STEPS, FileVersion, FormatStep, PlannedStep, StepKind, StoreInfo, bytes_text,
+};
 
 /// Where a store's write-ahead log stands (see [`Store::log_position`]).
 #[derive(Debug, Clone, PartialEq, Eq)]

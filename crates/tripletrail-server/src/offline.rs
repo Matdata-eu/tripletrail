@@ -529,30 +529,7 @@ pub(crate) fn store_info(location: &Path, dataset: &str, json: bool) -> Result<(
     let dir = store_dir(location, dataset)?;
     let info = tripletrail::store::Store::store_info(&dir).map_err(|e| store_error(dataset, e))?;
     if json {
-        use tripletrail::store::Version;
-        let out = serde_json::json!({
-            "dataset": dataset,
-            "format": info.format,
-            "buildFormat": info.build_format,
-            "checkpoint": info.generation,
-            "logBytes": info.log_bytes,
-            "upToDate": info.up_to_date(),
-            "files": info.files.iter().map(|f| serde_json::json!({
-                "name": f.name,
-                "tag": f.tag,
-                "bytes": f.bytes,
-                "version": match f.version {
-                    Version::Current => "current",
-                    Version::Older => "older",
-                    Version::Newer => "newer",
-                    Version::None => "none",
-                },
-            })).collect::<Vec<_>>(),
-            "steps": info.steps.iter().map(|s| serde_json::json!({
-                "what": s.what,
-                "bytes": s.bytes,
-            })).collect::<Vec<_>>(),
-        });
+        let out = tripletrail_server::store_info_json(dataset, &info);
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
         print!("{}", store_info_text(dataset, &info));
