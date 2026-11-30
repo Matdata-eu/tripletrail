@@ -618,6 +618,76 @@ fn a_tile_of_a_large_class_and_a_small_one_holds_both() {
 }
 
 #[test]
+fn a_tile_shows_the_first_instance_a_write_adds_to_a_class() {
+    // A class with no instance is left out of a tile's query (#558); the first instance an
+    // HTTP write adds shows up on the next tile.
+    let dir = tripletrail_testdir::tempdir("ogc-first-instance");
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+               @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+               ex:s1 a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(4.35 50.85)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.set_union_default_graph(true);
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let shapes = |method: &str, path: &str| {
+        ureq::request(method, &format!("{base}/$/datasets/kg/shapes{path}"))
+            .set("Authorization", "Bearer t")
+    };
+    // Depots share the stations' geometry path, so one query reads both.
+    shapes("POST", "/customise").call().unwrap();
+    shapes("PUT", "/files/depots.ttl")
+        .send_string(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             <urn:my:depots> a sh:NodeShape ; sh:targetClass <http://example.com/Depot> ;\n\
+               tts:key \"depots\" ; sh:name \"Depots\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] .\n",
+        )
+        .unwrap();
+    let world = format!("{base}/kg/tiles/all/0/0/0.mvt");
+    let before = tile(&world).1;
+    assert!(holds(&before, "http://example.com/s1"));
+    assert!(!holds(&before, "http://example.com/d1"));
+    // The first depot, in the same place, written over HTTP into a named graph.
+    ureq::post(&format!("{base}/kg/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(
+            "PREFIX ex: <http://example.com/> PREFIX geo: <http://www.opengis.net/ont/geosparql#> \
+             INSERT DATA { GRAPH ex:g { ex:d1 a ex:Depot ; geo:hasGeometry [ \
+             geo:asWKT \"POINT(4.36 50.86)\"^^geo:wktLiteral ] } }",
+        )
+        .unwrap();
+    // The world tile again, and a tile not asked before (not from the tile cache).
+    for url in [world.clone(), format!("{base}/kg/tiles/all/10/524/343.mvt")] {
+        let mut shown = false;
+        for _ in 0..500 {
+            let (status, body) = tile(&url);
+            assert_eq!(status, 200);
+            if holds(&body, "http://example.com/d1") {
+                assert!(holds(&body, "http://example.com/s1"));
+                shown = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(shown, "{url}");
+    }
+}
+
+#[test]
 fn vector_tiles_from_the_shapes() {
     let ttl = "@prefix ex: <http://example.com/> .\n\
                @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
