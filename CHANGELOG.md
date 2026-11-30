@@ -9,6 +9,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Changed
 
+- Uncached map tiles are read faster where a tile's collections share a geometry path, and when a collection is coloured (#558). A tile leaves out the classes that have no instance at all, reads classes of up to 100,000 instances first, and reads larger ones from the tile's window. On RINF's eight countries with RINF Atlas's shapes (31 collections, 4 cores), 9 tiles of `all` at z9 take 0.70 s instead of 2.4 s around Paris, 0.55 s instead of 0.67 s around Frankfurt, 0.40 s instead of 0.53 s around Brussels and 1.1 s instead of 2.3 s around Zurich. At z12 with running tracks coloured by speed, they take 0.35 s instead of 1.2 s around Paris, 0.25 s instead of 0.63 s around Brussels and 0.38 s instead of 0.88 s around Zurich. The tiles are byte for byte the same.
 - The REST API, GraphQL and the search builder (and so the Records page) read a dataset's records through the map's and the OGC API's one membership pattern (#534). Under `tts:mostSpecificOnly` (#448) they leave out the instances of a more specific class's dataset as the OGC API does, in lists, single records (a `404` there), writes' checks, searches and name lookups. Without the setting their answers are unchanged. See [the guide](docs/guide/10-maps-and-apis.md#file-a-feature-under-its-most-specific-class) and [the REST API](docs/server.md#rest-api-json-ld).
 
 ### Fixed
