@@ -24,6 +24,7 @@ versions may change the store format and the API; the release notes say how to u
 - A collection's facet index is built once when a measured facets request (`measure=length`)
   and the warm-up, or several such requests, find none at the same time: the others wait for that
   build instead of reading every feature again each (#628).
+- A server reachable from other machines with both `--update-token` and `--admin-token` warned "no authentication" about DNS rebinding, right after noting that only reads are public (#579). It now says "reads need no authentication". With `--open` and no token the warning is as before.
 
 ## 0.3.1 - 2026-11-30
 
