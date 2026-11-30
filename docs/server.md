@@ -412,9 +412,11 @@ from before the file, is format 1 too, and gets the file the next time it opens 
 The format goes up only when an older TripleTrail would misread the files or the write-ahead log
 of a newer one.
 
-- **Newer TripleTrail, older store:** it opens as it is. Files of older versions are read, and
-  a checkpoint writes in the current version the files it changes; the others stay as they
-  are. Nothing to do. `tripletrail store upgrade` rewrites them all (see below).
+- **Newer TripleTrail, older store:** it opens as it is. Files of older versions are read. A
+  checkpoint writes the files it changes and links the others as they are; the new terms of a
+  write go into a new dictionary piece in the version of the store's dictionary (a store of
+  0.1.0 keeps dictionary format 3). Nothing to do: every version a release has written so far is
+  one this build still writes. `tripletrail store upgrade` rewrites every file (see below).
 - **Older TripleTrail, newer store:** refused before anything is read, replayed or cut, in both
   modes, with `… is in format 2, written by a newer TripleTrail: this one (0.x) reads up to
   format 1. Open it with a newer tripletrail (it was not changed)`. A single store file of a newer
