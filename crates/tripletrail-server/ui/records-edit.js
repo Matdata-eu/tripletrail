@@ -1,5 +1,5 @@
 // Records' edit mode (#82): one record in a form, created, changed or deleted through the REST
-// API's writes, which check it against the dataset's own shapes. records.js opens it with
+// API's writes, which check it against the dataset's own shapes and flag what breaks them. records.js opens it with
 // TripleTrailRecordEdit.open(ctx) for a class whose `/search/classes` entry is `writable`.
 //
 // - The form has a field per writable key of the class (its `writable` keys in the REST API's
@@ -7,7 +7,9 @@
 //   editor, a reference a picker by label (`/search/labels`), text with a language a row per
 //   language. Other keys are shown, read-only.
 // - Each change is checked at once by the server (`?dry=true`), and the problems it names are
-//   shown at their fields; required keys are marked from the shapes (`required`).
+//   shown at their fields; required keys are marked from the shapes (`required`). What breaks
+//   the shapes (the dry run's `violations`) is a warning: the record is saved all the same.
+//   What cannot be written at all (a 422) is an error, and Save refuses.
 // - Saving sends the keys that changed (`PATCH`, or `POST` for a new record) with the record's
 //   `ETag` in `If-Match`; when someone changed the record since, a dialog shows their values
 //   against these, to keep these or take theirs.
@@ -68,10 +70,11 @@
     return out;
   }
 
-  /** The problems of a 422 (`application/problem+json`) by key; those of no key under "". */
+  /** The problems of a 422 (`application/problem+json`, `errors`) or of a dry run
+   *  (`violations`) by key; those of no key under "". */
   function problemsByKey(problem) {
     const out = {};
-    for (const e of (problem && problem.errors) || []) {
+    for (const e of (problem && (problem.errors || problem.violations)) || []) {
       const k = e.key || "";
       (out[k] ||= []).push(e.message || e.constraint || "Not allowed");
     }
@@ -111,7 +114,7 @@
     let json = null;
     try { json = JSON.parse(text); } catch (e) { /* text */ }
     if (r.status === 401) ui.openToken("Writing records needs a token that may write.");
-    return { status: r.status, etag: r.headers.get("ETag"), json, text: text.trim() };
+    return { status: r.status, etag: r.headers.get("ETag"), flagged: Number(r.headers.get("TripleTrail-Violations")) || 0, json, text: text.trim() };
   }
 
   /**
@@ -166,6 +169,7 @@
     let checking = null;
     let checkedFor = null;
     let answered = {}; // the server's last problems, by key
+    let warned = false; // they are the shapes' violations, which do not stop a save
     const unpicked = new Map(); // a reference box whose text names no record: its id → key
     const redraw = []; // each field's draw
     /** Asks the server whether the record as edited would be written (`?dry=true`). */
@@ -178,27 +182,30 @@
         ? await call("PATCH", api + "/" + enc(ctx.iri) + "?dry=true", body, etag ? { "If-Match": etag } : {})
         : await call("POST", api + "?dry=true", body);
       if (text !== checkedFor) return;
-      show(r.status === 422 ? problemsByKey(r.json) : {});
+      const flagged = r.status === 200 ? problemsByKey({ violations: (r.json && r.json.violations) || [] }) : {};
+      if (r.status === 422) show(problemsByKey(r.json), false);
+      else show(flagged, true);
       status.textContent = unpicked.size ? "Pick the records marked below."
+        : r.status === 200 && Object.keys(flagged).length ? "Can be saved, but breaks the shapes as marked below."
         : r.status === 200 ? (Object.keys(body).length ? "Ready to save." : "No changes.")
         : r.status === 422 ? "Fix the fields marked below."
         : r.status === 412 ? "Someone changed the record since you opened it."
         : r.text || "Cannot be saved: " + r.status;
     }
     const later = () => { clearTimeout(checking); checking = setTimeout(check, 400); };
-    function show(server) {
-      if (server) answered = server;
+    function show(server, warn) {
+      if (server) { answered = server; warned = !!warn; }
+      // Each message with whether it is a warning (a shape's violation) or an error.
       const byKey = {};
-      for (const [k, list] of Object.entries(answered)) byKey[k] = list.slice();
-      for (const k of new Set(unpicked.values())) (byKey[k] ||= []).unshift("Pick a record from the list, or give an IRI.");
-      for (const [k, node] of Object.entries(problems)) {
-        const list = byKey[k] || [];
-        node.replaceChildren(...list.map((m) => el("span", {}, m)));
+      for (const [k, list] of Object.entries(answered)) byKey[k] = list.map((m) => [m, warned]);
+      for (const k of new Set(unpicked.values())) (byKey[k] ||= []).unshift(["Pick a record from the list, or give an IRI.", false]);
+      const draw = (node, list) => {
+        node.replaceChildren(...list.map(([m, w]) => el("span", w ? { class: "warn" } : {}, m)));
         node.hidden = !list.length;
-      }
-      const loose = Object.entries(byKey).filter(([k]) => !(k in problems)).flatMap(([k, list]) => list.map((m) => (k ? k + ": " : "") + m));
-      problems[""].replaceChildren(...loose.map((m) => el("span", {}, m)));
-      problems[""].hidden = !loose.length;
+        node.classList.toggle("warn", list.length > 0 && list.every(([, w]) => w));
+      };
+      for (const [k, node] of Object.entries(problems)) if (k) draw(node, byKey[k] || []);
+      draw(problems[""], Object.entries(byKey).filter(([k]) => !(k in problems) || !k).flatMap(([k, list]) => list.map(([m, w]) => [(k ? k + ": " : "") + m, w])));
     }
 
     /** The control for one value of field `f` at `i`. */
@@ -307,11 +314,13 @@
           ? await call("PATCH", api + "/" + enc(ctx.iri), body, etag ? { "If-Match": etag } : {})
           : await call("POST", api, body);
         if (r.status === 200 || r.status === 201) {
-          ui.toast(ctx.iri ? "Saved" : "Created", "ok");
+          const done = ctx.iri ? "Saved" : "Created";
+          if (r.flagged) ui.toast(done + ", but it breaks the shapes in " + (r.flagged === 1 ? "one place" : r.flagged + " places") + ".", "warn");
+          else ui.toast(done, "ok");
           ctx.saved((r.json && r.json.id) || ctx.iri);
           return;
         }
-        if (r.status === 422) { show(problemsByKey(r.json)); status.textContent = "Not saved: fix the fields marked below."; return; }
+        if (r.status === 422) { show(problemsByKey(r.json), false); status.textContent = "Not saved: fix the fields marked below."; return; }
         if (r.status === 412) again = await conflict(body);
         else status.textContent = "Not saved: " + (r.text || r.status);
       } finally { save.disabled = false; }
