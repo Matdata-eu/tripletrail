@@ -3435,7 +3435,11 @@ reader's shapes, and a limited caller sees only what it can read.
   `?dry=true` on the REST API's writes and saved with `If-Match`. The `count` is what a
   search of the class without conditions finds (#577): its instances in the graphs a query
   reads, the default graph or, with `--union-default-graph`, every graph; so the Records page's
-  list, its grid and the OGC API's `numberMatched` agree. It is counted once per data version.
+  list, its grid and the OGC API's `numberMatched` agree. It is counted once per data version,
+  in the background, one class after another and each for at most 60 s; the map's warm-up
+  counts them, and after a write the first request waits up to a second for the new counts. A
+  class not counted yet shows its last count, else the profile's `tts:instances`, which counts
+  every graph; so does a class whose count fails or runs out of time.
   SHACL's own classes (`sh:NodeShape` and the like) are left out, and the Records page opens
   on the first class with records.
 - `GET /{ds}/search/results?m=…` runs a search, given as JSON:

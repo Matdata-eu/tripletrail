@@ -438,6 +438,14 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
         out.failed
             .extend(crate::ogc::count_features(state, entry, timeout));
     }
+    // The search's class counts, the Records page's and the search builder's (#577).
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    if !left.is_zero() {
+        let timeout = limit.map_or(left, |t| t.min(left));
+        if let Err(e) = crate::rest::search::count_classes(state, entry, timeout) {
+            out.failed.push(format!("class counts: {e}"));
+        }
+    }
     // Then each named graph's facets, as `graph=` asks for them (#478), when the dataset has
     // few graphs: kept as the unfiltered counts are, until the next write. Counting them on
     // request took 4 to 9 s for the 31 collections of one of RINF's countries.

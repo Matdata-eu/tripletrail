@@ -10,6 +10,8 @@ use crate::admin::Entry;
 use crate::{HttpError, Params, Reply, State, View};
 use serde_json::json;
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tripletrail::oxigraph::model::NamedNode;
 use tripletrail::shapes::Reader;
@@ -128,7 +130,7 @@ pub(crate) fn classes(
     writable: bool,
 ) -> Result<Reply, HttpError> {
     let sets = sets_for(state, entry, view, Reader::Search)?;
-    let counts = counts(state, entry, view, &sets);
+    let counts = counts(state, entry, view, &sets, COUNT_WAIT);
     // Where a record is written (#82): the REST API's dataset of the same class.
     let rest = if writable {
         Some(super::sets(state, entry, view)?)
@@ -217,57 +219,152 @@ pub(crate) fn classes(
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 
-type CountCache = HashMap<(u64, Option<u64>), (crate::ogc::DataVersion, Vec<Option<u64>>)>;
+/// A fill of the counts for one data version: each class's count once it is made.
+#[derive(Default)]
+struct Counting {
+    by_class: std::sync::Mutex<HashMap<NamedNode, u64>>,
+    done: AtomicBool,
+    /// Set when a newer data version starts its own fill: this one stops.
+    stale: AtomicBool,
+}
+
+impl Counting {
+    fn get(&self, class: &NamedNode) -> Option<u64> {
+        self.by_class
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(class)
+            .copied()
+    }
+}
+
+/// The fill for the data version, and the last finished fill of an older one.
+type CountCache = HashMap<
+    (u64, Option<u64>),
+    (
+        crate::ogc::DataVersion,
+        Arc<Counting>,
+        Option<Arc<Counting>>,
+    ),
+>;
 /// The records of each class per (dataset, grants' fingerprint), with the data version they
 /// were counted for.
 static COUNTS: std::sync::Mutex<Option<CountCache>> = std::sync::Mutex::new(None);
 /// Sets of grants whose counts are kept, over all datasets.
 const COUNTS_KEPT: usize = 64;
+/// How long a request waits for counts being made before it answers with what it has.
+const COUNT_WAIT: Duration = Duration::from_secs(1);
+/// The longest one class's count may take; past it the class keeps the profile's number.
+const COUNT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The number of records of each of `sets`, as the search's results count them (#577): in the
 /// graphs a query reads (the default graph, or all of them where it is the union), where the
-/// profile's `tts:instances` counts every graph. A count that fails is the profile's.
-fn counts(state: &State, entry: &Entry, view: &View, sets: &[ApiSet]) -> Vec<Option<u64>> {
-    use tripletrail::oxigraph::model::Term;
-    let version = crate::ogc::data_version(state, entry);
+/// profile's `tts:instances` counts every graph.
+///
+/// The first request for a data version starts counting on a thread, one class after another
+/// (each for at most [`COUNT_TIMEOUT`]), and waits up to `wait` for it: a small dataset has
+/// its counts at once, a large one on a later request (the map warm-up makes them, see
+/// [`count_classes`]). Requests that come while it counts share that one fill. A class not
+/// counted yet has the count of the last finished fill, else the profile's; one whose count
+/// fails or times out has the profile's. Without a data version (a store with no generation)
+/// every count is the profile's.
+fn counts(
+    state: &State,
+    entry: &Entry,
+    view: &View,
+    sets: &[ApiSet],
+    wait: Duration,
+) -> Vec<Option<u64>> {
+    let Some(version) = crate::ogc::data_version(state, entry) else {
+        return sets.iter().map(|s| s.instances).collect();
+    };
     let key = (entry.id, view.fingerprint());
-    if let Some(version) = version
-        && let Some((at, counts)) = COUNTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|c| c.get(&key))
-        && *at == version
-        && counts.len() == sets.len()
-    {
-        return counts.clone();
-    }
-    let counts: Vec<Option<u64>> = sets
-        .iter()
-        .map(|s| {
-            let query = format!(
-                "SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ {} }}",
-                s.members("?s")
-            );
-            match crate::ogc::run(entry, &query, None, view)
-                .ok()
-                .and_then(|rows| rows.into_iter().next())
-                .and_then(|r| r.into_iter().next().flatten())
-            {
-                Some(Term::Literal(l)) => l.value().parse().ok(),
-                _ => s.instances,
-            }
-        })
-        .collect();
-    if let Some(version) = version {
+    let (counting, previous, started) = {
         let mut cache = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
         let cache = cache.get_or_insert_with(HashMap::new);
-        if cache.len() >= COUNTS_KEPT {
-            cache.clear();
+        match cache.get(&key) {
+            Some((at, counting, previous)) if *at == version => {
+                (Arc::clone(counting), previous.clone(), false)
+            }
+            old => {
+                let previous = old.and_then(|(_, old, previous)| {
+                    old.stale.store(true, Ordering::Release);
+                    if old.done.load(Ordering::Acquire) {
+                        Some(Arc::clone(old))
+                    } else {
+                        previous.clone()
+                    }
+                });
+                if cache.len() >= COUNTS_KEPT && !cache.contains_key(&key) {
+                    cache.clear();
+                }
+                let counting = Arc::new(Counting::default());
+                cache.insert(key, (version, Arc::clone(&counting), previous.clone()));
+                (counting, previous, true)
+            }
         }
-        cache.insert(key, (version, counts.clone()));
+    };
+    if started {
+        let engine = entry.engine.clone();
+        let filling = Arc::clone(&counting);
+        let view = view.clone();
+        let queries: Vec<(NamedNode, String)> = sets
+            .iter()
+            .filter(|s| !s.class.as_str().starts_with(SH))
+            .map(|s| {
+                (
+                    s.class.clone(),
+                    format!(
+                        "SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE {{ {} }}",
+                        s.members("?s")
+                    ),
+                )
+            })
+            .collect();
+        std::thread::spawn(move || {
+            use tripletrail::oxigraph::model::Term;
+            for (class, query) in queries {
+                if filling.stale.load(Ordering::Acquire) {
+                    return;
+                }
+                let (engine, _deadline) = crate::with_deadline(&engine, Some(COUNT_TIMEOUT));
+                if let Some(Term::Literal(l)) = crate::ogc::rows_of(&engine, &query, &view)
+                    .ok()
+                    .and_then(|rows| rows.into_iter().next())
+                    .and_then(|r| r.into_iter().next().flatten())
+                    && let Ok(n) = l.value().parse()
+                {
+                    filling
+                        .by_class
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(class, n);
+                }
+            }
+            filling.done.store(true, Ordering::Release);
+        });
     }
-    counts
+    let until = std::time::Instant::now() + wait;
+    while !counting.done.load(Ordering::Acquire) && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    sets.iter()
+        .map(|s| {
+            counting
+                .get(&s.class)
+                .or_else(|| previous.as_ref().and_then(|p| p.get(&s.class)))
+                .or(s.instances)
+        })
+        .collect()
+}
+
+/// Counts the records of each class for the search's class list (#577), as the map warm-up
+/// does once the dataset is open: waits for the counts until `timeout`.
+pub(crate) fn count_classes(state: &State, entry: &Entry, timeout: Duration) -> Result<(), String> {
+    let view = View::default();
+    let sets = sets_for(state, entry, &view, Reader::Search).map_err(|e| e.1)?;
+    counts(state, entry, &view, &sets, timeout);
+    Ok(())
 }
 
 /// How the builder offers a property, and the class id a reference points to.
