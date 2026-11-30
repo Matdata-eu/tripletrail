@@ -3023,26 +3023,29 @@ fn group_tiles(
     classes.dedup();
     let limit = MAX_FEATURES * classes.len();
     // Classes without an instance are left out of the query, and with none left there is
-    // nothing to read (#558).
+    // nothing to read (#558). On a store that cannot say when its data changed, nothing is
+    // counted and every class is read from the window.
     let sizes = class_sizes(entry, &classes, timeout)?;
-    let instances: u64 = sizes.iter().sum();
     let values: Vec<String> = classes
         .iter()
-        .zip(&sizes)
-        .filter(|(_, n)| **n > 0)
-        .map(|(c, _)| c.to_string())
+        .enumerate()
+        .filter(|(i, _)| sizes.as_ref().is_none_or(|n| n[*i] > 0))
+        .map(|(_, c)| c.to_string())
         .collect();
+    let class_first = sizes
+        .as_ref()
+        .is_some_and(|n| n.iter().sum::<u64>() <= CLASS_FIRST_BELOW);
     let ways = group[0].geometry.near(entry, view, "?f", &window);
     let intersects = format!("FILTER(<{GEOF}sfIntersects>(?w, \"{window}\"^^<{WKT}>))");
     let rows = if values.is_empty() {
         Vec::new()
     } else {
         let pattern = ways.ranked("?f", "?w", &intersects, "?r");
-        // Few instances: the classes first, and each instance's geometry
-        // checked against the window. Else the window first, so the spatial index picks the
-        // candidates, and the classes a check on each: read first, RINF's 289,000 running
-        // tracks took 0.9 s of a z12 tile whose window holds 200 of them (#558).
-        let query = if instances <= CLASS_FIRST_BELOW {
+        // Few instances: the classes first, and each instance's geometry checked against the
+        // window. Else the window first, so the spatial index picks the candidates, and the
+        // classes a check on each: read first, RINF's 289,000 running tracks took 0.9 s of a
+        // z12 tile whose window holds 200 of them (#558).
+        let query = if class_first {
             let classes_first = if values.len() == 1 {
                 format!("?f a {0} . BIND({0} AS ?c)", values[0])
             } else {
@@ -3053,10 +3056,14 @@ fn group_tiles(
                 limit + 1
             )
         } else {
+            // Uncounted (a store without a generation), one class is checked as before.
+            let check = if sizes.is_none() && values.len() == 1 {
+                format!("?f a {0} . BIND({0} AS ?c)", values[0])
+            } else {
+                format!("?f a ?c . FILTER(?c IN ({}))", values.join(", "))
+            };
             format!(
-                "SELECT ?c ?f ?w ?r WHERE {{ {pattern} ?f a ?c . FILTER(?c IN ({})){filter} }} \
-                 LIMIT {}",
-                values.join(", "),
+                "SELECT ?c ?f ?w ?r WHERE {{ {pattern} {check}{filter} }} LIMIT {}",
                 limit + 1
             )
         };
@@ -3294,24 +3301,27 @@ static CLASS_SIZES: LazyLock<Mutex<ClassSizes>> = LazyLock::new(|| Mutex::new(Ha
 /// Class sizes kept at most.
 const CLASS_SIZES_KEPT: usize = 10_000;
 
-/// The instances of each of `classes` in the whole dataset, whoever asks: the counts only
-/// choose how a tile is read, and a class with no instance at all has none for any caller.
+/// The instances of each of `classes` in the whole dataset, in its default graph and in every
+/// named graph (an instance in both counts twice), whoever asks: the counts only choose how a
+/// tile is read, and a class with no instance anywhere has none for any caller, whatever graphs
+/// the caller may read or the request names. `None` on a store without a generation to keep
+/// them by.
 fn class_sizes(
     entry: &Entry,
     classes: &[&NamedNode],
     timeout: Option<Duration>,
-) -> Result<Vec<u64>, HttpError> {
+) -> Result<Option<Vec<u64>>, HttpError> {
     let generation = match entry.engine.store() {
-        tripletrail::store::Dataset::TripleTrail(store) => Some(store.generation()),
-        _ => None,
+        tripletrail::store::Dataset::TripleTrail(store) => store.generation(),
+        _ => return Ok(None),
     };
-    let key = |c: &NamedNode| generation.map(|g| (entry.id, g, c.clone()));
+    let key = |c: &NamedNode| (entry.id, generation, c.clone());
     let mut known: HashMap<&NamedNode, u64> = HashMap::new();
     {
         let kept = CLASS_SIZES.lock().unwrap_or_else(|e| e.into_inner());
         for c in classes {
-            if let Some(n) = key(c).and_then(|k| kept.get(&k).copied()) {
-                known.insert(c, n);
+            if let Some(n) = kept.get(&key(c)) {
+                known.insert(c, *n);
             }
         }
     }
@@ -3320,36 +3330,34 @@ fn class_sizes(
         .copied()
         .filter(|c| !known.contains_key(c))
         .collect();
-    if missing.is_empty() {
-        return Ok(classes.iter().map(|c| known[c]).collect());
-    }
-    let names: Vec<String> = missing.iter().map(|c| c.to_string()).collect();
-    let query = format!(
-        "SELECT ?c (COUNT(?f) AS ?n) WHERE {{ VALUES ?c {{ {} }} ?f a ?c }} GROUP BY ?c",
-        names.join(" ")
-    );
-    let everything = View {
-        graphs: None,
-        rows: None,
-    };
-    let mut counted: HashMap<NamedNode, u64> = HashMap::new();
-    for row in run(entry, &query, timeout, &everything)? {
-        if let (Some(Term::NamedNode(c)), Some(Term::Literal(n))) = (&row[0], &row[1]) {
-            counted.insert(c.clone(), n.value().parse().unwrap_or(u64::MAX));
+    if !missing.is_empty() {
+        let names: Vec<String> = missing.iter().map(|c| c.to_string()).collect();
+        let query = format!(
+            "SELECT ?c (COUNT(?f) AS ?n) WHERE {{ VALUES ?c {{ {} }} \
+             {{ ?f a ?c }} UNION {{ GRAPH ?g {{ ?f a ?c }} }} }} GROUP BY ?c",
+            names.join(" ")
+        );
+        let everything = View {
+            graphs: None,
+            rows: None,
+        };
+        let mut counted: HashMap<NamedNode, u64> = HashMap::new();
+        for row in run(entry, &query, timeout, &everything)? {
+            if let (Some(Term::NamedNode(c)), Some(Term::Literal(n))) = (&row[0], &row[1]) {
+                counted.insert(c.clone(), n.value().parse().unwrap_or(u64::MAX));
+            }
+        }
+        let mut kept = CLASS_SIZES.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.len() + missing.len() > CLASS_SIZES_KEPT {
+            kept.clear();
+        }
+        for c in missing {
+            let n = counted.get(c).copied().unwrap_or(0);
+            kept.insert(key(c), n);
+            known.insert(c, n);
         }
     }
-    let mut kept = CLASS_SIZES.lock().unwrap_or_else(|e| e.into_inner());
-    if kept.len() + missing.len() > CLASS_SIZES_KEPT {
-        kept.clear();
-    }
-    for c in missing {
-        let n = counted.get(c).copied().unwrap_or(0);
-        if let Some(k) = key(c) {
-            kept.insert(k, n);
-        }
-        known.insert(c, n);
-    }
-    Ok(classes.iter().map(|c| known[c]).collect())
+    Ok(Some(classes.iter().map(|c| known[c]).collect()))
 }
 
 /// Bits of a feature's number: two features of a class of a million share one about once
