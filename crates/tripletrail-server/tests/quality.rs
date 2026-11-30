@@ -122,3 +122,98 @@ fn a_stored_report_is_a_facet_of_every_class() {
         "{items}"
     );
 }
+
+#[test]
+fn several_reports_count_together() {
+    // One report per validated graph, as RINF Atlas keeps one per infrastructure manager
+    // (#562): the facet reads them all, without a graph that combines them.
+    let dir = tripletrail_testdir::tempdir("quality-several");
+    let trig = "@prefix ex: <http://example.com/> .\n\
+                @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+                <urn:im:a> {\n\
+                  ex:s1 a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(1 1)\"^^geo:wktLiteral ] .\n\
+                  ex:s2 a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(2 2)\"^^geo:wktLiteral ] .\n\
+                }\n\
+                <urn:im:b> {\n\
+                  ex:s3 a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(3 3)\"^^geo:wktLiteral ] .\n\
+                  ex:s4 a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(4 4)\"^^geo:wktLiteral ] .\n\
+                }\n\
+                <urn:quality:a> {\n\
+                  [] a sh:ValidationReport ; sh:conforms false ;\n\
+                    sh:result [ sh:focusNode ex:s1 ; sh:resultSeverity sh:Violation ] .\n\
+                }\n\
+                <urn:quality:b> {\n\
+                  [] a sh:ValidationReport ; sh:conforms false ;\n\
+                    sh:result [ sh:focusNode ex:s3 ; sh:resultSeverity sh:Warning ] ,\n\
+                      [ sh:focusNode ex:s4 ; sh:resultSeverity sh:Info ] .\n\
+                }\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::TriG, trig.as_bytes()).unwrap();
+    engine.set_union_default_graph(true);
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let counts = || -> Vec<(String, u64)> {
+        let facets = get(&format!("{base}/kg/tiles/facets/Station"));
+        let quality = facets["facets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == "quality")
+            .cloned()
+            .unwrap_or_else(|| panic!("{facets}"));
+        let mut out: Vec<(String, u64)> = quality["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                (
+                    v["value"].as_str().unwrap().to_owned(),
+                    v["count"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let set = |reports: &str| {
+        ureq::put(&format!("{base}/$/datasets/kg/shapes/files/_set.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(&format!(
+                "@prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+                 <urn:my:set> a tts:ShapeSet ; tts:qualityReport {reports} .\n"
+            ))
+            .unwrap();
+    };
+    set("<urn:quality:a>, <urn:quality:b>");
+    let all = [
+        ("info".to_owned(), 1),
+        ("ok".to_owned(), 1),
+        ("violation".to_owned(), 1),
+        ("warning".to_owned(), 1),
+    ];
+    assert_eq!(counts(), all);
+    let violating = get(&format!("{base}/kg/tiles/facets/Station?quality=warning"));
+    assert_eq!(violating["features"], 1, "{violating}");
+    // One report, as before.
+    set("<urn:quality:b>");
+    assert_eq!(
+        counts(),
+        [
+            ("info".to_owned(), 1),
+            ("ok".to_owned(), 2),
+            ("warning".to_owned(), 1)
+        ]
+    );
+}
