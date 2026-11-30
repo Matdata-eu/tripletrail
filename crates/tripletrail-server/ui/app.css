@@ -68,12 +68,25 @@ h3 { font-size: 13px; font-weight: 600; margin: 16px 0 6px; }
 .site-footer a { color: var(--muted); }
 :root:has(.site-footer) { --footer-h: 30px; }
 [data-theme=dark] .logo-dark { display: block; }
-/* Tabs that do not fit scroll sideways, at every width, rather than run under the search box or
-   widen the page (#365). The box takes the free room, so the fade at its end covers a tab only
-   when the tabs overflow. */
-.tabs { display: flex; flex: 1 1 auto; gap: 2px; height: 100%; min-width: 0; overflow-x: auto; scrollbar-width: none;
-  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); }
-.tabs::-webkit-scrollbar { display: none; }
+/* Tabs that do not fit go into a More menu at the end of the row (#549), so none runs under the
+   search box or hides behind it. Narrow screens (760 px and less) put the tabs on a row of their
+   own that scrolls sideways instead. */
+.tabs { display: flex; flex: 0 1 auto; gap: 2px; height: 100%; min-width: 0; overflow: hidden; }
+.tabs a.in-more { display: none; }
+.tabs-more { position: relative; flex: none; height: 100%; display: flex; margin-left: -6px; }
+.tabs-more[hidden] { display: none; }
+.tabs-more-btn { display: flex; align-items: center; gap: 4px; height: 100%; padding: 0 12px; border: 0; border-bottom: 2px solid transparent;
+  background: none; color: var(--muted); font: inherit; white-space: nowrap; cursor: pointer; }
+.tabs-more-btn:hover, .tabs-more-btn[aria-expanded=true] { color: var(--text); }
+.tabs-more-btn.current { color: var(--text); border-bottom-color: #fff; font-weight: 500; }
+.tabs-more-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.tabs-more-list { position: absolute; top: calc(100% + 4px); left: 0; min-width: 200px; display: flex; flex-direction: column; padding: 4px; z-index: 40;
+  background: #fff; color: #1c2633; border: 1px solid #dfe5ec; border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 18%); }
+.tabs-more-list[hidden] { display: none; }
+[data-theme=dark] .tabs-more-list { background: #161d25; color: #e6edf3; border-color: #2a3440; }
+.tabs-more-list a { padding: 7px 10px; border-radius: 6px; color: inherit; text-decoration: none; white-space: nowrap; }
+.tabs-more-list a:hover, .tabs-more-list a:focus-visible { background: rgb(5 99 187 / 12%); outline: none; }
+.tabs-more-list a[aria-current=page] { font-weight: 600; box-shadow: inset 3px 0 0 var(--signal); }
 .tabs a { display: flex; align-items: center; white-space: nowrap; padding: 0 12px; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; }
 .tabs a:hover { color: var(--text); }
 .tabs a[aria-current=page] { color: var(--text); border-bottom-color: #fff; font-weight: 500; }
@@ -399,7 +412,10 @@ progress { width: 100%; height: 6px; accent-color: var(--brand-fill); margin-top
 
 @media (max-width: 760px) {
   .topbar { height: auto; flex-wrap: wrap; gap: 8px; padding: 8px 12px; position: static; }
-  .tabs { order: 3; width: 100%; height: 36px; overflow-x: auto; }
+  .tabs { order: 3; width: 100%; height: 36px; overflow-x: auto; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tabs a.in-more { display: flex; }
+  .tabs-more { display: none; }
   main { padding: 12px; }
   .ds-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid .path { max-width: 160px; }

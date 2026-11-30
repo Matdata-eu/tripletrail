@@ -7,21 +7,62 @@
 #   .github/board.sh all                               every item, closed too
 #   .github/board.sh 42                                one item of the repository this checkout is
 #   .github/board.sh tripletrail-demo#3                an item of another repository
+#   .github/board.sh Matdata-eu/tripletrail-demo#3     the same, with the owner
 #   .github/board.sh 42 'Worker=Builder 1; Status=In progress'
 #   .github/board.sh 42 'Worker='                      clears Worker
 #
 # The workflow runs in Matdata-eu/tripletrail-enterprise by default: it is
 # private, so its logs may show items of private repositories. -R owner/repo
 # (or BOARD_REPO) runs it elsewhere; a public repository shows only public
-# items. Needs gh, signed in with a token that may run workflows. Exits non-zero when the run fails.
+# items. Needs gh, signed in with a token that may run workflows.
+#
+# One call at a time per agent, and never several in parallel: every agent's
+# gh and the workflow's token count against GitHub's hourly API limits, and
+# runs wait in one runner's queue anyway. A call waits for its run with few
+# requests (one every 15 to 60 s, about 15 for a run that waits 10 minutes in
+# the queue) and gives up after BOARD_WAIT seconds (2700 by default). It does
+# not start a run when fewer than BOARD_MIN_REQUESTS (500 by default) of gh's
+# hourly API requests are left, and says when they come back (exit 3).
+#
+# Field and option names are those of the board; a value that is not an option
+# is refused with the valid options. -h or --help prints this text. Arguments
+# that are not one of the forms above are refused here, without starting a run.
+# Exits 0 when every change was made, 1 when the run failed or did not end in
+# time, 2 on input that was refused (here or by the workflow), 3 when the API
+# limit is too low to start a run.
 set -euo pipefail
 
+usage() { sed -n '2,/^set -euo/{/^set -euo/d; s/^# \{0,1\}//; p}' "$0"; }
+refuse() {
+  echo "board.sh: $1 (board.sh --help shows the forms)" >&2
+  exit 2
+}
+
 repo=${BOARD_REPO:-Matdata-eu/tripletrail-enterprise}
-if [[ ${1:-} == -R ]]; then
-  repo=$2
-  shift 2
-fi
+case ${1:-} in
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  -R)
+    [[ $# -ge 2 && $2 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || refuse "-R needs owner/repo"
+    repo=$2
+    shift 2
+    ;;
+esac
+[[ $# -le 2 ]] || refuse "too many arguments: $*"
 item=${1:-}
+# "", all, 42, #42, repo#42 or owner/repo#42, as the workflow takes them.
+[[ $item == '' || ${item,,} == all || $item =~ ^((([A-Za-z0-9_.-]+/)?[A-Za-z0-9_.-]+)?#)?[0-9]+$ ]] ||
+  refuse "\"$item\" is not an item (a number, repo#number or all)"
+set_fields=${2:-}
+if [[ -n $set_fields ]]; then
+  [[ $item != '' && ${item,,} != all ]] || refuse "fields can only be set on one item"
+  IFS=';' read -ra changes <<<"$set_fields"
+  for change in "${changes[@]}"; do
+    [[ -z ${change//[[:space:]]/} || $change == *=* ]] || refuse "\"${change# }\" is not Field=Value"
+  done
+fi
 # A bare number means an item of this checkout's repository.
 if [[ $item =~ ^[0-9]+$ ]] && url=$(git -C "$(dirname "$0")" remote get-url origin 2>/dev/null); then
   item="$(sed -E 's#\.git$##; s#^.*/##' <<<"$url")#$item"
@@ -29,29 +70,51 @@ fi
 set_fields=${2:-}
 request="$(date +%s)-$RANDOM$RANDOM"
 
-branch=$(gh api "repos/$repo" --jq .default_branch)
+# Below BOARD_MIN_REQUESTS of the hour's API requests, start nothing: a run that then fails on
+# the limit emails the token's owner, and the polls below would use up what is left
+# (Matdata-eu/tripletrail-enterprise#89). Reading the limit does not count against it.
+read -r left reset < <(gh api rate_limit --jq '.resources.core | "\(.remaining) \(.reset)"')
+if ((left < ${BOARD_MIN_REQUESTS:-500})); then
+  echo "board.sh: only $left GitHub API requests left this hour; nothing started." \
+    "They come back at $(date -d "@$reset" '+%H:%M %Z' 2>/dev/null || echo "$reset (epoch)")." >&2
+  exit 3
+fi
+
+# BOARD_REF runs the workflow of another branch, to try a change to it.
+branch=${BOARD_REF:-$(gh api "repos/$repo" --jq .default_branch)}
 gh api -X POST "repos/$repo/actions/workflows/board.yml/dispatches" \
   -f ref="$branch" -f "inputs[item]=$item" -f "inputs[set]=$set_fields" \
   -f "inputs[request]=$request" >/dev/null
 
+# Waits with few requests: a run can sit in the runner's queue for many minutes, and a poll
+# every 2 s used up the hour's requests of every agent at once (#89).
+until=$((SECONDS + ${BOARD_WAIT:-2700}))
 run=
-for _ in $(seq 60); do
+for wait in 3 5 10 10 15 15 20 30 30 30; do
+  sleep "$wait"
   run=$(gh api "repos/$repo/actions/workflows/board.yml/runs?event=workflow_dispatch&per_page=30" \
     --jq ".workflow_runs[] | select(.display_title | endswith(\"[$request]\")) | .id" | head -n1)
   [[ -n $run ]] && break
-  sleep 2
 done
 if [[ -z $run ]]; then
   echo "board.sh: the run did not show up in $repo" >&2
   exit 1
 fi
 
-# The run can show completed a moment before its conclusion is filled in.
+# The run can show completed a moment before its conclusion is filled in. Its first check
+# comes soon, as most runs start at once and end in seconds; then less and less often.
 conclusion=
-for _ in $(seq 300); do
+wait=10
+while :; do
+  sleep "$wait"
   conclusion=$(gh api "repos/$repo/actions/runs/$run" --jq 'if .status == "completed" then .conclusion // "" else "" end')
   [[ -n $conclusion ]] && break
-  sleep 2
+  if ((SECONDS >= until)); then
+    echo "board.sh: run still waiting after ${BOARD_WAIT:-2700} s: https://github.com/$repo/actions/runs/$run" \
+      "(it goes on; read the item again later instead of starting another run)" >&2
+    exit 1
+  fi
+  wait=$((wait < 60 ? wait + 10 : 60))
 done
 
 log=$(for job in $(gh api "repos/$repo/actions/runs/$run/jobs" --jq '.jobs[].id'); do
@@ -64,4 +127,8 @@ sed -n '/^----- board result -----$/,/^----- end -----$/{//!p}' <<<"$log"
 if [[ $conclusion != success ]]; then
   echo "board.sh: run $conclusion: https://github.com/$repo/actions/runs/$run" >&2
   exit 1
+fi
+if grep -q '^board rejected: ' <<<"$log"; then
+  echo "board.sh: not everything was done: https://github.com/$repo/actions/runs/$run" >&2
+  exit 2
 fi

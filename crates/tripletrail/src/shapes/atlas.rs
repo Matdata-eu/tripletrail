@@ -90,7 +90,9 @@ pub fn from_atlas(shapes: &Graph, hidden_from: &[Reader]) -> (Graph, Vec<String>
         atlas("view"),
     );
     let is_true = |node: NamedOrBlankNodeRef<'_>, p: &NamedNode| matches!(shapes.object_for_subject_predicate(node, p), Some(TermRef::Literal(l)) if l.value() == "true");
-    let nodes = node_shapes(shapes);
+    // By IRI: a graph gives them in the order of its own term ids (#560).
+    let mut nodes = node_shapes(shapes);
+    nodes.sort_by_key(ToString::to_string);
     // The facets of the shared shapes, added to every node shape.
     let shared_facets: Vec<NamedOrBlankNode> = nodes
         .iter()
@@ -190,7 +192,8 @@ pub fn from_atlas(shapes: &Graph, hidden_from: &[Reader]) -> (Graph, Vec<String>
             .into_iter()
             .map(|path| Way { before: None, path })
             .collect();
-        for from in shapes.objects_for_subject_predicate(node_ref, &atlas("geometryFrom")) {
+        let links = shapes.objects_for_subject_predicate(node_ref, &atlas("geometryFrom"));
+        for from in by_text(shapes, links) {
             for g in &all_geometries {
                 geometries.push(Way {
                     before: Some(from.into_owned()),
@@ -202,15 +205,18 @@ pub fn from_atlas(shapes: &Graph, hidden_from: &[Reader]) -> (Graph, Vec<String>
         // none (#259): behind the link and one more link of the set per round.
         let rounds: Vec<Vec<Way>> = (2..=ROUNDS)
             .map(|round| {
-                shapes
-                    .objects_for_subject_predicate(node_ref, &chain(round))
-                    .flat_map(|before| {
-                        all_geometries.iter().map(move |g| Way {
-                            before: Some(before.into_owned()),
-                            path: g.clone(),
-                        })
+                by_text(
+                    shapes,
+                    shapes.objects_for_subject_predicate(node_ref, &chain(round)),
+                )
+                .into_iter()
+                .flat_map(|before| {
+                    all_geometries.iter().map(move |g| Way {
+                        before: Some(before.into_owned()),
+                        path: g.clone(),
                     })
-                    .collect()
+                })
+                .collect()
             })
             .collect();
         // RINF Atlas rolls the facets of a section's tracks up to the section (its `ROLLUP`):
@@ -739,12 +745,15 @@ fn with_chains(shapes: &Graph) -> Graph {
     // Every link of the set, an alternative path as its branches, each once.
     let mut links: Vec<Term> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
-    for t in shapes.triples_for_predicate(&from) {
-        let branches = match as_subject(t.object)
+    for link in by_text(
+        shapes,
+        shapes.triples_for_predicate(&from).map(|t| t.object),
+    ) {
+        let branches = match as_subject(link)
             .and_then(|p| shapes.object_for_subject_predicate(p, &alternative))
         {
             Some(list) => list_items(shapes, list),
-            None => vec![t.object],
+            None => vec![link],
         };
         for b in branches {
             let text = render(shapes, b);
@@ -808,7 +817,8 @@ fn one_path(shapes: &Graph, out: &mut Graph, ways: Vec<Way>) -> Option<Term> {
 fn geometry_paths(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> Vec<Term> {
     let alternative = sh("alternativePath");
     let mut paths = Vec::new();
-    for path in shapes.objects_for_subject_predicate(node, &atlas("geometryPath")) {
+    let own = shapes.objects_for_subject_predicate(node, &atlas("geometryPath"));
+    for path in by_text(shapes, own) {
         match as_subject(path).and_then(|p| shapes.object_for_subject_predicate(p, &alternative)) {
             Some(branches) => paths.extend(
                 list_items(shapes, branches)
@@ -891,6 +901,14 @@ fn render(shapes: &Graph, term: TermRef<'_>) -> String {
         }
         other => other.to_string(),
     }
+}
+
+/// The values of a property in the order of their text ([`render`]): a graph gives them in
+/// the order of their blank nodes' labels, which differ on each run (#560).
+fn by_text<'a>(shapes: &Graph, terms: impl Iterator<Item = TermRef<'a>>) -> Vec<TermRef<'a>> {
+    let mut terms: Vec<(String, TermRef<'a>)> = terms.map(|t| (render(shapes, t), t)).collect();
+    terms.sort_by(|a, b| a.0.cmp(&b.0));
+    terms.into_iter().map(|(_, t)| t).collect()
 }
 
 /// A term of `shapes` written into `out`: blank nodes (paths, lists) as new copies, so that
@@ -1061,6 +1079,46 @@ ex:op a sh:NodeShape ; atlas:key "op" ; sh:targetClass era:OperationalPoint ;
         ));
         // Only the classes RINF Atlas rolls up.
         assert!(!ask(&set, "ex:op tts:rollsUpTo ?u"));
+    }
+
+    #[test]
+    fn the_same_shapes_write_the_same_files() {
+        // Blank nodes get other labels on each parse, and a graph gives the values of a
+        // property in the order of their labels: the lists built from them (the links of
+        // `sh:alternativePath`s, the rounds) must not follow it (#560).
+        let shapes = format!(
+            "{SHAPES}{}",
+            r##"
+ex:rt a sh:NodeShape ; atlas:key "running-track" ; sh:targetClass era:RunningTrack ;
+  atlas:geometryPath ( gsp:hasGeometry gsp:asWKT ) , [ sh:inversePath era:track ] ;
+  atlas:geometryFrom [ sh:alternativePath ( era:isPartOf [ sh:inversePath era:hasPart ] ) ] .
+ex:habd a sh:NodeShape ; atlas:key "habd" ; sh:targetClass era:HABD ;
+  atlas:geometryFrom [ sh:inversePath era:tracksideHabd ] , [ sh:inversePath era:trackside ] .
+ex:sig a sh:NodeShape ; atlas:key "signal" ; sh:targetClass era:Signal ;
+  atlas:geometryFrom [ sh:inversePath era:signal ] , era:atTrack , [ sh:inversePath era:aSignal ] .
+"##
+        );
+        let files = || {
+            let mut graph = Graph::new();
+            let parser = RdfParser::from_format(RdfFormat::Turtle).rename_blank_nodes();
+            for quad in parser.for_slice(shapes.as_bytes()) {
+                graph.insert(&oxigraph::model::Triple::from(quad.unwrap()));
+            }
+            let (set, _) = from_atlas(&graph, &[]);
+            super::super::files_of(&set)
+                .into_iter()
+                .map(|f| format!("{}\n{}", f.name, f.text))
+                .collect::<Vec<_>>()
+        };
+        let first = files();
+        assert!(first.iter().any(|f| f.contains("tracksideHabd")));
+        for _ in 0..20 {
+            let again = files();
+            assert_eq!(again.len(), first.len());
+            for (a, b) in again.iter().zip(&first) {
+                assert!(a == b, "{a}\n----- differs from -----\n{b}");
+            }
+        }
     }
 
     #[test]

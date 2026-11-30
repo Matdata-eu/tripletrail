@@ -286,8 +286,8 @@ impl Inner {
 /// What one commit changed (see [`Store::touched_between`]).
 struct Touched {
     generation: u64,
-    resources: Vec<u64>,
-    predicates: Vec<u64>,
+    /// The subject, predicate and object of each quad it added or removed, sorted, once.
+    triples: Vec<[u64; 3]>,
 }
 
 /// Commits larger than this are not kept for [`Store::touched_between`].
@@ -882,16 +882,13 @@ impl Store {
     fn note_touched(&self, generation: u64, pending: &[([u64; 4], bool)]) {
         let mut touched = self.inner.touched.lock_unpoisoned();
         if pending.len() <= TOUCHED_QUADS {
-            let mut resources: Vec<u64> = pending.iter().flat_map(|(q, _)| [q[0], q[2]]).collect();
-            resources.sort_unstable();
-            resources.dedup();
-            let mut predicates: Vec<u64> = pending.iter().map(|(q, _)| q[1]).collect();
-            predicates.sort_unstable();
-            predicates.dedup();
+            let mut triples: Vec<[u64; 3]> =
+                pending.iter().map(|(q, _)| [q[0], q[1], q[2]]).collect();
+            triples.sort_unstable();
+            triples.dedup();
             touched.push_back(Touched {
                 generation,
-                resources,
-                predicates,
+                triples,
             });
         }
         while touched.len() > TOUCHED_COMMITS {
@@ -909,12 +906,32 @@ impl Store {
     }
 
     fn touched_between_inner(inner: &Inner, from: u64, to: u64) -> Option<(Vec<u64>, Vec<u64>)> {
+        let triples = Self::changed_between_inner(inner, from, to)?;
+        let mut resources: Vec<u64> = triples.iter().flat_map(|t| [t[0], t[2]]).collect();
+        resources.sort_unstable();
+        resources.dedup();
+        let mut predicates: Vec<u64> = triples.iter().map(|t| t[1]).collect();
+        predicates.sort_unstable();
+        predicates.dedup();
+        Some((resources, predicates))
+    }
+
+    /// The subject, predicate and object of each quad that the commits after generation
+    /// `from`, up to and with `to`, added or removed, sorted and once each, whatever its
+    /// graph: `None` when that is not known (see [`Store::touched_between`]). It tells which
+    /// quads changed where `touched_between` tells only which terms, so that work derived
+    /// from the data can follow a changed quad from the node it hangs off (#508).
+    pub fn changed_between(&self, from: u64, to: u64) -> Option<Vec<[u64; 3]>> {
+        Self::changed_between_inner(&self.inner, from, to)
+    }
+
+    fn changed_between_inner(inner: &Inner, from: u64, to: u64) -> Option<Vec<[u64; 3]>> {
         if to <= from {
             return (to == from).then(Default::default);
         }
         let touched = inner.touched.lock_unpoisoned();
         let mut next = from + 1;
-        let (mut resources, mut predicates) = (Vec::new(), Vec::new());
+        let mut triples = Vec::new();
         for t in touched.iter() {
             if t.generation < next {
                 continue;
@@ -922,14 +939,13 @@ impl Store {
             if t.generation != next {
                 return None;
             }
-            resources.extend_from_slice(&t.resources);
-            predicates.extend_from_slice(&t.predicates);
+            triples.extend_from_slice(&t.triples);
             if next == to {
-                resources.sort_unstable();
-                resources.dedup();
-                predicates.sort_unstable();
-                predicates.dedup();
-                return Some((resources, predicates));
+                if from + 1 < to {
+                    triples.sort_unstable();
+                    triples.dedup();
+                }
+                return Some(triples);
             }
             next += 1;
         }

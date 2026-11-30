@@ -192,6 +192,9 @@ static STRICT_CRS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// Makes the GeoSPARQL functions (`geof:`) on two geometries in different CRSs an error, as
 /// the PostGIS-style ones (`st:`) always are, instead of computing in the first one's CRS
 /// (#525). For the whole process: `tripletrail serve --strict-crs`.
+///
+/// It is one switch for every engine in the process (Python's too): set it once, before the
+/// first query. A per-engine setting is #564.
 pub fn set_strict_crs(strict: bool) {
     STRICT_CRS.store(strict, std::sync::atomic::Ordering::Relaxed);
 }

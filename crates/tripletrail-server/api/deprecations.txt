@@ -1,0 +1,3 @@
+# Public API lines removed after a deprecation (#553), one per line:
+#   <line as it was in surface.txt><TAB>deprecated in <release>
+# See docs/compatibility.md.

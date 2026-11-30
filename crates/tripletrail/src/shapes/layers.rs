@@ -128,27 +128,41 @@ fn is_true(term: TermRef<'_>) -> bool {
 pub const QUALITY_KEY: &str = "quality";
 
 /// `all` with a data-quality facet on each node shape, when a higher set names the named
-/// graph that holds a stored SHACL validation report with `tts:qualityReport` (#92): key
-/// [`QUALITY_KEY`], computed on the map (`tts:select`) as the worst severity of the report's
+/// graph that holds a stored SHACL validation report with `tts:qualityReport` (#92), or
+/// several, one per validated graph for instance, which count together (#562): key
+/// [`QUALITY_KEY`], computed on the map (`tts:select`) as the worst severity of the reports'
 /// results about the feature, `violation`, `warning` or `info`, else `ok`. Its counts, filters
 /// and colours work as any facet's, and its key is the same on every collection, so a map of
 /// several shares it. A node shape that has a facet of that key keeps its own.
 pub fn add_quality(all: &Graph, uppers: &[&Graph]) -> Graph {
     let report = tts("qualityReport");
-    let graph = uppers
+    // Every report graph named, one per validated graph for instance (#562), in order.
+    let mut graphs: Vec<NamedNode> = uppers
         .iter()
         .flat_map(|g| g.triples_for_predicate(&report))
-        .find_map(|t| match t.object {
+        .filter_map(|t| match t.object {
             TermRef::NamedNode(n) => Some(n.into_owned()),
             _ => None,
-        });
-    let Some(graph) = graph else {
-        return all.clone();
+        })
+        .collect();
+    graphs.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    graphs.dedup();
+    // One graph is named in the test; several are the values of a variable.
+    let (values, graph) = match graphs.as_slice() {
+        [] => return all.clone(),
+        [one] => (String::new(), one.to_string()),
+        several => {
+            let names: Vec<String> = several.iter().map(ToString::to_string).collect();
+            (
+                format!("VALUES ?report {{ {} }} ", names.join(" ")),
+                "?report".to_owned(),
+            )
+        }
     };
     let shacl = "http://www.w3.org/ns/shacl#";
     let exists = |severity: &str| {
         format!(
-            "EXISTS {{ GRAPH {graph} {{ ?r <{shacl}focusNode> $this ; <{shacl}resultSeverity> <{shacl}{severity}> }} }}"
+            "EXISTS {{ {values}GRAPH {graph} {{ ?r <{shacl}focusNode> $this ; <{shacl}resultSeverity> <{shacl}{severity}> }} }}"
         )
     };
     let select = format!(
