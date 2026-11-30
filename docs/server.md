@@ -3763,7 +3763,7 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   5.4 MB (RINF Atlas: 3.8 s and 5.4 MB).
 - Collections that read their geometry through the same path are fetched with one query
   (the spatial index is asked once per tile), and those queries run on up to four threads.
-- Tiles are kept in memory, 256 MiB at most over all datasets (least recently used out first,
+- Tiles are kept in memory, 256 MiB at most per dataset (least recently used out first,
   #595; a layer tile over 4 MiB is not kept), with each gzipped answer as it was sent, so a
   repeat gzipped request is a lookup too. They are kept per store generation and version of
   the dataset's shapes: the

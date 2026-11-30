@@ -61,6 +61,7 @@ pub mod lift;
 mod lift_out;
 mod limits;
 mod linked_data;
+mod map_state;
 mod mcp;
 mod memory;
 mod metrics;
@@ -719,7 +720,7 @@ impl Handle {
         }
         // One warm-up of a dataset at a time (#476): while a request's background warm-up
         // runs, this one waits for a later call, which finds the counts made already.
-        let _slot = tiles::warm_slot(entry.id)?;
+        let _slot = tiles::warm_slot(&entry)?;
         // The version is read before the warm-up: a write during it is warmed at a later call.
         warmed.made = Some(now);
         self.warm_ranks(name);
