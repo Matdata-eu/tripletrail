@@ -4352,34 +4352,28 @@ pub(crate) fn drawn_in_tile(
     let rows = if values.is_empty() {
         Vec::new()
     } else {
-        let pattern = ways.ranked("?f", "?w", &intersects, "?r");
-        // Else the features named or the window first, so the spatial index picks the
-        // candidates, and the classes a check on each: read first, RINF's 289,000 running
-        // tracks took 0.9 s of a z12 tile whose window holds 200 of them (#558).
-        let query = if class_first {
-            let classes_first = if values.len() == 1 {
-                format!("?f a {0} . BIND({0} AS ?c)", values[0])
-            } else {
-                format!("VALUES ?c {{ {} }} ?f a ?c .", values.join(" "))
-            };
-            format!(
-                "SELECT ?c ?f ?w ?r WHERE {{ {classes_first} {pattern}{filter} }} LIMIT {}",
-                limit + 1
-            )
+        // Few instances: the classes first (#558). Else the features named or the window
+        // first, so the spatial index picks the candidates, and the classes a check on each:
+        // read first, RINF's 289,000 running tracks took 0.9 s of a z12 tile whose window
+        // holds 200 of them (#558). One class of few instances, or uncounted (a store without
+        // a generation), is bound: `FILTER(?c IN (…))` took 0.69 s instead of 0.09 s on 435
+        // hot axle box detectors near Paris at z9. A large one is a filter.
+        let check = if class_first && values.len() > 1 {
+            format!("VALUES ?c {{ {} }} ?f a ?c .", values.join(" "))
+        } else if few && values.len() == 1 {
+            format!("?f a {0} . BIND({0} AS ?c)", values[0])
         } else {
-            // One class of few instances, or uncounted (a store without a generation), is
-            // bound: `FILTER(?c IN (…))` took 0.69 s instead of 0.09 s on 435 hot axle box
-            // detectors near Paris at z9. A large one is a filter, or the class is read whole.
-            let check = if few && values.len() == 1 {
-                format!("?f a {0} . BIND({0} AS ?c)", values[0])
-            } else {
-                format!("?f a ?c . FILTER(?c IN ({}))", values.join(", "))
-            };
-            format!(
-                "SELECT ?c ?f ?w ?r WHERE {{ {only}{pattern} {check}{filter} }} LIMIT {}",
-                limit + 1
-            )
+            format!("?f a ?c . FILTER(?c IN ({}))", values.join(", "))
         };
+        // The classes inside each alternative of the geometry's path, beside its window: outside
+        // the alternatives' union, the union was read whole before the join, every geometry
+        // in the window of every class (#603: a z3 tile of RINF's sections of line read
+        // 378,000 rows for 44,000, in 3.4 s and 500 MB instead of 0.6 s and none).
+        let pattern = ways.ranked("?f", "?w", &format!("{intersects} {check}"), "?r");
+        let query = format!(
+            "SELECT ?c ?f ?w ?r WHERE {{ {only}{pattern}{filter} }} LIMIT {}",
+            limit + 1
+        );
         run(entry, &query, timeout, view)?
     };
     if rows.len() > limit {
