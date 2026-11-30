@@ -382,7 +382,8 @@ impl Index {
     /// and the length of theirs. None when the index does not hold the facet.
     pub(crate) fn measured(&self, key: &str, positions: &[u32]) -> Option<Measured> {
         let column = self.columns.get(key)?;
-        let mut by_id: HashMap<u32, (u64, f64)> = HashMap::new();
+        // By value id: a pass over the features without hashing.
+        let mut by_id: Vec<(u64, f64)> = vec![(0, 0.0); column.values.len()];
         let mut missing = (0, 0.0);
         for &f in positions {
             let length = self.lengths.get(f as usize).copied().unwrap_or(0.0);
@@ -391,7 +392,7 @@ impl Index {
             for &v in &column.ids[from..to] {
                 if column.values[v as usize].is_some() {
                     any = true;
-                    let at = by_id.entry(v).or_default();
+                    let at = &mut by_id[v as usize];
                     at.0 += 1;
                     at.1 += length;
                 }
@@ -404,7 +405,9 @@ impl Index {
         Some(Measured {
             values: by_id
                 .into_iter()
-                .filter_map(|(v, n)| Some((column.values[v as usize].clone()?, n)))
+                .enumerate()
+                .filter(|(_, n)| n.0 > 0)
+                .filter_map(|(v, n)| Some((column.values[v].clone()?, n)))
                 .collect(),
             missing,
         })

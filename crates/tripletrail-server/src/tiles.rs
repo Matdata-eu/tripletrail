@@ -2041,6 +2041,10 @@ fn indexed_facet(
     None
 }
 
+/// The index a facets answer was counted in, and the positions of the features its filters
+/// keep (#591).
+type Kept = (Arc<crate::facet_index::Index>, Vec<u32>);
+
 /// What `measure=` adds to the facets (#591).
 #[derive(Clone, Copy, PartialEq)]
 enum Measure {
@@ -2086,13 +2090,15 @@ fn facet_counts(
     warming: bool,
 ) -> Result<serde_json::Value, HttpError> {
     let measure = measure_of(params)?;
+    let mut used = None;
     let mut answer = counted_facets(
-        entry, collection, layers, params, timeout, view, version, stale_for, warming,
+        entry, collection, layers, params, timeout, view, version, stale_for, warming, &mut used,
     )?;
     if let Some(measure) = measure {
         measure_facets(
             &mut answer,
             measure,
+            used,
             entry,
             collection,
             layers,
@@ -2110,6 +2116,7 @@ fn facet_counts(
 fn measure_facets(
     answer: &mut serde_json::Value,
     measure: Measure,
+    used: Option<Kept>,
     entry: &Entry,
     collection: &Collection,
     layers: &[Collection],
@@ -2245,7 +2252,14 @@ fn measure_facets(
         out.retain(|&i| index.is_drawn(i));
         Ok(out)
     };
-    let kept_all = kept(&all)?;
+    // Those `counted_facets` found already, in the same index, are not looked up again.
+    let kept_all = match used {
+        Some((from, mut positions)) if Arc::ptr_eq(&from, &index) => {
+            positions.retain(|&i| index.is_drawn(i));
+            positions
+        }
+        _ => kept(&all)?,
+    };
     if lengths {
         answer["km"] = km(index.metres(&kept_all));
     }
@@ -2296,15 +2310,23 @@ fn measure_facets(
         out["missing"] = json!({ "count": measured.missing.0 });
         if lengths {
             out["missing"]["km"] = km(measured.missing.1);
-            // By the value's text, as the answer lists it.
-            let mut metres: HashMap<String, f64> = HashMap::new();
+            // By the value's text, as the answer lists it: only the values it lists.
+            let mut metres: HashMap<String, f64> = out
+                .get("values")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| Some((v["value"].as_str()?.to_owned(), 0.0)))
+                .collect();
             for (term, (_, m)) in &measured.values {
                 let text = match term {
                     Term::NamedNode(n) => n.as_str(),
                     Term::Literal(l) => l.value(),
                     _ => continue,
                 };
-                *metres.entry(text.to_owned()).or_default() += m;
+                if let Some(at) = metres.get_mut(text) {
+                    *at += m;
+                }
             }
             if let Some(values) = out.get_mut("values").and_then(|v| v.as_array_mut()) {
                 for v in values {
@@ -2337,6 +2359,7 @@ fn counted_facets(
     version: Option<crate::ogc::DataVersion>,
     stale_for: Option<crate::ogc::DataVersion>,
     warming: bool,
+    used: &mut Option<Kept>,
 ) -> Result<serde_json::Value, HttpError> {
     use serde_json::json;
     let members = collection.members("?f");
@@ -2609,6 +2632,10 @@ fn counted_facets(
             .zip(all_kept.as_ref())
             .map(|(index, kept)| index.positions(kept.iter().map(String::as_str)))
     });
+    // For `measure=` (#591): the features the filters keep, in the index they were found in.
+    if let (Some(index), Some(positions)) = (&index, &positions) {
+        *used = Some((Arc::clone(index), positions.clone()));
+    }
     let features = match &all_kept {
         _ if all.sparql.is_empty() => drawable,
         Some(kept) => kept.len() as u64,
