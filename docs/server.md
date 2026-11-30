@@ -459,7 +459,9 @@ the admin task), the dataset's current checkpoint and log are hard-linked into
 `pre-upgrade-<version>/` in its directory, `<version>` being the TripleTrail that upgrades it,
 with an `UPGRADE` file that says which checkpoint it holds and, once the upgrade is done, the
 checkpoint after it. Links take almost no disk until later checkpoints replace the files; where
-the file system has no hard links, the files are copied. `store info` shows the restore point
+the file system has no hard links, the files are copied, which takes as much disk again as the
+checkpoint and its log. A read replica's copy is upgraded as it opens too, and keeps following
+its leader. `store info` shows the restore point
 and the bytes only it holds (`restorePoint` in `--json` and `GET /$/datasets/{name}/upgrade`).
 There is one at most: the next upgrade replaces it, and
 `tripletrail store upgrade --finish --location DIR [--dataset ds]` removes it (also while a
@@ -467,8 +469,8 @@ server has the dataset open). An upgrade a crash stopped keeps its restore point
 the dataset as it was before that upgrade.
 
 `tripletrail store rollback --location DIR [--dataset ds] [--force]`, on a dataset no server has
-open, makes the restore point current again, so that the release that wrote it opens the
-dataset: its checkpoint, log and `FORMAT` come back, and every later checkpoint and log goes. It
+open, makes the restore point current again (and uses it up: a rollback runs once), so that the
+release that wrote it opens the dataset: its checkpoint, log and `FORMAT` come back, and every later checkpoint and log goes. It
 says what that drops: the transactions in the logs since the upgrade, and the checkpoints
 written since the upgrade's own (with whatever they folded in, bulk loads too); when that is
 anything, it refuses and changes nothing unless `--force`. The dataset starts a new timeline

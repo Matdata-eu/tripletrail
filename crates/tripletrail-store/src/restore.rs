@@ -272,6 +272,17 @@ pub(crate) fn mark_done(dir: &Path, upgraded: u64) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Notes in the restore point of the store in `dir`, whose upgrade a crash stopped and which
+/// is up to date now at generation `current`, that the upgrade is done. Its own checkpoint is
+/// at most the one after the restore point's: every later one (writes made while the store was
+/// opened as it is, a `load`) counts as written since the upgrade, for [`rollback`]'s check.
+pub(crate) fn mark_done_late(dir: &Path, current: u64) -> Result<(), StoreError> {
+    let Some(point) = restore_point(dir)? else {
+        return Ok(());
+    };
+    mark_done(dir, current.min(point.generation + 1))
+}
+
 /// Refuses a store whose rollback did not finish.
 pub(crate) fn check_no_rollback(dir: &Path) -> Result<(), StoreError> {
     if dir.join(ROLLBACK).exists() {
@@ -341,6 +352,9 @@ fn write_synced(path: &Path, text: &str) -> Result<(), StoreError> {
 pub(crate) fn rollback(dir: &Path, force: bool) -> Result<Rollback, StoreError> {
     let marker = dir.join(ROLLBACK);
     let resumed = marker.exists();
+    if resumed && restore_point(dir)?.is_none() {
+        return finish_without_restore_point(dir, &marker);
+    }
     let (point, drops) = plan(dir)?;
     if !resumed && drops.drops_writes() && !force {
         return Err(StoreError::Unsupported(format!(
@@ -380,8 +394,41 @@ pub(crate) fn rollback(dir: &Path, force: bool) -> Result<Rollback, StoreError> 
     }
     write_synced(&dir.join("CURRENT"), &format!("{g}\n"))?;
     persist::sync_dir(dir)?;
-    // Every later generation goes; the dropped writes start a new timeline, so that their
-    // logs never mix with those of the store from here on in an archive or on a follower.
+    // Every later generation goes, and the store starts a new timeline.
+    remove_other_generations(dir, g)?;
+    fs::remove_dir_all(&point.path)?;
+    fs::remove_file(&marker)?;
+    persist::sync_dir(dir)?;
+    Ok(drops)
+}
+
+/// A rollback a crash stopped after it removed the restore point: `CURRENT`, the checkpoint
+/// and the log of the generation in `ROLLBACK` are back already, so only the clean-up is left.
+fn finish_without_restore_point(dir: &Path, marker: &Path) -> Result<Rollback, StoreError> {
+    let g: u64 = fs::read_to_string(marker)?
+        .trim()
+        .parse()
+        .map_err(|_| StoreError::Corrupt(marker.display().to_string()))?;
+    if persist::current_generation(dir)? != g {
+        return Err(StoreError::Corrupt(marker.display().to_string()));
+    }
+    remove_other_generations(dir, g)?;
+    for old in restore_dirs(dir) {
+        fs::remove_dir_all(&old)?;
+    }
+    fs::remove_file(marker)?;
+    persist::sync_dir(dir)?;
+    Ok(Rollback {
+        generation: g,
+        transactions: 0,
+        checkpoints: 0,
+    })
+}
+
+/// Removes every checkpoint and log of `dir` but those of generation `g`, and the timeline:
+/// the dropped writes' logs never mix with those of the store from here on in an archive or
+/// on a follower.
+fn remove_other_generations(dir: &Path, g: u64) -> Result<(), StoreError> {
     for entry in fs::read_dir(dir)?.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -404,10 +451,7 @@ pub(crate) fn rollback(dir: &Path, force: bool) -> Result<Rollback, StoreError> 
     for file in [persist::TIMELINE_FILE, persist::RETIRED_FILE] {
         let _ = fs::remove_file(dir.join(file));
     }
-    fs::remove_dir_all(&point.path)?;
-    fs::remove_file(&marker)?;
-    persist::sync_dir(dir)?;
-    Ok(drops)
+    Ok(())
 }
 
 /// Removes the restore point of the store in `dir`; whether it had one.

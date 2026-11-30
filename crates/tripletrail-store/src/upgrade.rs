@@ -226,7 +226,7 @@ pub(crate) fn upgrade_with(
     let plan = info_with(dir, steps, target)?;
     if plan.up_to_date() {
         drop(lock);
-        restore::mark_done(dir, plan.generation)?;
+        restore::mark_done_late(dir, plan.generation)?;
         return Ok(plan);
     }
     // Before anything changes: the store as it is, for `store rollback` (#517).
@@ -324,7 +324,7 @@ pub(crate) fn before_open_with(dir: &Path, policy: UpgradePolicy) -> Result<(), 
         // An upgrade a crash stopped right after its last step.
         if restore::restore_point(dir)?.is_some_and(|p| p.upgraded.is_none()) {
             let _lock = persist::lock(dir, true)?;
-            restore::mark_done(dir, info.generation)?;
+            restore::mark_done_late(dir, info.generation)?;
         }
         return Ok(());
     }
@@ -855,6 +855,56 @@ mod tests {
         assert!(!dir.join("ROLLBACK").exists());
         assert_eq!(count(&dir), 11);
         assert_eq!(stats_tag(&dir), b"OXGSSTA1");
+    }
+
+    /// A rollback a crash stopped after it removed the restore point, before the marker: the
+    /// next one finishes the clean-up.
+    #[test]
+    fn a_rollback_stopped_after_its_restore_point_went_is_finished() {
+        let dir = tripletrail_testdir::tempdir("upgrade-rollback-crash-late");
+        store(&dir, 10);
+        let before = age_stats(&dir);
+        before_open_with(&dir, UpgradePolicy::Auto).unwrap();
+        Store::rollback(&dir, false).unwrap();
+        // As if it had stopped before removing the marker, with a later log still there.
+        fs::write(dir.join("ROLLBACK"), format!("{before}\n")).unwrap();
+        fs::write(persist::generation_paths(&dir, before + 1).1, "").unwrap();
+        assert!(Store::open(&dir).is_err());
+        let done = Store::rollback(&dir, false).unwrap();
+        assert_eq!(done.generation, before);
+        assert!(!dir.join("ROLLBACK").exists());
+        assert!(!persist::generation_paths(&dir, before + 1).1.exists());
+        assert_eq!(count(&dir), 11);
+        Store::open(&dir).unwrap();
+    }
+
+    /// An upgrade a crash stopped, then writes and checkpoints with the store opened as it is,
+    /// then an automatic open that marks the upgrade done: the rollback counts those writes.
+    #[test]
+    fn writes_after_a_stopped_upgrade_count_for_the_rollback() {
+        let dir = tripletrail_testdir::tempdir("upgrade-stopped-writes");
+        store(&dir, 10);
+        let before = age_stats(&dir);
+        {
+            let _lock = persist::lock(&dir, true).unwrap();
+            restore::take(&dir, before).unwrap();
+        }
+        let open = Store::open_as_is(&dir).unwrap();
+        open.insert(quad(80).as_ref()).unwrap();
+        open.checkpoint().unwrap();
+        open.insert(quad(81).as_ref()).unwrap();
+        open.insert(quad(82).as_ref()).unwrap();
+        open.checkpoint().unwrap();
+        drop(open);
+        assert_eq!(count(&dir), 14);
+        before_open_with(&dir, UpgradePolicy::Auto).unwrap();
+        let point = Store::restore_point(&dir).unwrap().unwrap();
+        assert_eq!(point.upgraded, Some(before + 1));
+        let (_, drops) = Store::rollback_plan(&dir).unwrap();
+        assert!(drops.drops_writes(), "{drops:?}");
+        let refused = Store::rollback(&dir, false).unwrap_err().to_string();
+        assert!(refused.contains("--force"), "{refused}");
+        assert_eq!(count(&dir), 14);
     }
 
     /// The next upgrade replaces the restore point; `finish_upgrade` removes it.

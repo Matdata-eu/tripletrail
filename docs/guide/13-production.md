@@ -827,7 +827,8 @@ changing nothing, unless you add `--force`. The dataset starts a new timeline, s
 of what was dropped never mix with its own in a `--wal-archive` or on a read replica: take a new
 store backup, and set up replicas again from it. Once the new release has run long enough,
 `tripletrail store upgrade --finish` removes the restore point and frees what only it holds
-(`store info` shows how much); the next upgrade replaces it too.
+(`store info` shows how much); the next upgrade replaces it too. A rollback uses the restore
+point up, so it cannot be run twice.
 
 Without a restore point (removed, or a dataset upgraded by a release before 0.4), go back to the
 backup of step 1. An older TripleTrail says why it refuses a store (here a copy marked as
