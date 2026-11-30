@@ -3,10 +3,10 @@ name: Helm chart
 # Lints and renders deploy/helm/tripletrail on pull requests that change it. Started by hand
 # (Actions tab), it also installs the chart on a kind cluster with the published image
 # (`main` by default) and runs `helm test`; with "publish" ticked it then pushes the chart to
-# oci://ghcr.io/matdata-eu/charts/tripletrail (version from Chart.yaml). With the repository
-# variable COSIGN_SIGN set to `true` it also signs the chart with cosign: off until the
-# repository is public (#150), because keyless signing writes the repository name, workflow,
-# ref and commit SHA to Sigstore's public transparency log, for good.
+# oci://ghcr.io/matdata-eu/charts/tripletrail (version from Chart.yaml) and signs it with
+# cosign, keyless (#552), unless the repository variable COSIGN_SIGN is `false`. Signing writes
+# the repository name, workflow, ref and commit SHA to Sigstore's public transparency log, for
+# good.
 #
 #
 #   helm install mg oci://ghcr.io/matdata-eu/charts/tripletrail --version <version>
@@ -134,7 +134,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-      # For cosign's keyless signing (only with COSIGN_SIGN).
+      # For cosign's keyless signing (unless COSIGN_SIGN is `false`).
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -144,7 +144,7 @@ jobs:
         with:
           version: v3.16.4
       - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
-        if: vars.COSIGN_SIGN == 'true'
+        if: vars.COSIGN_SIGN != 'false'
       - name: Package and push
         id: push
         env:
@@ -159,9 +159,8 @@ jobs:
           test -n "$digest"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "Pushed $(basename "$chart") as ghcr.io/matdata-eu/charts/tripletrail@$digest" >> "$GITHUB_STEP_SUMMARY"
-      # Off until the repository is public: see the top of this file.
       - name: Sign
-        if: vars.COSIGN_SIGN == 'true'
+        if: vars.COSIGN_SIGN != 'false'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DIGEST: ${{ steps.push.outputs.digest }}
