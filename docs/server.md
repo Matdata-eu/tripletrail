@@ -2561,7 +2561,9 @@ version.
   vectors that `tt:nearest` keeps), `rangeIndexes`, `resultCache`,
   `routingNetworks`, `unionCopies`, `stringRanks` (the order of the IRIs and strings that
   `MIN`, `MAX` and `ORDER BY` read) and `mapCaches` (the map's and the OGC API's collections,
-  tiles, facet counts and labels of the dataset, #392). A memory quota counts all of them;
+  tiles, facet counts and labels of the dataset, #392, and its facet index: each feature's
+  facet values, box and drawn geometry, with the grid that finds them in a window, #573,
+  #598). A memory quota counts all of them;
   over it, the indexes and caches the engine can build again are dropped, the map's caches
   stay. `/$/metrics` has `tripletrail_dataset_requests_running`,
   `tripletrail_dataset_requests_queued`, `tripletrail_dataset_requests_rejected_total`,
