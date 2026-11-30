@@ -3766,8 +3766,8 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
 `/{ds}/tiles/style.json` is a [MapLibre style](https://maplibre.org/maplibre-style-spec/) of the
 dataset, the one the web UI's Map page draws:
 
-- One vector source, `tripletrail`, of the `all` tiles (fetched up to zoom 18, deeper zooms
-  enlarge those), and the `--map-tiles` base map under it when the server has one, or a plain
+- One vector source, `tripletrail`, of the `all` tiles (fetched up to zoom 16, deeper zooms
+  enlarge those: a unit of a zoom 16 tile is 15 cm or less, half a pixel at zoom 18), and the `--map-tiles` base map under it when the server has one, or a plain
   background.
 - Three layers per collection, `{id}-fill`, `{id}-line` and `{id}-point`, filtered by geometry
   type, in the collection's `tts:color` (generated shapes give each class one; others take the

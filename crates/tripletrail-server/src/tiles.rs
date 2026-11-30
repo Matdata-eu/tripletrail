@@ -3629,9 +3629,11 @@ type FailedKey = (u64, Option<u64>, crate::ogc::DataVersion, String);
 static FAILED: LazyLock<Mutex<HashMap<FailedKey, HttpError>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Zoom past which a map overzooms the tiles of the deepest zoom it fetches: 4096 units over a
-/// tile at zoom 18 are under 4 cm.
-const STYLE_MAX_ZOOM: u32 = 18;
+/// Zoom past which a map overzooms the tiles of the deepest zoom it fetches (#595): 4096 units
+/// over a tile at zoom 16 are 15 cm or less, half a pixel when the map shows zoom 18. Tiles from
+/// zoom 14 are not simplified, so zoom 17 and 18 tiles drew the same shapes on a finer grid,
+/// and each was a level of uncached requests more while a user zoomed in.
+const STYLE_MAX_ZOOM: u32 = 16;
 /// Colours of collections without an `tts:color`, in turn.
 const PALETTE: [&str; 12] = [
     "#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd", "#8c564b", "#e377c2", "#17becf",

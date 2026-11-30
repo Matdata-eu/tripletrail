@@ -757,6 +757,8 @@ fn a_style_draws_each_collection_over_the_tiles() {
         style["sources"]["tripletrail"]["tiles"][0],
         format!("{base}/kg/tiles/all/{{z}}/{{x}}/{{y}}.mvt")
     );
+    // Fetched up to zoom 16, enlarged past it (#595).
+    assert_eq!(style["sources"]["tripletrail"]["maxzoom"], 16);
     // No base map unless the server names one: a plain background.
     assert!(style["sources"]["basemap"].is_null());
     assert_eq!(style["metadata"]["tripletrail:basemaps"], json!([]));
