@@ -130,6 +130,88 @@ const GEO_MAGIC3: &[u8; 8] = b"OXGSGEO3";
 /// Format 2 adds `square1` per group (#210); format 1 files are recomputed on first use.
 const STATS_MAGIC: &[u8; 8] = b"OXGSSTA2";
 const CHECKSUMS: &str = "checksums";
+
+/// How the version of a checkpoint file compares with what this build writes (#516).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Version {
+    /// A version this build writes.
+    Current,
+    /// An older version, which this build reads and `store upgrade` rewrites.
+    Older,
+    /// A version of a newer TripleTrail.
+    Newer,
+    /// A file without a version: a marker, the checksums, or one this build does not know.
+    None,
+}
+
+/// File tags: eight bytes each.
+type Tags = &'static [&'static [u8; 8]];
+
+/// The tags this build writes for the checkpoint file `name`, and the older ones it reads:
+/// `None` for a file without a tag.
+fn tags_of(name: &str) -> Option<(Tags, Tags)> {
+    let numbered = |stem: &str, ext: &str| {
+        name == format!("{stem}.{ext}")
+            || name
+                .strip_prefix(&format!("{stem}-"))
+                .and_then(|n| n.strip_suffix(&format!(".{ext}")))
+                .is_some_and(|n| n.parse::<usize>().is_ok())
+    };
+    if numbered("dict", "bin") {
+        Some((
+            &[
+                DICT_MAGIC,
+                DICT_MAGIC_PACKED,
+                DICT_MAGIC_IRIS,
+                DICT_MAGIC_IRIS_PACKED,
+            ],
+            &[DICT_MAGIC_V1, DICT_MAGIC_V2, DICT_MAGIC_COMPACT],
+        ))
+    } else if numbered("dict", "idx") {
+        Some((&[INDEX_MAGIC], &[]))
+    } else if numbered("geoms", "bin") {
+        Some((&[GEO_MAGIC3], &[GEO_MAGIC, GEO_MAGIC2]))
+    } else if name == NAMESPACES {
+        Some((&[NS_MAGIC], &[]))
+    } else if name == "stats.bin" {
+        Some((&[STATS_MAGIC], &[]))
+    } else if name.ends_with(".seg") {
+        Some((
+            &[SEG_MAGIC4, SEG_MAGIC5],
+            &[SEG_MAGIC, SEG_MAGIC2, SEG_MAGIC3],
+        ))
+    } else {
+        None
+    }
+}
+
+/// The version of the checkpoint file `name` that starts with `head`, against what this build
+/// writes: a tag of the same kind with a higher number is a newer TripleTrail's, with a lower
+/// one an older version (one this build may count again, as `OXGSSTA1`).
+pub(crate) fn version_of(name: &str, head: &[u8]) -> Version {
+    let Some((written, older)) = tags_of(name) else {
+        return Version::None;
+    };
+    if written.iter().any(|t| t.as_slice() == head) {
+        return Version::Current;
+    }
+    if older.iter().any(|t| t.as_slice() == head) {
+        return Version::Older;
+    }
+    let kind = &written[0][..7];
+    match head.split_last() {
+        Some((&digit, rest)) if rest == kind && digit.is_ascii_digit() => {
+            let newest = written.iter().map(|t| t[7]).max().unwrap_or(b'0');
+            if digit > newest {
+                Version::Newer
+            } else {
+                Version::Older
+            }
+        }
+        // Not a tag of its kind: damaged, and refused when the store is read.
+        _ => Version::None,
+    }
+}
 /// A checkpoint's dictionary is written as one file again once it has this many pieces.
 const DICT_PIECES: usize = 8;
 
@@ -729,14 +811,24 @@ pub const STORE_FORMAT: u32 = 1;
 const FORMAT_FILE: &str = "FORMAT";
 
 /// The format of the store directory `dir`: its `FORMAT` file, 1 when it has none (a store
-/// written before the file existed, or none yet).
+/// written before the file existed, or none yet). A checkpoint that `store upgrade` wrote in a
+/// higher format holds that format in a `FORMAT` file of its own (#516): the store is of that
+/// format once the checkpoint is current, even if a crash came before the store's `FORMAT`
+/// was written.
 pub(crate) fn store_format(dir: &Path) -> Result<u64, StoreError> {
-    let path = dir.join(FORMAT_FILE);
-    match fs::read_to_string(&path) {
-        Ok(t) => t.trim().parse().map_err(|_| corrupt(&path)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(1),
-        Err(e) => Err(e.into()),
-    }
+    let read = |path: PathBuf| -> Result<Option<u64>, StoreError> {
+        match fs::read_to_string(&path) {
+            Ok(t) => t.trim().parse().map(Some).map_err(|_| corrupt(&path)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    };
+    let format = read(dir.join(FORMAT_FILE))?.unwrap_or(1);
+    let upgraded = match current_checkpoint(dir) {
+        Some(cp) => read(cp.join(FORMAT_FILE))?.unwrap_or(0),
+        None => 0,
+    };
+    Ok(format.max(upgraded))
 }
 
 /// Refuses a store of a newer format than this build reads, before anything in it is read
@@ -755,15 +847,88 @@ pub(crate) fn check_format(dir: &Path, write: bool) -> Result<(), StoreError> {
 
 /// Writes this build's format into the store directory `dir`.
 fn write_format(dir: &Path) -> Result<(), StoreError> {
+    write_format_number(dir, u64::from(STORE_FORMAT))
+}
+
+/// Writes `format` into the `FORMAT` file of `dir` (a store directory, or a checkpoint).
+fn write_format_number(dir: &Path, format: u64) -> Result<(), StoreError> {
     let tmp = dir.join("FORMAT.tmp");
     {
         let mut f = File::create(&tmp)?;
-        writeln!(f, "{STORE_FORMAT}")?;
+        writeln!(f, "{format}")?;
         f.sync_all()?;
     }
     fs::rename(&tmp, dir.join(FORMAT_FILE))?;
     sync_dir(dir)?;
     Ok(())
+}
+
+/// The generation in `CURRENT` of the store in `dir`: 0 for a store without a checkpoint.
+pub(crate) fn current_generation(dir: &Path) -> Result<u64, StoreError> {
+    let current = dir.join("CURRENT");
+    match fs::read_to_string(&current) {
+        Ok(s) => s.trim().parse::<u64>().map_err(|_| corrupt(&current)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The checkpoint `n` and the log of generation `n` of the store in `dir`.
+pub(crate) fn generation_paths(dir: &Path, n: u64) -> (PathBuf, PathBuf) {
+    (checkpoint_dir(dir, n), wal_path(dir, n))
+}
+
+/// One step of `store upgrade` that raises the store's `FORMAT` (#516), on the closed store
+/// in `dir`, locked by the caller, whose log is empty: `convert` writes the next checkpoint
+/// from the current one (both directories given) in format `to`; the checkpoint is marked
+/// with `to`, then made current, then the store's `FORMAT` is written, and the old
+/// checkpoint and log go. A crash before the switch leaves the old checkpoint current, and
+/// the step runs again from the start; after it, the store is of format `to` already (see
+/// [`store_format`]).
+pub(crate) fn raise_format(
+    dir: &Path,
+    to: u64,
+    convert: &dyn Fn(&Path, &Path) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    let n = current_generation(dir)?;
+    let (from_dir, from_log) = generation_paths(dir, n);
+    if fs::metadata(&from_log).is_ok_and(|m| m.len() > 0) {
+        return Err(StoreError::Unsupported(format!(
+            "{} holds transactions not in a checkpoint: they are folded in first",
+            from_log.display()
+        )));
+    }
+    let (target, log) = generation_paths(dir, n + 1);
+    let _ = fs::remove_dir_all(&target);
+    fs::create_dir_all(&target)?;
+    convert(&from_dir, &target)?;
+    write_format_number(&target, to)?;
+    File::create(&log)?.sync_all()?;
+    let tmp = dir.join("CURRENT.tmp");
+    {
+        let mut f = File::create(&tmp)?;
+        writeln!(f, "{}", n + 1)?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, dir.join("CURRENT"))?;
+    sync_dir(dir)?;
+    write_format_number(dir, to)?;
+    remove_stale_now(dir, n + 1);
+    Ok(())
+}
+
+/// Removes the checkpoints and logs of `dir` other than generation `keep` before it returns,
+/// not on a thread of its own as [`remove_stale`] does: `store upgrade` exits right after.
+pub(crate) fn remove_stale_now(dir: &Path, keep: u64) {
+    remove_stale(dir, keep, None, 0);
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(STALE) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// The error for `path`, of format `found`, written by a TripleTrail newer than this one, which
@@ -1476,12 +1641,16 @@ impl Disk {
     }
 
     /// Writes `dict` and `quads` (compacted) as the next checkpoint and starts a new log.
+    /// With `rewrite` (`tripletrail store upgrade`, #516), every file is written anew in the
+    /// formats of this build: no dictionary piece or segment of the current checkpoint is
+    /// linked into it, so none of an older version is left.
     pub(crate) fn checkpoint(
         &mut self,
         dict: &Dictionary,
         quads: &QuadIndex,
         geometries: EncodeGeometry<'_>,
         render_wkt: bool,
+        rewrite: bool,
     ) -> Result<(), StoreError> {
         let next = self.generation + 1;
         let target = checkpoint_dir(&self.dir, next);
@@ -1492,7 +1661,11 @@ impl Disk {
             dict,
             quads,
             geometries,
-            Some((&previous, &self.dict_pieces)),
+            if rewrite {
+                Reuse::Nothing
+            } else {
+                Reuse::Link(&previous, &self.dict_pieces)
+            },
             render_wkt,
         )?;
         File::create(wal_path(&self.dir, next))?.sync_all()?;
@@ -1528,21 +1701,34 @@ impl Disk {
     }
 }
 
+/// What a new checkpoint takes over of the files the data was read from.
+#[derive(Clone, Copy)]
+enum Reuse<'a> {
+    /// A checkpoint of the store itself: the dictionary pieces of the current one (its
+    /// directory and pieces) and the segments read from files are linked into it.
+    Link(&'a Path, &'a [DictPiece]),
+    /// A copy elsewhere (`save_to`, a backup): segments read from files are copied as they
+    /// are, so that damage to one does not reach the other.
+    Copy,
+    /// Every file written anew in this build's formats (`store upgrade`, #516).
+    Nothing,
+}
+
 /// Writes the files of a checkpoint (dictionary, saved geometries, one segment per quad
 /// permutation) into the new directory `target`, in parallel, and syncs them; returns its
-/// dictionary pieces. With `previous`, the directory and dictionary pieces of the current
-/// checkpoint, those pieces are linked and only the keys added since written.
+/// dictionary pieces. With [`Reuse::Link`], the dictionary pieces of the current checkpoint
+/// are linked and only the keys added since written.
 fn write_checkpoint(
     target: &Path,
     dict: &Dictionary,
     quads: &QuadIndex,
     geometries: EncodeGeometry<'_>,
-    previous: Option<(&Path, &[DictPiece])>,
+    reuse: Reuse<'_>,
     render_wkt: bool,
 ) -> io::Result<Vec<DictPiece>> {
     // The keys, their index and geometries are read in order.
     dict.reading_in_order(|| {
-        write_checkpoint_files(target, dict, quads, geometries, previous, render_wkt)
+        write_checkpoint_files(target, dict, quads, geometries, reuse, render_wkt)
     })
 }
 
@@ -1552,17 +1738,14 @@ fn write_checkpoint_files(
     dict: &Dictionary,
     quads: &QuadIndex,
     geometries: EncodeGeometry<'_>,
-    previous: Option<(&Path, &[DictPiece])>,
+    reuse: Reuse<'_>,
     render_wkt: bool,
 ) -> io::Result<Vec<DictPiece>> {
     fs::create_dir_all(target)?;
-    // Segment files are linked only into a checkpoint of the store itself; a copy elsewhere
-    // (`save_to`, a backup) shares no file with the store, so that damage to one does not
-    // reach the other.
-    let link = previous.is_some();
-    let mut pieces = previous
-        .map(|(dir, pieces)| link_dict_pieces(dir, pieces, target, dict.len()))
-        .unwrap_or_default();
+    let mut pieces = match reuse {
+        Reuse::Link(dir, pieces) => link_dict_pieces(dir, pieces, target, dict.len()),
+        Reuse::Copy | Reuse::Nothing => Vec::new(),
+    };
     let saved_keys: usize = pieces.iter().map(|p| p.keys).sum();
     let new_piece = (pieces.is_empty() || saved_keys < dict.len()).then(|| {
         let file = dict_piece_name(pieces.len());
@@ -1649,15 +1832,15 @@ fn write_checkpoint_files(
                     let path = target.join(&file);
                     let base: Job = match graph_first_source(p) {
                         Some(source) => {
-                            Box::new(move || write_graph_first(&path, quads, p, source, link))
+                            Box::new(move || write_graph_first(&path, quads, p, source, reuse))
                         }
-                        None => Box::new(move || write_segment(&path, &perm.segment, link)),
+                        None => Box::new(move || write_segment(&path, &perm.segment, reuse)),
                     };
                     std::iter::once((file, base)).chain(runs.map(|(file, segment)| {
                         let path = target.join(&file);
                         (
                             file,
-                            Box::new(move || write_segment(&path, segment, link)) as Job,
+                            Box::new(move || write_segment(&path, segment, reuse)) as Job,
                         )
                     }))
                 }),
@@ -1811,7 +1994,7 @@ pub(crate) fn save(
             dict,
             quads,
             geometries,
-            None,
+            Reuse::Copy,
             render_wkt,
         )?;
         if render_wkt {
@@ -2568,7 +2751,7 @@ fn write_graph_first(
     quads: &QuadIndex,
     perm: usize,
     source: usize,
-    link: bool,
+    reuse: Reuse<'_>,
 ) -> io::Result<Sum> {
     let (s, src) = (&quads.perms[perm].segment, &quads.perms[source].segment);
     let view_of_source = s.graph_first && shares_blocks(s, src);
@@ -2580,7 +2763,7 @@ fn write_graph_first(
         && src.only_default_graph();
     if view_of_source {
         // Read from a file: linked or copied as such a file is.
-        if let Some(sum) = copy_or_link(path, s, link)? {
+        if let Some(sum) = copy_or_link(path, s, reuse)? {
             return Ok(sum);
         }
         return write_view(path, &s.firsts, s.len, src.firsts.len(), source);
@@ -2596,9 +2779,9 @@ fn write_graph_first(
     if s.graph_first {
         // It reads blocks another segment no longer has: written out as a segment of its own.
         let own = Segment::from_sorted(s.quads());
-        return write_segment(path, &own, false);
+        return write_segment(path, &own, Reuse::Nothing);
     }
-    write_segment(path, s, link)
+    write_segment(path, s, reuse)
 }
 
 /// Reads a graph-first segment file ([`SEG_MAGIC5`]) of a segment that reads the blocks of
@@ -2644,8 +2827,8 @@ fn write_view(
     finish(w)
 }
 
-fn write_segment(path: &Path, s: &Segment, link: bool) -> io::Result<Sum> {
-    if let Some(sum) = copy_or_link(path, s, link)? {
+fn write_segment(path: &Path, s: &Segment, reuse: Reuse<'_>) -> io::Result<Sum> {
+    if let Some(sum) = copy_or_link(path, s, reuse)? {
         return Ok(sum);
     }
     let mut w = summing(path)?;
@@ -2663,8 +2846,14 @@ fn write_segment(path: &Path, s: &Segment, link: bool) -> io::Result<Sum> {
 }
 
 /// Writes segment `s`, if read from a file (a fold's, or a checkpoint's), as that file: linked
-/// into a checkpoint of the store (`link`), copied elsewhere. `None` when it is to be written.
-fn copy_or_link(path: &Path, s: &Segment, link: bool) -> io::Result<Option<Sum>> {
+/// into a checkpoint of the store ([`Reuse::Link`]), copied elsewhere ([`Reuse::Copy`]).
+/// `None` when it is to be written (always with [`Reuse::Nothing`]).
+fn copy_or_link(path: &Path, s: &Segment, reuse: Reuse<'_>) -> io::Result<Option<Sum>> {
+    let link = match reuse {
+        Reuse::Link(..) => true,
+        Reuse::Copy => false,
+        Reuse::Nothing => return Ok(None),
+    };
     if let Some(run) = &s.file {
         if link && fs::hard_link(&run.path, path).is_ok() {
             // Opened for writing: on Windows, flushing a file needs a handle with write

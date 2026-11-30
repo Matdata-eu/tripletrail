@@ -4157,6 +4157,73 @@ fn a_feature_takes_its_own_geometry_before_its_parents() {
     assert_eq!(features("-10,-10,-9,-9"), 0);
 }
 
+/// A tile of classes whose geometry path has alternatives (#603): each alternative reads the
+/// tile's classes beside the window, so the geometries of other classes in the window are
+/// not read, and each feature still takes its first alternative's geometry.
+#[test]
+fn a_tile_reads_the_classes_beside_each_alternative_of_the_geometry_path() {
+    let dir = tripletrail_testdir::tempdir("ogc-classes-in-alternatives");
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:s1 a ex:Section ; geo:hasGeometry [ geo:asWKT \"LINESTRING(1 1, 2 2, 30 30, 60 50)\"^^geo:wktLiteral ] .\n\
+         ex:t1 a ex:Track ; ex:isPartOf ex:s1 ; geo:hasGeometry [ geo:asWKT \"LINESTRING(1.1 1, 1.5 1.5)\"^^geo:wktLiteral ] .\n\
+         ex:t2 a ex:Track ; ex:isPartOf ex:s1 .\n\
+         ex:d1 a ex:Depot ; geo:hasGeometry [ geo:asWKT \"POINT(1.2 1.2)\"^^geo:wktLiteral ] .\n\
+         ex:d2 a ex:Depot ; ex:isPartOf ex:s1 .\n",
+    );
+    // Buildings everywhere, on both alternatives, in no collection of the tile.
+    for i in 0..2_000 {
+        let (x, y) = (f64::from(i % 50), f64::from(i / 50));
+        ttl += &format!(
+            "ex:b{i} a ex:Building ; ex:isPartOf ex:s1 ; geo:hasGeometry [ geo:asWKT \"POINT({x} {y})\"^^geo:wktLiteral ] .\n"
+        );
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let geometry = "tts:geometry [ sh:path [ sh:alternativePath (\n\
+                      ( geo:hasGeometry geo:asWKT ) ( ex:isPartOf geo:hasGeometry geo:asWKT ) ) ] ]";
+    let shapes = format!(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+         @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+         ex:TrackShape a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ; {geometry} .\n\
+         ex:DepotShape a sh:NodeShape ; sh:targetClass ex:Depot ; tts:key \"depot\" ; {geometry} .\n"
+    );
+    let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/rail.ttl"))
+        .set("Authorization", "Bearer t")
+        .send_string(&shapes)
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let both = "collection=track&collection=depot";
+    // The whole world: every track and depot, on its own line or its section's, no building.
+    let (status, world) = tile(&format!("{base}/kg/tiles/all/0/0/0.mvt?{both}"));
+    assert_eq!(status, 200);
+    for f in ["t1", "t2", "d1", "d2"] {
+        assert!(holds(&world, &format!("http://example.com/{f}")), "{f}");
+    }
+    assert!(!holds(&world, "http://example.com/b"));
+    // Where the section's line runs far from t1 and d1: those on the section's line alone.
+    let (_, far) = tile(&format!("{base}/kg/tiles/all/3/5/2.mvt?{both}"));
+    assert!(holds(&far, "http://example.com/t2") && holds(&far, "http://example.com/d2"));
+    assert!(!holds(&far, "http://example.com/t1") && !holds(&far, "http://example.com/d1"));
+    assert!(!holds(&far, "http://example.com/b"));
+}
+
 /// The items' properties (#356): by default the collection's facets, each IRI value as its
 /// label in the reader's language, as a map client reads them; `properties=*` every property
 /// of the shapes, with IRIs as IRIs; `properties=a,b` those (OGC API Features Part 6).

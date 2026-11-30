@@ -37,6 +37,11 @@ A store has three levels, and each protects its readers in its own way.
    from the dictionary and the segments when the file is missing. This is the room a 1.x has
    to add a saved index or table without a break.
 
+`tripletrail store info` shows the tag of every file of a dataset's current checkpoint against
+the tags this build writes (the "written now" column below), and `tripletrail store upgrade`
+rewrites the older ones, and raises `FORMAT` a step at a time, offline (#516). A checkpoint links
+the files it does not change, so without it a file of an older version can stay in a store.
+
 Inside a file there is no room to grow. A file's header gives the size of each part, and the
 parts must add up to the file's length. An extra section at the end reads as damage. New data
 therefore goes into a new file (level 3) or a new version of the file (level 2), never into

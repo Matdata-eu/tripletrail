@@ -453,6 +453,21 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
     of the disk each (#437). This is skipped for an index larger than a quarter of the
     machine's memory (or of `--memory-limit`), and with `TRIPLETRAIL_PREFETCH=0`. The pages are
     shared and file-backed, so the kernel can drop them under memory pressure.
+  - A checkpoint links the dictionary pieces and segments it did not change from the one
+    before, so a file can stay in the version an older release wrote. `Store::store_info(dir)`
+    (`tripletrail store info`) reads the tag each file of the current checkpoint starts with and
+    compares it with what this build writes; `Store::upgrade(dir)` (`tripletrail store upgrade`,
+    #516) brings a closed store to this build's formats in steps, each from checkpoint to
+    checkpoint: when a file is older, the store is opened, its log replayed and a checkpoint
+    written with every file new (nothing linked or copied from the old one); then one step per
+    `FORMAT` the store is behind (`FORMAT_STEPS` in `upgrade.rs`; none yet), on the closed store
+    with an empty log. A step makes its checkpoint current by renaming `CURRENT` only once the
+    checkpoint is complete, so a crash leaves the store as it was before the step, and a second
+    run starts the step again. A `FORMAT` step marks its checkpoint with a `FORMAT` file of its
+    own before the switch, and the store's `FORMAT` is written after it: a crash between the
+    two leaves a store that reads as the new format. Disk use during an upgrade is at most the
+    store plus one checkpoint: the old one is deleted once the new one is current, before the
+    command returns.
   - A checkpoint larger than 1 GiB is mapped without being read, and its files are checked
     against their sums in the background (#436). The check pauses while the store is being
     written, rests after each read as long as the read took, and tells the kernel to drop the

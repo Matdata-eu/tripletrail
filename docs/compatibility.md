@@ -62,8 +62,13 @@ Two kinds of change go without a deprecation period:
 
 A newer TripleTrail opens the dataset directories and store backups of every older release of
 the same major version as they are; an older one refuses a newer store before reading it. A
-store format change that needs more than the next checkpoint comes with a migration command
-and its release notes. Take a store backup before each upgrade: it is the way back.
+build keeps the readers of every file version of its major release. `tripletrail store info`
+shows which files of a dataset are older than the build writes, and `tripletrail store
+upgrade` rewrites them, and raises the store's format a step at a time, without a dump and a
+reload (#516). A store format change comes with its step in `store upgrade` and its release
+notes. `store upgrade` is also what lets a major release drop the readers of the one before:
+upgrade the store with the last release of the old major version first. Take a store backup
+before each upgrade: it is the way back.
 
 Each file of a store, its format and whether it is final for 1.x are listed in
 [store formats](store-formats.md). Its formats are final at 1.0: every change wanted for

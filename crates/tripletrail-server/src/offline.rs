@@ -452,6 +452,159 @@ fn scoped(quad: Quad, i: usize) -> Quad {
     )
 }
 
+/// The store directory of `dataset` in `location`, refused when it is not a TripleTrail store.
+fn store_dir(location: &Path, dataset: &str) -> Result<PathBuf> {
+    let dir = location.join(dataset);
+    if !dir.is_dir() {
+        return Err(format!("no dataset {dataset:?} in {}", location.display()).into());
+    }
+    if !dir.join("FORMAT").is_file() && !dir.join("CURRENT").is_file() {
+        return Err(format!(
+            "{} is not a TripleTrail store (no FORMAT file): store commands read TripleTrail storage only",
+            dir.display()
+        )
+        .into());
+    }
+    Ok(dir)
+}
+
+/// A store error, with what to do when a server holds the dataset.
+fn store_error(
+    dataset: &str,
+    e: tripletrail::store::StoreError,
+) -> Box<dyn std::error::Error + Send + Sync> {
+    match e {
+        tripletrail::store::StoreError::Locked(_) => {
+            format!("dataset {dataset:?} is open in a server: stop the server first").into()
+        }
+        e => e.into(),
+    }
+}
+
+/// The lines of `tripletrail store info` (#516).
+fn store_info_text(dataset: &str, info: &tripletrail::store::StoreInfo) -> String {
+    use std::fmt::Write as _;
+    use tripletrail::store::{Version, bytes_text};
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "dataset {dataset}: store format {} (this build writes {})",
+        info.format, info.build_format
+    );
+    if info.generation == 0 {
+        let _ = writeln!(out, "no checkpoint yet");
+    } else {
+        let _ = writeln!(out, "checkpoint-{}:", info.generation);
+        let width = info.files.iter().map(|f| f.name.len()).max().unwrap_or(0);
+        for f in &info.files {
+            let state = match f.version {
+                Version::Current => "current",
+                Version::Older => "older: rewritten by store upgrade",
+                Version::Newer => "newer",
+                Version::None => "",
+            };
+            let _ = writeln!(
+                out,
+                "  {:width$}  {:8}  {:>9}  {state}",
+                f.name,
+                f.tag.as_deref().unwrap_or("-"),
+                bytes_text(f.bytes),
+            );
+        }
+    }
+    let _ = writeln!(out, "log: {}", bytes_text(info.log_bytes));
+    if info.up_to_date() {
+        let _ = writeln!(out, "up to date");
+    } else {
+        let _ = writeln!(out, "store upgrade would:");
+        for step in &info.steps {
+            let _ = writeln!(out, "  {} (about {})", step.what, bytes_text(step.bytes));
+        }
+    }
+    out
+}
+
+/// `tripletrail store info` (#516).
+pub(crate) fn store_info(location: &Path, dataset: &str, json: bool) -> Result<()> {
+    let dir = store_dir(location, dataset)?;
+    let info = tripletrail::store::Store::store_info(&dir).map_err(|e| store_error(dataset, e))?;
+    if json {
+        use tripletrail::store::Version;
+        let out = serde_json::json!({
+            "dataset": dataset,
+            "format": info.format,
+            "buildFormat": info.build_format,
+            "checkpoint": info.generation,
+            "logBytes": info.log_bytes,
+            "upToDate": info.up_to_date(),
+            "files": info.files.iter().map(|f| serde_json::json!({
+                "name": f.name,
+                "tag": f.tag,
+                "bytes": f.bytes,
+                "version": match f.version {
+                    Version::Current => "current",
+                    Version::Older => "older",
+                    Version::Newer => "newer",
+                    Version::None => "none",
+                },
+            })).collect::<Vec<_>>(),
+            "steps": info.steps.iter().map(|s| serde_json::json!({
+                "what": s.what,
+                "bytes": s.bytes,
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        print!("{}", store_info_text(dataset, &info));
+    }
+    Ok(())
+}
+
+/// `tripletrail store upgrade` (#516).
+pub(crate) fn store_upgrade(location: &Path, dataset: &str, dry_run: bool) -> Result<()> {
+    let dir = store_dir(location, dataset)?;
+    if dry_run {
+        let info =
+            tripletrail::store::Store::store_info(&dir).map_err(|e| store_error(dataset, e))?;
+        if info.up_to_date() {
+            println!("dataset {dataset} is up to date: nothing to do");
+        } else {
+            println!("store upgrade would:");
+            for step in &info.steps {
+                println!(
+                    "  {} (about {})",
+                    step.what,
+                    tripletrail::store::bytes_text(step.bytes)
+                );
+            }
+        }
+        return Ok(());
+    }
+    let started = std::time::Instant::now();
+    let mut ran = false;
+    let after = tripletrail::store::Store::upgrade(&dir, &mut |line| {
+        ran = true;
+        eprintln!("upgrade: {line}");
+    })
+    .map_err(|e| store_error(dataset, e))?;
+    if ran {
+        println!(
+            "dataset {dataset} upgraded in {:.1} s: store format {}, checkpoint-{}, {}",
+            started.elapsed().as_secs_f64(),
+            after.format,
+            after.generation,
+            if after.up_to_date() {
+                "up to date"
+            } else {
+                "not up to date (run store info)"
+            }
+        );
+    } else {
+        println!("dataset {dataset} is up to date: nothing to do");
+    }
+    Ok(())
+}
+
 /// `tripletrail disk-usage` (#152): what a dataset on disk takes, by kind of file (numbered
 /// pieces and runs counted under their kind, as `dict.bin`) and, read from every key, what
 /// the dictionary's keys take by kind of term. Text, or JSON with `json`.
