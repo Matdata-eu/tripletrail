@@ -3888,6 +3888,21 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   comes after the other facets' filters and the check that a feature is drawn, so that it
   (a computed facet's above all) is evaluated only for the features they keep (#256; RINF FR+BE running tracks, 40,143, RINF Atlas's shapes, a country
   and a minimum speed, first request: 1.0 to 1.1 s → 0.1 to 0.45 s).
+- `missing=true` on `/{ds}/tiles/facets` (#591; another value is `400`) adds to each values
+  and range facet `missing`: `count`, the features its own filters keep that have no value of
+  it (in the facet index: none; in a query: none bound by its pattern). `measure=` takes a
+  comma-separated list of measures, today only `length` (another is `400`, naming the valid
+  ones). `measure=length` adds `km`: to each value, to `missing` when asked and to the answer
+  beside `features`, the sum of the geodesic lengths on the WGS 84 ellipsoid of the lines of
+  the features counted (each feature's drawn geometry, #598; points and polygons add 0), as
+  `geof:metricLength` measures them, to the metre. They match PostGIS's
+  `ST_Length(geom::geography)` to 1 mm a km. They come from the collection's facet index, which holds each feature's length from when
+  it is made; a request before the warm-up made it makes it and keeps it. Without one (a
+  geometry outside CRS84, a preview, or after a write until the collections are made again)
+  `km` is `null` and `missing` is counted by a query per facet. Each facet whose own filters
+  differ from the others' reads its features once more (one query). Without `measure` and
+  `missing` the answer is unchanged. Several collections sum each value's `km`, `missing` and the answer's
+  `km` in `shared`, as the counts (`null` when one collection has none).
 - `/{ds}/tiles/iris/{collection}?id=N&id=M` (up to 1,000 `id`s) answers the IRIs of the
   collection's features with those numbers, the ids of a generalised low-zoom tile's features,
   as `{"N": [IRI, …]}`; a number no feature has is left out. Two IRIs of a class of a million
@@ -3940,7 +3955,10 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   1,000), keys must all hold, and values compare with the property's values as text, as the OGC
   API's property filters. A range takes `{key}.min` and `{key}.max` (either may be left out),
   read as the facet's `sh:datatype` (numbers, or dates and times), and keeps the features with
-  a value within it. A filtered collection's tiles are made and kept apart.
+  a value within it. `{key}.missing=true` (#591; another value is `400`) keeps the features
+  without a value of the facet, on the facets, the tiles and `/{ds}/tiles/features` alike;
+  beside values or a range of the same facet it keeps the features with one of them or with
+  none. A filtered collection's tiles are made and kept apart.
 - `/{ds}/tiles/facets?collection=A&collection=B` counts several collections in one request
   (#92, up to 64): `collections` holds each one's answer, as `/{ds}/tiles/facets/{id}` gives
   it; `features` their sum; `unlocated` the sum of theirs (`null` when every one is `null`);

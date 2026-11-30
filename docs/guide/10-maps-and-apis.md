@@ -1958,6 +1958,43 @@ scoped to the tracks (`Track.etcs=2` on a map of several layers) leaves the sect
 rolled-up facets are the map's only: the OGC API's sections have no `etcs`. A facet computed
 with `tts:select` stays with the parts.
 
+### Measure kilometres, and count features without a value
+
+A scorecard asks how much of the network meets each value, not only how many features: so many
+kilometres at ETCS level 1, so many without ETCS. `measure=length` adds `km` beside every count
+of `/tiles/facets`: the geodesic length on the WGS 84 ellipsoid of the lines of the features
+counted, as PostGIS gives `ST_Length(geom::geography)`. A feature's line is the geometry its
+tiles draw; points and polygons add 0. The answer's `features` gets its `km` too. With
+`missing=true`, each facet also gets `missing`, the features that have no value of it, with
+their `count` (and `km` with `measure=length`). The filters and `bbox` apply as they do to the
+counts. Without `measure` and `missing` the answer is as before. `measure` takes a
+comma-separated list; `length` is the only measure for now.
+
+`{key}.missing=true` keeps the features without a value of the facet, in the facets, the tiles
+and the feature list alike. Beside values of the same facet, a feature is kept when it has one of
+them or none. The sections by ETCS level, in kilometres, then the sections without ETCS:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?measure=length&missing=true' | grep -o '"key":"etcs"[^]]*]'
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?etcs.missing=true&measure=length' | grep -o '"features":[0-9]*,"km":[0-9.]*'
+```
+
+<!-- test: output -->
+```text
+"key":"etcs","missing":{"count":10,"km":325.994},"more":false,"title":"ETCS level","values":[{"count":2,"km":44.616,"label":null,"value":"1"},{"count":1,"km":19.504,"label":null,"value":"2"}]
+"features":10,"km":325.994
+```
+
+Level 1 is on S03 and S05, 44.6 km, and level 2 on S03, 19.5 km (PostGIS gives the same to the
+metre). A section on both levels counts in both, so the values' kilometres can add up to more
+than the network's.
+
+The lengths are those of the facet index the map's warm-up makes, so they cost nothing per
+request; until it is made, the first request with `measure` or `missing` makes it. A collection whose
+geometries are not in CRS84 (or EPSG:4326) has no facet index: its `km` are `null`, and its
+`missing` counts are queried.
+
 ### Show the features of a time
 
 Features with a time, such as works on the network with a start and an end, can be shown for
