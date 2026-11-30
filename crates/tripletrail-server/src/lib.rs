@@ -695,6 +695,14 @@ impl Handle {
                 warmed.failed.join("; ")
             ));
         }
+        if !warmed.unindexed.is_empty() {
+            // Made after it, one at a time, rather than read with a query per tile (#643).
+            done.push_str(&format!(
+                "; out of time for the facet index of {}, which is made in the background",
+                warmed.unindexed.join(", ")
+            ));
+            tiles::index_later_all(&self.state, &entry, &warmed.unindexed);
+        }
         Ok(done)
     }
 
