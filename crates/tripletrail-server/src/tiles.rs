@@ -3163,12 +3163,12 @@ fn group_tiles(
         }
         None => String::new(),
     };
-    // Few instances, and no features named: the classes first, and each instance's geometry
-    // checked against the window (#558).
-    let class_first = only.is_empty()
-        && sizes
-            .as_ref()
-            .is_some_and(|n| n.iter().sum::<u64>() <= CLASS_FIRST_BELOW);
+    // Few instances: the classes first, and each instance's geometry checked against the
+    // window (#558), unless a few features near the tile are named first (#557).
+    let few = sizes
+        .as_ref()
+        .is_none_or(|n| n.iter().sum::<u64>() <= CLASS_FIRST_BELOW);
+    let class_first = only.is_empty() && sizes.is_some() && few;
     let intersects = format!("FILTER(<{GEOF}sfIntersects>(?w, \"{window}\"^^<{WKT}>))");
     let rows = if values.is_empty() {
         Vec::new()
@@ -3188,8 +3188,10 @@ fn group_tiles(
                 limit + 1
             )
         } else {
-            // Uncounted (a store without a generation), one class is checked as before.
-            let check = if sizes.is_none() && values.len() == 1 {
+            // One class of few instances, or uncounted (a store without a generation), is
+            // bound: `FILTER(?c IN (…))` took 0.69 s instead of 0.09 s on 435 hot axle box
+            // detectors near Paris at z9. A large one is a filter, or the class is read whole.
+            let check = if few && values.len() == 1 {
                 format!("?f a {0} . BIND({0} AS ?c)", values[0])
             } else {
                 format!("?f a ?c . FILTER(?c IN ({}))", values.join(", "))
@@ -3433,8 +3435,10 @@ static CLASS_SIZES: LazyLock<Mutex<ClassSizes>> = LazyLock::new(|| Mutex::new(Ha
 /// Class sizes kept at most.
 const CLASS_SIZES_KEPT: usize = 10_000;
 
-/// The instances of each of `classes` in the whole dataset, in its default graph and in every
-/// named graph (an instance in both counts twice), whoever asks: the counts only choose how a
+/// The instances of each of `classes` in the dataset: in its default graph or in its named
+/// graphs taken together, whichever holds more (under a union default graph the two are the
+/// same instances, and their sum read RINF's 53,679 hot axle box detectors as over 100,000),
+/// whoever asks: the counts only choose how a
 /// tile is read, and a class with no instance anywhere has none for any caller, whatever graphs
 /// the caller may read or the request names. `None` on a store without a generation to keep
 /// them by.
@@ -3465,8 +3469,9 @@ fn class_sizes(
     if !missing.is_empty() {
         let names: Vec<String> = missing.iter().map(|c| c.to_string()).collect();
         let query = format!(
-            "SELECT ?c (COUNT(?f) AS ?n) WHERE {{ VALUES ?c {{ {} }} \
-             {{ ?f a ?c }} UNION {{ GRAPH ?g {{ ?f a ?c }} }} }} GROUP BY ?c",
+            "SELECT ?c ?named (COUNT(?f) AS ?n) WHERE {{ VALUES ?c {{ {} }} \
+             {{ ?f a ?c BIND(false AS ?named) }} UNION {{ GRAPH ?g {{ ?f a ?c }} BIND(true AS ?named) }} }} \
+             GROUP BY ?c ?named",
             names.join(" ")
         );
         let everything = View {
@@ -3475,8 +3480,10 @@ fn class_sizes(
         };
         let mut counted: HashMap<NamedNode, u64> = HashMap::new();
         for row in run(entry, &query, timeout, &everything)? {
-            if let (Some(Term::NamedNode(c)), Some(Term::Literal(n))) = (&row[0], &row[1]) {
-                counted.insert(c.clone(), n.value().parse().unwrap_or(u64::MAX));
+            if let (Some(Term::NamedNode(c)), Some(Term::Literal(n))) = (&row[0], &row[2]) {
+                let n = n.value().parse().unwrap_or(u64::MAX);
+                let most = counted.entry(c.clone()).or_default();
+                *most = (*most).max(n);
             }
         }
         let mut kept = CLASS_SIZES.lock().unwrap_or_else(|e| e.into_inner());
