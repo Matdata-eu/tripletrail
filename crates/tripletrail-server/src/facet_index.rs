@@ -345,6 +345,25 @@ impl Index {
         Some(out)
     }
 
+    /// The values of the facet `key` of the feature at `position` (those bound), or None when
+    /// the facet's values were not read (#600).
+    pub(crate) fn values_at(&self, key: &str, position: u32) -> Option<Vec<&Term>> {
+        let column = self.columns.get(key)?;
+        // A feature numbered after the column was read (by the geometries) has none.
+        let (from, to) = column.span(position);
+        Some(
+            column.ids[from..to]
+                .iter()
+                .filter_map(|&v| column.values[v as usize].as_ref())
+                .collect(),
+        )
+    }
+
+    /// Whether the values of the facet `key` were all read.
+    pub(crate) fn has_column(&self, key: &str) -> bool {
+        self.columns.contains_key(key)
+    }
+
     /// Whether every values or range facet of `collection` was read.
     pub(crate) fn covers(&self, collection: &Collection) -> bool {
         collection
