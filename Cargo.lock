@@ -1439,8 +1439,8 @@ dependencies = [
  "gix-command",
  "gix-commitgraph",
  "gix-config",
- "gix-credentials 0.43.0",
- "gix-date 0.19.0",
+ "gix-credentials",
+ "gix-date",
  "gix-diff",
  "gix-discover",
  "gix-error",
@@ -1468,14 +1468,14 @@ dependencies = [
  "gix-refspec",
  "gix-revision",
  "gix-revwalk",
- "gix-sec 0.17.0",
+ "gix-sec",
  "gix-shallow",
  "gix-submodule",
  "gix-tempfile",
  "gix-trace",
- "gix-transport 0.63.0",
+ "gix-transport",
  "gix-traverse",
- "gix-url 0.41.0",
+ "gix-url",
  "gix-utils",
  "gix-validate",
  "gix-worktree",
@@ -1492,7 +1492,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bb0ca2b29b2b0c1f13d83434f9e4344a4b7fe0c59eeb104fa68e3bb6e62415e7"
 dependencies = [
  "bstr",
- "gix-date 0.19.0",
+ "gix-date",
  "gix-error",
  "gix-macros",
 ]
@@ -1572,7 +1572,7 @@ dependencies = [
  "gix-parallel",
  "gix-path",
  "gix-ref",
- "gix-sec 0.17.0",
+ "gix-sec",
  "gix-trace",
  "gix-utils",
  "smallvec",
@@ -1595,26 +1595,6 @@ dependencies = [
 
 [[package]]
 name = "gix-credentials"
-version = "0.42.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8487f709886267337ee39231a5e68f3c6a4e28fd59e056fc9e66e9638941c633"
-dependencies = [
- "bstr",
- "gix-command",
- "gix-config-value",
- "gix-date 0.18.1",
- "gix-error",
- "gix-path",
- "gix-prompt",
- "gix-quote",
- "gix-sec 0.16.1",
- "gix-trace",
- "gix-url 0.40.1",
- "percent-encoding",
-]
-
-[[package]]
-name = "gix-credentials"
 version = "0.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26a07d4ccd4b3d48203f0adc230716d510b6b930b1da97ebfdc23d28183cd8fa"
@@ -1622,27 +1602,15 @@ dependencies = [
  "bstr",
  "gix-command",
  "gix-config-value",
- "gix-date 0.19.0",
+ "gix-date",
  "gix-error",
  "gix-path",
  "gix-prompt",
  "gix-quote",
- "gix-sec 0.17.0",
+ "gix-sec",
  "gix-trace",
- "gix-url 0.41.0",
+ "gix-url",
  "percent-encoding",
-]
-
-[[package]]
-name = "gix-date"
-version = "0.18.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c538190012dbb536df54734ec38cc1109270c73f2f76585c011dd5b0c9f087c"
-dependencies = [
- "bstr",
- "gix-error",
- "itoa",
- "jiff 0.2.42",
 ]
 
 [[package]]
@@ -1655,7 +1623,7 @@ dependencies = [
  "gix-error",
  "gix-macros",
  "itoa",
- "jiff 1.0.3",
+ "jiff",
 ]
 
 [[package]]
@@ -1682,7 +1650,7 @@ dependencies = [
  "gix-fs",
  "gix-path",
  "gix-ref",
- "gix-sec 0.17.0",
+ "gix-sec",
 ]
 
 [[package]]
@@ -1853,7 +1821,7 @@ checksum = "e37e0bf31f5cb183a031f3967eb9f4ad59d93db2b5fdd641dc0f15bc14e1e5ae"
 dependencies = [
  "bitflags 2.13.2",
  "gix-commitgraph",
- "gix-date 0.19.0",
+ "gix-date",
  "gix-error",
  "gix-hash",
  "gix-object",
@@ -1880,7 +1848,7 @@ dependencies = [
  "bstr",
  "gix-actor",
  "gix-command",
- "gix-date 0.19.0",
+ "gix-date",
  "gix-error",
  "gix-hash",
  "gix-hashtable",
@@ -2014,8 +1982,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6faba99a4e1b831c6fe8500601cac3e8e167be548977adb800ab1cf709255253"
 dependencies = [
  "bstr",
- "gix-credentials 0.43.0",
- "gix-date 0.19.0",
+ "gix-credentials",
+ "gix-date",
  "gix-error",
  "gix-fs",
  "gix-hash",
@@ -2028,7 +1996,7 @@ dependencies = [
  "gix-revwalk",
  "gix-shallow",
  "gix-trace",
- "gix-transport 0.63.0",
+ "gix-transport",
  "gix-utils",
  "nonempty",
 ]
@@ -2084,7 +2052,7 @@ checksum = "95fc3aab116a365eda6ceca976933f6883bed16ea6c578c367b7699dbb8a63b3"
 dependencies = [
  "bstr",
  "gix-commitgraph",
- "gix-date 0.19.0",
+ "gix-date",
  "gix-error",
  "gix-hash",
  "gix-object",
@@ -2099,24 +2067,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a076d96d648ef96da59488ecd73b00c9ced978df4b5d579d3c2876e4a249ee96"
 dependencies = [
  "gix-commitgraph",
- "gix-date 0.19.0",
+ "gix-date",
  "gix-error",
  "gix-hash",
  "gix-hashtable",
  "gix-object",
  "smallvec",
-]
-
-[[package]]
-name = "gix-sec"
-version = "0.16.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9598d1f35baec7038c2d278bfcc18f1d8951f41dcc3f51ab6175661dfe5a6137"
-dependencies = [
- "bitflags 2.13.2",
- "gix-path",
- "libc",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2156,7 +2112,7 @@ dependencies = [
  "gix-path",
  "gix-pathspec",
  "gix-refspec",
- "gix-url 0.41.0",
+ "gix-url",
 ]
 
 [[package]]
@@ -2181,41 +2137,23 @@ checksum = "1c96f84d731a96780e6a7ad5ee70b4ecc398499946b62617945fbaeb6ab878f8"
 
 [[package]]
 name = "gix-transport"
-version = "0.62.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cdcd9cdfd8745aa38f926a4a380c13d76b200d7338de57fc492982cd5a6652ba"
-dependencies = [
- "base64 0.22.1",
- "bstr",
- "gix-command",
- "gix-credentials 0.42.1",
- "gix-error",
- "gix-packetline",
- "gix-path",
- "gix-quote",
- "gix-sec 0.16.1",
- "gix-trace",
- "gix-url 0.40.1",
- "gix-utils",
- "parking_lot 0.12.5",
-]
-
-[[package]]
-name = "gix-transport"
 version = "0.63.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca5b6ec3375166c8693d0768198106cfc241e67433b06de8736b025c5997241c"
 dependencies = [
+ "base64 0.23.1",
  "bstr",
  "gix-command",
+ "gix-credentials",
  "gix-error",
  "gix-packetline",
  "gix-path",
  "gix-quote",
- "gix-sec 0.17.0",
+ "gix-sec",
  "gix-trace",
- "gix-url 0.41.0",
+ "gix-url",
  "gix-utils",
+ "parking_lot 0.13.0",
 ]
 
 [[package]]
@@ -2226,26 +2164,13 @@ checksum = "6add38e8233db45018e85ee540775fe6c26bbae16ca850aa96799364575826e9"
 dependencies = [
  "bitflags 2.13.2",
  "gix-commitgraph",
- "gix-date 0.19.0",
+ "gix-date",
  "gix-error",
  "gix-hash",
  "gix-hashtable",
  "gix-object",
  "gix-revwalk",
  "smallvec",
-]
-
-[[package]]
-name = "gix-url"
-version = "0.40.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "def12e1016b872f1094442882f627905c59bd73480435291a4958cf373a8f28d"
-dependencies = [
- "bstr",
- "gix-error",
- "gix-path",
- "gix-utils",
- "percent-encoding",
 ]
 
 [[package]]
@@ -2737,43 +2662,18 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jiff"
-version = "0.2.42"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fefca06093eeaed707a905795e68206da0edca4edef23d2a3997a3ddbee462aa"
-dependencies = [
- "jiff-core 0.1.4",
- "jiff-static 0.2.42",
- "jiff-tzdb-platform 0.1.3",
- "log",
- "portable-atomic",
- "portable-atomic-util",
- "serde_core",
- "windows-link",
-]
-
-[[package]]
-name = "jiff"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
 dependencies = [
- "jiff-core 1.0.2",
- "jiff-static 1.0.3",
- "jiff-tzdb-platform 1.0.0",
+ "jiff-core",
+ "jiff-static",
+ "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
  "windows-link",
-]
-
-[[package]]
-name = "jiff-core"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77a24020db0ee88d1c681d677681bd31f9f4ea189a455425223d52ce4f1508aa"
-dependencies = [
- "log",
 ]
 
 [[package]]
@@ -2787,33 +2687,15 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "0.2.42"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41d3213549742662eea1a18e6c5af9be5dfbabeb7611ab71356a54928ec398f0"
-dependencies = [
- "jiff-core 0.1.4",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "jiff-static"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8"
 dependencies = [
- "jiff-core 1.0.2",
+ "jiff-core",
  "proc-macro2",
  "quote",
  "syn 3.0.10",
 ]
-
-[[package]]
-name = "jiff-tzdb"
-version = "0.1.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fa8377070c6bae868759445e5a77f66d84f0b72f3a054bfb00e6d038b8282da7"
 
 [[package]]
 name = "jiff-tzdb"
@@ -2823,20 +2705,11 @@ checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
 
 [[package]]
 name = "jiff-tzdb-platform"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "875a5a69ac2bab1a891711cf5eccbec1ce0341ea805560dcd90b7a2e925132e8"
-dependencies = [
- "jiff-tzdb 0.1.9",
-]
-
-[[package]]
-name = "jiff-tzdb-platform"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
 dependencies = [
- "jiff-tzdb 1.0.0",
+ "jiff-tzdb",
 ]
 
 [[package]]
@@ -4919,7 +4792,7 @@ dependencies = [
  "geo",
  "getrandom 0.4.3",
  "gix",
- "gix-transport 0.62.0",
+ "gix-transport",
  "libc",
  "libmimalloc-sys",
  "mimalloc",
