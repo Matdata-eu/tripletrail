@@ -9,6 +9,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Added
 
+- Release files, the Docker image and the Helm chart are signed with cosign, keyless, by the GitHub workflow that built them (#552). Each file of a release has `<file>.sigstore.json` beside it, `SHA256SUMS` included, and the release workflow checks every signature before it publishes. The image and the chart are signed unless the repository variable `COSIGN_SIGN` is `false`. See [Check a download](docs/guide/01-install.md#check-a-download).
 - `serve --base-path /tt` (`TRIPLETRAIL_BASE_PATH`) for a reverse proxy that serves TripleTrail under a path of another site and takes the path off (#588). The describe pages, the web UI and the REST API and GraphQL pages put the path in front of their links, scripts and redirects, and the OGC API, tiles, REST API, search, service description, VoID and RDF4J answers in front of their URLs. The web UI's scripts load `/$/ui/base.js` first, which does the same for the requests they make. Before, every link of a describe page and its script pointed at the root of the proxy's site.
 
 ### Changed
