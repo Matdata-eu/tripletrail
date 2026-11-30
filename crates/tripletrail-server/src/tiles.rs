@@ -3428,9 +3428,11 @@ fn group_tiles(
 /// zoom, and the 289,000 running tracks faster from the window.
 const CLASS_FIRST_BELOW: u64 = 100_000;
 
-/// Dataset, store generation and class: the class's instances.
-type ClassSizes = HashMap<(u64, u64, NamedNode), u64>;
-/// Instances of classes, counted once per dataset and store generation (#558).
+/// Dataset and class: the store generation counted at, and the class's instances.
+type ClassSizes = HashMap<(u64, NamedNode), (u64, u64)>;
+/// Instances of classes per dataset (#558). A class with instances keeps its count across
+/// writes, as the count only chooses how a tile is read; a class with none is counted again
+/// after each write, cheaply, so the first instance a write adds is drawn.
 static CLASS_SIZES: LazyLock<Mutex<ClassSizes>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Class sizes kept at most.
 const CLASS_SIZES_KEPT: usize = 10_000;
@@ -3440,8 +3442,9 @@ const CLASS_SIZES_KEPT: usize = 10_000;
 /// same instances, and their sum read RINF's 53,679 hot axle box detectors as over 100,000),
 /// whoever asks: the counts only choose how a
 /// tile is read, and a class with no instance anywhere has none for any caller, whatever graphs
-/// the caller may read or the request names. `None` on a store without a generation to keep
-/// them by.
+/// the caller may read or the request names. Counting RINF's large classes again after each
+/// write made the 9 tiles after it take 8 to 11 s instead of 2.5 to 3 s. `None` on a store
+/// without a generation to keep them by.
 fn class_sizes(
     entry: &Entry,
     classes: &[&NamedNode],
@@ -3451,13 +3454,19 @@ fn class_sizes(
         tripletrail::store::Dataset::TripleTrail(store) => store.generation(),
         _ => return Ok(None),
     };
-    let key = |c: &NamedNode| (entry.id, generation, c.clone());
+    let key = |c: &NamedNode| (entry.id, c.clone());
     let mut known: HashMap<&NamedNode, u64> = HashMap::new();
     {
         let kept = CLASS_SIZES.lock().unwrap_or_else(|e| e.into_inner());
         for c in classes {
-            if let Some(n) = kept.get(&key(c)) {
-                known.insert(c, *n);
+            match kept.get(&key(c)) {
+                Some(&(_, n)) if n > 0 => {
+                    known.insert(c, n);
+                }
+                Some(&(at, 0)) if at == generation => {
+                    known.insert(c, 0);
+                }
+                _ => {}
             }
         }
     }
@@ -3467,23 +3476,31 @@ fn class_sizes(
         .filter(|c| !known.contains_key(c))
         .collect();
     if !missing.is_empty() {
-        let names: Vec<String> = missing.iter().map(|c| c.to_string()).collect();
-        let query = format!(
-            "SELECT ?c ?named (COUNT(?f) AS ?n) WHERE {{ VALUES ?c {{ {} }} \
-             {{ ?f a ?c BIND(false AS ?named) }} UNION {{ GRAPH ?g {{ ?f a ?c }} BIND(true AS ?named) }} }} \
-             GROUP BY ?c ?named",
-            names.join(" ")
-        );
+        // Each class a constant in its own counts: with `VALUES ?c` one count took 0.7 to 0.9 s
+        // on RINF whatever the class's size, as a constant 10 ms.
+        let parts: Vec<String> = missing
+            .iter()
+            .map(|c| {
+                format!(
+                    "{{ {{ SELECT (COUNT(?f) AS ?d) WHERE {{ ?f a {c} }} }} \
+                     {{ SELECT (COUNT(?h) AS ?n) WHERE {{ GRAPH ?g {{ ?h a {c} }} }} }} \
+                     BIND({c} AS ?c) }}"
+                )
+            })
+            .collect();
+        let query = format!("SELECT ?c ?d ?n WHERE {{ {} }}", parts.join(" UNION "));
         let everything = View {
             graphs: None,
             rows: None,
         };
+        let count = |t: &Option<Term>| match t {
+            Some(Term::Literal(n)) => n.value().parse().unwrap_or(u64::MAX),
+            _ => 0,
+        };
         let mut counted: HashMap<NamedNode, u64> = HashMap::new();
         for row in run(entry, &query, timeout, &everything)? {
-            if let (Some(Term::NamedNode(c)), Some(Term::Literal(n))) = (&row[0], &row[2]) {
-                let n = n.value().parse().unwrap_or(u64::MAX);
-                let most = counted.entry(c.clone()).or_default();
-                *most = (*most).max(n);
+            if let Some(Term::NamedNode(c)) = &row[0] {
+                counted.insert(c.clone(), count(&row[1]).max(count(&row[2])));
             }
         }
         let mut kept = CLASS_SIZES.lock().unwrap_or_else(|e| e.into_inner());
@@ -3492,7 +3509,7 @@ fn class_sizes(
         }
         for c in missing {
             let n = counted.get(c).copied().unwrap_or(0);
-            kept.insert(key(c), n);
+            kept.insert(key(c), (generation, n));
             known.insert(c, n);
         }
     }
