@@ -34,6 +34,7 @@ const RECORDS_JS: &str = include_str!("../ui/records.js");
 const RECORDS_EDIT_JS: &str = include_str!("../ui/records-edit.js");
 const FORMS_JS: &str = include_str!("../ui/forms.js");
 const ROW_RULES_JS: &str = include_str!("../ui/row-rules.js");
+const BASE_JS: &str = include_str!("../ui/base.js");
 /// Release notes for the What's new dialog, newest first.
 pub(crate) const WHATS_NEW: &str = include_str!("../ui/whats-new.json");
 const ICON: &str = include_str!("../ui/icon.svg");
@@ -399,6 +400,20 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
         ["row-rules.js"] => Ok(page("text/javascript; charset=utf-8", ROW_RULES_JS)),
         ["describe-map.js"] => Ok(page("text/javascript; charset=utf-8", DESCRIBE_MAP_JS)),
         ["describe.js"] => Ok(page("text/javascript; charset=utf-8", DESCRIBE_JS)),
+        // Behind a proxy under a path (`--base-path`, #588): every page loads it first, and it
+        // puts the path in front of the root paths the scripts ask for.
+        ["base.js"] => Ok(page(
+            "text/javascript; charset=utf-8",
+            &BASE_JS.replacen(
+                "const BASE = \"\";",
+                &format!(
+                    "const BASE = {};",
+                    serde_json::to_string(&state.options.base_path)
+                        .map_err(|e| HttpError(500, e.to_string()))?
+                ),
+                1,
+            ),
+        )),
         ["whats-new.json"] => Ok(page("application/json", WHATS_NEW)),
         ["icon.svg"] => Ok(page("image/svg+xml", ICON)),
         ["vendor", folder, name] => {
@@ -480,6 +495,7 @@ mod tests {
             ("records-edit.js", super::RECORDS_EDIT_JS),
             ("forms.js", super::FORMS_JS),
             ("row-rules.js", super::ROW_RULES_JS),
+            ("base.js", super::BASE_JS),
             ("whats-new.json", super::WHATS_NEW),
         ] {
             for marker in ["<<<<<<< ", "=======\n", ">>>>>>> "] {

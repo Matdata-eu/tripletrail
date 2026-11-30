@@ -7,6 +7,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Added
+
+- `serve --base-path /tt` (`TRIPLETRAIL_BASE_PATH`) for a reverse proxy that serves TripleTrail under a path of another site and takes the path off (#588). The describe pages, the web UI and the REST API and GraphQL pages put the path in front of their links, scripts and redirects, and the OGC API, tiles, REST API, search, service description, VoID and RDF4J answers in front of their URLs. The web UI's scripts load `/$/ui/base.js` first, which does the same for the requests they make. Before, every link of a describe page and its script pointed at the root of the proxy's site.
+
 ### Changed
 
 - Uncached map tiles coloured by a facet, and tiles of collections that share a geometry path, are read faster (#558). A tile leaves out the classes that have no instance at all, reads classes of up to 100,000 instances first (unless the facet index names a few features near the tile, #557), and checks a single class of few instances as a bound value rather than a filter. On RINF's eight countries with RINF Atlas's shapes (31 collections, 4 cores, after #557), 9 tiles of `all` at z12 with running tracks coloured by speed take 0.35 s instead of 1.0 s around Paris, 0.24 s instead of 0.49 s around Brussels and 0.28 s instead of 0.56 s around Zurich; z9 and z15 stay as they were, within the runs' spread (z9 Zurich 1.0 to 1.4 s on both). The classes are counted on the first tile after a start (about 50 ms) and kept across writes; after a write only the classes that had no instance are counted again, so the first instance a write adds is drawn. The tiles are byte for byte the same.

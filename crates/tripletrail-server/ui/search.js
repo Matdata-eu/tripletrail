@@ -36,7 +36,7 @@
   };
   // The dataset of the page's path (query/kg, map/kg, datasets/kg), if any.
   const fromPath = () => {
-    const [page, arg] = location.pathname.slice(UI.length).split("/");
+    const [page, arg] = (window.ttPath?.() ?? location.pathname).slice(UI.length).split("/");
     return ["query", "map", "search", "datasets", "shapes", "import"].includes(page) && arg ? decodeURIComponent(arg) : null;
   };
   async function loadDatasets() {
@@ -126,7 +126,7 @@
       const el = document.getElementById("top-search-" + active);
       if (el) el.scrollIntoView({ block: "nearest" });
     } else if (e.key === "Enter") {
-      if (active >= 0 && results[active]) { e.preventDefault(); location.href = results[active].describe; }
+      if (active >= 0 && results[active]) { e.preventDefault(); location.href = window.ttUrl?.(results[active].describe) ?? results[active].describe; }
     } else if (e.key === "Escape") {
       close();
       input.blur();
