@@ -466,6 +466,43 @@ tripletrail serve --location /data --dataset rail \
   --tls-key /etc/letsencrypt/live/kg.example.org/privkey.pem
 ```
 
+## Under a path behind a reverse proxy
+
+When a proxy serves TripleTrail under a path of another site, say `/tt/` of an app's
+domain, tell the server the path with `--base-path` (or `TRIPLETRAIL_BASE_PATH`). The proxy
+takes the path off before it passes a request on; nginx does that with a slash at the end of
+`proxy_pass`:
+
+```nginx
+location /tt/ {
+    proxy_pass http://127.0.0.1:7878/;
+    proxy_set_header Host $host;
+}
+```
+
+The server then writes the path in front of every link, script and redirect of its pages and
+of the URLs in its answers, so the describe pages and the whole web UI work under `/tt/`:
+
+<!-- test: run -->
+```sh
+tripletrail serve --bind 127.0.0.1:7879 --dataset rail --load network.ttl --base-path /tt >/dev/null 2>&1 &
+until curl -s 'http://localhost:7879/$/ready' | grep -q '"ready":true'; do sleep 0.1; done
+curl -s -H 'Accept: text/html' \
+  'http://localhost:7879/rail/describe?iri=https%3A%2F%2Fexample.org%2Frail%23BXC' \
+  | grep -o 'src="/tt/[^"]*"' | sort -u
+kill %1
+```
+
+<!-- test: output -->
+```text
+src="/tt/$/ui/base.js"
+src="/tt/$/ui/describe-map.js"
+src="/tt/$/ui/describe.js"
+```
+
+Requests go to the server without the path: `/rail/describe`, not `/tt/rail/describe`. The
+web UI's scripts load `/$/ui/base.js` first, which adds the path to the requests they make.
+
 ## Behind a proxy for outgoing calls
 
 Some features make the server call out: single sign-on fetches the provider's discovery

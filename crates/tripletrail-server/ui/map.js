@@ -16,7 +16,7 @@
 "use strict";
 
 window.TripleTrailMap = (function () {
-  const VENDOR = "/$/ui/vendor/maplibre/";
+  const VENDOR = (window.TT_BASE || "") + "/$/ui/vendor/maplibre/";
   const LABELS = [
     "http://www.w3.org/2000/01/rdf-schema#label",
     "http://www.w3.org/2004/02/skos/core#prefLabel",
@@ -867,7 +867,7 @@ window.TripleTrailMap = (function () {
             el("a", { class: "btn small", href: ogcItems(ds, c, chosen, "html", state.area), target: "_blank", rel: "noopener", title: "These features in the OGC API – Features" }, "OGC API"),
             el("button", { class: "btn small", type: "button", onclick: copy, title: "Copy the OGC API link of these features, as GeoJSON, for a GIS" }, "Copy GIS link"),
             c.class ? el("a", { class: "btn small", href: "#", title: "Find " + c.title + " in the area the map shows, with conditions on any property, on the Search page",
-              onclick: (e) => { e.preventDefault(); location.href = searchArea(ds, c); } }, "Search this area") : null,
+              onclick: (e) => { e.preventDefault(); location.href = window.ttUrl?.(searchArea(ds, c)) ?? searchArea(ds, c); } }, "Search this area") : null,
             out.query ? el("a", { class: "btn small", href: queryLink(ds, out.query), target: "_blank", rel: "noopener", title: "These features as a SPARQL query, in a new query tab" }, "Query") : null),
           // Names first; other text, and any searched, fold away when unused.
           ...textBoxes(texts.filter((f) => isName(f) || searched(f))),
@@ -1073,7 +1073,7 @@ window.TripleTrailMap = (function () {
         const a = ev.target.closest && ev.target.closest("a[href]");
         if (!a || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
         const url = new URL(a.getAttribute("href"), location.origin + "/");
-        const next = url.origin === location.origin && url.pathname === "/" + encodeURIComponent(ds) + "/describe" && url.searchParams.get("iri");
+        const next = url.origin === location.origin && (window.ttPath?.(url.pathname) ?? url.pathname) === "/" + encodeURIComponent(ds) + "/describe" && url.searchParams.get("iri");
         if (next) {
           ev.preventDefault();
           detail(ds, next, a.textContent.trim() || short(next));
