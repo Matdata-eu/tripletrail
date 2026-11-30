@@ -158,8 +158,9 @@ pub fn biconnected_components(graph: &Graph) -> Vec<(u32, u32)> {
                             break;
                         }
                     }
-                    let label = *members.iter().min().unwrap();
-                    out.extend(members.into_iter().map(|e| (e, label)));
+                    if let Some(&label) = members.iter().min() {
+                        out.extend(members.into_iter().map(|e| (e, label)));
+                    }
                 }
             }
         }
@@ -222,7 +223,9 @@ pub fn circuits(graph: &Graph) -> Vec<Path> {
                 }
                 continue;
             }
-            let (v, _, found) = stack.pop().unwrap();
+            let Some((v, _, found)) = stack.pop() else {
+                break;
+            };
             if found {
                 unblock_stack.push(v);
                 while let Some(x) = unblock_stack.pop() {
@@ -394,14 +397,16 @@ pub fn max_cardinality_matching(graph: &Graph) -> Vec<u32> {
     for v in 0..n as u32 {
         let w = mate[v as usize];
         if w != NONE && v < w {
-            let e = u
+            // `w` is matched to `v`, so an edge joins them.
+            if let Some(e) = u
                 .neighbours(v)
                 .iter()
                 .filter(|x| x.0 == w)
                 .map(|x| x.1)
                 .min()
-                .unwrap();
-            out.push(e);
+            {
+                out.push(e);
+            }
         }
     }
     out.sort_unstable();

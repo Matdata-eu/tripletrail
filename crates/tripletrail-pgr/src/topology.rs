@@ -101,7 +101,7 @@ fn geo_edges(t: &Table) -> Result<Vec<GeoEdge>, PgrError> {
     let mut slots: Vec<Option<GeoEdge>> = edges.drain(..).map(Some).collect();
     Ok(order
         .into_iter()
-        .map(|i| slots[i as usize].take().unwrap())
+        .filter_map(|i| slots[i as usize].take())
         .collect())
 }
 

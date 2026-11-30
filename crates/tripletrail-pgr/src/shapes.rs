@@ -185,7 +185,13 @@ pub(crate) fn rejects(
             .map_err(shacl)?;
         add_reads(&shapes, &mut reads);
         reads.extend(compiled.reads);
-        let named = vec![shapes.shape(&compiled.shape).expect("compiled")];
+        let Some(shape) = shapes.shape(&compiled.shape) else {
+            return Err(PgrError::Request(format!(
+                "the shape {} did not compile",
+                compiled.shape
+            )));
+        };
+        let named = vec![shape];
         checks.push(Check {
             shapes,
             named,
@@ -289,7 +295,10 @@ fn validate(
             .collect();
         let mut out = Vec::with_capacity(foci.len());
         for h in handles {
-            out.extend(h.join().expect("validation thread")?);
+            let part = h.join().unwrap_or_else(|_| {
+                Err(PgrError::Request("a validation thread panicked".into()))
+            })?;
+            out.extend(part);
         }
         Ok(out)
     })

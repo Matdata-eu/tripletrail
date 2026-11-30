@@ -4,7 +4,7 @@
 
 use crate::network::number;
 use crate::request::{PgrFunction, Request};
-use crate::service::PgrError;
+use crate::service::{PgrError, required};
 use crate::tables::{Row, list_item, ranks};
 use oxigraph::model::{Literal, Term};
 use oxigraph::sparql::Variable;
@@ -406,7 +406,7 @@ fn one_depot_instance(
     vehicles: &Table,
     euclidean: bool,
 ) -> Result<Instance, PgrError> {
-    let depot_id = request.depot.as_ref().expect("checked by Request::parse");
+    let depot_id = required(request.depot.as_ref(), "pgr:depot")?;
     let mut locations = Locations::default();
     let c = Columns {
         what: "orders",
@@ -598,7 +598,9 @@ fn rows(request: &Request, instance: &Instance, plan: &Plan) -> Vec<Row> {
             ]);
             out.push(row);
         }
-        total += route.last().unwrap().departure - route[0].arrival;
+        if let (Some(first), Some(last)) = (route.first(), route.last()) {
+            total += last.departure - first.arrival;
+        }
     }
     // The summary: no capacity (`vehicle_id`) or time window (`stop_seq`) violations, and
     // the totals.

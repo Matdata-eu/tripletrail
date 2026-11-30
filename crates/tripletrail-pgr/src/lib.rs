@@ -21,6 +21,7 @@
 //! Functions beyond pgRouting (constrained, time-dependent and hierarchical routing, route
 //! geometries, topology checks) are named in the [`RAIL`] namespace (`rail:route`, ...) and run
 //! in the same SERVICE; their parameters and columns may be written with `pgr:` or `rail:`.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod constraint;
 mod geometry;

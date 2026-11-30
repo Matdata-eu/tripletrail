@@ -46,6 +46,20 @@ struct Metric {
     down_edge: Vec<u32>,
 }
 
+impl Metric {
+    /// No weights yet: every arc unreachable.
+    fn unset(m: usize) -> Metric {
+        Metric {
+            up: vec![f64::INFINITY; m],
+            down: vec![f64::INFINITY; m],
+            up_via: vec![NONE; m],
+            down_via: vec![NONE; m],
+            up_edge: vec![NONE; m],
+            down_edge: vec![NONE; m],
+        }
+    }
+}
+
 /// The upper neighbours of each vertex after minimum-degree elimination, and the order.
 fn eliminate(graph: &Graph) -> (Vec<u32>, Vec<Vec<u32>>) {
     let n = graph.num_vertices();
@@ -178,14 +192,7 @@ impl Cch {
     /// vertices the topology does not connect; build a new hierarchy then.
     pub fn customize(&mut self, graph: &Graph) -> bool {
         let m = self.head.len();
-        let mut metric = Metric {
-            up: vec![f64::INFINITY; m],
-            down: vec![f64::INFINITY; m],
-            up_via: vec![NONE; m],
-            down_via: vec![NONE; m],
-            up_edge: vec![NONE; m],
-            down_edge: vec![NONE; m],
-        };
+        let mut metric = Metric::unset(m);
         if graph.num_vertices() != self.order.len() {
             self.metric = metric;
             return false;
@@ -218,7 +225,12 @@ impl Cch {
                 let x = self.head[i];
                 for j in i + 1..b {
                     let y = self.head[j];
-                    let k = self.arc(x, y).expect("upper neighbours form a clique");
+                    // Upper neighbours form a clique in a hierarchy built by `build`; a
+                    // damaged saved one may not.
+                    let Some(k) = self.arc(x, y) else {
+                        self.metric = Metric::unset(m);
+                        return false;
+                    };
                     let via = metric.down[i] + metric.up[j];
                     if via < metric.up[k] {
                         metric.up[k] = via;
@@ -237,7 +249,8 @@ impl Cch {
     }
 
     /// Expands an arc into original `(tail vertex, edge, cost)` steps.
-    fn unpack(&self, arc: usize, up: bool, steps: &mut Vec<(u32, u32, f64)>) {
+    /// `None` when a shortcut's two arcs are missing (a damaged saved hierarchy).
+    fn unpack(&self, arc: usize, up: bool, steps: &mut Vec<(u32, u32, f64)>) -> Option<()> {
         let mut stack = vec![(arc, up)];
         while let Some((i, up)) = stack.pop() {
             let (lo, hi) = (self.tail[i], self.head[i]);
@@ -252,8 +265,8 @@ impl Cch {
                 steps.push((self.order[from as usize], edge, w));
                 continue;
             }
-            let to_lo = self.arc(via, lo).expect("shortcut arc");
-            let to_hi = self.arc(via, hi).expect("shortcut arc");
+            let to_lo = self.arc(via, lo)?;
+            let to_hi = self.arc(via, hi)?;
             if up {
                 // lo -> via (down on (via, lo)), then via -> hi (up on (via, hi)).
                 stack.push((to_hi, true));
@@ -264,6 +277,7 @@ impl Cch {
                 stack.push((to_hi, false));
             }
         }
+        Some(())
     }
 }
 
@@ -365,7 +379,7 @@ pub fn cch_dijkstra(
             }
             let mut raw = Vec::new();
             for (i, up) in arcs {
-                cch.unpack(i, up, &mut raw);
+                cch.unpack(i, up, &mut raw)?;
             }
             let mut steps = Vec::with_capacity(raw.len() + 1);
             let mut agg = 0.0;

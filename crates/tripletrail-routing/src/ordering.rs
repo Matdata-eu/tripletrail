@@ -21,7 +21,12 @@ pub fn sequential_vertex_coloring(graph: &Graph) -> Vec<u32> {
                 taken[c] = v;
             }
         }
-        color[v as usize] = (1..).find(|&c| taken[c as usize] != v).unwrap();
+        // `v` has fewer neighbours than `taken` has colours, so one is free.
+        let mut c = 1;
+        while taken.get(c as usize) == Some(&v) {
+            c += 1;
+        }
+        color[v as usize] = c;
     }
     color
 }
@@ -73,7 +78,10 @@ pub fn edge_coloring(graph: &Graph) -> Vec<(u32, u32)> {
     let mut out = Vec::with_capacity(u.edges.len());
     for &(a, b, e, _) in &u.edges {
         let (ua, ub) = (&used[a as usize], &used[b as usize]);
-        let c = (1..).find(|c| !ua.contains(c) && !ub.contains(c)).unwrap();
+        let mut c = 1;
+        while ua.contains(&c) || ub.contains(&c) {
+            c += 1;
+        }
         used[a as usize].push(c);
         used[b as usize].push(c);
         out.push((e, c));
@@ -98,7 +106,9 @@ fn peripheral(u: &Undirected, start: u32, level: &mut [u32]) -> u32 {
     loop {
         let last = bfs_levels(u, v, level);
         let height = level[last[0] as usize];
-        let next = *last.iter().min_by_key(|&&w| (u.degree(w), w)).unwrap();
+        let Some(&next) = last.iter().min_by_key(|&&w| (u.degree(w), w)) else {
+            return v;
+        };
         if height <= eccentricity {
             return v;
         }
@@ -124,7 +134,7 @@ fn bfs_levels(u: &Undirected, s: u32, level: &mut [u32]) -> Vec<u32> {
             }
         }
     }
-    let top = level[*members.last().unwrap() as usize];
+    let top = members.last().map_or(0, |&w| level[w as usize]);
     let deepest = members
         .iter()
         .copied()
@@ -173,18 +183,20 @@ pub fn king_ordering(graph: &Graph) -> Vec<u32> {
         let s = peripheral(&u, first, &mut level);
         let mut queue: Vec<u32> = vec![s];
         queued[s as usize] = true;
-        while !queue.is_empty() {
+        loop {
             let fresh = |v: u32| {
                 u.neighbours(v)
                     .iter()
                     .filter(|x| !queued[x.0 as usize])
                     .count()
             };
-            let (i, _) = queue
+            let Some((i, _)) = queue
                 .iter()
                 .enumerate()
                 .min_by_key(|&(i, &v)| (fresh(v), i))
-                .unwrap();
+            else {
+                break;
+            };
             let v = queue.remove(i);
             order.push(v);
             for &(w, _, _) in u.neighbours(v) {
@@ -220,10 +232,11 @@ pub fn sloan_ordering(graph: &Graph) -> Vec<u32> {
     for first in components(&u) {
         let s = peripheral(&u, first, &mut level);
         // The end: the smallest-degree vertex furthest from the start.
-        let e = *bfs_levels(&u, s, &mut level)
+        let e = bfs_levels(&u, s, &mut level)
             .iter()
             .min_by_key(|&&w| (u.degree(w), w))
-            .unwrap();
+            .copied()
+            .unwrap_or(s);
         // Distances to the end.
         let mut queue = VecDeque::from([e]);
         let mut members = vec![e];

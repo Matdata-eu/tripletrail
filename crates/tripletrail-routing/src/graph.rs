@@ -336,6 +336,10 @@ impl<K: Hash + Eq + Clone> GraphBuilder<K> {
         if let Some(id) = self.vertex_ids.get(key) {
             return *id;
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "ids are u32 by design: 4 billion vertices need far more memory than the graph can have"
+        )]
         let id = u32::try_from(self.vertices.len()).expect("more than u32::MAX vertices");
         self.vertex_ids.insert(key.clone(), id);
         self.vertices.push(key.clone());
@@ -347,6 +351,10 @@ impl<K: Hash + Eq + Clone> GraphBuilder<K> {
         if let Some(id) = self.edge_ids.get(&key) {
             return *id;
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "ids are u32 by design: 4 billion edges need far more memory than the graph can have"
+        )]
         let id = u32::try_from(self.edges.len()).expect("more than u32::MAX edges");
         self.edge_ids.insert(key.clone(), id);
         self.edges.push(key);
@@ -444,6 +452,10 @@ impl<K: Hash + Eq + Clone> InternedGraph<K> {
             if !(0.0..=1.0).contains(fraction) || vertex_ids.contains_key(key) {
                 continue;
             }
+            #[allow(
+                clippy::expect_used,
+                reason = "ids are u32 by design: 4 billion vertices need far more memory than the graph can have"
+            )]
             let id = u32::try_from(vertices.len()).expect("more than u32::MAX vertices");
             vertex_ids.insert(key.clone(), id);
             vertices.push(key.clone());

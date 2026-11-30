@@ -101,12 +101,12 @@ impl SearchSpace {
 
     /// Path to `t`, a reached vertex, from the root it was reached from (for searches started
     /// from several vertices).
-    pub(crate) fn path_from_root(&self, t: u32) -> Path {
+    pub(crate) fn path_from_root(&self, t: u32) -> Option<Path> {
         let mut root = t;
         while self.pred_node[root as usize] != NONE {
             root = self.pred_node[root as usize];
         }
-        self.path_to(root, t).expect("t was reached")
+        self.path_to(root, t)
     }
 
     /// Path from the search root to `t`, following predecessors (forward search).
@@ -257,7 +257,10 @@ pub fn dijkstra_between(
             }
         }
     }
-    (found != NONE).then(|| space.path_from_root(found))
+    if found == NONE {
+        return None;
+    }
+    space.path_from_root(found)
 }
 
 /// One-to-one bidirectional Dijkstra (pgr_bdDijkstra).

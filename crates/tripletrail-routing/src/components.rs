@@ -74,16 +74,16 @@ pub fn strong_components(graph: &Graph) -> Vec<u32> {
                 low[parent as usize] = low[parent as usize].min(low[v as usize]);
             }
             if low[v as usize] == index[v as usize] {
+                // `v` is on the stack, so the loop ends at it.
                 let mut members = Vec::new();
-                loop {
-                    let w = stack.pop().unwrap();
+                while let Some(w) = stack.pop() {
                     on_stack[w as usize] = false;
                     members.push(w);
                     if w == v {
                         break;
                     }
                 }
-                let min = *members.iter().min().unwrap();
+                let min = members.iter().min().copied().unwrap_or(v);
                 for w in members {
                     label[w as usize] = min;
                 }
@@ -149,7 +149,9 @@ pub fn cut_vertices_and_edges(graph: &Graph) -> (Vec<u32>, Vec<u32>) {
                 }
                 continue;
             }
-            let (_, _, _, children) = call.pop().unwrap();
+            let Some((_, _, _, children)) = call.pop() else {
+                break;
+            };
             match call.last() {
                 Some(&(parent, _, _, _)) => {
                     let pi = parent as usize;

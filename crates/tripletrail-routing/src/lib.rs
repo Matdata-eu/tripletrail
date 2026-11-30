@@ -4,6 +4,7 @@
 //! whose terms have already been mapped to dense `u32` ids. Nothing in this crate knows about
 //! RDF, ERA, RailTopoModel, OSM or OpenTNF: those are network profiles, i.e. queries that
 //! produce the edge set.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod analysis;
 pub mod cancel;

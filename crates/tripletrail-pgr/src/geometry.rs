@@ -56,7 +56,11 @@ fn at_distance(coords: &[Coord], d: f64) -> (Coord, usize) {
         }
         walked += l;
     }
-    (*coords.last().unwrap(), coords.len().saturating_sub(2))
+    // Lines have two points or more (`line_coords`).
+    (
+        coords.last().copied().unwrap_or_default(),
+        coords.len().saturating_sub(2),
+    )
 }
 
 /// The part of a line between two fractions of its length, running from `from` to `to`
@@ -104,11 +108,10 @@ pub(crate) fn merge(parts: impl IntoIterator<Item = Vec<Coord>>) -> Option<Geome
             _ => lines.push(part),
         }
     }
-    match lines.len() {
-        0 => None,
-        1 => Some(LineString(lines.pop().unwrap()).into()),
-        _ => Some(MultiLineString(lines.into_iter().map(LineString).collect()).into()),
+    if lines.len() > 1 {
+        return Some(MultiLineString(lines.into_iter().map(LineString).collect()).into());
     }
+    lines.pop().map(|line| LineString(line).into())
 }
 
 /// A geometry literal.

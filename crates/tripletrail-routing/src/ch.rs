@@ -220,7 +220,8 @@ impl ContractionHierarchy {
     }
 
     /// Expands an arc into original `(tail, edge, cost)` steps, appending to `steps`.
-    fn unpack(&self, tail: u32, arc: Arc, steps: &mut Vec<(u32, u32, f64)>) {
+    /// `None` when a shortcut's two arcs are missing (a damaged saved hierarchy).
+    fn unpack(&self, tail: u32, arc: Arc, steps: &mut Vec<(u32, u32, f64)>) -> Option<()> {
         let mut stack = vec![(tail, arc)];
         while let Some((a, arc)) = stack.pop() {
             if arc.via == NONE {
@@ -230,22 +231,15 @@ impl ContractionHierarchy {
             let m = arc.via as usize;
             // The shortcut a -> b stands for a -> m (stored at m as an incoming arc) and
             // m -> b (an outgoing arc of m), the cheapest of each when m was contracted.
-            let first = self.down[m]
-                .iter()
-                .find(|x| x.other == a)
-                .map(|x| Arc {
-                    other: arc.via,
-                    ..*x
-                })
-                .expect("shortcut tail arc");
-            let second = self.up[m]
-                .iter()
-                .find(|x| x.other == arc.other)
-                .copied()
-                .expect("shortcut head arc");
+            let first = self.down[m].iter().find(|x| x.other == a).map(|x| Arc {
+                other: arc.via,
+                ..*x
+            })?;
+            let second = self.up[m].iter().find(|x| x.other == arc.other).copied()?;
             stack.push((arc.via, second));
             stack.push((a, first));
         }
+        Some(())
     }
 }
 
@@ -360,7 +354,7 @@ pub fn ch_dijkstra(
             }
             let mut raw = Vec::new();
             for (tail, arc) in arcs {
-                ch.unpack(tail, arc, &mut raw);
+                ch.unpack(tail, arc, &mut raw)?;
             }
             let mut steps = Vec::with_capacity(raw.len() + 1);
             let mut agg = 0.0;

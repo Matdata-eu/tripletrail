@@ -32,13 +32,19 @@ pub fn ksp(
     seen.insert(signature(&found[0]));
     let mut candidates = BinaryHeap::new();
     while found.len() < k {
-        let prev = found.last().unwrap().clone();
+        let Some(prev) = found.last().cloned() else {
+            break;
+        };
         for i in 0..prev.steps.len() - 1 {
             let spur = prev.steps[i].node;
             let root = &prev.steps[..=i];
             for p in &found {
-                if p.steps.len() > i + 1 && same_root(&p.steps, root) {
-                    banned_arc.insert((p.steps[i].node, p.steps[i].edge.unwrap()));
+                // Every step but the last has an edge.
+                if p.steps.len() > i + 1
+                    && same_root(&p.steps, root)
+                    && let Some(edge) = p.steps[i].edge
+                {
+                    banned_arc.insert((p.steps[i].node, edge));
                 }
             }
             for step in &root[..i] {
@@ -88,7 +94,7 @@ fn same_root(steps: &[PathStep], root: &[PathStep]) -> bool {
 
 /// `root` (ending at the spur node, whose `edge` is ignored) followed by `spur`.
 fn join(s: u32, t: u32, root: &[PathStep], spur: &Path) -> Path {
-    let base = root.last().unwrap().agg_cost;
+    let base = root.last().map_or(0.0, |st| st.agg_cost);
     let mut steps: Vec<PathStep> = root[..root.len() - 1].to_vec();
     steps.extend(spur.steps.iter().map(|st| PathStep {
         agg_cost: st.agg_cost + base,
