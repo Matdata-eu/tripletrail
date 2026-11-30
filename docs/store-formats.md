@@ -52,7 +52,7 @@ spare bytes of an old version.
 | `TIMELINE` | 32 hex digits, the store's timeline id | `timeline`, `timeline_of` | none needed | final |
 | `RETIRED` | lines `generation length`, the last 64 retired logs | `record_retired`, `retired_len` | lines it cannot read are skipped | final |
 | `render-wkt` | empty marker: WKT literals kept in binary form (`--render-wkt`) | `mark_render_wkt`, `render_wkt` | none needed | final |
-| `wal-n.log` | text: `+ <quad> .` and `- <quad> .` in N-Quads, `C [millis]` ending a transaction, `L [millis]` for a bulk load that bypassed the log | `Disk::append`, `scan_log_bytes` | **none**: any other first byte reads as damage | **changes before 1.0 in #513** (a line kind older builds skip) |
+| `wal-n.log` | text: `+ <quad> .` and `- <quad> .` in N-Quads, `C [millis]` ending a transaction, `L [millis]` for a bulk load that bypassed the log, `X name payload` for information a reader may go without | `Disk::append`, `scan_log_bytes` (a follower's `scan_log` too) | `X` lines, inside or between transactions, which every reader skips (#513); any other first byte reads as damage, so a line a reader must not miss still needs a new log version | final |
 | `checkpoint-n/` | the checkpoint, below | | new files | as below |
 | `runs/` | scratch segments of a bulk load, emptied when a load starts (`Spill`) | | | not a format |
 | `stale-…` | an old checkpoint being deleted | `remove_stale` | | not a format |

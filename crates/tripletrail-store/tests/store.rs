@@ -4031,3 +4031,56 @@ fn string_ranks_count_in_memory_use() {
     // An IRI or a string a rank each, and the order of each kind.
     assert!(store.memory_use().string_ranks >= 200 * 4);
 }
+
+/// `X` lines in a write-ahead log (#513), as a later version may write them: the store opens
+/// and replays the log as without them, goes on writing after them, and a follower reading
+/// the log's bytes skips them too.
+#[test]
+fn x_lines_in_the_log_are_skipped() {
+    let dir = temp_dir("x-lines");
+    let ex = |s: &str| NamedNodeRef::new_unchecked(s).into_owned();
+    let quad = |i: usize| {
+        Quad::new(
+            ex(&format!("http://example.com/s{i}")),
+            ex("http://example.com/p"),
+            Literal::from(i as i64),
+            GraphNameRef::DefaultGraph,
+        )
+    };
+    let store = Store::open(&dir).unwrap();
+    store.insert(&quad(1)).unwrap();
+    store.insert(&quad(2)).unwrap();
+    let position = store.log_position().unwrap();
+    drop(store);
+    let log = dir.join(format!("wal-{}.log", position.generation));
+    let text = std::fs::read_to_string(&log).unwrap();
+    let mut with_x = String::from("X note before the first transaction\n");
+    for line in text.lines() {
+        with_x.push_str(line);
+        with_x.push('\n');
+        if line.starts_with('+') {
+            with_x.push_str("X author someone\n");
+        }
+        if line.starts_with('C') {
+            with_x.push_str("X\n");
+        }
+    }
+    assert!(with_x.len() > text.len());
+    std::fs::write(&log, &with_x).unwrap();
+    // A follower's read of the same bytes.
+    let mut changes = 0;
+    let consumed = tripletrail_store::scan_log(with_x.as_bytes(), |entry| {
+        if let tripletrail_store::LogEntry::Transaction(_, c) = entry {
+            changes += c.len();
+        }
+        true
+    })
+    .unwrap();
+    assert_eq!((changes, consumed), (2, with_x.len() as u64));
+    let store = Store::open(&dir).unwrap();
+    assert!(store.contains(&quad(1)) && store.contains(&quad(2)));
+    store.insert(&quad(3)).unwrap();
+    drop(store);
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(store.quads_for_pattern(None, None, None, None).count(), 3);
+}
