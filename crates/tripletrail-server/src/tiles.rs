@@ -2755,6 +2755,13 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
                 .filter_map(|(_, f)| f["count"].as_u64())
                 .sum::<u64>()
                 .into();
+            // The features with a number, summed as `count` is (#590). The classes' counts are
+            // not: the collections need not have the same classes.
+            out["withValue"] = facets
+                .iter()
+                .filter_map(|(_, f)| f["withValue"].as_u64())
+                .sum::<u64>()
+                .into();
             if let Some(unit) = units.first().and_then(|u| u.as_str()) {
                 out["unit"] = unit.into();
             }

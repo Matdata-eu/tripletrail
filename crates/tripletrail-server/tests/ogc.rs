@@ -2983,6 +2983,8 @@ fn facets_of_several_collections_at_once() {
         ),
         (Some(0.0), Some(350.0), Some(10))
     );
+    // The features with a number are summed too (#590).
+    assert_eq!(length["withValue"], 10, "{both}");
     // Dates: one span over both, compared as dates (stations 2020-02..05, sections 2019-01..06).
     let opened = shared(&both, "opened");
     assert_eq!(
