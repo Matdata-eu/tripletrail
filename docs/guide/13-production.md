@@ -653,14 +653,14 @@ With Docker, change the image tag (a fixed version, not `latest`, so that you kn
 back to):
 
 ```sh
-# in compose.yaml: image: ghcr.io/matdata-eu/tripletrail:0.3.0
+# in compose.yaml: image: ghcr.io/matdata-eu/tripletrail:0.3.1
 docker compose pull && docker compose up -d
 ```
 
 With Helm, set the chart's image tag:
 
 ```sh
-helm upgrade tripletrail deploy/helm/tripletrail --reuse-values --set image.tag=0.3.0
+helm upgrade tripletrail deploy/helm/tripletrail --reuse-values --set image.tag=0.3.1
 ```
 
 With [read replicas](#read-replicas), upgrade the replicas first and the leader last: a replica
@@ -915,8 +915,8 @@ go with it:
 
 ```dockerfile
 FROM debian:bookworm-slim
-COPY --from=ghcr.io/matdata-eu/tripletrail:0.3.0 /usr/local/bin/tripletrail /usr/local/bin/tripletrail
-COPY --from=ghcr.io/matdata-eu/tripletrail:0.3.0 /usr/share/doc/tripletrail /usr/share/doc/tripletrail
+COPY --from=ghcr.io/matdata-eu/tripletrail:0.3.1 /usr/local/bin/tripletrail /usr/local/bin/tripletrail
+COPY --from=ghcr.io/matdata-eu/tripletrail:0.3.1 /usr/share/doc/tripletrail /usr/share/doc/tripletrail
 ```
 
 Pin a version tag rather than `latest`, so a rebuild gets the same command. The image is

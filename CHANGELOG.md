@@ -7,6 +7,30 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+## 0.3.1 - 2026-11-30
+
+Map tiles at PostGIS speed, so that RINF Atlas can draw its whole map from TripleTrail. A warmed dataset draws its tiles, plain, filtered or coloured, from the map's facet index with no SPARQL query, and every uncached z9 and coloured z12 tile measured on RINF's eight countries is faster than PostGIS on the same machine. Tiles carry several facets per feature, can be revalidated with an `ETag`, and the facets give kilometres and counts per colour class. The server runs under a path behind a reverse proxy, and `tripletrail store info` and `store upgrade` show and bring a dataset to the formats a build writes. Writes that break the dataset's shapes are now saved and flagged instead of refused.
+
+### Upgrading from 0.3.0
+
+Read this first; everything else in this release works without changes.
+
+- **Writes that break the dataset's shapes are written and flagged, not refused (#624).** A REST, Records or GraphQL write whose record breaks the dataset's own shapes was refused with 422; it is now saved, with `TripleTrail-Violations` (the number of violations) in the answer and the violations in a dry run's `violations` and beside a GraphQL mutation's record. A client that relied on the 422 to keep data that breaks the shapes out should check that header. Values that cannot be written at all (an unknown or read-only key, a value not of its datatype) are still refused with 422.
+- **Store format.** Unchanged: 0.3.1 opens 0.3.0 datasets as they are, and 0.3.0 opens datasets 0.3.1 wrote, so you can roll back. `tripletrail store info` shows the version of each file; there is nothing to upgrade yet. Take a [store backup](docs/guide/13-production.md#backups) before you upgrade anyway.
+- **Memory.** The map's facet index now keeps the geometry each feature draws, and the grid that finds features in a tile's window, so a warmed server holds more for the map, and `mapCaches` in `/$/stats` counts them (#598, #573).
+- **Tiles.** A tile answer carries an `ETag` and `Cache-Control: no-cache` (`private` for a caller limited to some graphs or rows), and a matching `If-None-Match` gets `304` (#595). The map style asks for tiles up to zoom 16 instead of 18; deeper zooms enlarge them (#595). A feature with several values of the facet a tile is coloured by has `value` `__mixed__` (#589).
+
+### What you can do now
+
+- **Draw RINF Atlas's whole map from TripleTrail**: tiles carry more facets per feature with `prop.{collection}={key}` (#589), the facets count each colour class of a range facet (#590) and give the kilometres behind each value with `measure=length` (#591). See [carry more facets on each feature](docs/guide/10-maps-and-apis.md#carry-more-facets-on-each-feature) and [the tiles](docs/server.md#vector-tiles).
+- **Serve TripleTrail under a path of another site**: `serve --base-path /tt` behind a reverse proxy that takes the path off (#588). See [under a path behind a reverse proxy](docs/guide/13-production.md#under-a-path-behind-a-reverse-proxy).
+- **See and bring a store to the formats a build writes**: `tripletrail store info` and `tripletrail store upgrade`, or `/$/datasets/{name}/upgrade` on a running server (#516). See [upgrading and rolling back](docs/guide/13-production.md#upgrading-and-rolling-back).
+- **Check what you download**: release files, the Docker image and the Helm chart are signed with keyless cosign (#552).
+
+### Performance
+
+Uncached map tiles of a warmed dataset are drawn from the facet index without a SPARQL query, plain (#599) or filtered and coloured (#600), and are the same bytes as before. On RINF's eight countries with RINF Atlas's 31 collections, every uncached z9 tile and every z12 tile coloured by speed was faster than PostGIS on the same setup (tracker #555); the entries below give the figures.
+
 ### Added
 
 - `tripletrail store info` and `tripletrail store upgrade` (#516). `store info` shows a dataset's store format and the version (tag) of every file of its current checkpoint, says which are older than this build writes, and lists the steps an upgrade would run with the bytes each writes (`--json` too). `store upgrade` brings a dataset no server has open to this build's formats without a dump and a reload: it writes the checkpoint again with every file new when one is older (a checkpoint links the files it does not change, so an older version could stay forever), then raises the store format a step at a time when a release needs it (none yet). Each step makes its checkpoint current only once it is complete, so a crash leaves the dataset as it was, and running the command again finishes it; it needs room for one more checkpoint. `--dry-run` prints the steps. See [upgrading TripleTrail](docs/server.md#upgrading-tripletrail) and [upgrading and rolling back](docs/guide/13-production.md#upgrading-and-rolling-back).
