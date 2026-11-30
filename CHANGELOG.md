@@ -9,6 +9,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Fixed
 
+- The upgrade docs said a newer TripleTrail writes an older store's files in the newer formats at its next checkpoint (#519). A checkpoint links the files it does not change, and adds a write's new terms as a dictionary piece in the dictionary's own version: a 0.1.0 store keeps dictionary format 3. Every file version a release has written so far is one this build still writes, so `tripletrail store upgrade` finds nothing to do on them. The upgrade-in-place test now checks the version of every file after the post-upgrade checkpoint, and [the store](docs/store.md) and [upgrading TripleTrail](docs/server.md#upgrading-tripletrail) say what it finds.
 - A collection's facet index is built once when a measured facets request (`measure=length`)
   and the warm-up, or several such requests, find none at the same time: the others wait for that
   build instead of reading every feature again each (#628).
