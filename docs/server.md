@@ -20,8 +20,8 @@ Open <http://localhost:7878/> for the web UI. Without `--dataset` or `--attach` 
 serves one dataset named `ds`.
 
 The image is published for linux/amd64 and linux/arm64. Each one carries an SBOM and a
-provenance attestation. Images will be signed with cosign, by the workflow that built them,
-once the repository is public; then this checks one:
+provenance attestation, and is signed with cosign, keyless, by the workflow that built it
+(images published before signing began are not). This checks one and reads its SBOM:
 
 ```sh
 cosign verify ghcr.io/matdata-eu/tripletrail:<tag> \
@@ -29,6 +29,11 @@ cosign verify ghcr.io/matdata-eu/tripletrail:<tag> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 docker buildx imagetools inspect ghcr.io/matdata-eu/tripletrail:<tag> --format '{{ json .SBOM }}'
 ```
+
+The Helm chart, `oci://ghcr.io/matdata-eu/charts/tripletrail`, is signed the same way by
+`helm.yml` (`--certificate-identity-regexp
+'^https://github.com/Matdata-eu/tripletrail/.github/workflows/helm.yml@'`), and the release
+binaries by `release.yml` (see [Check a download](guide/01-install.md#check-a-download)).
 
 A version tag (`v1.2.3`) publishes `1.2.3`, `1.2` and `latest`. Another image can copy the
 command out of it: the binary is `/usr/local/bin/tripletrail` (glibc 2.36 or newer), and

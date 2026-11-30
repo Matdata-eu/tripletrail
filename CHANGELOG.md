@@ -7,6 +7,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Added
+
+- Release files, the Docker image and the Helm chart are signed with cosign, keyless, by the GitHub workflow that built them (#552). Each file of a release has `<file>.sigstore.json` beside it, `SHA256SUMS` included, and the release workflow checks every signature before it publishes. The image and the chart are signed unless the repository variable `COSIGN_SIGN` is `false`. See [Check a download](docs/guide/01-install.md#check-a-download).
+
 ### Changed
 
 - The map's facet index keeps the one geometry a tile draws of each feature, points included (#598): of the first way and alternative that gives the feature one, the most detailed, for the collection's members after `tts:mostSpecificOnly`. Tiles do not read it yet; it is the first part of drawing them without a SPARQL query (#593). `mapCaches` in `/$/stats` and `/$/metrics` now counts these geometries and the grid that finds features in a window, which it left out (#573). See [the memory parts](docs/server.md#operations).
