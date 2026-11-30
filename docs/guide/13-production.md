@@ -759,7 +759,7 @@ curl -s -H 'Authorization: Bearer adm1n' 'http://localhost:7878/$/datasets/rail_
 "upToDate":true
 ```
 
-`POST` to the same path starts the rewrite as a task (`?dryRun=true` gives the plan instead),
+`POST` to the same path starts the rewrite as a task (`?dry=true` gives the plan instead),
 while the dataset keeps answering queries and taking writes. `GET /$/tasks/{id}` says how it
 ended, with what `store info` says afterwards as `store`:
 

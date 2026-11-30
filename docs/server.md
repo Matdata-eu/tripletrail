@@ -442,7 +442,7 @@ one more checkpoint. `--dry-run` prints the steps and changes nothing. A dataset
 open is refused by both commands (stop the server, or run them on a copy of the folder).
 On a running server, `GET /$/datasets/{name}/upgrade` answers what `store info --json` prints,
 and `POST /$/datasets/{name}/upgrade` runs the rewrite as an `Upgrade` task while the dataset
-stays in use (`?dryRun=true` answers the plan); a plan with a store format step answers `409`,
+stays in use (`?dry=true` answers the plan); a plan with a store format step answers `409`,
 as that step needs the dataset closed. A
 release that raises the store format brings its step to `store upgrade`, with its release
 notes. The steps of an upgrade, and of a rollback from a store backup, are in
@@ -503,7 +503,7 @@ admin token is accepted there too. Queries need no token.
 | `POST /$/digest/{name}` | compute the SHA-256 of the dataset's RDFC-1.0 canonical N-Quads in the background; 202 with a task id, whose `sha256` is the digest once it finishes. Isomorphic datasets (the same up to blank node labels) have the same digest; see [canonicalization](canonicalization.md). It holds the dataset in memory, so one digest or diff runs at a time (409 otherwise). Needs the admin token, or the dataset's admins |
 | `POST /$/diff/{name}?to={other}` | compare two datasets (two releases) in the background; 202 with a task id, whose `diff` holds the digests and sizes of both, and the added and removed quads in all and per graph, predicate and class of the subject, as `tripletrail diff` prints them. Needs the admin token, or admin of both datasets |
 | `GET /$/datasets/{name}/upgrade` | the versions of the dataset's store files against those this build writes, and the steps an upgrade would run: what `tripletrail store info --json` prints (#516). `409` for a dataset in memory or in Oxigraph's store. Needs the admin token, or the dataset's admins |
-| `POST /$/datasets/{name}/upgrade[?dryRun=true]` | rewrite the files of older versions of the dataset's store in a new checkpoint, in the background, while the dataset keeps answering and taking writes: 202 with a task id, whose `store` is what `store info` says afterwards (#516). `dryRun=true` answers the plan and changes nothing. A plan with a store format step, or a read-only dataset, answers `409`: run `tripletrail store upgrade` with the server stopped. Needs the admin token, or the dataset's admins |
+| `POST /$/datasets/{name}/upgrade[?dry=true]` | rewrite the files of older versions of the dataset's store in a new checkpoint, in the background, while the dataset keeps answering and taking writes: 202 with a task id, whose `store` is what `store info` says afterwards (#516). `dry=true` answers the plan and changes nothing. A plan with a store format step, or a read-only dataset, answers `409`: run `tripletrail store upgrade` with the server stopped. Needs the admin token, or the dataset's admins |
 | `GET /$/tasks`, `GET /$/tasks/{id}` | background tasks and how they ended |
 | `GET /$/stats`, `GET /$/stats/{name}` | requests (Fuseki's keys), queries, updates, uploads, failures, triples, graphs, size on disk, memory-mapped bytes, last write, last swap |
 

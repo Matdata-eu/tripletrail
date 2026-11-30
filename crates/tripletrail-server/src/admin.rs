@@ -25,7 +25,7 @@
 //! - `GET /$/datasets/{name}/upgrade`: the versions of the dataset's store files against those
 //!   this build writes, as `tripletrail store info --json`; `POST /$/datasets/{name}/upgrade`:
 //!   a task that rewrites the files of older versions while the dataset stays in use (#516),
-//!   with `dryRun=true` the plan instead.
+//!   with `dry=true` the plan instead.
 //!
 //! With an admin token, every request that changes something here (`POST`, `PUT`, `DELETE`)
 //! needs `Authorization: Bearer <token>`.
@@ -2111,14 +2111,14 @@ fn upgrade_info(entry: &Entry) -> Result<Value, HttpError> {
     Ok(store_info_json(&entry.name, &info))
 }
 
-/// `POST /$/datasets/{name}/upgrade[?dryRun=true]` (#516): `tripletrail store upgrade` on a
+/// `POST /$/datasets/{name}/upgrade[?dry=true]` (#516): `tripletrail store upgrade` on a
 /// dataset the server has open, in a task. Only the rewrite of files of older versions runs
 /// this way, while queries and writes go on; a plan with a store format step answers 409, as
 /// that step needs the dataset closed (`tripletrail store upgrade` with the server stopped).
 fn upgrade(state: &State, name: &str, params: &Params) -> Result<Reply, HttpError> {
     let entry = resolve(state, name)?;
     let info = upgrade_info(&entry)?;
-    if params.get("dryRun").or(params.get("dry-run")) == Some("true") {
+    if params.get("dry") == Some("true") {
         return Ok(json_reply(200, &info));
     }
     if entry.mode == Mode::ReadOnly {

@@ -423,7 +423,7 @@ fn the_admin_task_upgrades_a_dataset_while_it_is_served() {
     let info = json(ureq::get(&url).call().unwrap());
     assert_eq!(info["upToDate"], false, "{info}");
     assert_eq!(info["steps"][0]["kind"], "rewrite", "{info}");
-    let plan = json(ureq::post(&format!("{url}?dryRun=true")).call().unwrap());
+    let plan = json(ureq::post(&format!("{url}?dry=true")).call().unwrap());
     assert_eq!(plan, info);
 
     let started = ureq::post(&url).call().unwrap();
