@@ -494,6 +494,46 @@ fn records_are_written_and_checked_against_the_shapes() {
         .set("Authorization", &format!("Bearer {TOKEN}"))
         .send_string(shape);
     assert!(saved.is_ok(), "{saved:?}");
+    // The Records form marks as required (`*`) the keys a write is held to: those of the own
+    // shape's `sh:minCount`, not of the generated one (#576).
+    let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+    let required = |class: &str| -> Vec<String> {
+        let c = classes["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == class)
+            .unwrap_or_else(|| panic!("{class} in {classes}"));
+        c["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["required"] == true)
+            .map(|p| p["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(required("Station"), ["label"]);
+    assert!(required("Operator").is_empty());
+    // Such a key is refused when a write would leave the record without it: PATCH with null,
+    // a dry run alike; PUT that leaves it out; POST of a record without it.
+    let s1 = format!("{api}/Station/{}", id("http://example.com/s1"));
+    for (method, url, body) in [
+        ("PATCH", format!("{s1}?dry=true"), json!({ "label": null })),
+        ("PATCH", s1.clone(), json!({ "label": null })),
+        ("PUT", s1.clone(), json!({ "tracks": 4 })),
+        (
+            "POST",
+            format!("{api}/Station"),
+            json!({ "id": "http://example.com/s9", "tracks": 2 }),
+        ),
+    ] {
+        let (status, refused) = send(method, &url, Some(&body));
+        assert_eq!(status, 422, "{method} {url}: {refused}");
+        assert_eq!(refused["errors"][0]["key"], "label", "{refused}");
+        assert_eq!(refused["errors"][0]["constraint"], "sh:minCount");
+    }
+    assert!(ask("ASK { <http://example.com/s1> ?p \"Brussels\"@en }"));
+    assert!(!ask("ASK { <http://example.com/s9> ?p ?o }"));
 
     // A new record: 201, its URL, and the record as it reads back.
     let new = json!({

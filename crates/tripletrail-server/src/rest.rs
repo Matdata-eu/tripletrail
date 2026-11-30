@@ -103,7 +103,8 @@ struct Field {
     predicate: Option<(NamedNode, bool)>,
     /// `sh:maxCount 1`.
     single: bool,
-    /// `sh:minCount` of 1 or more (#82).
+    /// `sh:minCount` of 1 or more (#82), in a shape that is not generated (#576): a key a
+    /// write must keep.
     required: bool,
     datatype: Option<NamedNode>,
     /// Values are IRIs (`sh:nodeKind sh:IRI` or `sh:class`).
@@ -782,9 +783,13 @@ fn fields_of(
             path,
             predicate,
             single: text(p, &sh("maxCount")).is_some_and(|n| n.trim() == "1"),
-            required: text(p, &sh("minCount"))
-                .and_then(|n| n.trim().parse::<u64>().ok())
-                .is_some_and(|n| n >= 1),
+            // Only a shape of the dataset's own (or its pack's): a write is checked against
+            // those, while a generated shape's `sh:minCount` only says that every record has
+            // the key now, and constrains no write (#576).
+            required: !p.to_string().starts_with("<urn:tripletrail:shape:")
+                && text(p, &sh("minCount"))
+                    .and_then(|n| n.trim().parse::<u64>().ok())
+                    .is_some_and(|n| n >= 1),
             datatype: named("datatype"),
             iri,
             class,

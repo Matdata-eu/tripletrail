@@ -283,6 +283,9 @@ test("Records: a reference is picked by name, and the server's problems show at 
   const to = page.locator("#records-edit-to-0");
   await to.waitFor();
   assert.equal(await to.inputValue(), "Liège-Guillemins");
+  // Only generated shapes: every section has a length, but no key is marked required, as the
+  // server holds no write to them (#576).
+  assert.equal(await page.locator(".records-required").count(), 0);
   // A name that is no record found is not saved as the old reference.
   await to.fill("Nowhere");
   const field = page.locator('.records-edit-field[data-key="to"] .records-edit-problem');
