@@ -822,7 +822,7 @@ impl Shipping {
 }
 
 /// The file listing the lengths of the last logs retired, by generation (#217).
-const RETIRED_FILE: &str = "RETIRED";
+pub(crate) const RETIRED_FILE: &str = "RETIRED";
 
 /// How many retired logs [`RETIRED_FILE`] lists.
 const RETIRED_KEPT: usize = 64;
@@ -1059,7 +1059,7 @@ pub(crate) fn lock(dir: &Path, exclusive: bool) -> Result<Option<File>, StoreErr
 }
 
 /// Syncs every file under `dir`, and the directories that hold them.
-fn sync_tree(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_tree(dir: &Path) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
@@ -1071,7 +1071,7 @@ fn sync_tree(dir: &Path) -> io::Result<()> {
     sync_dir(dir)
 }
 
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     // Directories can't be opened for syncing on every platform; it's best effort there.
     match File::open(dir) {
         Ok(d) => d.sync_all().or(Ok(())),
@@ -1306,7 +1306,7 @@ fn remove_later(dir: PathBuf) {
 }
 
 /// The prefix of an old checkpoint's directory while it is deleted.
-const STALE: &str = "stale-";
+pub(crate) const STALE: &str = "stale-";
 
 /// Copies a retired log into the archive, synced: a hard link where the archive is on the same
 /// file system, a copy otherwise. A log archived already (same length) is left as it is.
@@ -1346,7 +1346,7 @@ pub enum LogEntry {
 /// the last one, and how many there are.
 type ReadLog = (Vec<(bool, Quad)>, u64, u64);
 
-fn read_log(path: &Path) -> Result<ReadLog, StoreError> {
+pub(crate) fn read_log(path: &Path) -> Result<ReadLog, StoreError> {
     let mut log = Vec::new();
     let mut transactions = 0;
     let committed = scan_log(path, |entry| {
@@ -1460,7 +1460,7 @@ pub(crate) fn wal_file_name(n: u64) -> String {
 const BASE_FILE: &str = "BASE";
 
 /// The file holding a store directory's timeline id.
-const TIMELINE_FILE: &str = "TIMELINE";
+pub(crate) const TIMELINE_FILE: &str = "TIMELINE";
 
 /// The timeline of the store in `dir`, created (random) when the directory has none yet.
 fn timeline(dir: &Path) -> Result<String, StoreError> {
@@ -1627,6 +1627,11 @@ impl Disk {
     /// The store directory.
     pub(crate) fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The generation of the current checkpoint and log.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub(crate) fn log_size(&self) -> u64 {
@@ -2100,7 +2105,7 @@ pub(crate) fn save(
 /// Renames directory `from` to `to`. On Windows, a virus scanner or the search indexer may
 /// still hold a file just written inside `from`, which makes the rename fail with "access
 /// denied" for a moment: it is retried for up to about two seconds.
-fn rename_dir(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_dir(from: &Path, to: &Path) -> io::Result<()> {
     let mut wait = std::time::Duration::from_millis(20);
     for _ in 0..7 {
         match fs::rename(from, to) {

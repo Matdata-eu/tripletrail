@@ -810,6 +810,14 @@ struct SchemaToolArgs {
     timeout: u64,
 }
 
+/// `serve --upgrade` (#517).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum UpgradeMode {
+    Auto,
+    Refuse,
+    Manual,
+}
+
 #[derive(Subcommand)]
 enum StoreCommand {
     /// The store's format, the version (tag) of every file of its current checkpoint against
@@ -840,6 +848,24 @@ enum StoreCommand {
         /// Prints the steps and changes nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Removes the restore point the last upgrade kept (#517), freeing the disk only it
+        /// holds; `store rollback` is not possible after it. Upgrades nothing.
+        #[arg(long, conflicts_with = "dry_run")]
+        finish: bool,
+    },
+    /// Makes the restore point of the last upgrade current again (#517): the checkpoint and log
+    /// of before the upgrade, so that the release that wrote them opens the dataset. Says what
+    /// it drops: the transactions and checkpoints written since the upgrade. Refuses, changing
+    /// nothing, when that is anything, unless --force. A dataset a server has open is refused.
+    Rollback {
+        /// Directory of the on-disk datasets.
+        #[arg(long)]
+        location: PathBuf,
+        #[arg(long, default_value = "ds")]
+        dataset: String,
+        /// Drops what was written since the upgrade.
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -1061,6 +1087,14 @@ struct ServeDataArgs {
     /// updates and uploads answer 405.
     #[arg(long, env = "TRIPLETRAIL_READ_ONLY")]
     read_only: bool,
+    /// What to do with a read-write dataset on disk that this TripleTrail would upgrade (`store
+    /// info` lists the steps, #517): `auto` upgrades it as it opens, before it is served,
+    /// keeping a restore point for `tripletrail store rollback`; `refuse` stops with a message
+    /// naming `tripletrail store upgrade` and changes nothing; `manual` serves it as it is
+    /// (older files are read, and replaced as checkpoints rewrite them), for an upgrade with
+    /// `POST /$/datasets/{name}/upgrade`. Read-only datasets are served as they are.
+    #[arg(long, env = "TRIPLETRAIL_UPGRADE", value_enum, default_value_t = UpgradeMode::Auto)]
+    upgrade: UpgradeMode,
     /// Do not make each dataset's string ranks (the order of its IRIs and strings) and map (its
     /// collections and unfiltered facet counts) in the background once the datasets are open;
     /// the first query or map request that needs them makes them instead.
@@ -2529,6 +2563,7 @@ fn serve(args: ServeArgs) -> Result<()> {
                 packs,
                 location,
                 read_only,
+                upgrade,
                 no_warm_up,
                 attach,
                 aliases,
@@ -2716,6 +2751,13 @@ fn serve(args: ServeArgs) -> Result<()> {
                 fx_graphs,
             },
     } = args;
+    // Before any dataset opens: what a read-write open does with a store of an older
+    // TripleTrail (#517).
+    tripletrail::store::set_upgrade_policy(match upgrade {
+        UpgradeMode::Auto => tripletrail::store::UpgradePolicy::Auto,
+        UpgradeMode::Refuse => tripletrail::store::UpgradePolicy::Refuse,
+        UpgradeMode::Manual => tripletrail::store::UpgradePolicy::AsIs,
+    });
     // Before anything that calls out (single sign-on discovery, a leader to follow).
     #[cfg(any(
         feature = "git",
@@ -4404,8 +4446,17 @@ fn run() -> Result<()> {
                     location,
                     dataset,
                     dry_run,
+                    finish,
                 },
-        } => offline::store_upgrade(&location, &dataset, dry_run),
+        } => offline::store_upgrade(&location, &dataset, dry_run, finish),
+        Command::Store {
+            command:
+                StoreCommand::Rollback {
+                    location,
+                    dataset,
+                    force,
+                },
+        } => offline::store_rollback(&location, &dataset, force),
         Command::Convert {
             inputs,
             syntax,

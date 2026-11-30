@@ -1114,3 +1114,75 @@ fn metrics_show_the_log_commits_and_replicas() {
         "{text}"
     );
 }
+
+/// The directory under `location` that holds a store (a follower's copy).
+fn store_dir_in(location: &Path) -> std::path::PathBuf {
+    std::fs::read_dir(location)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.join("CURRENT").is_file())
+        .unwrap_or_else(|| panic!("no store in {}", location.display()))
+}
+
+/// A follower whose copy is upgraded as it opens (`serve --upgrade auto`, the default, #517):
+/// the rewrite gives the copy a checkpoint the leader does not have, and it keeps following.
+#[test]
+fn a_follower_upgraded_as_it_opens_keeps_following() {
+    let dir = temp_dir("follower-upgrade");
+    let (leader, _leader_handle) = start(&dir.join("leader"));
+    create(&leader, "ds");
+    insert(&leader, "ds", 0, 5);
+    let location = dir.join("replica");
+    let location_text = location.to_str().unwrap().to_owned();
+    let port = free_port();
+    let replica = format!("http://127.0.0.1:{port}");
+    let follow = format!("rep={leader}/ds");
+    let args = [
+        "--location",
+        &location_text,
+        "--follow",
+        &follow,
+        "--follow-token",
+        TOKEN,
+    ];
+    let process = serve_process(port, &args);
+    ready(&replica);
+    wait_for(&replica, "rep", 5);
+    // Stopped as an operator would, so that its copy has a checkpoint.
+    let _ = std::process::Command::new("kill")
+        .args(["-INT", &process.0.id().to_string()])
+        .status();
+    let mut process = process;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while process.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the replica did not stop");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(process);
+    insert(&leader, "ds", 5, 8);
+
+    // Its stats.bin marked as of version 1: an upgrade to run as it opens.
+    let copy = store_dir_in(&location);
+    let generation: u64 = std::fs::read_to_string(copy.join("CURRENT"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(generation > 0, "the copy has no checkpoint");
+    let stats = copy.join(format!("checkpoint-{generation}/stats.bin"));
+    let mut bytes = std::fs::read(&stats).unwrap();
+    bytes[..8].copy_from_slice(b"OXGSSTA1");
+    std::fs::write(&stats, bytes).unwrap();
+
+    let _process = serve_process(port, &args);
+    ready(&replica);
+    wait_for(&replica, "rep", 8);
+    let upgraded = std::fs::read_dir(&copy)
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("pre-upgrade-"));
+    assert!(upgraded, "the copy was not upgraded as it opened");
+    insert(&leader, "ds", 8, 10);
+    wait_for(&replica, "rep", 10);
+}
