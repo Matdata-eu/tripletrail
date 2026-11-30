@@ -42,6 +42,12 @@ static TEMPLATE: LazyLock<(PathBuf, Vec<(PathBuf, Vec<u8>)>)> = LazyLock::new(||
     while let Some(d) = dirs.pop() {
         for e in std::fs::read_dir(&d).unwrap().flatten() {
             let p = e.path();
+            // A retired checkpoint (`stale-checkpoint-1`, after the second load's checkpoint)
+            // is deleted on a thread of its own, which may not be done yet; the next open
+            // deletes what is left of it (#561).
+            if e.file_name().to_string_lossy().starts_with("stale-") {
+                continue;
+            }
             if p.is_dir() {
                 dirs.push(p);
             } else {
@@ -77,8 +83,12 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(store) = Store::open(dir) {
         let _ = store.iter().count();
     }
-    // Opening may have rewritten files (the log is truncated to its last commit).
+    // Opening may have rewritten files (the log is truncated to its last commit), or removed
+    // a folder (#561): each file goes back in its folder.
     for (p, c) in files {
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
         std::fs::write(p, c).unwrap();
     }
 });
