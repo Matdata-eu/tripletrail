@@ -715,7 +715,9 @@ struct IndexJob {
 }
 
 /// The facet indexes asked of [`index_later`] (dataset, data version, collection), those
-/// waiting, and whether a thread makes them.
+/// waiting, and whether a thread makes them. A waiting job keeps its dataset's [`Entry`]
+/// alive, also after the dataset is removed, until the thread comes to it (and does nothing,
+/// its data version being gone).
 #[derive(Default)]
 struct IndexQueue {
     asked: HashSet<(u64, crate::ogc::DataVersion, String)>,
@@ -808,18 +810,33 @@ fn index_job(job: &IndexJob) {
     } = job;
     let view = View::default();
     let current = || data_version(state, entry) == Some(*version);
-    if !current()
-        || crate::facet_index::of(entry, &view, *version, &collection.id)
+    let drawn = || {
+        crate::facet_index::of(entry, &view, *version, &collection.id)
             .is_some_and(|i| !i.boxes_cut())
-    {
-        return;
-    }
+    };
     let started = std::time::Instant::now();
-    // Its own time, not the dataset's timeout for a request: the warm-up's ran out.
+    // Its own time, not the dataset's timeout for a request: the warm-up's ran out. None once
+    // a write overtook it, so that it stops at its next query.
     let deadline = started + INDEX_LATER_LIMIT;
     let timeout = || {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        (!left.is_zero()).then_some(left)
+        (!left.is_zero() && current()).then_some(left)
+    };
+    // Not while a request or the warm-up makes it (#628): once the build is this one's, the
+    // index it waited for may draw already.
+    let _making = loop {
+        if !current() || drawn() {
+            return;
+        }
+        let Some(wait) = timeout() else {
+            return;
+        };
+        if let Some(mine) = crate::facet_index::making(entry, &view, &collection.id, wait) {
+            if drawn() {
+                return;
+            }
+            break mine;
+        }
     };
     match crate::facet_index::make(entry, collection, timeout, &view) {
         Ok(index) if current() => {
