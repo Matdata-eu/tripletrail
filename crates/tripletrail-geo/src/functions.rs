@@ -950,11 +950,7 @@ pub fn function_table() -> FunctionTable {
         "getSRID",
         func(|args| {
             let [a] = args else { return None };
-            let iri = match &geom(a)?.crs {
-                Crs::Crs84 => "http://www.opengis.net/def/crs/OGC/1.3/CRS84".to_owned(),
-                Crs::Epsg4326 => "http://www.opengis.net/def/crs/EPSG/0/4326".to_owned(),
-                Crs::Other(iri) => iri.clone(),
-            };
+            let iri = geom(a)?.crs.iri().to_owned();
             Some(Literal::new_typed_literal(iri, xsd::ANY_URI).into())
         }),
     );

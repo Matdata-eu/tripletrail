@@ -26,6 +26,31 @@ Coordinates are longitude then latitude, in degrees (the CRS84 system), unless t
 starts with another coordinate system's IRI. Lines are `LINESTRING(x y, x y, …)` and areas
 `POLYGON((x y, …, x y))`, with the first point repeated at the end.
 
+A geometry keeps its coordinate system. European survey data is often in ETRS89
+(`http://www.opengis.net/def/crs/EPSG/0/4258`, latitude first, or `…/4937` with heights): it is
+stored, answered and exported as ETRS89, and `geof:getSRID` names it, while it still compares and
+measures with geometries in WGS 84 or CRS84. The two systems differ by under a metre, so
+TripleTrail does not shift one to the other, but it does not relabel the one as the other either:
+
+<!-- test: query -->
+```sparql
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX uom:  <http://www.opengis.net/def/uom/OGC/1.0/>
+SELECT ?srid ?km WHERE {
+  BIND("<http://www.opengis.net/def/crs/EPSG/0/4258> POINT(50.8466 4.3528)"^^geo:wktLiteral AS ?brussels)
+  BIND("POINT(4.7005 50.8814)"^^geo:wktLiteral AS ?leuven)
+  BIND(geof:getSRID(?brussels) AS ?srid)
+  BIND(ROUND(geof:distance(?brussels, ?leuven, uom:metre) / 1000) AS ?km)
+}
+```
+
+<!-- test: output -->
+```text
+srid,km
+http://www.opengis.net/def/crs/EPSG/0/4258,25
+```
+
 ## Distance
 
 The stations within 30 km of Brussels-Central, nearest first. `geof:distance` takes two

@@ -173,8 +173,8 @@ fn proj4(src: &proj4rs::Proj, dst: &proj4rs::Proj, c: (f64, f64)) -> (f64, f64) 
 
 pub(crate) fn projection(crs: &Crs) -> Option<Projection> {
     let iri = match crs {
-        Crs::Crs84 | Crs::Epsg4326 => return Some(Projection::Geographic),
         Crs::Other(iri) => iri,
+        _ => return Some(Projection::Geographic),
     };
     let code: u32 = iri.strip_prefix(EPSG)?.parse().ok()?;
     let utm = |zone: u32, south: bool| Projection::TransverseMercator {

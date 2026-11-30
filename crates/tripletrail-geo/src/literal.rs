@@ -27,19 +27,54 @@ pub enum Crs {
     /// EPSG:4326. Its axis order is latitude, longitude; coordinates are swapped to
     /// longitude, latitude on parse and back on output.
     Epsg4326,
+    /// EPSG:4258, ETRS89 (#524): latitude, longitude, as EPSG:4326. It shares the
+    /// geographic coordinate space with CRS84 and EPSG:4326 (no datum shift between them is
+    /// applied: ETRS89 and WGS 84 differ by under a metre), but keeps its own IRI, so that
+    /// data in ETRS89 is not relabelled WGS 84.
+    Epsg4258,
+    /// EPSG:4937, ETRS89 geographic 3-D (#524): latitude, longitude, ellipsoidal height, as
+    /// [`Crs::Epsg4258`] with a height.
+    Epsg4937,
     /// Any other CRS, kept as an IRI. Only planar operations apply to it for now.
     Other(String),
 }
 
+const EPSG4258: &str = "http://www.opengis.net/def/crs/EPSG/0/4258";
+const EPSG4937: &str = "http://www.opengis.net/def/crs/EPSG/0/4937";
+
 impl Crs {
+    /// Longitude and latitude in degrees, in one coordinate space with CRS84.
     pub fn is_geographic(&self) -> bool {
-        matches!(self, Self::Crs84 | Self::Epsg4326)
+        matches!(
+            self,
+            Self::Crs84 | Self::Epsg4326 | Self::Epsg4258 | Self::Epsg4937
+        )
     }
 
-    pub(crate) fn from_iri(iri: &str) -> Self {
+    /// Whether the CRS's axis order is latitude, longitude: its coordinates are swapped to
+    /// longitude, latitude on parse and back on output.
+    pub fn is_lat_lon(&self) -> bool {
+        matches!(self, Self::Epsg4326 | Self::Epsg4258 | Self::Epsg4937)
+    }
+
+    /// The CRS's IRI.
+    pub fn iri(&self) -> &str {
+        match self {
+            Self::Crs84 => CRS84,
+            Self::Epsg4326 => EPSG4326,
+            Self::Epsg4258 => EPSG4258,
+            Self::Epsg4937 => EPSG4937,
+            Self::Other(iri) => iri,
+        }
+    }
+
+    /// The CRS an IRI names.
+    pub fn from_iri(iri: &str) -> Self {
         match iri {
             CRS84 => Self::Crs84,
-            EPSG4326 | "http://www.opengis.net/def/crs/EPSG/0/4258" => Self::Epsg4326,
+            EPSG4326 => Self::Epsg4326,
+            EPSG4258 => Self::Epsg4258,
+            EPSG4937 => Self::Epsg4937,
             _ => Self::Other(iri.to_owned()),
         }
     }
@@ -428,7 +463,7 @@ fn parse_wkt(value: &str) -> Option<Geom> {
     }
     if let Some(surface) = crate::solid::parse_wkt(wkt) {
         let surface = surface?;
-        let surface = if crs == Crs::Epsg4326 {
+        let surface = if crs.is_lat_lon() {
             surface.map(|p| [p[1], p[0], p[2]])
         } else {
             surface
@@ -462,7 +497,7 @@ fn parse_wkt(value: &str) -> Option<Geom> {
     // The conversion from the WKT parser's types reuses their allocations, which are sized for
     // its larger coordinates (with Z and M): a line string would keep about four times the
     // memory its points need. Mapping the coordinates copies them into vectors of exact size.
-    let geometry = if crs == Crs::Epsg4326 {
+    let geometry = if crs.is_lat_lon() {
         swap_axes(&geometry)
     } else {
         geometry.map_coords(|c| c)
@@ -669,7 +704,7 @@ pub fn geom_literal(g: &Geom) -> Term {
 /// The WKT of a 3-D geometry, in the axis order of `crs`. `postgis` writes a solid as PostGIS
 /// prints it (a `POLYHEDRALSURFACE`), otherwise as SFCGAL's `SOLID`, which keeps the flag.
 pub(crate) fn surface_wkt(s: &Surface, crs: &Crs, postgis: bool) -> String {
-    if *crs == Crs::Epsg4326 {
+    if crs.is_lat_lon() {
         s.map(|p| [p[1], p[0], p[2]]).to_wkt(postgis)
     } else {
         s.to_wkt(postgis)
@@ -679,14 +714,13 @@ pub(crate) fn surface_wkt(s: &Surface, crs: &Crs, postgis: bool) -> String {
 fn with_crs(crs: &Crs, body: String) -> String {
     match crs {
         Crs::Crs84 => body,
-        Crs::Epsg4326 => format!("<{EPSG4326}> {body}"),
-        Crs::Other(iri) => format!("<{iri}> {body}"),
+        other => format!("<{}> {body}", other.iri()),
     }
 }
 
 fn write_wkt(geometry: &Geometry<f64>, crs: &Crs, zm: Option<&Zm>) -> Term {
     let swapped;
-    let geometry = if *crs == Crs::Epsg4326 {
+    let geometry = if crs.is_lat_lon() {
         swapped = swap_axes(geometry);
         &swapped
     } else {
@@ -696,7 +730,7 @@ fn write_wkt(geometry: &Geometry<f64>, crs: &Crs, zm: Option<&Zm>) -> Term {
         // The ordinates are keyed by (lon, lat); look them up before the swap.
         Some(zm) if zm.has_z || zm.has_m => {
             let lookup = |c: Coord<f64>| {
-                let c = if *crs == Crs::Epsg4326 {
+                let c = if crs.is_lat_lon() {
                     Coord { x: c.y, y: c.x }
                 } else {
                     c

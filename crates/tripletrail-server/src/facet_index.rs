@@ -12,7 +12,7 @@ use geo::{BoundingRect, Rect};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
-use tripletrail::geo::{Crs, Geom, parse_wkt_literal_uncached};
+use tripletrail::geo::{Geom, parse_wkt_literal_uncached};
 use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
 
 const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
@@ -1266,7 +1266,7 @@ fn read_boxes(
                 g
             }
         };
-        if !matches!(g.crs, Crs::Crs84 | Crs::Epsg4326) {
+        if !g.crs.is_geographic() {
             usable = false;
             return;
         }

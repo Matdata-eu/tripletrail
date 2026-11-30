@@ -31,6 +31,8 @@ pub(crate) fn int(t: &Term) -> Option<i64> {
 pub(crate) fn srid(crs: &Crs) -> i64 {
     match crs {
         Crs::Crs84 | Crs::Epsg4326 => 4326,
+        Crs::Epsg4258 => 4258,
+        Crs::Epsg4937 => 4937,
         Crs::Other(iri) => iri
             .rsplit_once("/EPSG/0/")
             .and_then(|(_, code)| code.parse().ok())

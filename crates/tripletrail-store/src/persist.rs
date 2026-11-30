@@ -3385,7 +3385,8 @@ fn read_geometries(dir: &Path, keep_mapped: bool) -> (Option<Saved>, HashMap<Str
             let offsets: Buf<u64> = file.buf(at, n.checked_add(1)?, false).ok()?;
             let at = at + byte_len::<u64>(n + 1, &path).ok()?;
             let bytes: Buf<u8> = file.buf(at, h[1], keep_mapped).ok()?;
-            return Some((SavedPart::new(ordinals, offsets, bytes)?, false));
+            let part = SavedPart::new(ordinals, offsets, bytes)?.written_before_etrs89();
+            return Some((part, false));
         }
         let magic = file.map.get(..8)?;
         let tail_len = if magic == GEO_MAGIC4.as_slice() {
@@ -3424,10 +3425,14 @@ fn read_geometries(dir: &Path, keep_mapped: bool) -> (Option<Saved>, HashMap<Str
         if at != tail {
             return None;
         }
-        Some((
-            SavedPart::new(ordinals, offsets, bytes)?.with_boxes(boxes),
-            true,
-        ))
+        let part = SavedPart::new(ordinals, offsets, bytes)?.with_boxes(boxes);
+        // Before #524, EPSG:4258 records were saved as EPSG:4326 ones.
+        let part = if tail_len < 32 {
+            part.written_before_etrs89()
+        } else {
+            part
+        };
+        Some((part, true))
     };
     let mut parts = Vec::new();
     let mut linkable = HashMap::new();
@@ -3975,7 +3980,13 @@ mod tests {
         for (i, &o) in ordinals.iter().enumerate() {
             assert!(saved.bbox(o).is_none());
             let record = saved.record(o).and_then(crate::geobin::bbox);
-            assert_eq!(record.as_ref(), Some(&expected[i]), "geometry {i}");
+            // An EPSG:4326 record of a file written before #524 may be an ETRS89 literal
+            // under the old shared tag: it is dropped, and the literal is parsed again.
+            if expected[i].0 == tripletrail_geo::Crs::Epsg4326 {
+                assert_eq!(record, None, "geometry {i}");
+            } else {
+                assert_eq!(record.as_ref(), Some(&expected[i]), "geometry {i}");
+            }
         }
         let store = crate::Store::open(&dir).unwrap();
         for (i, l) in literals.iter().enumerate() {
