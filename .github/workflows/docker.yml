@@ -2,8 +2,8 @@ name: Docker image
 
 # Builds the server image for linux/amd64 and linux/arm64, smoke-tests the amd64 one, and
 # publishes both to ghcr.io/matdata-eu/tripletrail with an SBOM and a provenance attestation.
-# With the repository variable COSIGN_SIGN set to `true`, it also signs them with cosign
-# (keyless, by this workflow's GitHub identity). The Dockerfile
+# A published image is signed with cosign (keyless, by this workflow's GitHub identity, #552),
+# unless the repository variable COSIGN_SIGN is `false`. The Dockerfile
 # cross-compiles, so the arm64 image takes no emulation.
 # A version tag (`v*`) publishes `1.2.3`, `1.2` and `latest` by itself, so each release has an
 # image other images can copy the command from (#93). Otherwise manual, to save runner time:
@@ -11,9 +11,8 @@ name: Docker image
 # A pre-release tag (`v0.1.0-rc.3`) publishes only `0.1.0-rc.3`: `1.2` and `latest` move on releases.
 # Untick "publish" to only build and smoke-test (e.g. to try an image change on a branch).
 #
-# Signing is off until the repository is public (#150): keyless signing writes the
-# repository name, workflow, ref and commit SHA to Sigstore's public transparency log, for
-# good. Set COSIGN_SIGN=true then. Verify a signed image:
+# Keyless signing writes the repository name, workflow, ref and commit SHA to Sigstore's
+# public transparency log, for good. Verify a signed image:
 #   cosign verify ghcr.io/matdata-eu/tripletrail:<tag> \
 #     --certificate-identity-regexp '^https://github.com/Matdata-eu/tripletrail/.github/workflows/docker.yml@' \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
@@ -36,8 +35,8 @@ concurrency:
 permissions:
   contents: read
   packages: write
-  # For cosign's keyless signing (only with COSIGN_SIGN): a short-lived certificate for this
-  # workflow's identity.
+  # For cosign's keyless signing (unless COSIGN_SIGN is `false`): a short-lived certificate
+  # for this workflow's identity.
   id-token: write
 
 jobs:
@@ -109,13 +108,12 @@ jobs:
           sbom: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      # Off until the repository is public: see the top of this file.
       - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
-        if: (inputs.publish || github.event_name == 'push') && vars.COSIGN_SIGN == 'true'
+        if: (inputs.publish || github.event_name == 'push') && vars.COSIGN_SIGN != 'false'
       # Signs the multi-platform index by digest, which covers both images; then checks the
       # signature the way a user would.
       - name: Sign
-        if: (inputs.publish || github.event_name == 'push') && vars.COSIGN_SIGN == 'true'
+        if: (inputs.publish || github.event_name == 'push') && vars.COSIGN_SIGN != 'false'
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
           TAGS: ${{ steps.meta.outputs.tags }}

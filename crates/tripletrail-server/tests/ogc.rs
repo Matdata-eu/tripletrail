@@ -590,6 +590,104 @@ fn a_tile_has_the_same_bytes_whatever_order_the_data_came_in() {
 }
 
 #[test]
+fn a_tile_of_a_large_class_and_a_small_one_holds_both() {
+    // Over 100,000 instances, a tile reads the window first; under, the class first (#558).
+    // Both collections share a geometry path, so one query reads them.
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    // A track in Brussels, one in Chile, and 99,999 more without a geometry.
+    ttl += "ex:t0 a ex:Track ; geo:hasGeometry [ geo:asWKT \"LINESTRING(4.3 50.8, 4.4 50.9)\"^^geo:wktLiteral ] .\n\
+            ex:t1 a ex:Track ; geo:hasGeometry [ geo:asWKT \"POINT(-70.9 -30.5)\"^^geo:wktLiteral ] .\n\
+            ex:s1 a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(4.35 50.85)\"^^geo:wktLiteral ] .\n";
+    for i in 2..100_001 {
+        ttl += &format!("ex:t{i} a ex:Track .\n");
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine);
+    // Brussels at z10 (tile 524/343): the track and the station there, not the other tracks.
+    // (Generated shapes draw a class this large from a higher zoom only.)
+    let both = "collection=Track&collection=Station&allZoom=Track";
+    let (status, brussels) = tile(&format!("{base}/kg/tiles/all/10/524/343.mvt?{both}"));
+    assert_eq!(status, 200);
+    assert!(holds(&brussels, "http://example.com/t0") && holds(&brussels, "http://example.com/s1"));
+    assert!(!holds(&brussels, "http://example.com/t1"));
+    let (_, chile) = tile(&format!("{base}/kg/tiles/all/10/310/603.mvt?{both}"));
+    assert!(holds(&chile, "http://example.com/t1") && !holds(&chile, "http://example.com/t0"));
+}
+
+#[test]
+fn a_tile_shows_the_first_instance_a_write_adds_to_a_class() {
+    // A class with no instance is left out of a tile's query (#558); the first instance an
+    // HTTP write adds shows up on the next tile.
+    let dir = tripletrail_testdir::tempdir("ogc-first-instance");
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+               @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+               ex:s1 a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(4.35 50.85)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.set_union_default_graph(true);
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let shapes = |method: &str, path: &str| {
+        ureq::request(method, &format!("{base}/$/datasets/kg/shapes{path}"))
+            .set("Authorization", "Bearer t")
+    };
+    // Depots share the stations' geometry path, so one query reads both.
+    shapes("POST", "/customise").call().unwrap();
+    shapes("PUT", "/files/depots.ttl")
+        .send_string(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             <urn:my:depots> a sh:NodeShape ; sh:targetClass <http://example.com/Depot> ;\n\
+               tts:key \"depots\" ; sh:name \"Depots\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] .\n",
+        )
+        .unwrap();
+    let world = format!("{base}/kg/tiles/all/0/0/0.mvt");
+    let before = tile(&world).1;
+    assert!(holds(&before, "http://example.com/s1"));
+    assert!(!holds(&before, "http://example.com/d1"));
+    // The first depot, in the same place, written over HTTP into a named graph.
+    ureq::post(&format!("{base}/kg/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(
+            "PREFIX ex: <http://example.com/> PREFIX geo: <http://www.opengis.net/ont/geosparql#> \
+             INSERT DATA { GRAPH ex:g { ex:d1 a ex:Depot ; geo:hasGeometry [ \
+             geo:asWKT \"POINT(4.36 50.86)\"^^geo:wktLiteral ] } }",
+        )
+        .unwrap();
+    // The world tile again, and a tile not asked before (not from the tile cache).
+    for url in [world.clone(), format!("{base}/kg/tiles/all/10/524/343.mvt")] {
+        let mut shown = false;
+        for _ in 0..500 {
+            let (status, body) = tile(&url);
+            assert_eq!(status, 200);
+            if holds(&body, "http://example.com/d1") {
+                assert!(holds(&body, "http://example.com/s1"));
+                shown = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(shown, "{url}");
+    }
+}
+
+#[test]
 fn vector_tiles_from_the_shapes() {
     let ttl = "@prefix ex: <http://example.com/> .\n\
                @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
@@ -1228,7 +1326,7 @@ fn tiles_follow_the_shapes() {
     assert_eq!(speed["unit"], "km/h", "{speed}");
     assert_eq!(
         speed["classes"],
-        json!([{ "upTo": 100.0, "label": "slow" }, { "upTo": null, "label": "fast" }])
+        json!([{ "upTo": 100.0, "label": "slow", "count": 0 }, { "upTo": null, "label": "fast", "count": 1 }])
     );
 }
 
@@ -2885,6 +2983,8 @@ fn facets_of_several_collections_at_once() {
         ),
         (Some(0.0), Some(350.0), Some(10))
     );
+    // The features with a number are summed too (#590).
+    assert_eq!(length["withValue"], 10, "{both}");
     // Dates: one span over both, compared as dates (stations 2020-02..05, sections 2019-01..06).
     let opened = shared(&both, "opened");
     assert_eq!(
@@ -3301,10 +3401,11 @@ fn legend_counts_of_a_map_coloured_by_a_range() {
             .cloned()
             .unwrap()
     };
-    // Not coloured by it: the shape's classes, without counts.
+    // Not coloured by it: the shape's classes, with the features in each under the other
+    // facets' filters (#590).
     assert_eq!(
         facet("", "speed")["classes"],
-        json!([{ "upTo": 100.0, "label": "slow" }, { "upTo": null, "label": "fast" }])
+        json!([{ "upTo": 100.0, "label": "slow", "count": 2 }, { "upTo": null, "label": "fast", "count": 3 }])
     );
     // Coloured by it: l5 is fast by its 150; l6, with no speed, is in no class.
     assert_eq!(
@@ -4174,4 +4275,197 @@ fn items_carry_the_facets_as_labels_unless_asked_for_properties() {
     );
     let (_, _, one) = get(&format!("{items}/{id}?f=json"));
     assert_eq!(one["properties"]["name"], "Köln Hbf", "{one}");
+}
+
+/// Paging the items of a box with `offset` returns every feature in it once, as paging
+/// without a box does (#592): the pages of a box keep one order from request to request.
+#[test]
+fn pages_of_a_box_return_every_feature_once() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    let n = 3000;
+    for i in 0..n {
+        let (x, y) = (f64::from(i % 60) * 0.1, f64::from(i / 60) * 0.1);
+        ttl.push_str(&format!(
+            "ex:t{i} a ex:Track ; ex:name \"T{i}\" ;\n\
+             geo:hasGeometry [ geo:asWKT \"LINESTRING({x} {y}, {} {})\"^^geo:wktLiteral ] .\n",
+            x + 0.05,
+            y + 0.05
+        ));
+    }
+    // A few tracks have a second geometry.
+    for i in (0..n).step_by(97) {
+        ttl.push_str(&format!(
+            "ex:t{i} geo:hasGeometry [ geo:asWKT \"POINT(1 1)\"^^geo:wktLiteral ] .\n"
+        ));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine);
+    let items = format!("{base}/kg/ogc/collections/Track/items");
+    let all = |query: &str| {
+        let (mut ids, mut offset) = (Vec::new(), 0);
+        loop {
+            let (status, _, page) = get(&format!("{items}?limit=250&offset={offset}{query}"));
+            assert_eq!(status, 200, "{page}");
+            let features = page["features"].as_array().unwrap();
+            ids.extend(features.iter().map(|f| f["id"].to_string()));
+            if features.len() < 250 {
+                return ids;
+            }
+            offset += 250;
+        }
+    };
+    for query in [
+        "",
+        "&bbox=-1,-1,7,6",
+        "&bbox=0.5,0.5,4,3",
+        "&bbox=-1,-1,7,6&name=T7",
+    ] {
+        let ids = all(query);
+        let distinct: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "{query}: a feature came twice");
+        // The same pages again: the same order.
+        assert_eq!(all(query), ids, "{query}: another order the second time");
+        if !query.is_empty() {
+            let mut sorted = ids.clone();
+            sorted.sort();
+            assert_eq!(sorted, ids, "{query}: not in the order of the IRIs");
+        }
+        if query.is_empty() || query == "&bbox=-1,-1,7,6" {
+            assert_eq!(ids.len(), n as usize, "{query}");
+        }
+    }
+}
+
+/// A range facet's answer counts its features in each of its colour classes and says how many
+/// have a number (#590), each by its highest number as the tiles colour it; `bins=N` gives
+/// even classes with counts to a range facet without colour classes. The facet index answers
+/// the same as the queries.
+#[test]
+fn a_range_facet_counts_its_features_per_class() {
+    let dir = tripletrail_testdir::tempdir("ogc-range-classes");
+    let track = |i: u32, speeds: &str| {
+        format!(
+            "ex:t{i} a ex:Track ; ex:length {i} ;{speeds} geo:hasGeometry [ geo:asWKT \"POINT({i} 1)\"^^geo:wktLiteral ] .\n"
+        )
+    };
+    let ttl = format!(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         {}{}{}{}{}{}{}",
+        track(1, " ex:speed 30 ;"),
+        track(2, " ex:speed 80 ;"),
+        track(3, " ex:speed 120 ;"),
+        track(4, " ex:speed 300 ;"),
+        // Two numbers: coloured, and counted, by the highest.
+        track(5, " ex:speed 40, 200 ;"),
+        // A value that is no number: in `count`, in no class.
+        track(6, " ex:speed \"unknown\" ;"),
+        track(7, ""),
+    );
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    let shapes = "@prefix ex: <http://example.com/> .\n\
+         @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map .\n\
+         <urn:my:tracks> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"tracks\" ;\n\
+           tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+           sh:property [ sh:path ex:speed ; tts:key \"speed\" ; tts:facet tts:Facet-Range ;\n\
+             tts:colorClasses ( [ tts:upTo 40 ; rdfs:label \"slow\" ] [ tts:upTo 160 ; rdfs:label \"fast\" ]\n\
+                                [ rdfs:label \"high speed\" ] ) ] ;\n\
+           sh:property [ sh:path ex:length ; tts:key \"length\" ; tts:facet tts:Facet-Range ] .\n";
+    let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+        .set("Authorization", "Bearer t")
+        .send_string(shapes)
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let facet = |query: &str, key: &str| -> Value {
+        let (status, _, answer) = get(&format!("{base}/kg/tiles/facets/tracks?{query}"));
+        assert_eq!(status, 200, "{answer}");
+        answer["facets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == key)
+            .unwrap_or_else(|| panic!("{key}: {answer}"))
+            .clone()
+    };
+    // `min` is left out: the queries take the least literal, "unknown", the index the least
+    // number, as before.
+    let speed = json!({
+        "max": 300.0, "count": 6, "withValue": 5,
+        "classes": [
+            { "upTo": 40.0, "label": "slow", "count": 1 },
+            { "upTo": 160.0, "label": "fast", "count": 2 },
+            { "upTo": null, "label": "high speed", "count": 2 },
+        ],
+    });
+    let length = json!({
+        "min": 1.0, "max": 7.0, "count": 7, "withValue": 7,
+        "classes": [
+            { "upTo": 2.5, "label": null, "count": 2 },
+            { "upTo": 4.0, "label": null, "count": 2 },
+            { "upTo": 5.5, "label": null, "count": 1 },
+            { "upTo": null, "label": null, "count": 2 },
+        ],
+    });
+    let picked = |f: Value| -> Value {
+        let mut out = json!({
+            "max": f["max"], "count": f["count"], "withValue": f["withValue"],
+            "classes": f["classes"],
+        });
+        if f["key"] == "length" {
+            out["min"] = f["min"].clone();
+        }
+        out
+    };
+    let bbox = "bbox=0,0,10,2&bins=4";
+    // Counted by queries, then from the facet index the warm-up makes.
+    for counted in ["queries", "index"] {
+        assert_eq!(picked(facet(bbox, "speed")), speed, "{counted}");
+        assert_eq!(picked(facet(bbox, "length")), length, "{counted}");
+        if counted == "queries" {
+            let done = handle.warm_map("kg").unwrap();
+            assert!(!done.contains("failed"), "{done}");
+        }
+    }
+    // Without `bins`, a facet without colour classes has none; unfiltered too.
+    let plain = facet("", "length");
+    assert!(plain["classes"].is_null(), "{plain}");
+    assert_eq!(plain["withValue"], 7);
+    assert_eq!(picked(facet("", "speed")), speed);
+    // The other facets' filters narrow the counts, as `min` and `max`; the facet's own does not.
+    let fast = picked(facet("tracks.length.max=3&tracks.speed.min=100", "speed"));
+    assert_eq!(fast["withValue"], 3, "{fast}");
+    let counts: Vec<&Value> = fast["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["count"])
+        .collect();
+    assert_eq!(counts, [1, 2, 0], "{fast}");
+    for bad in ["bins=1", "bins=51", "bins=many"] {
+        let (status, _, answer) = get(&format!("{base}/kg/tiles/facets/tracks?{bad}"));
+        assert_eq!(status, 400, "{bad}: {answer}");
+    }
 }

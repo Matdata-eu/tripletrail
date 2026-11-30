@@ -20,8 +20,8 @@ Open <http://localhost:7878/> for the web UI. Without `--dataset` or `--attach` 
 serves one dataset named `ds`.
 
 The image is published for linux/amd64 and linux/arm64. Each one carries an SBOM and a
-provenance attestation. Images will be signed with cosign, by the workflow that built them,
-once the repository is public; then this checks one:
+provenance attestation, and is signed with cosign, keyless, by the workflow that built it
+(images published before signing began are not). This checks one and reads its SBOM:
 
 ```sh
 cosign verify ghcr.io/matdata-eu/tripletrail:<tag> \
@@ -29,6 +29,11 @@ cosign verify ghcr.io/matdata-eu/tripletrail:<tag> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 docker buildx imagetools inspect ghcr.io/matdata-eu/tripletrail:<tag> --format '{{ json .SBOM }}'
 ```
+
+The Helm chart, `oci://ghcr.io/matdata-eu/charts/tripletrail`, is signed the same way by
+`helm.yml` (`--certificate-identity-regexp
+'^https://github.com/Matdata-eu/tripletrail/.github/workflows/helm.yml@'`), and the release
+binaries by `release.yml` (see [Check a download](guide/01-install.md#check-a-download)).
 
 A version tag (`v1.2.3`) publishes `1.2.3`, `1.2` and `latest`. Another image can copy the
 command out of it: the binary is `/usr/local/bin/tripletrail` (glibc 2.36 or newer), and
@@ -2556,7 +2561,9 @@ version.
   vectors that `tt:nearest` keeps), `rangeIndexes`, `resultCache`,
   `routingNetworks`, `unionCopies`, `stringRanks` (the order of the IRIs and strings that
   `MIN`, `MAX` and `ORDER BY` read) and `mapCaches` (the map's and the OGC API's collections,
-  tiles, facet counts and labels of the dataset, #392). A memory quota counts all of them;
+  tiles, facet counts and labels of the dataset, #392, and its facet index: each feature's
+  facet values, box and drawn geometry, with the grid that finds them in a window, #573,
+  #598). A memory quota counts all of them;
   over it, the indexes and caches the engine can build again are dropped, the map's caches
   stay. `/$/metrics` has `tripletrail_dataset_requests_running`,
   `tripletrail_dataset_requests_queued`, `tripletrail_dataset_requests_rejected_total`,
@@ -2626,6 +2633,28 @@ whether the server is ready. Kubernetes `httpGet` probes need `scheme: HTTPS`.
 
 Behind a reverse proxy or an Ingress that ends TLS itself, leave these out. A build without
 the default `tls` feature has no TLS support.
+
+### Under a path (`--base-path`)
+
+Behind a reverse proxy that serves the server under a path of another site, such as `/tt/`,
+`--base-path /tt` (`TRIPLETRAIL_BASE_PATH`) tells the server the path (#588). The proxy takes
+the path off before it passes a request on (nginx: `location /tt/ { proxy_pass
+http://127.0.0.1:7878/; }`), so the server's routes stay the same. The server puts the path in
+front of:
+
+- the root paths in the attributes of its HTML pages (`href`, `src`, `action`, `data-…`): the
+  describe pages, the web UI, the REST API and GraphQL pages;
+- a `Location` header that starts at the root, and the root paths a `Link` header names;
+- the URLs in its answers: the OGC API's and the tiles' links and style, the REST API's and
+  search's links, the service description's and VoID's endpoints, RDF4J's repository and
+  transaction URLs.
+
+Each HTML page loads `/$/ui/base.js` first (with the path), which puts the path in front of
+the root paths the web UI's scripts ask for: `fetch`, `XMLHttpRequest`, `EventSource`, the
+address bar, `window.open`, and the `href`, `src` and `action` of the elements they add. IRIs
+keep to the server's own URL: a base IRI for relative IRIs and Linked Data's `--base-iri` are
+not changed. The path is letters, digits and `-_.~`, in segments; `/tt`, `tt` and `/tt/` are
+the same. Without the option, nothing changes.
 
 ### Outbound proxy
 
@@ -3405,7 +3434,16 @@ reader's shapes, and a limited caller sees only what it can read.
   `writable` (its path is one predicate or the inverse of one there); `iriTemplate` is the
   class's `tts:iriTemplate`. The **Records** page edits a record through these: `+ New` and
   `Edit` only for a `writable` class, a field for each `writable` key, checked with
-  `?dry=true` on the REST API's writes and saved with `If-Match`.
+  `?dry=true` on the REST API's writes and saved with `If-Match`. The `count` is what a
+  search of the class without conditions finds (#577): its instances in the graphs a query
+  reads, the default graph or, with `--union-default-graph`, every graph; so the Records page's
+  list, its grid and the OGC API's `numberMatched` agree. It is counted once per data version,
+  in the background, one class after another and each for at most 60 s; the map's warm-up
+  counts them, and after a write the first request waits up to a second for the new counts. A
+  class not counted yet shows its last count, else the profile's `tts:instances`, which counts
+  every graph; so does a class whose count fails or runs out of time.
+  SHACL's own classes (`sh:NodeShape` and the like) are left out, and the Records page opens
+  on the first class with records.
 - `GET /{ds}/search/results?m=…` runs a search, given as JSON:
   `{"class": "Section", "where": [{"key": "maxSpeed", "op": "gt", "value": 120}], "show": ["lengthKm"]}`.
   At most 20 conditions, all of which must hold, and 20 extra columns. A condition can be
@@ -3635,6 +3673,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   next to the reading of its geometries and properties, within 2 s (or the dataset's
   timeout, if shorter). A count that takes longer is left out of the page, as OGC API
   Features allows.
+- **Paging.** `limit` and `offset` page the items. A filtered page (`bbox`, properties,
+  `datetime`, `area`, `filter`) is in the order of the features' IRIs, so paging with `offset`
+  gives each matching feature once (#592). A page without filters keeps the store's order,
+  which is the same from page to page.
 - **`/{ds}/ogc/api`** is an OpenAPI 3.0 definition with a path per collection, and
   `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
   and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,
@@ -3695,14 +3737,28 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   5.4 MB (RINF Atlas: 3.8 s and 5.4 MB).
 - Collections that read their geometry through the same path are fetched with one query
   (the spatial index is asked once per tile), and those queries run on up to four threads.
-- Tiles are kept in memory, 256 MiB at most over all datasets (oldest out first; a layer tile
-  over 4 MiB is not kept), per store generation and version of the dataset's shapes: the
+- Tiles are kept in memory, 256 MiB at most over all datasets (least recently used out first,
+  #595; a layer tile over 4 MiB is not kept), with each gzipped answer as it was sent, so a
+  repeat gzipped request is a lookup too. They are kept per store generation and version of
+  the dataset's shapes: the
   first write or shapes change after a tile was made gives a new one. The collections are
   kept the same way, so a cached tile is a lookup; after a write, the collections made
   before it are used while new ones are made in the background (making them profiles the
   data), so a class a write adds shows up a moment later. Tiles made meanwhile are not kept,
   and the extents follow the collections they were made for. A layer with more than 200,000 features
   in one tile is refused with `413`: zoom in, or set an `tts:minZoom`.
+- A tile answer has a weak `ETag` (#595), made from the data version, the caller's grants,
+  the layer, the tile and every query parameter (in any order), with `Cache-Control: no-cache`.
+  A request whose `If-None-Match` names it gets `304` with no body, before any tile is looked
+  up or drawn, so a browser or a proxy in front revalidates its tiles cheaply. A caller who
+  reads only some graphs or rows gets `private, no-cache` and a tag of the answer's bytes, as
+  the data version would tell it when hidden data changed: its `304` comes after the tiles are
+  taken from the cache, and saves the sending. After a write the tag changes
+  (and while the collections are made again the tiles have none). A restart or a new server
+  version gives new tags too.
+- When several requests ask for the same tile answer at once, one draws it and the others
+  wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
+  `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
 - An empty tile is `200` with an empty body.
 
 `/{ds}/tiles/style.json` is a [MapLibre style](https://maplibre.org/maplibre-style-spec/) of the
@@ -3802,9 +3858,15 @@ contain (generated for other plain and language-tagged strings, such as names):
   what the shapes' `tts:labelStrip` matches (#260); `count`), with `more` when it has others. A facet's
   counts are under the filters of the other facets only, so they show what choosing another of
   its values gives. A range facet instead has `range: true` and the `min` and `max` of its
-  values, with `count`, the features that have one, `unit` (the symbol of its property
-  shape's `qudt:hasUnit`, such as `km/h`) and `classes` (its `tts:colorClasses`: `upTo` and
-  `label` each, low to high, the last `upTo` null) when it has them. With `color={key}`
+  values, with `count`, the features that have one, `withValue`, the features that have a
+  number (#590; a feature whose values are no number is in `count` only), `unit` (the symbol
+  of its property shape's `qudt:hasUnit`, such as `km/h`) and `classes` (its
+  `tts:colorClasses`: `upTo` and `label` each, low to high, the last `upTo` null) when it has
+  them, each with its `count`: the features whose highest number is in that class (above the
+  `upTo` before it, up to its own), under the other facets' filters as `min` and `max` are, so
+  that the counts add up to `withValue`. `bins=N` (2 to 50; another value is `400`) gives each
+  range facet without colour classes `N` classes of even width from `min` to `max`, `label`
+  null, counted the same way. With `color={key}`
   (`color.{collection}={key}`) naming a range facet, as the map's *Colour by* sends it, its
   `classes` are those the map colours by (its `tts:colorClasses` when they are 2 to 8, else up
   to 8 of one round width over `min` to `max`) and each has a `count`: the features drawn in
@@ -3862,10 +3924,15 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   the first search: about 7 s on RINF's eight countries); a search then takes milliseconds. As
   `tt:search`, a caller limited to some graphs or rows searches only what it can read.
 - `color.{collection}={key}` on the `all` tiles (`color={key}` on a collection's own) gives
-  each feature of the collection the value of that values facet as the property `value` (the
-  least as text, when it has several), or of a range facet its highest number, for a map
-  coloured by it. A key that is no values or range facet of the collection is left out, as
-  filters on such keys are.
+  each feature of the collection the value of that values facet as the property `value`, or of
+  a range facet its highest number, for a map coloured by it. A feature with more than one
+  distinct value of a values facet gets `__mixed__` (#589). A key that is no values or range
+  facet of the collection is left out, as filters on such keys are.
+- `prop.{collection}={key}` on the `all` tiles (`prop={key}` on a collection's own), repeatable,
+  gives each feature that facet's value as a property named after the key, by the same rules as
+  `value` (#589), so a map can colour by one facet and draw another, such as a quality halo.
+  Unknown keys are left out as for `color`. The facets' `values` count a `__mixed__` feature
+  under each of its values.
 - Filters are query parameters, `{key}=value` on the facets and on a collection's own tiles,
   and `{collection}.{key}=value` on the `all` tiles. Values of one key are alternatives (up to
   1,000), keys must all hold, and values compare with the property's values as text, as the OGC
@@ -3879,7 +3946,7 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   with `collections` naming them. A shared values facet adds up the counts of each value (its
   50 most frequent kept, `more` when any collection had more; then the sums are lower bounds,
   as each collection counts only its own 50 most frequent values), a range takes the lowest
-  `min`, the highest `max` and the sum of `count` (numbers, or dates and times compared as
+  `min`, the highest `max` and the sums of `count` and `withValue` (numbers, or dates and times compared as
   text), and a text facet is listed as such. A facet of different kinds in different
   collections, a range with different units, or with numbers in one and dates in another, is
   not shared. The request has one timeout for all its collections. After a write and before

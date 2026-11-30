@@ -849,3 +849,62 @@ fn the_describe_view_reads_for_the_forms_reader() {
     let (code, _, body) = get(&url, &[("iri", iri), ("format", "view"), ("reader", "map")]);
     assert_eq!(code, 400, "{body}");
 }
+
+/// A class's count in `/search/classes` is the records its grid can show (#577): in the
+/// default graph, or in every graph where the default graph is their union; the same number
+/// as the search's results and the OGC API's `numberMatched`. SHACL's own classes are left out.
+#[test]
+fn class_counts_follow_the_graphs_a_query_reads() {
+    let ttl = "@prefix ex: <http://example.com/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:a a ex:Station ; rdfs:label \"A\" ; geo:hasGeometry [ geo:asWKT \"POINT(4 50)\"^^geo:wktLiteral ] .\n\
+         ex:b a ex:Station ; rdfs:label \"B\" ; geo:hasGeometry [ geo:asWKT \"POINT(5 50)\"^^geo:wktLiteral ] .\n";
+    let extra = "<http://example.com/x> a <http://example.com/Station> ; \
+         <http://www.w3.org/2000/01/rdf-schema#label> \"X\" ; \
+         <http://www.opengis.net/ont/geosparql#hasGeometry> [ <http://www.opengis.net/ont/geosparql#asWKT> \
+         \"POINT(6 50)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> ] .\n\
+         <urn:shape> a <http://www.w3.org/ns/shacl#NodeShape> .\n";
+    let get = |url: &str| -> Value {
+        serde_json::from_str(&ureq::get(url).call().unwrap().into_string().unwrap()).unwrap()
+    };
+    for union in [false, true] {
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        engine
+            .load(
+                RdfFormat::TriG,
+                format!("<urn:extra> {{ {extra} }}").as_bytes(),
+            )
+            .unwrap();
+        engine.set_union_default_graph(union);
+        let server = Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            Options::default(),
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        server.spawn();
+        let expected = if union { 3 } else { 2 };
+        let classes = get(&format!("{base}/kg/search/classes"));
+        let classes = classes["classes"].as_array().unwrap();
+        let station = classes
+            .iter()
+            .find(|c| c["class"] == "http://example.com/Station")
+            .unwrap_or_else(|| panic!("{classes:?}"));
+        assert_eq!(station["count"], expected, "union {union}: {station}");
+        let id = station["id"].as_str().unwrap();
+        assert!(
+            !classes
+                .iter()
+                .any(|c| c["class"].as_str().unwrap().contains("shacl")),
+            "{classes:?}"
+        );
+        let m = form_urlencoded::byte_serialize(json!({"class": id}).to_string().as_bytes())
+            .collect::<String>();
+        let results = get(&format!("{base}/kg/search/results?m={m}"));
+        assert_eq!(results["count"], expected, "union {union}");
+        let items = get(&format!("{base}/kg/ogc/collections/{id}/items?f=json"));
+        assert_eq!(items["numberMatched"], expected, "union {union}");
+    }
+}

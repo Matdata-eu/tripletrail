@@ -60,6 +60,103 @@ fn snap_polygons(polys: &[Polygon<f64>]) -> Vec<Polygon<f64>> {
         .collect()
 }
 
+/// Whether box `b` lies within `w`, edges included.
+fn within(b: &Rect<f64>, w: &Rect<f64>) -> bool {
+    b.min().x >= w.min().x
+        && b.min().y >= w.min().y
+        && b.max().x <= w.max().x
+        && b.max().y <= w.max().y
+}
+
+/// Whether boxes `b` and `w` share a point.
+fn meets(b: &Rect<f64>, w: &Rect<f64>) -> bool {
+    b.min().x <= w.max().x
+        && b.max().x >= w.min().x
+        && b.min().y <= w.max().y
+        && b.max().y >= w.min().y
+}
+
+/// The parts of `m` within `window`, as PostGIS's `lwgeom_clip_by_rect` gives them (#594): a
+/// line within it as it is, one outside it dropped, and one that crosses its edge cut where it
+/// does, its vertices in their order. A general polygon clip cut lines inside the window at a
+/// vertex and gave the parts in another order.
+fn clip_lines(m: MultiLineString<f64>, window: &Rect<f64>) -> MultiLineString<f64> {
+    let mut out = Vec::with_capacity(m.0.len());
+    for line in m.0 {
+        let Some(b) = line.bounding_rect() else {
+            continue;
+        };
+        if within(&b, window) {
+            out.push(line);
+            continue;
+        }
+        if !meets(&b, window) {
+            continue;
+        }
+        let mut run: Vec<Coord<f64>> = Vec::new();
+        for segment in line.0.windows(2) {
+            let (a, z) = (segment[0], segment[1]);
+            let Some((t0, t1)) = clip_segment(a, z, window) else {
+                if run.len() >= 2 {
+                    out.push(LineString::new(std::mem::take(&mut run)));
+                }
+                run.clear();
+                continue;
+            };
+            let at = |t: f64| Coord {
+                x: a.x + t * (z.x - a.x),
+                y: a.y + t * (z.y - a.y),
+            };
+            let start = if t0 == 0.0 { a } else { at(t0) };
+            let end = if t1 == 1.0 { z } else { at(t1) };
+            if run.last() != Some(&start) {
+                if run.len() >= 2 {
+                    out.push(LineString::new(std::mem::take(&mut run)));
+                }
+                run = vec![start];
+            }
+            run.push(end);
+            if t1 < 1.0 {
+                // The line leaves the window here.
+                if run.len() >= 2 {
+                    out.push(LineString::new(std::mem::take(&mut run)));
+                }
+                run.clear();
+            }
+        }
+        if run.len() >= 2 {
+            out.push(LineString::new(run));
+        }
+    }
+    MultiLineString(out)
+}
+
+/// Liang–Barsky: the part `t0..=t1` of the segment from `a` to `z` within `window`, if any.
+fn clip_segment(a: Coord<f64>, z: Coord<f64>, window: &Rect<f64>) -> Option<(f64, f64)> {
+    let (dx, dy) = (z.x - a.x, z.y - a.y);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [
+        (-dx, a.x - window.min().x),
+        (dx, window.max().x - a.x),
+        (-dy, a.y - window.min().y),
+        (dy, window.max().y - a.y),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                t0 = t0.max(r);
+            } else {
+                t1 = t1.min(r);
+            }
+        }
+    }
+    (t0 <= t1).then_some((t0, t1))
+}
+
 /// PostGIS `ST_AsMVTGeom`: `g` in the coordinate space of a tile covering `bounds`, `extent`
 /// units wide, y pointing down; clipped to the tile plus `buffer` when `clip` is set, snapped to
 /// integers, with parts that collapse dropped. Polygons have their exterior rings clockwise as
@@ -121,11 +218,7 @@ pub fn tile_geometry_simplified(
             }
         }
         Geometry::MultiLineString(m) => {
-            let m = if clip {
-                window.to_polygon().clip(&m, false)
-            } else {
-                m
-            };
+            let m = if clip { clip_lines(m, &window) } else { m };
             let lines: Vec<LineString<f64>> =
                 m.0.iter()
                     .map(|l| {
@@ -141,10 +234,12 @@ pub fn tile_geometry_simplified(
             }
         }
         Geometry::MultiPolygon(m) => {
-            let m = if clip {
-                m.intersection(&window.to_polygon())
-            } else {
-                m
+            // Within the window (nearly every polygon of a tile): as it is; wholly outside:
+            // nothing; else cut to it (#594).
+            let m = match m.bounding_rect() {
+                Some(b) if clip && !meets(&b, &window) => return None,
+                Some(b) if clip && !within(&b, &window) => m.intersection(&window.to_polygon()),
+                _ => m,
             };
             let mut polys = snap_polygons(&m.0);
             let multi = MultiPolygon(polys.clone());
@@ -567,6 +662,88 @@ mod tests {
         let far = Geometry::Point(Point::new(-10.0, 10.0));
         assert_eq!(tile_geometry(&far, b, 4096.0, 0.0, true), None);
         assert!(tile_geometry(&far, b, 4096.0, 0.0, false).is_some());
+    }
+
+    #[test]
+    fn a_line_within_the_tile_is_kept_whole_and_one_that_crosses_is_cut_in_order() {
+        // A tile whose world coordinates are its own, but with y up.
+        let b = Rect::new(
+            Coord { x: 0.0, y: 0.0 },
+            Coord {
+                x: 4096.0,
+                y: 4096.0,
+            },
+        );
+        // Points given in tile coordinates (y down); `line` makes the world line of them.
+        let tile = |pts: &[(f64, f64)]| -> Vec<(f64, f64)> { pts.to_vec() };
+        let line = |pts: &[(f64, f64)]| {
+            Geometry::LineString(LineString::from(
+                pts.iter()
+                    .map(|&(x, y)| (x, 4096.0 - y))
+                    .collect::<Vec<_>>(),
+            ))
+        };
+        // A line of 12 points that turns back near its start, as RINF's
+        // sectionOfLine/aaaf2faf8b in z9 268/179: a general polygon clip cut it in two at
+        // (18, 2148) and gave the parts in the other order (#594).
+        let pts = [
+            (53.0, 2075.0),
+            (40.0, 2090.0),
+            (25.0, 2110.0),
+            (18.0, 2148.0),
+            (20.0, 2190.0),
+            (30.0, 2230.0),
+            (45.0, 2260.0),
+            (60.0, 2290.0),
+            (75.0, 2310.0),
+            (90.0, 2330.0),
+            (100.0, 2342.0),
+            (115.0, 2350.0),
+        ];
+        assert_eq!(
+            tile_geometry(&line(&pts), b, 4096.0, 64.0, true),
+            Some(Geometry::LineString(LineString::from(tile(&pts))))
+        );
+        // A line that leaves the window (with its buffer of 64) and comes back: two parts, each
+        // in the line's direction, cut at the window's edge.
+        let out_and_back = [
+            (100.0, 100.0),
+            (100.0, -200.0),
+            (300.0, -200.0),
+            (300.0, 100.0),
+        ];
+        assert_eq!(
+            tile_geometry(&line(&out_and_back), b, 4096.0, 64.0, true),
+            Some(Geometry::MultiLineString(MultiLineString(vec![
+                LineString::from(tile(&[(100.0, 100.0), (100.0, -64.0)])),
+                LineString::from(tile(&[(300.0, -64.0), (300.0, 100.0)])),
+            ])))
+        );
+        // Wholly outside: nothing; not clipped: as it is.
+        let outside = [(-500.0, -500.0), (-300.0, -300.0)];
+        assert_eq!(tile_geometry(&line(&outside), b, 4096.0, 64.0, true), None);
+        assert!(tile_geometry(&line(&outside), b, 4096.0, 64.0, false).is_some());
+        // A polygon within the tile is kept as it is; one over its edge is cut.
+        let square = |x0: f64, y0: f64, s: f64| {
+            Geometry::Polygon(Polygon::new(
+                LineString::from(vec![
+                    (x0, y0),
+                    (x0 + s, y0),
+                    (x0 + s, y0 + s),
+                    (x0, y0 + s),
+                    (x0, y0),
+                ]),
+                vec![],
+            ))
+        };
+        let inside = tile_geometry(&square(100.0, 100.0, 50.0), b, 4096.0, 0.0, true).unwrap();
+        assert_eq!(inside.bounding_rect().unwrap().width(), 50.0);
+        let cut = tile_geometry(&square(-50.0, 100.0, 100.0), b, 4096.0, 0.0, true).unwrap();
+        assert_eq!(cut.bounding_rect().unwrap().width(), 50.0);
+        assert_eq!(
+            tile_geometry(&square(-500.0, 100.0, 100.0), b, 4096.0, 0.0, true),
+            None
+        );
     }
 
     #[test]

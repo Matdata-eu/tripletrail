@@ -1499,6 +1499,96 @@ fn ogc_api_and_tiles_keep_to_a_graph_grant() {
     // Asked again (from the cache), the same.
     assert_eq!(get(world, "contractor").unwrap(), mine);
     assert_eq!(get("/assets/tiles/Line/0/0/0.mvt", "contractor"), Err(404));
+    // Each caller's tile has its own tag, private to it (#595): the contractor's tag gets a
+    // 304, the team's tag gets the contractor its own tile.
+    let tagged = |key: &str, tag: Option<&str>| {
+        let mut request = ureq::get(&format!("{base}{world}")).set("X-API-Key", key);
+        if let Some(tag) = tag {
+            request = request.set("If-None-Match", tag);
+        }
+        let r = request.call().unwrap();
+        (
+            r.status(),
+            r.header("ETag").map(str::to_owned),
+            r.header("Cache-Control").map(str::to_owned),
+        )
+    };
+    let (_, team_tag, team_cache) = tagged("team", None);
+    let (_, my_tag, my_cache) = tagged("contractor", None);
+    assert!(team_tag.is_some() && my_tag.is_some());
+    assert_ne!(team_tag, my_tag);
+    assert_eq!(team_cache.as_deref(), Some("no-cache"));
+    assert_eq!(my_cache.as_deref(), Some("private, no-cache"));
+    assert_eq!(tagged("contractor", my_tag.as_deref()).0, 304);
+    assert_eq!(tagged("contractor", team_tag.as_deref()).0, 200);
+}
+
+/// Tiles count the classes in every named graph (#558): with the data only in a named graph
+/// and no union default graph, a caller limited to that graph, or a tile narrowed to it, still
+/// gets its features.
+#[test]
+fn tiles_of_data_in_a_named_graph_only() {
+    let dir = tripletrail_testdir::tempdir("auth-tiles-named-graph");
+    std::fs::write(
+        dir.join("assets.ttl"),
+        format!("{SG} ex:Contractors a sg:Policy ; sg:group \"contractor-x\" ; sg:readGraph <urn:release> ."),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [{{"sha256": "{}", "agent": "https://example.org/people/c", "groups": ["contractor-x"]}}]}}, "datasets": {{"assets": {{"policies": ["assets.ttl"]}}}}}}"#,
+            hash("contractor")
+        ),
+    )
+    .unwrap();
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::TriG,
+            &br#"@prefix ex: <http://example.com/> .
+               @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+               <urn:release> { ex:s1 a ex:Station ; geo:hasGeometry [ geo:asWKT "POINT(4.35 50.85)"^^geo:wktLiteral ] .
+                               ex:l1 a ex:Line ; geo:hasGeometry [ geo:asWKT "LINESTRING(4.3 50.8, 4.4 50.9)"^^geo:wktLiteral ] }"#[..],
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("assets".to_owned(), engine)],
+        Options {
+            threads: 2,
+            auth_config: Some(dir.join("guard.json")),
+            workspaces: WorkspaceOptions {
+                dir: Some(dir.join("workspaces")),
+                ..WorkspaceOptions::default()
+            },
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let tile = |path: &str| -> Vec<u8> {
+        let r = ureq::get(&format!("{base}{path}"))
+            .set("X-API-Key", "contractor")
+            .call()
+            .unwrap();
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
+        body
+    };
+    let holds = |body: &[u8], s: &str| body.windows(s.len()).any(|w| w == s.as_bytes());
+    for path in [
+        "/assets/tiles/all/0/0/0.mvt",
+        "/assets/tiles/all/0/0/0.mvt?graph=urn%3Arelease",
+        "/assets/tiles/Station/0/0/0.mvt?graph=urn%3Arelease",
+    ] {
+        let body = tile(path);
+        assert!(holds(&body, "http://example.com/s1"), "{path}");
+        if path.contains("/all/") {
+            assert!(holds(&body, "http://example.com/l1"), "{path}");
+        }
+    }
 }
 
 /// Row rules (#202): contractors see only the projects of their own area, without phone
