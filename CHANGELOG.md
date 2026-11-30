@@ -11,6 +11,11 @@ versions may change the store format and the API; the release notes say how to u
 
 - The REST API, GraphQL and the search builder (and so the Records page) read a dataset's records through the map's and the OGC API's one membership pattern (#534). Under `tts:mostSpecificOnly` (#448) they leave out the instances of a more specific class's dataset as the OGC API does, in lists, single records (a `404` there), writes' checks, searches and name lookups. Without the setting their answers are unchanged. See [the guide](docs/guide/10-maps-and-apis.md#file-a-feature-under-its-most-specific-class) and [the REST API](docs/server.md#rest-api-json-ld).
 
+### Fixed
+
+- `geof:distance` in metres or kilometres between geometries of a projected CRS whose unit is not the metre was the planar distance in the CRS's unit, called metres (#529): US survey feet for EPSG:2263 (New York Long Island), 3.28 times too large. It is now converted from the unit the CRS's definition gives, and matches PROJ to well under 1 mm per km on EPSG:2263. `geof:buffer` in metres, `st:ST_DistanceSphere`, `st:ST_DWithinSphere` and the spatial index's distance search convert alike. A CRS of unknown unit gives no value instead of a mislabelled number. See [CRS](docs/spatial.md#jena-spatialf).
+- The web UI's top-bar tabs no longer run into the search box on laptop screens (#549). Tabs that don't fit go into a **More** menu at the end of the row, which carries the current page's name when that page is in it, instead of scrolling sideways out of sight behind a fade (#365). Screens 760 px wide and less keep their own row of tabs that scrolls.
+
 ## 0.3.0 - 2026-11-29
 
 The map's facets at PostGIS speed, for every box, graph filter and write, with what RINF Atlas needs to draw its map from TripleTrail alone: a list of the features the filters keep with their extent, a pick of layers on one tile, counts of features without a location and instances filed under their most specific class. A server other machines reach no longer starts open for changes, every HTML page carries a content security policy, and outbound calls go through your proxy.

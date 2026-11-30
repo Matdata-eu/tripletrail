@@ -1,5 +1,5 @@
-// The top bar's tabs at common screen widths (#365): every tab can be clicked, or scrolled to
-// and then clicked, and none lies under the search box. `TRIPLETRAIL_BIN` names the
+// The top bar's tabs at common screen widths (#365, #549): every tab is in the bar, whole and
+// clickable, or in the More menu, and none lies under the search box. `TRIPLETRAIL_BIN` names the
 // `tripletrail` binary (`target/debug/tripletrail` of the workspace by default).
 
 import { test, before, after } from "node:test";
@@ -50,57 +50,80 @@ after(async () => {
   server?.kill();
 });
 
-for (const width of [1280, 1440, 1600, 1920]) {
-  test(`every top-bar tab can be reached at ${width} px`, async (t) => {
-    const context = await browser.newContext({ viewport: { width, height: 900 } });
-    await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
-    await context.route("**/*", (route) =>
-      route.request().url().startsWith(base) ? route.continue() : route.abort());
-    const page = await context.newPage();
-    t.after(() => context.close());
-
-    await page.goto(base + "/$/ui/datasets");
-    const tabs = page.locator(".topbar .tabs a");
-    await tabs.first().waitFor();
-    const names = await tabs.allTextContents();
-    assert.ok(names.length >= 8, `the top bar has its tabs (${names.join(", ")})`);
-    // Each tab, scrolled into view as a click would, is the element at its own centre: not the
-    // search box, nor anything else, and inside the window.
-    const hidden = await page.evaluate(() => [...document.querySelectorAll(".topbar .tabs a")].flatMap((a) => {
-      a.scrollIntoView({ block: "nearest", inline: "nearest" });
-      const r = a.getBoundingClientRect();
-      const x = r.left + r.width / 2, y = r.top + r.height / 2;
-      const hit = document.elementFromPoint(x, y);
-      const inside = r.left >= 0 && r.right <= window.innerWidth + 0.5;
-      return a.contains(hit) && inside ? [] : [`${a.textContent.trim()} (under ${hit?.tagName.toLowerCase()}${hit?.className ? "." + hit.className : ""})`];
-    }));
-    assert.deepEqual(hidden, [], `tabs that can't be clicked at ${width} px`);
-    // Nor does the bar widen the page.
-    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "no sideways scroll of the page");
-  });
-}
-
-test("tabs that overflow follow the wheel and keep the current tab in view", async (t) => {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+async function open(width, path) {
+  const context = await browser.newContext({ viewport: { width, height: 900 } });
   await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
   await context.route("**/*", (route) =>
     route.request().url().startsWith(base) ? route.continue() : route.abort());
   const page = await context.newPage();
+  await page.goto(base + path);
+  await page.locator('.topbar .tabs a[aria-current="page"]').waitFor({ state: "attached" });
+  await page.evaluate(() => document.fonts.ready);
+  return { context, page };
+}
+
+for (const width of [1280, 1366, 1440, 1536, 1600, 1920]) {
+  test(`every top-bar tab can be reached at ${width} px`, async (t) => {
+    const { context, page } = await open(width, "/$/ui/datasets");
+    t.after(() => context.close());
+    const r = await page.evaluate(() => {
+      const box = (e) => e.getBoundingClientRect();
+      const all = [...document.querySelectorAll(".topbar .tabs > a")];
+      const inBar = all.filter((a) => getComputedStyle(a).display !== "none");
+      const nav = document.querySelector(".topbar .tabs");
+      const search = document.querySelector("#top-search");
+      const more = [...document.querySelectorAll("#tabs-more-list a")].map((a) => a.textContent.trim());
+      const blocked = inBar.flatMap((a) => {
+        const b = box(a), x = b.left + b.width / 2, y = b.top + b.height / 2;
+        const hit = document.elementFromPoint(x, y);
+        const whole = b.left >= box(nav).left - 0.5 && b.right <= box(nav).right + 0.5;
+        const clear = search.hidden || b.right <= box(search).left;
+        return a.contains(hit) && whole && clear ? [] : [a.textContent.trim()];
+      });
+      return {
+        names: all.map((a) => a.textContent.trim()),
+        reach: [...inBar.map((a) => a.textContent.trim()), ...more],
+        blocked,
+        overflow: nav.scrollWidth > nav.clientWidth + 0.5,
+        moreShown: !document.querySelector("#tabs-more").hidden,
+        moreCount: more.length,
+        pageWide: document.documentElement.scrollWidth > window.innerWidth,
+      };
+    });
+    assert.ok(r.names.length >= 8, `the top bar has its tabs (${r.names.join(", ")})`);
+    assert.deepEqual(r.blocked, [], `tabs cut off or under something at ${width} px`);
+    assert.equal(r.overflow, false, "no tab is cut off at the end of the row");
+    assert.deepEqual(r.reach, r.names, "each tab once, in the bar or in the More menu, in order");
+    assert.equal(r.moreShown, r.moreCount > 0, "More shows only when tabs are in it");
+    assert.equal(r.pageWide, false, "no sideways scroll of the page");
+  });
+}
+
+test("the More menu opens, names the current page and goes to a page", async (t) => {
+  const { context, page } = await open(1280, "/$/ui/server");
   t.after(() => context.close());
+  const btn = page.locator("#tabs-more-btn");
+  await btn.waitFor();
+  assert.equal((await btn.textContent()).trim(), "Server", "the button names the current page in the menu");
+  assert.equal(await btn.getAttribute("aria-expanded"), "false");
+  await btn.click();
+  const list = page.locator("#tabs-more-list");
+  assert.equal(await list.isVisible(), true);
+  assert.equal(await btn.getAttribute("aria-expanded"), "true");
+  await page.keyboard.press("Escape");
+  assert.equal(await list.isVisible(), false, "Escape closes it");
+  await btn.press("ArrowDown");
+  assert.equal(await list.isVisible(), true, "ArrowDown opens it");
+  await list.locator("a").first().click();
+  await page.waitForFunction(() => location.pathname !== "/$/ui/server");
+  assert.equal(await list.isVisible(), false, "a pick closes it");
+  assert.equal((await btn.textContent()).trim() === "Server", false, "the button follows the page");
+});
 
-  await page.goto(base + "/$/ui/server");
-  const current = page.locator('.topbar .tabs a[aria-current="page"]');
-  await current.waitFor();
-  assert.equal((await current.textContent()).trim(), "Server");
-  const box = await page.locator(".topbar .tabs").boundingBox();
-  const r = await current.boundingBox();
-  assert.ok(r.x >= box.x && r.x + r.width <= box.x + box.width + 0.5, "the current tab is in view on its page");
-
-  await page.goto(base + "/$/ui/datasets");
-  await page.locator('.topbar .tabs a[aria-current="page"]').waitFor();
-  const tabs = page.locator(".topbar .tabs");
-  assert.equal(await tabs.evaluate((e) => e.scrollLeft), 0);
-  await tabs.hover();
-  await page.mouse.wheel(0, 400);
-  await page.waitForFunction(() => document.querySelector(".topbar .tabs").scrollLeft > 0);
+test("narrow screens keep a row of tabs that scrolls, without the menu", async (t) => {
+  const { context, page } = await open(600, "/$/ui/datasets");
+  t.after(() => context.close());
+  assert.equal(await page.locator("#tabs-more").isVisible(), false);
+  assert.equal(await page.locator(".topbar .tabs > a.in-more").count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 });
