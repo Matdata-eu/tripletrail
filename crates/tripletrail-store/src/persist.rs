@@ -69,8 +69,14 @@ const DICT_MAGIC_PACKED: &[u8; 8] = b"OXGSDIC5";
 const DICT_MAGIC_IRIS: &[u8; 8] = b"OXGSDIC6";
 /// As v5 (compact WKT keys, packed records), in a piece that may also hold compact IRI keys.
 const DICT_MAGIC_IRIS_PACKED: &[u8; 8] = b"OXGSDIC7";
+/// As v5, with short CRS tags in its compact WKT keys' records (#456, see
+/// [`crate::geobin::CRS_TABLE`]) and a third header field: the highest CRS tag they use. A
+/// build whose table is shorter refuses the piece (with a newer table, no new magic).
+const DICT_MAGIC_CRS: &[u8; 8] = b"OXGSDIC8";
+/// As v7 (compact IRI keys too), with the CRS tags and header field of v8.
+const DICT_MAGIC_IRIS_CRS: &[u8; 8] = b"OXGSDIC9";
 /// The dictionary formats read, oldest first: their position is the version.
-const DICT_MAGICS: [&[u8; 8]; 7] = [
+const DICT_MAGICS: [&[u8; 8]; 9] = [
     DICT_MAGIC_V1,
     DICT_MAGIC_V2,
     DICT_MAGIC,
@@ -78,11 +84,44 @@ const DICT_MAGICS: [&[u8; 8]; 7] = [
     DICT_MAGIC_PACKED,
     DICT_MAGIC_IRIS,
     DICT_MAGIC_IRIS_PACKED,
+    DICT_MAGIC_CRS,
+    DICT_MAGIC_IRIS_CRS,
 ];
 
 /// Whether a piece of dictionary version `version` may hold compact WKT keys.
 fn may_hold_compact_wkt(version: usize) -> bool {
-    matches!(version, 3 | 4 | 6)
+    matches!(version, 3 | 4 | 6 | 7 | 8)
+}
+
+/// Whether a piece of dictionary version `version` records the highest CRS tag of its
+/// compact keys, as a third header field.
+fn records_crs_tag(version: usize) -> bool {
+    version >= 7
+}
+
+/// The highest CRS tag of the compact WKT keys among `keys` keys of `dict` after the first
+/// `from` (0 when there are none).
+fn highest_crs_tag(dict: &Dictionary, from: usize, keys: usize) -> u8 {
+    let mut max = 0;
+    dict.for_each_run(from, keys, |bytes, ends| {
+        for e in ends.windows(2) {
+            let key = &bytes[e[0] as usize..e[1] as usize];
+            if let Some(tag) = crate::dict::compact_record(key).and_then(crate::geobin::crs_tag) {
+                max = max.max(tag);
+            }
+        }
+    });
+    max
+}
+
+/// The error for a file whose records use CRS tag `tag`, past this build's table.
+fn newer_crs_tag(path: &Path, tag: u64) -> StoreError {
+    StoreError::Unsupported(format!(
+        "{} was written by a newer TripleTrail (CRS tag {tag}): this one ({}) knows CRS tags up to {}. Open it with a newer tripletrail (it was not changed)",
+        path.display(),
+        env!("CARGO_PKG_VERSION"),
+        crate::geobin::MAX_CRS_TAG,
+    ))
 }
 
 /// The magic a dictionary piece of `dict` is written with: whether it may hold compact WKT
@@ -90,9 +129,9 @@ fn may_hold_compact_wkt(version: usize) -> bool {
 fn dict_magic(dict: &Dictionary, compact: bool) -> &'static [u8; 8] {
     match (dict.namespaces().len() > 0, compact) {
         (false, false) => DICT_MAGIC,
-        (false, true) => DICT_MAGIC_PACKED,
+        (false, true) => DICT_MAGIC_CRS,
         (true, false) => DICT_MAGIC_IRIS,
-        (true, true) => DICT_MAGIC_IRIS_PACKED,
+        (true, true) => DICT_MAGIC_IRIS_CRS,
     }
 }
 /// The namespaces of compact IRI keys, in a checkpoint whose dictionary has any: the count,
@@ -127,6 +166,11 @@ const GEO_MAGIC2: &[u8; 8] = b"OXGSGEO2";
 /// (padded), their corners (4 x f64), their CRS tags (padded), then the count, the records'
 /// length and the boxes' count. See [`crate::geobin::saved_box`].
 const GEO_MAGIC3: &[u8; 8] = b"OXGSGEO3";
+/// Format 3 with short CRS tags (#456, see [`crate::geobin::CRS_TABLE`]): boxes for the
+/// geometries of the table's CRSs too, and the highest CRS tag of the records and boxes after
+/// the boxes' count. A build whose table is shorter leaves the file, as an older one leaves a
+/// newer format, and parses the geometries from their keys again.
+const GEO_MAGIC4: &[u8; 8] = b"OXGSGEO4";
 /// Format 2 adds `square1` per group (#210); format 1 files are recomputed on first use.
 const STATS_MAGIC: &[u8; 8] = b"OXGSSTA2";
 const CHECKSUMS: &str = "checksums";
@@ -161,16 +205,22 @@ fn tags_of(name: &str) -> Option<(Tags, Tags)> {
         Some((
             &[
                 DICT_MAGIC,
-                DICT_MAGIC_PACKED,
+                DICT_MAGIC_CRS,
                 DICT_MAGIC_IRIS,
+                DICT_MAGIC_IRIS_CRS,
+            ],
+            &[
+                DICT_MAGIC_V1,
+                DICT_MAGIC_V2,
+                DICT_MAGIC_COMPACT,
+                DICT_MAGIC_PACKED,
                 DICT_MAGIC_IRIS_PACKED,
             ],
-            &[DICT_MAGIC_V1, DICT_MAGIC_V2, DICT_MAGIC_COMPACT],
         ))
     } else if numbered("dict", "idx") {
         Some((&[INDEX_MAGIC], &[]))
     } else if numbered("geoms", "bin") {
-        Some((&[GEO_MAGIC3], &[GEO_MAGIC, GEO_MAGIC2]))
+        Some((&[GEO_MAGIC4], &[GEO_MAGIC, GEO_MAGIC2, GEO_MAGIC3]))
     } else if name == NAMESPACES {
         Some((&[NS_MAGIC], &[]))
     } else if name == "stats.bin" {
@@ -188,6 +238,17 @@ fn tags_of(name: &str) -> Option<(Tags, Tags)> {
 /// The version of the checkpoint file `name` that starts with `head`, against what this build
 /// writes: a tag of the same kind with a higher number is a newer TripleTrail's, with a lower
 /// one an older version (one this build may count again, as `OXGSSTA1`).
+/// The version a tag's last byte gives: `0` to `9`, then `A` to `Z` for 10 to 35, so that a
+/// tag stays eight bytes past `OXGSDIC9` and every build from #456 on reads a later one of the
+/// same kind as newer, not as damage. `None` for any other byte.
+pub(crate) fn tag_number(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'A'..=b'Z' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
 pub(crate) fn version_of(name: &str, head: &[u8]) -> Version {
     let Some((written, older)) = tags_of(name) else {
         return Version::None;
@@ -200,9 +261,9 @@ pub(crate) fn version_of(name: &str, head: &[u8]) -> Version {
     }
     let kind = &written[0][..7];
     match head.split_last() {
-        Some((&digit, rest)) if rest == kind && digit.is_ascii_digit() => {
-            let newest = written.iter().map(|t| t[7]).max().unwrap_or(b'0');
-            if digit > newest {
+        Some((&last, rest)) if rest == kind && tag_number(last).is_some() => {
+            let newest = written.iter().filter_map(|t| tag_number(t[7])).max();
+            if tag_number(last) > newest {
                 Version::Newer
             } else {
                 Version::Older
@@ -2116,8 +2177,12 @@ fn write_dict(path: &Path, dict: &Dictionary, from: usize, keys: usize) -> io::R
     dict.for_each_run(from, keys, |_, ends| len += ends[ends.len() - 1] - ends[0]);
     let mut w = summing(path)?;
     // Keys copied from a dictionary that may hold compact ones may be compact.
-    w.write_all(dict_magic(dict, dict.may_hold_compact()))?;
+    let compact = dict.may_hold_compact();
+    w.write_all(dict_magic(dict, compact))?;
     write_u64s(&mut w, &[len, keys as u64 + 1])?;
+    if compact {
+        write_u64s(&mut w, &[u64::from(highest_crs_tag(dict, from, keys))])?;
+    }
     let mut result = Ok(());
     dict.for_each_run(from, keys, |bytes, ends| {
         if result.is_ok() {
@@ -2233,17 +2298,19 @@ fn write_dict_compact(
     use crate::id::Kind;
     use std::io::{Seek, SeekFrom};
     const CHUNK: usize = 16_384;
-    const HEADER: usize = 24;
+    const HEADER: usize = 32;
     // The header holds the length of the keys, known at the end: written then, and summed
     // apart.
     let mut file = File::create(path)?;
     file.write_all(&[0; HEADER])?;
     let mut w = Summing::new(BufWriter::new(file));
     let mut g = summing(geoms_path)?;
-    g.write_all(GEO_MAGIC3)?;
+    g.write_all(GEO_MAGIC4)?;
     let (mut ordinals, mut offsets) = (Vec::new(), vec![0u64]);
     let mut boxes = BoxSpill::new(geoms_path)?;
     let (mut len, mut geoms_len) = (0u64, 0u64);
+    // The highest CRS tag of the compact keys, for the header.
+    let mut crs_tag = 0u8;
     // The keys written compact, with their length: the others keep theirs.
     let mut compacted: Vec<(u32, u32)> = Vec::new();
     let first = from as u32 + 1;
@@ -2256,6 +2323,7 @@ fn write_dict_compact(
         ends: Vec<u64>,
         records: Vec<u8>,
         boxes: GeomBoxes,
+        crs_tag: u8,
     }
     for batch in starts.chunks(4 * rayon::current_num_threads()) {
         let parts: Vec<Part> = batch
@@ -2268,17 +2336,30 @@ fn write_dict_compact(
                     ends: Vec::new(),
                     records: Vec::new(),
                     boxes: GeomBoxes::default(),
+                    crs_tag: 0,
                 };
                 let mut record = Vec::new();
                 for o in start..(start + CHUNK as u32).min(end) {
-                    let key = dict.raw_key(o);
-                    if key[0] != Kind::Geometry as u8 {
-                        p.keys.extend_from_slice(key);
+                    let raw = dict.raw_key(o);
+                    if raw[0] != Kind::Geometry as u8 {
+                        p.keys.extend_from_slice(raw);
                         continue;
                     }
+                    // A compact key whose record names a table CRS in full (written before
+                    // #456) is written again from its full key, with the short tag.
+                    let full;
+                    let key = match crate::dict::compact_record(raw) {
+                        Some(record) if crate::geobin::long_tag(record) => {
+                            full = crate::dict::expand(raw);
+                            full.as_slice()
+                        }
+                        _ => raw,
+                    };
                     if let Some(record) = crate::dict::compact_record(key) {
                         p.boxes.push(o, record);
                         p.keys.extend_from_slice(key);
+                        let tag = crate::geobin::crs_tag(record).unwrap_or(0);
+                        p.crs_tag = p.crs_tag.max(tag);
                         continue;
                     }
                     record.clear();
@@ -2289,6 +2370,8 @@ fn write_dict_compact(
                     p.boxes.push(o, &record);
                     let at = p.keys.len();
                     if crate::dict::compact(key, &record, &mut p.keys) {
+                        let tag = crate::geobin::crs_tag(&record).unwrap_or(0);
+                        p.crs_tag = p.crs_tag.max(tag);
                         p.compacted.push((o, (p.keys.len() - at) as u32));
                     } else {
                         p.keys.extend_from_slice(key);
@@ -2309,6 +2392,7 @@ fn write_dict_compact(
             offsets.extend(p.ends.iter().map(|e| e + geoms_len));
             geoms_len += p.records.len() as u64;
             boxes.append(&p.boxes)?;
+            crs_tag = crs_tag.max(p.crs_tag);
         }
     }
     let pad = |n: u64| (n.next_multiple_of(8) - n) as usize;
@@ -2351,6 +2435,7 @@ fn write_dict_compact(
     header.extend_from_slice(dict_magic(dict, true));
     header.extend_from_slice(&len.to_le_bytes());
     header.extend_from_slice(&(keys as u64 + 1).to_le_bytes());
+    header.extend_from_slice(&u64::from(crs_tag).to_le_bytes());
     file.seek(SeekFrom::Start(0))?;
     file.write_all(&header)?;
     file.sync_all()?;
@@ -2543,11 +2628,16 @@ struct GeomBoxes {
     ordinals: Vec<u32>,
     corners: Vec<[u64; 4]>,
     tags: Vec<u8>,
+    /// The highest CRS tag of the records pushed, boxed or not.
+    crs_tag: u8,
 }
 
 impl GeomBoxes {
     /// The box of ordinal `o`'s record, if [`crate::geobin::saved_box`] keeps one.
     fn push(&mut self, o: u32, record: &[u8]) {
+        self.crs_tag = self
+            .crs_tag
+            .max(crate::geobin::crs_tag(record).unwrap_or(0));
         if let Some((tag, corners)) = crate::geobin::saved_box(record) {
             self.ordinals.push(o);
             self.corners.push(corners);
@@ -2563,6 +2653,8 @@ struct BoxSpill {
     path: PathBuf,
     w: BufWriter<File>,
     count: u64,
+    /// The highest CRS tag of the records whose boxes were appended (see [`GeomBoxes`]).
+    crs_tag: u8,
 }
 
 /// The bytes of one box in a [`BoxSpill`]: ordinal, corners, tag.
@@ -2574,7 +2666,12 @@ impl BoxSpill {
         name.push(".boxes");
         let path = PathBuf::from(name);
         let w = BufWriter::new(File::create(&path)?);
-        Ok(Self { path, w, count: 0 })
+        Ok(Self {
+            path,
+            w,
+            count: 0,
+            crs_tag: 0,
+        })
     }
 
     fn append(&mut self, boxes: &GeomBoxes) -> io::Result<()> {
@@ -2586,6 +2683,7 @@ impl BoxSpill {
             self.w.write_all(&[*t])?;
         }
         self.count += boxes.ordinals.len() as u64;
+        self.crs_tag = self.crs_tag.max(boxes.crs_tag);
         Ok(())
     }
 
@@ -2608,8 +2706,8 @@ impl Drop for BoxSpill {
     }
 }
 
-/// Ends a geometries file of format 3 whose `len` bytes of records are written: the
-/// ordinals, the offsets, the boxes and the sizes.
+/// Ends a geometries file of format 4 whose `len` bytes of records are written: the
+/// ordinals, the offsets, the boxes, the sizes and the highest CRS tag.
 fn finish_geoms(
     mut w: Summing<BufWriter<File>>,
     ordinals: &[u32],
@@ -2630,7 +2728,8 @@ fn finish_geoms(
     boxes.copy_field(4, 32, &mut w)?;
     boxes.copy_field(36, 1, &mut w)?;
     w.write_all(&[0; 8][..pad(m)])?;
-    write_u64s(&mut w, &[ordinals.len() as u64, len, m])?;
+    let tag = u64::from(boxes.crs_tag);
+    write_u64s(&mut w, &[ordinals.len() as u64, len, m, tag])?;
     finish(w)
 }
 
@@ -2647,7 +2746,7 @@ fn write_geoms(
     use crate::id::Kind;
     const CHUNK: usize = 16_384;
     let mut w = summing(path)?;
-    w.write_all(GEO_MAGIC3)?;
+    w.write_all(GEO_MAGIC4)?;
     let (mut ordinals, mut offsets) = (Vec::new(), vec![0u64]);
     let mut boxes = BoxSpill::new(path)?;
     let mut len = 0u64;
@@ -3190,7 +3289,7 @@ impl Mapped {
     }
 
     /// The error for a file that starts with none of `magics`: a newer version of the same
-    /// kind of file (the same seven bytes, a higher last digit) was written by a newer
+    /// kind of file (the same seven bytes, a higher last byte by [`tag_number`]) was written by a newer
     /// TripleTrail; anything else is damage.
     fn unknown_magic(&self, magic: &[u8], magics: &[&[u8; 8]]) -> StoreError {
         self.newer_magic(magic, magics)
@@ -3203,8 +3302,8 @@ impl Mapped {
             .iter()
             .filter(|m| magic.len() == 8 && m[..7] == magic[..7])
             .map(|m| m[7])
-            .max()?;
-        (magic[7].is_ascii_digit() && magic[7] > latest).then(|| {
+            .max_by_key(|&c| tag_number(c))?;
+        (tag_number(magic[7]) > tag_number(latest)).then(|| {
             newer(
                 &self.path,
                 String::from_utf8_lossy(magic),
@@ -3294,7 +3393,9 @@ fn read_geometries(dir: &Path, keep_mapped: bool) -> (Option<Saved>, HashMap<Str
             return Some((SavedPart::new(ordinals, offsets, bytes)?, false));
         }
         let magic = file.map.get(..8)?;
-        let tail_len = if magic == GEO_MAGIC3.as_slice() {
+        let tail_len = if magic == GEO_MAGIC4.as_slice() {
+            32
+        } else if magic == GEO_MAGIC3.as_slice() {
             24
         } else if magic == GEO_MAGIC2.as_slice() {
             16
@@ -3304,6 +3405,10 @@ fn read_geometries(dir: &Path, keep_mapped: bool) -> (Option<Saved>, HashMap<Str
         let tail = file.map.len().checked_sub(tail_len).filter(|&t| t >= 8)?;
         let word = |at: usize| u64::from_le_bytes(file.map[at..at + 8].try_into().unwrap());
         let (n, len) = (word(tail), word(tail + 8));
+        // Records in CRSs of a longer table than this build's: parsed from their keys again.
+        if tail_len == 32 && word(tail + 24) > u64::from(crate::geobin::MAX_CRS_TAG) {
+            return None;
+        }
         let bytes: Buf<u8> = file.buf(8, len, keep_mapped).ok()?;
         let at = (8 + bytes.len()).next_multiple_of(8);
         let ordinals: Buf<u32> = file.buf(at, n, keep_mapped).ok()?;
@@ -3311,7 +3416,7 @@ fn read_geometries(dir: &Path, keep_mapped: bool) -> (Option<Saved>, HashMap<Str
         let offsets: Buf<u64> = file.buf(at, n.checked_add(1)?, keep_mapped).ok()?;
         let mut at = at + byte_len::<u64>(n + 1, &path).ok()?;
         let mut boxes = SavedBoxes::default();
-        if tail_len == 24 {
+        if tail_len >= 24 {
             let m = word(tail + 16);
             let box_ordinals: Buf<u32> = file.buf(at, m, keep_mapped).ok()?;
             at = (at + byte_len::<u32>(m, &path).ok()?).next_multiple_of(8);
@@ -3405,13 +3510,22 @@ fn read_parts(dir: &Path, keep_mapped: bool, check: Check) -> Result<Parts, Stor
         let file = Mapped::open(path.clone())?;
         // Before the sum: a newer file is not a damaged one.
         file.refuse_newer(&DICT_MAGICS)?;
+        // Two header fields, or three from format 8 on (the highest CRS tag).
+        let fields = DICT_MAGICS
+            .iter()
+            .position(|m| file.map.get(..8) == Some(m.as_slice()))
+            .map_or(2, |v| if records_crs_tag(v) { 3 } else { 2 });
+        let (version, h) = file.header(&DICT_MAGICS, fields)?;
+        // Nor is one whose compact keys name CRSs of a longer table than this build's.
+        if records_crs_tag(version) && h[2] > u64::from(crate::geobin::MAX_CRS_TAG) {
+            return Err(newer_crs_tag(&path, h[2]));
+        }
         if verify {
             check_sum(sums, &file)?;
         } else {
             check_len(sums, &file)?;
         }
-        let (version, h) = file.header(&DICT_MAGICS, 2)?;
-        let at = 24;
+        let at = 8 + 8 * fields;
         let bytes: Buf<u8> = file.buf(at, h[0], keep_mapped)?;
         let mut at = at + bytes.len();
         if version > 0
@@ -3790,12 +3904,17 @@ mod tests {
             wkt("<http://www.opengis.net/def/crs/EPSG/0/4326> LINESTRING(50 3, 51 4, 52 4.5, 52.5 4)"
                 .into()),
             wkt("MULTIPOLYGON(((0 0, 1 0, 1 1, 0 0)), EMPTY)".into()),
-            // Without one: a short record, and another CRS (its IRI is in the record).
-            wkt("POINT(4.35 50.85)".into()),
+            // A CRS of the table (#456): one byte, as CRS84's.
             wkt("<http://www.opengis.net/def/crs/EPSG/0/31370> POLYGON((150000 170000, 150100 170000, 150100 170100, 150000 170000))"
                 .into()),
+            // Without one: a short record, and CRSs whose code or IRI is in the record.
+            wkt("POINT(4.35 50.85)".into()),
+            wkt("<http://www.opengis.net/def/crs/EPSG/0/2193> POLYGON((1570000 5180000, 1570100 5180000, 1570100 5180100, 1570000 5180000))"
+                .into()),
+            wkt("<http://example.com/crs/local> POLYGON((0 0, 100 0, 100 100, 0 0), (10 10, 20 10, 20 20, 10 10))"
+                .into()),
         ];
-        let saved_box = [true, true, true, false, false];
+        let saved_box = [true, true, true, true, false, false, false];
         let store = crate::Store::open(&dir).unwrap();
         for (i, l) in literals.iter().enumerate() {
             store
@@ -3838,13 +3957,13 @@ mod tests {
         // boxes come from the records then.
         let path = cp.join("geoms.bin");
         let file = fs::read(&path).unwrap();
-        assert_eq!(&file[..8], GEO_MAGIC3);
+        assert_eq!(&file[..8], GEO_MAGIC4);
         let word = |at: usize| u64::from_le_bytes(file[at..at + 8].try_into().unwrap()) as usize;
-        let (n, len) = (word(file.len() - 24), word(file.len() - 16));
+        let (n, len) = (word(file.len() - 32), word(file.len() - 24));
         let end = (8 + len).next_multiple_of(8) + (4 * n).next_multiple_of(8) + 8 * (n + 1);
         let mut old = GEO_MAGIC2.to_vec();
         old.extend_from_slice(&file[8..end]);
-        old.extend_from_slice(&file[file.len() - 24..file.len() - 8]);
+        old.extend_from_slice(&file[file.len() - 32..file.len() - 16]);
         fs::write(&path, &old).unwrap();
         let sums = fs::read_to_string(cp.join(CHECKSUMS)).unwrap();
         let sums: String = sums

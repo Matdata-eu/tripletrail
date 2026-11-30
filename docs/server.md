@@ -419,11 +419,18 @@ of a newer one.
   upgrade. `--upgrade refuse` (`TRIPLETRAIL_UPGRADE`, or `upgrade:` in the configuration file)
   stops the server instead, naming `tripletrail store upgrade`, and changes nothing;
   `--upgrade manual` opens such a dataset as it is. Read-only datasets, and the other commands
-  (`load`, `query`, …), always open a dataset as it is. A dataset opened as it is reads files of
-  older versions; a checkpoint writes the files it changes and links the others as they are,
-  and the new terms of a write go into a new dictionary piece in the version of the store's
-  dictionary (a store of 0.1.0 keeps dictionary format 3). Every version a release has written
-  so far is one this build still writes, so no release's dataset has steps to run yet.
+  (`load`, `query`, …), always open a dataset as it is. A store with geometries from before
+  0.4.0 has such steps: its dictionary and geometry files are older, and the upgrade writes its
+  geometries with the short CRS tags of #456, smaller on disk. 0.3.1 and earlier refuse the
+  upgraded store; `tripletrail store rollback` makes the restore point current again for them
+  (see below).
+- **A dataset opened as it is** reads files of older versions. A checkpoint writes the files it
+  changes and links the others as they are, and the new terms of a write go into a new
+  dictionary piece. In a dataset that keeps WKT in binary form (the default) that piece is in
+  the format of #456 (`OXGSDIC8` or `OXGSDIC9`), geometries or not, so from the first
+  checkpoint that adds a term 0.3.1 and earlier refuse the store, and it has no restore point:
+  keep a backup from before to go back. Otherwise the piece is in the version of the store's
+  dictionary (a store of 0.1.0 keeps dictionary format 3).
 - **Older TripleTrail, newer store:** refused before anything is read, replayed or cut, in both
   modes, with `… is in format 2, written by a newer TripleTrail: this one (0.x) reads up to
   format 1. Open it with a newer tripletrail (it was not changed)`. A single store file of a newer

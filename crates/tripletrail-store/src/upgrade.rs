@@ -545,7 +545,7 @@ mod tests {
     #[test]
     fn versions_against_this_build() {
         assert_eq!(
-            persist::version_of("dict.bin", b"OXGSDIC7"),
+            persist::version_of("dict.bin", b"OXGSDIC9"),
             Version::Current
         );
         assert_eq!(
@@ -553,7 +553,15 @@ mod tests {
             Version::Older
         );
         assert_eq!(persist::version_of("dict.bin", b"OXGSDIC4"), Version::Older);
-        assert_eq!(persist::version_of("dict.bin", b"OXGSDIC9"), Version::Newer);
+        assert_eq!(persist::version_of("dict.bin", b"OXGSDIC7"), Version::Older);
+        assert_eq!(
+            persist::version_of("geoms.bin", b"OXGSGEO3"),
+            Version::Older
+        );
+        assert_eq!(
+            persist::version_of("geoms.bin", b"OXGSGEO5"),
+            Version::Newer
+        );
         assert_eq!(
             persist::version_of("geoms-1.bin", b"OXGSGEO2"),
             Version::Older
