@@ -68,6 +68,16 @@ fn a_describe_page_links_under_the_base_path() {
     assert!(page.contains("href=\"/tt/kg/describe?iri="), "{page}");
     assert!(page.contains("src=\"/tt/$/ui/describe.js\""), "{page}");
     assert!(page.contains("href=\"/tt/$/ui/explore/kg?iri="), "{page}");
+    // The `Link` header's other formats of the page.
+    let reply = ureq::get(&format!(
+        "{base}/kg/describe?iri=http%3A%2F%2Fexample.com%2FBE1"
+    ))
+    .set("Accept", "text/html")
+    .call()
+    .unwrap();
+    let link = reply.header("Link").unwrap();
+    assert!(link.starts_with("</tt/kg/describe?iri="), "{link}");
+    assert!(!link.contains("</kg/"), "{link}");
     // base.js comes first in the head, before any other script.
     let head = page.find("<head").unwrap();
     let script = page.find("<script").unwrap();

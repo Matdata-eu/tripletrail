@@ -1804,7 +1804,8 @@ fn security_headers(options: &Options, reply: &mut Reply) {
 }
 
 /// Behind a reverse proxy under a path (`--base-path`, #588): puts `base` in front of a
-/// `Location` that starts at the root and of the root paths in an HTML page's attributes
+/// `Location` that starts at the root, of the root paths a `Link` header names, and of the
+/// root paths in an HTML page's attributes
 /// (`href="/…"`, `src="/…"`, `action="/…"`, `data-…="/…"`), and has the page load
 /// `/$/ui/base.js` first, which does the same for the paths its scripts ask for.
 fn under_base_path(base: &str, reply: &mut Reply) {
@@ -1814,6 +1815,18 @@ fn under_base_path(base: &str, reply: &mut Reply) {
     for (name, value) in &mut reply.headers {
         if name.eq_ignore_ascii_case("Location") && rooted(value) {
             value.insert_str(0, base);
+        } else if name.eq_ignore_ascii_case("Link") {
+            // `</kg/describe?…>; rel="alternate"`: each target that starts at the root.
+            let mut targets = value.split('<');
+            let mut out = targets.next().unwrap_or_default().to_owned();
+            for target in targets {
+                out.push('<');
+                if rooted(target) {
+                    out.push_str(base);
+                }
+                out.push_str(target);
+            }
+            *value = out;
         }
     }
     let html = reply.content_type.as_deref().is_some_and(|t| {

@@ -2642,7 +2642,7 @@ front of:
 
 - the root paths in the attributes of its HTML pages (`href`, `src`, `action`, `data-…`): the
   describe pages, the web UI, the REST API and GraphQL pages;
-- a `Location` header that starts at the root;
+- a `Location` header that starts at the root, and the root paths a `Link` header names;
 - the URLs in its answers: the OGC API's and the tiles' links and style, the REST API's and
   search's links, the service description's and VoID's endpoints, RDF4J's repository and
   transaction URLs.
