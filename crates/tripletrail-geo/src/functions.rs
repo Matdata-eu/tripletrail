@@ -212,8 +212,26 @@ pub(crate) fn aligned<'b>(a: &Geom, b: &'b Geom) -> Option<std::borrow::Cow<'b, 
     if strict_crs() {
         return None;
     }
+    if b.crs.is_geographic() && !a.crs.is_geographic() {
+        // Edges of longitude and latitude bend in a projected CRS: a box's lower edge (a
+        // parallel) is an arc in Lambert 72, and its two corners alone leave out the features
+        // along it (#521). Densified first, to a hundredth of a degree (about a kilometre,
+        // whose chord is within millimetres of the arc).
+        let dense = crate::literal::Geom {
+            geometry: crate::postgis::densify(&b.geometry, DENSIFY_DEGREES),
+            crs: b.crs.clone(),
+            zm: None,
+            surface: None,
+            prepared: Default::default(),
+        };
+        return crate::crs::transform_geom(&dense, &a.crs).map(std::borrow::Cow::Owned);
+    }
     crate::crs::transform_geom(b, &a.crs).map(std::borrow::Cow::Owned)
 }
+
+/// The longest edge, in degrees, of a geographic geometry transformed into a projected CRS
+/// to be compared with a geometry there ([`aligned`]).
+const DENSIFY_DEGREES: f64 = 0.01;
 
 fn unit_iri(t: Option<&Term>) -> Option<&str> {
     match t {

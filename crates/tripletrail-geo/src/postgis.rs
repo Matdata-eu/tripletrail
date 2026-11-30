@@ -241,7 +241,7 @@ fn simplify_vw(g: &Geometry<f64>, tol: f64) -> Geometry<f64> {
     }
 }
 
-fn densify(g: &Geometry<f64>, max: f64) -> Geometry<f64> {
+pub(crate) fn densify(g: &Geometry<f64>, max: f64) -> Geometry<f64> {
     match g {
         Geometry::LineString(l) => Geometry::LineString(Euclidean.densify(l, max)),
         Geometry::MultiLineString(l) => Geometry::MultiLineString(Euclidean.densify(l, max)),
