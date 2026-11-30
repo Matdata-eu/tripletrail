@@ -3897,7 +3897,7 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   with `collections` naming them. A shared values facet adds up the counts of each value (its
   50 most frequent kept, `more` when any collection had more; then the sums are lower bounds,
   as each collection counts only its own 50 most frequent values), a range takes the lowest
-  `min`, the highest `max` and the sum of `count` (numbers, or dates and times compared as
+  `min`, the highest `max` and the sums of `count` and `withValue` (numbers, or dates and times compared as
   text), and a text facet is listed as such. A facet of different kinds in different
   collections, a range with different units, or with numbers in one and dates in another, is
   not shared. The request has one timeout for all its collections. After a write and before
