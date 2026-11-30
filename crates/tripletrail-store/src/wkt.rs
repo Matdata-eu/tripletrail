@@ -12,8 +12,8 @@
 //! holds it.
 
 use crate::geobin::{
-    COLLECTION, CRS84, EPSG4326, LINE_STRING, MULTI_LINE_STRING, MULTI_POINT, MULTI_POLYGON, OTHER,
-    POINT, POLYGON,
+    COLLECTION, CRS84, EPSG_CODE, EPSG4326, LINE_STRING, MULTI_LINE_STRING, MULTI_POINT,
+    MULTI_POLYGON, OTHER, POINT, POLYGON,
 };
 
 /// Numbers written with as few decimals as read back to the same `f64`.
@@ -144,7 +144,14 @@ fn write_to(record: &[u8], style: [u8; 2], out: &mut String, expect: Option<&[u8
             let iri = std::str::from_utf8(w.take(n)?).ok()?;
             w.iri(iri);
         }
-        _ => return None,
+        EPSG_CODE => {
+            let code = u32::from_le_bytes(w.take(4)?.try_into().ok()?);
+            if !crate::geobin::valid_code(code) {
+                return None;
+            }
+            w.iri(&crate::geobin::epsg_iri(code));
+        }
+        tag => w.iri(&crate::geobin::epsg_iri(crate::geobin::table_code(tag)?)),
     }
     w.geometry(0)?;
     w.r.is_empty().then_some(())
@@ -472,6 +479,11 @@ mod tests {
             "<http://www.opengis.net/def/crs/OGC/1.3/CRS84> POINT(10.75 59.91)",
             "<http://www.opengis.net/def/crs/EPSG/0/25832> POINT(597000.25 6643000.5)",
             "<http://www.opengis.net/def/crs/EPSG/0/25832>POINT(597000.25 6643000.5)",
+            // A CRS of the table, one by its EPSG code, and an IRI (#456).
+            "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000.25 170000)",
+            "<http://www.opengis.net/def/crs/EPSG/0/2193> POINT(1570000 5180000)",
+            "<http://example.com/crs/local> POINT(1 2)",
+            "<http://www.opengis.net/def/crs/EPSG/0/31370> POLYGON((150000 170000, 150100 170000, 150100 170100, 150000 170000))",
             "LINESTRING EMPTY",
             "POLYGON EMPTY",
             "MULTIPOLYGON EMPTY",
