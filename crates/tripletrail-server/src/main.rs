@@ -1192,6 +1192,10 @@ struct ServeQueryArgs {
     /// concurrent queries don't start more; it is separate from the store's background work.
     #[arg(long, env = "TRIPLETRAIL_QUERY_THREADS", default_value_t = 0)]
     query_threads: usize,
+    /// Refuse GeoSPARQL tests and distances between geometries in different CRSs (an error,
+    /// as before 0.4.0) instead of transforming the second geometry into the first's CRS.
+    #[arg(long, env = "TRIPLETRAIL_STRICT_CRS")]
+    strict_crs: bool,
     /// Allow cross-origin requests from these origins (e.g. https://example.com); repeat
     /// for several. Alone or with '*', from every origin (Access-Control-Allow-Origin: *),
     /// which any web page can then use to send updates unless --update-token is set.
@@ -2579,6 +2583,7 @@ fn serve(args: ServeArgs) -> Result<()> {
                 timeout,
                 threads,
                 query_threads,
+                strict_crs,
                 cors,
                 allowed_hosts,
                 open: open_for_changes,
@@ -2810,6 +2815,7 @@ fn serve(args: ServeArgs) -> Result<()> {
         fx_cache_seconds,
         &fx_graphs,
     )?;
+    tripletrail::set_strict_crs(strict_crs);
     // `--cors` alone (or TRIPLETRAIL_CORS=true, as before origins could be listed) is every origin.
     let cors = cors.unwrap_or_default();
     let cors_all = cors
