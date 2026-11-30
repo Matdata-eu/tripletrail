@@ -103,7 +103,11 @@ minute after one, and logs `ds: after a change, map ready: …`; a load of many 
 made again once, after its last batch. A visitor who comes before that gets the counts from
 before the write at once, marked `"stale": true`, the unfiltered ones and those of a box
 alike, and the server starts making the map again right away; the panel then shows the new
-counts on its next request. A box's counts come back first: the server brings what it keeps
+counts on its next request. Under other filters, the features they keep are found on the new
+data, and the facets those filters do not narrow are counted in what the server kept from
+before the write, marked stale in the same way; so is the list of features under the map
+(`/ds/tiles/features`), whose markers keep their places from before the write while the
+features added since are read anew. A box's counts come back first: the server brings what it keeps
 of each feature up to date for the features the write could have changed only, so after a
 small write to one graph a new box is counted on the new data within seconds. Once that
 warm-up is over, the counts from before the write are answered no more, even for a
@@ -1810,6 +1814,32 @@ curl -s 'http://localhost:7878/ds/tiles/facets/Section' | grep -o '"key":"qualit
 
 It is computed on the map only, as a `tts:select` facet: the OGC API and the other readers
 have no such property. A class whose shape has a facet of key `quality` keeps its own.
+
+A dataset validated graph by graph, one report per provider for instance, names each report
+graph; their results count together, without a graph that combines them. A second report,
+about another section:
+
+<!-- test: file report-2.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+[] a sh:ValidationReport ; sh:conforms false ;
+  sh:result [ sh:focusNode ex:S03 ; sh:resultSeverity sh:Info ] .
+```
+
+<!-- test: run -->
+```sh
+curl -s -X PUT 'http://localhost:7878/ds/data?graph=urn:report-2' -H 'Content-Type: text/turtle' --data-binary @report-2.ttl -o /dev/null
+echo '@prefix tts: <http://w3id.org/tripletrail/shapes#> . <urn:my:set> a tts:ShapeSet ; tts:qualityReport <urn:report>, <urn:report-2> .' > quality.ttl
+curl -s -X PUT 'http://localhost:7878/$/datasets/ds/shapes/files/_set.ttl' --data-binary @quality.ttl -o /dev/null
+curl -s 'http://localhost:7878/ds/tiles/facets/Section' | grep -o '"key":"quality"[^]]*]'
+```
+
+<!-- test: output -->
+```text
+"key":"quality","more":false,"title":"Data quality","values":[{"count":9,"label":null,"value":"ok"},{"count":1,"label":null,"value":"info"},{"count":1,"label":null,"value":"violation"},{"count":1,"label":null,"value":"warning"}]
+```
 
 ### Filter a line by its tracks
 

@@ -213,22 +213,30 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   until the warm-up has made the new one, and a box is answered from it with `"stale": true`
   (on RINF's eight countries, after a `PUT` of one country's graph: 12 to 37 ms for the
   facets of all 31 collections in a new box, instead of 0.8 to 4 s for the 5 minutes of the
-  warm-up). The warm-up after a write first brings each index up to date from the one before
-  it (#508), before it makes the collections again: it re-reads only the features whose facet
-  or geometry paths reach a subject or object of a quad the writes since added or removed
-  (the store remembers those of its last 64 commits of up to 65,536 quads each), and a
-  computed facet (`tts:select`) only for them when it reads none of the predicates written;
-  a box is answered from the new index without `stale` as soon as it is made. When a warm-up
+  warm-up). Other filters (a facet's value, `q`, several at once) are tested on the data as it
+  is, and the facets they do not narrow are counted over the features they keep in that index
+  (#559), with `"stale": true`: a feature the write added is in `features`, but not yet in
+  those facets' counts. On RINF's eight countries after a `PUT` of one country's graph, the
+  facets of `running-track` filtered by a country take 2.8 s instead of 8.3 s (0.4 s once
+  warm): what is left is the filter's own query on the new data, beside the warm-up. The warm-up after a write first brings each index up to date from the one before
+  it (#508), before it makes the collections again. The store remembers the quads its last
+  64 commits of up to 65,536 quads each added or removed. The warm-up follows each facet's
+  pattern, a computed one (`tts:select`) and its `EXISTS` included, and the geometry's ways
+  from the feature, and re-reads only the features from which the pattern reaches the end
+  of a written quad that hangs off it: for a section of line whose check reads its tracks'
+  speeds, the section of a track whose speed changed. A box is answered from the new index
+  without `stale` as soon as it is made, its values labelled from the data as it is. When a warm-up
   is over, done, failed or out of its time, what is kept of the data before it is dropped
   (#511): a collection it could not count or index is then counted on the data as it is on
   each request (slow, but current), not answered stale until the next write, and the indexes
   of collections the shapes no longer have give their memory back. On RINF's eight
-  countries, after a `PUT` of one country's graph with one triple more, a new box's facets
-  are fresh within 6 s instead of 5 minutes; with 1,000 of its triples removed, within 140 s,
-  as computed facets that read the predicates written are read again whole (74 s for sections
-  of line). An index is made whole instead after a bulk load, a commit of more quads, a
-  write of a blank node or of `rdfs:subClassOf` and the like, or when half of the features
-  changed. Other filtered counts are always counted on the data
+  countries, after a `PUT` of one country's graph with one triple more or with 1,000 of its
+  triples removed, a new box's facets are fresh within 6 s instead of 5 minutes. A facet is
+  read again whole when its pattern cannot be followed: a variable that two ways reach (a
+  cycle, or one bound in two `OPTIONAL`s), a path that repeats (`*`, `+`), a variable
+  predicate, a subquery or `SERVICE`. An index is made whole instead after a bulk load, a
+  commit of more quads, a write of a blank node or of `rdfs:subClassOf` and the like, or when
+  half of the features changed. Other filtered counts are always counted on the data
   as it is.
   `--no-warm-up`
   (`TRIPLETRAIL_NO_WARM_UP`) leaves both to the first query or map request that needs them. A dataset that is not on
@@ -559,7 +567,9 @@ percent-encoded, so a customised set can override it by IRI) with:
 left out, deactivated shapes (`sh:deactivated true`) left out, a data-quality facet added to
 each node shape for the map when a pack or the own set names a named graph holding a stored
 SHACL validation report with `tts:qualityReport` (key `quality`, a `tts:select` facet: the
-worst `sh:resultSeverity` of the report's results whose `sh:focusNode` is the feature,
+worst `sh:resultSeverity` of the report's results whose `sh:focusNode` is the feature; with
+several `tts:qualityReport` graphs, one per validated graph for instance, of all their results
+(#562),
 `violation`, `warning` or `info`, else `ok`; a shape with a facet of that key keeps its own)
 (#92), the generated node shapes left
 out when a pack or the dataset's own set names the reader with `tts:hidesGenerated` (on a
@@ -818,8 +828,8 @@ curl -X PUT -H "Authorization: Bearer $ADMIN" http://localhost:7878/$/datasets/r
   facet KEY of CLASS (fields …)`, for RINF Atlas to keep. What else TripleTrail has no reader
   for (`atlas:geometry`, the group pickers and listed facets of views, the vehicle
   compatibility rules) is left out and counted on standard error. The same folder gives the
-  same files again. `--hidden-from READER`
-  (repeatable) adds `tts:hiddenFrom` to the node shapes and their property shapes, for a pack
+  same files again, byte for byte (#560): the lists built from several values follow their
+  text, not the order a parse gives them. `--hidden-from READER` (repeatable) adds `tts:hiddenFrom` to the node shapes and their property shapes, for a pack
   with other shapes for that reader (a subclass's shape for that reader inherits none of them), and
   `--prefix` starts each file name.
 
@@ -2734,6 +2744,10 @@ the Query page MatGUI's tab as `?query=…&tabTitle=…&outputFormat=…` (never
 which hold the admin token or a "view as"). Opening such a link adds the query as a tab and
 then takes it out of the address bar.
 
+The top bar has a tab per page. Tabs that don't fit the window go, last first, into a **More**
+menu at the end of the row, whose button carries the current page's name when that page is in
+it (#549). At 760 px wide and less the tabs take a row of their own that scrolls sideways.
+
 - **Datasets**: totals, every dataset and alias with its mode and readiness, and per dataset
   its statistics, back up, snapshot, detach, **Add data** and, for an alias, swap and roll
   back. **Add data** takes any files (#275): RDF loads through the Graph Store Protocol, with
@@ -3836,8 +3850,11 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   (the boxes the warm-up read for the facets, #483, when it read them): the next page then
   looks up only its labels. The lists kept hold at most 2 million features in all; a
   collection that keeps more under its filters is not kept, and is read again for each page. The order stays the same for one version of the data; after a
-  write, pages may shift. The list is read on the data as it is, so it is never stale, even
-  when the facets answer `"stale": true` until the map is warmed again. The same access as
+  write, pages may shift. The kept features are read on the data as it is; after a write and
+  until the map is warmed again, their boxes come from the facet index of the data before it,
+  and only the features added since have their geometries read (#559), so the answer has
+  `"stale": true` (a box filter keeps features by those boxes too), and is not kept. The first
+  page for all of RINF's collections then takes 0.74 s instead of 15.1 s (0.5 s once warm). The same access as
   the facets: a collection the caller cannot see is `404`.
 - `/{ds}/tiles/search?q=…` finds the map's features by name, with the
   [full-text index](full-text-search.md): those with a label holding every word of `q` (the
@@ -3871,7 +3888,8 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   not shared. The request has one timeout for all its collections. After a write and before
   the map is warmed again for it, unfiltered counts, and those of a `bbox` alone (#501), are
   those of the data before the write, with `"stale": true` (on the answer, and on each
-  collection's), as the warm-up above says. Filters work as on one collection: a
+  collection's), as the warm-up above says; under other filters, the facets they do not
+  narrow are counted in the facet index of the data before it, marked the same way (#559). Filters work as on one collection: a
   bare `{key}=value` on each collection that has the facet, `{collection}.{key}=value` on that
   one only. A feature of two of the classes is counted in each.
 - Three filters apply to every collection, on the facets and on the tiles alike (#92), with

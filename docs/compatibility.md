@@ -74,3 +74,26 @@ performance lands before it.
 A pull request that removes or changes public API deprecates it first, as above: a
 `Deprecated` CHANGELOG entry, the warning or `Deprecation` header, and the docs. The pull
 request template asks for it.
+
+CI checks part of this. [`crates/tripletrail-server/api/surface.txt`](../crates/tripletrail-server/api/surface.txt)
+lists, one per line:
+
+- every command and option of the `tripletrail` binary, with its environment variable,
+  aliases and default (`[default: machine]` when it depends on the machine);
+- every HTTP route of the server, as in its route table (a dataset's OGC API, tiles, REST API
+  and import are one entry each, `/{}/ogc/**`);
+- every SPARQL extension function, aggregate and SERVICE IRI it registers.
+
+A test of the default build fails when the list differs from the file, and prints the
+difference:
+
+- **An addition** only updates the file in the same pull request:
+  `UPDATE_API_SURFACE=1 cargo test -p tripletrail-server --bin tripletrail api_surface`.
+- **A removal or a change** (a rename, another default, another variable) fails with the line
+  and a pointer to this page until `crates/tripletrail-server/api/deprecations.txt` has the
+  old line, a tab, and `deprecated in <release>`. That release must be at least one minor
+  release (before 1.0) or one major release (from 1.0) before the one that removes it, so a
+  reviewer checks the entry against the CHANGELOG.
+
+Hidden options are not listed; the answers, parameters and JSON fields of the endpoints are not
+checked by it.
