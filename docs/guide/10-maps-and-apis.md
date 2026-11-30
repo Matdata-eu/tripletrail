@@ -697,6 +697,25 @@ curl -s -D - -o /dev/null -H 'Accept-Encoding: gzip' http://localhost:7878/ds/og
 Content-Encoding: gzip
 ```
 
+Each tile answer has an `ETag`, which changes when the data does. A browser or a cache in front
+of the server sends it back in `If-None-Match`, and a tile that has not changed comes back as
+`304` with no body:
+
+<!-- test: run -->
+```sh
+tag=$(curl -s -D - -o /dev/null http://localhost:7878/ds/tiles/all/8/131/86.mvt | tr -d '\r' | sed -n 's/^[Ee][Tt]ag: //p')
+curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: $tag" http://localhost:7878/ds/tiles/all/8/131/86.mvt
+```
+
+<!-- test: output -->
+```text
+304
+```
+
+The answers say `Cache-Control: no-cache`: a cache may keep a tile but asks the server each
+time whether it is still current, which costs a few bytes. When several users open the same
+view at once, the server draws each new tile once and answers the others from its cache.
+
 ### Narrow facets and tiles to an area, a graph or a text
 
 `/ds/tiles/facets/{collection}` counts what the Map page's filters keep. Three more filters

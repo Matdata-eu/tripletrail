@@ -1330,7 +1330,32 @@ const BIG_BODY: usize = 1 << 20;
 /// stream) or one already encoded goes as it is.
 pub(crate) fn gzipped(request: &Request, mut reply: Reply) -> Reply {
     reply.headers.push(("Vary", "Accept-Encoding".to_owned()));
-    let accepts = request_header(request, "Accept-Encoding").is_some_and(|v| {
+    let encoded = reply
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("Content-Encoding"));
+    if !accepts_gzip(request) || encoded || reply.length.is_none_or(|n| n < GZIP_FROM) {
+        return reply;
+    }
+    let mut data = Vec::with_capacity(reply.length.unwrap_or_default());
+    if reply.body.read_to_end(&mut data).is_err() {
+        return Reply::bytes(500, "text/plain", b"The answer could not be read".to_vec());
+    }
+    let body = match gzip(&data) {
+        Some(zipped) => {
+            reply.headers.push(("Content-Encoding", "gzip".to_owned()));
+            zipped
+        }
+        None => data,
+    };
+    reply.length = Some(body.len());
+    reply.body = Box::new(std::io::Cursor::new(body));
+    reply
+}
+
+/// Whether the client takes a gzipped answer (`Accept-Encoding`: `gzip` or `*`, not at `q=0`).
+pub(crate) fn accepts_gzip(request: &Request) -> bool {
+    request_header(request, "Accept-Encoding").is_some_and(|v| {
         v.split(',').any(|e| {
             let mut parts = e.split(';');
             let coding = parts.next().unwrap_or_default().trim();
@@ -1342,17 +1367,14 @@ pub(crate) fn gzipped(request: &Request, mut reply: Reply) -> Reply {
             });
             (coding.eq_ignore_ascii_case("gzip") || coding == "*") && !refused
         })
-    });
-    let encoded = reply
-        .headers
-        .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case("Content-Encoding"));
-    if !accepts || encoded || reply.length.is_none_or(|n| n < GZIP_FROM) {
-        return reply;
-    }
-    let mut data = Vec::with_capacity(reply.length.unwrap_or_default());
-    if reply.body.read_to_end(&mut data).is_err() {
-        return Reply::bytes(500, "text/plain", b"The answer could not be read".to_vec());
+    })
+}
+
+/// `data` gzipped as [`gzipped`] sends it, when that is smaller (and it is worth it: at least
+/// [`GZIP_FROM`] bytes).
+pub(crate) fn gzip(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < GZIP_FROM {
+        return None;
     }
     // Level 3: RINF's nine z6 tiles (1,239 KB) take 14 ms and come to 488 KB. Level 1 (the
     // `fast` one) gives 659 KB, level 6 482 KB in 25 ms; a tile from the cache is sent in a
@@ -1364,16 +1386,10 @@ pub(crate) fn gzipped(request: &Request, mut reply: Reply) -> Reply {
         Vec::with_capacity(data.len() / 4),
         flate2::Compression::new(level),
     );
-    let body = match gz.write_all(&data).and_then(|()| gz.finish()) {
-        Ok(zipped) if zipped.len() < data.len() => {
-            reply.headers.push(("Content-Encoding", "gzip".to_owned()));
-            zipped
-        }
-        _ => data,
-    };
-    reply.length = Some(body.len());
-    reply.body = Box::new(std::io::Cursor::new(body));
-    reply
+    match gz.write_all(data).and_then(|()| gz.finish()) {
+        Ok(zipped) if zipped.len() < data.len() => Some(zipped),
+        _ => None,
+    }
 }
 
 /// Answers `value` as JSON.
@@ -2915,6 +2931,7 @@ fn route(
                     .unwrap_or_else(|| "en".to_owned());
                 return tiles::route(
                     state,
+                    request,
                     &entry,
                     &segments[2..],
                     &params,

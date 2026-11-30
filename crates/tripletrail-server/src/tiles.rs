@@ -42,7 +42,7 @@ const CROWDED: usize = 1000;
 const MAX_ZOOM: u32 = 24;
 /// Features in one layer of one tile; past it the tile is refused, so a client zooms in.
 const MAX_FEATURES: usize = 200_000;
-/// Bytes of tiles kept in the cache, over all datasets; the oldest go first.
+/// Bytes of tiles kept in the cache, over all datasets; the least recently used go first.
 const CACHE_BYTES: usize = 256 << 20;
 /// A layer tile larger than this is made again on every request rather than kept.
 const CACHE_TILE_BYTES: usize = 4 << 20;
@@ -54,13 +54,17 @@ type Key = (u64, Option<u64>, (u64, Option<u64>), String, u32, u32, u32);
 static CACHE: LazyLock<Mutex<TileCache>> =
     LazyLock::new(|| Mutex::new(TileCache::new(CACHE_BYTES, CACHE_TILE_BYTES)));
 
-/// Layer tiles, capped in bytes, evicted oldest first.
+/// Layer tiles and gzipped answers, capped in bytes, evicted least recently used first (#595).
 struct TileCache {
     max_bytes: usize,
     max_tile: usize,
     bytes: usize,
-    tiles: HashMap<Key, Arc<Vec<u8>>>,
-    order: VecDeque<Key>,
+    /// Each tile with the stamp of its last use.
+    tiles: HashMap<Key, (Arc<Vec<u8>>, u64)>,
+    /// Keys in order of use, with the stamp of that use: an entry whose stamp is no longer its
+    /// tile's was used again later, and is skipped (and dropped when the order is compacted).
+    order: VecDeque<(Key, u64)>,
+    stamp: u64,
 }
 
 impl TileCache {
@@ -71,11 +75,19 @@ impl TileCache {
             bytes: 0,
             tiles: HashMap::new(),
             order: VecDeque::new(),
+            stamp: 0,
         }
     }
 
-    fn get(&self, key: &Key) -> Option<Arc<Vec<u8>>> {
-        self.tiles.get(key).cloned()
+    /// The tile of `key`, now the most recently used.
+    fn get(&mut self, key: &Key) -> Option<Arc<Vec<u8>>> {
+        let (tile, stamp) = self.tiles.get_mut(key)?;
+        let tile = Arc::clone(tile);
+        self.stamp += 1;
+        *stamp = self.stamp;
+        self.order.push_back((key.clone(), self.stamp));
+        self.compact();
+        Some(tile)
     }
 
     fn insert(&mut self, key: Key, tile: Arc<Vec<u8>>) {
@@ -84,16 +96,29 @@ impl TileCache {
             return;
         }
         while self.bytes + needed > self.max_bytes {
-            let Some(old) = self.order.pop_front() else {
+            let Some((old, stamp)) = self.order.pop_front() else {
                 break;
             };
-            if let Some(t) = self.tiles.remove(&old) {
+            if self.tiles.get(&old).is_some_and(|(_, s)| *s == stamp)
+                && let Some((t, _)) = self.tiles.remove(&old)
+            {
                 self.bytes -= cost(&old, &t);
             }
         }
         self.bytes += needed;
-        self.order.push_back(key.clone());
-        self.tiles.insert(key, tile);
+        self.stamp += 1;
+        self.order.push_back((key.clone(), self.stamp));
+        self.tiles.insert(key, (tile, self.stamp));
+        self.compact();
+    }
+
+    /// Drops the order's entries of earlier uses once they outnumber the tiles.
+    fn compact(&mut self) {
+        if self.order.len() > 2 * self.tiles.len() + 1024 {
+            let tiles = &self.tiles;
+            self.order
+                .retain(|(k, stamp)| tiles.get(k).is_some_and(|(_, s)| s == stamp));
+        }
     }
 }
 
@@ -106,7 +131,7 @@ pub(crate) fn cache_bytes(id: u64) -> usize {
         .tiles
         .iter()
         .filter(|(k, _)| k.0 == id)
-        .map(|(k, t)| cost(k, t))
+        .map(|(k, (t, _))| cost(k, t))
         .sum();
     let unfiltered: usize = UNFILTERED
         .lock()
@@ -601,6 +626,7 @@ fn is_preview_id(id: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn route(
     state: &Arc<State>,
+    request: &tiny_http::Request,
     entry: &Arc<Entry>,
     rest: &[&str],
     params: &Params,
@@ -899,6 +925,60 @@ pub(crate) fn route(
         .into_iter()
         .filter(|c| c.min_zoom.is_none_or(|min| z >= min) || every_zoom.contains(&c.id.as_str()))
         .collect();
+    // The answer's tag (#595): of the data version, the caller's view, the layer, the tile and
+    // every parameter, so it names one answer's bytes. None while the collections are made
+    // again after a write, as the tiles are then not kept.
+    let answer = format!("\u{0}answer:{layer}?{}", canonical(params));
+    let tag = version.map(|v| answer_tag(entry, grants, v, &answer, z, x, y));
+    let mut headers = vec![(
+        "Cache-Control",
+        if grants.is_some() {
+            "private, no-cache"
+        } else {
+            "no-cache"
+        }
+        .to_owned(),
+    )];
+    if let Some(tag) = &tag {
+        headers.push(("ETag", tag.clone()));
+        if crate::request_header(request, "If-None-Match").is_some_and(|v| matches_tag(v, tag)) {
+            let mut reply = Reply::empty(304);
+            reply.headers = headers;
+            return Ok(reply);
+        }
+    }
+    let gzip = crate::accepts_gzip(request);
+    // The whole answer gzipped, kept under the tag's key.
+    let answer_key = version.map(|v| (entry.id, grants, v, answer, z, x, y));
+    let kept_gzipped = || {
+        answer_key
+            .as_ref()
+            .filter(|_| gzip)
+            .and_then(|k| CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(k))
+    };
+    let reply_gzipped = |zipped: Arc<Vec<u8>>, headers: Vec<(&'static str, String)>| {
+        let mut reply = Reply::bytes(200, MEDIA_TYPE, zipped.as_ref().clone());
+        reply.headers = headers;
+        reply.headers.push(("Content-Encoding", "gzip".to_owned()));
+        reply
+    };
+    if let Some(zipped) = kept_gzipped() {
+        return Ok(reply_gzipped(zipped, headers));
+    }
+    // One request makes an answer; others for it wait for that one, then take its tiles from
+    // the cache (#595).
+    let _building = match &tag {
+        Some(tag) => {
+            let building = Building::start(tag, timeout);
+            if building.is_none()
+                && let Some(zipped) = kept_gzipped()
+            {
+                return Ok(reply_gzipped(zipped, headers));
+            }
+            building
+        }
+        None => None,
+    };
     // Facet filters of the collections, and with them the cache key's layer name.
     let single = *layer != "all";
     let mut filters: HashMap<&str, Filter> = HashMap::new();
@@ -920,7 +1000,7 @@ pub(crate) fn route(
     };
     let mut tiles: HashMap<&str, Arc<Vec<u8>>> = HashMap::new();
     {
-        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         for c in &shown {
             if let Some(tile) = key(c).and_then(|k| cache.get(&k)) {
                 tiles.insert(&c.id, tile);
@@ -988,7 +1068,116 @@ pub(crate) fn route(
             body.extend_from_slice(tile);
         }
     }
-    Ok(Reply::bytes(200, MEDIA_TYPE, body))
+    if gzip && let Some(zipped) = crate::gzip(&body) {
+        let zipped = Arc::new(zipped);
+        if let Some(key) = answer_key {
+            CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, Arc::clone(&zipped));
+        }
+        return Ok(reply_gzipped(zipped, headers));
+    }
+    let mut reply = Reply::bytes(200, MEDIA_TYPE, body);
+    reply.headers = headers;
+    Ok(reply)
+}
+
+/// The query parameters, sorted, as one string: the same for the same answer however the
+/// client orders them.
+fn canonical(params: &Params) -> String {
+    let mut pairs: Vec<&(String, String)> = params.0.iter().collect();
+    pairs.sort();
+    pairs
+        .iter()
+        .map(|(k, v)| format!("{}={}", crate::json_string(k), crate::json_string(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// A tile answer's `ETag` (weak: the gzipped and plain bytes share it). It holds when the
+/// dataset was attached, so a restart (whose store generations may start again) or a dataset
+/// attached again gives new tags, and the server's version, whose tiles may differ.
+#[allow(clippy::too_many_arguments)]
+fn answer_tag(
+    entry: &Entry,
+    grants: Option<u64>,
+    version: crate::ogc::DataVersion,
+    answer: &str,
+    z: u32,
+    x: u32,
+    y: u32,
+) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    env!("CARGO_PKG_VERSION").hash(&mut hasher);
+    entry.attached.hash(&mut hasher);
+    entry.id.hash(&mut hasher);
+    grants.hash(&mut hasher);
+    version.hash(&mut hasher);
+    answer.hash(&mut hasher);
+    (z, x, y).hash(&mut hasher);
+    format!("W/\"{:016x}\"", hasher.finish())
+}
+
+/// Whether an `If-None-Match` value names `tag` (or is `*`), compared weakly.
+fn matches_tag(header: &str, tag: &str) -> bool {
+    let opaque = |t: &str| t.trim().trim_start_matches("W/").to_owned();
+    let tag = opaque(tag);
+    header
+        .split(',')
+        .any(|t| t.trim() == "*" || opaque(t) == tag)
+}
+
+/// Tile answers being made, by tag: whether each is done, and a signal when it is.
+type Builds = HashMap<String, Arc<(Mutex<bool>, std::sync::Condvar)>>;
+static BUILDS: LazyLock<Mutex<Builds>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The making of one tile answer, by the request that makes it (#595): dropped when that is
+/// done, however it ends, which wakes the requests waiting for it.
+struct Building(String, Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+/// How long a request waits for another to make the same answer, at most.
+const BUILD_WAIT: Duration = Duration::from_secs(120);
+
+impl Building {
+    /// Makes the answer of `tag` this request's to build, or, when another request builds it,
+    /// waits until that one is done (or `timeout` passes) and gives `None`: its tiles are then
+    /// in the cache.
+    fn start(tag: &str, timeout: Option<Duration>) -> Option<Self> {
+        let other = {
+            let mut builds = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+            match builds.get(tag) {
+                Some(other) => Arc::clone(other),
+                None => {
+                    let mine = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+                    builds.insert(tag.to_owned(), Arc::clone(&mine));
+                    return Some(Self(tag.to_owned(), mine));
+                }
+            }
+        };
+        let (done, signal) = &*other;
+        let wait = timeout.map_or(BUILD_WAIT, |t| t.min(BUILD_WAIT));
+        let guard = done.lock().unwrap_or_else(|e| e.into_inner());
+        drop(
+            signal
+                .wait_timeout_while(guard, wait, |done| !*done)
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        None
+    }
+}
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        BUILDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+        let (done, signal) = &*self.1;
+        *done.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        signal.notify_all();
+    }
 }
 
 /// The collections an `all` tile draws (#444), in the map's order: those `collection=ID` names
@@ -3123,6 +3312,10 @@ fn make_tiles(
     for result in results.into_inner().unwrap_or_else(|e| e.into_inner()) {
         out.extend(result?);
     }
+    entry.stats.map_tiles_made.fetch_add(
+        u64::try_from(out.len()).unwrap_or(u64::MAX),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     Ok(out)
 }
 
@@ -3659,6 +3852,38 @@ mod tests {
         }
         assert!(cache.get(&key(3)).is_none());
         assert_eq!(cache.bytes, 3 * each);
+    }
+
+    #[test]
+    fn the_cache_keeps_the_tiles_used_last() {
+        let key = |n: u32| (1, None, (1, None), "layer".to_owned(), 0, n, 0);
+        let each = 40 + KEY_BYTES;
+        let mut cache = TileCache::new(3 * each + 10, each + 10);
+        for n in 0..3 {
+            cache.insert(key(n), Arc::new(vec![0; 30]));
+        }
+        // The first, used again, outlives the second (#595).
+        assert!(cache.get(&key(0)).is_some());
+        cache.insert(key(3), Arc::new(vec![0; 30]));
+        assert!(cache.get(&key(1)).is_none());
+        assert!(cache.get(&key(0)).is_some() && cache.get(&key(2)).is_some());
+        // A tile asked for again and again does not grow the order without end.
+        for _ in 0..10_000 {
+            cache.get(&key(0));
+        }
+        assert!(cache.order.len() <= 2 * cache.tiles.len() + 1024 + 1);
+        cache.insert(key(4), Arc::new(vec![0; 30]));
+        assert!(cache.get(&key(0)).is_some() && cache.get(&key(3)).is_none());
+    }
+
+    #[test]
+    fn a_tag_matches_weakly_or_any() {
+        let tag = "W/\"00ff\"";
+        assert!(matches_tag("W/\"00ff\"", tag));
+        assert!(matches_tag("\"00ff\"", tag));
+        assert!(matches_tag("\"aa\", W/\"00ff\"", tag));
+        assert!(matches_tag("*", tag));
+        assert!(!matches_tag("W/\"00fe\"", tag));
     }
 
     #[test]
