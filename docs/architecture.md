@@ -388,7 +388,14 @@ facets and `.missing`, with no graph, box or area scope. The table tests each fe
 one value or `__mixed__`). Text filters, date ranges and scoped filters keep the query. A warm-up after start and after
 each write builds them (#485, #508, #539, #556); `facet_reach.rs` works out which features a
 write could have changed. They are kept per view (`View::fingerprint`) and counted in
-`/$/stats` as `mapCaches`, but the memory quota does not drop them. A store-level table of
+`/$/stats` as `mapCaches`, but the memory quota does not drop them. They belong to the
+dataset's entry (#584): its `MapState` (`map_state.rs`) is made with the entry and dropped with
+it, so deleting or replacing a dataset frees them with no call per cache. `MapState::bytes()` is
+`mapCaches`, and `MapState::on_new_version()` drops what is kept of the data before a version
+once its warm-up is over (#511). The caches of `tiles.rs` are its fields (tiles, previews, the
+warm-up flag, labels, unfiltered and measured counts, failures, class sizes); those of
+`ogc.rs`, `facet_index.rs`, `tiles/features.rs` and `geometry_ways.rs` are still process-wide
+statics keyed by dataset id, and move into it one module at a time. A store-level table of
 features, geometries and boxes saved with the checkpoint (#493) is the planned source the
 warm-up reads instead of querying.
 
