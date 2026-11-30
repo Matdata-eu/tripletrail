@@ -408,7 +408,8 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   `Changes::generation` is the `Store::generation` the commit made.
 - **Value columns and snapshots.** The engine's value columns (the range rewrite on numbers,
   #71, and on dates and date-times, #312, and the first values of `ORDER BY ?v LIMIT k`, #297)
-  are per predicate and kind of value, built from a
+  are per predicate, kind of value and graph (the default graph, or a named graph for
+  `GRAPH <g>`, #533), built from a
   snapshot and kept with its generation (#328). A query takes its snapshot first and reads a
   column only for that generation, or for one whose commits in between left the predicate
   alone (`Store::touched_between`). Otherwise the column is built from the query's snapshot.

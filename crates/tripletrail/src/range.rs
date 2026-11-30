@@ -11,9 +11,9 @@
 //!
 //! The index is built per predicate on first use. Writes whose quads the engine knows
 //! (SPARQL updates, single inserts and removes on the tripletrail store) patch it in place
-//! (#212); other writes, or more changes than a patch is worth, drop it. It covers the
-//! default graph, so the pass leaves patterns inside `GRAPH` and
-//! queries with a dataset (`FROM`) alone.
+//! (#212); other writes, or more changes than a patch is worth, drop it. A column covers the
+//! default graph, or one named graph for patterns inside `GRAPH <g>` (#533); the pass leaves
+//! `GRAPH ?g` and queries with a dataset (`FROM`) alone.
 //!
 //! The block is not always a gain: a pattern that already starts from a selective constant
 //! (`?lr ex:line <h84>`, 3.5 k rows) is faster without a block of 1.6 k values to join with.
@@ -27,7 +27,7 @@
 //! most two timezones can move an instant apart: the FILTER decides the values near the bounds.
 
 use crate::Engine;
-use oxigraph::model::{GraphNameRef, Literal, NamedNode, Quad, Term};
+use oxigraph::model::{GraphName, GraphNameRef, Literal, NamedNode, Quad, Term};
 use oxigraph::sparql::Variable;
 use spargebra::Query;
 use spargebra::algebra::{Expression, GraphPattern};
@@ -81,8 +81,8 @@ const ALONE_RATIO: f64 = 0.1;
 /// rather than patch it (each patch shifts the arrays after it).
 const PATCH_RATIO: usize = 8;
 
-/// The numeric (or date, or date-time) objects of one predicate in the default graph, ordered
-/// by value.
+/// The numeric (or date, or date-time) objects of one predicate in the default graph or in one
+/// named graph (#533), ordered by value.
 #[derive(Clone)]
 pub(crate) struct NumericColumn {
     space: Space,
@@ -101,6 +101,7 @@ impl NumericColumn {
         engine: &Engine,
         predicate: &NamedNode,
         space: Space,
+        graph: Option<&NamedNode>,
         at: Option<&Snapshot>,
     ) -> Option<Self> {
         let mut counts: HashMap<Literal, u64> = HashMap::new();
@@ -113,7 +114,8 @@ impl NumericColumn {
                 *counts.entry(l).or_default() += 1;
             }
         };
-        let (p, g) = (Some(predicate.as_ref()), Some(GraphNameRef::DefaultGraph));
+        let g = graph.map_or(GraphNameRef::DefaultGraph, |g| g.as_ref().into());
+        let (p, g) = (Some(predicate.as_ref()), Some(g));
         match at {
             Some(at) => at
                 .quads_for_pattern(None, p, None, g)
@@ -150,7 +152,7 @@ impl NumericColumn {
         })
     }
 
-    /// Applies the object of one default-graph quad of the predicate, added or removed.
+    /// Applies the object of one quad of the predicate in the column's graph, added or removed.
     /// `None` when a removed literal isn't in the column (it doesn't match the data).
     fn apply(&mut self, added: bool, object: &Term) -> Option<()> {
         if added {
@@ -284,13 +286,20 @@ fn widen(bound: f64, direction: f64) -> f64 {
 pub(crate) struct RangeIndexes {
     /// With the generation of the store whose data the column holds; `None` on Oxigraph's
     /// store, whose columns follow its current data.
-    columns: Mutex<HashMap<(NamedNode, Space), Held>>,
+    columns: Mutex<HashMap<Key, Held>>,
     /// Counts the invalidations.
     generation: AtomicU64,
 }
 
 /// A column, with the generation of the store whose data it holds (`None`: the current data).
 type Held = (Option<u64>, Arc<NumericColumn>);
+
+/// A predicate in the default graph (`None`) or in a named graph.
+type InGraph = (NamedNode, Option<NamedNode>);
+
+/// A column's predicate, its values and its graph: `None` for the default graph, or a named
+/// graph (`GRAPH <g>`, #533).
+type Key = (NamedNode, Space, Option<NamedNode>);
 
 /// Whether no commit after generation `from`, up to and with `to` (either order), changed a
 /// quad of `predicate`: `false` when that is not known.
@@ -309,15 +318,17 @@ fn untouched(store: &Store, predicate: &NamedNode, from: u64, to: u64) -> bool {
 }
 
 impl RangeIndexes {
-    /// The numeric column of `predicate` for a query reading `at` (the tripletrail store), or
-    /// the current data (Oxigraph's store, `at: None`).
+    /// The numeric column of `predicate` in `graph` (`None`: the default graph) for a query
+    /// reading `at` (the tripletrail store), or the current data (Oxigraph's store, `at:
+    /// None`).
     pub(crate) fn column(
         &self,
         engine: &Engine,
         predicate: &NamedNode,
+        graph: Option<&NamedNode>,
         at: Option<&Snapshot>,
     ) -> Option<Arc<NumericColumn>> {
-        self.column_of(engine, predicate, Space::Number, at)
+        self.column_of(engine, predicate, Space::Number, graph, at)
     }
 
     /// The column of `predicate`'s values in `space`, as [`Self::column`].
@@ -326,6 +337,7 @@ impl RangeIndexes {
         engine: &Engine,
         predicate: &NamedNode,
         space: Space,
+        graph: Option<&NamedNode>,
         at: Option<&Snapshot>,
     ) -> Option<Arc<NumericColumn>> {
         let store = match &engine.store {
@@ -333,13 +345,13 @@ impl RangeIndexes {
             Dataset::Oxigraph(_) => None,
         };
         let (Some(store), Some(at)) = (store, at) else {
-            return self.current_column(engine, predicate, space);
+            return self.current_column(engine, predicate, space, graph);
         };
         // A transaction's view has no generation: built for it alone.
         let Some(wanted) = at.generation() else {
-            return NumericColumn::build(engine, predicate, space, Some(at)).map(Arc::new);
+            return NumericColumn::build(engine, predicate, space, graph, Some(at)).map(Arc::new);
         };
-        let key = (predicate.clone(), space);
+        let key = (predicate.clone(), space, graph.cloned());
         if let Some((generation, c)) = self.columns.lock_unpoisoned().get_mut(&key)
             && let Some(held) = *generation
             && (held == wanted || untouched(store, predicate, held, wanted))
@@ -348,7 +360,13 @@ impl RangeIndexes {
             *generation = Some(held.max(wanted));
             return Some(Arc::clone(c));
         }
-        let built = Arc::new(NumericColumn::build(engine, predicate, space, Some(at))?);
+        let built = Arc::new(NumericColumn::build(
+            engine,
+            predicate,
+            space,
+            graph,
+            Some(at),
+        )?);
         let mut columns = self.columns.lock_unpoisoned();
         // Kept unless a newer one came in meanwhile (an older query's column is its own).
         if columns
@@ -366,15 +384,16 @@ impl RangeIndexes {
         engine: &Engine,
         predicate: &NamedNode,
         space: Space,
+        graph: Option<&NamedNode>,
     ) -> Option<Arc<NumericColumn>> {
-        let key = (predicate.clone(), space);
+        let key = (predicate.clone(), space, graph.cloned());
         if let Some((_, c)) = self.columns.lock_unpoisoned().get(&key) {
             return Some(Arc::clone(c));
         }
         // Built outside the lock, so other predicates' lookups do not wait. A write between
         // the build and the insert would leave a stale column: the generation guards that.
         let generation = self.generation.load(Ordering::Acquire);
-        let built = Arc::new(NumericColumn::build(engine, predicate, space, None)?);
+        let built = Arc::new(NumericColumn::build(engine, predicate, space, graph, None)?);
         let mut columns = self.columns.lock_unpoisoned();
         if self.generation.load(Ordering::Acquire) == generation {
             columns.insert(key, (None, Arc::clone(&built)));
@@ -400,20 +419,26 @@ impl RangeIndexes {
         if columns.is_empty() {
             return;
         }
-        let held: std::collections::HashSet<NamedNode> =
-            columns.keys().map(|(p, _)| p.clone()).collect();
-        let mut by_predicate: HashMap<NamedNode, Vec<(bool, Term)>> = HashMap::new();
+        let held: std::collections::HashSet<InGraph> = columns
+            .keys()
+            .map(|(p, _, g)| (p.clone(), g.clone()))
+            .collect();
+        // The changes of each predicate in each graph a column is held for.
+        let mut by_predicate: HashMap<InGraph, Vec<(bool, Term)>> = HashMap::new();
         for (added, q) in changes {
-            if q.graph_name.is_default_graph() && held.contains(&q.predicate) {
-                by_predicate
-                    .entry(q.predicate)
-                    .or_default()
-                    .push((added, q.object));
+            let graph = match q.graph_name {
+                GraphName::DefaultGraph => None,
+                GraphName::NamedNode(g) => Some(g),
+                GraphName::BlankNode(_) => continue,
+            };
+            let key = (q.predicate, graph);
+            if held.contains(&key) {
+                by_predicate.entry(key).or_default().push((added, q.object));
             }
         }
         if let Some((store, generation)) = committed {
-            columns.retain(|(predicate, _), (held, column)| {
-                let changes = by_predicate.get(predicate);
+            columns.retain(|(predicate, _, graph), (held, column)| {
+                let changes = by_predicate.get(&(predicate.clone(), graph.clone()));
                 let (Some(held_at), Some(g)) = (*held, generation) else {
                     // Untouched columns of the tripletrail store keep their generation: a
                     // query checks the commits since.
@@ -431,9 +456,9 @@ impl RangeIndexes {
             });
             return;
         }
-        columns.retain(|(predicate, _), (_, column)| {
+        columns.retain(|(predicate, _, graph), (_, column)| {
             by_predicate
-                .get(predicate)
+                .get(&(predicate.clone(), graph.clone()))
                 .is_none_or(|changes| patch(column, changes))
         });
     }
@@ -443,7 +468,7 @@ impl RangeIndexes {
         let mut columns = self.columns.lock_unpoisoned();
         self.generation.fetch_add(1, Ordering::AcqRel);
         let predicates: std::collections::HashSet<&str> = predicates.into_iter().collect();
-        columns.retain(|(p, _), _| !predicates.contains(p.as_str()));
+        columns.retain(|(p, _, _), _| !predicates.contains(p.as_str()));
     }
 
     /// Roughly the heap bytes of the built columns (#225): a numeric literal's lexical form
@@ -612,6 +637,8 @@ struct Pass<'a> {
     engine: &'a Engine,
     /// The snapshot the query reads, on the tripletrail store.
     at: Option<&'a Snapshot>,
+    /// The named graph of the `GRAPH <g>` the pass is in (#533), `None` outside any.
+    graph: Option<NamedNode>,
     decisions: Vec<String>,
 }
 
@@ -627,7 +654,20 @@ impl Pass<'_> {
                     inner: Box::new(inner),
                 }
             }
-            // The index covers the default graph only.
+            // Inside `GRAPH <g>`, the columns of that graph (#533). A variable graph, or a
+            // remote service, has none.
+            G::Graph {
+                name: NamedNodePattern::NamedNode(name),
+                inner,
+            } => {
+                let outer = self.graph.replace(name.clone());
+                let inner = self.walk(*inner);
+                self.graph = outer;
+                G::Graph {
+                    name: NamedNodePattern::NamedNode(name),
+                    inner: Box::new(inner),
+                }
+            }
             G::Graph { .. } | G::Service { .. } => p,
             G::Join { left, right } => G::Join {
                 left: Box::new(self.walk(*left)),
@@ -706,6 +746,20 @@ impl Pass<'_> {
         if ranges.is_empty() {
             return inner;
         }
+        // `GRAPH <g> { … } FILTER(…)`: the block goes in the graph, from its columns (#533).
+        if let GraphPattern::Graph {
+            name: NamedNodePattern::NamedNode(name),
+            inner: group,
+        } = inner
+        {
+            let outer = self.graph.replace(name.clone());
+            let group = self.filtered(expr, *group);
+            self.graph = outer;
+            return GraphPattern::Graph {
+                name: NamedNodePattern::NamedNode(name),
+                inner: Box::new(group),
+            };
+        }
         let mut triples = Vec::new();
         if !group_triples(&inner, &mut triples) {
             return inner;
@@ -738,12 +792,13 @@ impl Pass<'_> {
             else {
                 continue;
             };
-            let Some(column) =
-                self.engine
-                    .spatial
-                    .ranges
-                    .column_of(self.engine, &predicate, space, self.at)
-            else {
+            let Some(column) = self.engine.spatial.ranges.column_of(
+                self.engine,
+                &predicate,
+                space,
+                self.graph.as_ref(),
+                self.at,
+            ) else {
                 continue;
             };
             let range = column.range(low, high);
@@ -786,8 +841,12 @@ impl Pass<'_> {
                 format!("{} has {} triples", predicate, column.total),
             )
         };
+        let graph = self
+            .graph
+            .as_ref()
+            .map_or(String::new(), |g| format!(" in GRAPH {g}"));
         self.decisions.push(format!(
-            "range {var} in [{low}, {high}]{} on {predicate}: {values} values in {rows} triples, {why}: {}",
+            "range {var} in [{low}, {high}]{} on {predicate}{graph}: {values} values in {rows} triples, {why}: {}",
             match column.space {
                 Space::Number => "",
                 Space::Date => " (dates, seconds from 1970)",
@@ -835,8 +894,10 @@ impl Pass<'_> {
                     NamedNodePattern::NamedNode(p) => Some(p.clone()),
                     NamedNodePattern::Variable(_) => None,
                 };
+                // In a named graph, the estimate over every graph: an upper bound of the
+                // graph's own.
                 self.engine
-                    .estimate_triples(s.as_ref(), p.as_ref(), o.as_ref(), false)
+                    .estimate_triples(s.as_ref(), p.as_ref(), o.as_ref(), self.graph.is_some())
                     .map(|n| n as f64)
             })
             .reduce(f64::min)
@@ -858,6 +919,7 @@ pub(crate) fn rewrite(
     let mut pass = Pass {
         engine,
         at,
+        graph: None,
         decisions: Vec::new(),
     };
     let query = match query {
@@ -943,7 +1005,7 @@ mod tests {
         let c = engine
             .spatial
             .ranges
-            .column(&engine, &v, Some(&now(&engine)))
+            .column(&engine, &v, None, Some(&now(&engine)))
             .unwrap();
         let values = |r: std::ops::Range<usize>| -> Vec<String> {
             r.map(|i| c.literal(i).value().to_owned()).collect()
@@ -969,7 +1031,7 @@ mod tests {
         let c = engine
             .spatial
             .ranges
-            .column(&engine, &v, Some(&now(&engine)))
+            .column(&engine, &v, None, Some(&now(&engine)))
             .unwrap();
         assert!(c.first(1, true).is_none());
     }
@@ -988,7 +1050,9 @@ mod tests {
         let km = NamedNode::new("http://example.org/km").unwrap();
         let ranges = &engine.spatial.ranges;
         assert_eq!(ranges.heap_size(), 0);
-        let held = ranges.column(&engine, &km, Some(&now(&engine))).unwrap();
+        let held = ranges
+            .column(&engine, &km, None, Some(&now(&engine)))
+            .unwrap();
         let before = entries(&held);
         // Counted in the dataset's memory quota (#225).
         assert!(ranges.heap_size() > held.literals.len() * 16);
@@ -1015,11 +1079,13 @@ mod tests {
                 ranges
                     .columns
                     .lock_unpoisoned()
-                    .contains_key(&(km.clone(), Space::Number)),
+                    .contains_key(&(km.clone(), Space::Number, None)),
                 "{w}"
             );
-            let patched = ranges.column(&engine, &km, Some(&now(&engine))).unwrap();
-            let rebuilt = NumericColumn::build(&engine, &km, Space::Number, None).unwrap();
+            let patched = ranges
+                .column(&engine, &km, None, Some(&now(&engine)))
+                .unwrap();
+            let rebuilt = NumericColumn::build(&engine, &km, Space::Number, None, None).unwrap();
             assert_eq!(entries(&patched), entries(&rebuilt), "{w}");
         }
         let quad = Quad::new(
@@ -1034,14 +1100,15 @@ mod tests {
             } else {
                 engine.remove(&quad).unwrap();
             }
-            assert!(
-                ranges
-                    .columns
-                    .lock_unpoisoned()
-                    .contains_key(&(km.clone(), Space::Number))
-            );
-            let patched = ranges.column(&engine, &km, Some(&now(&engine))).unwrap();
-            let rebuilt = NumericColumn::build(&engine, &km, Space::Number, None).unwrap();
+            assert!(ranges.columns.lock_unpoisoned().contains_key(&(
+                km.clone(),
+                Space::Number,
+                None
+            )));
+            let patched = ranges
+                .column(&engine, &km, None, Some(&now(&engine)))
+                .unwrap();
+            let rebuilt = NumericColumn::build(&engine, &km, Space::Number, None, None).unwrap();
             assert_eq!(entries(&patched), entries(&rebuilt), "added {added}");
         }
         // A query that held the column before the writes still sees its version.
@@ -1057,7 +1124,7 @@ mod tests {
             !ranges
                 .columns
                 .lock_unpoisoned()
-                .contains_key(&(km.clone(), Space::Number))
+                .contains_key(&(km.clone(), Space::Number, None))
         );
     }
 }

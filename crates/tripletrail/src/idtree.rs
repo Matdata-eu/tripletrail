@@ -296,9 +296,10 @@ pub(crate) struct Eval<'a> {
     /// The graphs a query's default graph reads: the default graph, or every graph of a
     /// snapshot that hides the copies of triples in several graphs (the union, #808).
     pub(crate) graph: GraphSelector,
-    /// The value-ordered numeric objects of a predicate in the default graph
-    /// ([`crate::range`]), when `graph` is the default graph: `ORDER BY ?v LIMIT k` reads the
-    /// best values from them (#297).
+    /// The value-ordered numeric objects of a predicate ([`crate::range`]) in the default
+    /// graph (`None`), read only when `graph` is the default graph, or in a named graph:
+    /// `ORDER BY ?v LIMIT k` reads the best values from them (#297), inside `GRAPH <g>` too
+    /// (#533).
     pub(crate) columns: Option<&'a Columns<'a>>,
     /// The view `GRAPH` reads named graphs from when `graph` is the union (#437): the one the
     /// union's view was made from, without its filter of the copies of triples in several
@@ -308,7 +309,10 @@ pub(crate) struct Eval<'a> {
 }
 
 /// The value-ordered numeric objects of a predicate, built on first use.
-pub(crate) type Columns<'a> = dyn Fn(&oxigraph::model::NamedNode) -> Option<std::sync::Arc<crate::range::NumericColumn>>
+pub(crate) type Columns<'a> = dyn Fn(
+        &oxigraph::model::NamedNode,
+        Option<&oxigraph::model::NamedNode>,
+    ) -> Option<std::sync::Arc<crate::range::NumericColumn>>
     + Sync
     + 'a;
 
