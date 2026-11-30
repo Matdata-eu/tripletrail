@@ -482,7 +482,8 @@ window.TripleTrailShapes = (function () {
       const body = JSON.stringify({ files: Object.entries(r.files).map(([name, text]) => ({ name, text })) });
       const p = await ui.api("POST", "/" + encodeURIComponent(state.ds) + "/tiles/preview", { body, type: "application/json" });
       const url = await where(p.id);
-      if (tab) tab.location = url; else location.href = url;
+      const to = window.ttUrl?.(url) ?? url;
+      if (tab) tab.location = to; else location.href = to;
     } catch (e) {
       if (tab) tab.close();
       ui.fail(e);
