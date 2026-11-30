@@ -4178,7 +4178,7 @@ generated shapes unless the dataset has its own), and writes them with mutations
   record that breaks its shape is written all the same (#624): the field answers the record,
   and a GraphQL error beside it names each key and problem ("The record was written, but does
   not conform to its shape: …"), with `extensions.violations` (the REST API's `violations`:
-  `key`, `constraint`, `message`, `shape`) and `extensions.status` 200. A refused write changes
+  `key`, `constraint`, `message`, `shape`) and the write's status in `extensions.status` (200, or 201 for a new record). A refused write changes
   nothing and fails with a GraphQL error of the same form, with the REST API's status in
   `extensions.status` (422 for a value that cannot be written, 409 for a new record whose id
   exists, 403). The fields of one mutation run one after the other, each its own transaction.
