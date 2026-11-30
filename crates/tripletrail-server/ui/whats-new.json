@@ -1,5 +1,26 @@
 [
   {
+    "version": "0.3.1",
+    "date": "2026-11-30",
+    "new": [
+      "Tiles carry more than one facet per feature, and the facets give kilometres and counts per colour class.",
+      "Serve TripleTrail under a path behind a reverse proxy with --base-path.",
+      "tripletrail store info and store upgrade show and bring a dataset to the formats this build writes.",
+      "Release files, the Docker image and the Helm chart are signed with cosign."
+    ],
+    "improved": [
+      "Map tiles of a warmed dataset are drawn from the facet index without a query: faster than PostGIS on RINF's z9 and coloured z12 tiles.",
+      "Tiles can be revalidated with an ETag, and a tile several people ask for is drawn once.",
+      "Writes that break the dataset's shapes are saved and flagged, where they were refused."
+    ],
+    "fixed": [
+      "Paging the OGC API's items with a filter returns every feature once.",
+      "A map tile at a low zoom no longer takes hundreds of megabytes.",
+      "geof:distance converts a projected CRS's unit, such as US survey feet, to metres.",
+      "The map's quality facet reads every report graph, and the Records page counts records in the graphs it reads."
+    ]
+  },
+  {
     "version": "0.3.0",
     "date": "2026-11-29",
     "new": [
