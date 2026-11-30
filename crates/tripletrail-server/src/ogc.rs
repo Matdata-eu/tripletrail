@@ -2185,6 +2185,10 @@ pub(crate) fn run(
     timeout: Option<Duration>,
     view: &View,
 ) -> Result<Vec<Vec<Option<Term>>>, HttpError> {
+    entry
+        .stats
+        .own_queries
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
     rows_of(&engine, query, view)
 }
@@ -2198,6 +2202,10 @@ pub(crate) fn each_row(
     view: &View,
     mut each: impl FnMut(&[Option<Term>]),
 ) -> Result<(), HttpError> {
+    entry
+        .stats
+        .own_queries
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
     let QueryResults::Solutions(rows) = query_in(&engine, query, view)? else {
         return Err(HttpError(500, "Expected solutions".to_owned()));
