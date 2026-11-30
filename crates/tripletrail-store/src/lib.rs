@@ -2442,6 +2442,12 @@ impl Inner {
             .saved_record(ordinal)
             .or_else(|| dict.geometry_record(ordinal))
         {
+            // A record from before the CRS table (#456) is written again with its short tag.
+            if geobin::long_tag(r)
+                && let Some(g) = geobin::decode(r)
+            {
+                return geobin::encode(&g, out);
+            }
             out.extend_from_slice(r);
             return true;
         }

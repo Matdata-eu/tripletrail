@@ -139,6 +139,27 @@ pub(crate) fn crs_tag(record: &[u8]) -> Option<u8> {
     }
 }
 
+/// Whether `record` names its CRS by an IRI in full that [`encode`] now writes as a short tag
+/// (#456): a record written before the CRS table, which a checkpoint writes again shorter.
+pub(crate) fn long_tag(record: &[u8]) -> bool {
+    if crs_tag(record) != Some(OTHER) {
+        return false;
+    }
+    let Some(plain) = plain(record) else {
+        return false;
+    };
+    let Some(n) = plain
+        .get(1..5)
+        .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize)
+    else {
+        return false;
+    };
+    plain
+        .get(5..5 + n)
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .is_some_and(|iri| tag_of(iri).is_some())
+}
+
 /// Appends the record of `geom` to `out`; `false` (and nothing appended) for a geometry this
 /// form does not hold.
 pub(crate) fn encode(geom: &Geom, out: &mut Vec<u8>) -> bool {

@@ -414,7 +414,10 @@ of a newer one.
 
 - **Newer TripleTrail, older store:** it opens as it is. Files of older versions are read, and
   a checkpoint writes in the current version the files it changes; the others stay as they
-  are. Nothing to do. `tripletrail store upgrade` rewrites them all (see below).
+  are. Nothing has to be done. `tripletrail store info` lists the files still in an older
+  version, and `tripletrail store upgrade` rewrites them (see below). A store with geometries
+  from before 0.4.0 shows its dictionary and geometry files as older: the upgrade writes its
+  geometries with the short CRS tags of #456, smaller on disk.
 - **Older TripleTrail, newer store:** refused before anything is read, replayed or cut, in both
   modes, with `… is in format 2, written by a newer TripleTrail: this one (0.x) reads up to
   format 1. Open it with a newer tripletrail (it was not changed)`. A single store file of a newer

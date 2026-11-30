@@ -29,7 +29,10 @@ A store has three levels, and each protects its readers in its own way.
    namespaces, segments) is refused as "written by a newer TripleTrail" (`refuse_newer`), not
    as corrupt. Only stores that hold such a file are refused. This is how 0.2.0 added
    `OXGSDIC4` to `OXGSDIC7` without raising `FORMAT`. A later 1.x can do the same for an
-   opt-in feature.
+   opt-in feature. A tag is eight bytes and its last one is the version: `0` to `9`, then `A`
+   to `Z` for 10 to 35 (`tag_number`). The dictionary used `OXGSDIC9` in #456, so its next
+   version is `OXGSDICA`, which every build from #456 on refuses as newer (a test checks
+   it); a build from before reads any letter there as damage.
 3. **New files in a checkpoint.** A checkpoint's `checksums` lists its files by name. An older
    build reads only the files it knows and ignores the rest, and it still checks their sums in
    a full verify. An older build that writes the next checkpoint does not carry such a file
@@ -116,9 +119,14 @@ The files above hold two encodings, and these are fixed with the files that hold
   geometry files record the highest tag they use, so a build with a shorter table refuses
   only the stores that use the newer entries (the dictionary, as written by a newer
   TripleTrail) or leaves their geometry files and parses again: a table entry added later
-  needs no new file version. A store written before #456 keeps its tag 2 records where a
-  checkpoint links its pieces or copies their keys as they are; its geometries get the short
-  tags when they are loaded again (or dumped and loaded). An unknown geometry type reads as an
+  needs no new file version. A store written before #456 has tag 2 records for every CRS:
+  `tripletrail store info` lists its dictionary (`OXGSDIC5` or `OXGSDIC7`) and geometry
+  (`OXGSGEO3`) files as older, and `tripletrail store upgrade` writes them again with the short
+  tags, each literal's text unchanged (tested on a store 0.3.0 wrote,
+  `crates/tripletrail-store/tests/fixtures/crs-tags-0.3.0`). Without the upgrade, the store
+  opens and works as before: a checkpoint writes a new dictionary piece, and any piece it writes
+  anew, in this build's version, and a record of a table CRS gets its short tag whenever its key
+  is written again; the pieces it links keep theirs. An unknown geometry type reads as an
   invalid geometry.
 
 ## Outside the store directory

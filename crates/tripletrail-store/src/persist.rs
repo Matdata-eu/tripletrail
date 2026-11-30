@@ -238,6 +238,17 @@ fn tags_of(name: &str) -> Option<(Tags, Tags)> {
 /// The version of the checkpoint file `name` that starts with `head`, against what this build
 /// writes: a tag of the same kind with a higher number is a newer TripleTrail's, with a lower
 /// one an older version (one this build may count again, as `OXGSSTA1`).
+/// The version a tag's last byte gives: `0` to `9`, then `A` to `Z` for 10 to 35, so that a
+/// tag stays eight bytes past `OXGSDIC9` and every build from #456 on reads a later one of the
+/// same kind as newer, not as damage. `None` for any other byte.
+pub(crate) fn tag_number(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'A'..=b'Z' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
 pub(crate) fn version_of(name: &str, head: &[u8]) -> Version {
     let Some((written, older)) = tags_of(name) else {
         return Version::None;
@@ -250,9 +261,9 @@ pub(crate) fn version_of(name: &str, head: &[u8]) -> Version {
     }
     let kind = &written[0][..7];
     match head.split_last() {
-        Some((&digit, rest)) if rest == kind && digit.is_ascii_digit() => {
-            let newest = written.iter().map(|t| t[7]).max().unwrap_or(b'0');
-            if digit > newest {
+        Some((&last, rest)) if rest == kind && tag_number(last).is_some() => {
+            let newest = written.iter().filter_map(|t| tag_number(t[7])).max();
+            if tag_number(last) > newest {
                 Version::Newer
             } else {
                 Version::Older
@@ -2324,11 +2335,21 @@ fn write_dict_compact(
                 };
                 let mut record = Vec::new();
                 for o in start..(start + CHUNK as u32).min(end) {
-                    let key = dict.raw_key(o);
-                    if key[0] != Kind::Geometry as u8 {
-                        p.keys.extend_from_slice(key);
+                    let raw = dict.raw_key(o);
+                    if raw[0] != Kind::Geometry as u8 {
+                        p.keys.extend_from_slice(raw);
                         continue;
                     }
+                    // A compact key whose record names a table CRS in full (written before
+                    // #456) is written again from its full key, with the short tag.
+                    let full;
+                    let key = match crate::dict::compact_record(raw) {
+                        Some(record) if crate::geobin::long_tag(record) => {
+                            full = crate::dict::expand(raw);
+                            full.as_slice()
+                        }
+                        _ => raw,
+                    };
                     if let Some(record) = crate::dict::compact_record(key) {
                         p.boxes.push(o, record);
                         p.keys.extend_from_slice(key);
@@ -3263,7 +3284,7 @@ impl Mapped {
     }
 
     /// The error for a file that starts with none of `magics`: a newer version of the same
-    /// kind of file (the same seven bytes, a higher last digit) was written by a newer
+    /// kind of file (the same seven bytes, a higher last byte by [`tag_number`]) was written by a newer
     /// TripleTrail; anything else is damage.
     fn unknown_magic(&self, magic: &[u8], magics: &[&[u8; 8]]) -> StoreError {
         self.newer_magic(magic, magics)
@@ -3276,8 +3297,8 @@ impl Mapped {
             .iter()
             .filter(|m| magic.len() == 8 && m[..7] == magic[..7])
             .map(|m| m[7])
-            .max()?;
-        (magic[7].is_ascii_digit() && magic[7] > latest).then(|| {
+            .max_by_key(|&c| tag_number(c))?;
+        (tag_number(magic[7]) > tag_number(latest)).then(|| {
             newer(
                 &self.path,
                 String::from_utf8_lossy(magic),

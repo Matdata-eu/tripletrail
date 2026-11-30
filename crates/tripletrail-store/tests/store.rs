@@ -3356,6 +3356,31 @@ fn a_store_file_of_a_newer_version_is_named_as_such() {
     );
 }
 
+/// After `OXGSDIC9` a dictionary's tag goes on with a letter (`OXGSDICA` is version 10), and
+/// this build refuses it as newer, not as damaged, as every build from #456 on does.
+#[test]
+fn a_dictionary_past_version_9_is_newer() {
+    let dir = temp_dir("newer-dict");
+    {
+        let store = Store::open(&dir).unwrap();
+        store.insert(&one_quad()).unwrap();
+        store.checkpoint().unwrap();
+    }
+    let path = dir.join("checkpoint-1/dict.bin");
+    let mut bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.starts_with(b"OXGSDIC"));
+    bytes[7] = b'A';
+    std::fs::write(&path, bytes).unwrap();
+    let refused = Store::open(&dir).err().expect("refused");
+    let message = refused.to_string();
+    assert!(
+        matches!(refused, tripletrail_store::StoreError::Unsupported(_))
+            && message.contains("OXGSDICA")
+            && message.contains("newer TripleTrail"),
+        "{message}"
+    );
+}
+
 /// A base backup carries its format, and a newer TripleTrail's base is refused by a restore,
 /// a copy and an open, before its log is read (#221).
 #[test]
@@ -4208,4 +4233,119 @@ fn x_lines_in_the_log_are_skipped() {
     drop(store);
     let store = Store::open(&dir).unwrap();
     assert_eq!(store.quads_for_pattern(None, None, None, None).count(), 3);
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// The bytes of the WKT keys kept in binary form, by `dictionary_usage`.
+fn binary_wkt_bytes(store: &Store) -> u64 {
+    store
+        .dictionary_usage()
+        .iter()
+        .filter(|u| u.kind == "wktBinary")
+        .map(|u| u.bytes)
+        .sum()
+}
+
+/// A store TripleTrail 0.3.0 wrote, before the CRS tags (#456), with geometries in table CRSs
+/// (Lambert 72, ETRS89 / UTM 32N), another EPSG CRS, a spelling the table does not take and
+/// CRS84: `tests/fixtures/crs-tags-0.3.0`, which that release's `tripletrail load --location
+/// data --dataset kg crs-tags-0.3.0.ttl` wrote. Its geometry records name their CRS by IRI
+/// (tag 2). `store info` lists its dictionary and geometry files as older, and `store upgrade`
+/// writes them again with the short tags, every literal answered as before byte for byte. A
+/// checkpoint of such a store that is not upgraded writes a new dictionary piece in this
+/// build's version.
+#[test]
+fn an_upgrade_gives_old_geometries_their_short_crs_tags() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crs-tags-0.3.0");
+    let dir = temp_dir("crs-tags-upgrade");
+    copy_dir(&fixture, &dir);
+    let quads = |dir: &Path| {
+        let store = Store::open_read_only(dir).unwrap();
+        let mut q: Vec<String> = store.iter().map(|q| q.to_string()).collect();
+        q.sort();
+        (q, binary_wkt_bytes(&store))
+    };
+    let (before, wkt_before) = quads(&dir);
+    assert_eq!(before.len(), 6);
+    let info = Store::store_info(&dir).unwrap();
+    let tag = |info: &tripletrail_store::StoreInfo, name: &str| {
+        let f = info.files.iter().find(|f| f.name == name).unwrap();
+        (f.tag.clone().unwrap(), f.version)
+    };
+    use tripletrail_store::Version::{Current, Older};
+    assert_eq!(tag(&info, "dict.bin"), ("OXGSDIC7".into(), Older));
+    assert_eq!(tag(&info, "geoms.bin"), ("OXGSGEO3".into(), Older));
+    let dict_before = info
+        .files
+        .iter()
+        .find(|f| f.name == "dict.bin")
+        .unwrap()
+        .bytes;
+
+    let after = Store::upgrade(&dir, &mut |_| {}).unwrap();
+    assert!(after.up_to_date(), "{after:?}");
+    assert_eq!(tag(&after, "dict.bin"), ("OXGSDIC9".into(), Current));
+    assert_eq!(tag(&after, "geoms.bin"), ("OXGSGEO4".into(), Current));
+    let (quads_after, wkt_after) = quads(&dir);
+    assert_eq!(quads_after, before, "every literal as it was loaded");
+    // Three records in table CRSs lose their 44 or 46-byte IRI for one byte, the EPSG:2193
+    // point for a five-byte code; the CRS84 point and the `031370` spelling are as they were.
+    assert!(
+        wkt_before - wkt_after >= 3 * 43 + 40,
+        "{wkt_before} -> {wkt_after}"
+    );
+    let dict_after = after
+        .files
+        .iter()
+        .find(|f| f.name == "dict.bin")
+        .unwrap()
+        .bytes;
+    assert!(dict_after < dict_before, "{dict_before} -> {dict_after}");
+    // A second upgrade has nothing to do: the records are short now.
+    let mut lines = 0;
+    Store::upgrade(&dir, &mut |_| lines += 1).unwrap();
+    assert_eq!(lines, 0);
+
+    // Not upgraded, the store gets a new dictionary piece in this build's version.
+    let dir = temp_dir("crs-tags-new-piece");
+    copy_dir(&fixture, &dir);
+    {
+        let store = Store::open(&dir).unwrap();
+        let wkt = NamedNodeRef::new_unchecked("http://www.opengis.net/ont/geosparql#wktLiteral");
+        store
+            .insert(&Quad::new(
+                NamedNodeRef::new_unchecked("http://example.com/p2"),
+                NamedNodeRef::new_unchecked("http://www.opengis.net/ont/geosparql#asWKT"),
+                Literal::new_typed_literal(
+                    "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(1 2)",
+                    wkt,
+                ),
+                GraphNameRef::DefaultGraph,
+            ))
+            .unwrap();
+        store.checkpoint().unwrap();
+    }
+    let info = Store::store_info(&dir).unwrap();
+    assert_eq!(
+        tag(&info, "dict.bin"),
+        ("OXGSDIC7".into(), Older),
+        "{info:?}"
+    );
+    assert_eq!(
+        tag(&info, "dict-1.bin"),
+        ("OXGSDIC9".into(), Current),
+        "{info:?}"
+    );
 }

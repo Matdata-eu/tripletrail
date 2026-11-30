@@ -535,7 +535,10 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   the current code, checks those answers and the `FORMAT` the release notes give, inserts and
   deletes, and checks the writes after a restart. It also checks that `FORMAT` 99 is refused as
   newer. 0.1.0 wrote store format 1 with dictionary format 3, and 0.2.0 and 0.3.0 wrote store
-  format 1 with dictionary format 7. The full-text index has no files in these releases: it is
+  format 1 with dictionary format 7. Their geometry files (`OXGSGEO3`), and the dictionaries
+  that hold geometry keys (`OXGSDIC5`, `OXGSDIC7`), are older than this build writes since the
+  CRS tags (#456): the fixtures open and answer as they are, and `store upgrade` rewrites those
+  files, which the same test checks. The full-text index has no files in these releases: it is
   built again at the first search, which the fixture's search checks.
 
   From 0.3.0 a fixture is written in two sessions (`tests/upgrade/writes.ru`): after the first
