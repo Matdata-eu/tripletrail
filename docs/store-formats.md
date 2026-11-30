@@ -29,7 +29,10 @@ A store has three levels, and each protects its readers in its own way.
    namespaces, segments) is refused as "written by a newer TripleTrail" (`refuse_newer`), not
    as corrupt. Only stores that hold such a file are refused. This is how 0.2.0 added
    `OXGSDIC4` to `OXGSDIC7` without raising `FORMAT`. A later 1.x can do the same for an
-   opt-in feature.
+   opt-in feature. A tag is eight bytes and its last one is the version: `0` to `9`, then `A`
+   to `Z` for 10 to 35 (`tag_number`). The dictionary used `OXGSDIC9` in #456, so its next
+   version is `OXGSDICA`, which every build from #456 on refuses as newer (a test checks
+   it); a build from before reads any letter there as damage.
 3. **New files in a checkpoint.** A checkpoint's `checksums` lists its files by name. An older
    build reads only the files it knows and ignores the rest, and it still checks their sums in
    a full verify. An older build that writes the next checkpoint does not carry such a file
@@ -72,10 +75,10 @@ spare bytes of an old version.
 |---|---|---|---|---|
 | `checksums` | text lines `name length crc32-hex`, written last | `write_checkpoint_files`, `read_sums` | new file names (level 3); a fourth field on a line reads as damage | final |
 | `compact-keys` | empty marker: the dictionary may hold compact keys (#370) | `write_checkpoint_files`, `has_compact_keys` | none needed | final |
-| `dict.bin`, `dict-1.bin`, … | `OXGSDIC3`, `OXGSDIC5`, `OXGSDIC6` or `OXGSDIC7`, by what the piece may hold (`dict_magic`); also reads `OXGSDIC1`, `2` and `4` | `write_dict`, `write_dict_compact`; `read_parts` | a new version, refused by older builds (level 2) | **changes before 1.0 in #456** (CRS tags in compact WKT keys); term id kinds below |
+| `dict.bin`, `dict-1.bin`, … | `OXGSDIC3`, `OXGSDIC6`, `OXGSDIC8` or `OXGSDIC9`, by what the piece may hold (`dict_magic`); `8` and `9` (#456) hold the highest CRS tag of their compact WKT keys as a third header field; also reads `OXGSDIC1`, `2`, `4`, `5` and `7` | `write_dict`, `write_dict_compact`; `read_parts` | a new version, refused by older builds (level 2); a CRS tag past the build's table is refused the same way | **changes before 1.0 in #514** (term id kinds) |
 | `namespaces.bin` | `OXGSNSP1` | `write_namespaces`, `read_namespaces` | a new version (level 2) | final |
 | `dict.idx`, `dict-1.idx`, … | `OXGSDIX1`, with the hash function's check in its header | `write_index`, `read_index` | a cache: built again on the heap when it is missing, damaged or for another hash | cache |
-| `geoms.bin`, `geoms-1.bin`, … | `OXGSGEO3` (boxes of geometries over 64 bytes); also reads `OXGSGEO1` and `2` | `write_geoms`, `read_geometries` | an older build ignores a newer version and parses the geometries from the keys again | **changes before 1.0 in #456** (boxes for tagged CRSs) and possibly **#494** (diagonal boxes) |
+| `geoms.bin`, `geoms-1.bin`, … | `OXGSGEO4` (boxes of geometries over 64 bytes, in CRS84, EPSG:4326 and the CRS table's CRSs, and the highest CRS tag last, #456); also reads `OXGSGEO1`, `2` and `3` | `write_geoms`, `read_geometries` | an older build ignores a newer version, or a CRS tag past its table, and parses the geometries from the keys again | possibly **#494** (diagonal boxes) |
 | `spog.seg`, `posg.seg`, `ospg.seg`, `psog.seg` | `OXGSSEG4`; also reads `OXGSSEG1` to `3` | `write_segment`, `read_segment_v4` | a new version (level 2) | final, unless **#6** lands |
 | `gspo.seg`, `gpos.seg`, `gosp.seg`, `gpso.seg` | `OXGSSEG5`, a view that reads the blocks of the graph-last segment; `OXGSSEG4` when the blocks are its own | `write_graph_first`, `read_view` | a new version (level 2) | final, unless **#6** lands |
 | `{perm}.{i}a.seg`, `{perm}.{i}r.seg` | `OXGSSEG4`: the runs of quads added and removed since the segment was written | `write_segment`, `read_parts` | a new version (level 2) | final |
@@ -95,12 +98,36 @@ The files above hold two encodings, and these are fixed with the files that hold
   period, takes value 12 and names its sub-kind in the next bits of the payload, behind new
   dictionary and segment versions that older builds refuse (level 2). No stored kind changed
   value, so stores written before read unchanged. The values are final for 1.x.
-- **Geometry records** (`crates/tripletrail-store/src/geobin.rs`) start with a CRS tag (`0`
-  CRS84, `1` EPSG:4326, `2` another IRI in full; the top bit `0x80` marks a packed record),
-  then a geometry type (`1` point to `10` triangle). They sit in compact WKT keys and in
-  `geoms.bin`. An unknown tag or type reads as an invalid geometry, not as an error. So new
-  tags (#456) come with new dictionary and geometry versions, which older builds refuse or
-  ignore.
+- **Geometry records** (`crates/tripletrail-store/src/geobin.rs`) start with a CRS tag, then a
+  geometry type (`1` point to `10` triangle). They sit in compact WKT keys and in `geoms.bin`.
+  The tags (#456, decision record 0007):
+
+  | Tag | CRS | Bytes |
+  |---|---|---|
+  | `0` | CRS84 | 1 |
+  | `1` | EPSG:4326 (and EPSG:4258, read as it) | 1 |
+  | `2` | any other IRI, in full after a `u32` length | 5 + the IRI |
+  | `3` | `http://www.opengis.net/def/crs/EPSG/0/<n>` outside the table, `n` as a `u32` | 5 |
+  | `4` to `99` | the fixed table `CRS_TABLE`: now `4` to `36`, Belgian Lambert 72 and 2008, the ETRS89 and WGS 84 UTM zones 28N to 38N, Web Mercator, ETRS89-LAEA, RD New, British National Grid, Lambert-93, LV95, Austria Lambert, Poland CS92 and SWEREF99 TM | 1 |
+  | `100` to `127` | kept for CRSs a store would name itself (not built: refused) | |
+  | `0x80` | marks a packed record; the CRS tag follows its decimals | |
+
+  A tag is chosen only when the IRI is exactly the table's or tag 3's spelling (the code in
+  plain digits, no leading zero), so that the literal's text is written back byte for byte;
+  any other spelling stays tag 2. The table is part of the format: an entry may be added at the
+  end in any release, never renumbered or removed (a test pins it). The dictionary and
+  geometry files record the highest tag they use, so a build with a shorter table refuses
+  only the stores that use the newer entries (the dictionary, as written by a newer
+  TripleTrail) or leaves their geometry files and parses again: a table entry added later
+  needs no new file version. A store written before #456 has tag 2 records for every CRS:
+  `tripletrail store info` lists its dictionary (`OXGSDIC5` or `OXGSDIC7`) and geometry
+  (`OXGSGEO3`) files as older, and `tripletrail store upgrade` writes them again with the short
+  tags, each literal's text unchanged (tested on a store 0.3.0 wrote,
+  `crates/tripletrail-store/tests/fixtures/crs-tags-0.3.0`). Without the upgrade, the store
+  opens and works as before: a checkpoint writes a new dictionary piece, and any piece it writes
+  anew, in this build's version, and a record of a table CRS gets its short tag whenever its key
+  is written again; the pieces it links keep theirs. An unknown geometry type reads as an
+  invalid geometry.
 
 ## Outside the store directory
 
@@ -127,7 +154,7 @@ checkpoint file (level 3), so it needs no break and can land in any 1.x.
 
 | Issue | What changes on disk | Benefit | Cost | Before 1.0? |
 |---|---|---|---|---|
-| #456 short CRS tags | new dictionary and geometry versions: tags 3 (EPSG code), a fixed table, and a user range kept with the checkpoint | about 43-47 B less per geometry outside CRS84 and EPSG:4326, and saved boxes for large geometries in national CRSs | the fixed table is frozen for 1.x (entries only added); a user table logged before its first use needs a new log line (#513) | yes: it changes files older builds must read |
+| user CRS tags (100 to 127) | a table of the store's own CRS IRIs, kept with the checkpoint and logged before its first use | 4 B less per geometry in a CRS outside the EPSG registry | a new log line (#513) and checkpoint file | not required: only when a user needs it (decision record 0007) |
 | #6 default-graph-only layout | the graph-first segments left out at creation | up to a third less index memory and build time for data in the default graph only | slower `GRAPH ?g` patterns, and a second layout to test. An older build would take the missing files for damage, so a left-out permutation needs a file of a new segment version that it refuses | decide before the release candidate: after 1.0 it fits only as an opt-in that older 1.x refuse |
 | #491 saved R-tree | a new checkpoint file | start-up without the rebuild: 11.3 GB of the 13.7 GB heap after an OSM Europe start was the index built at start | the file's size, about that of the boxes | not required: a new file (level 3) |
 | #492 grid-cell coverings | a new checkpoint file | 1.26x to 5.8x on spatial self-joins in libspatialjoin (SIGSPATIAL 2025), from fewer exact tests | covering size per large polygon; build time at checkpoint | not required: a new file (level 3) |
