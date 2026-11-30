@@ -103,7 +103,11 @@ minute after one, and logs `ds: after a change, map ready: …`; a load of many 
 made again once, after its last batch. A visitor who comes before that gets the counts from
 before the write at once, marked `"stale": true`, the unfiltered ones and those of a box
 alike, and the server starts making the map again right away; the panel then shows the new
-counts on its next request. A box's counts come back first: the server brings what it keeps
+counts on its next request. Under other filters, the features they keep are found on the new
+data, and the facets those filters do not narrow are counted in what the server kept from
+before the write, marked stale in the same way; so is the list of features under the map
+(`/ds/tiles/features`), whose markers keep their places from before the write while the
+features added since are read anew. A box's counts come back first: the server brings what it keeps
 of each feature up to date for the features the write could have changed only, so after a
 small write to one graph a new box is counted on the new data within seconds. Once that
 warm-up is over, the counts from before the write are answered no more, even for a
@@ -360,11 +364,15 @@ When you may write the dataset (on a server with tokens, see
 the keys you can write: a box per value, drawn by its editor (a checkbox for a boolean, a date
 picker for a date, a number box for a number), a row per language for text with a language,
 and **+ Add** for a key that takes several values. A reference to another record is found by
-its name: type a few letters and pick it from the list. A key the shapes require is marked
-with `*`.
+its name: type a few letters and pick it from the list. A key the dataset's own shapes require
+(`sh:minCount`) is marked with `*`. The generated shapes require nothing: that every record has
+a key now does not stop you from removing it (see [The REST API](#the-rest-api) below).
 
-- Each change is checked by the server as you make it, against the record's shape, and what it
-  refuses shows under its field, so the form is wrong before it is saved, never after.
+- Each change is checked by the server as you make it, against the record's shape. What breaks
+  the shape (a required key left empty, a value out of range) shows under its field as a
+  warning, and **Save** saves the record all the same: the shapes flag what is wrong, they do
+  not stop you from saving a record you will finish later. Only what cannot be written at all,
+  such as text in a number box, shows as an error, and then **Save** refuses.
 - **Save** sends only the keys you changed. If someone saved the record since you opened it, a
   dialog shows their values beside yours: **Keep mine** saves yours over theirs (the keys you
   did not change keep theirs), **Take theirs** opens the record as it is now.
@@ -693,6 +701,25 @@ curl -s -D - -o /dev/null -H 'Accept-Encoding: gzip' http://localhost:7878/ds/og
 Content-Encoding: gzip
 ```
 
+Each tile answer has an `ETag`, which changes when the data does. A browser or a cache in front
+of the server sends it back in `If-None-Match`, and a tile that has not changed comes back as
+`304` with no body:
+
+<!-- test: run -->
+```sh
+tag=$(curl -s -D - -o /dev/null http://localhost:7878/ds/tiles/all/8/131/86.mvt | tr -d '\r' | sed -n 's/^[Ee][Tt]ag: //p')
+curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: $tag" http://localhost:7878/ds/tiles/all/8/131/86.mvt
+```
+
+<!-- test: output -->
+```text
+304
+```
+
+The answers say `Cache-Control: no-cache`: a cache may keep a tile but asks the server each
+time whether it is still current, which costs a few bytes. When several users open the same
+view at once, the server draws each new tile once and answers the others from its cache.
+
 ### Narrow facets and tiles to an area, a graph or a text
 
 `/ds/tiles/facets/{collection}` counts what the Map page's filters keep. Three more filters
@@ -965,6 +992,49 @@ curl -s 'http://localhost:7878/ds/tiles/facets/Section?color=lengthKm' | grep -o
 The features with no number, drawn grey, are `features` less the classes' counts. A values facet
 needs nothing more: its `values` already count the features of each colour.
 
+A range facet with `tts:colorClasses` has these counts without `color` too, under the other
+facets' filters as its `min` and `max` are, so a legend can show them before the map is
+coloured (#590). Its `withValue` is how many features have a number, the sum of the classes'
+counts; `count` also counts the features whose only value is no number. For a range facet
+without colour classes, `bins=N` (2 to 50) asks for `N` classes of even width from `min` to
+`max`, each with its `count`. The sections' lengths in four bins:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?bins=4' | grep -o '"classes":\[[^]]*\]'
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?bins=4' | grep -o '"withValue":[0-9]*'
+```
+
+<!-- test: output -->
+```text
+"classes":[{"count":2,"label":null,"upTo":17.5},{"count":6,"label":null,"upTo":33.0},{"count":0,"label":null,"upTo":48.5},{"count":4,"label":null,"upTo":null}]
+"withValue":12
+```
+
+### Carry more facets on each feature
+
+A tile coloured by a facet gives each feature its value as `value`. To draw a second facet too,
+such as a halo for data quality while the colour shows the speed, `prop.{collection}={key}`
+adds that facet's value as a property named after its key. It can be repeated, for several
+facets. On a collection's own tile it is `prop={key}`. The sections coloured by their speed,
+with whether they are electrified:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/all/8/131/86.mvt?color.Section=maxSpeed&prop.Section=electrified' | grep -ao 'value\|electrified' | sort -u
+```
+
+<!-- test: output -->
+```text
+electrified
+value
+```
+
+A feature with more than one value of a values facet, such as a track with two gauges, gets
+`__mixed__`, in `value` and in a `prop.` property alike, at every zoom. A range facet gives the
+feature's highest number, as its colour does. A key that is no values or range facet of the
+collection is left out, as for `color`.
+
 ## The REST API
 
 `/ds/api/v1` is a JSON API for developers: one list per class, records by id, with an OpenAPI
@@ -1029,8 +1099,8 @@ curl -s -X POST http://localhost:7878/ds/api/v1/Station -H 'Content-Type: applic
 "code":"HAL","id":"https://example.org/rail#HAL","label":"Halle"
 ```
 
-A value the record's shape doesn't allow is refused, with the reason per key, and nothing is
-written:
+A value that cannot be written at all, such as a number for a key of text, is refused (422),
+with the reason per key, and nothing is written:
 
 <!-- test: run -->
 ```sh
@@ -1044,8 +1114,11 @@ curl -s -X PATCH http://localhost:7878/ds/api/v1/Station/https%3A%2F%2Fexample.o
 ```
 
 The generated shapes describe the data as it is, so they only decide how values are read. Once
-the dataset has shapes of its own, every write is checked against the record's shape first:
+the dataset has shapes of its own, every write is checked against the record's shape:
 `sh:minCount`, `sh:in`, `sh:class` and the rest of SHACL, with your `sh:message`s. A record
+that breaks its shape is written all the same, and flagged: the answer has a
+`TripleTrail-Violations` header with how many violations it has, and a dry run (below) lists
+them. GraphQL mutations return the record with the violations as an error beside it. A record
 comes with an `ETag`: send it back as `If-Match`, and the write is refused (412) if someone
 changed the record since you read it. A tag that is no longer the record's is refused:
 
@@ -1062,19 +1135,23 @@ curl -s -o /dev/null -w '%{http_code}\n' -X PATCH \
 ```
 
 `?dry=true` runs every check of a write and writes nothing, so a form can show what is wrong
-before it saves. A record without `id` gets one: from the shape's `tts:iriTemplate` (such as
+before it saves: a write that would be refused answers as the write would (422), and one that
+would be written answers 200 with the record's shape `violations` (the same items as a 422's
+`errors`; none here, as the sample network has only generated shapes). A record without `id` gets one: from the shape's `tts:iriTemplate` (such as
 `https://example.org/rail#{code}`, where `{code}` is the new record's code and `{uuid}` a
 random UUID), else `urn:uuid:` and a random UUID:
 
 <!-- test: run -->
 ```sh
 curl -s -X POST 'http://localhost:7878/ds/api/v1/Station?dry=true' \
-  -H 'Content-Type: application/json' -d '{"label": "Vilvoorde", "code": "VV"}' | grep -o '"dry":true'
+  -H 'Content-Type: application/json' -d '{"label": "Vilvoorde", "code": "VV"}' \
+  | grep -o '"dry":true\|"violations":\[[^]]*\]'
 ```
 
 <!-- test: output -->
 ```text
 "dry":true
+"violations":[]
 ```
 
 A dry `DELETE` also says how many links to the record would be left (`referencedBy`).
@@ -1151,11 +1228,12 @@ curl -s http://localhost:7878/ds/graphql -H 'Content-Type: application/json' \
 {"data":{"deleteStation":"https://example.org/rail#LUX"}}
 ```
 
-Create and update answer the record as it now is, with the keys you ask for. Before anything is
-written, the record is checked against the dataset's own shapes (see
-[Make it yours](#make-it-yours-shapes)): one that breaks them changes nothing, and the error
-names each key and what is wrong with it (`tracks: A station has at least one track`), with
-the full violations under `extensions.violations`.
+Create and update answer the record as it now is, with the keys you ask for. The record is
+checked against the dataset's own shapes (see [Make it yours](#make-it-yours-shapes)): one that
+breaks them is written all the same, and an error beside the data flags it, naming each key and
+what is wrong with it (`tracks: A station has at least one track`), with the full violations
+under `extensions.violations`. A value that cannot be written at all changes nothing, and the
+error says why.
 
 ## From JavaScript
 
@@ -1811,6 +1889,32 @@ curl -s 'http://localhost:7878/ds/tiles/facets/Section' | grep -o '"key":"qualit
 It is computed on the map only, as a `tts:select` facet: the OGC API and the other readers
 have no such property. A class whose shape has a facet of key `quality` keeps its own.
 
+A dataset validated graph by graph, one report per provider for instance, names each report
+graph; their results count together, without a graph that combines them. A second report,
+about another section:
+
+<!-- test: file report-2.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+[] a sh:ValidationReport ; sh:conforms false ;
+  sh:result [ sh:focusNode ex:S03 ; sh:resultSeverity sh:Info ] .
+```
+
+<!-- test: run -->
+```sh
+curl -s -X PUT 'http://localhost:7878/ds/data?graph=urn:report-2' -H 'Content-Type: text/turtle' --data-binary @report-2.ttl -o /dev/null
+echo '@prefix tts: <http://w3id.org/tripletrail/shapes#> . <urn:my:set> a tts:ShapeSet ; tts:qualityReport <urn:report>, <urn:report-2> .' > quality.ttl
+curl -s -X PUT 'http://localhost:7878/$/datasets/ds/shapes/files/_set.ttl' --data-binary @quality.ttl -o /dev/null
+curl -s 'http://localhost:7878/ds/tiles/facets/Section' | grep -o '"key":"quality"[^]]*]'
+```
+
+<!-- test: output -->
+```text
+"key":"quality","more":false,"title":"Data quality","values":[{"count":9,"label":null,"value":"ok"},{"count":1,"label":null,"value":"info"},{"count":1,"label":null,"value":"violation"},{"count":1,"label":null,"value":"warning"}]
+```
+
 ### Filter a line by its tracks
 
 Some properties belong to the parts of a feature: a section of line has tracks, and each
@@ -1863,6 +1967,43 @@ S03 counts for both levels, S05 for level 1, and the filter on level 2 keeps S03
 scoped to the tracks (`Track.etcs=2` on a map of several layers) leaves the sections alone. The
 rolled-up facets are the map's only: the OGC API's sections have no `etcs`. A facet computed
 with `tts:select` stays with the parts.
+
+### Measure kilometres, and count features without a value
+
+A scorecard asks how much of the network meets each value, not only how many features: so many
+kilometres at ETCS level 1, so many without ETCS. `measure=length` adds `km` beside every count
+of `/tiles/facets`: the geodesic length on the WGS 84 ellipsoid of the lines of the features
+counted, as PostGIS gives `ST_Length(geom::geography)`. A feature's line is the geometry its
+tiles draw; points and polygons add 0. The answer's `features` gets its `km` too. With
+`missing=true`, each facet also gets `missing`, the features that have no value of it, with
+their `count` (and `km` with `measure=length`). The filters and `bbox` apply as they do to the
+counts. Without `measure` and `missing` the answer is as before. `measure` takes a
+comma-separated list; `length` is the only measure for now.
+
+`{key}.missing=true` keeps the features without a value of the facet, in the facets, the tiles
+and the feature list alike. Beside values of the same facet, a feature is kept when it has one of
+them or none. The sections by ETCS level, in kilometres, then the sections without ETCS:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?measure=length&missing=true' | grep -o '"key":"etcs"[^]]*]'
+curl -s 'http://localhost:7878/ds/tiles/facets/Section?etcs.missing=true&measure=length' | grep -o '"features":[0-9]*,"km":[0-9.]*'
+```
+
+<!-- test: output -->
+```text
+"key":"etcs","missing":{"count":10,"km":325.994},"more":false,"title":"ETCS level","values":[{"count":2,"km":44.616,"label":null,"value":"1"},{"count":1,"km":19.504,"label":null,"value":"2"}]
+"features":10,"km":325.994
+```
+
+Level 1 is on S03 and S05, 44.6 km, and level 2 on S03, 19.5 km (PostGIS gives the same to the
+metre). A section on both levels counts in both, so the values' kilometres can add up to more
+than the network's.
+
+The lengths are those of the facet index the map's warm-up makes, so they cost nothing per
+request; until it is made, the first request with `measure` or `missing` makes it. A collection whose
+geometries are not in CRS84 (or EPSG:4326) has no facet index: its `km` are `null`, and its
+`missing` counts are queried.
 
 ### Show the features of a time
 

@@ -429,6 +429,26 @@ fn send(method: &str, url: &str, body: Option<&Value>) -> (u16, Value) {
     )
 }
 
+/// A write: its status, its `TripleTrail-Violations` header, and its answer.
+fn write(method: &str, url: &str, body: &Value) -> (u16, Option<String>, Value) {
+    let result = ureq::request(method, url)
+        .set("Content-Type", "application/json")
+        .send_string(&body.to_string());
+    let r = match result {
+        Ok(r) => r,
+        Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => panic!("{e}"),
+    };
+    let code = r.status();
+    let flagged = r.header("TripleTrail-Violations").map(str::to_owned);
+    let text = r.into_string().unwrap();
+    (
+        code,
+        flagged,
+        serde_json::from_str(&text).unwrap_or(Value::String(text)),
+    )
+}
+
 #[test]
 fn records_are_written_and_checked_against_the_shapes() {
     let dir = tripletrail_testdir::tempdir("rest-write");
@@ -494,6 +514,66 @@ fn records_are_written_and_checked_against_the_shapes() {
         .set("Authorization", &format!("Bearer {TOKEN}"))
         .send_string(shape);
     assert!(saved.is_ok(), "{saved:?}");
+    // The Records form marks as required (`*`) the keys a write is held to: those of the own
+    // shape's `sh:minCount`, not of the generated one (#576).
+    let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+    let required = |class: &str| -> Vec<String> {
+        let c = classes["classes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == class)
+            .unwrap_or_else(|| panic!("{class} in {classes}"));
+        c["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["required"] == true)
+            .map(|p| p["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(required("Station"), ["label"]);
+    assert!(required("Operator").is_empty());
+    // A write that leaves such a key out breaks the shape: it is written all the same, and
+    // flagged. A dry run lists the violations and writes nothing; the write counts them in
+    // `TripleTrail-Violations`.
+    let s1 = format!("{api}/Station/{}", id("http://example.com/s1"));
+    let (status, flagged, dry) = write(
+        "PATCH",
+        &format!("{s1}?dry=true"),
+        &json!({ "label": null }),
+    );
+    assert_eq!((status, flagged), (200, None), "{dry}");
+    assert_eq!(dry["violations"][0]["key"], "label", "{dry}");
+    assert_eq!(dry["violations"][0]["constraint"], "sh:minCount");
+    assert!(ask("ASK { <http://example.com/s1> ?p \"Brussels\"@en }"));
+    for (method, url, body) in [
+        ("PATCH", s1.clone(), json!({ "label": null })),
+        ("PUT", s1.clone(), json!({ "tracks": 4 })),
+        (
+            "POST",
+            format!("{api}/Station"),
+            json!({ "id": "http://example.com/s9", "tracks": 2 }),
+        ),
+    ] {
+        let (status, flagged, written) = write(method, &url, &body);
+        assert!(status == 200 || status == 201, "{method} {url}: {written}");
+        assert_eq!(flagged.as_deref(), Some("1"), "{method} {url}: {written}");
+        assert_eq!(
+            written["tracks"],
+            body.get("tracks").cloned().unwrap_or(json!(4))
+        );
+    }
+    assert!(!ask("ASK { <http://example.com/s1> ?p \"Brussels\"@en }"));
+    assert!(ask(
+        "ASK { <http://example.com/s9> <http://example.com/tracks> 2 }"
+    ));
+    // A write that keeps to the shape is not flagged, and its dry run lists no violations.
+    let back = json!({ "label": { "en": "Brussels" }, "tracks": 4, "country": "BE", "operator": "http://example.com/o1" });
+    let (status, _, dry) = write("PUT", &format!("{s1}?dry=true"), &back);
+    assert_eq!((status, &dry["violations"]), (200, &json!([])), "{dry}");
+    let (status, flagged, _) = write("PUT", &s1, &back);
+    assert_eq!((status, flagged), (200, None));
 
     // A new record: 201, its URL, and the record as it reads back.
     let new = json!({
@@ -512,29 +592,36 @@ fn records_are_written_and_checked_against_the_shapes() {
     assert_eq!(read["label"], json!({ "en": "Ghent", "nl": "Gent" }));
     assert_eq!(send("POST", &format!("{api}/Station"), Some(&new)).0, 409);
 
-    // What the shape refuses, with the key and the constraint; nothing is written.
-    let (status, refused) = send("PATCH", &one, Some(&json!({ "tracks": 0 })));
-    assert_eq!(status, 422, "{refused}");
-    assert_eq!(refused["errors"][0]["key"], "tracks", "{refused}");
-    assert_eq!(refused["errors"][0]["constraint"], "sh:minInclusive");
-    assert_eq!(
-        refused["errors"][0]["message"],
-        "A station has at least one track"
-    );
-    let (status, refused) = send(
-        "PATCH",
-        &one,
-        Some(&json!({ "operator": "http://example.com/s1", "country": "DE" })),
-    );
-    assert_eq!(status, 422);
-    let constraints: Vec<&str> = refused["errors"]
+    // What the shape says of a write, with the key and the constraint.
+    let dry = |body: Value| -> Value {
+        let (status, _, answer) = write("PATCH", &format!("{one}?dry=true"), &body);
+        assert_eq!(status, 200, "{answer}");
+        answer["violations"].clone()
+    };
+    let violations = dry(json!({ "tracks": 0 }));
+    assert_eq!(violations[0]["key"], "tracks", "{violations}");
+    assert_eq!(violations[0]["constraint"], "sh:minInclusive");
+    assert_eq!(violations[0]["message"], "A station has at least one track");
+    let violations = dry(json!({ "operator": "http://example.com/s1", "country": "DE" }));
+    let constraints: Vec<&str> = violations
         .as_array()
         .unwrap()
         .iter()
         .map(|e| e["constraint"].as_str().unwrap())
         .collect();
-    assert_eq!(constraints.len(), 2, "{refused}");
+    assert_eq!(constraints.len(), 2, "{violations}");
     assert!(constraints.contains(&"sh:class") && constraints.contains(&"sh:in"));
+    assert_eq!(
+        dry(json!({ "label": null }))[0]["constraint"],
+        "sh:minCount"
+    );
+    // Written all the same, and flagged.
+    let (status, flagged, written) = write("PATCH", &one, &json!({ "tracks": 0 }));
+    assert_eq!((status, flagged.as_deref()), (200, Some("1")), "{written}");
+    assert_eq!(written["tracks"], 0);
+    assert_eq!(write("PATCH", &one, &json!({ "tracks": 12 })).1, None);
+    // What cannot be written at all is refused (422), and nothing is written: a value that is
+    // not of its datatype, a key the dataset does not have.
     let (status, refused) = send("PATCH", &one, Some(&json!({ "tracks": "many" })));
     assert_eq!(status, 422);
     assert!(
@@ -544,9 +631,6 @@ fn records_are_written_and_checked_against_the_shapes() {
             .contains("not a valid"),
         "{refused}"
     );
-    let (status, refused) = send("PATCH", &one, Some(&json!({ "label": null })));
-    assert_eq!(status, 422);
-    assert_eq!(refused["errors"][0]["constraint"], "sh:minCount");
     assert_eq!(send("PATCH", &one, Some(&json!({ "platforms": 3 }))).0, 422);
     assert!(ask(
         "ASK { <http://example.com/s2> <http://example.com/tracks> 12 }"
@@ -936,13 +1020,18 @@ fn embedded_objects_are_written_with_their_record() {
     assert_eq!(count(), before - 3, "the old region went too");
     assert!(ask("ex:s2 ex:address/ex:region/ex:title \"Vlaanderen\""));
 
-    // The embedded object is checked against its node shape.
-    let (status, refused) = patch(json!({ "address": { "region": { "title": "Wallonie" } } }));
-    assert_eq!(status, 422, "{refused}");
-    assert_eq!(refused["errors"][0]["key"], "address.city", "{refused}");
+    // The embedded object is checked against its node shape (a dry run lists the violations).
+    let checked = ureq::request("PATCH", &format!("{one}?dry=true"))
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .set("Content-Type", "application/json")
+        .send_string(&json!({ "address": { "region": { "title": "Wallonie" } } }).to_string())
+        .unwrap();
+    let checked: Value = serde_json::from_str(&checked.into_string().unwrap()).unwrap();
+    let violations = &checked["violations"];
+    assert_eq!(violations[0]["key"], "address.city", "{checked}");
     assert_eq!(
-        refused["errors"][0]["message"], "An address has a city",
-        "{refused}"
+        violations[0]["message"], "An address has a city",
+        "{checked}"
     );
     let (status, refused) = patch(json!({ "address": { "town": "Gent" } }));
     assert_eq!(status, 422, "{refused}");
@@ -1121,7 +1210,9 @@ fn records_are_checked_dry_and_get_new_iris() {
         &format!("{api}/Station?dry=true"),
         Some(&json!({ "label": "Mechelen", "code": "mechelen" })),
     );
-    assert_eq!(status, 422, "{answer}");
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["violations"][0]["key"], "code", "{answer}");
+    assert_eq!(answer["violations"][0]["constraint"], "sh:pattern");
     assert_eq!(count("Station"), 1);
     // The template needs its key.
     let (status, answer) = send(

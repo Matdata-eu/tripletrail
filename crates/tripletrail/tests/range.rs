@@ -110,11 +110,71 @@ fn explain_says_what_was_decided() {
         .explain(&format!("{P}SELECT ?s WHERE {{ ?s ex:ref ?lr . ?lr ex:km ?km . FILTER(?km >= 0 && ?km <= 150) }}"))
         .unwrap();
     assert!(wide.contains(": filter"), "{wide}");
-    // Inside GRAPH, and with FROM, the default-graph index does not apply.
+    // Inside GRAPH ?g, and with FROM, no column applies.
     let graph = engine
         .explain(&format!("{P}SELECT ?s WHERE {{ GRAPH ?g {{ ?s ex:km ?km }} FILTER(?km >= 100 && ?km <= 100.5) }}"))
         .unwrap();
     assert!(!graph.contains("range ?km"), "{graph}");
+}
+
+/// `data()` in the named graph `ex:g`, with other values of `ex:km` in the default graph and in
+/// `ex:h` that are inside the ranges below: a column of the wrong graph would give them.
+fn graph_data() -> String {
+    let data = data();
+    let (prefixes, body): (Vec<&str>, Vec<&str>) =
+        data.lines().partition(|l| l.starts_with("@prefix"));
+    format!(
+        "{}\nex:g {{\n{}\n}}\nex:h {{ ex:other ex:km 100.25 . ex:lr1 ex:km 50.5 }}\nex:dflt ex:km 100.3 .\n",
+        prefixes.join("\n"),
+        body.join("\n")
+    )
+}
+
+/// #533: inside `GRAPH <g>` the ranges are answered from that graph's own column, with the
+/// rows the FILTER alone gives, before and after a write to the graph.
+#[test]
+fn range_filters_inside_a_graph_give_the_same_rows() {
+    let data = graph_data();
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::TriG, data.as_bytes()).unwrap();
+    let reference = |q: &str| {
+        let e = Engine::new_tripletrail();
+        e.set_spatial_rewrite(false);
+        e.load(RdfFormat::TriG, data.as_bytes()).unwrap();
+        rows(&e, q)
+    };
+    let queries = [
+        "SELECT ?s ?km WHERE { GRAPH ex:g { ?s ex:ref ?lr . ?lr ex:km ?km } FILTER(?km >= 100 && ?km <= 102.5) }",
+        "SELECT ?s WHERE { GRAPH ex:g { ?s ex:ref ?lr . ?lr ex:km ?km . FILTER(?km > 100.0 && ?km < 102.5) } }",
+        "SELECT ?lr WHERE { GRAPH ex:g { ?lr ex:km ?km } FILTER(?km >= 50 && ?km <= 51) }",
+        "SELECT ?lr WHERE { GRAPH ex:h { ?lr ex:km ?km } FILTER(?km >= 100 && ?km <= 101) }",
+        "SELECT ?lr WHERE { ?lr ex:km ?km . FILTER(?km >= 100 && ?km <= 101) }",
+        "SELECT ?s WHERE { GRAPH ex:g { ?s a ex:Signal ; ex:ref ?lr . ?lr ex:line ex:line7 ; ex:km ?km } FILTER(?km >= 50 && ?km <= 60) }",
+        "SELECT ?lr ?g WHERE { GRAPH ?g { ?lr ex:km ?km } FILTER(?km >= 100 && ?km <= 101) }",
+    ];
+    for q in queries {
+        let q = format!("{P}{q}");
+        assert_eq!(rows(&engine, &q), reference(&q), "{q}");
+    }
+    let explained = engine
+        .explain(&format!("{P}SELECT ?lr WHERE {{ GRAPH ex:g {{ ?lr ex:km ?km }} FILTER(?km >= 100 && ?km <= 100.5) }}"))
+        .unwrap();
+    assert!(
+        explained.contains(
+            "range ?km in [100, 100.5] on <http://example.org/km> in GRAPH <http://example.org/g>"
+        ) && explained.contains(": inject"),
+        "{explained}"
+    );
+    // A write to the graph patches its column; one to another graph leaves it as it is.
+    engine
+        .update(&format!("{P}INSERT DATA {{ GRAPH ex:g {{ ex:new ex:km 100.75 }} GRAPH ex:h {{ ex:newh ex:km 100.8 }} }} ; DELETE WHERE {{ GRAPH ex:g {{ ex:lr0 ex:km ?k }} }}"))
+        .unwrap();
+    let q = format!(
+        "{P}SELECT ?lr WHERE {{ GRAPH ex:g {{ ?lr ex:km ?km }} FILTER(?km >= 100.7 && ?km <= 100.9) }}"
+    );
+    let got = rows(&engine, &q);
+    assert!(got.iter().any(|r| r.ends_with("/new>")), "{got:?}");
+    assert!(!got.iter().any(|r| r.ends_with("/newh>")), "{got:?}");
 }
 
 /// Dates and date-times, with and without timezones, and a few that are neither.

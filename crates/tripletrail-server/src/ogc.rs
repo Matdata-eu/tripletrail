@@ -2185,6 +2185,10 @@ pub(crate) fn run(
     timeout: Option<Duration>,
     view: &View,
 ) -> Result<Vec<Vec<Option<Term>>>, HttpError> {
+    entry
+        .stats
+        .own_queries
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
     rows_of(&engine, query, view)
 }
@@ -2198,6 +2202,10 @@ pub(crate) fn each_row(
     view: &View,
     mut each: impl FnMut(&[Option<Term>]),
 ) -> Result<(), HttpError> {
+    entry
+        .stats
+        .own_queries
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
     let QueryResults::Solutions(rows) = query_in(&engine, query, view)? else {
         return Err(HttpError(500, "Expected solutions".to_owned()));
@@ -2214,7 +2222,7 @@ pub(crate) fn each_row(
 }
 
 /// The rows `query` gives on `engine` (as [`run`]).
-fn rows_of(
+pub(crate) fn rows_of(
     engine: &tripletrail::Engine,
     query: &str,
     view: &View,
@@ -2407,8 +2415,13 @@ fn items(
         }
         .filtered("?f", "?w", &inside),
     );
+    // A box or a filter reads the features from the spatial index and from several ways at
+    // once, in no fixed order, so pages by `offset` repeated some features and left others
+    // out (#592): those pages are in the order of the features' IRIs. Without either, the
+    // members come in the store's order, the same from page to page, and need no sort.
     let query = format!(
-        "SELECT DISTINCT ?f WHERE {{ {pattern} }} LIMIT {} OFFSET {offset}",
+        "SELECT DISTINCT ?f WHERE {{ {pattern} }} {}LIMIT {} OFFSET {offset}",
+        if filtered { "ORDER BY ?f " } else { "" },
         limit + 1,
     );
     let rows = run(entry, &query, timeout, view)?;

@@ -269,7 +269,11 @@ pub(crate) fn metric_distance(a: &Geom, b: &Geom) -> Option<f64> {
         return None;
     }
     if !a.crs.is_geographic() {
-        return Some(Euclidean.distance(&a.geometry, &b.geometry));
+        // Planar, in the CRS's own unit: converted to metres, or none when the unit is not
+        // known (#529).
+        return Some(
+            Euclidean.distance(&a.geometry, &b.geometry) * crate::crs::metres_per_unit(&a.crs)?,
+        );
     }
     match (&a.geometry, &b.geometry) {
         (Geometry::Point(p), g) | (g, Geometry::Point(p)) => point_metric_distance(*p, g),
@@ -629,6 +633,18 @@ fn segment_length(a: Coord<f64>, b: Coord<f64>) -> f64 {
 
 fn ring_length(l: &LineString<f64>) -> f64 {
     l.0.windows(2).map(|w| segment_length(w[0], w[1])).sum()
+}
+
+/// The geodesic length in metres on WGS 84 of the lines of `g` (CRS84), as `geof:metricLength`
+/// measures them; points and polygons add 0. The map's facets measure with it (#591).
+pub fn line_metres(g: &Geometry<f64>) -> f64 {
+    match g {
+        Geometry::Line(l) => segment_length(l.start, l.end),
+        Geometry::LineString(l) => ring_length(l),
+        Geometry::MultiLineString(l) => l.0.iter().map(ring_length).sum(),
+        Geometry::GeometryCollection(c) => c.iter().map(line_metres).sum(),
+        _ => 0.0,
+    }
 }
 
 fn metric_length(g: &Geom) -> f64 {
@@ -1124,7 +1140,10 @@ pub fn function_table() -> FunctionTable {
                     let proj = LocalMetric::around(&[&g.geometry])?;
                     proj.inverse(&Geometry::MultiPolygon(proj.forward(&g.geometry).buffer(r)))
                 }
-                ("metre", false) | ("degree", true) => Geometry::MultiPolygon(g.geometry.buffer(r)),
+                ("metre", false) => Geometry::MultiPolygon(
+                    g.geometry.buffer(r / crate::crs::metres_per_unit(&g.crs)?),
+                ),
+                ("degree", true) => Geometry::MultiPolygon(g.geometry.buffer(r)),
                 _ => return None,
             };
             Some(literal_like(&out, &g.crs, a))
@@ -1627,6 +1646,71 @@ mod tests {
             &[wkt("POINT(10.01 59.5)"), wkt("LINESTRING(10 59, 10 60)")],
         ));
         assert!((pl - 566.0).abs() < 10.0, "{pl}");
+    }
+
+    #[test]
+    fn projected_distances_are_in_metres_whatever_the_crs_unit() {
+        // EPSG:2263 (NAD83 / New York Long Island) is in US survey feet. Reference: PROJ 9
+        // (pyproj), both points converted to EPSG:32118, the same projection in metres.
+        let ny = "<http://www.opengis.net/def/crs/EPSG/0/2263> ";
+        let (a, b) = (
+            wkt(&format!("{ny}POINT(985000 200000)")),
+            wkt(&format!("{ny}POINT(1020000 215000)")),
+        );
+        let unit = |u: &str| Term::from(NamedNode::new_unchecked(format!("{UOM}{u}")));
+        let distance = format!("{GEOF}distance");
+        let proj = 11_606.461_426_259_448;
+        let m = f(call(&distance, &[a.clone(), b.clone(), unit("metre")]));
+        assert!((m - proj).abs() < proj * 1e-6, "{m}");
+        let km = f(call(&distance, &[a.clone(), b.clone(), unit("kilometre")]));
+        assert!((km * 1000.0 - proj).abs() < proj * 1e-6, "{km}");
+        assert!((f(call(&distance, &[a.clone(), b.clone()])) - m).abs() < 1e-9);
+        // ST_DistanceSphere gives the same metres.
+        let sphere = f(call(
+            &format!("{ST}ST_DistanceSphere"),
+            &[a.clone(), b.clone()],
+        ));
+        assert!((sphere - m).abs() < 1e-9);
+        // ST_Distance stays in the CRS's own unit, as PostGIS gives it.
+        let planar = f(call(&format!("{ST}ST_Distance"), &[a.clone(), b]));
+        assert!(
+            (planar * 1200.0 / 3937.0 - proj).abs() < proj * 1e-6,
+            "{planar}"
+        );
+        // A metric buffer of 100 m is 328 US feet wide.
+        let buffered = call(
+            &format!("{GEOF}buffer"),
+            &[a, Literal::from(100.0).into(), unit("metre")],
+        );
+        let g = crate::literal::parse_wkt_literal(&buffered.expect("buffer")).expect("wkt");
+        let r = g.geometry.bounding_rect().expect("box");
+        assert!(
+            (r.width() / 2.0 * 1200.0 / 3937.0 - 100.0).abs() < 0.01,
+            "{}",
+            r.width()
+        );
+        // A metre CRS is unchanged.
+        let gb = "<http://www.opengis.net/def/crs/EPSG/0/27700> ";
+        let m = f(call(
+            &distance,
+            &[
+                wkt(&format!("{gb}POINT(0 0)")),
+                wkt(&format!("{gb}POINT(3 4)")),
+            ],
+        ));
+        assert_eq!(m, 5.0);
+        // A CRS whose unit is not known gives no distance, not a number called metres.
+        let other = "<http://example.org/crs/mine> ";
+        assert_eq!(
+            call(
+                &distance,
+                &[
+                    wkt(&format!("{other}POINT(0 0)")),
+                    wkt(&format!("{other}POINT(3 4)"))
+                ]
+            ),
+            None
+        );
     }
 
     #[test]

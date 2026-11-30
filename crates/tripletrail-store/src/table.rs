@@ -15,8 +15,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const PREFIX: &str = "urn:tripletrail:table:";
-/// Rows per table, as row ids carry the row in 40 bits.
-const ROW_BITS: u32 = 40;
+/// Rows per table, as row ids carry the row in 36 bits.
+const ROW_BITS: u32 = 36;
+/// Bits of a table's number: a row id carries it above the row, in the payload of a table id
+/// ([`crate::id::TABLE_PAYLOAD_BITS`]), so numbers wrap past this many bits.
+const TABLE_BITS: u32 = crate::id::TABLE_PAYLOAD_BITS - ROW_BITS;
 pub(crate) type Tables = Arc<[(u32, Arc<IdRows>)]>;
 /// `(row, value)` pairs of a column: one looked up, or a whole column.
 pub(crate) type ColumnQuads = rayon::iter::Either<
@@ -32,8 +35,20 @@ thread_local! {
 /// The number of the next table, over all threads (#7): two queries evaluated at the same
 /// time never name the same table, so a view holding another query's tables can't answer a
 /// column of its own query from them. Numbered per thread before, every thread's first table
-/// was table 1. Wraps after 2^32 tables, skipping 0.
+/// was table 1. Wraps after 2^[`TABLE_BITS`] tables, skipping 0: a row id has no room for a
+/// larger number (before #514 the numbers went on to 2^32, and from table 2^20 on its rows
+/// were cut to another table's number and found no values).
 static NEXT: AtomicU32 = AtomicU32::new(1);
+
+/// The number of the next table: from [`NEXT`], in [`TABLE_BITS`] bits, never 0.
+fn next_table() -> u32 {
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed) & ((1 << TABLE_BITS) - 1);
+        if n != 0 {
+            return n;
+        }
+    }
+}
 
 /// Runs `f` (a query's rewrite and evaluation); the tables registered in it are dropped when
 /// the outermost scope on this thread ends (snapshots taken in it keep theirs).
@@ -68,10 +83,7 @@ pub fn register_table(rows: IdRows) -> Option<Vec<NamedNode>> {
     if DEPTH.with(Cell::get) == 0 || rows.len() as u64 >= 1 << ROW_BITS || rows.width > 0xffff {
         return None;
     }
-    let mut n = NEXT.fetch_add(1, Ordering::Relaxed);
-    if n == 0 {
-        n = NEXT.fetch_add(1, Ordering::Relaxed);
-    }
+    let n = next_table();
     let width = rows.width;
     PENDING.with_borrow_mut(|p| p.push((n, Arc::new(rows))));
     Some(
@@ -237,6 +249,38 @@ mod tests {
             width: 1,
             ids: vec![TermId::integer(7).expect("small")],
         }
+    }
+
+    /// Ids of rows and columns round-trip at the largest table number and row, and the
+    /// numbers wrap within the bits a row id has (#514).
+    #[test]
+    fn table_ids_keep_the_largest_numbers() {
+        let n = (1u64 << TABLE_BITS) - 1;
+        let r = (1u64 << ROW_BITS) - 1;
+        let row = TermId::new(Kind::Row, (n << ROW_BITS) | r);
+        assert_eq!(row.kind(), Kind::Row);
+        assert_eq!(row.payload() >> ROW_BITS, n);
+        assert_eq!(row.payload() & ((1 << ROW_BITS) - 1), r);
+        let col = TermId::new(Kind::Column, (n << 16) | 0xffff);
+        assert_eq!(col.kind(), Kind::Column);
+        assert_eq!(col.payload(), (n << 16) | 0xffff);
+        assert_eq!(row.0 & 0xf, col.0 & 0xf);
+        // Past the last number, the next is 1 again, never 0.
+        NEXT.store((1 << TABLE_BITS) - 1, Ordering::Relaxed);
+        assert_eq!(next_table(), (1 << TABLE_BITS) - 1);
+        assert_eq!(next_table(), 1);
+        // A table registered then still answers its rows.
+        NEXT.store((1 << TABLE_BITS) - 1, Ordering::Relaxed);
+        table_scope(|| {
+            let p = register_table(rows()).expect("in a scope");
+            let tables = pending();
+            let column = column(&tables, p[0].as_str()).expect("a column");
+            let found: Vec<_> = quads(&tables, column, None, None).collect();
+            assert_eq!(found.len(), 1);
+            let (row, value) = found[0];
+            assert_eq!(value, TermId::integer(7).expect("small"));
+            assert_eq!(quads(&tables, column, Some(row), None).count(), 1);
+        });
     }
 
     /// Two queries on two threads at the same time (two map facets, #7) get tables of their

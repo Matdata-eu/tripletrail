@@ -75,7 +75,7 @@ tts:mostSpecificOnly a rdf:Property ;
 
 tts:qualityReport a rdf:Property ;
     rdfs:label "quality report"@en ;
-    rdfs:comment "The named graph holding a stored SHACL validation report of the data: each node shape gets a data-quality facet (key \"quality\") on the map, the worst severity of the report's results about the feature."@en ;
+    rdfs:comment "A named graph holding a stored SHACL validation report of the data: each node shape gets a data-quality facet (key \"quality\") on the map, the worst severity of the report's results about the feature. Several values, one report per validated graph for instance, count together."@en ;
     rdfs:domain tts:ShapeSet .
 
 tts:rollsUpTo a rdf:Property ;

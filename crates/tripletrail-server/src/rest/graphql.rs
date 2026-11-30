@@ -19,8 +19,8 @@
 //! delete answers its id.
 
 use super::{
-    ApiSet, Field, Sets, WriteMethod, WriteRequest, list, percent_encode, records, reference,
-    schema_name, sets_for,
+    ApiSet, Field, Sets, WriteMethod, WriteRequest, flagged_write, list, percent_encode, records,
+    reference, schema_name, sets_for,
 };
 use crate::admin::Entry;
 use crate::{HttpError, Params, Reply, State, View};
@@ -687,7 +687,8 @@ fn mutate(
     let mut path = vec!["v1", slug];
     path.extend(encoded.as_deref());
     let body = serde_json::to_vec(&body)?;
-    let reply = super::write(
+    let mut flagged = Vec::new();
+    let reply = flagged_write(
         &writes.state,
         &r.entry,
         &path,
@@ -701,6 +702,7 @@ fn mutate(
             options: &writes.options,
             if_match: None,
         },
+        &mut flagged,
     )
     .map_err(|e| {
         let status = e.0;
@@ -718,6 +720,20 @@ fn mutate(
                 .and_then(Value::as_str)
                 .and_then(|i| NamedNode::new(i).ok())
                 .ok_or("The record was written, but has no IRI to read it by")?;
+            if !flagged.is_empty() {
+                // Written all the same: the violations are flagged as an error beside the data.
+                let message = format!(
+                    "The record was written, but does not conform to its shape: {}",
+                    details(&flagged).join("; ")
+                );
+                let violations =
+                    GqlValue::from_json(Value::Array(flagged)).unwrap_or(GqlValue::Null);
+                let error = async_graphql::Error::new(message).extend_with(|_, e| {
+                    e.set("status", reply.status);
+                    e.set("violations", violations.clone());
+                });
+                ctx.ctx.add_error(error.into_server_error(ctx.ctx.item.pos));
+            }
             let mut found = fetch(r, set, &[iri])?;
             expand(r, &set.fields, &ctx.ctx.field(), &mut found, 0)?;
             Ok(found.pop().map(FieldValue::owned_any))
@@ -733,18 +749,7 @@ fn mutate(
                 .get("errors")
                 .cloned()
                 .unwrap_or(Value::Array(Vec::new()));
-            let details: Vec<String> = errors
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|e| {
-                    let message = e.get("message").and_then(Value::as_str).unwrap_or_default();
-                    match e.get("key").and_then(Value::as_str) {
-                        Some(key) => format!("{key}: {message}"),
-                        None => message.to_owned(),
-                    }
-                })
-                .collect();
+            let details = details(errors.as_array().map_or(&[], Vec::as_slice));
             let message = if details.is_empty() {
                 title
             } else {
@@ -758,6 +763,20 @@ fn mutate(
             }))
         }
     }
+}
+
+/// Each error of a write as `key: message`.
+fn details(errors: &[Value]) -> Vec<String> {
+    errors
+        .iter()
+        .map(|e| {
+            let message = e.get("message").and_then(Value::as_str).unwrap_or_default();
+            match e.get("key").and_then(Value::as_str) {
+                Some(key) => format!("{key}: {message}"),
+                None => message.to_owned(),
+            }
+        })
+        .collect()
 }
 
 /// The nested types of the embedded keys of `fields`, named after the type that has them.

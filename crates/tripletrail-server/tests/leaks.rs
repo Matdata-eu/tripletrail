@@ -833,6 +833,8 @@ fn compare(pair: &Pair) {
         ("POST", "/$/datasets/ds/swap", None),
         ("POST", "/$/datasets/ds/snapshot", None),
         ("POST", "/$/datasets/ds/entailment", None),
+        ("GET", "/$/datasets/ds/upgrade", None),
+        ("POST", "/$/datasets/ds/upgrade?dry=true", None),
         ("POST", "/$/backup/ds", None),
         ("POST", "/$/compact/ds", None),
         ("POST", "/$/sleep", None),

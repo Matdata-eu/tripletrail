@@ -52,6 +52,27 @@ enum Way {
 pub(crate) struct Ways(Vec<Way>);
 
 impl Ways {
+    /// The same ways with the instances a narrowed way names cut to those of `names` (SPARQL
+    /// terms), for a query that reads those alone (#557): RINF's tunnels name 700 on every
+    /// tile. Each way keeps its place, so the ranks are the same.
+    pub(crate) fn among(&self, names: &std::collections::HashSet<&str>) -> Self {
+        Ways(
+            self.0
+                .iter()
+                .map(|w| match w {
+                    Way::Few(p, only) => Way::Few(
+                        p.clone(),
+                        only.iter()
+                            .filter(|t| names.contains(t.as_str()))
+                            .cloned()
+                            .collect(),
+                    ),
+                    w => w.clone(),
+                })
+                .collect(),
+        )
+    }
+
     /// These ways with none narrowed to the instances the data left without a geometry on
     /// the ways before it ([`Ways::narrowed`]): the same answers, on any data.
     pub(crate) fn widened(&self) -> Self {

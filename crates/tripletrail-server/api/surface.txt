@@ -1,0 +1,1090 @@
+# The public API of the `tripletrail` binary (#553): its commands and options, HTTP routes and
+# SPARQL extension functions, made by `src/api_surface.rs`. A removed or changed line needs an
+# entry in deprecations.txt first: see docs/compatibility.md. Update this file with
+#   UPDATE_API_SURFACE=1 cargo test -p tripletrail-server --bin tripletrail api_surface
+aggregate http://jena.apache.org/ARQ/function/aggregate#median
+aggregate http://jena.apache.org/ARQ/function/aggregate#mode
+aggregate http://jena.apache.org/ARQ/function/aggregate#stdev
+aggregate http://jena.apache.org/ARQ/function/aggregate#stdev_pop
+aggregate http://jena.apache.org/ARQ/function/aggregate#stdev_samp
+aggregate http://jena.apache.org/ARQ/function/aggregate#var_pop
+aggregate http://jena.apache.org/ARQ/function/aggregate#var_samp
+aggregate http://jena.apache.org/ARQ/function/aggregate#variance
+aggregate http://w3id.org/tripletrail/fn#first
+aggregate http://w3id.org/tripletrail/fn#last
+aggregate http://w3id.org/tripletrail/fn#median
+aggregate http://w3id.org/tripletrail/fn#mode
+aggregate http://w3id.org/tripletrail/fn#percentile
+aggregate http://w3id.org/tripletrail/fn#stddev
+aggregate http://w3id.org/tripletrail/fn#stddevPop
+aggregate http://w3id.org/tripletrail/fn#topK
+aggregate http://w3id.org/tripletrail/fn#varPop
+aggregate http://w3id.org/tripletrail/fn#variance
+aggregate http://w3id.org/tripletrail/st#ST_3DExtent
+aggregate http://w3id.org/tripletrail/st#ST_AsFlatGeobuf
+aggregate http://w3id.org/tripletrail/st#ST_AsGeobuf
+aggregate http://w3id.org/tripletrail/st#ST_AsMVT
+aggregate http://w3id.org/tripletrail/st#ST_ClusterIntersecting
+aggregate http://w3id.org/tripletrail/st#ST_CollectAgg
+aggregate http://w3id.org/tripletrail/st#ST_CoverageUnion
+aggregate http://w3id.org/tripletrail/st#ST_EstimatedExtent
+aggregate http://w3id.org/tripletrail/st#ST_Extent
+aggregate http://w3id.org/tripletrail/st#ST_MakeLine
+aggregate http://w3id.org/tripletrail/st#ST_MakeLineAgg
+aggregate http://w3id.org/tripletrail/st#ST_MemUnion
+aggregate http://w3id.org/tripletrail/st#ST_PolygonizeAgg
+aggregate http://w3id.org/tripletrail/st#ST_UnionAgg
+aggregate http://www.opengis.net/def/function/geosparql/aggBoundingBox
+aggregate http://www.opengis.net/def/function/geosparql/aggBoundingCircle
+aggregate http://www.opengis.net/def/function/geosparql/aggCentroid
+aggregate http://www.opengis.net/def/function/geosparql/aggConcaveHull
+aggregate http://www.opengis.net/def/function/geosparql/aggConvexHull
+aggregate http://www.opengis.net/def/function/geosparql/aggUnion
+cli canon
+cli canon --digest
+cli canon --output
+cli canon --store [default: tripletrail]
+cli canon <inputs>
+cli config
+cli config import-fuseki
+cli config import-fuseki --output -o
+cli config import-fuseki <file>
+cli convert
+cli convert --base
+cli convert --count
+cli convert --output
+cli convert --syntax
+cli convert --to
+cli convert --validate
+cli convert <inputs>
+cli diff
+cli diff --added
+cli diff --format [default: json]
+cli diff --removed
+cli diff --store [default: tripletrail]
+cli diff <a>
+cli diff <b>
+cli direct-mapping
+cli direct-mapping --base-iri [default: http://example.com/base/]
+cli direct-mapping --database [env: TRIPLETRAIL_DATABASE]
+cli direct-mapping --mapping
+cli direct-mapping --output
+cli direct-mapping --schema [default: public]
+cli direct-mapping --table
+cli disk-usage
+cli disk-usage --dataset [default: ds]
+cli disk-usage --json
+cli disk-usage --location
+cli dump
+cli dump --dataset [default: ds]
+cli dump --format
+cli dump --graph
+cli dump --location
+cli dump --output
+cli dump --store [default: tripletrail]
+cli entail
+cli entail --data
+cli entail --dataset [default: ds]
+cli entail --into [default: urn:tripletrail:inferred]
+cli entail --location
+cli entail --output
+cli entail --regime [default: rdfs]
+cli export
+cli export --data
+cli export --dataset [default: ds]
+cli export --location
+cli export --projjson
+cli export --query
+cli export --row-group-size [default: 65536]
+cli export --store [default: tripletrail]
+cli export <output>
+cli hash-key
+cli hash-key <key>
+cli hash-password
+cli hash-password <password>
+cli health
+cli health --url [env: TRIPLETRAIL_HEALTH_URL] [default: http://127.0.0.1:7878]
+cli import-jena-rules
+cli import-jena-rules <file>
+cli import-shiro
+cli import-shiro <file>
+cli infer
+cli infer --all-constructed
+cli infer --data
+cli infer --data-graph
+cli infer --dataset [default: ds]
+cli infer --into
+cli infer --location
+cli infer --max-passes [default: 64]
+cli infer --naive
+cli infer --ordered
+cli infer --output
+cli infer --provenance
+cli infer --shapes
+cli infer --shapes-graph
+cli infer --store [default: tripletrail]
+cli infer --verbose -v
+cli lift
+cli lift --allow
+cli lift --allow-url
+cli lift --as-sparql
+cli lift --base
+cli lift --connection
+cli lift --data
+cli lift --database [env: TRIPLETRAIL_DATABASE]
+cli lift --explain
+cli lift --jobs -j [default: 4]
+cli lift --output
+cli lift --output-dir
+cli lift --overwrite-targets
+cli lift --url-max-bytes [default: 268435456]
+cli lift --url-timeout [default: 30]
+cli lift --values -v
+cli lift <queries>
+cli load
+cli load --bbox
+cli load --class
+cli load --dataset [default: ds]
+cli load --graph
+cli load --keep-wkt-text
+cli load --location
+cli load --memory-limit [env: TRIPLETRAIL_MEMORY_LIMIT]
+cli load --predicate-prefix [default: urn:x-tripletrail:column:]
+cli load --render-wkt
+cli load --store [default: tripletrail]
+cli load --subject
+cli load <files>
+cli pipeline
+cli pipeline export
+cli pipeline export --dataset [default: ds]
+cli pipeline export --location
+cli pipeline export --one-task
+cli pipeline export --output -o
+cli pipeline export --to
+cli pipeline export --values -v
+cli pipeline export <file>
+cli pipeline run
+cli pipeline run --allow
+cli pipeline run --allow-url
+cli pipeline run --dataset [default: ds]
+cli pipeline run --from
+cli pipeline run --location
+cli pipeline run --python [env: TRIPLETRAIL_PYTHON] [default: python3]
+cli pipeline run --report
+cli pipeline run --store [default: tripletrail]
+cli pipeline run --to
+cli pipeline run --url-max-bytes [default: 268435456]
+cli pipeline run --url-timeout [default: 30]
+cli pipeline run --values -v
+cli pipeline run <file>
+cli query
+cli query --data
+cli query --dataset [default: ds]
+cli query --format
+cli query --location
+cli query --output
+cli query --query
+cli query --store [default: tripletrail]
+cli query --text-properties
+cli query --union-default-graph
+cli schema
+cli schema asn1
+cli schema asn1 --date
+cli schema asn1 --namespace
+cli schema asn1 --out
+cli schema asn1 --timeout [default: 300]
+cli schema asn1 --tool-path
+cli schema asn1 <file>
+cli schema database
+cli schema database --code-table
+cli schema database --database [env: TRIPLETRAIL_DATABASE]
+cli schema database --namespace
+cli schema database --out
+cli schema database --schema [default: public]
+cli schema database --table
+cli schema jsonschema
+cli schema jsonschema --date
+cli schema jsonschema --namespace
+cli schema jsonschema --out
+cli schema jsonschema --timeout [default: 300]
+cli schema jsonschema --tool-path
+cli schema jsonschema <file>
+cli schema lift
+cli schema lift --namespace
+cli schema lift --output
+cli schema lift --root
+cli schema lift <dir>
+cli schema openapi
+cli schema openapi --date
+cli schema openapi --namespace
+cli schema openapi --out
+cli schema openapi --timeout [default: 300]
+cli schema openapi --tool-path
+cli schema openapi <file>
+cli schema xsd
+cli schema xsd --allow-download
+cli schema xsd --date
+cli schema xsd --namespace
+cli schema xsd --out
+cli schema xsd --timeout [default: 300]
+cli schema xsd --tool-path
+cli schema xsd <file>
+cli serve
+cli serve --admin-token [env: TRIPLETRAIL_ADMIN_TOKEN]
+cli serve --alias [env: TRIPLETRAIL_ALIASES]
+cli serve --allowed-host [env: TRIPLETRAIL_ALLOWED_HOST]
+cli serve --attach [env: TRIPLETRAIL_ATTACH]
+cli serve --auth-config [env: TRIPLETRAIL_AUTH_CONFIG]
+cli serve --backup-dir [env: TRIPLETRAIL_BACKUP_DIR]
+cli serve --backup-keep [env: TRIPLETRAIL_BACKUP_KEEP]
+cli serve --banner [env: TRIPLETRAIL_BANNER]
+cli serve --banner-level [env: TRIPLETRAIL_BANNER_LEVEL]
+cli serve --banner-link [env: TRIPLETRAIL_BANNER_LINK]
+cli serve --base-iri [env: TRIPLETRAIL_BASE_IRIS]
+cli serve --base-path [env: TRIPLETRAIL_BASE_PATH]
+cli serve --bind [env: TRIPLETRAIL_BIND] [default: 127.0.0.1:7878]
+cli serve --catalog [env: TRIPLETRAIL_CATALOG]
+cli serve --config [env: TRIPLETRAIL_CONFIG]
+cli serve --contact-email [env: TRIPLETRAIL_CONTACT_EMAIL]
+cli serve --cors [env: TRIPLETRAIL_CORS]
+cli serve --dataset [env: TRIPLETRAIL_DATASETS]
+cli serve --default-dataset [env: TRIPLETRAIL_DEFAULT_DATASET]
+cli serve --default-query [env: TRIPLETRAIL_DEFAULT_QUERY]
+cli serve --examples [env: TRIPLETRAIL_EXAMPLES]
+cli serve --executor [env: TRIPLETRAIL_EXECUTOR] [default: ids]
+cli serve --follow [env: TRIPLETRAIL_FOLLOW]
+cli serve --follow-token [env: TRIPLETRAIL_FOLLOW_TOKEN]
+cli serve --follow-wait [env: TRIPLETRAIL_FOLLOW_WAIT] [default: 10]
+cli serve --functions [env: TRIPLETRAIL_FUNCTIONS]
+cli serve --fx-cache-seconds [default: 0]
+cli serve --fx-connection
+cli serve --fx-graph
+cli serve --fx-max-bytes [default: 100000000]
+cli serve --fx-max-rows [default: 100000]
+cli serve --fx-sessions [default: 4]
+cli serve --fx-timeout [default: 30]
+cli serve --git-fetch-mb [env: TRIPLETRAIL_GIT_FETCH_MB] [default: 256]
+cli serve --hide-version [env: TRIPLETRAIL_HIDE_VERSION]
+cli serve --index-predicate [env: TRIPLETRAIL_INDEX_PREDICATES]
+cli serve --keep-logs [env: TRIPLETRAIL_KEEP_LOGS] [default: 1]
+cli serve --limits [env: TRIPLETRAIL_LIMITS]
+cli serve --load
+cli serve --location [env: TRIPLETRAIL_LOCATION]
+cli serve --log-requests [env: TRIPLETRAIL_LOG_REQUESTS]
+cli serve --lookup-joins [env: TRIPLETRAIL_LOOKUP_JOINS] [default: true]
+cli serve --map-attribution [env: TRIPLETRAIL_MAP_ATTRIBUTION]
+cli serve --map-basemap [env: TRIPLETRAIL_MAP_BASEMAPS]
+cli serve --map-tiles [env: TRIPLETRAIL_MAP_TILES] [default: https://tile.openstreetmap.org/{z}/{x}/{y}.png]
+cli serve --map-view [env: TRIPLETRAIL_MAP_VIEW]
+cli serve --matgui-url [env: TRIPLETRAIL_MATGUI_URL]
+cli serve --max-body [env: TRIPLETRAIL_MAX_BODY] [default: 16777216]
+cli serve --max-rows [env: TRIPLETRAIL_MAX_ROWS]
+cli serve --max-upload [env: TRIPLETRAIL_MAX_UPLOAD]
+cli serve --mcp [env: TRIPLETRAIL_MCP]
+cli serve --memory-limit [env: TRIPLETRAIL_MEMORY_LIMIT]
+cli serve --network-cache-mb [env: TRIPLETRAIL_NETWORK_CACHE_MB] [default: 2048]
+cli serve --no-index-predicate [env: TRIPLETRAIL_NO_INDEX_PREDICATES]
+cli serve --no-ui [env: TRIPLETRAIL_NO_UI]
+cli serve --no-warm-up [env: TRIPLETRAIL_NO_WARM_UP]
+cli serve --no-workspaces [env: TRIPLETRAIL_NO_WORKSPACES]
+cli serve --open [env: TRIPLETRAIL_OPEN]
+cli serve --otlp-endpoint [env: OTEL_EXPORTER_OTLP_ENDPOINT]
+cli serve --otlp-headers [env: OTEL_EXPORTER_OTLP_HEADERS]
+cli serve --otlp-sample [env: TRIPLETRAIL_OTLP_SAMPLE] [default: 1]
+cli serve --otlp-service-name [env: OTEL_SERVICE_NAME] [default: tripletrail]
+cli serve --outbound-ca [env: TRIPLETRAIL_OUTBOUND_CA]
+cli serve --outbound-ca-system [env: TRIPLETRAIL_OUTBOUND_CA_SYSTEM]
+cli serve --outbound-no-proxy [env: TRIPLETRAIL_OUTBOUND_NO_PROXY]
+cli serve --outbound-proxy [env: TRIPLETRAIL_OUTBOUND_PROXY]
+cli serve --outbound-proxy-password [env: TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD]
+cli serve --outbound-proxy-password-file [env: TRIPLETRAIL_OUTBOUND_PROXY_PASSWORD_FILE]
+cli serve --owl-rl [env: TRIPLETRAIL_OWL_RL]
+cli serve --pack
+cli serve --query-memory [env: TRIPLETRAIL_QUERY_MEMORY]
+cli serve --query-threads [env: TRIPLETRAIL_QUERY_THREADS] [default: 0]
+cli serve --rdfs [env: TRIPLETRAIL_RDFS]
+cli serve --read-only [env: TRIPLETRAIL_READ_ONLY]
+cli serve --result-cache-mb [env: TRIPLETRAIL_RESULT_CACHE_MB] [default: 256]
+cli serve --schema-tools [env: TRIPLETRAIL_SCHEMA_TOOLS]
+cli serve --see-other [env: TRIPLETRAIL_SEE_OTHER]
+cli serve --service-allow [env: TRIPLETRAIL_SERVICE_ALLOW]
+cli serve --service-cache-seconds [env: TRIPLETRAIL_SERVICE_CACHE_SECONDS] [default: 0]
+cli serve --service-max-bytes [env: TRIPLETRAIL_SERVICE_MAX_BYTES] [default: 67108864]
+cli serve --service-timeout [env: TRIPLETRAIL_SERVICE_TIMEOUT] [default: 30]
+cli serve --shutdown-grace [env: TRIPLETRAIL_SHUTDOWN_GRACE] [default: 30]
+cli serve --site-color [env: TRIPLETRAIL_SITE_COLOR]
+cli serve --site-favicon [env: TRIPLETRAIL_SITE_FAVICON]
+cli serve --site-link [env: TRIPLETRAIL_SITE_LINKS]
+cli serve --site-logo [env: TRIPLETRAIL_SITE_LOGO]
+cli serve --site-logo-dark [env: TRIPLETRAIL_SITE_LOGO_DARK]
+cli serve --site-name [env: TRIPLETRAIL_SITE_NAME]
+cli serve --slow-query-ms [env: TRIPLETRAIL_SLOW_QUERY_MS]
+cli serve --store [env: TRIPLETRAIL_STORE] [default: tripletrail]
+cli serve --support-url [env: TRIPLETRAIL_SUPPORT_URL]
+cli serve --sync-replicas [env: TRIPLETRAIL_SYNC_REPLICAS] [default: 0]
+cli serve --sync-timeout [env: TRIPLETRAIL_SYNC_TIMEOUT] [default: 10]
+cli serve --text-properties [env: TRIPLETRAIL_TEXT_PROPERTIES]
+cli serve --threads [env: TRIPLETRAIL_THREADS] [default: machine]
+cli serve --time-offset [env: TRIPLETRAIL_TIME_OFFSET]
+cli serve --timeout [env: TRIPLETRAIL_TIMEOUT]
+cli serve --tls-cert [env: TRIPLETRAIL_TLS_CERT]
+cli serve --tls-key [env: TRIPLETRAIL_TLS_KEY]
+cli serve --ui-css [env: TRIPLETRAIL_UI_CSS]
+cli serve --ui-home [env: TRIPLETRAIL_UI_HOME]
+cli serve --ui-theme [env: TRIPLETRAIL_UI_THEME]
+cli serve --union-default-graph [env: TRIPLETRAIL_UNION_DEFAULT_GRAPH]
+cli serve --update-token [env: TRIPLETRAIL_UPDATE_TOKEN]
+cli serve --vector-graph-min [env: TRIPLETRAIL_VECTOR_GRAPH_MIN] [default: 20000]
+cli serve --wal-archive [env: TRIPLETRAIL_WAL_ARCHIVE]
+cli serve --workspace-dir [env: TRIPLETRAIL_WORKSPACE_DIR]
+cli serve --workspace-max [env: TRIPLETRAIL_WORKSPACE_MAX] [default: 100]
+cli serve --workspace-max-mb [env: TRIPLETRAIL_WORKSPACE_MAX_MB] [default: 256]
+cli serve --workspace-max-overlay-changes [env: TRIPLETRAIL_WORKSPACE_MAX_OVERLAY_CHANGES] [default: 10000000]
+cli serve --workspace-max-per-caller [env: TRIPLETRAIL_WORKSPACE_MAX_PER_CALLER] [default: 10]
+cli serve --workspace-max-triples [env: TRIPLETRAIL_WORKSPACE_MAX_TRIPLES] [default: 1000000]
+cli serve --workspace-ttl-hours [env: TRIPLETRAIL_WORKSPACE_TTL_HOURS] [default: 24]
+cli shapes
+cli shapes check
+cli shapes check --data
+cli shapes check --dataset [default: ds]
+cli shapes check --installed
+cli shapes check --json
+cli shapes check --location
+cli shapes check --own
+cli shapes check --pack
+cli shapes check --store [default: tripletrail]
+cli shapes check --strict
+cli shapes import-atlas
+cli shapes import-atlas --hidden-from
+cli shapes import-atlas --out
+cli shapes import-atlas --prefix [default: ]
+cli shapes import-atlas <folder>
+cli store
+cli store info
+cli store info --dataset [default: ds]
+cli store info --json
+cli store info --location
+cli store upgrade
+cli store upgrade --dataset [default: ds]
+cli store upgrade --dry-run
+cli store upgrade --location
+cli test
+cli test --junit
+cli test --record
+cli test --timeout [default: 300]
+cli test <dir> [default: .]
+cli update
+cli update --data
+cli update --dataset [default: ds]
+cli update --format
+cli update --location
+cli update --output
+cli update --store [default: tripletrail]
+cli update --text-properties
+cli update --union-default-graph
+cli update --update
+cli validate
+cli validate --data
+cli validate --data-graph
+cli validate --dataset [default: ds]
+cli validate --location
+cli validate --lookup
+cli validate --lookup-graph
+cli validate --report
+cli validate --shapes
+cli validate --shapes-graph
+cli validate --stats
+cli validate --store [default: tripletrail]
+function http://jena.apache.org/ARQ/function#bnode
+function http://jena.apache.org/ARQ/function#e
+function http://jena.apache.org/ARQ/function#localname
+function http://jena.apache.org/ARQ/function#max
+function http://jena.apache.org/ARQ/function#min
+function http://jena.apache.org/ARQ/function#namespace
+function http://jena.apache.org/ARQ/function#now
+function http://jena.apache.org/ARQ/function#pi
+function http://jena.apache.org/ARQ/function#sha1sum
+function http://jena.apache.org/ARQ/function#sprintf
+function http://jena.apache.org/ARQ/function#sqrt
+function http://jena.apache.org/ARQ/function#strjoin
+function http://jena.apache.org/ARQ/function#substr
+function http://jena.apache.org/ARQ/function#substring
+function http://jena.apache.org/function/spatial#azimuth
+function http://jena.apache.org/function/spatial#azimuthDeg
+function http://jena.apache.org/function/spatial#convertLatLon
+function http://jena.apache.org/function/spatial#convertLatLonBox
+function http://jena.apache.org/function/spatial#distance
+function http://jena.apache.org/function/spatial#greatCircle
+function http://jena.apache.org/function/spatial#greatCircleGeom
+function http://jena.apache.org/function/spatial#transform
+function http://jena.apache.org/function/spatial#transformDatatype
+function http://jena.apache.org/function/spatial#transformSRS
+function http://jena.hpl.hp.com/ARQ/function#bnode
+function http://jena.hpl.hp.com/ARQ/function#e
+function http://jena.hpl.hp.com/ARQ/function#localname
+function http://jena.hpl.hp.com/ARQ/function#max
+function http://jena.hpl.hp.com/ARQ/function#min
+function http://jena.hpl.hp.com/ARQ/function#namespace
+function http://jena.hpl.hp.com/ARQ/function#pi
+function http://jena.hpl.hp.com/ARQ/function#sprintf
+function http://jena.hpl.hp.com/ARQ/function#sqrt
+function http://jena.hpl.hp.com/ARQ/function#strjoin
+function http://jena.hpl.hp.com/ARQ/function#substr
+function http://jena.hpl.hp.com/ARQ/function#substring
+function http://sparql.xyz/facade-x/ns/String.endsWith
+function http://sparql.xyz/facade-x/ns/String.indexOf
+function http://sparql.xyz/facade-x/ns/String.lastIndexOf
+function http://sparql.xyz/facade-x/ns/String.removeTags
+function http://sparql.xyz/facade-x/ns/String.replace
+function http://sparql.xyz/facade-x/ns/String.startsWith
+function http://sparql.xyz/facade-x/ns/String.stripLeading
+function http://sparql.xyz/facade-x/ns/String.stripTrailing
+function http://sparql.xyz/facade-x/ns/String.substring
+function http://sparql.xyz/facade-x/ns/String.toLowerCase
+function http://sparql.xyz/facade-x/ns/String.toUpperCase
+function http://sparql.xyz/facade-x/ns/String.trim
+function http://sparql.xyz/facade-x/ns/URLDecoder.decode
+function http://sparql.xyz/facade-x/ns/URLEncoder.encode
+function http://sparql.xyz/facade-x/ns/after
+function http://sparql.xyz/facade-x/ns/backward
+function http://sparql.xyz/facade-x/ns/before
+function http://sparql.xyz/facade-x/ns/bnode
+function http://sparql.xyz/facade-x/ns/cardinal
+function http://sparql.xyz/facade-x/ns/entity
+function http://sparql.xyz/facade-x/ns/forward
+function http://sparql.xyz/facade-x/ns/isContainerMembershipProperty
+function http://sparql.xyz/facade-x/ns/literal
+function http://sparql.xyz/facade-x/ns/next
+function http://sparql.xyz/facade-x/ns/previous
+function http://spinrdf.org/spif#buildString
+function http://spinrdf.org/spif#buildURI
+function http://spinrdf.org/spif#dateFormat
+function http://spinrdf.org/spif#parseDate
+function http://spinrdf.org/spif#titleCase
+function http://w3id.org/tripletrail/fn#camelCase
+function http://w3id.org/tripletrail/fn#colognePhonetic
+function http://w3id.org/tripletrail/fn#cosine
+function http://w3id.org/tripletrail/fn#daysBetween
+function http://w3id.org/tripletrail/fn#dot
+function http://w3id.org/tripletrail/fn#encodeForIri
+function http://w3id.org/tripletrail/fn#format
+function http://w3id.org/tripletrail/fn#formatDate
+function http://w3id.org/tripletrail/fn#iri
+function http://w3id.org/tripletrail/fn#isInstant
+function http://w3id.org/tripletrail/fn#isOpenEnd
+function http://w3id.org/tripletrail/fn#isOpenStart
+function http://w3id.org/tripletrail/fn#jaroWinkler
+function http://w3id.org/tripletrail/fn#l2
+function http://w3id.org/tripletrail/fn#leftPad
+function http://w3id.org/tripletrail/fn#levenshtein
+function http://w3id.org/tripletrail/fn#monthsBetween
+function http://w3id.org/tripletrail/fn#ngramSimilarity
+function http://w3id.org/tripletrail/fn#normalizeWhitespace
+function http://w3id.org/tripletrail/fn#parseDate
+function http://w3id.org/tripletrail/fn#period
+function http://w3id.org/tripletrail/fn#periodAfter
+function http://w3id.org/tripletrail/fn#periodBefore
+function http://w3id.org/tripletrail/fn#periodContains
+function http://w3id.org/tripletrail/fn#periodDuration
+function http://w3id.org/tripletrail/fn#periodDuring
+function http://w3id.org/tripletrail/fn#periodEnd
+function http://w3id.org/tripletrail/fn#periodEquals
+function http://w3id.org/tripletrail/fn#periodFinishedBy
+function http://w3id.org/tripletrail/fn#periodFinishes
+function http://w3id.org/tripletrail/fn#periodIntersects
+function http://w3id.org/tripletrail/fn#periodMeets
+function http://w3id.org/tripletrail/fn#periodMetBy
+function http://w3id.org/tripletrail/fn#periodOverlappedBy
+function http://w3id.org/tripletrail/fn#periodOverlaps
+function http://w3id.org/tripletrail/fn#periodStart
+function http://w3id.org/tripletrail/fn#periodStartedBy
+function http://w3id.org/tripletrail/fn#periodStarts
+function http://w3id.org/tripletrail/fn#periodStrictlyContains
+function http://w3id.org/tripletrail/fn#rightPad
+function http://w3id.org/tripletrail/fn#skolem
+function http://w3id.org/tripletrail/fn#snakeCase
+function http://w3id.org/tripletrail/fn#titleCase
+function http://w3id.org/tripletrail/fn#trim
+function http://w3id.org/tripletrail/fn#yearsBetween
+function http://w3id.org/tripletrail/rail#alphaShape
+function http://w3id.org/tripletrail/rail#geomBetweenKm
+function http://w3id.org/tripletrail/rail#intrinsicAt
+function http://w3id.org/tripletrail/rail#intrinsicAtKm
+function http://w3id.org/tripletrail/rail#kmAt
+function http://w3id.org/tripletrail/rail#locate
+function http://w3id.org/tripletrail/rail#offsetGeom
+function http://w3id.org/tripletrail/st#Box2D
+function http://w3id.org/tripletrail/st#Box3D
+function http://w3id.org/tripletrail/st#GeometryType
+function http://w3id.org/tripletrail/st#ST_3DArea
+function http://w3id.org/tripletrail/st#ST_3DClosestPoint
+function http://w3id.org/tripletrail/st#ST_3DConvexHull
+function http://w3id.org/tripletrail/st#ST_3DDFullyWithin
+function http://w3id.org/tripletrail/st#ST_3DDWithin
+function http://w3id.org/tripletrail/st#ST_3DDifference
+function http://w3id.org/tripletrail/st#ST_3DDistance
+function http://w3id.org/tripletrail/st#ST_3DIntersection
+function http://w3id.org/tripletrail/st#ST_3DIntersects
+function http://w3id.org/tripletrail/st#ST_3DLength
+function http://w3id.org/tripletrail/st#ST_3DLineInterpolatePoint
+function http://w3id.org/tripletrail/st#ST_3DLongestLine
+function http://w3id.org/tripletrail/st#ST_3DMakeBox
+function http://w3id.org/tripletrail/st#ST_3DMaxDistance
+function http://w3id.org/tripletrail/st#ST_3DPerimeter
+function http://w3id.org/tripletrail/st#ST_3DShortestLine
+function http://w3id.org/tripletrail/st#ST_3DUnion
+function http://w3id.org/tripletrail/st#ST_AddMeasure
+function http://w3id.org/tripletrail/st#ST_AddPoint
+function http://w3id.org/tripletrail/st#ST_Affine
+function http://w3id.org/tripletrail/st#ST_AlphaShape
+function http://w3id.org/tripletrail/st#ST_Angle
+function http://w3id.org/tripletrail/st#ST_ApproximateMedialAxis
+function http://w3id.org/tripletrail/st#ST_Area
+function http://w3id.org/tripletrail/st#ST_AsBinary
+function http://w3id.org/tripletrail/st#ST_AsEWKB
+function http://w3id.org/tripletrail/st#ST_AsEWKT
+function http://w3id.org/tripletrail/st#ST_AsEncodedPolyline
+function http://w3id.org/tripletrail/st#ST_AsGML
+function http://w3id.org/tripletrail/st#ST_AsGeoJSON
+function http://w3id.org/tripletrail/st#ST_AsHEXEWKB
+function http://w3id.org/tripletrail/st#ST_AsKML
+function http://w3id.org/tripletrail/st#ST_AsLatLonText
+function http://w3id.org/tripletrail/st#ST_AsMARC21
+function http://w3id.org/tripletrail/st#ST_AsMVTGeom
+function http://w3id.org/tripletrail/st#ST_AsSVG
+function http://w3id.org/tripletrail/st#ST_AsTWKB
+function http://w3id.org/tripletrail/st#ST_AsText
+function http://w3id.org/tripletrail/st#ST_AsWKB
+function http://w3id.org/tripletrail/st#ST_AsX3D
+function http://w3id.org/tripletrail/st#ST_Azimuth
+function http://w3id.org/tripletrail/st#ST_BdMPolyFromText
+function http://w3id.org/tripletrail/st#ST_BdPolyFromText
+function http://w3id.org/tripletrail/st#ST_Boundary
+function http://w3id.org/tripletrail/st#ST_BoundingDiagonal
+function http://w3id.org/tripletrail/st#ST_Box2dFromGeoHash
+function http://w3id.org/tripletrail/st#ST_Buffer
+function http://w3id.org/tripletrail/st#ST_BuildArea
+function http://w3id.org/tripletrail/st#ST_CPAWithin
+function http://w3id.org/tripletrail/st#ST_Centroid
+function http://w3id.org/tripletrail/st#ST_ChaikinSmoothing
+function http://w3id.org/tripletrail/st#ST_ClipByBox2D
+function http://w3id.org/tripletrail/st#ST_ClosestPoint
+function http://w3id.org/tripletrail/st#ST_ClosestPointOfApproach
+function http://w3id.org/tripletrail/st#ST_Collect
+function http://w3id.org/tripletrail/st#ST_CollectionExtract
+function http://w3id.org/tripletrail/st#ST_CollectionHomogenize
+function http://w3id.org/tripletrail/st#ST_ConcaveHull
+function http://w3id.org/tripletrail/st#ST_ConstrainedDelaunayTriangles
+function http://w3id.org/tripletrail/st#ST_Contains
+function http://w3id.org/tripletrail/st#ST_ContainsProperly
+function http://w3id.org/tripletrail/st#ST_ConvexHull
+function http://w3id.org/tripletrail/st#ST_CoordDim
+function http://w3id.org/tripletrail/st#ST_CoveredBy
+function http://w3id.org/tripletrail/st#ST_Covers
+function http://w3id.org/tripletrail/st#ST_Crosses
+function http://w3id.org/tripletrail/st#ST_CurveN
+function http://w3id.org/tripletrail/st#ST_CurveToLine
+function http://w3id.org/tripletrail/st#ST_DFullyWithin
+function http://w3id.org/tripletrail/st#ST_DWithin
+function http://w3id.org/tripletrail/st#ST_DWithinSphere
+function http://w3id.org/tripletrail/st#ST_DelaunayTriangles
+function http://w3id.org/tripletrail/st#ST_Difference
+function http://w3id.org/tripletrail/st#ST_Dimension
+function http://w3id.org/tripletrail/st#ST_Disjoint
+function http://w3id.org/tripletrail/st#ST_Distance
+function http://w3id.org/tripletrail/st#ST_DistanceCPA
+function http://w3id.org/tripletrail/st#ST_DistanceSphere
+function http://w3id.org/tripletrail/st#ST_DistanceSpheroid
+function http://w3id.org/tripletrail/st#ST_EndPoint
+function http://w3id.org/tripletrail/st#ST_Envelope
+function http://w3id.org/tripletrail/st#ST_EnvelopesIntersect
+function http://w3id.org/tripletrail/st#ST_Equals
+function http://w3id.org/tripletrail/st#ST_Expand
+function http://w3id.org/tripletrail/st#ST_ExteriorRing
+function http://w3id.org/tripletrail/st#ST_Extrude
+function http://w3id.org/tripletrail/st#ST_FilterByM
+function http://w3id.org/tripletrail/st#ST_FlipCoordinates
+function http://w3id.org/tripletrail/st#ST_Force2D
+function http://w3id.org/tripletrail/st#ST_Force3D
+function http://w3id.org/tripletrail/st#ST_Force3DM
+function http://w3id.org/tripletrail/st#ST_Force3DZ
+function http://w3id.org/tripletrail/st#ST_Force4D
+function http://w3id.org/tripletrail/st#ST_ForceCollection
+function http://w3id.org/tripletrail/st#ST_ForceCurve
+function http://w3id.org/tripletrail/st#ST_ForceLHR
+function http://w3id.org/tripletrail/st#ST_ForcePolygonCCW
+function http://w3id.org/tripletrail/st#ST_ForcePolygonCW
+function http://w3id.org/tripletrail/st#ST_ForceRHR
+function http://w3id.org/tripletrail/st#ST_ForceSFS
+function http://w3id.org/tripletrail/st#ST_FrechetDistance
+function http://w3id.org/tripletrail/st#ST_GMLToSQL
+function http://w3id.org/tripletrail/st#ST_GeneratePoints
+function http://w3id.org/tripletrail/st#ST_GeoHash
+function http://w3id.org/tripletrail/st#ST_GeogFromText
+function http://w3id.org/tripletrail/st#ST_GeogFromWKB
+function http://w3id.org/tripletrail/st#ST_GeographyFromText
+function http://w3id.org/tripletrail/st#ST_GeomCollFromText
+function http://w3id.org/tripletrail/st#ST_GeomFromEWKB
+function http://w3id.org/tripletrail/st#ST_GeomFromEWKT
+function http://w3id.org/tripletrail/st#ST_GeomFromGML
+function http://w3id.org/tripletrail/st#ST_GeomFromGeoHash
+function http://w3id.org/tripletrail/st#ST_GeomFromGeoJSON
+function http://w3id.org/tripletrail/st#ST_GeomFromKML
+function http://w3id.org/tripletrail/st#ST_GeomFromMARC21
+function http://w3id.org/tripletrail/st#ST_GeomFromTWKB
+function http://w3id.org/tripletrail/st#ST_GeomFromText
+function http://w3id.org/tripletrail/st#ST_GeomFromWKB
+function http://w3id.org/tripletrail/st#ST_GeometricMedian
+function http://w3id.org/tripletrail/st#ST_GeometryFromText
+function http://w3id.org/tripletrail/st#ST_GeometryN
+function http://w3id.org/tripletrail/st#ST_GeometryType
+function http://w3id.org/tripletrail/st#ST_H3Cells
+function http://w3id.org/tripletrail/st#ST_HasArc
+function http://w3id.org/tripletrail/st#ST_HasM
+function http://w3id.org/tripletrail/st#ST_HasZ
+function http://w3id.org/tripletrail/st#ST_HausdorffDistance
+function http://w3id.org/tripletrail/st#ST_Hexagon
+function http://w3id.org/tripletrail/st#ST_InteriorRingN
+function http://w3id.org/tripletrail/st#ST_InterpolatePoint
+function http://w3id.org/tripletrail/st#ST_Intersection
+function http://w3id.org/tripletrail/st#ST_Intersects
+function http://w3id.org/tripletrail/st#ST_InverseTransformPipeline
+function http://w3id.org/tripletrail/st#ST_IsClosed
+function http://w3id.org/tripletrail/st#ST_IsCollection
+function http://w3id.org/tripletrail/st#ST_IsEmpty
+function http://w3id.org/tripletrail/st#ST_IsPlanar
+function http://w3id.org/tripletrail/st#ST_IsPolygonCCW
+function http://w3id.org/tripletrail/st#ST_IsPolygonCW
+function http://w3id.org/tripletrail/st#ST_IsRing
+function http://w3id.org/tripletrail/st#ST_IsSimple
+function http://w3id.org/tripletrail/st#ST_IsSolid
+function http://w3id.org/tripletrail/st#ST_IsValid
+function http://w3id.org/tripletrail/st#ST_IsValidDetail
+function http://w3id.org/tripletrail/st#ST_IsValidReason
+function http://w3id.org/tripletrail/st#ST_IsValidTrajectory
+function http://w3id.org/tripletrail/st#ST_LargestEmptyCircle
+function http://w3id.org/tripletrail/st#ST_Length
+function http://w3id.org/tripletrail/st#ST_Length2D
+function http://w3id.org/tripletrail/st#ST_LengthSpheroid
+function http://w3id.org/tripletrail/st#ST_Letters
+function http://w3id.org/tripletrail/st#ST_LineCrossingDirection
+function http://w3id.org/tripletrail/st#ST_LineExtend
+function http://w3id.org/tripletrail/st#ST_LineFromEncodedPolyline
+function http://w3id.org/tripletrail/st#ST_LineFromMultiPoint
+function http://w3id.org/tripletrail/st#ST_LineFromText
+function http://w3id.org/tripletrail/st#ST_LineFromWKB
+function http://w3id.org/tripletrail/st#ST_LineInterpolatePoint
+function http://w3id.org/tripletrail/st#ST_LineInterpolatePoints
+function http://w3id.org/tripletrail/st#ST_LineLocatePoint
+function http://w3id.org/tripletrail/st#ST_LineMerge
+function http://w3id.org/tripletrail/st#ST_LineSubstring
+function http://w3id.org/tripletrail/st#ST_LineToCurve
+function http://w3id.org/tripletrail/st#ST_LinestringFromWKB
+function http://w3id.org/tripletrail/st#ST_LocateAlong
+function http://w3id.org/tripletrail/st#ST_LocateBetween
+function http://w3id.org/tripletrail/st#ST_LocateBetweenElevations
+function http://w3id.org/tripletrail/st#ST_LongestLine
+function http://w3id.org/tripletrail/st#ST_M
+function http://w3id.org/tripletrail/st#ST_MLineFromText
+function http://w3id.org/tripletrail/st#ST_MPointFromText
+function http://w3id.org/tripletrail/st#ST_MPolyFromText
+function http://w3id.org/tripletrail/st#ST_MakeBox2D
+function http://w3id.org/tripletrail/st#ST_MakeEnvelope
+function http://w3id.org/tripletrail/st#ST_MakeLine
+function http://w3id.org/tripletrail/st#ST_MakePoint
+function http://w3id.org/tripletrail/st#ST_MakePointM
+function http://w3id.org/tripletrail/st#ST_MakePolygon
+function http://w3id.org/tripletrail/st#ST_MakeSolid
+function http://w3id.org/tripletrail/st#ST_MakeValid
+function http://w3id.org/tripletrail/st#ST_MaxDistance
+function http://w3id.org/tripletrail/st#ST_MaximumInscribedCircle
+function http://w3id.org/tripletrail/st#ST_MemSize
+function http://w3id.org/tripletrail/st#ST_MinimumBoundingCircle
+function http://w3id.org/tripletrail/st#ST_MinimumBoundingRadius
+function http://w3id.org/tripletrail/st#ST_MinimumClearance
+function http://w3id.org/tripletrail/st#ST_MinimumClearanceLine
+function http://w3id.org/tripletrail/st#ST_MinkowskiSum
+function http://w3id.org/tripletrail/st#ST_Multi
+function http://w3id.org/tripletrail/st#ST_NDims
+function http://w3id.org/tripletrail/st#ST_NPoints
+function http://w3id.org/tripletrail/st#ST_NRings
+function http://w3id.org/tripletrail/st#ST_Node
+function http://w3id.org/tripletrail/st#ST_Normalize
+function http://w3id.org/tripletrail/st#ST_NumCurves
+function http://w3id.org/tripletrail/st#ST_NumGeometries
+function http://w3id.org/tripletrail/st#ST_NumInteriorRing
+function http://w3id.org/tripletrail/st#ST_NumInteriorRings
+function http://w3id.org/tripletrail/st#ST_NumPatches
+function http://w3id.org/tripletrail/st#ST_NumPoints
+function http://w3id.org/tripletrail/st#ST_OffsetCurve
+function http://w3id.org/tripletrail/st#ST_OptimalAlphaShape
+function http://w3id.org/tripletrail/st#ST_OrderingEquals
+function http://w3id.org/tripletrail/st#ST_Orientation
+function http://w3id.org/tripletrail/st#ST_OrientedEnvelope
+function http://w3id.org/tripletrail/st#ST_Overlaps
+function http://w3id.org/tripletrail/st#ST_PatchN
+function http://w3id.org/tripletrail/st#ST_Perimeter
+function http://w3id.org/tripletrail/st#ST_Perimeter2D
+function http://w3id.org/tripletrail/st#ST_Point
+function http://w3id.org/tripletrail/st#ST_PointFromGeoHash
+function http://w3id.org/tripletrail/st#ST_PointFromText
+function http://w3id.org/tripletrail/st#ST_PointFromWKB
+function http://w3id.org/tripletrail/st#ST_PointInsideCircle
+function http://w3id.org/tripletrail/st#ST_PointM
+function http://w3id.org/tripletrail/st#ST_PointN
+function http://w3id.org/tripletrail/st#ST_PointOnSurface
+function http://w3id.org/tripletrail/st#ST_PointZ
+function http://w3id.org/tripletrail/st#ST_PointZM
+function http://w3id.org/tripletrail/st#ST_Points
+function http://w3id.org/tripletrail/st#ST_Polygon
+function http://w3id.org/tripletrail/st#ST_PolygonFromText
+function http://w3id.org/tripletrail/st#ST_Polygonize
+function http://w3id.org/tripletrail/st#ST_Project
+function http://w3id.org/tripletrail/st#ST_QuantizeCoordinates
+function http://w3id.org/tripletrail/st#ST_ReducePrecision
+function http://w3id.org/tripletrail/st#ST_Relate
+function http://w3id.org/tripletrail/st#ST_RelateMatch
+function http://w3id.org/tripletrail/st#ST_RemoveIrrelevantPointsForView
+function http://w3id.org/tripletrail/st#ST_RemovePoint
+function http://w3id.org/tripletrail/st#ST_RemoveRepeatedPoints
+function http://w3id.org/tripletrail/st#ST_RemoveSmallParts
+function http://w3id.org/tripletrail/st#ST_Reverse
+function http://w3id.org/tripletrail/st#ST_Rotate
+function http://w3id.org/tripletrail/st#ST_RotateX
+function http://w3id.org/tripletrail/st#ST_RotateY
+function http://w3id.org/tripletrail/st#ST_RotateZ
+function http://w3id.org/tripletrail/st#ST_SRID
+function http://w3id.org/tripletrail/st#ST_Scale
+function http://w3id.org/tripletrail/st#ST_Scroll
+function http://w3id.org/tripletrail/st#ST_Segmentize
+function http://w3id.org/tripletrail/st#ST_SetEffectiveArea
+function http://w3id.org/tripletrail/st#ST_SetPoint
+function http://w3id.org/tripletrail/st#ST_SetSRID
+function http://w3id.org/tripletrail/st#ST_SharedPaths
+function http://w3id.org/tripletrail/st#ST_ShiftLongitude
+function http://w3id.org/tripletrail/st#ST_ShortestLine
+function http://w3id.org/tripletrail/st#ST_Simplify
+function http://w3id.org/tripletrail/st#ST_SimplifyPolygonHull
+function http://w3id.org/tripletrail/st#ST_SimplifyPreserveTopology
+function http://w3id.org/tripletrail/st#ST_SimplifyVW
+function http://w3id.org/tripletrail/st#ST_Snap
+function http://w3id.org/tripletrail/st#ST_SnapToGrid
+function http://w3id.org/tripletrail/st#ST_Split
+function http://w3id.org/tripletrail/st#ST_Square
+function http://w3id.org/tripletrail/st#ST_StartPoint
+function http://w3id.org/tripletrail/st#ST_StraightSkeleton
+function http://w3id.org/tripletrail/st#ST_Subdivide
+function http://w3id.org/tripletrail/st#ST_Summary
+function http://w3id.org/tripletrail/st#ST_SwapOrdinates
+function http://w3id.org/tripletrail/st#ST_SymDifference
+function http://w3id.org/tripletrail/st#ST_Tesselate
+function http://w3id.org/tripletrail/st#ST_TileEnvelope
+function http://w3id.org/tripletrail/st#ST_Touches
+function http://w3id.org/tripletrail/st#ST_TransScale
+function http://w3id.org/tripletrail/st#ST_Transform
+function http://w3id.org/tripletrail/st#ST_TransformPipeline
+function http://w3id.org/tripletrail/st#ST_Translate
+function http://w3id.org/tripletrail/st#ST_TriangulatePolygon
+function http://w3id.org/tripletrail/st#ST_UnaryUnion
+function http://w3id.org/tripletrail/st#ST_Union
+function http://w3id.org/tripletrail/st#ST_Volume
+function http://w3id.org/tripletrail/st#ST_VoronoiLines
+function http://w3id.org/tripletrail/st#ST_VoronoiPolygons
+function http://w3id.org/tripletrail/st#ST_WKBToSQL
+function http://w3id.org/tripletrail/st#ST_WKTToSQL
+function http://w3id.org/tripletrail/st#ST_Within
+function http://w3id.org/tripletrail/st#ST_WrapX
+function http://w3id.org/tripletrail/st#ST_X
+function http://w3id.org/tripletrail/st#ST_XMax
+function http://w3id.org/tripletrail/st#ST_XMin
+function http://w3id.org/tripletrail/st#ST_Y
+function http://w3id.org/tripletrail/st#ST_YMax
+function http://w3id.org/tripletrail/st#ST_YMin
+function http://w3id.org/tripletrail/st#ST_Z
+function http://w3id.org/tripletrail/st#ST_ZMax
+function http://w3id.org/tripletrail/st#ST_ZMin
+function http://w3id.org/tripletrail/st#ST_Zmflag
+function http://w3id.org/tripletrail/st#bboxAbove
+function http://w3id.org/tripletrail/st#bboxBelow
+function http://w3id.org/tripletrail/st#bboxContains
+function http://w3id.org/tripletrail/st#bboxDistance
+function http://w3id.org/tripletrail/st#bboxEquals
+function http://w3id.org/tripletrail/st#bboxIntersects
+function http://w3id.org/tripletrail/st#bboxIntersects3D
+function http://w3id.org/tripletrail/st#bboxLeftOf
+function http://w3id.org/tripletrail/st#bboxOverAbove
+function http://w3id.org/tripletrail/st#bboxOverBelow
+function http://w3id.org/tripletrail/st#bboxOverLeft
+function http://w3id.org/tripletrail/st#bboxOverRight
+function http://w3id.org/tripletrail/st#bboxRightOf
+function http://w3id.org/tripletrail/st#bboxWithin
+function http://w3id.org/tripletrail/st#cpaDistance
+function http://w3id.org/tripletrail/st#distanceKnn
+function http://w3id.org/tripletrail/st#geomEquals
+function http://w3id.org/tripletrail/st#srs
+function http://www.ontotext.com/sparql/functions/daysBetween
+function http://www.ontotext.com/sparql/functions/monthsBetween
+function http://www.ontotext.com/sparql/functions/yearsBetween
+function http://www.opengis.net/def/function/geosparql/area
+function http://www.opengis.net/def/function/geosparql/asDGGS
+function http://www.opengis.net/def/function/geosparql/asGML
+function http://www.opengis.net/def/function/geosparql/asGeoJSON
+function http://www.opengis.net/def/function/geosparql/asKML
+function http://www.opengis.net/def/function/geosparql/asWKT
+function http://www.opengis.net/def/function/geosparql/boundary
+function http://www.opengis.net/def/function/geosparql/boundingCircle
+function http://www.opengis.net/def/function/geosparql/buffer
+function http://www.opengis.net/def/function/geosparql/centroid
+function http://www.opengis.net/def/function/geosparql/concaveHull
+function http://www.opengis.net/def/function/geosparql/convexHull
+function http://www.opengis.net/def/function/geosparql/coordinateDimension
+function http://www.opengis.net/def/function/geosparql/difference
+function http://www.opengis.net/def/function/geosparql/dimension
+function http://www.opengis.net/def/function/geosparql/distance
+function http://www.opengis.net/def/function/geosparql/ehContains
+function http://www.opengis.net/def/function/geosparql/ehCoveredBy
+function http://www.opengis.net/def/function/geosparql/ehCovers
+function http://www.opengis.net/def/function/geosparql/ehDisjoint
+function http://www.opengis.net/def/function/geosparql/ehEquals
+function http://www.opengis.net/def/function/geosparql/ehInside
+function http://www.opengis.net/def/function/geosparql/ehMeet
+function http://www.opengis.net/def/function/geosparql/ehOverlap
+function http://www.opengis.net/def/function/geosparql/envelope
+function http://www.opengis.net/def/function/geosparql/geometryN
+function http://www.opengis.net/def/function/geosparql/geometryType
+function http://www.opengis.net/def/function/geosparql/getSRID
+function http://www.opengis.net/def/function/geosparql/intersection
+function http://www.opengis.net/def/function/geosparql/is3D
+function http://www.opengis.net/def/function/geosparql/isEmpty
+function http://www.opengis.net/def/function/geosparql/isMeasured
+function http://www.opengis.net/def/function/geosparql/isSimple
+function http://www.opengis.net/def/function/geosparql/latitude
+function http://www.opengis.net/def/function/geosparql/length
+function http://www.opengis.net/def/function/geosparql/longitude
+function http://www.opengis.net/def/function/geosparql/maxX
+function http://www.opengis.net/def/function/geosparql/maxY
+function http://www.opengis.net/def/function/geosparql/maxZ
+function http://www.opengis.net/def/function/geosparql/metricArea
+function http://www.opengis.net/def/function/geosparql/metricBuffer
+function http://www.opengis.net/def/function/geosparql/metricDistance
+function http://www.opengis.net/def/function/geosparql/metricLength
+function http://www.opengis.net/def/function/geosparql/metricPerimeter
+function http://www.opengis.net/def/function/geosparql/metricSize
+function http://www.opengis.net/def/function/geosparql/minX
+function http://www.opengis.net/def/function/geosparql/minY
+function http://www.opengis.net/def/function/geosparql/minZ
+function http://www.opengis.net/def/function/geosparql/numGeometries
+function http://www.opengis.net/def/function/geosparql/perimeter
+function http://www.opengis.net/def/function/geosparql/rcc8dc
+function http://www.opengis.net/def/function/geosparql/rcc8ec
+function http://www.opengis.net/def/function/geosparql/rcc8eq
+function http://www.opengis.net/def/function/geosparql/rcc8ntpp
+function http://www.opengis.net/def/function/geosparql/rcc8ntppi
+function http://www.opengis.net/def/function/geosparql/rcc8po
+function http://www.opengis.net/def/function/geosparql/rcc8tpp
+function http://www.opengis.net/def/function/geosparql/rcc8tppi
+function http://www.opengis.net/def/function/geosparql/relate
+function http://www.opengis.net/def/function/geosparql/sfContains
+function http://www.opengis.net/def/function/geosparql/sfCrosses
+function http://www.opengis.net/def/function/geosparql/sfDisjoint
+function http://www.opengis.net/def/function/geosparql/sfEquals
+function http://www.opengis.net/def/function/geosparql/sfIntersects
+function http://www.opengis.net/def/function/geosparql/sfOverlaps
+function http://www.opengis.net/def/function/geosparql/sfTouches
+function http://www.opengis.net/def/function/geosparql/sfWithin
+function http://www.opengis.net/def/function/geosparql/size
+function http://www.opengis.net/def/function/geosparql/spatialDimension
+function http://www.opengis.net/def/function/geosparql/symDifference
+function http://www.opengis.net/def/function/geosparql/transform
+function http://www.opengis.net/def/function/geosparql/union
+function http://www.w3.org/2001/XMLSchema#anyURI
+function http://www.w3.org/2001/XMLSchema#byte
+function http://www.w3.org/2001/XMLSchema#dateTimeStamp
+function http://www.w3.org/2001/XMLSchema#decimal
+function http://www.w3.org/2001/XMLSchema#int
+function http://www.w3.org/2001/XMLSchema#long
+function http://www.w3.org/2001/XMLSchema#negativeInteger
+function http://www.w3.org/2001/XMLSchema#nonNegativeInteger
+function http://www.w3.org/2001/XMLSchema#nonPositiveInteger
+function http://www.w3.org/2001/XMLSchema#positiveInteger
+function http://www.w3.org/2001/XMLSchema#short
+function http://www.w3.org/2001/XMLSchema#unsignedByte
+function http://www.w3.org/2001/XMLSchema#unsignedInt
+function http://www.w3.org/2001/XMLSchema#unsignedLong
+function http://www.w3.org/2001/XMLSchema#unsignedShort
+function http://www.w3.org/2005/xpath-functions#abs
+function http://www.w3.org/2005/xpath-functions#adjust-date-to-timezone
+function http://www.w3.org/2005/xpath-functions#adjust-dateTime-to-timezone
+function http://www.w3.org/2005/xpath-functions#adjust-time-to-timezone
+function http://www.w3.org/2005/xpath-functions#boolean
+function http://www.w3.org/2005/xpath-functions#ceiling
+function http://www.w3.org/2005/xpath-functions#codepoints-to-string
+function http://www.w3.org/2005/xpath-functions#compare
+function http://www.w3.org/2005/xpath-functions#concat
+function http://www.w3.org/2005/xpath-functions#contains
+function http://www.w3.org/2005/xpath-functions#current-dateTime
+function http://www.w3.org/2005/xpath-functions#dateTime
+function http://www.w3.org/2005/xpath-functions#day-from-date
+function http://www.w3.org/2005/xpath-functions#day-from-dateTime
+function http://www.w3.org/2005/xpath-functions#days-from-date
+function http://www.w3.org/2005/xpath-functions#days-from-dateTime
+function http://www.w3.org/2005/xpath-functions#days-from-duration
+function http://www.w3.org/2005/xpath-functions#encode-for-uri
+function http://www.w3.org/2005/xpath-functions#ends-with
+function http://www.w3.org/2005/xpath-functions#error
+function http://www.w3.org/2005/xpath-functions#escape-html-uri
+function http://www.w3.org/2005/xpath-functions#floor
+function http://www.w3.org/2005/xpath-functions#format-date
+function http://www.w3.org/2005/xpath-functions#format-dateTime
+function http://www.w3.org/2005/xpath-functions#format-integer
+function http://www.w3.org/2005/xpath-functions#format-number
+function http://www.w3.org/2005/xpath-functions#format-time
+function http://www.w3.org/2005/xpath-functions#hours-from-dateTime
+function http://www.w3.org/2005/xpath-functions#hours-from-duration
+function http://www.w3.org/2005/xpath-functions#hours-from-time
+function http://www.w3.org/2005/xpath-functions#implicit-timezone
+function http://www.w3.org/2005/xpath-functions#iri-to-uri
+function http://www.w3.org/2005/xpath-functions#lower-case
+function http://www.w3.org/2005/xpath-functions#matches
+function http://www.w3.org/2005/xpath-functions#max
+function http://www.w3.org/2005/xpath-functions#min
+function http://www.w3.org/2005/xpath-functions#minutes-from-dateTime
+function http://www.w3.org/2005/xpath-functions#minutes-from-duration
+function http://www.w3.org/2005/xpath-functions#minutes-from-time
+function http://www.w3.org/2005/xpath-functions#month-from-date
+function http://www.w3.org/2005/xpath-functions#month-from-dateTime
+function http://www.w3.org/2005/xpath-functions#months-from-date
+function http://www.w3.org/2005/xpath-functions#months-from-dateTime
+function http://www.w3.org/2005/xpath-functions#months-from-duration
+function http://www.w3.org/2005/xpath-functions#normalize-space
+function http://www.w3.org/2005/xpath-functions#not
+function http://www.w3.org/2005/xpath-functions#numeric-integer-divide
+function http://www.w3.org/2005/xpath-functions#numeric-mod
+function http://www.w3.org/2005/xpath-functions#replace
+function http://www.w3.org/2005/xpath-functions#round
+function http://www.w3.org/2005/xpath-functions#round-half-to-even
+function http://www.w3.org/2005/xpath-functions#seconds-from-dateTime
+function http://www.w3.org/2005/xpath-functions#seconds-from-duration
+function http://www.w3.org/2005/xpath-functions#seconds-from-time
+function http://www.w3.org/2005/xpath-functions#starts-with
+function http://www.w3.org/2005/xpath-functions#string
+function http://www.w3.org/2005/xpath-functions#string-join
+function http://www.w3.org/2005/xpath-functions#string-length
+function http://www.w3.org/2005/xpath-functions#substring
+function http://www.w3.org/2005/xpath-functions#substring-after
+function http://www.w3.org/2005/xpath-functions#substring-before
+function http://www.w3.org/2005/xpath-functions#timezone-from-date
+function http://www.w3.org/2005/xpath-functions#timezone-from-dateTime
+function http://www.w3.org/2005/xpath-functions#timezone-from-time
+function http://www.w3.org/2005/xpath-functions#translate
+function http://www.w3.org/2005/xpath-functions#upper-case
+function http://www.w3.org/2005/xpath-functions#year-from-date
+function http://www.w3.org/2005/xpath-functions#year-from-dateTime
+function http://www.w3.org/2005/xpath-functions#years-from-date
+function http://www.w3.org/2005/xpath-functions#years-from-dateTime
+function http://www.w3.org/2005/xpath-functions#years-from-duration
+function http://www.w3.org/2005/xpath-functions/math#acos
+function http://www.w3.org/2005/xpath-functions/math#asin
+function http://www.w3.org/2005/xpath-functions/math#atan
+function http://www.w3.org/2005/xpath-functions/math#atan2
+function http://www.w3.org/2005/xpath-functions/math#cos
+function http://www.w3.org/2005/xpath-functions/math#exp
+function http://www.w3.org/2005/xpath-functions/math#exp10
+function http://www.w3.org/2005/xpath-functions/math#log
+function http://www.w3.org/2005/xpath-functions/math#log10
+function http://www.w3.org/2005/xpath-functions/math#pi
+function http://www.w3.org/2005/xpath-functions/math#pow
+function http://www.w3.org/2005/xpath-functions/math#sin
+function http://www.w3.org/2005/xpath-functions/math#sqrt
+function http://www.w3.org/2005/xpath-functions/math#tan
+route /
+route /$/access/**
+route /$/backup/{}
+route /$/backups-list
+route /$/backups/{}/verify
+route /$/compact/{}
+route /$/datasets
+route /$/datasets/{}
+route /$/datasets/{}/entailment
+route /$/datasets/{}/infer
+route /$/datasets/{}/profile
+route /$/datasets/{}/shapes/**
+route /$/datasets/{}/snapshot
+route /$/datasets/{}/swap
+route /$/datasets/{}/upgrade
+route /$/datasets/{}/validate
+route /$/diff/{}
+route /$/digest/{}
+route /$/license
+route /$/limits
+route /$/limits/{}
+route /$/logs
+route /$/metrics
+route /$/ping
+route /$/ready
+route /$/replication/{}/**
+route /$/role/{}
+route /$/server
+route /$/sleep
+route /$/sso/**
+route /$/stats
+route /$/stats/{}
+route /$/status
+route /$/tasks
+route /$/tasks/{}
+route /$/ui/**
+route /$/validate/{}
+route /$/workspaces
+route /$/workspaces/{}
+route /$/workspaces/{}/check
+route /$/workspaces/{}/files/**
+route /$/workspaces/{}/history
+route /$/workspaces/{}/history/{}
+route /$/workspaces/{}/infer
+route /$/workspaces/{}/overlay/**
+route /$/workspaces/{}/pipeline
+route /$/workspaces/{}/pipeline/blame
+route /$/workspaces/{}/pipeline/export
+route /$/workspaces/{}/pipeline/{}/complete
+route /$/workspaces/{}/pipeline/{}/{}
+route /$/workspaces/{}/pull
+route /$/workspaces/{}/reason
+route /$/workspaces/{}/reason/why
+route /$/workspaces/{}/sample
+route /$/workspaces/{}/tests
+route /$/workspaces/{}/validate
+route /$/workspaces/{}/{}
+route /**
+route /.well-known/dcat
+route /.well-known/void
+route /protocol
+route /repositories
+route /repositories/{}/**
+route /{}
+route /{}/api/**
+route /{}/data
+route /{}/describe
+route /{}/examples
+route /{}/explain
+route /{}/get
+route /{}/graphql
+route /{}/import/**
+route /{}/mcp
+route /{}/ogc/**
+route /{}/patch
+route /{}/query
+route /{}/search/classes
+route /{}/search/labels
+route /{}/search/results
+route /{}/search/similar
+route /{}/search/sparql
+route /{}/search/values
+route /{}/shacl
+route /{}/sparql
+route /{}/tiles/**
+route /{}/update
+route /{}/void
+service http://w3id.org/tripletrail/path
+service http://w3id.org/tripletrail/pgr
+service http://w3id.org/tripletrail/st
+service http://w3id.org/tripletrail/window

@@ -62,8 +62,13 @@ Two kinds of change go without a deprecation period:
 
 A newer TripleTrail opens the dataset directories and store backups of every older release of
 the same major version as they are; an older one refuses a newer store before reading it. A
-store format change that needs more than the next checkpoint comes with a migration command
-and its release notes. Take a store backup before each upgrade: it is the way back.
+build keeps the readers of every file version of its major release. `tripletrail store info`
+shows which files of a dataset are older than the build writes, and `tripletrail store
+upgrade` rewrites them, and raises the store's format a step at a time, without a dump and a
+reload (#516). A store format change comes with its step in `store upgrade` and its release
+notes. `store upgrade` is also what lets a major release drop the readers of the one before:
+upgrade the store with the last release of the old major version first. Take a store backup
+before each upgrade: it is the way back.
 
 Each file of a store, its format and whether it is final for 1.x are listed in
 [store formats](store-formats.md). Its formats are final at 1.0: every change wanted for
@@ -74,3 +79,26 @@ performance lands before it.
 A pull request that removes or changes public API deprecates it first, as above: a
 `Deprecated` CHANGELOG entry, the warning or `Deprecation` header, and the docs. The pull
 request template asks for it.
+
+CI checks part of this. [`crates/tripletrail-server/api/surface.txt`](../crates/tripletrail-server/api/surface.txt)
+lists, one per line:
+
+- every command and option of the `tripletrail` binary, with its environment variable,
+  aliases and default (`[default: machine]` when it depends on the machine);
+- every HTTP route of the server, as in its route table (a dataset's OGC API, tiles, REST API
+  and import are one entry each, `/{}/ogc/**`);
+- every SPARQL extension function, aggregate and SERVICE IRI it registers.
+
+A test of the default build fails when the list differs from the file, and prints the
+difference:
+
+- **An addition** only updates the file in the same pull request:
+  `UPDATE_API_SURFACE=1 cargo test -p tripletrail-server --bin tripletrail api_surface`.
+- **A removal or a change** (a rename, another default, another variable) fails with the line
+  and a pointer to this page until `crates/tripletrail-server/api/deprecations.txt` has the
+  old line, a tab, and `deprecated in <release>`. That release must be at least one minor
+  release (before 1.0) or one major release (from 1.0) before the one that removes it, so a
+  reviewer checks the entry against the CHANGELOG.
+
+Hidden options are not listed; the answers, parameters and JSON fields of the endpoints are not
+checked by it.

@@ -29,6 +29,8 @@ mod access;
 mod access_history;
 mod access_review;
 mod admin;
+#[doc(hidden)]
+pub use admin::store_info_json;
 mod archive;
 mod area;
 #[cfg(feature = "enterprise")]
@@ -44,6 +46,7 @@ mod dcat;
 mod describe_view;
 pub mod examples;
 mod facet_index;
+mod facet_reach;
 pub mod fuseki_config;
 mod geometry_ways;
 mod id_results;
@@ -263,6 +266,11 @@ pub struct Options {
     pub log_requests: bool,
     /// `--hide-version`: the `Server` header says `TripleTrail`, without the version.
     pub hide_version: bool,
+    /// `--base-path` (#588): the path a reverse proxy serves the server under, such as `/tt`,
+    /// without a trailing slash; empty at the root. The proxy takes it off before passing a
+    /// request on. The server puts it in front of the root paths it writes: links and scripts
+    /// in its HTML pages, `Location` headers, and the URLs in its API answers.
+    pub base_path: String,
     /// On SIGTERM or Ctrl-C, how long running requests may take before the server exits
     /// (see [`Server::run_until_signal`]).
     pub shutdown_grace: Duration,
@@ -412,6 +420,7 @@ impl Default for Options {
             examples: examples::Examples::default(),
             log_requests: false,
             hide_version: false,
+            base_path: String::new(),
             shutdown_grace: Duration::from_secs(30),
             base_iris: Vec::new(),
             see_other: false,
@@ -1329,7 +1338,32 @@ const BIG_BODY: usize = 1 << 20;
 /// stream) or one already encoded goes as it is.
 pub(crate) fn gzipped(request: &Request, mut reply: Reply) -> Reply {
     reply.headers.push(("Vary", "Accept-Encoding".to_owned()));
-    let accepts = request_header(request, "Accept-Encoding").is_some_and(|v| {
+    let encoded = reply
+        .headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("Content-Encoding"));
+    if !accepts_gzip(request) || encoded || reply.length.is_none_or(|n| n < GZIP_FROM) {
+        return reply;
+    }
+    let mut data = Vec::with_capacity(reply.length.unwrap_or_default());
+    if reply.body.read_to_end(&mut data).is_err() {
+        return Reply::bytes(500, "text/plain", b"The answer could not be read".to_vec());
+    }
+    let body = match gzip(&data) {
+        Some(zipped) => {
+            reply.headers.push(("Content-Encoding", "gzip".to_owned()));
+            zipped
+        }
+        None => data,
+    };
+    reply.length = Some(body.len());
+    reply.body = Box::new(std::io::Cursor::new(body));
+    reply
+}
+
+/// Whether the client takes a gzipped answer (`Accept-Encoding`: `gzip` or `*`, not at `q=0`).
+pub(crate) fn accepts_gzip(request: &Request) -> bool {
+    request_header(request, "Accept-Encoding").is_some_and(|v| {
         v.split(',').any(|e| {
             let mut parts = e.split(';');
             let coding = parts.next().unwrap_or_default().trim();
@@ -1341,17 +1375,14 @@ pub(crate) fn gzipped(request: &Request, mut reply: Reply) -> Reply {
             });
             (coding.eq_ignore_ascii_case("gzip") || coding == "*") && !refused
         })
-    });
-    let encoded = reply
-        .headers
-        .iter()
-        .any(|(name, _)| name.eq_ignore_ascii_case("Content-Encoding"));
-    if !accepts || encoded || reply.length.is_none_or(|n| n < GZIP_FROM) {
-        return reply;
-    }
-    let mut data = Vec::with_capacity(reply.length.unwrap_or_default());
-    if reply.body.read_to_end(&mut data).is_err() {
-        return Reply::bytes(500, "text/plain", b"The answer could not be read".to_vec());
+    })
+}
+
+/// `data` gzipped as [`gzipped`] sends it, when that is smaller (and it is worth it: at least
+/// [`GZIP_FROM`] bytes).
+pub(crate) fn gzip(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < GZIP_FROM {
+        return None;
     }
     // Level 3: RINF's nine z6 tiles (1,239 KB) take 14 ms and come to 488 KB. Level 1 (the
     // `fast` one) gives 659 KB, level 6 482 KB in 25 ms; a tile from the cache is sent in a
@@ -1363,16 +1394,10 @@ pub(crate) fn gzipped(request: &Request, mut reply: Reply) -> Reply {
         Vec::with_capacity(data.len() / 4),
         flate2::Compression::new(level),
     );
-    let body = match gz.write_all(&data).and_then(|()| gz.finish()) {
-        Ok(zipped) if zipped.len() < data.len() => {
-            reply.headers.push(("Content-Encoding", "gzip".to_owned()));
-            zipped
-        }
-        _ => data,
-    };
-    reply.length = Some(body.len());
-    reply.body = Box::new(std::io::Cursor::new(body));
-    reply
+    match gz.write_all(data).and_then(|()| gz.finish()) {
+        Ok(zipped) if zipped.len() < data.len() => Some(zipped),
+        _ => None,
+    }
 }
 
 /// Answers `value` as JSON.
@@ -1796,6 +1821,102 @@ fn security_headers(options: &Options, reply: &mut Reply) {
     }
 }
 
+/// Behind a reverse proxy under a path (`--base-path`, #588): puts `base` in front of a
+/// `Location` that starts at the root, of the root paths a `Link` header names, and of the
+/// root paths in an HTML page's attributes
+/// (`href="/…"`, `src="/…"`, `action="/…"`, `data-…="/…"`), and has the page load
+/// `/$/ui/base.js` first, which does the same for the paths its scripts ask for.
+fn under_base_path(base: &str, reply: &mut Reply) {
+    if base.is_empty() {
+        return;
+    }
+    for (name, value) in &mut reply.headers {
+        if name.eq_ignore_ascii_case("Location") && rooted(value) {
+            value.insert_str(0, base);
+        } else if name.eq_ignore_ascii_case("Link") {
+            // `</kg/describe?…>; rel="alternate"`: each target that starts at the root.
+            let mut targets = value.split('<');
+            let mut out = targets.next().unwrap_or_default().to_owned();
+            for target in targets {
+                out.push('<');
+                if rooted(target) {
+                    out.push_str(base);
+                }
+                out.push_str(target);
+            }
+            *value = out;
+        }
+    }
+    let html = reply.content_type.as_deref().is_some_and(|t| {
+        let t = t.trim_start().to_ascii_lowercase();
+        t.starts_with("text/html") || t.starts_with("application/xhtml+xml")
+    });
+    let encoded = reply
+        .headers
+        .iter()
+        .any(|(n, _)| n.eq_ignore_ascii_case("Content-Encoding"));
+    if !html || encoded {
+        return;
+    }
+    let mut bytes = Vec::new();
+    if reply.body.read_to_end(&mut bytes).is_err() {
+        // What was read goes out as it is; the client sees the same cut it would have seen.
+        reply.length = Some(bytes.len());
+        reply.body = Box::new(std::io::Cursor::new(bytes));
+        return;
+    }
+    let bytes = match String::from_utf8(bytes) {
+        Ok(text) => under_base_path_html(base, &text).into_bytes(),
+        Err(e) => e.into_bytes(),
+    };
+    reply.length = Some(bytes.len());
+    reply.body = Box::new(std::io::Cursor::new(bytes));
+}
+
+/// A path from the server's root (`/x`), not a network-path reference (`//host/x`).
+fn rooted(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("//")
+}
+
+/// [`under_base_path`] for the text of an HTML page.
+fn under_base_path_html(base: &str, html: &str) -> String {
+    let mut out = String::with_capacity(html.len() + 64 * base.len());
+    let mut rest = html;
+    while let Some(i) = rest.find(['"', '\'']) {
+        let (before, after) = rest.split_at(i + 1);
+        out.push_str(before);
+        // An attribute's value: `=` before the quote, perhaps with spaces between.
+        if before[..i].trim_end().ends_with('=') && rooted(after) {
+            out.push_str(base);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    let script = format!("<script src=\"{base}/$/ui/base.js\"></script>");
+    match head_end(&out) {
+        Some(at) => out.insert_str(at, &script),
+        None => out.insert_str(0, &script),
+    }
+    out
+}
+
+/// Where the content of the page's `<head>` starts: just after its start tag.
+fn head_end(html: &str) -> Option<usize> {
+    let lower = html.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("<head") {
+        let at = from + i + "<head".len();
+        if matches!(
+            lower.as_bytes().get(at),
+            Some(b'>' | b' ' | b'\t' | b'\n' | b'\r')
+        ) {
+            return lower[at..].find('>').map(|j| at + j + 1);
+        }
+        from = at;
+    }
+    None
+}
+
 /// Sends `reply` (with `headers`), then records and logs the request.
 fn send_reply(
     state: &Arc<State>,
@@ -1807,6 +1928,7 @@ fn send_reply(
 ) {
     let mut reply = reply;
     security_headers(&state.options, &mut reply);
+    under_base_path(&state.options.base_path, &mut reply);
     let status = reply.status;
     // A result cut at max-rows with partial=true (#189).
     let cut = reply
@@ -1849,7 +1971,7 @@ fn send_reply(
         // Headers a page on that origin may read (#223: the JavaScript client's `incomplete`).
         headers.extend(header(
             "Access-Control-Expose-Headers",
-            "X-Result-Incomplete, X-Cache, X-Truncated, Server",
+            "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations",
         ));
         if *request.method() == Method::Options {
             headers.extend(header(
@@ -2437,7 +2559,7 @@ fn route(
                     .filter(|name| may_list(state, context.caller.as_ref(), &[name]).is_some())
                     .collect();
                 let format = rdf_format(request, &params, RdfFormat::Turtle, true)?;
-                let origin = origin(state, request);
+                let origin = public_origin(state, request);
                 let aliases: Vec<(&str, &str)> = registry
                     .aliases
                     .iter()
@@ -2623,7 +2745,7 @@ fn route(
                 }
                 Some(_) => None,
             };
-            let base = format!("{}/{}/api", origin(state, request), segments[0]);
+            let base = format!("{}/{}/api", public_origin(state, request), segments[0]);
             let timeout = context
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
@@ -2716,7 +2838,7 @@ fn route(
                 context,
                 entry: &entry,
                 engine,
-                origin: origin(state, request),
+                origin: public_origin(state, request),
                 ran: std::cell::RefCell::new(None),
             };
             let reply = mcp::answer(&call, &body);
@@ -2750,7 +2872,7 @@ fn route(
                 return Ok(reply);
             }
             let entry = Arc::clone(&entry);
-            let base = format!("{}/{}/api", origin(state, request), segments[0]);
+            let base = format!("{}/{}/api", public_origin(state, request), segments[0]);
             let timeout = context
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
@@ -2848,7 +2970,7 @@ fn route(
                         state,
                         &entry,
                         &params,
-                        &origin(state, request),
+                        &public_origin(state, request),
                         segments[0],
                         timeout,
                         &view,
@@ -2860,7 +2982,7 @@ fn route(
                 state,
                 &entry,
                 &params,
-                &origin(state, request),
+                &public_origin(state, request),
                 segments[0],
                 timeout,
                 &view,
@@ -2883,7 +3005,7 @@ fn route(
             let entry = Arc::clone(&entry);
             let json = content_type(request).as_deref() == Some("application/json");
             let body = read_body(request, state.options.max_body)?;
-            let base = format!("{}/{}/tiles", origin(state, request), segments[0]);
+            let base = format!("{}/{}/tiles", public_origin(state, request), segments[0]);
             let view = View::of(context);
             return tiles::make_preview(state, &entry, &body, json, &base, &view);
         }
@@ -2893,7 +3015,7 @@ fn route(
             }
             context.operation = Some(Operation::Read);
             let entry = Arc::clone(&entry);
-            let base = format!("{}/{}/ogc", origin(state, request), segments[0]);
+            let base = format!("{}/{}/ogc", public_origin(state, request), segments[0]);
             let timeout = context
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
@@ -2905,7 +3027,7 @@ fn route(
             ogc::refresh_collections(state, &entry, reader);
             let view = View::of(context);
             if service == "tiles" {
-                let base = format!("{}/{}/tiles", origin(state, request), segments[0]);
+                let base = format!("{}/{}/tiles", public_origin(state, request), segments[0]);
                 // The language of the map's labels (#260): `lang`, else the browser's first.
                 let lang = params
                     .get("lang")
@@ -2914,6 +3036,7 @@ fn route(
                     .unwrap_or_else(|| "en".to_owned());
                 return tiles::route(
                     state,
+                    request,
                     &entry,
                     &segments[2..],
                     &params,
@@ -3454,7 +3577,7 @@ fn describe_service(
     }
     // Any RDF format: the description has only default-graph triples.
     let format = rdf_format(request, params, RdfFormat::Turtle, true)?;
-    let origin = origin(state, request);
+    let origin = public_origin(state, request);
     let endpoint = service_description::Endpoint {
         url: format!("{origin}{path}"),
         engine,
@@ -3480,7 +3603,7 @@ fn describe_datasets(
         return Err(HttpError(405, format!("{method} is not allowed here")));
     }
     let format = rdf_format(request, params, RdfFormat::Turtle, true)?;
-    let origin = origin(state, request);
+    let origin = public_origin(state, request);
     let mut triples = Vec::new();
     for (entry, readable) in entries {
         triples.extend(void::describe(
@@ -3510,6 +3633,12 @@ pub(crate) fn origin(state: &State, request: &Request) -> String {
         .or_else(|| request_header(request, "Host"))
         .map_or("localhost", str::trim);
     format!("{scheme}://{host}")
+}
+
+/// [`origin`] and `--base-path` (#588): where a client finds the server's own paths, for the
+/// URLs the server's answers link to. IRIs (a base IRI, Linked Data) keep to [`origin`].
+pub(crate) fn public_origin(state: &State, request: &Request) -> String {
+    origin(state, request) + &state.options.base_path
 }
 
 /// Refuses the request unless its caller may read the dataset (`names`: the name asked for,

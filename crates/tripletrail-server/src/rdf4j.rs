@@ -454,7 +454,7 @@ fn repository(
             );
             let location = format!(
                 "{}/{}/transactions/{id}",
-                crate::origin(state, request),
+                crate::public_origin(state, request),
                 request
                     .url()
                     .split('?')
@@ -683,7 +683,7 @@ fn repositories(
 ) -> Result<Reply, HttpError> {
     let base = format!(
         "{}/rdf4j-server/repositories",
-        crate::origin(state, request)
+        crate::public_origin(state, request)
     );
     let registry = state.registry.read_unpoisoned();
     let mut names: Vec<(String, Arc<Entry>)> = registry
