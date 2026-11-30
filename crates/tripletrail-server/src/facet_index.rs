@@ -219,6 +219,12 @@ impl Index {
         self.boxes.is_some()
     }
 
+    /// Whether the index holds the feature `iri` (bare): one an index of an older data version
+    /// lacks was added since (#559).
+    pub(crate) fn holds(&self, iri: &str) -> bool {
+        self.features.contains_key(iri)
+    }
+
     /// The box (CRS84) around the geometries of the feature `iri` (bare), if it has one.
     pub(crate) fn box_of(&self, iri: &str) -> Option<Rect<f64>> {
         let i = *self.features.get(iri)?;

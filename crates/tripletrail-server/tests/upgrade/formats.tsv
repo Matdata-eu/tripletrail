@@ -1,0 +1,6 @@
+# The store FORMAT of each release's datasets (#431, #518): version, then format. make-fixture.sh
+# writes a release's line with its fixture; 0.2.0 kept store format 1 (it writes newer
+# dictionary and segment formats inside it, which 0.1.0 refuses).
+0.1.0	1
+0.2.0	1
+0.3.0	1
