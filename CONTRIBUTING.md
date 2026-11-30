@@ -137,8 +137,11 @@ texts it ships, written by `.github/scripts/third-party-licenses.py` (run it loc
 a CycloneDX 1.5 SBOM each for the binary and the Python package, made by `cargo-cyclonedx` from the
 lock files (`tripletrail-1.2.3.cdx.json`, `tripletrail-python-1.2.3.cdx.json`), and
 the notes are the CHANGELOG section followed by the commits since the last tag, grouped by
-type. Starting the workflow by hand does a dry run that keeps everything as a workflow
-artifact. The tag also starts "Docker image", which publishes the image as `1.2.3`, `1.2` and
+type. Every file of the release gets `<file>.sigstore.json`, a keyless cosign signature by the
+workflow's identity, which the job checks before publishing (a dry run signs too, so its
+branch shows in Sigstore's public log). Starting the workflow by hand does a dry run that keeps
+everything as a workflow artifact. "Docker image" and "Helm chart" sign what they publish the same way, unless the
+repository variable `COSIGN_SIGN` is `false`. The tag also starts "Docker image", which publishes the image as `1.2.3`, `1.2` and
 `latest` (a pre-release tag such as `v0.1.0-rc.3` publishes only `0.1.0-rc.3`, so `latest` stays
 on the last release), and "Helm chart" with "publish" ticked publishes the chart.
 

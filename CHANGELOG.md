@@ -7,6 +7,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Added
+
+- Release files, the Docker image and the Helm chart are signed with cosign, keyless, by the GitHub workflow that built them (#552). Each file of a release has `<file>.sigstore.json` beside it, `SHA256SUMS` included, and the release workflow checks every signature before it publishes. The image and the chart are signed unless the repository variable `COSIGN_SIGN` is `false`. See [Check a download](docs/guide/01-install.md#check-a-download).
+
 ### Changed
 
 - An uncached map tile is drawn from the features near it (#557): the warm-up's facet index keeps each collection's feature boxes on a grid, so a layer with no feature in the tile's window runs no query, a layer with a few names them, and a way narrowed to the few instances drawn from elsewhere (RINF's tunnels drawn from their section of line, 755 named in every tile) names only those near the tile. The tiles are the same bytes. On RINF's eight countries (4 cores), 9 z15 tiles of all 31 layers take 40 to 118 ms instead of 149 to 216 ms (Brussels 40 ms, was 149), 9 z9 tiles 199 to 974 ms instead of 385 to 2,154 ms; z12 is about the same. Tiles before the warm-up has made the index, or after a write until it is made again, are drawn as before.

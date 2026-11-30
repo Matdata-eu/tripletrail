@@ -75,6 +75,25 @@ SHA256SUMS`, and two CycloneDX SBOMs that list every crate built in and its vers
 `tripletrail-<version>.cdx.json` for the binary and `tripletrail-python-<version>.cdx.json` for the
 Python package. A dependency scanner such as Dependency-Track or Grype reads them.
 
+### Check a download
+
+Every file of a release, `SHA256SUMS` included, is signed by the workflow that built it, with
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) and no key to keep: the
+signature and its certificate are in `<file>.sigstore.json` beside it. With cosign installed,
+this checks that an archive was built by TripleTrail's release workflow from a version tag:
+
+```sh
+cosign verify-blob tripletrail-<version>-x86_64-unknown-linux-gnu.tar.gz \
+  --bundle tripletrail-<version>-x86_64-unknown-linux-gnu.tar.gz.sigstore.json \
+  --certificate-identity https://github.com/Matdata-eu/tripletrail/.github/workflows/release.yml@refs/tags/v<version> \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+It prints `Verified OK`. To check several files, check `SHA256SUMS` the same way, then the files
+against it with `sha256sum --check --ignore-missing SHA256SUMS`. A release with no
+`.sigstore.json` files was made before signing began. The Docker image and the Helm chart are
+signed too: see [the server's image](../server.md#quick-start).
+
 ## Python
 
 TripleTrail is also a Python package that runs the engine inside your Python process, with the
