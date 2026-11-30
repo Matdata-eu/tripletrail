@@ -3159,8 +3159,14 @@ fn serve(args: ServeArgs) -> Result<()> {
         );
     }
     if !server.has_auth() && !server.address().ip().is_loopback() && allowed_hosts.is_empty() {
+        // With both tokens only reads go without authentication (#579).
+        let missing = if server.open_for_changes().is_none() {
+            "reads need no authentication"
+        } else {
+            "no authentication"
+        };
         eprintln!(
-            "warning: no authentication, and every host name is answered: a web page can reach \
+            "warning: {missing}, and every host name is answered: a web page can reach \
              this server through a name of its own (DNS rebinding) when a visitor's browser can \
              reach it. Give its names with --allowed-host (e.g. --allowed-host kg.example.org), \
              or turn on --auth-config"

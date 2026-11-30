@@ -9,6 +9,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Fixed
 
+- A server reachable from other machines with both `--update-token` and `--admin-token` warned "no authentication" about DNS rebinding, right after noting that only reads are public (#579). It now says "reads need no authentication". With `--open` and no token the warning is as before.
 - The upgrade docs said a newer TripleTrail writes an older store's files in the newer formats at its next checkpoint (#519). A checkpoint links the files it does not change, and adds a write's new terms as a dictionary piece in the dictionary's own version: a 0.1.0 store keeps dictionary format 3. Every file version a release has written so far is one this build still writes, so `tripletrail store upgrade` finds nothing to do on them. The upgrade-in-place test now checks the version of every file after the post-upgrade checkpoint, and [the store](docs/store.md) and [upgrading TripleTrail](docs/server.md#upgrading-tripletrail) say what it finds.
 
 ## 0.3.1 - 2026-11-30
