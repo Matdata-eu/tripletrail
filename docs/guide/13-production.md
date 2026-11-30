@@ -653,14 +653,14 @@ With Docker, change the image tag (a fixed version, not `latest`, so that you kn
 back to):
 
 ```sh
-# in compose.yaml: image: ghcr.io/matdata-eu/tripletrail:0.3.0
+# in compose.yaml: image: ghcr.io/matdata-eu/tripletrail:0.3.1
 docker compose pull && docker compose up -d
 ```
 
 With Helm, set the chart's image tag:
 
 ```sh
-helm upgrade tripletrail deploy/helm/tripletrail --reuse-values --set image.tag=0.3.0
+helm upgrade tripletrail deploy/helm/tripletrail --reuse-values --set image.tag=0.3.1
 ```
 
 With [read replicas](#read-replicas), upgrade the replicas first and the leader last: a replica
@@ -744,6 +744,37 @@ full disk leaves the dataset as it was, and running the command again finishes t
 needs room for one more checkpoint (about the size of the dataset directory). Take the backup of
 step 1 before you run it: a store upgraded to a newer format no longer opens with the older
 release.
+
+A dataset the server has open can be checked and rewritten without stopping it, through the
+admin API. `GET /$/datasets/{name}/upgrade` answers what `store info --json` prints:
+
+<!-- test: run -->
+```sh
+curl -s -H 'Authorization: Bearer adm1n' 'http://localhost:7878/$/datasets/rail_v1/upgrade' \
+  | grep -o '"upToDate":[a-z]*'
+```
+
+<!-- test: output -->
+```text
+"upToDate":true
+```
+
+`POST` to the same path starts the rewrite as a task (`?dry=true` gives the plan instead),
+while the dataset keeps answering queries and taking writes. `GET /$/tasks/{id}` says how it
+ended, with what `store info` says afterwards as `store`:
+
+<!-- test: run -->
+```sh
+curl -s -X POST -H 'Authorization: Bearer adm1n' 'http://localhost:7878/$/datasets/rail_v1/upgrade'
+```
+
+<!-- test: output contains -->
+```text
+"taskId":
+```
+
+A raise of the store format needs the dataset closed: the server answers `409` for it, and
+`tripletrail store upgrade` runs it once the server is stopped.
 
 ### 4. Roll back
 
@@ -832,8 +863,8 @@ go with it:
 
 ```dockerfile
 FROM debian:bookworm-slim
-COPY --from=ghcr.io/matdata-eu/tripletrail:0.3.0 /usr/local/bin/tripletrail /usr/local/bin/tripletrail
-COPY --from=ghcr.io/matdata-eu/tripletrail:0.3.0 /usr/share/doc/tripletrail /usr/share/doc/tripletrail
+COPY --from=ghcr.io/matdata-eu/tripletrail:0.3.1 /usr/local/bin/tripletrail /usr/local/bin/tripletrail
+COPY --from=ghcr.io/matdata-eu/tripletrail:0.3.1 /usr/share/doc/tripletrail /usr/share/doc/tripletrail
 ```
 
 Pin a version tag rather than `latest`, so a rebuild gets the same command. The image is

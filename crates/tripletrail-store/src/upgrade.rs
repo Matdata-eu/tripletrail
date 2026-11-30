@@ -18,9 +18,11 @@ use crate::persist::{self, Version};
 use crate::{Store, StoreError};
 use std::fs;
 use std::path::Path;
+use tripletrail_geo::sync::LockUnpoisoned;
 
 /// One `FORMAT` step: from `from` to `from + 1`, what it changes, and the conversion of a
-/// checkpoint (the current one's directory, then the new one's).
+/// checkpoint (the current one's directory, then the new one's). The conversion only writes
+/// the files: [`persist::raise_format`] syncs them before it makes the new checkpoint current.
 pub struct FormatStep {
     pub from: u64,
     pub what: &'static str,
@@ -43,9 +45,19 @@ pub struct FileVersion {
     pub version: Version,
 }
 
+/// What kind of step a [`PlannedStep`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepKind {
+    /// A checkpoint whose every file is written anew; a server can run it on an open store.
+    Rewrite,
+    /// `FORMAT` `from` to `from + 1`, on the closed store.
+    Format { from: u64 },
+}
+
 /// A step `store upgrade` would run.
 #[derive(Clone, Debug)]
 pub struct PlannedStep {
+    pub kind: StepKind,
     /// What it does, in a line.
     pub what: String,
     /// About how many bytes it writes.
@@ -167,6 +179,7 @@ pub(crate) fn info_with(
                 .join(", ")
         };
         planned.push(PlannedStep {
+            kind: StepKind::Rewrite,
             what: format!(
                 "rewrite checkpoint-{generation} as checkpoint-{} in this build's file versions ({why})",
                 generation + 1
@@ -176,6 +189,7 @@ pub(crate) fn info_with(
     }
     for step in raises {
         planned.push(PlannedStep {
+            kind: StepKind::Format { from: step.from },
             what: format!(
                 "store format {} to {}: {}",
                 step.from,
@@ -213,7 +227,7 @@ pub(crate) fn upgrade_with(
     let rewrite = plan
         .steps
         .first()
-        .is_some_and(|s| s.what.starts_with("rewrite"));
+        .is_some_and(|s| s.kind == StepKind::Rewrite);
     if rewrite {
         let step = &plan.steps[0];
         progress(&format!("{} ({})", step.what, bytes_text(step.bytes)));
@@ -290,6 +304,52 @@ impl Store {
             u64::from(persist::STORE_FORMAT),
             progress,
         )
+    }
+}
+
+impl Store {
+    /// [`Store::store_info`] of this open, writable store; `None` for an in-memory or
+    /// read-only one.
+    pub fn upgrade_info(&self) -> Result<Option<StoreInfo>, StoreError> {
+        let writer = self.inner.writer.lock_unpoisoned();
+        let Some(disk) = writer.as_ref() else {
+            return Ok(None);
+        };
+        info_with(disk.dir(), FORMAT_STEPS, u64::from(persist::STORE_FORMAT)).map(Some)
+    }
+
+    /// [`Store::upgrade`] of this open, writable store, as `POST /$/datasets/{name}/upgrade`
+    /// runs it: the rewrite step, while reads and writes go on (a write waits for the new
+    /// checkpoint, as for any other). A `FORMAT` step needs the store closed, so a plan with
+    /// one is refused before anything is written. The old checkpoint goes as after any
+    /// checkpoint, once no reader holds it.
+    pub fn upgrade_open(&self, progress: &mut dyn FnMut(&str)) -> Result<StoreInfo, StoreError> {
+        let not_open = || {
+            StoreError::Unsupported(
+                "only a writable store on disk can be upgraded while it is open".into(),
+            )
+        };
+        let plan = self.upgrade_info()?.ok_or_else(not_open)?;
+        if let Some(step) = plan
+            .steps
+            .iter()
+            .find(|s| matches!(s.kind, StepKind::Format { .. }))
+        {
+            return Err(StoreError::Unsupported(format!(
+                "{} needs the store closed: stop the server and run tripletrail store upgrade",
+                step.what
+            )));
+        }
+        if let Some(step) = plan.steps.first() {
+            progress(&format!("{} ({})", step.what, bytes_text(step.bytes)));
+            let started = std::time::Instant::now();
+            self.rewrite_checkpoint()?;
+            progress(&format!(
+                "  done in {:.1} s",
+                started.elapsed().as_secs_f64()
+            ));
+        }
+        self.upgrade_info()?.ok_or_else(not_open)
     }
 }
 
@@ -421,6 +481,41 @@ mod tests {
         assert_eq!(count(&dir), 22);
     }
 
+    /// The rewrite on an open store, as the server runs it: reads and writes go on.
+    #[test]
+    fn an_open_store_is_rewritten_in_place() {
+        let dir = tripletrail_testdir::tempdir("upgrade-open");
+        store(&dir, 20);
+        let cp = persist::generation_paths(&dir, persist::current_generation(&dir).unwrap()).0;
+        let stats = cp.join("stats.bin");
+        let mut bytes = fs::read(&stats).unwrap();
+        bytes[..8].copy_from_slice(b"OXGSSTA1");
+        fs::write(&stats, bytes).unwrap();
+        let open = Store::open(&dir).unwrap();
+        let info = open.upgrade_info().unwrap().unwrap();
+        assert_eq!(info.steps.len(), 1, "{info:?}");
+        assert_eq!(info.steps[0].kind, StepKind::Rewrite);
+        let mut lines = Vec::new();
+        let after = open
+            .upgrade_open(&mut |l| lines.push(l.to_owned()))
+            .unwrap();
+        assert!(after.up_to_date(), "{after:?}");
+        assert_eq!(after.generation, info.generation + 1);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(open.len(), 21);
+        open.insert(quad(50).as_ref()).unwrap();
+        assert_eq!(open.len(), 22);
+        // Up to date: nothing more to run.
+        let mut more = Vec::new();
+        open.upgrade_open(&mut |l| more.push(l.to_owned())).unwrap();
+        assert!(more.is_empty(), "{more:?}");
+        drop(open);
+        assert_eq!(count(&dir), 22);
+        // An in-memory store has nothing to upgrade.
+        assert!(Store::new().upgrade_info().unwrap().is_none());
+        assert!(Store::new().upgrade_open(&mut |_| {}).is_err());
+    }
+
     /// Copies the files of a checkpoint: the conversion of the test step.
     fn copy_checkpoint(from: &Path, to: &Path) -> Result<(), StoreError> {
         for e in fs::read_dir(from)? {
@@ -460,8 +555,8 @@ mod tests {
         let plan = info_with(&dir, TEST_STEPS, 2).unwrap();
         // The log is folded in first, then the format raised.
         assert_eq!(plan.steps.len(), 2, "{plan:?}");
-        assert!(plan.steps[0].what.starts_with("rewrite"), "{plan:?}");
-        assert!(plan.steps[1].what.contains("format 1 to 2"), "{plan:?}");
+        assert_eq!(plan.steps[0].kind, StepKind::Rewrite, "{plan:?}");
+        assert_eq!(plan.steps[1].kind, StepKind::Format { from: 1 }, "{plan:?}");
 
         KILL.store(true, std::sync::atomic::Ordering::SeqCst);
         let killed = upgrade_with(&dir, TEST_STEPS, 2, &mut |_| {});

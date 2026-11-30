@@ -408,7 +408,8 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   `Changes::generation` is the `Store::generation` the commit made.
 - **Value columns and snapshots.** The engine's value columns (the range rewrite on numbers,
   #71, and on dates and date-times, #312, and the first values of `ORDER BY ?v LIMIT k`, #297)
-  are per predicate and kind of value, built from a
+  are per predicate, kind of value and graph (the default graph, or a named graph for
+  `GRAPH <g>`, #533), built from a
   snapshot and kept with its generation (#328). A query takes its snapshot first and reads a
   column only for that generation, or for one whose commits in between left the predicate
   alone (`Store::touched_between`). Otherwise the column is built from the query's snapshot.
@@ -462,7 +463,11 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
     `FORMAT` the store is behind (`FORMAT_STEPS` in `upgrade.rs`; none yet), on the closed store
     with an empty log. A step makes its checkpoint current by renaming `CURRENT` only once the
     checkpoint is complete, so a crash leaves the store as it was before the step, and a second
-    run starts the step again. A `FORMAT` step marks its checkpoint with a `FORMAT` file of its
+    run starts the step again. `Store::upgrade_open` (`POST /$/datasets/{name}/upgrade`) runs the
+    rewrite on an open store, as a checkpoint whose every file is new, while reads and writes
+    go on; it refuses a plan with a `FORMAT` step, which needs the store closed. A `FORMAT`
+    step's conversion writes the files of the new checkpoint, and `raise_format` syncs them all
+    before it renames `CURRENT`. A `FORMAT` step marks its checkpoint with a `FORMAT` file of its
     own before the switch, and the store's `FORMAT` is written after it: a crash between the
     two leaves a store that reads as the new format. Disk use during an upgrade is at most the
     store plus one checkpoint: the old one is deleted once the new one is current, before the
