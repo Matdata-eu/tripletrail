@@ -381,7 +381,11 @@ other geometries on that alternative, if any. An unfiltered tile of a layer with
 drawn from it with no query (#599): the features whose boxes meet the tile, each with the most
 detailed of those geometries that meets the tile's window, as the tile's query chose. A
 collection with a geometry outside CRS84 has no such table, and its tiles keep the query, as
-do filtered and coloured tiles, tiles before the warm-up and those of a limited caller. A warm-up after start and after
+do tiles before the warm-up and those of a limited caller. A filtered, coloured or `prop.` tile
+is drawn from it too (#600) when the index's facet columns answer each test: values and range
+facets and `.missing`, with no graph, box or area scope. The table tests each feature, and gives
+`value` and the `prop.` properties as the query's aggregates would (the highest number, or the
+one value or `__mixed__`). Text filters, date ranges and scoped filters keep the query. A warm-up after start and after
 each write builds them (#485, #508, #539, #556); `facet_reach.rs` works out which features a
 write could have changed. They are kept per view (`View::fingerprint`) and counted in
 `/$/stats` as `mapCaches`, but the memory quota does not drop them. A store-level table of
