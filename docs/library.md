@@ -81,8 +81,12 @@ times `k` triples, and from more when too few rows come out; past a share of the
 triples it is joined whole, as before. The pattern may be that one triple pattern alone
 (`?t ex:speed ?v`), and the top-k may be a sub-select, also one that is only counted
 (`SELECT (COUNT(*) AS ?n) { { SELECT … ORDER BY DESC(?v) LIMIT 20 } }`). This is for the
-default graph and the ids executor; a predicate with more than about four million triples is
-left alone.
+default graph, or one named graph when the pattern is inside `GRAPH <g>`, and the ids executor;
+a predicate with more than about four million triples is left alone.
+
+Each graph has value indexes of its own: inside `GRAPH <g>`, the range filter and the top-k read
+the index of `<g>`'s triples (#533), so a query scoped to one graph is as fast as the same query
+on the default graph. `GRAPH ?g` and queries with `FROM` don't use them.
 
 ## Saving and opening datasets
 

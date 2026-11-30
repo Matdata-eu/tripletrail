@@ -56,7 +56,7 @@ window.TripleTrailImport = (function () {
     if (queue.length && queueFor && datasets.includes(queueFor)) want = queueFor;
     if (want !== ds) forget();
     ds = want;
-    if (decodeURIComponent(location.pathname.split("/")[4] || "") !== ds) {
+    if (decodeURIComponent((window.ttPath?.() ?? location.pathname).split("/")[4] || "") !== ds) {
       history.replaceState(null, "", UI + "import/" + encodeURIComponent(ds));
     }
     const select = el("select", { "aria-label": "Dataset", onchange: (e) => ui.go("import/" + encodeURIComponent(e.target.value)) },

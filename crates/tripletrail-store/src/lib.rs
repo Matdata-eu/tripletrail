@@ -32,6 +32,7 @@ mod segment;
 mod stats;
 mod table;
 mod update;
+mod upgrade;
 mod wkt;
 
 pub use bgp::{
@@ -41,7 +42,10 @@ pub use bgp::{
 pub use dataset::{Dataset, DatasetError, QuadIter, RowView};
 pub use dict::KindUsage;
 pub use labels::BlankNodes;
-pub use persist::{LogEntry, STORE_FORMAT};
+pub use persist::{LogEntry, STORE_FORMAT, Version};
+pub use upgrade::{
+    FORMAT_STEPS, FileVersion, FormatStep, PlannedStep, StepKind, StoreInfo, bytes_text,
+};
 
 /// Where a store's write-ahead log stands (see [`Store::log_position`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,8 +290,8 @@ impl Inner {
 /// What one commit changed (see [`Store::touched_between`]).
 struct Touched {
     generation: u64,
-    resources: Vec<u64>,
-    predicates: Vec<u64>,
+    /// The subject, predicate and object of each quad it added or removed, sorted, once.
+    triples: Vec<[u64; 3]>,
 }
 
 /// Commits larger than this are not kept for [`Store::touched_between`].
@@ -882,16 +886,13 @@ impl Store {
     fn note_touched(&self, generation: u64, pending: &[([u64; 4], bool)]) {
         let mut touched = self.inner.touched.lock_unpoisoned();
         if pending.len() <= TOUCHED_QUADS {
-            let mut resources: Vec<u64> = pending.iter().flat_map(|(q, _)| [q[0], q[2]]).collect();
-            resources.sort_unstable();
-            resources.dedup();
-            let mut predicates: Vec<u64> = pending.iter().map(|(q, _)| q[1]).collect();
-            predicates.sort_unstable();
-            predicates.dedup();
+            let mut triples: Vec<[u64; 3]> =
+                pending.iter().map(|(q, _)| [q[0], q[1], q[2]]).collect();
+            triples.sort_unstable();
+            triples.dedup();
             touched.push_back(Touched {
                 generation,
-                resources,
-                predicates,
+                triples,
             });
         }
         while touched.len() > TOUCHED_COMMITS {
@@ -909,12 +910,32 @@ impl Store {
     }
 
     fn touched_between_inner(inner: &Inner, from: u64, to: u64) -> Option<(Vec<u64>, Vec<u64>)> {
+        let triples = Self::changed_between_inner(inner, from, to)?;
+        let mut resources: Vec<u64> = triples.iter().flat_map(|t| [t[0], t[2]]).collect();
+        resources.sort_unstable();
+        resources.dedup();
+        let mut predicates: Vec<u64> = triples.iter().map(|t| t[1]).collect();
+        predicates.sort_unstable();
+        predicates.dedup();
+        Some((resources, predicates))
+    }
+
+    /// The subject, predicate and object of each quad that the commits after generation
+    /// `from`, up to and with `to`, added or removed, sorted and once each, whatever its
+    /// graph: `None` when that is not known (see [`Store::touched_between`]). It tells which
+    /// quads changed where `touched_between` tells only which terms, so that work derived
+    /// from the data can follow a changed quad from the node it hangs off (#508).
+    pub fn changed_between(&self, from: u64, to: u64) -> Option<Vec<[u64; 3]>> {
+        Self::changed_between_inner(&self.inner, from, to)
+    }
+
+    fn changed_between_inner(inner: &Inner, from: u64, to: u64) -> Option<Vec<[u64; 3]>> {
         if to <= from {
             return (to == from).then(Default::default);
         }
         let touched = inner.touched.lock_unpoisoned();
         let mut next = from + 1;
-        let (mut resources, mut predicates) = (Vec::new(), Vec::new());
+        let mut triples = Vec::new();
         for t in touched.iter() {
             if t.generation < next {
                 continue;
@@ -922,14 +943,13 @@ impl Store {
             if t.generation != next {
                 return None;
             }
-            resources.extend_from_slice(&t.resources);
-            predicates.extend_from_slice(&t.predicates);
+            triples.extend_from_slice(&t.triples);
             if next == to {
-                resources.sort_unstable();
-                resources.dedup();
-                predicates.sort_unstable();
-                predicates.dedup();
-                return Some((resources, predicates));
+                if from + 1 < to {
+                    triples.sort_unstable();
+                    triples.dedup();
+                }
+                return Some(triples);
             }
             next += 1;
         }
@@ -2230,6 +2250,28 @@ impl Store {
     /// log, which the next one tries again; with `wait` (a bulk load, which is not in the
     /// log), it waits for the check. Damaged data is never written into a checkpoint.
     fn checkpoint_with(&self, disk: &mut persist::Disk, wait: bool) -> Result<(), StoreError> {
+        self.checkpoint_writing(disk, wait, false)
+    }
+
+    /// Writes a checkpoint whose every file is written anew in the formats of this build
+    /// (#516), waiting for the files of the current one to be checked first. No-op for
+    /// in-memory stores.
+    pub(crate) fn rewrite_checkpoint(&self) -> Result<(), StoreError> {
+        let mut writer = self.inner.writer.lock_unpoisoned();
+        if let Some(disk) = writer.as_mut() {
+            self.checkpoint_writing(disk, true, true)?;
+        }
+        Ok(())
+    }
+
+    /// [`Store::checkpoint_with`]; with `rewrite`, no file of the current checkpoint is
+    /// linked into the new one.
+    fn checkpoint_writing(
+        &self,
+        disk: &mut persist::Disk,
+        wait: bool,
+        rewrite: bool,
+    ) -> Result<(), StoreError> {
         if wait {
             self.wait_verified()?;
         } else if self.verification() == Verification::Checking {
@@ -2244,7 +2286,7 @@ impl Store {
         {
             let dict = self.inner.dict.read_unpoisoned();
             let encode = |o: u32, out: &mut Vec<u8>| self.inner.encode_geometry(&dict, o, out);
-            disk.checkpoint(&dict, &quads, &encode, self.render_wkt())?;
+            disk.checkpoint(&dict, &quads, &encode, self.render_wkt(), rewrite)?;
         }
         // The data just written takes the place of its copies on the heap: mapped, it can
         // stay in the page cache or leave it (#218). The writer lock keeps it unchanged.

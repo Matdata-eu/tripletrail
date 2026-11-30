@@ -43,6 +43,11 @@ approach; to work on an open issue, say so in a comment on it.
 
   After a merge, main runs everything (except for documentation alone).
 
+  The required `test` check is two jobs side by side (#586): `test-main` (format, clippy,
+  `cargo test --all`, conformance, browser, client and Python tests) and `test-oxigraph` (the
+  engine and server tests on Oxigraph's store, `TRIPLETRAIL_STORE=oxigraph`). A small job
+  named `test` passes when both did, so a failure in either blocks the merge.
+
   CodeQL (`.github/workflows/codeql.yml`) scans actions, JavaScript/TypeScript and Python on
   every pull request, and Rust (about 25 minutes) only on main, weekly and by hand.
 
@@ -83,6 +88,12 @@ approach; to work on an open issue, say so in a comment on it.
   routers is not in `routes.rs`, and when a route there is not asked: add the request to
   `compare()` in `tests/leaks.rs`, or, for a route that reads no data, an entry in its
   `EXEMPT` list with the reason.
+- A change to the id executor (`crates/tripletrail/src/id*.rs`, the kernels) passes
+  `cargo test -p tripletrail --test id_executor_diff` (#585): random datasets and queries,
+  each answered by the id executor and by the evaluator alone, before and after random writes,
+  which must agree. A failure names the seed; `ID_DIFF_SEED=n` reruns it alone, and
+  `ID_DIFF_SEEDS=200` runs more seeds than CI's 24. A query shape the executor gains is worth
+  adding to its generator.
 - A test or bench that needs a folder on disk makes it with
   `tripletrail_testdir::tempdir("name")` (crate `tripletrail-testdir`, a dev-dependency), not
   with `std::env::temp_dir().join(...)`: the folder is named `tripletrail-name-<random>` and is
@@ -98,7 +109,13 @@ approach; to work on an open issue, say so in a comment on it.
   tested.
 - A change that removes or changes public API (SPARQL extensions, endpoints, CLI options,
   configuration keys, the store format, client libraries) deprecates it first: see the
-  [compatibility and deprecation policy](docs/compatibility.md).
+  [compatibility and deprecation policy](docs/compatibility.md). The commands and options,
+  HTTP routes and SPARQL extension functions are listed in
+  [`crates/tripletrail-server/api/surface.txt`](crates/tripletrail-server/api/surface.txt),
+  and a test fails when they differ from it. Adding to them only updates the file:
+  `UPDATE_API_SURFACE=1 cargo test -p tripletrail-server --bin tripletrail api_surface`. A
+  line that goes away, by a removal or a rename, also needs its entry in `api/deprecations.txt`
+  with the release that deprecated it.
 - Don't commit data you may not publish, such as data received from a customer under a
   confidentiality agreement.
 
@@ -137,8 +154,11 @@ texts it ships, written by `.github/scripts/third-party-licenses.py` (run it loc
 a CycloneDX 1.5 SBOM each for the binary and the Python package, made by `cargo-cyclonedx` from the
 lock files (`tripletrail-1.2.3.cdx.json`, `tripletrail-python-1.2.3.cdx.json`), and
 the notes are the CHANGELOG section followed by the commits since the last tag, grouped by
-type. Starting the workflow by hand does a dry run that keeps everything as a workflow
-artifact. The tag also starts "Docker image", which publishes the image as `1.2.3`, `1.2` and
+type. Every file of the release gets `<file>.sigstore.json`, a keyless cosign signature by the
+workflow's identity, which the job checks before publishing (a dry run signs too, so its
+branch shows in Sigstore's public log). Starting the workflow by hand does a dry run that keeps
+everything as a workflow artifact. "Docker image" and "Helm chart" sign what they publish the same way, unless the
+repository variable `COSIGN_SIGN` is `false`. The tag also starts "Docker image", which publishes the image as `1.2.3`, `1.2` and
 `latest` (a pre-release tag such as `v0.1.0-rc.3` publishes only `0.1.0-rc.3`, so `latest` stays
 on the last release), and "Helm chart" with "publish" ticked publishes the chart.
 

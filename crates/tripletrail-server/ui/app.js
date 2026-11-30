@@ -243,7 +243,7 @@
     const box = $("#sso-box");
     box.hidden = !sso;
     if (!sso) return;
-    const here = location.pathname + location.search + location.hash;
+    const here = (window.ttPath?.() ?? location.pathname) + location.search + location.hash;
     const who = $("#sso-who"), buttons = $("#sso-buttons");
     if (sso.signedIn) {
       const g = sso.signedIn.groups || [];
@@ -382,7 +382,7 @@
     if (!d.open) d.showModal();
   }
   $("#ds-dialog").addEventListener("close", () => {
-    if (/\/datasets\/./.test(location.pathname)) history.replaceState(null, "", UI + "datasets");
+    if (/\/datasets\/./.test((window.ttPath?.() ?? location.pathname))) history.replaceState(null, "", UI + "datasets");
     current = null;
     if (page === "datasets") renderDatasets();
   });
@@ -862,8 +862,8 @@
   // The page / and /$/ui/ open (--ui-home).
   const HOME = document.documentElement.dataset.uiHome || "datasets";
   function route() {
-    if (HOME !== "datasets" && /^\/\$\/ui\/(index\.html)?$/.test(location.pathname)) history.replaceState(null, "", UI + HOME + location.search + location.hash);
-    const [p = HOME, arg] = location.pathname.slice(UI.length).split("/").filter(Boolean);
+    if (HOME !== "datasets" && /^\/\$\/ui\/(index\.html)?$/.test((window.ttPath?.() ?? location.pathname))) history.replaceState(null, "", UI + HOME + location.search + location.hash);
+    const [p = HOME, arg] = (window.ttPath?.() ?? location.pathname).slice(UI.length).split("/").filter(Boolean);
     const name = arg ? decodeURIComponent(arg) : null;
     page = ["datasets", "query", "map", "search", "explore", "tasks", "server", "workbench", "access", "shapes", "import", "records"].includes(p) ? p : "datasets";
     if (page !== "workbench" && document.body.dataset.page === "workbench" && window.TripleTrailWorkbench) window.TripleTrailWorkbench.leave();
@@ -878,8 +878,8 @@
     }
     // The tab title: the page, then the server's name (--site-name).
     const tab = $$(".tabs a").find((a) => a.dataset.page === page);
-    // Tabs that overflow scroll sideways (#365): the current one is kept in view.
-    requestAnimationFrame(currentTabInView);
+    // Tabs that do not fit are in the More menu (#549): it names the current page when that is one.
+    fitTabs();
     const site = document.documentElement.dataset.siteName || "TripleTrail";
     document.title = tab ? `${tab.textContent.trim()} · ${site}` : site;
     if (page === "datasets") { renderDatasets(); if (name) openDataset(name); }
@@ -906,17 +906,17 @@
     }
     else if (page === "tasks") renderTasks();
     else if (page === "workbench") {
-      const args = location.pathname.slice(UI.length).split("/").filter(Boolean).slice(1);
+      const args = (window.ttPath?.() ?? location.pathname).slice(UI.length).split("/").filter(Boolean).slice(1);
       if (window.TripleTrailWorkbench) window.TripleTrailWorkbench.render(shared, args);
       else $("#page-workbench").replaceChildren(el("p", { class: "error loading" }, "The Workbench could not be loaded."));
     }
     else if (page === "shapes") {
-      const args = location.pathname.slice(UI.length).split("/").filter(Boolean).slice(1);
+      const args = (window.ttPath?.() ?? location.pathname).slice(UI.length).split("/").filter(Boolean).slice(1);
       if (window.TripleTrailShapes) window.TripleTrailShapes.render(shared, args);
       else $("#page-shapes").replaceChildren(el("p", { class: "error loading" }, "The Shapes page could not be loaded."));
     }
     else if (page === "access") {
-      const args = location.pathname.slice(UI.length).split("/").filter(Boolean).slice(1);
+      const args = (window.ttPath?.() ?? location.pathname).slice(UI.length).split("/").filter(Boolean).slice(1);
       if (window.TripleTrailAccess) window.TripleTrailAccess.render(shared, args);
       else $("#page-access").replaceChildren(el("p", { class: "error loading" }, "The access pages could not be loaded."));
     }
@@ -953,37 +953,79 @@
   const preferred = (names) => (DEFAULT_DATASET && names.includes(DEFAULT_DATASET) ? DEFAULT_DATASET : names[0]);
   const shared = { preferred, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q) };
   window.addEventListener("popstate", route);
-  // Tabs that overflow scroll sideways (#365): the current one is kept in view, also when tabs
-  // show or hide (after sign-in, say), fonts load or the window changes size.
-  function currentTabInView() {
-    const tab = document.querySelector('.tabs a[aria-current="page"]');
-    if (!tab) return;
-    const tabs = tab.parentElement, left = tab.offsetLeft - tabs.offsetLeft;
-    if (left < tabs.scrollLeft) tabs.scrollLeft = left;
-    else if (left + tab.offsetWidth > tabs.scrollLeft + tabs.clientWidth) tabs.scrollLeft = left + tab.offsetWidth - tabs.clientWidth + 24;
+  // Tabs that do not fit the top bar go into a More menu at the end of the row (#549), last tab
+  // first, so none runs under the search box. On narrow screens (the CSS puts the tabs on a row of
+  // their own that scrolls) the menu is not used. The fit is checked again when the bar or the row
+  // changes size, tabs show or hide (after sign-in, say) and fonts load.
+  const moreBox = $("#tabs-more"), moreBtn = $("#tabs-more-btn"), moreList = $("#tabs-more-list");
+  const narrow = window.matchMedia("(max-width: 760px)");
+  function closeMore(focus) {
+    if (!moreList || moreList.hidden) return;
+    moreList.hidden = true;
+    moreBtn.setAttribute("aria-expanded", "false");
+    if (focus) moreBtn.focus();
   }
+  function fitTabs() {
+    const nav = document.querySelector(".tabs");
+    if (!nav || !moreBox) return;
+    const tabs = [...nav.querySelectorAll(":scope > a")];
+    for (const a of tabs) a.classList.remove("in-more");
+    moreBox.hidden = true;
+    const shown = tabs.filter((a) => !a.hidden);
+    if (!narrow.matches && nav.scrollWidth > nav.clientWidth + 0.5) {
+      moreBox.hidden = false;
+      for (let i = shown.length - 1; i > 0 && nav.scrollWidth > nav.clientWidth + 0.5; i--) shown[i].classList.add("in-more");
+    }
+    const moved = shown.filter((a) => a.classList.contains("in-more"));
+    if (!moved.length) { moreBox.hidden = true; closeMore(); }
+    const current = moved.find((a) => a.getAttribute("aria-current") === "page");
+    const name = current ? current.textContent.trim() : "More";
+    if (moreBtn.firstElementChild.textContent !== name) moreBtn.firstElementChild.textContent = name;
+    moreBtn.classList.toggle("current", !!current);
+    moreBtn.title = current ? `${name}, and more pages` : "More pages";
+    moreList.replaceChildren(...moved.map((a) => {
+      const copy = a.cloneNode(true);
+      copy.classList.remove("in-more");
+      return copy;
+    }));
+  }
+  moreBtn?.addEventListener("click", () => {
+    if (!moreList.hidden) return closeMore();
+    moreList.hidden = false;
+    moreBtn.setAttribute("aria-expanded", "true");
+  });
+  moreBtn?.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); if (moreList.hidden) moreBtn.click(); moreList.querySelector("a")?.focus(); }
+  });
+  moreList?.addEventListener("keydown", (e) => {
+    const links = [...moreList.querySelectorAll("a")], i = links.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); links[(i + (e.key === "ArrowDown" ? 1 : links.length - 1)) % links.length]?.focus(); }
+  });
+  moreList?.addEventListener("click", (e) => { if (e.target.closest("a")) closeMore(); });
+  document.addEventListener("click", (e) => { if (moreBox && !moreBox.contains(e.target)) closeMore(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && moreList && !moreList.hidden) closeMore(true); });
+  moreBox?.addEventListener("focusout", (e) => { if (e.relatedTarget && !moreBox.contains(e.relatedTarget)) closeMore(); });
+  // The bar's size and the tab row's both count: the search box shows after the page has loaded.
   if (window.ResizeObserver) {
-    const watch = new ResizeObserver(() => currentTabInView());
-    for (const el of document.querySelectorAll(".tabs, .tabs a")) watch.observe(el);
-  }
-  // A mouse wheel over tabs that overflow scrolls them sideways (#365).
-  document.querySelector(".tabs")?.addEventListener("wheel", (e) => {
-    const tabs = e.currentTarget;
-    if (tabs.scrollWidth <= tabs.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-    tabs.scrollLeft += e.deltaY;
-    e.preventDefault();
-  }, { passive: false });
+    const watch = new ResizeObserver(() => fitTabs());
+    for (const e of document.querySelectorAll(".topbar, .topbar .tabs, #top-search")) watch.observe(e);
+  } else window.addEventListener("resize", fitTabs);
+  const tabsNav = document.querySelector(".tabs");
+  if (window.MutationObserver && tabsNav) new MutationObserver(() => fitTabs()).observe(tabsNav, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  narrow.addEventListener?.("change", fitTabs);
+  document.fonts?.ready.then(fitTabs);
   // MatGUI keeps its share links and map position in the URL's hash, so pages are paths.
   function go(path, replace) {
     const url = UI + path;
-    if (url !== location.pathname) history[replace ? "replaceState" : "pushState"](null, "", url);
+    if (url !== (window.ttPath?.() ?? location.pathname)) history[replace ? "replaceState" : "pushState"](null, "", url);
     route();
   }
   document.addEventListener("click", (e) => {
     const a = e.target.closest("a[data-route]");
     if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault();
-    go(a.getAttribute("href").slice(UI.length));
+    const href = a.getAttribute("href");
+    go((window.ttPath?.(href) ?? href).slice(UI.length));
   });
 
   applyTheme();

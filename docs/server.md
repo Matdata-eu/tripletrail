@@ -20,8 +20,8 @@ Open <http://localhost:7878/> for the web UI. Without `--dataset` or `--attach` 
 serves one dataset named `ds`.
 
 The image is published for linux/amd64 and linux/arm64. Each one carries an SBOM and a
-provenance attestation. Images will be signed with cosign, by the workflow that built them,
-once the repository is public; then this checks one:
+provenance attestation, and is signed with cosign, keyless, by the workflow that built it
+(images published before signing began are not). This checks one and reads its SBOM:
 
 ```sh
 cosign verify ghcr.io/matdata-eu/tripletrail:<tag> \
@@ -29,6 +29,11 @@ cosign verify ghcr.io/matdata-eu/tripletrail:<tag> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 docker buildx imagetools inspect ghcr.io/matdata-eu/tripletrail:<tag> --format '{{ json .SBOM }}'
 ```
+
+The Helm chart, `oci://ghcr.io/matdata-eu/charts/tripletrail`, is signed the same way by
+`helm.yml` (`--certificate-identity-regexp
+'^https://github.com/Matdata-eu/tripletrail/.github/workflows/helm.yml@'`), and the release
+binaries by `release.yml` (see [Check a download](guide/01-install.md#check-a-download)).
 
 A version tag (`v1.2.3`) publishes `1.2.3`, `1.2` and `latest`. Another image can copy the
 command out of it: the binary is `/usr/local/bin/tripletrail` (glibc 2.36 or newer), and
@@ -213,22 +218,30 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   until the warm-up has made the new one, and a box is answered from it with `"stale": true`
   (on RINF's eight countries, after a `PUT` of one country's graph: 12 to 37 ms for the
   facets of all 31 collections in a new box, instead of 0.8 to 4 s for the 5 minutes of the
-  warm-up). The warm-up after a write first brings each index up to date from the one before
-  it (#508), before it makes the collections again: it re-reads only the features whose facet
-  or geometry paths reach a subject or object of a quad the writes since added or removed
-  (the store remembers those of its last 64 commits of up to 65,536 quads each), and a
-  computed facet (`tts:select`) only for them when it reads none of the predicates written;
-  a box is answered from the new index without `stale` as soon as it is made. When a warm-up
+  warm-up). Other filters (a facet's value, `q`, several at once) are tested on the data as it
+  is, and the facets they do not narrow are counted over the features they keep in that index
+  (#559), with `"stale": true`: a feature the write added is in `features`, but not yet in
+  those facets' counts. On RINF's eight countries after a `PUT` of one country's graph, the
+  facets of `running-track` filtered by a country take 2.8 s instead of 8.3 s (0.4 s once
+  warm): what is left is the filter's own query on the new data, beside the warm-up. The warm-up after a write first brings each index up to date from the one before
+  it (#508), before it makes the collections again. The store remembers the quads its last
+  64 commits of up to 65,536 quads each added or removed. The warm-up follows each facet's
+  pattern, a computed one (`tts:select`) and its `EXISTS` included, and the geometry's ways
+  from the feature, and re-reads only the features from which the pattern reaches the end
+  of a written quad that hangs off it: for a section of line whose check reads its tracks'
+  speeds, the section of a track whose speed changed. A box is answered from the new index
+  without `stale` as soon as it is made, its values labelled from the data as it is. When a warm-up
   is over, done, failed or out of its time, what is kept of the data before it is dropped
   (#511): a collection it could not count or index is then counted on the data as it is on
   each request (slow, but current), not answered stale until the next write, and the indexes
   of collections the shapes no longer have give their memory back. On RINF's eight
-  countries, after a `PUT` of one country's graph with one triple more, a new box's facets
-  are fresh within 6 s instead of 5 minutes; with 1,000 of its triples removed, within 140 s,
-  as computed facets that read the predicates written are read again whole (74 s for sections
-  of line). An index is made whole instead after a bulk load, a commit of more quads, a
-  write of a blank node or of `rdfs:subClassOf` and the like, or when half of the features
-  changed. Other filtered counts are always counted on the data
+  countries, after a `PUT` of one country's graph with one triple more or with 1,000 of its
+  triples removed, a new box's facets are fresh within 6 s instead of 5 minutes. A facet is
+  read again whole when its pattern cannot be followed: a variable that two ways reach (a
+  cycle, or one bound in two `OPTIONAL`s), a path that repeats (`*`, `+`), a variable
+  predicate, a subquery or `SERVICE`. An index is made whole instead after a bulk load, a
+  commit of more quads, a write of a blank node or of `rdfs:subClassOf` and the like, or when
+  half of the features changed. Other filtered counts are always counted on the data
   as it is.
   `--no-warm-up`
   (`TRIPLETRAIL_NO_WARM_UP`) leaves both to the first query or map request that needs them. A dataset that is not on
@@ -403,7 +416,8 @@ The format goes up only when an older TripleTrail would misread the files or the
 of a newer one.
 
 - **Newer TripleTrail, older store:** it opens as it is. Files of older versions are read, and
-  the next checkpoint writes them in the current version. Nothing to do.
+  a checkpoint writes in the current version the files it changes; the others stay as they
+  are. Nothing to do. `tripletrail store upgrade` rewrites them all (see below).
 - **Older TripleTrail, newer store:** refused before anything is read, replayed or cut, in both
   modes, with `… is in format 2, written by a newer TripleTrail: this one (0.x) reads up to
   format 1. Open it with a newer tripletrail (it was not changed)`. A single store file of a newer
@@ -416,8 +430,25 @@ of a newer one.
   format in `X-TripleTrail-Store-Format`), and shows the same message as its error in
   `/$/replication`, until it is upgraded too. So upgrade the replicas before the leader.
 
-A change of format that needs more than the next checkpoint will come with a migration command
-and its release notes. The steps of an upgrade, and of a rollback from a store backup, are in
+`tripletrail store info --location DIR [--dataset ds] [--json]` (#516) shows a dataset's
+`FORMAT` and this build's, the tag of every file of its current checkpoint (`OXGSDIC7`,
+`OXGSSEG4`, …) with `current`, or `older` when this build reads it but writes a newer version,
+the bytes of its log, and `up to date` or the steps an upgrade would run with the bytes each
+writes. It reads the start of each file and changes nothing.
+`tripletrail store upgrade --location DIR [--dataset ds] [--dry-run]` runs those steps on a
+dataset no server has open: when a file is older, it writes the checkpoint again with every
+file new; then, for a store whose `FORMAT` is behind this build's, one step per format (none
+yet: every store is of format 1). Each step writes the next checkpoint and switches `CURRENT`
+(then `FORMAT`) last, so a crash leaves the dataset as it was before the step, and running the
+command again finishes it. It prints a line as each step starts and ends, and needs room for
+one more checkpoint. `--dry-run` prints the steps and changes nothing. A dataset a server has
+open is refused by both commands (stop the server, or run them on a copy of the folder).
+On a running server, `GET /$/datasets/{name}/upgrade` answers what `store info --json` prints,
+and `POST /$/datasets/{name}/upgrade` runs the rewrite as an `Upgrade` task while the dataset
+stays in use (`?dry=true` answers the plan); a plan with a store format step answers `409`,
+as that step needs the dataset closed. A
+release that raises the store format brings its step to `store upgrade`, with its release
+notes. The steps of an upgrade, and of a rollback from a store backup, are in
 [upgrading and rolling back](guide/13-production.md#upgrading-and-rolling-back); what a release
 may change is in the [compatibility and deprecation policy](compatibility.md).
 
@@ -474,6 +505,8 @@ admin token is accepted there too. Queries need no token.
 | `POST /$/backups/{file}/verify` | check a backup in the background; 202 with a task id, whose `quads` is what the backup holds |
 | `POST /$/digest/{name}` | compute the SHA-256 of the dataset's RDFC-1.0 canonical N-Quads in the background; 202 with a task id, whose `sha256` is the digest once it finishes. Isomorphic datasets (the same up to blank node labels) have the same digest; see [canonicalization](canonicalization.md). It holds the dataset in memory, so one digest or diff runs at a time (409 otherwise). Needs the admin token, or the dataset's admins |
 | `POST /$/diff/{name}?to={other}` | compare two datasets (two releases) in the background; 202 with a task id, whose `diff` holds the digests and sizes of both, and the added and removed quads in all and per graph, predicate and class of the subject, as `tripletrail diff` prints them. Needs the admin token, or admin of both datasets |
+| `GET /$/datasets/{name}/upgrade` | the versions of the dataset's store files against those this build writes, and the steps an upgrade would run: what `tripletrail store info --json` prints (#516). `409` for a dataset in memory or in Oxigraph's store. Needs the admin token, or the dataset's admins |
+| `POST /$/datasets/{name}/upgrade[?dry=true]` | rewrite the files of older versions of the dataset's store in a new checkpoint, in the background, while the dataset keeps answering and taking writes: 202 with a task id, whose `store` is what `store info` says afterwards (#516). `dry=true` answers the plan and changes nothing. A plan with a store format step, or a read-only dataset, answers `409`: run `tripletrail store upgrade` with the server stopped. Needs the admin token, or the dataset's admins |
 | `GET /$/tasks`, `GET /$/tasks/{id}` | background tasks and how they ended |
 | `GET /$/stats`, `GET /$/stats/{name}` | requests (Fuseki's keys), queries, updates, uploads, failures, triples, graphs, size on disk, memory-mapped bytes, last write, last swap |
 
@@ -559,7 +592,9 @@ percent-encoded, so a customised set can override it by IRI) with:
 left out, deactivated shapes (`sh:deactivated true`) left out, a data-quality facet added to
 each node shape for the map when a pack or the own set names a named graph holding a stored
 SHACL validation report with `tts:qualityReport` (key `quality`, a `tts:select` facet: the
-worst `sh:resultSeverity` of the report's results whose `sh:focusNode` is the feature,
+worst `sh:resultSeverity` of the report's results whose `sh:focusNode` is the feature; with
+several `tts:qualityReport` graphs, one per validated graph for instance, of all their results
+(#562),
 `violation`, `warning` or `info`, else `ok`; a shape with a facet of that key keeps its own)
 (#92), the generated node shapes left
 out when a pack or the dataset's own set names the reader with `tts:hidesGenerated` (on a
@@ -818,8 +853,8 @@ curl -X PUT -H "Authorization: Bearer $ADMIN" http://localhost:7878/$/datasets/r
   facet KEY of CLASS (fields …)`, for RINF Atlas to keep. What else TripleTrail has no reader
   for (`atlas:geometry`, the group pickers and listed facets of views, the vehicle
   compatibility rules) is left out and counted on standard error. The same folder gives the
-  same files again. `--hidden-from READER`
-  (repeatable) adds `tts:hiddenFrom` to the node shapes and their property shapes, for a pack
+  same files again, byte for byte (#560): the lists built from several values follow their
+  text, not the order a parse gives them. `--hidden-from READER` (repeatable) adds `tts:hiddenFrom` to the node shapes and their property shapes, for a pack
   with other shapes for that reader (a subclass's shape for that reader inherits none of them), and
   `--prefix` starts each file name.
 
@@ -2549,7 +2584,9 @@ version.
   vectors that `tt:nearest` keeps), `rangeIndexes`, `resultCache`,
   `routingNetworks`, `unionCopies`, `stringRanks` (the order of the IRIs and strings that
   `MIN`, `MAX` and `ORDER BY` read) and `mapCaches` (the map's and the OGC API's collections,
-  tiles, facet counts and labels of the dataset, #392). A memory quota counts all of them;
+  tiles, facet counts and labels of the dataset, #392, and its facet index: each feature's
+  facet values, box and drawn geometry, with the grid that finds them in a window, #573,
+  #598). A memory quota counts all of them;
   over it, the indexes and caches the engine can build again are dropped, the map's caches
   stay. `/$/metrics` has `tripletrail_dataset_requests_running`,
   `tripletrail_dataset_requests_queued`, `tripletrail_dataset_requests_rejected_total`,
@@ -2619,6 +2656,28 @@ whether the server is ready. Kubernetes `httpGet` probes need `scheme: HTTPS`.
 
 Behind a reverse proxy or an Ingress that ends TLS itself, leave these out. A build without
 the default `tls` feature has no TLS support.
+
+### Under a path (`--base-path`)
+
+Behind a reverse proxy that serves the server under a path of another site, such as `/tt/`,
+`--base-path /tt` (`TRIPLETRAIL_BASE_PATH`) tells the server the path (#588). The proxy takes
+the path off before it passes a request on (nginx: `location /tt/ { proxy_pass
+http://127.0.0.1:7878/; }`), so the server's routes stay the same. The server puts the path in
+front of:
+
+- the root paths in the attributes of its HTML pages (`href`, `src`, `action`, `data-…`): the
+  describe pages, the web UI, the REST API and GraphQL pages;
+- a `Location` header that starts at the root, and the root paths a `Link` header names;
+- the URLs in its answers: the OGC API's and the tiles' links and style, the REST API's and
+  search's links, the service description's and VoID's endpoints, RDF4J's repository and
+  transaction URLs.
+
+Each HTML page loads `/$/ui/base.js` first (with the path), which puts the path in front of
+the root paths the web UI's scripts ask for: `fetch`, `XMLHttpRequest`, `EventSource`, the
+address bar, `window.open`, and the `href`, `src` and `action` of the elements they add. IRIs
+keep to the server's own URL: a base IRI for relative IRIs and Linked Data's `--base-iri` are
+not changed. The path is letters, digits and `-_.~`, in segments; `/tt`, `tt` and `/tt/` are
+the same. Without the option, nothing changes.
 
 ### Outbound proxy
 
@@ -2733,6 +2792,10 @@ copies a link that opens the same view: the page's own link, which holds what it
 the Query page MatGUI's tab as `?query=…&tabTitle=…&outputFormat=…` (never its request headers,
 which hold the admin token or a "view as"). Opening such a link adds the query as a tab and
 then takes it out of the address bar.
+
+The top bar has a tab per page. Tabs that don't fit the window go, last first, into a **More**
+menu at the end of the row, whose button carries the current page's name when that page is in
+it (#549). At 760 px wide and less the tabs take a row of their own that scrolls sideways.
 
 - **Datasets**: totals, every dataset and alias with its mode and readiness, and per dataset
   its statistics, back up, snapshot, detach, **Add data** and, for an alias, swap and roll
@@ -3389,12 +3452,24 @@ reader's shapes, and a limited caller sees only what it can read.
   `title`, `class` (IRI), `count` of instances, `geometry`, and `properties`, each with `key`,
   `title`, `path` (SPARQL), `single`, and `kind`: `text`, `number`, `boolean`, `date`,
   `reference` (with the `target` class's id), `iri`, `object` or `geometry`, and `required`
-  (`sh:minCount` 1 or more). When the caller may write the dataset (#82), a class also has
+  (`sh:minCount` 1 or more in a shape that is not generated, #576: the dataset's own shapes or
+  its pack's, which a write is checked against and flagged by; a generated shape's
+  `sh:minCount` asks nothing of a write, so it makes no key required). When the caller may write the dataset (#82), a class also has
   `writable` and `rest`, the REST API's dataset its records are written to, and each property
   `writable` (its path is one predicate or the inverse of one there); `iriTemplate` is the
   class's `tts:iriTemplate`. The **Records** page edits a record through these: `+ New` and
   `Edit` only for a `writable` class, a field for each `writable` key, checked with
-  `?dry=true` on the REST API's writes and saved with `If-Match`.
+  `?dry=true` on the REST API's writes (its `violations` shown as warnings under their fields,
+  a 422's `errors` as errors) and saved with `If-Match`. The `count` is what a
+  search of the class without conditions finds (#577): its instances in the graphs a query
+  reads, the default graph or, with `--union-default-graph`, every graph; so the Records page's
+  list, its grid and the OGC API's `numberMatched` agree. It is counted once per data version,
+  in the background, one class after another and each for at most 60 s; the map's warm-up
+  counts them, and after a write the first request waits up to a second for the new counts. A
+  class not counted yet shows its last count, else the profile's `tts:instances`, which counts
+  every graph; so does a class whose count fails or runs out of time.
+  SHACL's own classes (`sh:NodeShape` and the like) are left out, and the Records page opens
+  on the first class with records.
 - `GET /{ds}/search/results?m=…` runs a search, given as JSON:
   `{"class": "Section", "where": [{"key": "maxSpeed", "op": "gt", "value": 120}], "show": ["lengthKm"]}`.
   At most 20 conditions, all of which must hold, and 20 extra columns. A condition can be
@@ -3624,6 +3699,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   next to the reading of its geometries and properties, within 2 s (or the dataset's
   timeout, if shorter). A count that takes longer is left out of the page, as OGC API
   Features allows.
+- **Paging.** `limit` and `offset` page the items. A filtered page (`bbox`, properties,
+  `datetime`, `area`, `filter`) is in the order of the features' IRIs, so paging with `offset`
+  gives each matching feature once (#592). A page without filters keeps the store's order,
+  which is the same from page to page.
 - **`/{ds}/ogc/api`** is an OpenAPI 3.0 definition with a path per collection, and
   `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
   and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,
@@ -3684,21 +3763,35 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   5.4 MB (RINF Atlas: 3.8 s and 5.4 MB).
 - Collections that read their geometry through the same path are fetched with one query
   (the spatial index is asked once per tile), and those queries run on up to four threads.
-- Tiles are kept in memory, 256 MiB at most over all datasets (oldest out first; a layer tile
-  over 4 MiB is not kept), per store generation and version of the dataset's shapes: the
+- Tiles are kept in memory, 256 MiB at most per dataset (least recently used out first,
+  #595; a layer tile over 4 MiB is not kept), with each gzipped answer as it was sent, so a
+  repeat gzipped request is a lookup too. They are kept per store generation and version of
+  the dataset's shapes: the
   first write or shapes change after a tile was made gives a new one. The collections are
   kept the same way, so a cached tile is a lookup; after a write, the collections made
   before it are used while new ones are made in the background (making them profiles the
   data), so a class a write adds shows up a moment later. Tiles made meanwhile are not kept,
   and the extents follow the collections they were made for. A layer with more than 200,000 features
   in one tile is refused with `413`: zoom in, or set an `tts:minZoom`.
+- A tile answer has a weak `ETag` (#595), made from the data version, the caller's grants,
+  the layer, the tile and every query parameter (in any order), with `Cache-Control: no-cache`.
+  A request whose `If-None-Match` names it gets `304` with no body, before any tile is looked
+  up or drawn, so a browser or a proxy in front revalidates its tiles cheaply. A caller who
+  reads only some graphs or rows gets `private, no-cache` and a tag of the answer's bytes, as
+  the data version would tell it when hidden data changed: its `304` comes after the tiles are
+  taken from the cache, and saves the sending. After a write the tag changes
+  (and while the collections are made again the tiles have none). A restart or a new server
+  version gives new tags too.
+- When several requests ask for the same tile answer at once, one draws it and the others
+  wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
+  `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
 - An empty tile is `200` with an empty body.
 
 `/{ds}/tiles/style.json` is a [MapLibre style](https://maplibre.org/maplibre-style-spec/) of the
 dataset, the one the web UI's Map page draws:
 
-- One vector source, `tripletrail`, of the `all` tiles (fetched up to zoom 18, deeper zooms
-  enlarge those), and the `--map-tiles` base map under it when the server has one, or a plain
+- One vector source, `tripletrail`, of the `all` tiles (fetched up to zoom 16, deeper zooms
+  enlarge those: a unit of a zoom 16 tile is 15 cm or less, half a pixel at zoom 18), and the `--map-tiles` base map under it when the server has one, or a plain
   background.
 - Three layers per collection, `{id}-fill`, `{id}-line` and `{id}-point`, filtered by geometry
   type, in the collection's `tts:color` (generated shapes give each class one; others take the
@@ -3791,9 +3884,15 @@ contain (generated for other plain and language-tagged strings, such as names):
   what the shapes' `tts:labelStrip` matches (#260); `count`), with `more` when it has others. A facet's
   counts are under the filters of the other facets only, so they show what choosing another of
   its values gives. A range facet instead has `range: true` and the `min` and `max` of its
-  values, with `count`, the features that have one, `unit` (the symbol of its property
-  shape's `qudt:hasUnit`, such as `km/h`) and `classes` (its `tts:colorClasses`: `upTo` and
-  `label` each, low to high, the last `upTo` null) when it has them. With `color={key}`
+  values, with `count`, the features that have one, `withValue`, the features that have a
+  number (#590; a feature whose values are no number is in `count` only), `unit` (the symbol
+  of its property shape's `qudt:hasUnit`, such as `km/h`) and `classes` (its
+  `tts:colorClasses`: `upTo` and `label` each, low to high, the last `upTo` null) when it has
+  them, each with its `count`: the features whose highest number is in that class (above the
+  `upTo` before it, up to its own), under the other facets' filters as `min` and `max` are, so
+  that the counts add up to `withValue`. `bins=N` (2 to 50; another value is `400`) gives each
+  range facet without colour classes `N` classes of even width from `min` to `max`, `label`
+  null, counted the same way. With `color={key}`
   (`color.{collection}={key}`) naming a range facet, as the map's *Colour by* sends it, its
   `classes` are those the map colours by (its `tts:colorClasses` when they are 2 to 8, else up
   to 8 of one round width over `min` to `max`) and each has a `count`: the features drawn in
@@ -3813,6 +3912,21 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   comes after the other facets' filters and the check that a feature is drawn, so that it
   (a computed facet's above all) is evaluated only for the features they keep (#256; RINF FR+BE running tracks, 40,143, RINF Atlas's shapes, a country
   and a minimum speed, first request: 1.0 to 1.1 s → 0.1 to 0.45 s).
+- `missing=true` on `/{ds}/tiles/facets` (#591; another value is `400`) adds to each values
+  and range facet `missing`: `count`, the features its own filters keep that have no value of
+  it (in the facet index: none; in a query: none bound by its pattern). `measure=` takes a
+  comma-separated list of measures, today only `length` (another is `400`, naming the valid
+  ones). `measure=length` adds `km`: to each value, to `missing` when asked and to the answer
+  beside `features`, the sum of the geodesic lengths on the WGS 84 ellipsoid of the lines of
+  the features counted (each feature's drawn geometry, #598; points and polygons add 0), as
+  `geof:metricLength` measures them, to the metre. They match PostGIS's
+  `ST_Length(geom::geography)` to 1 mm a km. They come from the collection's facet index, which holds each feature's length from when
+  it is made; a request before the warm-up made it makes it and keeps it. Without one (a
+  geometry outside CRS84, a preview, or after a write until the collections are made again)
+  `km` is `null` and `missing` is counted by a query per facet. Each facet whose own filters
+  differ from the others' reads its features once more (one query). Without `measure` and
+  `missing` the answer is unchanged. Several collections sum each value's `km`, `missing` and the answer's
+  `km` in `shared`, as the counts (`null` when one collection has none).
 - `/{ds}/tiles/iris/{collection}?id=N&id=M` (up to 1,000 `id`s) answers the IRIs of the
   collection's features with those numbers, the ids of a generalised low-zoom tile's features,
   as `{"N": [IRI, …]}`; a number no feature has is left out. Two IRIs of a class of a million
@@ -3836,8 +3950,11 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   (the boxes the warm-up read for the facets, #483, when it read them): the next page then
   looks up only its labels. The lists kept hold at most 2 million features in all; a
   collection that keeps more under its filters is not kept, and is read again for each page. The order stays the same for one version of the data; after a
-  write, pages may shift. The list is read on the data as it is, so it is never stale, even
-  when the facets answer `"stale": true` until the map is warmed again. The same access as
+  write, pages may shift. The kept features are read on the data as it is; after a write and
+  until the map is warmed again, their boxes come from the facet index of the data before it,
+  and only the features added since have their geometries read (#559), so the answer has
+  `"stale": true` (a box filter keeps features by those boxes too), and is not kept. The first
+  page for all of RINF's collections then takes 0.74 s instead of 15.1 s (0.5 s once warm). The same access as
   the facets: a collection the caller cannot see is `404`.
 - `/{ds}/tiles/search?q=…` finds the map's features by name, with the
   [full-text index](full-text-search.md): those with a label holding every word of `q` (the
@@ -3848,16 +3965,24 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   the first search: about 7 s on RINF's eight countries); a search then takes milliseconds. As
   `tt:search`, a caller limited to some graphs or rows searches only what it can read.
 - `color.{collection}={key}` on the `all` tiles (`color={key}` on a collection's own) gives
-  each feature of the collection the value of that values facet as the property `value` (the
-  least as text, when it has several), or of a range facet its highest number, for a map
-  coloured by it. A key that is no values or range facet of the collection is left out, as
-  filters on such keys are.
+  each feature of the collection the value of that values facet as the property `value`, or of
+  a range facet its highest number, for a map coloured by it. A feature with more than one
+  distinct value of a values facet gets `__mixed__` (#589). A key that is no values or range
+  facet of the collection is left out, as filters on such keys are.
+- `prop.{collection}={key}` on the `all` tiles (`prop={key}` on a collection's own), repeatable,
+  gives each feature that facet's value as a property named after the key, by the same rules as
+  `value` (#589), so a map can colour by one facet and draw another, such as a quality halo.
+  Unknown keys are left out as for `color`. The facets' `values` count a `__mixed__` feature
+  under each of its values.
 - Filters are query parameters, `{key}=value` on the facets and on a collection's own tiles,
   and `{collection}.{key}=value` on the `all` tiles. Values of one key are alternatives (up to
   1,000), keys must all hold, and values compare with the property's values as text, as the OGC
   API's property filters. A range takes `{key}.min` and `{key}.max` (either may be left out),
   read as the facet's `sh:datatype` (numbers, or dates and times), and keeps the features with
-  a value within it. A filtered collection's tiles are made and kept apart.
+  a value within it. `{key}.missing=true` (#591; another value is `400`) keeps the features
+  without a value of the facet, on the facets, the tiles and `/{ds}/tiles/features` alike;
+  beside values or a range of the same facet it keeps the features with one of them or with
+  none. A filtered collection's tiles are made and kept apart.
 - `/{ds}/tiles/facets?collection=A&collection=B` counts several collections in one request
   (#92, up to 64): `collections` holds each one's answer, as `/{ds}/tiles/facets/{id}` gives
   it; `features` their sum; `unlocated` the sum of theirs (`null` when every one is `null`);
@@ -3865,13 +3990,14 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   with `collections` naming them. A shared values facet adds up the counts of each value (its
   50 most frequent kept, `more` when any collection had more; then the sums are lower bounds,
   as each collection counts only its own 50 most frequent values), a range takes the lowest
-  `min`, the highest `max` and the sum of `count` (numbers, or dates and times compared as
+  `min`, the highest `max` and the sums of `count` and `withValue` (numbers, or dates and times compared as
   text), and a text facet is listed as such. A facet of different kinds in different
   collections, a range with different units, or with numbers in one and dates in another, is
   not shared. The request has one timeout for all its collections. After a write and before
   the map is warmed again for it, unfiltered counts, and those of a `bbox` alone (#501), are
   those of the data before the write, with `"stale": true` (on the answer, and on each
-  collection's), as the warm-up above says. Filters work as on one collection: a
+  collection's), as the warm-up above says; under other filters, the facets they do not
+  narrow are counted in the facet index of the data before it, marked the same way (#559). Filters work as on one collection: a
   bare `{key}=value` on each collection that has the facet, `{collection}.{key}=value` on that
   one only. A feature of two of the classes is counted in each.
 - Three filters apply to every collection, on the facets and on the tiles alike (#92), with
@@ -3998,7 +4124,8 @@ curl http://localhost:7878/kg/api/openapi.json
   - `DELETE` removes the record's type and its writable keys' values (204).
   - `?dry=true` on any of them (#82) runs every check (the body, `If-Match`, the shape, the
     graphs the caller may write) and writes nothing: 200 with `{"dry": true, "id": …,
-    "created": …}`, and for `DELETE` `referencedBy`, the links to the record that would be
+    "created": …, "violations": […]}` (the record's violations of its shape, which the write
+    would flag, #624), and for `DELETE` `referencedBy`, the links to the record that would be
     left; a refusal is the same as the write's.
 
   A record read alone has an `ETag` (plain JSON a tag of its own), and so has the answer of a write. `PUT`, `PATCH` and
@@ -4009,12 +4136,16 @@ curl http://localhost:7878/kg/api/openapi.json
   keys, `truncated`, and an `id` or `type` that isn't the record's are refused. A record that
   was read, changed and written back with `PUT` stays as it was.
   Before writing, the record as it would be is validated against its node shape in the
-  dataset's [own shapes](#a-datasets-own-shapes), over the data the caller can read, and a
-  record with a violation is refused: 422, `application/problem+json`, with `errors` naming
-  each `key`, `value`, `constraint` (`sh:minCount`), `message` (the shape's `sh:message`, when
-  it has one) and `shape`. The generated shapes describe the data as it is, so they constrain
-  nothing: they only decide how values are read (a text in an `xsd:integer` key is still
-  refused). The record's triples are in the default graph. When the default graph is the
+  dataset's [own shapes](#a-datasets-own-shapes), over the data the caller can read. A record
+  with a violation is written all the same, and flagged (#624): the write's answer has
+  `TripleTrail-Violations` with the number of violations (exposed to other origins by CORS),
+  and a dry run lists them in `violations`, each with its `key`, `value`, `constraint`
+  (`sh:minCount`), `message` (the shape's `sh:message`, when it has one) and `shape`. What
+  cannot be written at all is refused with 422, `application/problem+json`, with `errors` of
+  the same form: an unknown or read-only key, a value that is not of its key's datatype (a
+  text in an `xsd:integer` key), a wrong `id` or `type`. (Refusing a write that breaks the
+  shapes, per dataset or per shape, is #625.) The generated shapes describe the data as it is,
+  so they constrain nothing: they only decide how values are read. The record's triples are in the default graph. When the default graph is the
   union of all graphs, a key's values are removed from every graph that holds them, new values
   go to the graph of the record's type triple, and a new record to the default graph or
   `?graph=`. Removing an embedded blank node removes its triples too, and those of the blank
@@ -4081,14 +4212,17 @@ generated shapes unless the dataset has its own), and writes them with mutations
   `updateStation(id: ID!, record: JSON!)` and `deleteStation(id: ID!)`, which are the REST
   API's `POST`, `PATCH` and `DELETE` of the record: the same keys (a `JSON` object, as the REST
   body: references as IRIs or `{"id": …}`, language maps, embedded objects), the same IRIs for
-  new records, the same check against the dataset's own shapes before anything is written, and
+  new records, the same check against the dataset's own shapes, and
   the same rights, quotas and refusals as a SPARQL update (401 or 403 for the whole request,
   405 on a read-only dataset; row-level rules refuse writes). A mutation is sent with `POST`;
   by `GET` it is a 405. Create and update answer the record as it now is, delete its id. A
-  write the shapes refuse changes nothing and fails with a GraphQL error whose message names
-  each key and problem, with `extensions.violations` (the REST API's `errors`: `key`, `constraint`, `message`,
-  `shape`). Every refused write has the REST API's status in `extensions.status` (422, 409
-  for a new record whose id exists, 403). The fields of one mutation run one after the other, each its own transaction.
+  record that breaks its shape is written all the same (#624): the field answers the record,
+  and a GraphQL error beside it names each key and problem ("The record was written, but does
+  not conform to its shape: …"), with `extensions.violations` (the REST API's `violations`:
+  `key`, `constraint`, `message`, `shape`) and the write's status in `extensions.status` (200, or 201 for a new record). A refused write changes
+  nothing and fails with a GraphQL error of the same form, with the REST API's status in
+  `extensions.status` (422 for a value that cannot be written, 409 for a new record whose id
+  exists, 403). The fields of one mutation run one after the other, each its own transaction.
 - Queries run under the caller's access like SPARQL queries, with the dataset's query timeout
   (`timeout=` too). The schema is kept until the data, the shapes or the caller's view change.
 
@@ -4307,6 +4441,9 @@ node already stored, give it an IRI, or load its triples in one file.
   `--graph IRI` (or `--graph default`) writes one graph, which Turtle, N-Triples and RDF/XML
   need when the dataset has named graphs. Without it they are refused before anything is
   written.
+- `tripletrail store info` and `tripletrail store upgrade` show the versions of a dataset
+  folder's files and bring them to this build's (#516): see
+  [upgrading TripleTrail](#upgrading-tripletrail).
 - `tripletrail disk-usage --location DIR [--dataset ds] [--json]` shows what a dataset
   folder takes (#152): its files by kind, numbered pieces and runs counted under their kind
   (`dict.bin`, `geoms.bin`, `spog.seg`, …), and, read from every key, the dictionary's keys by

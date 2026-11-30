@@ -198,6 +198,9 @@ impl Chapter {
                 cmd.env_remove(name);
             }
         }
+        // `sort` orders by the locale: en_US puts `describe.js` before `describe-map.js`, C after
+        // it. The outputs are written in C order, whatever the machine's locale.
+        cmd.env_remove("LC_ALL").env("LC_COLLATE", "C");
         cmd.arg("-c")
             .arg(format!("set -euo pipefail\n{}", self.with_port(script)))
             .current_dir(&self.dir)

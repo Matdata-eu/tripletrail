@@ -192,6 +192,9 @@ static STRICT_CRS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// Makes the GeoSPARQL functions (`geof:`) on two geometries in different CRSs an error, as
 /// the PostGIS-style ones (`st:`) always are, instead of computing in the first one's CRS
 /// (#525). For the whole process: `tripletrail serve --strict-crs`.
+///
+/// It is one switch for every engine in the process (Python's too): set it once, before the
+/// first query. A per-engine setting is #564.
 pub fn set_strict_crs(strict: bool) {
     STRICT_CRS.store(strict, std::sync::atomic::Ordering::Relaxed);
 }
@@ -759,6 +762,18 @@ fn segment_length(a: Coord<f64>, b: Coord<f64>) -> f64 {
 
 fn ring_length(l: &LineString<f64>) -> f64 {
     l.0.windows(2).map(|w| segment_length(w[0], w[1])).sum()
+}
+
+/// The geodesic length in metres on WGS 84 of the lines of `g` (CRS84), as `geof:metricLength`
+/// measures them; points and polygons add 0. The map's facets measure with it (#591).
+pub fn line_metres(g: &Geometry<f64>) -> f64 {
+    match g {
+        Geometry::Line(l) => segment_length(l.start, l.end),
+        Geometry::LineString(l) => ring_length(l),
+        Geometry::MultiLineString(l) => l.0.iter().map(ring_length).sum(),
+        Geometry::GeometryCollection(c) => c.iter().map(line_metres).sum(),
+        _ => 0.0,
+    }
 }
 
 fn metric_length(g: &Geom) -> f64 {

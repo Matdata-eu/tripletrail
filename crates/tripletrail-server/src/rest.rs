@@ -18,7 +18,9 @@
 pub(crate) mod graphql;
 pub(crate) mod search;
 mod write;
-pub(crate) use write::{Method as WriteMethod, Request as WriteRequest, percent_encode, write};
+pub(crate) use write::{
+    Method as WriteMethod, Request as WriteRequest, flagged_write, percent_encode, write,
+};
 
 use crate::View;
 use crate::admin::Entry;
@@ -103,7 +105,8 @@ struct Field {
     predicate: Option<(NamedNode, bool)>,
     /// `sh:maxCount 1`.
     single: bool,
-    /// `sh:minCount` of 1 or more (#82).
+    /// `sh:minCount` of 1 or more (#82), in a shape that is not generated (#576): a key a
+    /// write that leaves it out is flagged for.
     required: bool,
     datatype: Option<NamedNode>,
     /// Values are IRIs (`sh:nodeKind sh:IRI` or `sh:class`).
@@ -782,9 +785,13 @@ fn fields_of(
             path,
             predicate,
             single: text(p, &sh("maxCount")).is_some_and(|n| n.trim() == "1"),
-            required: text(p, &sh("minCount"))
-                .and_then(|n| n.trim().parse::<u64>().ok())
-                .is_some_and(|n| n >= 1),
+            // Only a shape of the dataset's own (or its pack's): a write is checked against
+            // those, while a generated shape's `sh:minCount` only says that every record has
+            // the key now, and asks nothing of a write (#576).
+            required: !p.to_string().starts_with("<urn:tripletrail:shape:")
+                && text(p, &sh("minCount"))
+                    .and_then(|n| n.trim().parse::<u64>().ok())
+                    .is_some_and(|n| n >= 1),
             datatype: named("datatype"),
             iri,
             class,
@@ -1610,7 +1617,9 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
         let record_ref = json!({ "$ref": format!("#/components/schemas/{name}") });
         let body = json!({ "required": true, "content": { JSON: { "schema": record_ref }, JSON_LD: { "schema": record_ref } } });
         let written = json!({ JSON_LD: { "schema": record_ref } });
-        let problem = json!({ "description": "The record does not conform to its shape, or a key cannot be written", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
+        let problem = json!({ "description": "A key cannot be written: unknown, read-only, or a value that is not of its datatype", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
+        // A record that breaks its shapes is written all the same, and flagged.
+        let flagged = json!({ "TripleTrail-Violations": { "description": "How many violations of the dataset's own shapes the record as written has (a dry run lists them in violations)", "schema": { "type": "integer" } } });
         paths.insert(
             format!("/v1/{}", set.slug),
             json!({
@@ -1629,7 +1638,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
                     "parameters": [ param("graph", "query", json!({ "type": "string", "format": "uri" }), "The named graph to write it to, when the default graph is the union of all graphs") ],
                     "requestBody": body,
                     "responses": {
-                        "201": { "description": "The record as written", "content": written },
+                        "201": { "description": "The record as written", "content": written, "headers": flagged },
                         "409": error,
                         "422": problem,
                     },
@@ -1659,8 +1668,8 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
                 "parameters": [ param("id", "path", json!({ "type": "string" }), "The record's IRI, percent-encoded"), if_match.clone() ],
                 "requestBody": body,
                 "responses": {
-                    "200": { "description": "The record as written", "content": written },
-                    "201": { "description": "The record, made", "content": written },
+                    "200": { "description": "The record as written", "content": written, "headers": flagged },
+                    "201": { "description": "The record, made", "content": written, "headers": flagged },
                     "412": error,
                     "422": problem,
                 },
@@ -1671,7 +1680,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
                 "parameters": [ param("id", "path", json!({ "type": "string" }), "The record's IRI, percent-encoded"), if_match.clone() ],
                 "requestBody": { "required": true, "content": { "application/merge-patch+json": { "schema": { "type": "object" } }, JSON: { "schema": { "type": "object" } } } },
                 "responses": {
-                    "200": { "description": "The record as written", "content": written },
+                    "200": { "description": "The record as written", "content": written, "headers": flagged },
                     "404": error,
                     "412": error,
                     "422": problem,
@@ -1689,7 +1698,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
         "Problem".into(),
         json!({
             "type": "object",
-            "description": "Why a write was refused (RFC 9457)",
+            "description": "Why a write was refused (RFC 9457); a dry run's violations are items of errors",
             "properties": {
                 "title": { "type": "string" },
                 "status": { "type": "integer" },

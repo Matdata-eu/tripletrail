@@ -654,7 +654,7 @@ window.TripleTrailExplore = (function () {
     updateMap();
   }
   async function startMap(box) {
-    const VENDOR = "/$/ui/vendor/maplibre/";
+    const VENDOR = (window.TT_BASE || "") + "/$/ui/vendor/maplibre/";
     if (!document.querySelector('link[href="' + VENDOR + 'maplibre-gl.css"]')) {
       document.head.append(Object.assign(document.createElement("link"), { rel: "stylesheet", href: VENDOR + "maplibre-gl.css" }));
     }

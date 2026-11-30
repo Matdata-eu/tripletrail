@@ -37,6 +37,11 @@ A store has three levels, and each protects its readers in its own way.
    from the dictionary and the segments when the file is missing. This is the room a 1.x has
    to add a saved index or table without a break.
 
+`tripletrail store info` shows the tag of every file of a dataset's current checkpoint against
+the tags this build writes (the "written now" column below), and `tripletrail store upgrade`
+rewrites the older ones, and raises `FORMAT` a step at a time, offline (#516). A checkpoint links
+the files it does not change, so without it a file of an older version can stay in a store.
+
 Inside a file there is no room to grow. A file's header gives the size of each part, and the
 parts must add up to the file's length. An extra section at the end reads as damage. New data
 therefore goes into a new file (level 3) or a new version of the file (level 2), never into
@@ -52,7 +57,7 @@ spare bytes of an old version.
 | `TIMELINE` | 32 hex digits, the store's timeline id | `timeline`, `timeline_of` | none needed | final |
 | `RETIRED` | lines `generation length`, the last 64 retired logs | `record_retired`, `retired_len` | lines it cannot read are skipped | final |
 | `render-wkt` | empty marker: WKT literals kept in binary form (`--render-wkt`) | `mark_render_wkt`, `render_wkt` | none needed | final |
-| `wal-n.log` | text: `+ <quad> .` and `- <quad> .` in N-Quads, `C [millis]` ending a transaction, `L [millis]` for a bulk load that bypassed the log | `Disk::append`, `scan_log_bytes` | **none**: any other first byte reads as damage | **changes before 1.0 in #513** (a line kind older builds skip) |
+| `wal-n.log` | text: `+ <quad> .` and `- <quad> .` in N-Quads, `C [millis]` ending a transaction, `L [millis]` for a bulk load that bypassed the log, `X name payload` for information a reader may go without | `Disk::append`, `scan_log_bytes` (a follower's `scan_log` too) | `X` lines, inside or between transactions, which every reader skips (#513); any other first byte reads as damage, so a line a reader must not miss still needs a new log version | final |
 | `checkpoint-n/` | the checkpoint, below | | new files | as below |
 | `runs/` | scratch segments of a bulk load, emptied when a load starts (`Spill`) | | | not a format |
 | `stale-…` | an old checkpoint being deleted | `remove_stale` | | not a format |
@@ -67,7 +72,7 @@ spare bytes of an old version.
 |---|---|---|---|---|
 | `checksums` | text lines `name length crc32-hex`, written last | `write_checkpoint_files`, `read_sums` | new file names (level 3); a fourth field on a line reads as damage | final |
 | `compact-keys` | empty marker: the dictionary may hold compact keys (#370) | `write_checkpoint_files`, `has_compact_keys` | none needed | final |
-| `dict.bin`, `dict-1.bin`, … | `OXGSDIC3`, `OXGSDIC5`, `OXGSDIC6` or `OXGSDIC7`, by what the piece may hold (`dict_magic`); also reads `OXGSDIC1`, `2` and `4` | `write_dict`, `write_dict_compact`; `read_parts` | a new version, refused by older builds (level 2) | **changes before 1.0 in #456** (CRS tags in compact WKT keys) and **#514** (term id kinds) |
+| `dict.bin`, `dict-1.bin`, … | `OXGSDIC3`, `OXGSDIC5`, `OXGSDIC6` or `OXGSDIC7`, by what the piece may hold (`dict_magic`); also reads `OXGSDIC1`, `2` and `4` | `write_dict`, `write_dict_compact`; `read_parts` | a new version, refused by older builds (level 2) | **changes before 1.0 in #456** (CRS tags in compact WKT keys); term id kinds below |
 | `namespaces.bin` | `OXGSNSP1` | `write_namespaces`, `read_namespaces` | a new version (level 2) | final |
 | `dict.idx`, `dict-1.idx`, … | `OXGSDIX1`, with the hash function's check in its header | `write_index`, `read_index` | a cache: built again on the heap when it is missing, damaged or for another hash | cache |
 | `geoms.bin`, `geoms-1.bin`, … | `OXGSGEO3` (boxes of geometries over 64 bytes); also reads `OXGSGEO1` and `2` | `write_geoms`, `read_geometries` | an older build ignores a newer version and parses the geometries from the keys again | **changes before 1.0 in #456** (boxes for tagged CRSs) and possibly **#494** (diagonal boxes) |
@@ -81,12 +86,15 @@ spare bytes of an old version.
 The files above hold two encodings, and these are fixed with the files that hold them.
 
 - **Term ids** (`crates/tripletrail-store/src/id.rs`) have 64 bits: a 4-bit kind and a 60-bit
-  payload. Of the 16 kinds, 13 are stored: default graph, IRI, blank node, string, language
-  string, typed, geometry, and the inline integer, boolean, triple, double, decimal and
-  date-time. The other three (ephemeral, row, column) live only inside a query, beside the
-  stored ids. **All 16 values are taken.** A later inline type, such as `xsd:time`, `xsd:gYear`
-  or a period, has no kind to go in, even as an opt-in feature that older builds refuse. #514
-  frees one value before 1.0, as an escape to more kinds.
+  payload. Of the 16 kind values, 13 are stored: default graph (0), IRI (1), blank node (2),
+  string (3), language string (4), typed (5), geometry (6), and the inline integer (7),
+  boolean (8), triple (10), double (13), decimal (14) and date-time (15). Two live only inside
+  a query, beside the stored ids: ephemeral (9), and the rows and columns of a query's result
+  tables (11, told apart by the payload's lowest bit, #514). **Value 12 is free**, kept as the
+  escape to more kinds (#514): a later inline type, such as `xsd:time`, `xsd:gYear` or a
+  period, takes value 12 and names its sub-kind in the next bits of the payload, behind new
+  dictionary and segment versions that older builds refuse (level 2). No stored kind changed
+  value, so stores written before read unchanged. The values are final for 1.x.
 - **Geometry records** (`crates/tripletrail-store/src/geobin.rs`) start with a CRS tag (`0`
   CRS84, `1` EPSG:4326, `2` another IRI in full; the top bit `0x80` marks a packed record),
   then a geometry type (`1` point to `10` triangle). They sit in compact WKT keys and in
