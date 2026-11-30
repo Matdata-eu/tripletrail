@@ -413,7 +413,8 @@ The format goes up only when an older TripleTrail would misread the files or the
 of a newer one.
 
 - **Newer TripleTrail, older store:** it opens as it is. Files of older versions are read, and
-  the next checkpoint writes them in the current version. Nothing to do.
+  a checkpoint writes in the current version the files it changes; the others stay as they
+  are. Nothing to do. `tripletrail store upgrade` rewrites them all (see below).
 - **Older TripleTrail, newer store:** refused before anything is read, replayed or cut, in both
   modes, with `… is in format 2, written by a newer TripleTrail: this one (0.x) reads up to
   format 1. Open it with a newer tripletrail (it was not changed)`. A single store file of a newer
@@ -426,8 +427,21 @@ of a newer one.
   format in `X-TripleTrail-Store-Format`), and shows the same message as its error in
   `/$/replication`, until it is upgraded too. So upgrade the replicas before the leader.
 
-A change of format that needs more than the next checkpoint will come with a migration command
-and its release notes. The steps of an upgrade, and of a rollback from a store backup, are in
+`tripletrail store info --location DIR [--dataset ds] [--json]` (#516) shows a dataset's
+`FORMAT` and this build's, the tag of every file of its current checkpoint (`OXGSDIC7`,
+`OXGSSEG4`, …) with `current`, or `older` when this build reads it but writes a newer version,
+the bytes of its log, and `up to date` or the steps an upgrade would run with the bytes each
+writes. It reads the start of each file and changes nothing.
+`tripletrail store upgrade --location DIR [--dataset ds] [--dry-run]` runs those steps on a
+dataset no server has open: when a file is older, it writes the checkpoint again with every
+file new; then, for a store whose `FORMAT` is behind this build's, one step per format (none
+yet: every store is of format 1). Each step writes the next checkpoint and switches `CURRENT`
+(then `FORMAT`) last, so a crash leaves the dataset as it was before the step, and running the
+command again finishes it. It prints a line as each step starts and ends, and needs room for
+one more checkpoint. `--dry-run` prints the steps and changes nothing. A dataset a server has
+open is refused by both commands (stop the server, or run them on a copy of the folder). A
+release that raises the store format brings its step to `store upgrade`, with its release
+notes. The steps of an upgrade, and of a rollback from a store backup, are in
 [upgrading and rolling back](guide/13-production.md#upgrading-and-rolling-back); what a release
 may change is in the [compatibility and deprecation policy](compatibility.md).
 
@@ -4418,6 +4432,9 @@ node already stored, give it an IRI, or load its triples in one file.
   `--graph IRI` (or `--graph default`) writes one graph, which Turtle, N-Triples and RDF/XML
   need when the dataset has named graphs. Without it they are refused before anything is
   written.
+- `tripletrail store info` and `tripletrail store upgrade` show the versions of a dataset
+  folder's files and bring them to this build's (#516): see
+  [upgrading TripleTrail](#upgrading-tripletrail).
 - `tripletrail disk-usage --location DIR [--dataset ds] [--json]` shows what a dataset
   folder takes (#152): its files by kind, numbered pieces and runs counted under their kind
   (`dict.bin`, `geoms.bin`, `spog.seg`, …), and, read from every key, the dictionary's keys by

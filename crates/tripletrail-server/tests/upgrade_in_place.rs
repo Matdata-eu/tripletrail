@@ -270,3 +270,134 @@ fn a_newer_format_is_refused_as_newer_not_as_corrupt() {
         "99\n"
     );
 }
+
+/// `tripletrail store …` on the dataset `kg` at `location`: its exit status and output.
+fn store_command(args: &[&str], location: &Path) -> (bool, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+        .env_remove("TRIPLETRAIL_STORE")
+        .arg("store")
+        .args(args)
+        .args(["--dataset", "kg", "--location"])
+        .arg(location)
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// `store info --json` of the dataset `kg` at `location`.
+fn store_info(location: &Path) -> serde_json::Value {
+    let (ok, out, err) = store_command(&["info", "--json"], location);
+    assert!(ok, "{err}");
+    serde_json::from_str(&out).unwrap()
+}
+
+/// `store info` and `store upgrade` (#516) on each release's dataset: every file's version,
+/// then a rewrite of the checkpoint (forced by a file marked as an older version) that leaves
+/// no older file and the same answers, in a dataset that opens to write and to read.
+#[test]
+fn every_release_is_upgraded_in_place_with_the_same_answers() {
+    for (version, fixture) in fixtures() {
+        let dir = tripletrail_testdir::tempdir("store-upgrade");
+        copy(&fixture.join("data"), &dir);
+        let info = store_info(&dir);
+        let files = info["files"].as_array().unwrap();
+        assert!(
+            files
+                .iter()
+                .any(|f| f["name"] == "dict.bin"
+                    && f["tag"].as_str().unwrap().starts_with("OXGSDIC")),
+            "{version}: {info}"
+        );
+        // Every file of a release so far is in a version this build writes.
+        assert_eq!(info["upToDate"], true, "{version}: {info}");
+        assert!(
+            files.iter().all(|f| f["version"] != "older"),
+            "{version}: {info}"
+        );
+        let (ok, out, err) = store_command(&["upgrade"], &dir);
+        assert!(
+            ok && out.contains("up to date: nothing to do"),
+            "{out}{err}"
+        );
+
+        // stats.bin of version 1, which this build reads (and counts again).
+        let generation = info["checkpoint"].as_u64().unwrap();
+        let stats = dir.join(format!("kg/checkpoint-{generation}/stats.bin"));
+        let mut bytes = std::fs::read(&stats).unwrap();
+        bytes[..8].copy_from_slice(b"OXGSSTA1");
+        std::fs::write(&stats, bytes).unwrap();
+        let info = store_info(&dir);
+        assert_eq!(info["upToDate"], false, "{version}: {info}");
+        let (ok, out, _) = store_command(&["upgrade", "--dry-run"], &dir);
+        assert!(ok && out.contains("stats.bin is OXGSSTA1"), "{out}");
+        assert_eq!(store_info(&dir)["checkpoint"], generation);
+
+        let (ok, out, err) = store_command(&["upgrade"], &dir);
+        assert!(ok, "{version}: {err}");
+        assert!(out.contains("up to date"), "{version}: {out}");
+        assert!(
+            err.contains("upgrade: rewrite checkpoint"),
+            "{version}: {err}"
+        );
+        let info = store_info(&dir);
+        assert_eq!(info["upToDate"], true, "{version}: {info}");
+        assert_eq!(info["checkpoint"], generation + 1, "{version}: {info}");
+        assert!(
+            info["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["version"] != "older"),
+            "{version}: {info}"
+        );
+        // One checkpoint left: the store and the new one.
+        let checkpoints = std::fs::read_dir(dir.join("kg"))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("checkpoint-"))
+            .count();
+        assert_eq!(checkpoints, 1, "{version}");
+
+        // Read-only, then to write: the same answers, and a write.
+        let out = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .env_remove("TRIPLETRAIL_STORE")
+            .args([
+                "query",
+                "--dataset",
+                "kg",
+                "--query",
+                COUNT_S0,
+                "--location",
+            ])
+            .arg(&*dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let served = Served::start(&dir, &version);
+        same_answers(&version, &fixture, &served);
+        served.update(
+            "INSERT DATA { <http://example.org/up/new> <http://www.w3.org/2000/01/rdf-schema#label> \"Added after the upgrade\" }",
+        );
+        assert_eq!(served.csv(COUNT_NEW), "n\n1\n");
+        served.stop();
+    }
+}
+
+#[test]
+fn store_upgrade_refuses_a_dataset_a_server_has_open() {
+    let (version, fixture) = fixtures().pop().unwrap();
+    let dir = tripletrail_testdir::tempdir("store-upgrade-open");
+    copy(&fixture.join("data"), &dir);
+    let served = Served::start(&dir, &version);
+    let (ok, _, err) = store_command(&["upgrade"], &dir);
+    assert!(!ok && err.contains("open in a server"), "{err}");
+    served.stop();
+}
