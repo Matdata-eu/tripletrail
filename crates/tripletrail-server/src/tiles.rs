@@ -17,7 +17,7 @@ use tripletrail::geo::parse_wkt_literal;
 use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
 use tripletrail::shapes::Reader;
 
-mod features;
+pub(crate) mod features;
 
 const GEOF: &str = "http://www.opengis.net/def/function/geosparql/";
 const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
@@ -42,7 +42,7 @@ const CROWDED: usize = 1000;
 const MAX_ZOOM: u32 = 24;
 /// Features in one layer of one tile; past it the tile is refused, so a client zooms in.
 const MAX_FEATURES: usize = 200_000;
-/// Bytes of tiles kept in the cache, over all datasets; the least recently used go first.
+/// Bytes of tiles kept in the cache of a dataset; the least recently used go first.
 const CACHE_BYTES: usize = 256 << 20;
 /// A layer tile larger than this is made again on every request rather than kept.
 const CACHE_TILE_BYTES: usize = 4 << 20;
@@ -51,8 +51,47 @@ pub(crate) const MEDIA_TYPE: &str = "application/vnd.mapbox-vector-tile";
 /// Dataset id, data version (store generation, shapes version), layer, z, x, y.
 /// Dataset, grants' fingerprint (#203), data version, collection, z, x, y.
 type Key = (u64, Option<u64>, (u64, Option<u64>), String, u32, u32, u32);
-static CACHE: LazyLock<Mutex<TileCache>> =
-    LazyLock::new(|| Mutex::new(TileCache::new(CACHE_BYTES, CACHE_TILE_BYTES)));
+
+/// The map's caches of one dataset in this module (#584), held by its [`crate::map_state::MapState`]
+/// and dropped with it: what was a process-wide static keyed by dataset each.
+pub(crate) struct TileCaches {
+    /// Layer tiles and gzipped answers.
+    cache: Mutex<TileCache>,
+    /// Previews of proposed shapes (`POST /{ds}/tiles/preview`).
+    previews: Mutex<Previews>,
+    /// Whether the map is being warmed again after a write, by [`warm_in_background`] or by
+    /// the server's map watch ([`crate::Handle::rewarm_map`]).
+    warming: Arc<std::sync::atomic::AtomicBool>,
+    /// The labels of facet values (#260).
+    labelled: Mutex<Labelled>,
+    /// The unfiltered facets of each collection with `measure=` (#591).
+    measured: Mutex<HashMap<UnfilteredKey, serde_json::Value>>,
+    /// The unfiltered facet counts of each collection, for the data version they were counted on.
+    unfiltered: Mutex<HashMap<UnfilteredKey, serde_json::Value>>,
+    /// The last unfiltered facet counts of each collection and the data version they were
+    /// counted on, answered (marked stale) after a write until the map is warmed again (#438).
+    previous: Mutex<HashMap<PreviousKey, (crate::ogc::DataVersion, serde_json::Value)>>,
+    /// Computed facets that failed, for the data version they failed on.
+    failed: Mutex<HashMap<FailedKey, HttpError>>,
+    /// Instances of classes (#558).
+    class_sizes: Mutex<ClassSizes>,
+}
+
+impl Default for TileCaches {
+    fn default() -> Self {
+        Self {
+            cache: Mutex::new(TileCache::new(CACHE_BYTES, CACHE_TILE_BYTES)),
+            previews: Mutex::default(),
+            warming: Arc::default(),
+            labelled: Mutex::default(),
+            measured: Mutex::default(),
+            unfiltered: Mutex::default(),
+            previous: Mutex::default(),
+            failed: Mutex::default(),
+            class_sizes: Mutex::default(),
+        }
+    }
+}
 
 /// Layer tiles and gzipped answers, capped in bytes, evicted least recently used first (#595).
 struct TileCache {
@@ -122,40 +161,50 @@ impl TileCache {
     }
 }
 
-/// The bytes the map's caches of the dataset `id` hold (#392): its kept tiles, its collections'
-/// unfiltered facet counts, and the labels of their values.
-pub(crate) fn cache_bytes(id: u64) -> usize {
-    let tiles: usize = CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .tiles
-        .iter()
-        .filter(|(k, _)| k.0 == id)
-        .map(|(k, (t, _))| cost(k, t))
-        .sum();
-    let unfiltered: usize = UNFILTERED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(k, _)| k.0 == id)
-        .map(|(k, v)| KEY_BYTES + k.3.capacity() + crate::memory::json_bytes(v))
-        .sum();
-    // A label: its IRI, its text and a map entry of both.
-    const LABEL: usize = 2 * size_of::<String>() + size_of::<Option<String>>() + 16;
-    let labels: usize = LABELLED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(k, _)| k.0 == id)
-        .map(|(k, m)| {
-            KEY_BYTES
-                + k.3.capacity()
-                + m.iter()
-                    .map(|(iri, l)| LABEL + iri.capacity() + l.as_ref().map_or(0, String::capacity))
-                    .sum::<usize>()
-        })
-        .sum();
-    tiles + unfiltered + labels + features::bytes(id) + crate::facet_index::bytes(id)
+impl TileCaches {
+    /// The bytes these caches hold (#392): the kept tiles, the collections' unfiltered facet
+    /// counts, with and without `measure=` (#627), and the labels of their values.
+    pub(crate) fn bytes(&self) -> usize {
+        let tiles: usize = lock(&self.cache)
+            .tiles
+            .iter()
+            .map(|(k, (t, _))| cost(k, t))
+            .sum();
+        let counts = |m: &HashMap<UnfilteredKey, serde_json::Value>| -> usize {
+            m.iter()
+                .map(|(k, v)| KEY_BYTES + k.3.capacity() + crate::memory::json_bytes(v))
+                .sum()
+        };
+        let unfiltered = counts(&lock(&self.unfiltered)) + counts(&lock(&self.measured));
+        // A label: its IRI, its text and a map entry of both.
+        const LABEL: usize = 2 * size_of::<String>() + size_of::<Option<String>>() + 16;
+        let labels: usize = lock(&self.labelled)
+            .iter()
+            .map(|(k, m)| {
+                KEY_BYTES
+                    + k.3.capacity()
+                    + m.iter()
+                        .map(|(iri, l)| {
+                            LABEL + iri.capacity() + l.as_ref().map_or(0, String::capacity)
+                        })
+                        .sum::<usize>()
+            })
+            .sum();
+        tiles + unfiltered + labels
+    }
+
+    /// Drops the unfiltered counts kept for data versions before `than` (an older store
+    /// generation, or the same with other shapes), which `previous` answers stale after a
+    /// write: once the warm-up for `than` is over, a collection it could not count is counted
+    /// on request (#511).
+    pub(crate) fn forget_older(&self, than: crate::ogc::DataVersion) {
+        lock(&self.previous).retain(|_, (v, _)| !older(*v, than));
+    }
+}
+
+/// `m` locked, also when a thread panicked while holding it.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Bytes a kept tile is counted for besides its own and its layer name's: the rest of its key
@@ -186,8 +235,6 @@ struct Preview {
 
 /// The previews made, oldest first, by id.
 type Previews = VecDeque<(String, Arc<Preview>)>;
-
-static PREVIEWS: LazyLock<Mutex<Previews>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 
 /// `POST /{ds}/tiles/preview`: keeps proposed shape files for an hour, so that the map can be
 /// drawn with them in place of the dataset's own shapes (`/{ds}/tiles/preview/{id}/…`), and
@@ -245,7 +292,12 @@ pub(crate) fn make_preview(
         seen: Mutex::new(HashMap::from([(view.fingerprint(), collections)])),
     };
     {
-        let mut kept = PREVIEWS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = entry
+            .map
+            .tiles
+            .previews
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         kept.retain(|(_, p)| p.made.elapsed() < PREVIEW_LIFE);
         while kept.len() >= MAX_PREVIEWS {
             kept.pop_front();
@@ -268,7 +320,10 @@ fn preview(
     id: &str,
     view: &View,
 ) -> Result<Arc<Vec<Collection>>, HttpError> {
-    let found = PREVIEWS
+    let found = entry
+        .map
+        .tiles
+        .previews
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
@@ -298,7 +353,10 @@ pub(crate) fn preview_files(
     entry: &Entry,
     id: &str,
 ) -> Result<Vec<tripletrail::shapes::SetFile>, HttpError> {
-    PREVIEWS
+    entry
+        .map
+        .tiles
+        .previews
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
@@ -352,8 +410,7 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
         ));
     };
     let warmed = warm_caches(state, entry, within);
-    crate::facet_index::forget_older(entry.id, started);
-    forget_older_counts(entry.id, started);
+    entry.map.on_new_version(started);
     warmed
 }
 
@@ -579,42 +636,38 @@ fn update_indexes(
     updated
 }
 
-/// The datasets whose map is being warmed again after a write, by [`warm_in_background`] or
-/// by the server's map watch ([`crate::Handle::rewarm_map`]).
-static WARMING: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
-
 /// The right to warm the map of one dataset again, held while it is warmed: two warm-ups of
 /// the same data at once count everything twice and slow each other and the requests down,
 /// and their computed facets then fail on their time limit (#476).
-pub(crate) struct WarmSlot(u64);
+pub(crate) struct WarmSlot(Arc<std::sync::atomic::AtomicBool>);
 
 impl Drop for WarmSlot {
     // Done, failed or panicked, the warm-up is over: a dataset left behind would never be
     // warmed this way again.
     fn drop(&mut self) {
-        if let Some(w) = WARMING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            w.remove(&self.0);
-        }
+        self.0.store(false, std::sync::atomic::Ordering::Release);
     }
 }
 
-/// The [`WarmSlot`] of the dataset `id`, or `None` while another warm-up of it runs.
-pub(crate) fn warm_slot(id: u64) -> Option<WarmSlot> {
-    let taken = WARMING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(HashSet::new)
-        .insert(id);
-    // Made only once taken, and after the lock is let go: a slot dropped under it (refused)
-    // would wait for that lock for ever, and give back the slot of the warm-up that holds it.
-    taken.then(|| WarmSlot(id))
+/// The [`WarmSlot`] of the dataset of `entry`, or `None` while another warm-up of it runs.
+pub(crate) fn warm_slot(entry: &Entry) -> Option<WarmSlot> {
+    let warming = &entry.map.tiles.warming;
+    let taken = warming
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_ok();
+    taken.then(|| WarmSlot(Arc::clone(warming)))
 }
 
 /// Warms the map of `entry` again in a thread of its own, unless a warm-up of it runs already
 /// (#438): called when a request was answered stale counts, so that the next request after the
 /// warm-up is answered the counts of the data as it is now.
 fn warm_in_background(state: &Arc<State>, entry: &Arc<Entry>) {
-    let Some(slot) = warm_slot(entry.id) else {
+    let Some(slot) = warm_slot(entry) else {
         return;
     };
     let (state, entry) = (Arc::clone(state), Arc::clone(entry));
@@ -971,7 +1024,15 @@ pub(crate) fn route(
         answer_key
             .as_ref()
             .filter(|_| gzip && tag.is_some())
-            .and_then(|k| CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(k))
+            .and_then(|k| {
+                entry
+                    .map
+                    .tiles
+                    .cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(k)
+            })
     };
     let reply_gzipped = |zipped: Arc<Vec<u8>>, headers: Vec<(&'static str, String)>| {
         let mut reply = Reply::bytes(200, MEDIA_TYPE, zipped.as_ref().clone());
@@ -1017,7 +1078,12 @@ pub(crate) fn route(
     };
     let mut tiles: HashMap<&str, Arc<Vec<u8>>> = HashMap::new();
     {
-        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = entry
+            .map
+            .tiles
+            .cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         for c in &shown {
             if let Some(tile) = key(c).and_then(|k| cache.get(&k)) {
                 tiles.insert(&c.id, tile);
@@ -1106,7 +1172,10 @@ pub(crate) fn route(
         if let Some(collection) = missing.iter().find(|c| c.id == id)
             && let Some(key) = key(collection)
         {
-            CACHE
+            entry
+                .map
+                .tiles
+                .cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(key, Arc::clone(&tile));
@@ -1129,9 +1198,15 @@ pub(crate) fn route(
         }
         // The same key holds the same bytes: their gzipped copy may be kept already.
         if gzip
-            && let Some(zipped) = answer_key
-                .as_ref()
-                .and_then(|k| CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(k))
+            && let Some(zipped) = answer_key.as_ref().and_then(|k| {
+                entry
+                    .map
+                    .tiles
+                    .cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(k)
+            })
         {
             return Ok(reply_gzipped(zipped, headers));
         }
@@ -1139,7 +1214,10 @@ pub(crate) fn route(
     if gzip && let Some(zipped) = crate::gzip(&body) {
         let zipped = Arc::new(zipped);
         if let Some(key) = answer_key {
-            CACHE
+            entry
+                .map
+                .tiles
+                .cache
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(key, Arc::clone(&zipped));
@@ -1318,7 +1396,6 @@ type LabelledKey = (u64, Option<u64>, crate::ogc::DataVersion, String);
 /// The labels of facet values found for a data version and language (#260): `None` for a
 /// value without one.
 type Labelled = HashMap<LabelledKey, HashMap<String, Option<String>>>;
-static LABELLED: LazyLock<Mutex<Labelled>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// How well a label in `lang` suits a reader of `wanted` (lower is better, #260): the
 /// reader's language, then its primary language (`en` for `en-GB`, either way round), then
@@ -1396,7 +1473,12 @@ pub(crate) fn labels_of(
     let key = version.map(|v| (entry.id, view.fingerprint(), v, lang.to_owned()));
     let mut labels: HashMap<String, String> = HashMap::new();
     if let Some(key) = &key {
-        let kept = LABELLED.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = entry
+            .map
+            .tiles
+            .labelled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(known) = kept.get(key) {
             iris.retain(|i| match known.get(i) {
                 Some(label) => {
@@ -1448,7 +1530,12 @@ pub(crate) fn labels_of(
     if let Some(key) = key
         && !iris.is_empty()
     {
-        let mut kept = LABELLED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = entry
+            .map
+            .tiles
+            .labelled
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         // Of the dataset's other data versions only the newest stays: after a write the
         // facets are answered stale, with the counts and labels of the version before, until
         // the warm-up has made them again for the new one (#540).
@@ -2582,7 +2669,13 @@ fn measure_facets(
             )
         });
     if let Some(key) = &kept_as
-        && let Some(kept) = MEASURED.lock().unwrap_or_else(|e| e.into_inner()).get(key)
+        && let Some(kept) = entry
+            .map
+            .tiles
+            .measured
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
     {
         *answer = kept.clone();
         return Ok(());
@@ -2594,7 +2687,12 @@ fn measure_facets(
     if result.is_ok()
         && let Some(key) = kept_as
     {
-        let mut kept = MEASURED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = entry
+            .map
+            .tiles
+            .measured
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         kept.retain(|k, _| k.0 != key.0 || k.2 == key.2);
         if kept.len() >= UNFILTERED_KEPT {
             kept.clear();
@@ -2906,7 +3004,10 @@ fn counted_facets(
         .filter(|_| plain)
         .map(|v| (entry.id, view.fingerprint(), v, kept_as.clone()));
     if let Some(key) = &unfiltered
-        && let Some(counts) = UNFILTERED
+        && let Some(counts) = entry
+            .map
+            .tiles
+            .unfiltered
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(key)
@@ -2918,7 +3019,10 @@ fn counted_facets(
     // the visitor waits (30 s for RINF's 31 collections). Only with the same shapes.
     if plain
         && let Some(now) = stale_for
-        && let Some((counted_on, counts)) = PREVIOUS
+        && let Some((counted_on, counts)) = entry
+            .map
+            .tiles
+            .previous
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&(entry.id, view.fingerprint(), kept_as.clone()))
@@ -3231,7 +3335,13 @@ fn counted_facets(
             )
         });
         if let Some(key) = &failed_key
-            && let Some(error) = FAILED.lock().unwrap_or_else(|e| e.into_inner()).get(key)
+            && let Some(error) = entry
+                .map
+                .tiles
+                .failed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(key)
         {
             remembered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return Err(HttpError(error.0, error.1.clone()));
@@ -3245,7 +3355,12 @@ fn counted_facets(
                 && e.1 == crate::TIMED_OUT
                 && started.elapsed() >= limit
             {
-                let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+                let mut failed = entry
+                    .map
+                    .tiles
+                    .failed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 // The dataset's older data versions are answered no more.
                 failed.retain(|k, _| k.0 != key.0 || k.2 == key.2);
                 if failed.len() >= FAILED_KEPT {
@@ -3373,7 +3488,10 @@ fn counted_facets(
                 Ok(other)
                     if facet.select.is_some()
                         && version.is_some_and(|v| {
-                            FAILED
+                            entry
+                                .map
+                                .tiles
+                                .failed
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .contains_key(&(
@@ -3468,7 +3586,12 @@ fn counted_facets(
         && counted
         && !index_stale
     {
-        let mut kept = UNFILTERED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = entry
+            .map
+            .tiles
+            .unfiltered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         // The dataset's older data versions are answered no more.
         kept.retain(|k, _| k.0 != key.0 || k.2 == key.2);
         if kept.len() >= UNFILTERED_KEPT {
@@ -3477,7 +3600,12 @@ fn counted_facets(
         let (dataset, fingerprint, version, id) = key.clone();
         kept.insert(key, counts.clone());
         drop(kept);
-        let mut previous = PREVIOUS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut previous = entry
+            .map
+            .tiles
+            .previous
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if previous.len() >= UNFILTERED_KEPT {
             previous.clear();
         }
@@ -3732,30 +3860,8 @@ fn capped(timeout: Option<Duration>, computed: bool) -> Option<Duration> {
 const UNFILTERED_KEPT: usize = 4096;
 /// Dataset, grants' fingerprint, data version and collection.
 type UnfilteredKey = (u64, Option<u64>, crate::ogc::DataVersion, String);
-/// The unfiltered facets of each collection with `measure=` (#591), and whether with lengths.
-static MEASURED: LazyLock<Mutex<HashMap<UnfilteredKey, serde_json::Value>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-/// The unfiltered facet counts of each collection, for the data version they were counted on.
-static UNFILTERED: LazyLock<Mutex<HashMap<UnfilteredKey, serde_json::Value>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Dataset, grants' fingerprint and collection.
 type PreviousKey = (u64, Option<u64>, String);
-/// The last unfiltered facet counts of each collection and the data version they were counted
-/// on, answered (marked stale) after a write until the map is warmed again (#438).
-static PREVIOUS: LazyLock<
-    Mutex<HashMap<PreviousKey, (crate::ogc::DataVersion, serde_json::Value)>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Drops the unfiltered counts of the dataset `id` kept for data versions before `than` (an
-/// older store generation, or the same with other shapes), which [`PREVIOUS`] answers stale
-/// after a write: once the warm-up for `than` is over, a collection it could not count is
-/// counted on request (#511).
-fn forget_older_counts(id: u64, than: crate::ogc::DataVersion) {
-    PREVIOUS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|k, (v, _)| k.0 != id || !older(*v, than));
-}
 
 /// Whether the data version `v` is one before `than`: an older store generation, or the same
 /// with other shapes. A newer generation, written while a warm-up ran, is not.
@@ -3768,9 +3874,6 @@ const FAILED_KEPT: usize = 1024;
 /// Dataset, grants' fingerprint, data version, and collection, facet and the other facets'
 /// filter.
 type FailedKey = (u64, Option<u64>, crate::ogc::DataVersion, String);
-/// Computed facets that failed, for the data version they failed on.
-static FAILED: LazyLock<Mutex<HashMap<FailedKey, HttpError>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Zoom past which a map overzooms the tiles of the deepest zoom it fetches (#595): 4096 units
 /// over a tile at zoom 16 are 15 cm or less, half a pixel when the map shows zoom 18. Tiles from
@@ -4700,7 +4803,6 @@ type ClassSizes = HashMap<(u64, NamedNode), (u64, u64)>;
 /// Instances of classes per dataset (#558). A class with instances keeps its count across
 /// writes, as the count only chooses how a tile is read; a class with none is counted again
 /// after each write, cheaply, so the first instance a write adds is drawn.
-static CLASS_SIZES: LazyLock<Mutex<ClassSizes>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Class sizes kept at most.
 const CLASS_SIZES_KEPT: usize = 10_000;
 
@@ -4724,7 +4826,12 @@ fn class_sizes(
     let key = |c: &NamedNode| (entry.id, c.clone());
     let mut known: HashMap<&NamedNode, u64> = HashMap::new();
     {
-        let kept = CLASS_SIZES.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = entry
+            .map
+            .tiles
+            .class_sizes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         for c in classes {
             match kept.get(&key(c)) {
                 Some(&(_, n)) if n > 0 => {
@@ -4770,7 +4877,12 @@ fn class_sizes(
                 counted.insert(c.clone(), count(&row[1]).max(count(&row[2])));
             }
         }
-        let mut kept = CLASS_SIZES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = entry
+            .map
+            .tiles
+            .class_sizes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if kept.len() + missing.len() > CLASS_SIZES_KEPT {
             kept.clear();
         }
@@ -4855,16 +4967,24 @@ fn iris_of_numbers(
 mod tests {
     #[test]
     fn one_warm_up_of_a_dataset_at_a_time() {
-        let id = u64::MAX - 476;
-        let slot = super::warm_slot(id).expect("free");
-        assert!(super::warm_slot(id).is_none(), "taken twice");
+        let entry = |name: &str| {
+            crate::admin::Entry::new(
+                name.to_owned(),
+                tripletrail::Engine::new_tripletrail(),
+                None,
+                crate::admin::Mode::ReadWrite,
+            )
+        };
+        let (one, two) = (entry("one"), entry("two"));
+        let slot = super::warm_slot(&one).expect("free");
+        assert!(super::warm_slot(&one).is_none(), "taken twice");
         assert!(
-            super::warm_slot(id).is_none(),
+            super::warm_slot(&one).is_none(),
             "a refusal gave the slot back"
         );
-        let other = super::warm_slot(id - 1).expect("another dataset");
+        let other = super::warm_slot(&two).expect("another dataset");
         drop(slot);
-        assert!(super::warm_slot(id).is_some(), "not given back");
+        assert!(super::warm_slot(&one).is_some(), "not given back");
         drop(other);
     }
 
@@ -4879,6 +4999,137 @@ mod tests {
         assert_eq!(
             feature_number("http://data.europa.eu/949/tunnel/0fc55bc6a3"),
             154_522_281_420
+        );
+    }
+
+    /// Deleting a dataset frees its map caches with it (#584): they are its entry's, not a
+    /// process-wide map that a delete must remember to clear.
+    #[test]
+    fn deleting_a_dataset_frees_its_tile_caches() {
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:a a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(4.4 50.8)\"^^geo:wktLiteral ] .\n\
+                 ex:b a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.9)\"^^geo:wktLiteral ] .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let r = ureq::get(&format!("{base}/kg/tiles/all/3/4/2.mvt"))
+            .call()
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        assert!(entry.map.tiles.bytes() > 0, "a tile kept");
+        let tile = lock(&entry.map.tiles.cache)
+            .tiles
+            .values()
+            .map(|(t, _)| Arc::downgrade(t))
+            .next()
+            .unwrap();
+        let kept = Arc::downgrade(&entry);
+        drop(entry);
+        let r = ureq::delete(&format!("{base}/$/datasets/kg"))
+            .set("Authorization", "Bearer t")
+            .call()
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        // Once the requests that held the entry are over.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while kept.upgrade().is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the entry is still held"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(tile.upgrade().is_none(), "the tile outlived its dataset");
+    }
+
+    /// The kept measured facet answers count in the map's bytes (#627), and a measured answer
+    /// of a newer data version takes the place of the older one's.
+    #[test]
+    fn measured_facets_count_in_the_bytes() {
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:a a ex:Line ; ex:kind \"x\" ; geo:hasGeometry [ geo:asWKT \"LINESTRING(4.4 50.8, 4.5 50.9)\"^^geo:wktLiteral ] .\n\
+                 ex:b a ex:Line ; ex:kind \"y\" ; geo:hasGeometry [ geo:asWKT \"LINESTRING(4.5 50.9, 4.6 50.9)\"^^geo:wktLiteral ] .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let (collections, _) = crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        let id = collections[0].id.clone();
+        let measured = |entry: &Entry| {
+            let r = ureq::get(&format!("{base}/kg/tiles/facets/{id}?measure=length"))
+                .call()
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            lock(&entry.map.tiles.measured)
+                .keys()
+                .map(|k| k.2)
+                .collect::<Vec<_>>()
+        };
+        let before = entry.map.tiles.bytes();
+        let first = measured(&entry);
+        assert_eq!(first.len(), 1, "{first:?}");
+        let with_one = entry.map.tiles.bytes();
+        assert!(with_one > before, "{with_one} > {before}");
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", "Bearer t")
+            .send_form(&[(
+                "update",
+                "INSERT DATA { <http://example.com/c> <http://example.com/kind> \"z\" }",
+            )])
+            .unwrap();
+        assert!(r.status() < 300);
+        // Answered for the data before the write until the map is warmed again (#438).
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let second = measured(&entry);
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert_ne!(second, first, "a newer data version");
+        // The measured answers are what the bytes count of them.
+        let all = entry.map.tiles.bytes();
+        lock(&entry.map.tiles.measured).clear();
+        assert!(
+            entry.map.tiles.bytes() < all,
+            "measured answers not counted"
         );
     }
 
@@ -5147,7 +5398,7 @@ mod tests {
         assert!(queries() > before, "no index yet: the query");
         warm(&state, &entry, Duration::from_secs(60)).unwrap();
         // No warm-up in the background while the queries are counted.
-        let _slot = warm_slot(entry.id).expect("no warm-up runs");
+        let _slot = warm_slot(&entry).expect("no warm-up runs");
         let (collections, version) =
             crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
         let version = version.expect("a data version");
@@ -5267,7 +5518,7 @@ mod tests {
         assert_eq!(r.status(), 200);
         let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
         warm(&state, &entry, Duration::from_secs(60)).unwrap();
-        let _slot = warm_slot(entry.id).expect("no warm-up runs");
+        let _slot = warm_slot(&entry).expect("no warm-up runs");
         let (collections, version) =
             crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
         let version = version.expect("a data version");
