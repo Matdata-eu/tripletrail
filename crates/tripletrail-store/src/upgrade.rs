@@ -15,6 +15,7 @@
 //! removed once the new one is current.
 
 use crate::persist::{self, Version};
+use crate::restore::{self, RestorePoint, Rollback};
 use crate::{Store, StoreError};
 use std::fs;
 use std::path::Path;
@@ -79,6 +80,8 @@ pub struct StoreInfo {
     pub log_bytes: u64,
     /// The steps that bring the store to the formats of this build: none when it is up to date.
     pub steps: Vec<PlannedStep>,
+    /// The restore point the last upgrade kept, for [`Store::rollback`] (#517).
+    pub restore_point: Option<RestorePoint>,
 }
 
 impl StoreInfo {
@@ -206,6 +209,7 @@ pub(crate) fn info_with(
         files,
         log_bytes,
         steps: planned,
+        restore_point: restore::restore_point(dir)?,
     })
 }
 
@@ -218,11 +222,16 @@ pub(crate) fn upgrade_with(
 ) -> Result<StoreInfo, StoreError> {
     // Refused while another process has the store open; each step locks it again.
     let lock = persist::lock(dir, true)?;
+    restore::check_no_rollback(dir)?;
     let plan = info_with(dir, steps, target)?;
-    drop(lock);
     if plan.up_to_date() {
+        drop(lock);
+        restore::mark_done_late(dir, plan.generation)?;
         return Ok(plan);
     }
+    // Before anything changes: the store as it is, for `store rollback` (#517).
+    restore::take(dir, plan.generation)?;
+    drop(lock);
     let format = plan.format;
     let rewrite = plan
         .steps
@@ -233,7 +242,7 @@ pub(crate) fn upgrade_with(
         progress(&format!("{} ({})", step.what, bytes_text(step.bytes)));
         let started = std::time::Instant::now();
         {
-            let store = Store::open(dir)?;
+            let store = Store::open_as_is(dir)?;
             store.rewrite_checkpoint()?;
         }
         persist::remove_stale_now(dir, persist::current_generation(dir)?);
@@ -261,7 +270,91 @@ pub(crate) fn upgrade_with(
             started.elapsed().as_secs_f64()
         ));
     }
-    info_with(dir, steps, target)
+    let after = info_with(dir, steps, target)?;
+    restore::mark_done(dir, after.generation)?;
+    Ok(after)
+}
+
+/// What a read-write [`Store::open`] does with a store this build would upgrade (#517).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpgradePolicy {
+    /// Opens it as it is: older files are read, and rewritten as later checkpoints replace
+    /// them. The default.
+    AsIs,
+    /// Upgrades it first ([`Store::upgrade`], with a restore point), as `serve --upgrade
+    /// auto` does.
+    Auto,
+    /// Refuses it, changing nothing, as `serve --upgrade refuse` does.
+    Refuse,
+}
+
+static POLICY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets what every read-write [`Store::open`] of this process does with a store this build
+/// would upgrade.
+pub fn set_upgrade_policy(policy: UpgradePolicy) {
+    POLICY.store(policy as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The policy [`set_upgrade_policy`] set.
+pub fn upgrade_policy() -> UpgradePolicy {
+    match POLICY.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => UpgradePolicy::Auto,
+        2 => UpgradePolicy::Refuse,
+        _ => UpgradePolicy::AsIs,
+    }
+}
+
+/// Before a read-write open of `dir`: a rollback that did not finish refuses the store; then
+/// [`upgrade_policy`] says whether a store that is not up to date is upgraded or refused.
+pub(crate) fn before_open(dir: &Path) -> Result<(), StoreError> {
+    before_open_with(dir, upgrade_policy())
+}
+
+/// [`before_open`] with `policy`.
+pub(crate) fn before_open_with(dir: &Path, policy: UpgradePolicy) -> Result<(), StoreError> {
+    restore::check_no_rollback(dir)?;
+    if policy == UpgradePolicy::AsIs
+        || !(dir.join("CURRENT").is_file() || dir.join("FORMAT").is_file())
+    {
+        return Ok(());
+    }
+    let info = Store::store_info(dir)?;
+    if info.up_to_date() {
+        // An upgrade a crash stopped right after its last step.
+        if restore::restore_point(dir)?.is_some_and(|p| p.upgraded.is_none()) {
+            let _lock = persist::lock(dir, true)?;
+            restore::mark_done_late(dir, info.generation)?;
+        }
+        return Ok(());
+    }
+    let steps = info
+        .steps
+        .iter()
+        .map(|s| s.what.as_str())
+        .collect::<Vec<_>>()
+        .join("; then ");
+    match policy {
+        UpgradePolicy::Refuse => Err(StoreError::Unsupported(format!(
+            "{} is not up to date with this TripleTrail ({}), and --upgrade refuse leaves it unchanged: run tripletrail store upgrade first (it would {steps})",
+            dir.display(),
+            env!("CARGO_PKG_VERSION"),
+        ))),
+        _ => {
+            let shown = dir.display().to_string();
+            eprintln!(
+                "upgrade: {shown} is not up to date with this TripleTrail ({}): upgrading it, with a restore point for store rollback",
+                env!("CARGO_PKG_VERSION")
+            );
+            let after = Store::upgrade(dir, &mut |line| eprintln!("upgrade: {shown}: {line}"))?;
+            if !after.up_to_date() {
+                return Err(StoreError::Unsupported(format!(
+                    "{shown} is still not up to date after its upgrade: run tripletrail store info"
+                )));
+            }
+            Ok(())
+        }
+    }
 }
 
 /// `n` bytes in KB, MB or GB, for the progress lines.
@@ -343,13 +436,55 @@ impl Store {
         if let Some(step) = plan.steps.first() {
             progress(&format!("{} ({})", step.what, bytes_text(step.bytes)));
             let started = std::time::Instant::now();
-            self.rewrite_checkpoint()?;
+            // The restore point is taken under the writer lock the rewrite holds: no write
+            // lands between the two (#517).
+            self.rewrite_checkpoint_after(restore::take)?;
             progress(&format!(
                 "  done in {:.1} s",
                 started.elapsed().as_secs_f64()
             ));
         }
-        self.upgrade_info()?.ok_or_else(not_open)
+        let after = self.upgrade_info()?.ok_or_else(not_open)?;
+        let dir = self
+            .inner
+            .writer
+            .lock_unpoisoned()
+            .as_ref()
+            .map(|d| d.dir().to_owned());
+        if let Some(dir) = dir {
+            restore::mark_done(&dir, after.generation)?;
+        }
+        Ok(after)
+    }
+
+    /// The restore point of the closed store in `dir` (#517): the checkpoint and log an
+    /// upgrade left for [`Store::rollback`]. `None` when it has none.
+    pub fn restore_point(dir: impl AsRef<Path>) -> Result<Option<RestorePoint>, StoreError> {
+        restore::restore_point(dir.as_ref())
+    }
+
+    /// What [`Store::rollback`] of the closed store in `dir` would drop.
+    pub fn rollback_plan(dir: impl AsRef<Path>) -> Result<(RestorePoint, Rollback), StoreError> {
+        let dir = dir.as_ref();
+        let _lock = persist::lock(dir, false)?;
+        restore::plan(dir)
+    }
+
+    /// Makes the restore point of the closed store in `dir` current again (#517), so that the
+    /// release that wrote it opens the store: the checkpoint and log of before the upgrade
+    /// come back, every later one goes, and the store starts a new timeline. Refuses, changing
+    /// nothing, when that drops transactions or checkpoints written since the upgrade, unless
+    /// `force`. A crash leaves a store that is refused at open until this runs again.
+    pub fn rollback(dir: impl AsRef<Path>, force: bool) -> Result<Rollback, StoreError> {
+        let dir = dir.as_ref();
+        let _lock = persist::lock(dir, true)?;
+        restore::rollback(dir, force)
+    }
+
+    /// Removes the restore point of the store in `dir` (#517), freeing what only it holds;
+    /// whether there was one. The store may be open meanwhile.
+    pub fn finish_upgrade(dir: impl AsRef<Path>) -> Result<bool, StoreError> {
+        restore::finish(dir.as_ref())
     }
 }
 
@@ -357,6 +492,7 @@ impl Store {
 mod tests {
     use super::*;
     use oxigraph::model::{GraphNameRef, NamedNodeRef, QuadRef};
+    use std::path::PathBuf;
 
     fn quad(i: usize) -> oxigraph::model::Quad {
         let s = format!("http://example.com/s{i}");
@@ -522,6 +658,287 @@ mod tests {
         // An in-memory store has nothing to upgrade.
         assert!(Store::new().upgrade_info().unwrap().is_none());
         assert!(Store::new().upgrade_open(&mut |_| {}).is_err());
+    }
+
+    /// Marks the stats file of the current checkpoint of `dir` as of version 1, which an
+    /// upgrade rewrites; returns the checkpoint's generation.
+    fn age_stats(dir: &Path) -> u64 {
+        let generation = persist::current_generation(dir).unwrap();
+        let stats = persist::generation_paths(dir, generation)
+            .0
+            .join("stats.bin");
+        let mut bytes = fs::read(&stats).unwrap();
+        bytes[..8].copy_from_slice(b"OXGSSTA1");
+        fs::write(&stats, bytes).unwrap();
+        generation
+    }
+
+    fn stats_tag(dir: &Path) -> Vec<u8> {
+        let generation = persist::current_generation(dir).unwrap();
+        let stats = persist::generation_paths(dir, generation)
+            .0
+            .join("stats.bin");
+        fs::read(stats).unwrap()[..8].to_vec()
+    }
+
+    /// Every file under `dir` with its bytes, for "changed nothing".
+    fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_owned()];
+        while let Some(d) = stack.pop() {
+            for e in fs::read_dir(&d).unwrap().flatten() {
+                if e.file_type().unwrap().is_dir() {
+                    stack.push(e.path());
+                } else {
+                    out.push((e.path(), fs::read(e.path()).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// `--upgrade auto` (#517): the store upgraded at open with a restore point, and a
+    /// rollback that brings back the files of before.
+    #[test]
+    fn an_automatic_upgrade_keeps_a_restore_point_to_roll_back_to() {
+        let dir = tripletrail_testdir::tempdir("upgrade-auto");
+        store(&dir, 20);
+        let before = age_stats(&dir);
+        before_open_with(&dir, UpgradePolicy::Auto).unwrap();
+        let info = Store::store_info(&dir).unwrap();
+        assert!(info.up_to_date(), "{info:?}");
+        let point = Store::restore_point(&dir).unwrap().unwrap();
+        assert_eq!(point.generation, before);
+        assert_eq!(point.upgraded, Some(info.generation));
+        assert_eq!(
+            point.path.file_name().unwrap().to_string_lossy(),
+            format!("pre-upgrade-{}", env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(count(&dir), 21);
+        // Up to date now: opening again changes nothing.
+        let again = snapshot(&dir);
+        before_open_with(&dir, UpgradePolicy::Auto).unwrap();
+        assert_eq!(snapshot(&dir), again);
+        // Nothing written since: the rollback needs no --force.
+        let (_, drops) = Store::rollback_plan(&dir).unwrap();
+        assert!(!drops.drops_writes(), "{drops:?}");
+        let done = Store::rollback(&dir, false).unwrap();
+        assert_eq!(done.generation, before);
+        assert_eq!(persist::current_generation(&dir).unwrap(), before);
+        assert_eq!(stats_tag(&dir), b"OXGSSTA1");
+        assert!(Store::restore_point(&dir).unwrap().is_none());
+        assert!(!persist::generation_paths(&dir, before + 1).0.exists());
+        assert_eq!(count(&dir), 21);
+        let open = Store::open_as_is(&dir).unwrap();
+        open.insert(quad(70).as_ref()).unwrap();
+        drop(open);
+        assert_eq!(count(&dir), 22);
+    }
+
+    /// Writes after the upgrade: the rollback says what it drops and needs `force`.
+    #[test]
+    fn a_rollback_that_drops_writes_needs_force() {
+        let dir = tripletrail_testdir::tempdir("upgrade-rollback-force");
+        store(&dir, 10);
+        let before = age_stats(&dir);
+        let open = Store::open_as_is(&dir).unwrap();
+        open.upgrade_open(&mut |_| {}).unwrap();
+        open.insert(quad(40).as_ref()).unwrap();
+        open.insert(quad(41).as_ref()).unwrap();
+        drop(open);
+        let point = Store::restore_point(&dir).unwrap().unwrap();
+        assert_eq!(
+            (point.generation, point.upgraded),
+            (before, Some(before + 1))
+        );
+        let unchanged = snapshot(&dir);
+        let refused = Store::rollback(&dir, false).unwrap_err().to_string();
+        assert!(refused.contains("2 transactions logged"), "{refused}");
+        assert!(refused.contains("--force"), "{refused}");
+        assert_eq!(snapshot(&dir), unchanged);
+        // A checkpoint since the upgrade counts too.
+        let open = Store::open_as_is(&dir).unwrap();
+        open.checkpoint().unwrap();
+        open.insert(quad(42).as_ref()).unwrap();
+        drop(open);
+        let (_, drops) = Store::rollback_plan(&dir).unwrap();
+        assert!(
+            drops.transactions >= 1 && drops.checkpoints >= 1,
+            "{drops:?}"
+        );
+        // Every later checkpoint is counted, whatever its log says.
+        let open = Store::open_as_is(&dir).unwrap();
+        open.checkpoint().unwrap();
+        drop(open);
+        let (_, later) = Store::rollback_plan(&dir).unwrap();
+        assert_eq!(
+            later.checkpoints,
+            drops.checkpoints + 1,
+            "{later:?} {drops:?}"
+        );
+        let drops = later;
+        let done = Store::rollback(&dir, true).unwrap();
+        assert_eq!(done, drops);
+        assert_eq!(count(&dir), 11);
+        assert_eq!(stats_tag(&dir), b"OXGSSTA1");
+        // A new timeline: the dropped writes' logs never mix with the store's from here on.
+        let timeline = persist::timeline_of(&dir);
+        assert!(timeline.is_none(), "{timeline:?}");
+    }
+
+    /// `--upgrade refuse`: an error naming `store upgrade`, and not a byte changed.
+    #[test]
+    fn refuse_changes_nothing() {
+        let dir = tripletrail_testdir::tempdir("upgrade-refuse");
+        store(&dir, 10);
+        age_stats(&dir);
+        let unchanged = snapshot(&dir);
+        let refused = before_open_with(&dir, UpgradePolicy::Refuse)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("tripletrail store upgrade"), "{refused}");
+        assert_eq!(snapshot(&dir), unchanged);
+    }
+
+    /// A crash during an automatic upgrade: after the restore point, and after the rewrite
+    /// but before the restore point says it is done. The next open finishes either, and the
+    /// restore point is the store of before the upgrade.
+    #[test]
+    fn an_automatic_upgrade_a_crash_stopped_is_finished_at_the_next_open() {
+        let dir = tripletrail_testdir::tempdir("upgrade-auto-crash");
+        store(&dir, 10);
+        let before = age_stats(&dir);
+        // Crashed right after the restore point was taken.
+        {
+            let _lock = persist::lock(&dir, true).unwrap();
+            restore::take(&dir, before).unwrap();
+        }
+        assert_eq!(Store::restore_point(&dir).unwrap().unwrap().upgraded, None);
+        assert_eq!(count(&dir), 11);
+        before_open_with(&dir, UpgradePolicy::Auto).unwrap();
+        let point = Store::restore_point(&dir).unwrap().unwrap();
+        assert_eq!(
+            (point.generation, point.upgraded),
+            (before, Some(before + 1))
+        );
+        assert!(Store::store_info(&dir).unwrap().up_to_date());
+
+        // Crashed after the rewrite, before the restore point was marked done.
+        let dir = tripletrail_testdir::tempdir("upgrade-auto-crash-2");
+        store(&dir, 10);
+        let before = age_stats(&dir);
+        {
+            let _lock = persist::lock(&dir, true).unwrap();
+            restore::take(&dir, before).unwrap();
+        }
+        Store::open_as_is(&dir)
+            .unwrap()
+            .rewrite_checkpoint()
+            .unwrap();
+        before_open_with(&dir, UpgradePolicy::Auto).unwrap();
+        let point = Store::restore_point(&dir).unwrap().unwrap();
+        assert_eq!(
+            (point.generation, point.upgraded),
+            (before, Some(before + 1))
+        );
+        Store::rollback(&dir, false).unwrap();
+        assert_eq!(stats_tag(&dir), b"OXGSSTA1");
+        assert_eq!(count(&dir), 11);
+    }
+
+    /// A rollback a crash stopped: the store is refused until the rollback runs again.
+    #[test]
+    fn a_rollback_a_crash_stopped_is_finished_by_the_next() {
+        let dir = tripletrail_testdir::tempdir("upgrade-rollback-crash");
+        store(&dir, 10);
+        let before = age_stats(&dir);
+        before_open_with(&dir, UpgradePolicy::Auto).unwrap();
+        // As if the rollback had stopped after its first step.
+        fs::write(dir.join("ROLLBACK"), format!("{before}\n")).unwrap();
+        let refused = Store::open(&dir).err().unwrap().to_string();
+        assert!(refused.contains("store rollback again"), "{refused}");
+        assert!(Store::open_read_only(&dir).is_err());
+        Store::rollback(&dir, false).unwrap();
+        assert!(!dir.join("ROLLBACK").exists());
+        assert_eq!(count(&dir), 11);
+        assert_eq!(stats_tag(&dir), b"OXGSSTA1");
+    }
+
+    /// A rollback a crash stopped after it removed the restore point, before the marker: the
+    /// next one finishes the clean-up.
+    #[test]
+    fn a_rollback_stopped_after_its_restore_point_went_is_finished() {
+        let dir = tripletrail_testdir::tempdir("upgrade-rollback-crash-late");
+        store(&dir, 10);
+        let before = age_stats(&dir);
+        before_open_with(&dir, UpgradePolicy::Auto).unwrap();
+        Store::rollback(&dir, false).unwrap();
+        // As if it had stopped before removing the marker, with a later log still there.
+        fs::write(dir.join("ROLLBACK"), format!("{before}\n")).unwrap();
+        fs::write(persist::generation_paths(&dir, before + 1).1, "").unwrap();
+        assert!(Store::open(&dir).is_err());
+        let done = Store::rollback(&dir, false).unwrap();
+        assert_eq!(done.generation, before);
+        assert!(!dir.join("ROLLBACK").exists());
+        assert!(!persist::generation_paths(&dir, before + 1).1.exists());
+        assert_eq!(count(&dir), 11);
+        Store::open(&dir).unwrap();
+    }
+
+    /// An upgrade a crash stopped, then writes and checkpoints with the store opened as it is,
+    /// then an automatic open that marks the upgrade done: the rollback counts those writes.
+    #[test]
+    fn writes_after_a_stopped_upgrade_count_for_the_rollback() {
+        let dir = tripletrail_testdir::tempdir("upgrade-stopped-writes");
+        store(&dir, 10);
+        let before = age_stats(&dir);
+        {
+            let _lock = persist::lock(&dir, true).unwrap();
+            restore::take(&dir, before).unwrap();
+        }
+        let open = Store::open_as_is(&dir).unwrap();
+        open.insert(quad(80).as_ref()).unwrap();
+        open.checkpoint().unwrap();
+        open.insert(quad(81).as_ref()).unwrap();
+        open.insert(quad(82).as_ref()).unwrap();
+        open.checkpoint().unwrap();
+        drop(open);
+        assert_eq!(count(&dir), 14);
+        before_open_with(&dir, UpgradePolicy::Auto).unwrap();
+        let point = Store::restore_point(&dir).unwrap().unwrap();
+        assert_eq!(point.upgraded, Some(before + 1));
+        let (_, drops) = Store::rollback_plan(&dir).unwrap();
+        assert!(drops.drops_writes(), "{drops:?}");
+        let refused = Store::rollback(&dir, false).unwrap_err().to_string();
+        assert!(refused.contains("--force"), "{refused}");
+        assert_eq!(count(&dir), 14);
+    }
+
+    /// The next upgrade replaces the restore point; `finish_upgrade` removes it.
+    #[test]
+    fn the_restore_point_goes_with_the_next_upgrade_or_finish() {
+        let dir = tripletrail_testdir::tempdir("upgrade-finish");
+        store(&dir, 10);
+        age_stats(&dir);
+        Store::upgrade(&dir, &mut |_| {}).unwrap();
+        let first = Store::restore_point(&dir).unwrap().unwrap();
+        let later = age_stats(&dir);
+        Store::upgrade(&dir, &mut |_| {}).unwrap();
+        let second = Store::restore_point(&dir).unwrap().unwrap();
+        assert_eq!(second.generation, later);
+        assert!(second.generation > first.generation);
+        let points = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("pre-upgrade-"))
+            .count();
+        assert_eq!(points, 1);
+        assert!(Store::finish_upgrade(&dir).unwrap());
+        assert!(Store::restore_point(&dir).unwrap().is_none());
+        assert!(!Store::finish_upgrade(&dir).unwrap());
+        assert!(Store::rollback(&dir, true).is_err());
+        assert_eq!(count(&dir), 11);
     }
 
     /// Copies the files of a checkpoint: the conversion of the test step.
