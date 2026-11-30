@@ -463,6 +463,14 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
         out.failed
             .extend(crate::ogc::count_features(state, entry, timeout));
     }
+    // The search's class counts, the Records page's and the search builder's (#577).
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    if !left.is_zero() {
+        let timeout = limit.map_or(left, |t| t.min(left));
+        if let Err(e) = crate::rest::search::count_classes(state, entry, timeout) {
+            out.failed.push(format!("class counts: {e}"));
+        }
+    }
     // Then each named graph's facets, as `graph=` asks for them (#478), when the dataset has
     // few graphs: kept as the unfiltered counts are, until the next write. Counting them on
     // request took 4 to 9 s for the 31 collections of one of RINF's countries.
@@ -1027,24 +1035,58 @@ pub(crate) fn route(
     // index whose ways lead to one of the class (most z15 tiles of RINF: 2 to 6 of 31 layers
     // hold a feature).
     let near = tile_rect(z, x, y);
-    let mut candidates: HashMap<&str, Vec<String>> = HashMap::new();
+    let mut found: HashMap<&str, (Arc<crate::facet_index::Index>, Vec<u32>)> = HashMap::new();
     let (empty, missing): (Vec<&Collection>, Vec<&Collection>) =
         missing.into_iter().partition(|c| {
-            let Some(found) = version.and_then(|v| {
+            let Some((index, positions)) = version.and_then(|v| {
                 let index = crate::facet_index::of(entry, view, v, &c.id)?;
-                let near = index.near(&near, MAX_FEATURES)?;
-                Some(near.into_iter().map(|i| index.name(i)).collect::<Vec<_>>())
+                let positions = index.near(&near, MAX_FEATURES)?;
+                Some((index, positions))
             }) else {
                 return false;
             };
-            let none = found.is_empty();
-            candidates.insert(&c.id, found);
+            let none = positions.is_empty();
+            found.insert(&c.id, (index, positions));
             none
         });
-    let made: Layers = empty
+    // An unfiltered layer is drawn from the geometries its facet index holds (#599), with
+    // no query; a filtered or coloured one, or one whose index holds no geometries (one
+    // outside CRS84), is read with its query, for the features near the tile.
+    let (from_index, missing): (Vec<&Collection>, Vec<&Collection>) =
+        missing.into_iter().partition(|c| {
+            !filters.contains_key(c.id.as_str())
+                && found.get(c.id.as_str()).is_some_and(|(i, _)| i.draws())
+        });
+    let candidates: HashMap<&str, Vec<String>> = found
+        .iter()
+        .filter(|(id, _)| missing.iter().any(|c| c.id == **id))
+        .map(|(id, (index, positions))| (*id, positions.iter().map(|i| index.name(*i)).collect()))
+        .collect();
+    let mut made: Layers = empty
         .iter()
         .map(|c| (c.id.clone(), encode_tile(&c.id, EXTENT, &[])))
         .collect();
+    for c in &from_index {
+        let (index, positions) = &found[c.id.as_str()];
+        if let Some(tile) = index_tile(c, index, positions, z, x, y)? {
+            made.push((c.id.clone(), tile));
+        }
+    }
+    // A layer whose window test could not be made is read with its query.
+    let (from_index, read): (Vec<&Collection>, Vec<&Collection>) = from_index
+        .into_iter()
+        .partition(|c| made.iter().any(|(id, _)| *id == c.id));
+    let candidates: HashMap<&str, Vec<String>> = candidates
+        .into_iter()
+        .chain(read.iter().map(|c| {
+            let (index, positions) = &found[c.id.as_str()];
+            (
+                c.id.as_str(),
+                positions.iter().map(|i| index.name(*i)).collect(),
+            )
+        }))
+        .collect();
+    let missing: Vec<&Collection> = missing.into_iter().chain(read).collect();
     let made = made.into_iter().chain(make_tiles(
         entry,
         &missing,
@@ -1056,7 +1098,7 @@ pub(crate) fn route(
         timeout,
         view,
     )?);
-    let missing: Vec<&Collection> = empty.into_iter().chain(missing).collect();
+    let missing: Vec<&Collection> = empty.into_iter().chain(from_index).chain(missing).collect();
     for (id, tile) in made {
         let tile = Arc::new(tile);
         if let Some(collection) = missing.iter().find(|c| c.id == id)
@@ -3564,34 +3606,12 @@ fn group_tiles(
     view: &View,
 ) -> Result<Layers, HttpError> {
     let mut drawn = drawn_in_tile(entry, group, only, filter, z, x, y, timeout, view)?;
-    let (x1, y1, x2, y2) = bounds(z, x, y, 0.0);
-    let tile_bounds = Term::from(Literal::new_typed_literal(
-        format!("<{EPSG3857}> POLYGON(({x1} {y1}, {x2} {y1}, {x2} {y2}, {x1} {y2}, {x1} {y1}))"),
-        NamedNode::new_unchecked(WKT),
-    ));
-    let tile_bounds = parse_wkt_literal(&tile_bounds)
-        .ok_or_else(|| HttpError(500, "Could not build the tile's bounds".to_owned()))?;
-    // Detail finer than this many tile units is dropped; deep zooms keep all of it.
-    let tolerance = if z < SIMPLIFY_BELOW {
-        SIMPLIFY_UNITS
-    } else {
-        0.0
-    };
     let mut out = Vec::new();
     for collection in group {
-        let mut order = drawn.remove(collection.id.as_str()).unwrap_or_default();
+        let order = drawn.remove(collection.id.as_str()).unwrap_or_default();
         if order.len() > MAX_FEATURES {
             return Err(too_many(&collection.id, z, x, y));
         }
-        let low = z < LOW_ZOOM_BELOW && order.len() > CROWDED;
-        let (extent, buffer) = if low {
-            (LOW_EXTENT, BUFFER * LOW_EXTENT / EXTENT)
-        } else {
-            (EXTENT, BUFFER)
-        };
-        // By IRI, so a tile has the same bytes whatever order the query gave the rows in
-        // (which differs between stores and runs).
-        order.sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
         // The colouring facet's value of each feature, then those of the `prop.` facets.
         let names: Vec<&NamedNode> = order.iter().map(|(f, _)| f).collect();
         let colored = match color {
@@ -3605,75 +3625,161 @@ fn group_tiles(
                 feature_values(entry, &names, bind, *range, timeout, view)?,
             ));
         }
-        let mut features = Vec::with_capacity(order.len());
-        // At low zooms, the index in `features` of the feature at each position, so a later one
-        // there replaces it.
-        let mut at: HashMap<String, usize> = HashMap::new();
-        for (f, w) in &order {
-            let Some(geometry) = parse_wkt_literal(w) else {
-                continue;
-            };
-            let Some(geometry) = as_mvt_geom_simplified(
-                &geometry,
-                &tile_bounds,
-                f64::from(extent),
-                f64::from(buffer),
-                true,
-                tolerance,
-            ) else {
-                continue;
-            };
-            let replaces = if low {
-                // In whole tile units already: equal shapes are drawn on the same pixels.
-                let key = format!("{geometry:?}");
-                match at.get(&key) {
-                    Some(i) => Some(*i),
-                    None => {
-                        at.insert(key, features.len());
-                        None
+        let features = order
+            .iter()
+            .map(|(f, w)| {
+                let mut extra = Vec::new();
+                if let Some(value) = colored.get(f) {
+                    extra.push(("value", value.as_str()));
+                }
+                for (key, values) in &propped {
+                    if let Some(value) = values.get(f) {
+                        extra.push((*key, value.as_str()));
                     }
                 }
-            } else {
-                None
-            };
-            let mut properties = if low {
-                // No IRI: the feature's number instead (#261), which
-                // `/{ds}/tiles/iris/{collection}` turns back into it. Most of a generalised
-                // tile's bytes were IRIs; RINF Atlas sends a number too.
-                Vec::new()
-            } else {
-                vec![(
-                    "iri".to_owned(),
-                    Literal::new_simple_literal(f.as_str()).into(),
-                )]
-            };
-            if let Some(value) = colored.get(f) {
-                properties.push((
-                    "value".to_owned(),
-                    Literal::new_simple_literal(value).into(),
-                ));
-            }
-            for (key, values) in &propped {
-                if let Some(value) = values.get(f) {
-                    properties.push(((*key).to_owned(), Literal::new_simple_literal(value).into()));
+                Drawn {
+                    iri: f.as_str(),
+                    geometry: parse_wkt_literal(w),
+                    extra,
                 }
-            }
-            let feature = Feature {
-                geometry,
-                id: low.then(|| feature_number(f.as_str())),
-                properties,
-            };
-            match replaces {
-                Some(i) => features[i] = feature,
-                None => features.push(feature),
-            }
-        }
+            })
+            .collect();
         out.push((
             collection.id.clone(),
-            encode_tile(&collection.id, extent, &features),
+            encode_layer(&collection.id, features, z, x, y)?,
         ));
     }
     Ok(out)
+}
+
+/// The layer of `collection` drawn from its facet index (#599): the features at `positions`
+/// (those whose boxes meet the tile's window) with the geometry each draws there, as
+/// [`group_tiles`] encodes the rows of its query. None when a geometry's window test cannot
+/// be made: the layer is then read with the query.
+fn index_tile(
+    collection: &Collection,
+    index: &crate::facet_index::Index,
+    positions: &[u32],
+    z: u32,
+    x: u32,
+    y: u32,
+) -> Result<Option<Vec<u8>>, HttpError> {
+    let window = tripletrail::geo::parse_wkt_literal_uncached(
+        &Literal::new_typed_literal(tile_window(z, x, y), NamedNode::new_unchecked(WKT)).into(),
+    )
+    .ok_or_else(|| HttpError(500, "Could not build the tile's window".to_owned()))?;
+    let mut features = Vec::with_capacity(positions.len());
+    for &i in positions {
+        match index.drawn_in(i, &window) {
+            Ok(Some(g)) => features.push(Drawn {
+                iri: index.iri(i),
+                geometry: Some(Arc::clone(g)),
+                extra: Vec::new(),
+            }),
+            Ok(None) => {}
+            Err(()) => return Ok(None),
+        }
+    }
+    encode_layer(&collection.id, features, z, x, y).map(Some)
+}
+
+/// A feature of a layer: its IRI, the geometry it draws (None when its WKT did not parse:
+/// left out), and the properties a filter adds (`value`, those of `prop.`).
+struct Drawn<'a> {
+    iri: &'a str,
+    geometry: Option<Arc<tripletrail::geo::Geom>>,
+    extra: Vec<(&'a str, &'a str)>,
+}
+
+/// The layer `id` of tile `z`/`x`/`y` with `order`'s features.
+fn encode_layer(
+    id: &str,
+    mut order: Vec<Drawn<'_>>,
+    z: u32,
+    x: u32,
+    y: u32,
+) -> Result<Vec<u8>, HttpError> {
+    if order.len() > MAX_FEATURES {
+        return Err(too_many(id, z, x, y));
+    }
+    let (x1, y1, x2, y2) = bounds(z, x, y, 0.0);
+    let tile_bounds = Term::from(Literal::new_typed_literal(
+        format!("<{EPSG3857}> POLYGON(({x1} {y1}, {x2} {y1}, {x2} {y2}, {x1} {y2}, {x1} {y1}))"),
+        NamedNode::new_unchecked(WKT),
+    ));
+    let tile_bounds = parse_wkt_literal(&tile_bounds)
+        .ok_or_else(|| HttpError(500, "Could not build the tile's bounds".to_owned()))?;
+    // Detail finer than this many tile units is dropped; deep zooms keep all of it.
+    let tolerance = if z < SIMPLIFY_BELOW {
+        SIMPLIFY_UNITS
+    } else {
+        0.0
+    };
+    let low = z < LOW_ZOOM_BELOW && order.len() > CROWDED;
+    let (extent, buffer) = if low {
+        (LOW_EXTENT, BUFFER * LOW_EXTENT / EXTENT)
+    } else {
+        (EXTENT, BUFFER)
+    };
+    // By IRI, so a tile has the same bytes whatever order the query gave the rows in
+    // (which differs between stores and runs).
+    order.sort_unstable_by(|a, b| a.iri.cmp(b.iri));
+    let mut features = Vec::with_capacity(order.len());
+    // At low zooms, the index in `features` of the feature at each position, so a later one
+    // there replaces it.
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for f in &order {
+        let Some(geometry) = &f.geometry else {
+            continue;
+        };
+        let Some(geometry) = as_mvt_geom_simplified(
+            geometry,
+            &tile_bounds,
+            f64::from(extent),
+            f64::from(buffer),
+            true,
+            tolerance,
+        ) else {
+            continue;
+        };
+        let replaces = if low {
+            // In whole tile units already: equal shapes are drawn on the same pixels.
+            let key = format!("{geometry:?}");
+            match at.get(&key) {
+                Some(i) => Some(*i),
+                None => {
+                    at.insert(key, features.len());
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let mut properties = if low {
+            // No IRI: the feature's number instead (#261), which
+            // `/{ds}/tiles/iris/{collection}` turns back into it. Most of a generalised
+            // tile's bytes were IRIs; RINF Atlas sends a number too.
+            Vec::new()
+        } else {
+            vec![("iri".to_owned(), Literal::new_simple_literal(f.iri).into())]
+        };
+        for (key, value) in &f.extra {
+            properties.push((
+                (*key).to_owned(),
+                Literal::new_simple_literal(*value).into(),
+            ));
+        }
+        let feature = Feature {
+            geometry,
+            id: low.then(|| feature_number(f.iri)),
+            properties,
+        };
+        match replaces {
+            Some(i) => features[i] = feature,
+            None => features.push(feature),
+        }
+    }
+    Ok(encode_tile(id, extent, &features))
 }
 
 /// The features each collection of `group` draws in tile `z`/`x`/`y`, with the geometry
@@ -4221,6 +4327,162 @@ mod tests {
         let warmed = warm(&state, &entry, Duration::from_secs(60)).unwrap();
         assert!(warmed.updated > 0, "brought up to date");
         check(&state, &entry, (1, 4.6));
+    }
+
+    /// An unfiltered tile of a warmed dataset is drawn from the facet index with no query
+    /// (#599), and has the bytes its query gave; a feature with two lines on the same
+    /// alternative (t5, on two sections) is drawn in the tiles of each, with the one there.
+    #[test]
+    fn an_unfiltered_tile_is_drawn_from_the_index_with_no_query() {
+        use std::sync::atomic::Ordering;
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-from-index");
+        let line = |x: f64, n: usize| {
+            let points: Vec<String> = (0..n)
+                .map(|i| format!("{} {}", x + i as f64 * 0.01, 50.0 + i as f64 * 0.01))
+                .collect();
+            format!("\"LINESTRING({})\"^^geo:wktLiteral", points.join(", "))
+        };
+        let ttl = format!(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             ex:sec1 ex:own [ geo:asWKT {sec1} ] .\n\
+             ex:sec2 ex:own [ geo:asWKT {sec2} ] .\n\
+             ex:t1 a ex:Track ; ex:own [ geo:asWKT {t1} ] ; ex:partOf ex:sec1 .\n\
+             ex:t2 a ex:Track ; ex:partOf ex:sec2 .\n\
+             ex:t3 a ex:Track ; ex:own [ geo:asWKT {t3a} ], [ geo:asWKT {t3b} ] .\n\
+             ex:t4 a ex:Track ; ex:own [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .\n\
+             ex:t5 a ex:Track ; ex:partOf ex:sec1, ex:sec2 .\n\
+             ex:t6 a ex:Track ; ex:own [ geo:asWKT \"POINT(4.32 50.3)\"^^geo:wktLiteral ] ; ex:partOf ex:sec1 .\n\
+             ex:s1 a ex:Site ; ex:own [ geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(149000 170000)\"^^geo:wktLiteral ] .\n",
+            sec1 = line(4.0, 2),
+            sec2 = line(4.1, 5),
+            t1 = line(4.2, 2),
+            t3a = line(4.3, 2),
+            t3b = line(4.3, 3),
+        );
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let shapes = "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map .\n\
+             <urn:my:track> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ;\n\
+               tts:geometry [ sh:path [ sh:alternativePath ( ( ex:own geo:asWKT ) ( ex:partOf ex:own geo:asWKT ) ) ] ] .\n\
+             <urn:my:site> a sh:NodeShape ; sh:targetClass ex:Site ; tts:key \"site\" ;\n\
+               tts:geometry [ sh:path ( ex:own geo:asWKT ) ] .\n";
+        let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(shapes)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        // The tiles of each vertex, at several zooms.
+        let tile_of = |lon: f64, lat: f64, z: u32| {
+            let n = f64::from(1u32 << z);
+            let x = ((lon + 180.0) / 360.0 * n).floor() as u32;
+            let r = lat.to_radians();
+            let y = ((1.0 - (r.tan() + 1.0 / r.cos()).ln() / std::f64::consts::PI) / 2.0 * n)
+                .floor() as u32;
+            (z, x, y)
+        };
+        let mut tiles: Vec<(u32, u32, u32)> = Vec::new();
+        for (lon, lat) in [
+            (4.0, 50.0),
+            (4.1, 50.0),
+            (4.14, 50.04),
+            (4.2, 50.0),
+            (4.3, 50.0),
+            (4.32, 50.3),
+            (4.5, 50.5),
+        ] {
+            for z in [0, 5, 9, 12, 15] {
+                tiles.push(tile_of(lon, lat, z));
+            }
+        }
+        tiles.sort_unstable();
+        tiles.dedup();
+        let get = |path: &str| {
+            let r = ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap();
+            let mut body = Vec::new();
+            std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
+            body
+        };
+        let queries = || entry.stats.own_queries.load(Ordering::Relaxed);
+        // Before the warm-up has made the index, a tile is read with its query.
+        let (z, x, y) = tiles[tiles.len() - 1];
+        let before = queries();
+        let early = get(&format!("track/{z}/{x}/{y}.mvt"));
+        assert!(queries() > before, "no index yet: the query");
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        // No warm-up in the background while the queries are counted.
+        let _slot = warm_slot(entry.id).expect("no warm-up runs");
+        let (collections, version) =
+            crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        let version = version.expect("a data version");
+        let view = View::default();
+        let track = collections.iter().find(|c| c.id == "track").unwrap();
+        let index = crate::facet_index::of(&entry, &view, version, "track").unwrap();
+        assert!(index.draws());
+        let mut sec1_only = false;
+        for &(z, x, y) in &tiles {
+            let positions = index.near(&tile_rect(z, x, y), MAX_FEATURES).unwrap();
+            let drawn = index_tile(track, &index, &positions, z, x, y)
+                .unwrap()
+                .expect("a window test");
+            let queried = group_tiles(&entry, &[track], None, "", None, &[], z, x, y, None, &view)
+                .unwrap()
+                .remove(0)
+                .1;
+            assert_eq!(drawn, queried, "track {z}/{x}/{y}");
+            if (z, x, y) == tiles[tiles.len() - 1] {
+                assert_eq!(drawn, early, "the same bytes before the index");
+            }
+            let holds = |f: &str| drawn.windows(f.len()).any(|w| w == f.as_bytes());
+            // The tile of sec1's line, without sec2's: t5 is drawn there too, with sec1's line.
+            if (z, x, y) == tile_of(4.0, 50.0, 12) {
+                assert!(!holds("example.com/t2"), "sec2 is not in {z}/{x}/{y}");
+                assert!(holds("example.com/t5"), "t5 in {z}/{x}/{y}");
+                sec1_only = true;
+            }
+        }
+        assert!(sec1_only, "a tile of sec1 alone");
+        // Unfiltered tiles over HTTP run no query.
+        let before = queries();
+        for &(z, x, y) in &tiles {
+            get(&format!("all/{z}/{x}/{y}.mvt?collection=track"));
+        }
+        assert_eq!(queries(), before, "an unfiltered tile ran a query");
+        // A collection whose geometry is outside CRS84 has no table: its query.
+        let site = crate::facet_index::of(&entry, &view, version, "site").unwrap();
+        assert!(!site.draws());
+        get("site/0/0/0.mvt");
+        let after = queries();
+        assert!(after > before, "site: the query");
+        // A limited caller has no index of its own: the query (leaks.rs checks its tiles).
+        let limited = View {
+            graphs: Some(Default::default()),
+            rows: None,
+        };
+        assert!(crate::facet_index::of(&entry, &limited, version, "track").is_none());
     }
 
     /// See [`the_feature_table_holds_what_a_tile_draws`]: t2's drawn geometry has `t2`'s

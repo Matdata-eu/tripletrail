@@ -10,7 +10,6 @@
 use super::Cli;
 use clap::CommandFactory;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 
 /// The arguments whose default depends on the machine (its cores): written as `machine`.
 const MACHINE_DEFAULTS: &[&str] = &["threads"];
@@ -92,24 +91,6 @@ fn command(cmd: &clap::Command, path: &str, lines: &mut BTreeSet<String>) {
     }
 }
 
-/// The lines of a file, without blank lines and `#` comments.
-fn read(path: &PathBuf) -> Vec<String> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .map(str::trim_end)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_owned)
-        .collect()
-}
-
-const HEADER: &str = "\
-# The public API of the `tripletrail` binary (#553): its commands and options, HTTP routes and
-# SPARQL extension functions, made by `src/api_surface.rs`. A removed or changed line needs an
-# entry in deprecations.txt first: see docs/compatibility.md. Update this file with
-#   UPDATE_API_SURFACE=1 cargo test -p tripletrail-server --bin tripletrail api_surface
-";
-
 /// The surface of the default build. The optional features add options and routes, so other
 /// builds have other surfaces and are not compared.
 #[cfg(all(
@@ -125,6 +106,27 @@ const HEADER: &str = "\
 ))]
 #[test]
 fn api_surface() {
+    // Inside the test, which only the default build has: in another build they would be dead
+    // code, an error under `-D warnings` (#611).
+    use std::path::PathBuf;
+
+    /// The lines of a file, without blank lines and `#` comments.
+    fn read(path: &PathBuf) -> Vec<String> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    const HEADER: &str = "\
+        # The public API of the `tripletrail` binary (#553): its commands and options, HTTP routes and\n\
+        # SPARQL extension functions, made by `src/api_surface.rs`. A removed or changed line needs an\n\
+        # entry in deprecations.txt first: see docs/compatibility.md. Update this file with\n\
+        #   UPDATE_API_SURFACE=1 cargo test -p tripletrail-server --bin tripletrail api_surface\n";
+
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("api");
     let file = dir.join("surface.txt");
     let now = surface();
