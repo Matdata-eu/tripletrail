@@ -334,6 +334,9 @@ pub(crate) struct Collection {
     schemas: HashMap<String, Value>,
     /// `tts:minZoom`: the lowest zoom a map shows the collection at.
     pub(crate) min_zoom: Option<u32>,
+    /// `tts:mergeBelow`: the zoom below which a map tile sends one of the features smaller than
+    /// a pixel there (#597); 0 sends every one.
+    pub(crate) merge_below: Option<u32>,
     /// `tts:drawOrder`: higher draws on top of the collections with the same geometry kind.
     pub(crate) draw_order: Option<i64>,
     /// The node shape's `sh:order`: where a map's legend lists the collection.
@@ -1823,6 +1826,7 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
             facets,
             schemas,
             min_zoom: text(node, &tts("minZoom")).and_then(|z| z.parse().ok()),
+            merge_below: text(node, &tts("mergeBelow")).and_then(|z| z.trim().parse().ok()),
             draw_order: text(node, &tts("drawOrder")).and_then(|z| z.trim().parse().ok()),
             order: text(node, &sh("order")).and_then(|z| z.trim().parse().ok()),
             color: text(node, &tts("color")).filter(|c| {

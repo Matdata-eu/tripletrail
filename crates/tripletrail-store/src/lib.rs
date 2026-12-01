@@ -433,7 +433,12 @@ struct Inner {
     idle_watch: std::sync::atomic::AtomicBool,
     /// Commits and checkpoints since the store opened (see [`Store::write_stats`]).
     write_counts: WriteCounts,
+    /// Called after each checkpoint (see [`Store::on_checkpoint`]).
+    checkpoint_hooks: Mutex<Vec<CheckpointHook>>,
 }
+
+/// See [`Store::on_checkpoint`].
+pub type CheckpointHook = Arc<dyn Fn(&Store, &Path, [u64; 2]) + Send + Sync>;
 
 /// See [`Store::write_stats`].
 #[derive(Default)]
@@ -605,6 +610,7 @@ impl Store {
             writing: Default::default(),
             idle_watch: Default::default(),
             write_counts: Default::default(),
+            checkpoint_hooks: Default::default(),
         })
     }
 
@@ -2324,6 +2330,24 @@ impl Store {
         self.checkpoint_writing(disk, wait, false)
     }
 
+    /// The directory of the current checkpoint, with a key for it (its generation, and the
+    /// store's timeline as a number), when the store holds exactly that checkpoint's quads:
+    /// nothing was written since it was made or the store opened. For files derived from a
+    /// checkpoint and kept beside it, such as the saved spatial index (#491). `None` for a
+    /// store in memory or opened read-only, and once a write is in the log.
+    pub fn clean_checkpoint(&self) -> Option<(PathBuf, [u64; 2])> {
+        let writer = self.inner.writer.lock_unpoisoned();
+        clean_checkpoint(writer.as_ref()?)
+    }
+
+    /// Calls `hook` with the store, the new checkpoint's directory and its key (as
+    /// [`Store::clean_checkpoint`] gives them) after each checkpoint is written, while the
+    /// writer's lock keeps the quads as written: for files derived from the checkpoint
+    /// (#491). The hook must not write to the store.
+    pub fn on_checkpoint(&self, hook: CheckpointHook) {
+        self.inner.checkpoint_hooks.lock_unpoisoned().push(hook);
+    }
+
     /// Writes a checkpoint whose every file is written anew in the formats of this build
     /// (#516), waiting for the files of the current one to be checked first. No-op for
     /// in-memory stores.
@@ -2383,12 +2407,29 @@ impl Store {
         }
         use std::sync::atomic::Ordering::Relaxed;
         let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let hooks = self.inner.checkpoint_hooks.lock_unpoisoned().clone();
+        if let Some((path, key)) = clean_checkpoint(disk).filter(|_| !hooks.is_empty()) {
+            for hook in hooks {
+                hook(self, &path, key);
+            }
+        }
         let c = &self.inner.write_counts;
         c.checkpoints.fetch_add(1, Relaxed);
         c.checkpoint_nanos.fetch_add(nanos, Relaxed);
         c.last_checkpoint_nanos.store(nanos, Relaxed);
         Ok(())
     }
+}
+
+/// See [`Store::clean_checkpoint`].
+fn clean_checkpoint(disk: &persist::Disk) -> Option<(PathBuf, [u64; 2])> {
+    if disk.log_size() != 0 {
+        return None;
+    }
+    let timeline = persist::timeline_of(disk.dir())
+        .and_then(|t| u128::from_str_radix(&t, 16).ok())
+        .map_or(0, |t| (t as u64) ^ ((t >> 64) as u64));
+    Some((disk.checkpoint_path()?, [disk.generation(), timeline]))
 }
 
 /// See [`Store::merge_in_background`].

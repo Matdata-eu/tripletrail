@@ -13,7 +13,7 @@ mod index;
 mod rewrite;
 mod sweep;
 
-pub use index::{IndexStats, IndexedPredicates, SpatialIndex};
+pub use index::{IndexStats, IndexedPredicates, SAVED_KEY_FILE, SpatialIndex, saved_file_of};
 pub use rewrite::{
     BUILT_IN_SERVICES, Bounded, Decision, IdSide, Knn, RewriteStats, SideGeometry, SpatialContext,
     binds_through, knn, rewrite_query, rewrite_update,

@@ -86,17 +86,26 @@ fn number(iri: &str) -> u64 {
 
 #[test]
 fn a_crowded_layer_is_generalised_below_zoom_8() {
-    // 1,200 stations 0.002° apart, and a few in a sparse layer.
+    // 1,200 stations 0.0005° apart, all in one zoom 13 tile (from its north-west corner), and
+    // a few in a sparse layer.
     let mut ttl = String::from(
         "@prefix ex: <http://example.com/> .\n\
          @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
     );
+    let (tx, ty) = tile_of(4.34, 50.33, 13);
+    let n = f64::from(1u32 << 13);
+    let west = f64::from(tx) / n * 360.0 - 180.0 + 0.001;
+    let north = (std::f64::consts::PI * (1.0 - 2.0 * f64::from(ty) / n))
+        .sinh()
+        .atan()
+        .to_degrees()
+        - 0.001;
     for i in 0..40 {
         for j in 0..30 {
             ttl.push_str(&format!(
                 "ex:p{i}_{j} a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT({} {})\"^^geo:wktLiteral ] .\n",
-                4.3 + f64::from(i) / 500.0,
-                50.3 + f64::from(j) / 500.0
+                west + f64::from(i) / 2000.0,
+                north - f64::from(j) / 2000.0
             ));
         }
     }
@@ -119,9 +128,8 @@ fn a_crowded_layer_is_generalised_below_zoom_8() {
     .unwrap();
     let base = format!("http://{}/kg/tiles", server.address());
     server.spawn();
-    // At zoom 8 every station has its own position.
-    let (x, y) = tile_of(4.34, 50.33, 8);
-    let full = tile(&format!("{base}/Station/8/{x}/{y}.mvt"));
+    // At zoom 13 every station is sent with its IRI.
+    let full = tile(&format!("{base}/Station/13/{tx}/{ty}.mvt"));
     assert_eq!(stations(&full), 1200);
     // At zoom 7 several share a position of the 512 units: one of each is drawn, and the
     // tile is a fraction of the size.
@@ -129,7 +137,7 @@ fn a_crowded_layer_is_generalised_below_zoom_8() {
     let low = tile(&format!("{base}/Station/7/{x}/{y}.mvt"));
     let ids = feature_ids(&low);
     let drawn = ids.len();
-    assert!(drawn > 100 && drawn < 1200, "{drawn}");
+    assert!(drawn > 1 && drawn < 1200, "{drawn}");
     assert!(low.len() * 2 < full.len(), "{} {}", low.len(), full.len());
     // Its features carry a number in place of their IRI (#261), and the full tile's none.
     assert_eq!(stations(&low), 0);
@@ -268,4 +276,200 @@ fn tiles_and_features_go_gzipped_to_a_client_that_accepts_it() {
     )
     .unwrap();
     assert_eq!(json["features"].as_array().unwrap().len(), 200);
+}
+
+/// The north-west corner of tile `x`/`y` at zoom `z`, as longitude and latitude.
+fn corner(x: u32, y: u32, z: u32) -> (f64, f64) {
+    let n = f64::from(1u32 << z);
+    let lon = f64::from(x) / n * 360.0 - 180.0;
+    let lat = (std::f64::consts::PI * (1.0 - 2.0 * f64::from(y) / n))
+        .sinh()
+        .atan()
+        .to_degrees();
+    (lon, lat)
+}
+
+#[test]
+fn features_smaller_than_a_pixel_share_it_from_zoom_8_to_12() {
+    // 2,000 stations 0.0002° apart (a pixel of zoom 10 is 0.0014° wide), and a line across
+    // them, all in one zoom 10 tile.
+    let (x, y) = tile_of(4.34, 50.33, 10);
+    let (west, north) = corner(x, y, 10);
+    let (west, north) = (west + 0.01, north - 0.01);
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..50 {
+        for j in 0..40 {
+            ttl.push_str(&format!(
+                "ex:p{i}_{j} a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT({} {})\"^^geo:wktLiteral ] .\n",
+                west + f64::from(i) / 5000.0,
+                north - f64::from(j) / 5000.0
+            ));
+        }
+    }
+    ttl.push_str(&format!(
+        "ex:l1 a ex:Line ; geo:hasGeometry [ geo:asWKT \"LINESTRING({west} {north}, {} {})\"^^geo:wktLiteral ] .\n",
+        west + 0.01,
+        north - 0.008
+    ));
+    let dir = tripletrail_testdir::tempdir("subpixel");
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}/kg", server.address());
+    server.spawn();
+    let url = format!("{base}/tiles/all/10/{x}/{y}.mvt");
+    // One station per pixel, by its number (#261): a fraction of them, none by IRI. The line,
+    // larger than a pixel, keeps its IRI.
+    let merged = tile(&url);
+    let numbered = feature_ids(&merged).iter().filter(|n| n.is_some()).count();
+    assert!(numbered > 1 && numbered < 1000, "{numbered}");
+    assert_eq!(stations(&merged), 0);
+    assert!(merged.windows(20).any(|w| w == b"http://example.com/l"));
+    // The style says from which zoom a layer sends every feature with its IRI.
+    let style: serde_json::Value = serde_json::from_reader(
+        ureq::get(&format!("{base}/tiles/style.json"))
+            .call()
+            .unwrap()
+            .into_reader(),
+    )
+    .unwrap();
+    let complete_from = |style: &serde_json::Value| {
+        style["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["source-layer"] == "Station")
+            .map(|l| l["metadata"]["tripletrail:completeFrom"].clone())
+    };
+    assert_eq!(complete_from(&style), Some(serde_json::json!(13)));
+    // At zoom 13 every station is sent.
+    let (x13, y13) = tile_of(west + 0.0001, north - 0.0001, 13);
+    let deep = tile(&format!("{base}/tiles/Station/13/{x13}/{y13}.mvt"));
+    assert!(stations(&deep) > numbered);
+
+    // `tts:mergeBelow 0` sends every station at every zoom.
+    let shapes = |method: &str, path: &str| {
+        ureq::request(method, &format!("{base}/../$/datasets/kg/shapes{path}"))
+            .set("Authorization", "Bearer t")
+    };
+    shapes("POST", "/customise").call().unwrap();
+    let file = shapes("GET", "/files/Station.ttl")
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    let edited = file.replacen("tts:color", "tts:mergeBelow 0 ;\n    tts:color", 1);
+    assert_ne!(edited, file);
+    shapes("PUT", "/files/Station.ttl")
+        .send_string(&edited)
+        .unwrap();
+    let every = tile(&url);
+    assert_eq!(stations(&every), 2000);
+    let style: serde_json::Value = serde_json::from_reader(
+        ureq::get(&format!("{base}/tiles/style.json"))
+            .call()
+            .unwrap()
+            .into_reader(),
+    )
+    .unwrap();
+    assert_eq!(complete_from(&style), Some(serde_json::json!(0)));
+}
+
+/// The columns and rows (`ex:p{column}_{row}`) of the stations a tile names by IRI.
+fn station_places(tile: &[u8]) -> Vec<(u32, u32)> {
+    let needle = b"http://example.com/p";
+    let mut out = Vec::new();
+    for at in 0..tile.len().saturating_sub(needle.len()) {
+        if &tile[at..at + needle.len()] != needle {
+            continue;
+        }
+        let rest = &tile[at + needle.len()..];
+        let end = rest
+            .iter()
+            .position(|b| !(b.is_ascii_digit() || *b == b'_'))
+            .unwrap_or(rest.len());
+        let text = std::str::from_utf8(&rest[..end]).unwrap();
+        if let Some((i, j)) = text.split_once('_') {
+            out.push((i.parse().unwrap(), j.parse().unwrap()));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_layer_past_the_feature_limit_is_thinned_from_its_facet_index() {
+    let dir = tripletrail_testdir::tempdir("low-zoom-thinned");
+    // 202,500 stations 0.00008° apart in one zoom 13 tile, whose pixels are 0.00017° wide.
+    let (x, y) = tile_of(4.34, 50.33, 13);
+    let (west, north) = corner(x, y, 13);
+    let mut ttl = String::with_capacity(40_000_000);
+    ttl.push_str(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..450 {
+        for j in 0..450 {
+            ttl.push_str(&format!(
+                "ex:p{i}_{j} a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT({:.6} {:.6})\"^^geo:wktLiteral ] .\n",
+                west + 0.0005 + f64::from(i) * 0.00008,
+                north - 0.0005 - f64::from(j) * 0.00005
+            ));
+        }
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    drop(ttl);
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}/kg/tiles", server.address());
+    let handle = server.handle();
+    server.spawn();
+    let url = format!("{base}/Station/13/{x}/{y}.mvt");
+    // Read with its query, whose rows come in no order: too many to draw, refused.
+    match ureq::get(&url).call() {
+        Err(ureq::Error::Status(413, _)) => {}
+        other => panic!("{:?}", other.map(|r| r.status())),
+    }
+    // From the facet index: at most 200,000, one per pixel or wider, each with its IRI, spread
+    // over the whole tile rather than the part a query read first.
+    let done = handle.warm_map("kg").unwrap();
+    assert!(!done.contains("failed"), "{done}");
+    let places = station_places(&tile(&url));
+    assert!(
+        places.len() > 10_000 && places.len() <= 200_000,
+        "{}",
+        places.len()
+    );
+    for (left, top) in [(true, true), (false, true), (true, false), (false, false)] {
+        let n = places
+            .iter()
+            .filter(|(i, j)| (*i < 225) == left && (*j < 225) == top)
+            .count();
+        assert!(
+            n > places.len() / 8,
+            "{n} of {} in one quarter",
+            places.len()
+        );
+    }
 }

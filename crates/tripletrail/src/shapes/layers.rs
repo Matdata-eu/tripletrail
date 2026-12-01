@@ -809,6 +809,7 @@ pub fn check(graph: &Graph) -> Vec<String> {
     let hides = tts("hidesGenerated");
     let rolls = tts("rollsUpTo");
     let most_specific = tts("mostSpecificOnly");
+    let merge = tts("mergeBelow");
     let (hidden, only, colour, zoom, target, path) = (
         tts("hiddenFrom"),
         tts("onlyFor"),
@@ -860,14 +861,15 @@ pub fn check(graph: &Graph) -> Vec<String> {
                 ));
             }
         }
-        if t.predicate == zoom.as_ref() {
+        if t.predicate == zoom.as_ref() || t.predicate == merge.as_ref() {
             let ok = matches!(t.object, TermRef::Literal(l)
                 if l.datatype() == xsd::INTEGER
                     && l.value().parse::<u8>().is_ok_and(|z| z <= 24));
             if !ok {
                 errors.push(format!(
-                    "{}: tts:minZoom {} is not an integer from 0 to 24",
+                    "{}: tts:{} {} is not an integer from 0 to 24",
                     name(t.subject),
+                    &t.predicate.as_str()[TTS.len()..],
                     short(t.object)
                 ));
             }
