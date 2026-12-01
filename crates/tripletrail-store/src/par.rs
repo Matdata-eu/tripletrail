@@ -109,6 +109,10 @@ pub fn chunks_sized<T: Send>(
         }
         work();
     });
+    #[allow(
+        clippy::expect_used,
+        reason = "the scope ends once every part is taken, and a part taken is done"
+    )]
     done.into_iter()
         .map(|slot| {
             slot.into_inner()

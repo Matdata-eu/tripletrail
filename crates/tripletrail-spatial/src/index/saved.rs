@@ -97,7 +97,11 @@ fn read_key(dir: &Path) -> Option<([u64; 2], [u64; 2])> {
     if bytes.len() != 48 || &bytes[..8] != KEY_MAGIC {
         return None;
     }
-    let word = |i: usize| u64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().unwrap());
+    let word = |i: usize| {
+        let mut word = [0; 8];
+        word.copy_from_slice(&bytes[8 * i..8 * i + 8]);
+        u64::from_le_bytes(word)
+    };
     (u64::from(crc32fast::hash(&bytes[..40])) == word(5))
         .then(|| ([word(1), word(2)], [word(3), word(4)]))
 }

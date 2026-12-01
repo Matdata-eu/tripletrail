@@ -157,7 +157,8 @@ pub(crate) fn long_tag(record: &[u8]) -> bool {
     };
     let Some(n) = plain
         .get(1..5)
-        .map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize)
+        .and_then(|b| b.try_into().ok())
+        .map(|b: [u8; 4]| u32::from_le_bytes(b) as usize)
     else {
         return false;
     };

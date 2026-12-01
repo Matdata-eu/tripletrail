@@ -504,6 +504,16 @@ fn the_admin_task_upgrades_a_dataset_while_it_is_served() {
 
     // As it is: not upgraded as it opens (#517).
     let served = Served::start_with(&dir, &version, &["--upgrade", "manual"]);
+    // The spatial index built as the dataset opens is saved with its checkpoint on a thread
+    // of its own (#491), which adds `spatial.key` there: wait for it, so that the two listings
+    // below see the same files.
+    let key = dir.join(format!("kg/checkpoint-{generation}/spatial.key"));
+    for _ in 0..100 {
+        if key.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     let url = format!("{}/$/datasets/kg/upgrade", served.base);
     let json = |r: ureq::Response| -> serde_json::Value {
         serde_json::from_str(&r.into_string().unwrap()).unwrap()
