@@ -435,7 +435,13 @@ about none) are read back from the dictionary at open.
   store's older ones are removed (a mapped one stays readable until it is unmapped). An index
   built on a store whose log is empty is saved at once. A tree with patches is packed again for
   the file; the index in memory keeps its patches. A server that stops waits for the save of its
-  last checkpoint (`Engine::wait_for_saved_index`).
+  last checkpoint (`Engine::wait_for_saved_index`), and so does a deleted dataset before its
+  files go. The save holds the store until the file is written, so the directory stays locked
+  and a second open never finds a save half done (#707). When the last clone of an engine is
+  dropped (a library user's engine, or a command such as `tripletrail query` that exits) it
+  waits for a running save too, at most two minutes, and logs the wait when it takes over a
+  second; a save still running after that goes on holding the store, and a `.tmp` left by a
+  process that exits meanwhile is removed by the next open.
 - **When it is used.** Only when the store holds the checkpoint it was saved for, untouched
   (no write in the log), for the same indexed predicates and transform version: `spatial.key`
   holds the file's origin (the checkpoint it was written for) and the checkpoint's key

@@ -538,3 +538,59 @@ fn load_keeps_wkt_in_binary_form_in_a_new_dataset() {
     );
     assert!(!both.status.success());
 }
+
+/// A command that builds the spatial index and exits while the index is saved beside the
+/// checkpoint (#707): it waits for the save, so the dataset keeps the whole file and no
+/// `.tmp`, and says so when the wait took over a second.
+#[test]
+fn a_command_that_exits_during_an_index_save_leaves_it_whole() {
+    let dir = scratch("slow-save");
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..40 {
+        for j in 0..40 {
+            let (x, y) = (4.30 + f64::from(i) * 0.01, 50.80 + f64::from(j) * 0.006);
+            ttl += &format!(
+                "ex:p{i}_{j} geo:hasGeometry [ geo:asWKT \"POINT({x} {y})\"^^geo:wktLiteral ] .\n"
+            );
+        }
+    }
+    std::fs::write(dir.join("points.ttl"), ttl).unwrap();
+    ok(tripletrail(
+        &dir,
+        &["load", "--location", "db", "points.ttl"],
+    ));
+    let window = "PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+        PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+        SELECT (COUNT(*) AS ?n) WHERE { ?f geo:hasGeometry/geo:asWKT ?w
+          FILTER(geof:sfIntersects(?w, \"POLYGON((4.3 50.8, 4.4 50.8, 4.4 50.9, 4.3 50.9, 4.3 50.8))\"^^geo:wktLiteral)) }";
+    let out = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+        .current_dir(&*dir)
+        .env("TRIPLETRAIL_TEST_SAVE_DELAY_MS", "1500")
+        .args(["query", "--location", "db", "--query", window])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(ok(out).contains("187"));
+    assert!(stderr.contains("for the spatial index save"), "{stderr}");
+    let mut names = Vec::new();
+    let mut todo = vec![dir.join("db")];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            if e.path().is_dir() {
+                todo.push(e.path());
+            } else {
+                names.push(e.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    assert!(names.iter().any(|n| n == "spatial.key"), "{names:?}");
+    assert!(
+        names
+            .iter()
+            .any(|n| n.ends_with(".idx") && n.starts_with("spatial-")),
+        "{names:?}"
+    );
+    assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
+}
