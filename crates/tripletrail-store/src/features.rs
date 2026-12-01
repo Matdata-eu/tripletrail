@@ -102,6 +102,26 @@ pub struct FeatureRow {
     pub crs_tag: u8,
 }
 
+impl FeatureRow {
+    /// The literal's CRS, when its tag names it in full: CRS84, EPSG:4326 or an entry of the
+    /// table of short tags. `None` for a CRS named by its IRI or an EPSG code outside the table.
+    pub fn crs(&self) -> Option<tripletrail_geo::Crs> {
+        match self.crs_tag {
+            crate::geobin::CRS84 => Some(tripletrail_geo::Crs::Crs84),
+            crate::geobin::EPSG4326 => Some(tripletrail_geo::Crs::Epsg4326),
+            tag => crate::geobin::table_code(tag).map(crate::geobin::epsg_crs),
+        }
+    }
+
+    /// The literal's own bounding box and CRS, from the row alone, when its CRS is geographic
+    /// (then its frame box is its own box, rounded outward to `f32`): what a spatial join reads
+    /// of a side's geometries (#679). `None` otherwise.
+    pub fn geographic_box(&self) -> Option<(tripletrail_geo::Crs, [f64; 4])> {
+        let crs = self.crs().filter(tripletrail_geo::Crs::is_geographic)?;
+        Some((crs, self.frame?.map(f64::from)))
+    }
+}
+
 /// The rows a table starts from: read from a checkpoint's file, or built.
 pub(crate) struct Base {
     rows: Buf<Raw>,

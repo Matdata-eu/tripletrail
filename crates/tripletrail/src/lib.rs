@@ -4814,12 +4814,20 @@ impl SpatialContext for Engine {
             .collect();
         distinct.sort_unstable_by_key(|id| id.0);
         distinct.dedup();
+        // The boxes of the geographic geometries of the side's features from the feature table
+        // (#679): one merge of the class's `?f a C` range with it, where a box from each
+        // geometry's record would be a read of every one.
+        let tabled = side_class(&triples, var)
+            .and_then(|class| store.term_id(class.as_ref().into()))
+            .map(|class| table_boxes(&snapshot.class_features(class, graph)))
+            .unwrap_or_default();
         // Bounding boxes only, read from the saved records on every core; the join parses the
         // geometries it tests (#754). Empty and invalid geometries meet nothing.
         let threads = tripletrail_store::par::cores();
         let chunk = distinct.len().div_ceil(threads).max(4096);
         // Helpers keep the query's CRS setting (#564).
         let strict = tripletrail_geo::strict_crs();
+        let tabled = &tabled;
         let geometries: Vec<_> = std::thread::scope(|scope| {
             let workers: Vec<_> = distinct
                 .chunks(chunk)
@@ -4833,7 +4841,14 @@ impl SpatialContext for Engine {
                                 if i % 4096 == 0 && self.is_cancelled() {
                                     return None;
                                 }
-                                if let Some((crs, Some(bbox))) = store.geometry_bbox(id) {
+                                if let Ok(at) = tabled.binary_search_by_key(&id.0, |t| t.0) {
+                                    let (_, crs, bbox) = &tabled[at];
+                                    out.push(tripletrail_spatial::SideGeometry {
+                                        id,
+                                        crs: crs.clone(),
+                                        bbox: *bbox,
+                                    });
+                                } else if let Some((crs, Some(bbox))) = store.geometry_bbox(id) {
                                     out.push(tripletrail_spatial::SideGeometry { id, crs, bbox });
                                 }
                             }
@@ -5095,6 +5110,52 @@ fn json_string(s: &str) -> String {
 
 /// The triples of a pattern made of basic graph patterns and joins only, into `out`; `false`
 /// for anything else.
+/// The class `C` of a join side whose geometry `var` hangs off its features as in `?f a C .
+/// ?f geo:hasGeometry ?g . ?g geo:asWKT ?var` (or `geo:hasDefaultGeometry`, or the path
+/// `geo:hasGeometry/geo:asWKT`): the side whose boxes the feature table holds (#679).
+fn side_class(triples: &[spargebra::term::TriplePattern], var: &Variable) -> Option<NamedNode> {
+    use spargebra::term::{NamedNodePattern, TermPattern};
+    const GEO: &str = "http://www.opengis.net/ont/geosparql#";
+    let is = |p: &NamedNodePattern, local: &str| {
+        matches!(p, NamedNodePattern::NamedNode(n) if n.as_str().strip_prefix(GEO) == Some(local))
+    };
+    let same = |a: &TermPattern, b: &TermPattern| {
+        !matches!(a, TermPattern::NamedNode(_) | TermPattern::Literal(_)) && a == b
+    };
+    let wkt = triples.iter().find(|t| {
+        is(&t.predicate, "asWKT") && matches!(&t.object, TermPattern::Variable(v) if v == var)
+    })?;
+    let link = triples.iter().find(|t| {
+        (is(&t.predicate, "hasGeometry") || is(&t.predicate, "hasDefaultGeometry"))
+            && same(&t.object, &wkt.subject)
+    })?;
+    triples.iter().find_map(|t| match (&t.predicate, &t.object) {
+        (NamedNodePattern::NamedNode(p), TermPattern::NamedNode(c))
+            if *p == oxigraph::model::vocab::rdf::TYPE && same(&t.subject, &link.subject) =>
+        {
+            Some(c.clone())
+        }
+        _ => None,
+    })
+}
+
+/// The rows of a class's features whose literal has a geographic CRS, as the boxes of join
+/// sides (#679): `(literal, CRS, box)`, sorted by literal, once each.
+fn table_boxes(
+    rows: &[tripletrail_store::FeatureRow],
+) -> Vec<(u64, tripletrail_geo::Crs, [f64; 4])> {
+    let mut boxes: Vec<_> = rows
+        .iter()
+        .filter_map(|r| {
+            let (crs, bbox) = r.geographic_box()?;
+            Some((r.geometry.0, crs, bbox))
+        })
+        .collect();
+    boxes.sort_unstable_by_key(|b| b.0);
+    boxes.dedup_by_key(|b| b.0);
+    boxes
+}
+
 fn plain_triples(
     p: &spargebra::algebra::GraphPattern,
     out: &mut Vec<spargebra::term::TriplePattern>,
