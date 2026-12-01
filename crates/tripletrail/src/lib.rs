@@ -79,7 +79,7 @@ use std::io::Read;
 use tripletrail_geo::sync::LockUnpoisoned;
 use tripletrail_pgr::{NetworkCache, PGR_SERVICE, PgrService};
 use tripletrail_spatial::{
-    IndexedPredicates, RewriteStats, SAVED_FILE, SpatialContext, SpatialIndex, rewrite_query,
+    IndexedPredicates, RewriteStats, SpatialContext, SpatialIndex, rewrite_query,
 };
 use tripletrail_store::{Dataset, DatasetError, GraphSelector, Snapshot};
 
@@ -1058,6 +1058,10 @@ struct SpatialState {
     /// known (a refresh came out of order, or without the commit's generation): a checkpoint
     /// saves the index only when it is the store's (#491). Changed under the index lock.
     indexed_at: AtomicU64,
+    /// The index's saves beside the checkpoints, made on a thread of their own (#491).
+    saves: Mutex<Saves>,
+    /// Signalled when the saves are done (see [`Engine::wait_for_saved_index`]).
+    saved: std::sync::Condvar,
     /// The predicates whose geometry literals the index holds.
     predicates: Mutex<IndexedPredicates>,
     /// Whether the index is rebuilt in the background as soon as a write drops it
@@ -1084,6 +1088,82 @@ struct SpatialState {
     union_default_graph: AtomicBool,
     /// Compiled row rules (#202), see [`Engine::compile_row_rules_cached`].
     row_filters: Mutex<row_rules::Cache>,
+}
+
+/// The spatial index's saves beside the checkpoints (#491).
+#[derive(Default)]
+struct Saves {
+    /// The next one to make, replacing one not yet started.
+    pending: Option<SaveJob>,
+    /// Whether a thread is making them.
+    busy: bool,
+    /// The origin of the index file last saved (the key of the checkpoint it was written
+    /// for), with the index's generation (`SpatialState::generation`) then: a checkpoint whose
+    /// index still has it names that file instead of writing one.
+    last: Option<([u64; 2], u64)>,
+}
+
+struct SaveJob {
+    index: Arc<SpatialIndex>,
+    /// `SpatialState::generation` when the index was taken.
+    generation: u64,
+    dir: std::path::PathBuf,
+    key: [u64; 2],
+}
+
+/// Saves `job`'s index in its checkpoint directory on a thread of its own, after the saves
+/// asked for before it: the checkpoint that asks does not wait for the file (#491).
+fn save_index(state: &Arc<SpatialState>, job: SaveJob) {
+    let mut saves = state.saves.lock_unpoisoned();
+    saves.pending = Some(job);
+    if saves.busy {
+        return;
+    }
+    saves.busy = true;
+    drop(saves);
+    let state = Arc::clone(state);
+    let spawned = std::thread::Builder::new()
+        .name("spatial-save".into())
+        .spawn({
+            let state = Arc::clone(&state);
+            move || save_pending(&state)
+        });
+    if spawned.is_err() {
+        save_pending(&state);
+    }
+}
+
+fn save_pending(state: &SpatialState) {
+    loop {
+        let (job, last) = {
+            let mut saves = state.saves.lock_unpoisoned();
+            match saves.pending.take() {
+                Some(job) => (job, saves.last),
+                None => {
+                    saves.busy = false;
+                    state.saved.notify_all();
+                    return;
+                }
+            }
+        };
+        let linked = match last {
+            Some((origin, g)) if g == job.generation => {
+                SpatialIndex::link_saved(&job.dir, origin, job.key).unwrap_or(false)
+            }
+            _ => false,
+        };
+        let saved = linked
+            || match job.index.save(&job.dir, job.key) {
+                Ok(saved) => saved,
+                Err(e) => {
+                    eprintln!("tripletrail: spatial index not saved with the checkpoint: {e}");
+                    false
+                }
+            };
+        if saved && !linked {
+            state.saves.lock_unpoisoned().last = Some((job.key, job.generation));
+        }
+    }
 }
 
 /// On Oxigraph's store a triple-pattern estimate is a count of the matches, stopped here: the
@@ -1222,17 +1302,22 @@ impl Engine {
                 let Some(state) = state.upgrade() else {
                     return;
                 };
-                let index = {
+                // Only the index is taken under the writer's lock: it is written after, on a
+                // thread of its own, or linked from the last checkpoint's when it is unchanged.
+                let job = {
                     let index = state.index.lock_unpoisoned();
                     if state.indexed_at.load(Ordering::SeqCst) != store.generation() {
                         return;
                     }
-                    index.clone()
+                    index.clone().map(|index| SaveJob {
+                        index,
+                        generation: state.generation.load(Ordering::SeqCst),
+                        dir: dir.to_path_buf(),
+                        key,
+                    })
                 };
-                if let Some(index) = index
-                    && let Err(e) = index.save(&dir.join(SAVED_FILE), key)
-                {
-                    eprintln!("tripletrail: spatial index not saved with the checkpoint: {e}");
+                if let Some(job) = job {
+                    save_index(&state, job);
                 }
             }));
         }
@@ -3925,12 +4010,7 @@ impl Engine {
             // The index saved with the checkpoint the store holds, if any (#491).
             let checkpoint = store.and_then(|s| s.clean_checkpoint());
             let saved = checkpoint.as_ref().and_then(|(dir, key)| {
-                SpatialIndex::open_saved(
-                    &dir.join(SAVED_FILE),
-                    &self.store,
-                    predicates.clone(),
-                    *key,
-                )
+                SpatialIndex::open_saved(dir, &self.store, predicates.clone(), *key)
             });
             let opened = saved.is_some();
             let built = Arc::new(match saved {
@@ -3946,13 +4026,24 @@ impl Engine {
                 drop(index);
                 // Saved for the next start when the store still holds the checkpoint's quads:
                 // until then, each checkpoint saves it (see `with_cache`).
-                if !opened
-                    && let (Some(s), Some((dir, key))) = (store, checkpoint)
+                if let (Some(s), Some((dir, key))) = (store, checkpoint)
                     && quads_at == Some(s.generation())
                     && s.clean_checkpoint().is_some_and(|(_, k)| k == key)
-                    && let Err(e) = built.save(&dir.join(SAVED_FILE), key)
                 {
-                    eprintln!("tripletrail: spatial index not saved: {e}");
+                    if opened {
+                        self.spatial.saves.lock_unpoisoned().last =
+                            SpatialIndex::saved_origin(&dir).map(|o| (o, generation));
+                    } else {
+                        save_index(
+                            &self.spatial,
+                            SaveJob {
+                                index: Arc::clone(&built),
+                                generation,
+                                dir,
+                                key,
+                            },
+                        );
+                    }
                 }
                 return Ok(built);
             }
@@ -3961,6 +4052,20 @@ impl Engine {
             }
         }
         unreachable!()
+    }
+
+    /// Waits until the spatial index saves that checkpoints asked for are written (#491): they
+    /// are written on a thread of their own, so that a checkpoint does not wait for them. For a
+    /// server that stops, and for tests.
+    pub fn wait_for_saved_index(&self) {
+        let mut saves = self.spatial.saves.lock_unpoisoned();
+        while saves.busy {
+            saves = self
+                .spatial
+                .saved
+                .wait(saves)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
     }
 
     /// Sets which predicates' geometry literals the spatial index holds: every predicate by

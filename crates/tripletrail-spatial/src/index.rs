@@ -10,7 +10,7 @@ use tripletrail_store::{Dataset, DatasetError, TermId};
 
 mod mapped;
 mod saved;
-pub use saved::FILE as SAVED_FILE;
+pub use saved::{KEY_FILE as SAVED_KEY_FILE, file_of as saved_file_of};
 mod tree;
 use tree::Tree;
 
@@ -27,7 +27,7 @@ const AS_WKT: NamedNodeRef<'static> =
 /// leaf in place when a tree node is no larger than an entry, and the leaf then keeps the whole
 /// capacity of the slab it was cut from (over 900 MB for 700k entries of 128 bytes).
 ///
-/// Laid out as the file `spatial.idx` keeps it (#491): five little-endian words.
+/// Laid out as the file `spatial-*.idx` keeps it (#491): five little-endian words.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub(crate) struct Entry {
@@ -106,7 +106,7 @@ const CACHE_CHUNK: usize = 1024;
 /// geometry has) and what has been read for them.
 #[derive(Clone, Default)]
 struct Slots {
-    /// Term ids, as `u64`; on the heap, or mapped from `spatial.idx` (#491).
+    /// Term ids, as `u64`; on the heap, or mapped from `spatial-*.idx` (#491).
     ids: mapped::Mapped<u64>,
     /// The source CRS of each slot's geometry, by tag (see [`SpatialIndex::crss`]).
     tags: mapped::Mapped<u8>,

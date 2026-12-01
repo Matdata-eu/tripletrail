@@ -15,7 +15,7 @@ use std::collections::{BinaryHeap, HashSet};
 /// Items per node.
 const FANOUT: usize = 16;
 
-/// A node's box as the file `spatial.idx` keeps it (#491): lower then upper corner.
+/// A node's box as the file `spatial-*.idx` keeps it (#491): lower then upper corner.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub(crate) struct NodeBox {
@@ -40,7 +40,7 @@ impl NodeBox {
 }
 
 /// The entries of one coordinate space, packed, with the changes since. The packed entries
-/// and node boxes are on the heap, or mapped from `spatial.idx` (#491).
+/// and node boxes are on the heap, or mapped from `spatial-*.idx` (#491).
 #[derive(Clone, Default)]
 pub(crate) struct Tree {
     entries: Mapped<Entry>,

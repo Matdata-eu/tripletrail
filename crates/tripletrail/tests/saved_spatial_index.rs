@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
 use tripletrail::oxigraph::sparql::QueryResults;
-use tripletrail::spatial::{IndexedPredicates, SAVED_FILE};
+use tripletrail::spatial::IndexedPredicates;
 use tripletrail::store::Dataset;
 
 const LAMBERT: &str = "http://www.opengis.net/def/crs/EPSG/0/31370";
@@ -82,6 +82,7 @@ fn checkpoint(engine: &Engine) {
         panic!("not the tripletrail store");
     };
     store.checkpoint().unwrap();
+    engine.wait_for_saved_index();
 }
 
 /// The saved index files under `dir`.
@@ -93,7 +94,10 @@ fn saved(dir: &Path) -> Vec<PathBuf> {
             let p = e.unwrap().path();
             if p.is_dir() {
                 todo.push(p);
-            } else if p.file_name().is_some_and(|n| n == SAVED_FILE) {
+            } else if p.file_name().is_some_and(|n| {
+                let n = n.to_string_lossy();
+                n.starts_with("spatial-") && n.ends_with(".idx")
+            }) {
                 found.push(p);
             }
         }
@@ -109,7 +113,53 @@ fn loaded(dir: &Path) -> Vec<Vec<String>> {
     let expected = answers(&engine);
     assert!(!engine.spatial_index().unwrap().is_mapped());
     assert!(expected.iter().all(|a| !a.is_empty()), "{expected:?}");
+    engine.wait_for_saved_index();
     expected
+}
+
+/// The modification time of the one saved index file under `dir`.
+fn the_file(dir: &Path) -> (PathBuf, std::time::SystemTime) {
+    let [file] = saved(dir).try_into().unwrap();
+    let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+    (file, modified)
+}
+
+#[test]
+fn a_checkpoint_after_writes_without_geometries_names_the_same_file() {
+    let dir = tripletrail_testdir::tempdir("saved-index-unchanged");
+    let expected = loaded(&dir);
+    let before = the_file(&dir);
+    let engine = Engine::open_tripletrail(&*dir).unwrap();
+    assert!(engine.spatial_index().unwrap().is_mapped());
+    engine
+        .update("INSERT DATA { <http://example.com/x> <http://example.com/p> 1 }")
+        .unwrap();
+    checkpoint(&engine);
+    assert_eq!(the_file(&dir), before, "not written again");
+    engine
+        .update("INSERT DATA { <http://example.com/y> <http://example.com/p> 2 }")
+        .unwrap();
+    checkpoint(&engine);
+    assert_eq!(the_file(&dir), before, "not written again");
+    drop(engine);
+    let engine = Engine::open_tripletrail(&*dir).unwrap();
+    assert!(engine.spatial_index().unwrap().is_mapped());
+    assert_eq!(answers(&engine), expected);
+
+    // A geometry written: a new file, and the old one goes.
+    engine
+        .update(
+            r#"PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+               INSERT DATA { <http://example.com/new> geo:hasGeometry [ geo:asWKT "POINT(4.351 50.851)"^^geo:wktLiteral ] }"#,
+        )
+        .unwrap();
+    let after = answers(&engine);
+    checkpoint(&engine);
+    assert_ne!(the_file(&dir).0, before.0);
+    drop(engine);
+    let engine = Engine::open_tripletrail(&*dir).unwrap();
+    assert!(engine.spatial_index().unwrap().is_mapped());
+    assert_eq!(answers(&engine), after);
 }
 
 #[test]

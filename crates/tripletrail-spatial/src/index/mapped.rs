@@ -1,4 +1,4 @@
-//! [`Mapped`]: an array on the heap or in a memory-mapped `spatial.idx` (#491), so that an
+//! [`Mapped`]: an array on the heap or in a memory-mapped `spatial-*.idx` (#491), so that an
 //! index opened from its file stays in the page cache rather than on the heap.
 
 use memmap2::Mmap;

@@ -1,13 +1,13 @@
 //! The spatial index saved beside a checkpoint (#491, decision record 0011 decision 7):
-//! `spatial.idx`, mapped at open so that a server answers its first spatial query without
+//! `spatial-<generation>-<timeline>.idx` in the store's directory, mapped at open so that a server answers its first spatial query without
 //! reading every geometry's box again, and keeps the packed trees in the page cache rather
 //! than on the heap.
 //!
 //! The file is little-endian, every part starting on a multiple of 8 bytes:
 //!
 //! - `OXGSSPX1`, then nine `u64`: the transform stamp ([`tripletrail_geo::TRANSFORM_VERSION`]),
-//!   a hash of the [`IndexedPredicates`], the two words of the checkpoint key the store gives
-//!   (its generation and timeline), the `geo:asWKT` objects that are not geometry literals,
+//!   a hash of the [`IndexedPredicates`], the two words of the checkpoint key the store gave
+//!   when the file was written (its generation and timeline: the file's origin), the `geo:asWKT` objects that are not geometry literals,
 //!   the literals left out, then the counts of slots, of literals left out with a term id,
 //!   and of trees.
 //! - The slots' term ids (`u64` each), then their source CRS tags (a byte each).
@@ -19,6 +19,12 @@
 //!   each level, the entries (20 bytes each: the box as four `f32`, then the slot) and the
 //!   node boxes of each level (four `f32` each).
 //! - A CRC-32 of everything before it, as a `u64`.
+//!
+//! In the checkpoint's directory, `spatial.key` says which index file holds the index of that
+//! checkpoint: `OXGSSPK1`, the file's origin, the checkpoint's key and a CRC-32 of those four
+//! words, each a `u64`. A checkpoint whose index did not change since the last save writes only
+//! its own `spatial.key`, naming the same file (see [`SpatialIndex::link_saved`]); a save of a
+//! changed index writes a new file and removes the other index files of the store.
 //!
 //! Any mismatch (another stamp, predicate set or checkpoint, a short file, a failed sum)
 //! leaves the file unused: the index is built again, as when there is none. The file is a
@@ -37,10 +43,64 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use tripletrail_store::{Dataset, TermId};
 
-/// The file's name in a checkpoint directory.
-pub const FILE: &str = "spatial.idx";
+/// The name of the file in a checkpoint's directory that names the index file of that
+/// checkpoint (in the store's directory, see [`file_of`]).
+pub const KEY_FILE: &str = "spatial.key";
+
+/// The index file of origin `origin` (the key of the checkpoint it was first written for) in
+/// the store directory of the checkpoint directory `dir`.
+pub fn file_of(dir: &Path, origin: [u64; 2]) -> Option<std::path::PathBuf> {
+    Some(
+        dir.parent()?
+            .join(format!("spatial-{:016x}-{:016x}.idx", origin[0], origin[1])),
+    )
+}
 
 const MAGIC: &[u8; 8] = b"OXGSSPX1";
+const KEY_MAGIC: &[u8; 8] = b"OXGSSPK1";
+
+/// Writes `bytes` to `path` through a temporary file beside it, synced and renamed into place.
+fn write_whole(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    let written = (|| {
+        let mut w = BufWriter::new(File::create(&tmp)?);
+        write(&mut w)?;
+        let file = w.into_inner().map_err(io::IntoInnerError::into_error)?;
+        file.sync_all()
+    })();
+    if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Writes `dir/spatial.key`: the index file there, of origin `origin`, holds checkpoint `key`.
+fn write_key(dir: &Path, origin: [u64; 2], key: [u64; 2]) -> io::Result<()> {
+    let mut bytes = KEY_MAGIC.to_vec();
+    for v in [origin[0], origin[1], key[0], key[1]] {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    let sum = u64::from(crc32fast::hash(&bytes));
+    bytes.extend_from_slice(&sum.to_le_bytes());
+    write_whole(&dir.join(KEY_FILE), |w| w.write_all(&bytes))
+}
+
+/// The origin and checkpoint key `dir/spatial.key` holds, if it reads whole.
+fn read_key(dir: &Path) -> Option<([u64; 2], [u64; 2])> {
+    let bytes = std::fs::read(dir.join(KEY_FILE)).ok()?;
+    if bytes.len() != 48 || &bytes[..8] != KEY_MAGIC {
+        return None;
+    }
+    let word = |i: usize| u64::from_le_bytes(bytes[8 * i..8 * i + 8].try_into().unwrap());
+    (u64::from(crc32fast::hash(&bytes[..40])) == word(5))
+        .then(|| ([word(1), word(2)], [word(3), word(4)]))
+}
 
 /// A hash of the predicates an index holds, so that a file saved for others is not used.
 fn predicates_hash(p: &IndexedPredicates) -> u64 {
@@ -94,11 +154,12 @@ impl<W: Write> Out<W> {
 }
 
 impl SpatialIndex {
-    /// Writes the index to `path` (through a temporary file beside it, renamed into place)
-    /// for the checkpoint `key`, so that [`SpatialIndex::open_saved`] can map it. Only an index
-    /// whose every slot has a term id of the store can be saved (one built on the tripletrail
-    /// store); `Ok(false)` otherwise, and on a big-endian machine.
-    pub fn save(&self, path: &Path, key: [u64; 2]) -> io::Result<bool> {
+    /// Writes the index to `dir` (a checkpoint's directory) for the checkpoint `key`, each file
+    /// through a temporary one beside it, so that [`SpatialIndex::open_saved`] can map it. Only
+    /// an index whose every slot has a term id of the store can be saved (one built on the
+    /// tripletrail store); `Ok(false)` otherwise, and on a big-endian machine. Takes about the
+    /// time to write the file: call it off the store's locks.
+    pub fn save(&self, dir: &Path, key: [u64; 2]) -> io::Result<bool> {
         let ids: &[u64] = &self.slots.ids;
         if !matches!(self.store, Dataset::TripleTrail(_))
             || cfg!(target_endian = "big")
@@ -131,10 +192,18 @@ impl SpatialIndex {
                     std::borrow::Cow::Owned(Tree::bulk_load(t.clone().into_owned().into_entries()));
             }
         }
-        let tmp = path.with_extension("idx.tmp");
-        let written = (|| {
+        let Some(file) = file_of(dir, key) else {
+            return Ok(false);
+        };
+        // A key file left from before goes first: until the new one is written, the index
+        // file does not count.
+        match std::fs::remove_file(dir.join(KEY_FILE)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        write_whole(&file, |w| {
             let mut out = Out {
-                w: BufWriter::new(File::create(&tmp)?),
+                w,
                 crc: crc32fast::Hasher::new(),
                 len: 0,
             };
@@ -174,23 +243,52 @@ impl SpatialIndex {
                 }
             }
             let sum = u64::from(out.crc.clone().finalize());
-            out.w.write_all(&sum.to_le_bytes())?;
-            let file = out.w.into_inner().map_err(io::IntoInnerError::into_error)?;
-            file.sync_all()
-        })();
-        if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, path)) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
+            out.w.write_all(&sum.to_le_bytes())
+        })?;
+        write_key(dir, key, key)?;
+        // The store's other index files are of checkpoints before this one. One still mapped
+        // stays readable until unmapped; where it cannot be removed (Windows), a later save
+        // tries again.
+        if let Some(store_dir) = dir.parent()
+            && let Ok(entries) = std::fs::read_dir(store_dir)
+        {
+            for e in entries.flatten() {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("spatial-")
+                    && (name.ends_with(".idx") || name.ends_with(".idx.tmp"))
+                    && e.path() != file
+                {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
         }
         Ok(true)
     }
 
-    /// The index saved at `path` for the checkpoint `key` and these predicates, mapped, on
-    /// `store` (the tripletrail store that checkpoint opened): `None` when there is no such
-    /// file, or it was saved for another checkpoint, predicate set or transform version, or
-    /// does not read whole.
+    /// The origin of the index file `dir`'s `spatial.key` names (see [`SpatialIndex::save`]).
+    pub fn saved_origin(dir: &Path) -> Option<[u64; 2]> {
+        read_key(dir).map(|(origin, _)| origin)
+    }
+
+    /// Makes the index file of origin `origin` (see [`SpatialIndex::save`]) the one of the
+    /// checkpoint `key` in `dir`, without writing it again, by writing only `dir`'s
+    /// `spatial.key`: for an index that did not change since it was saved. `Ok(false)` when
+    /// that file is gone: then save the index.
+    pub fn link_saved(dir: &Path, origin: [u64; 2], key: [u64; 2]) -> io::Result<bool> {
+        if !file_of(dir, origin).is_some_and(|f| f.is_file()) {
+            return Ok(false);
+        }
+        write_key(dir, origin, key)?;
+        Ok(true)
+    }
+
+    /// The index saved in `dir` (a checkpoint's directory) for the checkpoint `key` and these
+    /// predicates, mapped, on `store` (the tripletrail store that checkpoint opened): `None`
+    /// when there is no such file, or it was saved for another checkpoint, predicate set or
+    /// transform version, or does not read whole.
     pub fn open_saved(
-        path: &Path,
+        dir: &Path,
         store: &Dataset,
         predicates: IndexedPredicates,
         key: [u64; 2],
@@ -199,9 +297,13 @@ impl SpatialIndex {
         let Dataset::TripleTrail(s) = store else {
             return None;
         };
-        let file = File::open(path).ok()?;
-        // SAFETY: the file is written once, through a rename, and never changed in place; a
-        // checkpoint directory is removed only once no reader of its generation is left.
+        let (origin, saved_for) = read_key(dir)?;
+        if saved_for != key {
+            return None;
+        }
+        let file = File::open(file_of(dir, origin)?).ok()?;
+        // SAFETY: the file is written once, through a rename, and never changed in place; it is
+        // only removed (unlinked), which leaves a mapping readable.
         let map = Arc::new(unsafe { Mmap::map(&file) }.ok()?);
         let body = map.len().checked_sub(8)?;
         if map.get(..8)? != MAGIC || body % 8 != 0 {
@@ -220,7 +322,7 @@ impl SpatialIndex {
         let header: Vec<u64> = (0..9).map(|_| word()).collect::<Option<_>>()?;
         if header[0] != u64::from(tripletrail_geo::TRANSFORM_VERSION)
             || header[1] != predicates_hash(&predicates)
-            || [header[2], header[3]] != key
+            || [header[2], header[3]] != origin
         {
             return None;
         }
@@ -308,7 +410,7 @@ impl SpatialIndex {
     }
 }
 
-/// Reads the parts of a mapped `spatial.idx` in order.
+/// Reads the parts of a mapped `spatial-*.idx` in order.
 struct Reader<'m> {
     map: &'m Arc<Mmap>,
     at: usize,
