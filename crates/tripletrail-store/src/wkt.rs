@@ -151,7 +151,12 @@ fn write_to(record: &[u8], style: [u8; 2], out: &mut String, expect: Option<&[u8
             }
             w.iri(&crate::geobin::epsg_iri(code));
         }
-        tag => w.iri(&crate::geobin::epsg_iri(crate::geobin::table_code(tag)?)),
+        tag => {
+            let code = crate::geobin::table_code(tag)?;
+            // ETRS89 (#524) has latitude first, as EPSG:4326.
+            w.swap = crate::geobin::epsg_crs(code).is_lat_lon();
+            w.iri(&crate::geobin::epsg_iri(code));
+        }
     }
     w.geometry(0)?;
     w.r.is_empty().then_some(())
@@ -483,6 +488,9 @@ mod tests {
             "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000.25 170000)",
             "<http://www.opengis.net/def/crs/EPSG/0/2193> POINT(1570000 5180000)",
             "<http://example.com/crs/local> POINT(1 2)",
+            // ETRS89 (#524): its own IRI, latitude first.
+            "<http://www.opengis.net/def/crs/EPSG/0/4258> POINT(50.85 4.35)",
+            "<http://www.opengis.net/def/crs/EPSG/0/4258> LINESTRING(50.85 4.35, 51.05 3.72)",
             "<http://www.opengis.net/def/crs/EPSG/0/31370> POLYGON((150000 170000, 150100 170000, 150100 170100, 150000 170000))",
             "LINESTRING EMPTY",
             "POLYGON EMPTY",
@@ -507,7 +515,6 @@ mod tests {
             "POINT(1  2)",
             " POINT(1 2)",
             "LINESTRING(1 2, 3 4,5 6)",
-            "<http://www.opengis.net/def/crs/EPSG/0/4258> POINT(59.91 10.75)",
             "<http://www.opengis.net/def/crs/EPSG/0/25832>  POINT(1 2)",
         ] {
             let term: Term = Literal::new_typed_literal(text, tripletrail_geo::WKT_LITERAL).into();

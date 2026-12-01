@@ -11,8 +11,8 @@
 //! coordinates straight into `geo` structures, with none of the number parsing WKT needs.
 //!
 //! The CRS is one byte for CRS84 (0), EPSG:4326 (1) and the EPSG CRSs of [`CRS_TABLE`] (4 to
-//! 99), five for any other EPSG CRS ([`EPSG_CODE`], 3), and the IRI in full for the rest
-//! ([`OTHER`], 2). Tags 100 to 127 are kept for later. The dictionary and geometry files
+//! 99), ETRS89's EPSG:4258 and 4937 among them (#524), five for any other EPSG CRS
+//! ([`EPSG_CODE`], 3), and the IRI in full for the rest ([`OTHER`], 2). Tags 100 to 127 are kept for later. The dictionary and geometry files
 //! record the highest tag they use, so that a build with a shorter table refuses them.
 //!
 //! Only plain 2-D geometries are saved; literals with Z or M ordinates, or 3-D surfaces, are
@@ -63,9 +63,8 @@ const TABLE_END: u8 = 100;
 /// The EPSG codes of the CRSs a geometry record names in one byte (#456, decision record
 /// 0007): entry `i` is tag `4 + i`. Part of the store format: entries are only ever added at
 /// the end, never renumbered or removed, so that a store keeps its meaning (the test
-/// `the_crs_table_only_grows` pins them). EPSG:4258 (ETRS89) is not here, as it is read as
-/// EPSG:4326.
-pub(crate) const CRS_TABLE: [u32; 33] = [
+/// `the_crs_table_only_grows` pins them).
+pub(crate) const CRS_TABLE: [u32; 35] = [
     31370, // Belgian Lambert 72
     3812,  // Belgian Lambert 2008
     // ETRS89 / UTM zones 28N to 38N
@@ -81,6 +80,9 @@ pub(crate) const CRS_TABLE: [u32; 33] = [
     31287, // MGI / Austria Lambert
     2180,  // ETRS89 / Poland CS92
     3006,  // SWEREF99 TM
+    // ETRS89 geographic 2-D and 3-D (#524): latitude first, as EPSG:4326, which they are no
+    // longer read as.
+    4258, 4937,
 ];
 
 /// The highest CRS tag this build reads: a store whose records use a higher one was written
@@ -125,9 +127,14 @@ pub(crate) fn table_code(tag: u8) -> Option<u32> {
 }
 
 /// Whether `code` after [`EPSG_CODE`] is one the encoder writes so: not a table entry, nor
-/// one read as EPSG:4326.
+/// EPSG:4326.
 pub(crate) fn valid_code(code: u32) -> bool {
-    code != 4326 && code != 4258 && !CRS_TABLE.contains(&code) && code != 0
+    code != 4326 && !CRS_TABLE.contains(&code) && code != 0
+}
+
+/// The CRS of the EPSG code `code`: ETRS89's (#524) by its own variant, others by IRI.
+pub(crate) fn epsg_crs(code: u32) -> Crs {
+    Crs::from_iri(&epsg_iri(code))
 }
 
 /// The CRS tag of `record`, plain or packed, if it has one.
@@ -169,13 +176,14 @@ pub(crate) fn encode(geom: &Geom, out: &mut Vec<u8>) -> bool {
     match &geom.crs {
         Crs::Crs84 => out.push(CRS84),
         Crs::Epsg4326 => out.push(EPSG4326),
-        Crs::Other(iri) => match tag_of(iri) {
+        crs => match tag_of(crs.iri()) {
             Some((EPSG_CODE, code)) => {
                 out.push(EPSG_CODE);
                 out.extend_from_slice(&code.to_le_bytes());
             }
             Some((tag, _)) => out.push(tag),
             None => {
+                let iri = crs.iri();
                 out.push(OTHER);
                 len(out, iri.len());
                 out.extend_from_slice(iri.as_bytes());
@@ -350,9 +358,9 @@ impl Reader<'_> {
                 if !valid_code(code) {
                     return None;
                 }
-                Crs::Other(epsg_iri(code))
+                epsg_crs(code)
             }
-            tag => Crs::Other(epsg_iri(table_code(tag)?)),
+            tag => epsg_crs(table_code(tag)?),
         })
     }
 
@@ -515,6 +523,11 @@ pub(crate) struct SavedPart {
     bytes: crate::buf::Buf<u8>,
     /// The saved boxes (format 3): ordinals (ascending), corners as bits, CRS tags.
     boxes: SavedBoxes,
+    /// Written before #524 (formats 1 to 3), when EPSG:4258 was read as EPSG:4326: its
+    /// EPSG:4326 records and boxes may be ETRS89 geometries, so they are not read, and the
+    /// geometries are parsed from their keys again, each time the part is read: a checkpoint
+    /// links the part unchanged (#638), and only `tripletrail store upgrade` writes it anew.
+    etrs89_as_4326: bool,
 }
 
 /// The boxes of a [`SavedPart`], by ordinal.
@@ -547,7 +560,7 @@ impl SavedBoxes {
         let crs = match self.tags[i] {
             CRS84 => Crs::Crs84,
             EPSG4326 => Crs::Epsg4326,
-            tag => Crs::Other(epsg_iri(table_code(tag)?)),
+            tag => epsg_crs(table_code(tag)?),
         };
         let b = self.corners[i].map(f64::from_bits);
         Some((crs, (!b[0].is_nan()).then_some(b)))
@@ -573,7 +586,16 @@ impl SavedPart {
             offsets,
             bytes,
             boxes: SavedBoxes::default(),
+            etrs89_as_4326: false,
         })
+    }
+
+    /// The part of a file written before #524 (see [`SavedPart::etrs89_as_4326`]).
+    pub(crate) fn written_before_etrs89(self) -> Self {
+        Self {
+            etrs89_as_4326: true,
+            ..self
+        }
     }
 
     /// The part with its saved boxes.
@@ -583,7 +605,16 @@ impl SavedPart {
 
     fn record(&self, ordinal: u32) -> Option<&[u8]> {
         let i = self.ordinals.binary_search(&ordinal).ok()?;
-        Some(&self.bytes[self.offsets[i] as usize..self.offsets[i + 1] as usize])
+        let record = &self.bytes[self.offsets[i] as usize..self.offsets[i + 1] as usize];
+        if self.etrs89_as_4326 && crs_tag(record) == Some(EPSG4326) {
+            return None;
+        }
+        Some(record)
+    }
+
+    fn bbox(&self, ordinal: u32) -> Option<(Crs, Option<[f64; 4]>)> {
+        let (crs, b) = self.boxes.get(ordinal)?;
+        (!(self.etrs89_as_4326 && crs == Crs::Epsg4326)).then_some((crs, b))
     }
 }
 
@@ -629,7 +660,7 @@ impl Saved {
     pub(crate) fn bbox(&self, ordinal: u32) -> Option<(Crs, Option<[f64; 4]>)> {
         let parts = &self.with_boxes;
         let i = parts.partition_point(|&p| self.parts[p].boxes.ordinals.last() < Some(&ordinal));
-        self.parts[*parts.get(i)?].boxes.get(ordinal)
+        self.parts[*parts.get(i)?].bbox(ordinal)
     }
 }
 
@@ -1004,10 +1035,11 @@ mod tests {
     /// CRSs by them, so an entry may only ever be added at the end.
     #[test]
     fn the_crs_table_only_grows() {
-        let first: [u32; 33] = [
+        let first: [u32; 35] = [
             31370, 3812, 25828, 25829, 25830, 25831, 25832, 25833, 25834, 25835, 25836, 25837,
             25838, 32628, 32629, 32630, 32631, 32632, 32633, 32634, 32635, 32636, 32637, 32638,
-            3857, 3035, 28992, 27700, 2154, 2056, 31287, 2180, 3006,
+            3857, 3035, 28992, 27700, 2154, 2056, 31287, 2180, 3006, // #524
+            4258, 4937,
         ];
         assert_eq!(CRS_TABLE[..first.len()], first);
         assert_eq!(table_code(4), Some(31370));
@@ -1018,8 +1050,10 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), CRS_TABLE.len(), "an entry twice");
-        // Read as EPSG:4326, so never chosen.
-        assert!(!CRS_TABLE.contains(&4258) && !CRS_TABLE.contains(&4326));
+        // ETRS89 (#524) after the first 33; EPSG:4326 has a tag of its own.
+        assert_eq!(table_code(37), Some(4258));
+        assert_eq!(table_code(38), Some(4937));
+        assert!(!CRS_TABLE.contains(&4326));
     }
 
     /// Each kind of CRS tag (#456): its first byte, its size, and the same geometry and CRS
@@ -1032,8 +1066,11 @@ mod tests {
             ("<http://www.opengis.net/def/crs/OGC/1.3/CRS84> ", CRS84, 1),
             ("<http://www.opengis.net/def/crs/EPSG/0/4326> ", EPSG4326, 1),
             ("<http://www.opengis.net/def/crs/EPSG/0/31370> ", 4, 1),
+            ("<http://www.opengis.net/def/crs/EPSG/0/3006> ", 36, 1),
+            // ETRS89 (#524): its own tags, no longer EPSG:4326's.
+            ("<http://www.opengis.net/def/crs/EPSG/0/4258> ", 37, 1),
             (
-                "<http://www.opengis.net/def/crs/EPSG/0/3006> ",
+                "<http://www.opengis.net/def/crs/EPSG/0/4937> ",
                 MAX_CRS_TAG,
                 1,
             ),
@@ -1096,6 +1133,41 @@ mod tests {
     /// Tags this build does not know, and codes the encoder never writes after
     /// [`EPSG_CODE`], read as malformed: the files that hold them say so before (see
     /// [`MAX_CRS_TAG`]).
+    #[test]
+    fn parts_written_before_etrs89_drop_their_epsg4326_records() {
+        // Before #524, an EPSG:4258 literal was saved with EPSG:4326's tag: a part of such a
+        // file reads no EPSG:4326 record or box, so the literal is parsed from its key again.
+        let mut bytes = Vec::new();
+        let mut offsets = vec![0u64];
+        for text in [
+            "<http://www.opengis.net/def/crs/EPSG/0/4326> POINT(50.85 4.35)",
+            "POINT(4.35 50.85)",
+            "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000 170000)",
+        ] {
+            assert!(encode(&parse(text), &mut bytes));
+            offsets.push(bytes.len() as u64);
+        }
+        let boxes = || {
+            SavedBoxes::new(
+                vec![1u32, 2],
+                vec![[0f64.to_bits(); 4]; 2],
+                vec![EPSG4326, CRS84],
+            )
+            .unwrap()
+        };
+        let part = || {
+            SavedPart::new(vec![1u32, 2, 3], offsets.clone(), bytes.clone())
+                .unwrap()
+                .with_boxes(boxes())
+        };
+        let now = Saved::from_parts(vec![part()]).unwrap();
+        assert!(now.record(1).is_some() && now.bbox(1).is_some());
+        let before = Saved::from_parts(vec![part().written_before_etrs89()]).unwrap();
+        assert!(before.record(1).is_none() && before.bbox(1).is_none());
+        assert!(before.record(2).is_some() && before.bbox(2).is_some());
+        assert!(before.record(3).is_some());
+    }
+
     #[test]
     fn unknown_crs_tags_are_not_read() {
         let point = |crs: &[u8]| {

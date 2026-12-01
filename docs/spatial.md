@@ -290,6 +290,10 @@ UTM zones 28N to 38N, Web Mercator, ETRS89-LAEA, RD New, British National Grid, 
 LV95, Austria Lambert, Poland CS92, SWEREF99 TM) is stored with its CRS in one byte, and any
 other EPSG CRS by its code (#456), when the IRI is written `http://www.opengis.net/def/crs/EPSG/0/<n>`.
 Its text is answered as it was loaded either way.
+ETRS89 (EPSG:4258, and EPSG:4937 with heights) keeps its CRS (#524): `geof:getSRID` gives its
+IRI, functions write their results in it (latitude first, as EPSG defines it), and GeoParquet
+exports name it. It shares the geographic index with CRS84 and EPSG:4326 and compares and
+measures with them, with no datum shift between the two (they differ by under a metre).
 `geof:transform` converts between CRS84, EPSG:4326, EPSG:3857 (Web Mercator), UTM (EPSG:326zz,
 327zz and ETRS89 258zz), EPSG:3006 (SWEREF99 TM) and EPSG:3035 (ETRS89-LAEA), computed in
 TripleTrail, and 65 national and regional CRSs through `proj4rs` (pure Rust, no PROJ library):
@@ -317,7 +321,7 @@ axis order), CRSs whose axes point south or west (such as Krovak 2065 and 5513; 
 PROJ.4 text) but not in the catalogue listing or `postgis_srs_search`, as the registry gives no
 area of use.
 
-These CRSs (and EPSG:4258) are also the SRS catalogue, PostGIS's `spatial_ref_sys` in small:
+These CRSs (and EPSG:4258 and 4937, ETRS89) are also the SRS catalogue, PostGIS's `spatial_ref_sys` in small:
 `st:srs(code [, field])` gives a CRS's OGC WKT 1 (`srtext`), or the field named: `srname`,
 `proj4text`, `auth_name`, `auth_srid`, `point_sw`, `point_ne` (the area of use's corners, CRS84
 points). The code may be `"EPSG:25832"`, `25832`, `"CRS84"`, a CRS IRI or an

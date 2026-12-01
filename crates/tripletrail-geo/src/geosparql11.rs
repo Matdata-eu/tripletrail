@@ -669,11 +669,7 @@ fn typed(value: String, datatype: NamedNodeRef<'_>) -> Option<Term> {
 }
 
 fn crs_iri(crs: &Crs) -> String {
-    match crs {
-        Crs::Crs84 => "http://www.opengis.net/def/crs/OGC/1.3/CRS84".into(),
-        Crs::Epsg4326 => "http://www.opengis.net/def/crs/EPSG/0/4326".into(),
-        Crs::Other(iri) => iri.clone(),
-    }
+    crs.iri().to_owned()
 }
 
 /// The result of a geometry function as a literal in the serialization of its input `like`:
@@ -690,7 +686,7 @@ pub(crate) fn literal_like(geometry: &Geometry<f64>, crs: &Crs, like: &Term) -> 
                 rest[1..].split_once(quote)
             })
             .map_or("http://www.opengis.net/gml/3.2", |(ns, _)| ns);
-        let swap = *crs == Crs::Epsg4326;
+        let swap = crs.is_lat_lon();
         return Literal::new_typed_literal(
             to_gml_in(geometry, &crs_iri(crs), swap, ns),
             GML_LITERAL,
@@ -870,7 +866,7 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let [a] = args else { return None };
             let g = geom(a)?;
             // GML follows the CRS's own axis order: EPSG:4326 is latitude first.
-            let swap = g.crs == Crs::Epsg4326;
+            let swap = g.crs.is_lat_lon();
             typed(to_gml(&g.geometry, &crs_iri(&g.crs), swap), GML_LITERAL)
         }),
     );
@@ -1005,7 +1001,7 @@ pub(crate) fn extent_3d(geometries: &[Geometry<f64>], zm: &[Arc<Geom>], crs: &Cr
     let (z0, z1) = z.unwrap_or((0.0, 0.0));
     let (min, max) = (rect.min(), rect.max());
     let corner = |x: f64, y: f64, z: f64| {
-        if *crs == Crs::Epsg4326 {
+        if crs.is_lat_lon() {
             format!("{y} {x} {z}")
         } else {
             format!("{x} {y} {z}")

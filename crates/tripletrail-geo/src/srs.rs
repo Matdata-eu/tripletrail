@@ -1,6 +1,6 @@
 //! PostGIS's `postgis_srs`, `postgis_srs_all` and `postgis_srs_search` over the coordinate
 //! reference systems [`crate::transform`] supports (there is no PROJ database here): CRS84,
-//! EPSG:4326, EPSG:4258, EPSG:3857, the UTM zones on WGS 84 (EPSG:326zz, 327zz) and ETRS89
+//! EPSG:4326, EPSG:4258 (and EPSG:4937, with heights), EPSG:3857, the UTM zones on WGS 84 (EPSG:326zz, 327zz) and ETRS89
 //! (EPSG:25828-25838), EPSG:3006 and EPSG:3035, and the national CRSs of
 //! [`crate::national`] (Belgian Lambert 72 and 2008, Lambert-93, RD New…).
 //!
@@ -168,6 +168,14 @@ fn by_code(auth: &str, code: &str) -> Option<Srs> {
             EUROPE,
             false,
         ),
+        // ETRS89 with ellipsoidal height: PostGIS's row has the 2-D definition with this code.
+        4937 => srs(
+            "ETRS89".into(),
+            geogcs("ETRS89", ETRS89_DATUM, 4937, ""),
+            format!("+proj=longlat {GRS80_TOWGS84} +no_defs"),
+            EUROPE,
+            false,
+        ),
         3857 => srs(
             "WGS 84 / Pseudo-Mercator".into(),
             format!(
@@ -321,7 +329,7 @@ pub fn lookup(code: &str) -> Option<Srs> {
 
 /// PostGIS's `postgis_srs_all()`: every supported CRS, by authority and code.
 pub fn all() -> Vec<Srs> {
-    let mut codes: Vec<u32> = vec![3006, 3035, 3857, 4258, 4326];
+    let mut codes: Vec<u32> = vec![3006, 3035, 3857, 4258, 4326, 4937];
     codes.extend(25828..=25838);
     codes.extend(32601..=32660);
     codes.extend(32701..=32760);

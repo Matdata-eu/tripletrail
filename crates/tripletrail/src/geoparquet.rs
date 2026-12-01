@@ -268,7 +268,9 @@ fn projjson(crs: &Crs, custom: Option<&str>) -> Result<Option<Value>, Error> {
         Crs::Crs84 => Ok(None),
         Crs::Epsg4326 => parse(EPSG_4326_PROJJSON).map(Some),
         Crs::Other(_) if custom.is_some() => parse(custom.unwrap_or_default()).map(Some),
-        Crs::Other(iri) => {
+        // ETRS89 (#524) and every other CRS: by its authority and code.
+        other => {
+            let iri = other.iri();
             // http://www.opengis.net/def/crs/{authority}/{version}/{code}
             let parts: Vec<&str> = iri
                 .strip_prefix("http://www.opengis.net/def/crs/")
@@ -575,7 +577,7 @@ fn crs_of_projjson(crs: Option<&Value>) -> Result<Crs, Error> {
     match (authority, code.as_deref()) {
         (Some("OGC"), Some("CRS84")) => Ok(Crs::Crs84),
         (Some("EPSG"), Some("4326")) => Ok(Crs::Epsg4326),
-        (Some("EPSG"), Some(code)) => Ok(Crs::Other(format!("{EPSG}{code}"))),
+        (Some("EPSG"), Some(code)) => Ok(Crs::from_iri(&format!("{EPSG}{code}"))),
         (Some(authority), Some(code)) => Ok(Crs::Other(format!(
             "http://www.opengis.net/def/crs/{authority}/0/{code}"
         ))),

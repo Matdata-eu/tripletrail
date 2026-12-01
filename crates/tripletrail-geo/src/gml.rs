@@ -326,7 +326,7 @@ pub(crate) fn parse_gml(value: &str) -> Option<Geom> {
         None => Crs::Crs84,
     };
     let gml = Gml {
-        swap: crs == Crs::Epsg4326,
+        swap: crs.is_lat_lon(),
     };
     let geometry = gml.geometry(&root, 2)?;
     Some(Geom::new(geometry, crs))
