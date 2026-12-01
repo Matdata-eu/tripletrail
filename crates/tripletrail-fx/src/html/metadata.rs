@@ -130,16 +130,20 @@ fn split(s: &str) -> impl Iterator<Item = &str> {
     s.split(is_space).filter(|t| !t.is_empty())
 }
 
+#[allow(clippy::unwrap_used, reason = "a constant pattern")]
 static ABS_OPAQUE_IRI: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)^[a-zA-Z][a-zA-Z0-9+.-]*:[^#/][^#]*$").unwrap());
+#[allow(clippy::unwrap_used, reason = "a constant pattern")]
 static ABS_HIER_IRI: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?s)^[a-zA-Z][a-zA-Z0-9+.-]*:/{1,3}(([^/?#@]*)@)?(\[[^@/?#]+\]|([^@/?#:]+))(:([^/?#]*))?([^#?]*)?(\?([^#]*))?(#[^#]*)?$",
     )
     .unwrap()
 });
+#[allow(clippy::unwrap_used, reason = "a constant pattern")]
 static URN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)^urn:[a-zA-Z0-9][a-zA-Z0-9-]{1,31}:.+$").unwrap());
+#[allow(clippy::unwrap_used, reason = "a constant pattern")]
 static TERM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9_-]+$").unwrap());
 
 fn is_iri(s: &str) -> bool {
@@ -555,6 +559,7 @@ impl<'d, 'o, 's, 'a> Rdfa<'d, 'o, 's, 'a> {
         }
     }
 
+    #[allow(clippy::expect_used, reason = "the initial context is never popped")]
     fn top(&self) -> &Ctx {
         self.stack.last().expect("the initial context stays")
     }
@@ -1183,7 +1188,9 @@ impl<'d, 'o, 's, 'a> Rdfa<'d, 'o, 's, 'a> {
     }
 
     fn end_element(&mut self, q_name: &str) {
-        let current = self.stack.pop().expect("pushed at the start");
+        let Some(current) = self.stack.pop() else {
+            return;
+        };
         if current.parsing_literal
             && let Some(content) = self.xml_string.take()
         {
@@ -1204,13 +1211,11 @@ impl<'d, 'o, 's, 'a> Rdfa<'d, 'o, 's, 'a> {
         }
         // The text of the element.
         if let Some(content) = &current.object_lit {
+            if let Some(parent) = self.stack.last_mut()
+                && !parent.parsing_literal
+                && let Some(lit) = &mut parent.object_lit
             {
-                let parent = self.stack.last_mut().expect("not empty");
-                if !parent.parsing_literal
-                    && let Some(lit) = &mut parent.object_lit
-                {
-                    lit.push_str(content);
-                }
+                lit.push_str(content);
             }
             if let Some(props) = &current.properties {
                 if current.properties_inlist {
@@ -1491,6 +1496,7 @@ fn namespace(iri: &str) -> &str {
     &iri[..i]
 }
 
+#[allow(clippy::unwrap_used, reason = "a constant pattern")]
 static STARTS_WITH_HOST: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)^[^:/.]+(\.[^:/.]+)+(:\d+)?([/#?].*)?$").unwrap());
 

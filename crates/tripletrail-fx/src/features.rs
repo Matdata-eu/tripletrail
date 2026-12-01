@@ -480,7 +480,9 @@ fn parse(bytes: &[u8], format: &str) -> Result<Element, FxError> {
                 stack.push(el);
             }
             Event::End(_) => {
-                let el = stack.pop().expect("an open element");
+                let el = stack
+                    .pop()
+                    .ok_or_else(|| err(&"an end tag without a start"))?;
                 stack
                     .last_mut()
                     .ok_or_else(|| err(&"unbalanced elements"))?
@@ -520,7 +522,7 @@ fn parse(bytes: &[u8], format: &str) -> Result<Element, FxError> {
     if stack.len() != 1 {
         return Err(err(&"unclosed elements"));
     }
-    Ok(stack.pop().expect("the document"))
+    stack.pop().ok_or_else(|| err(&"no document"))
 }
 
 /// KML `coordinates`: `lon,lat[,alt]` tuples separated by white space.
