@@ -260,6 +260,14 @@ impl Inner {
     }
 
     /// See [`Snapshot::geometry_frame_box`].
+    /// The frame box a checkpoint saved for a projected geometry, if it did: never computed.
+    fn geometry_saved_frame_box(&self, id: TermId) -> Option<[f32; 4]> {
+        if id.kind() != Kind::Geometry {
+            return None;
+        }
+        self.geometries.saved_frame_box(id.payload() as u32)
+    }
+
     fn geometry_frame_box(&self, id: TermId) -> Option<[f32; 4]> {
         use geo::BoundingRect;
         if id.kind() != Kind::Geometry {
@@ -1933,6 +1941,14 @@ impl Store {
     /// See [`Snapshot::geometry_frame_box`].
     pub fn geometry_frame_box(&self, id: TermId) -> Option<[f32; 4]> {
         self.inner.geometry_frame_box(id)
+    }
+
+    /// The frame box ([`Store::geometry_frame_box`]) of a projected geometry as the checkpoint
+    /// saved it, without computing one: `None` for a geographic geometry and for one written
+    /// since the last checkpoint (or by a build with another transform stamp). A read of its
+    /// saved record, as [`Store::geometry_bbox`] is.
+    pub fn geometry_saved_frame_box(&self, id: TermId) -> Option<[f32; 4]> {
+        self.inner.geometry_saved_frame_box(id)
     }
 
     /// Writes a new checkpoint and empties the write-ahead log. No-op for in-memory stores,

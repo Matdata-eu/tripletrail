@@ -28,12 +28,12 @@ crates below.
 | D1 | Reuse `oxrdf`, `oxrdfio`, `spargebra`, `sparopt`, `spareval`, `sparesults`; own everything below the algebra. | ✅ Through the `oxigraph` crate, its evaluator hooks (custom functions, custom aggregates, `SERVICE` handlers) and `spareval::QueryableDataset`. No fork (`docs/phase-0.md`). | Unchanged. |
 | D2 | Own storage: 64-bit term ids, sorted quad indexes, geometry side-store keyed by term id. | ✅ `tripletrail-store`, the default store since #30. Oxigraph's store stays selectable. | Writes stay cheap after many earlier writes (✅ #53); value-ordered index for numeric literals (✅ #71), patched by writes (✅ #212). |
 | D3 | Geometries parsed once at load into a compact binary with a metadata header; points inlined into the term id. | Partly. Geometry literals have their own term kind and are parsed **lazily**, on first use, then kept by term id as `Arc<Geom>` (#32). No own binary encoding, no inline points. | The parsed geometry reaches the functions directly, never re-parsed through the text-keyed cache (✅ #73 for the spatial tests, ✅ #70 for every function). Metric length/area kept with the index entries (✅ #70). Inline points and an own encoding ⬜. |
-| D4 | Packed static Hilbert R-tree per segment + `rstar` delta, plus H3 cell lists as a join prefilter. | A packed sort-tile-recursive R-tree per CRS, with an `rstar` tree beside it for later inserts and a repack once the changes grow (✅ #393), with a grid histogram for estimates, and a parallel sweep-line join. | Covers every geometry literal on any predicate (✅ #74); built in the background at start (✅ #69), persisted with the store checkpoint and loaded at open (✅ #105). Prepared polygons with a banded edge index replace the cell-list idea for exact tests (✅ #73). The packing is per CRS, not per segment, and sort-tile-recursive, not Hilbert; H3 cell lists ⬜. |
+| D4 | Packed static Hilbert R-tree per segment + `rstar` delta, plus H3 cell lists as a join prefilter. | A packed sort-tile-recursive R-tree in the lon/lat frame for every CRS that transforms (#669) and one per CRS without a transform, with an `rstar` tree beside it for later inserts and a repack once the changes grow (✅ #393), with a grid histogram for estimates, and a parallel sweep-line join. | Covers every geometry literal on any predicate (✅ #74); built in the background at start (✅ #69), persisted with the store checkpoint and loaded at open (✅ #105). Prepared polygons with a banded edge index replace the cell-list idea for exact tests (✅ #73). The packing is per tree, not per segment, and sort-tile-recursive, not Hilbert; H3 cell lists ⬜. |
 | D5 | Pre-planner on the algebra; spatial joins, KNN, routing as own physical operators bridged into `spareval`. | A rewrite on the `spargebra` algebra that turns spatial FILTERs into `VALUES` blocks of candidates (and `LATERAL` pins), chosen by a cost model; `EXISTS` sub-patterns planned from bound variables. Routing and set-returning functions are `SERVICE` handlers. | Exact candidate blocks drop the FILTER (✅ #73); `SERVICE` rows joined to their triples laterally (✅ #75); planning cancellable (✅ #75); more correlated shapes planned as `LATERAL` (✅ #57). Spatial joins and geometry aggregates over plain patterns run on term ids in the store, their result read by the evaluator from an id table through virtual triples (✅ #127); merge joins over sorted permutations (✅ #167, #168). |
 | D6 | Routing core is data-model agnostic: pgRouting edge sets from a SPARQL sub-select or a named network; profiles are data. | ✅ As planned, including CCH (`pgr:engine "ch"`), constraints on `?c_*` columns, SHACL compatibility filters and four profiles. | Component labelling cached, parallel and bucket-based cost matrices (✅ #72); networks and hierarchies persisted by the server (✅ #69). |
 | D7 | Linear referencing as a subsystem with stored measure tables per net element. | Changed: `rail:` LR functions are model-agnostic and work on the line and kilometre table the query passes (a string of anchors or an M line). No stored measure tables. | Range scans on asserted kilometre values (✅ #71). Stored measure tables ⬜ (not needed so far). |
 | D8 | Networks and the spatial index are derived structures, invalidated or patched from the change log. | ✅ Writes with known changes keep networks that don't read changed predicates and patch the index; other writes drop them. | Bulk loads keep the index too (✅ #69). |
-| D9 | Store geometry in its source CRS plus a CRS84 copy for one global index. | Changed: one R-tree per CRS, no CRS84 copy. Geographic metric operations are geodesic or use a local projection. | Point × geometry distance on the ellipsoid, within 2 mm of Karney (✅ #73). |
+| D9 | Store geometry in its source CRS plus a CRS84 copy for one global index. | Changed: geometries stay in their source CRS; one R-tree in the lon/lat frame holds every geographic geometry and the saved frame box of every projected one that transforms (DR 0011, #522, #669), and a CRS without a transform keeps its own tree. Geographic metric operations are geodesic or use a local projection. | Point × geometry distance on the ellipsoid, within 2 mm of Karney (✅ #73). |
 | D10 | *(new)* GEOS, PROJ and SFCGAL planned as FFI dependencies. | Decided otherwise: everything is pure Rust (`geo` plus own code), including overlay, buffer, validity, 3-D and SFCGAL-like functions. Transforms cover the CRSs listed in the matrix, without PROJ's database. | 7-parameter datum shifts for national CRSs via `proj4rs` (#740); grid-based transformations stay out. |
 | D11 | *(new)* SHACL inside the engine. | `tripletrail-shacl`: Core, SPARQL, AF targets and rules, compiled once and checked by direct lookups; used by routing filters. | Validation reports with severities, Python and CLI entry points (✅ #59, #61), rules evaluated per focus node (✅ #61). |
 | D12 | *(new)* Drop-in for existing tools. | `tripletrail serve` with Fuseki's URL layout; tripletrail returning pyoxigraph terms; Jena `spatialf:` functions. | tripletrail as a drop-in for `pyoxigraph.Store`, including as an rdflib store (✅ #55), at pyoxigraph's speed (✅ #54). |
@@ -62,7 +62,7 @@ flowchart TB
   end
 
   subgraph Derived["Derived structures"]
-    SIDX["Spatial index: R-tree per CRS, histogram, sweep join"]
+    SIDX["Spatial index: lon/lat frame R-tree, histogram, sweep join"]
     NET["Named networks: CSR, constrained variants, CCH"]
   end
 
@@ -162,16 +162,20 @@ flowchart TB
   geometry on a tangent plane at the point, Karney beyond 50 m (✅ #73, fixing the 0.3 %
   spherical shortfall of the old local projection); buffers through a local projection.
 - ✅ #70: a cheaper spheroid length for short segments (Karney kept where precision demands).
-- Changed from the plan (D9): no CRS84 copy of projected geometries; each CRS has its own tree,
-  and mixing CRSs in one function is an error, as in the functions.
+- Changed from the plan (D9): no CRS84 copy of projected geometries, only their boxes in the
+  lon/lat frame (DR 0011): one tree holds them and the geographic geometries (#669), each entry
+  tagged with its source CRS; a CRS without a transform keeps its own tree. Mixing CRSs in a
+  `geof:` function transforms the second geometry (#525).
 
 ---
 
 ## 4. Spatial indexing
 
 ### 4.1 Structures
-- ✅ One packed R-tree per CRS (#393) over geometry envelopes, bulk-loaded, with an `rstar` tree beside it for writes
-  with known changes.
+- ✅ One packed R-tree (#393) in the lon/lat frame (#669) over the boxes of geographic geometries
+  and the frame boxes of projected ones, each entry tagged with its source CRS (one byte per
+  slot), plus one per CRS without a transform; bulk-loaded, with an `rstar` tree beside each for
+  writes with known changes.
 - ✅ A 64 × 64 grid histogram per tree for candidate estimates.
 - ✅ #74: the index holds every distinct geometry literal on any predicate. `IndexedPredicates
   { only, except }` (`Engine::set_indexed_predicates`, `--index-predicate`,

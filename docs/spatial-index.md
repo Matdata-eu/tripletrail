@@ -11,8 +11,14 @@ rewrite that uses it.
 parses each distinct literal once, and bulk-loads its envelope into a packed R-tree. The
 TripleTrail store keeps geometry literals as their own kind of term, so it finds them from the quad
 ids and decodes only the geometries; Oxigraph's store is scanned. Geographic geometries (CRS84,
-EPSG:4326) share one tree; each other CRS gets its own tree. Literals that are not valid, or are
-empty, are skipped and counted.
+EPSG:4326) and every projected geometry whose CRS transforms to CRS84 share one tree in the
+lon/lat frame (#669, decision record 0011): a geographic geometry by its own box, a projected one
+by its frame box, the box of its vertices and densified edges in CRS84 that the store saves with
+the checkpoint (#522). Each entry keeps the tag of its source CRS (one byte beside its slot), so a
+test that does not cross CRSs reads only its own CRS's entries. A CRS with no transform here
+(and a geometry whose frame box would leave the globe or span more than 180 degrees) keeps a
+tree of its own, in its own coordinates. Literals that are not valid, or are empty, are skipped
+and counted.
 
 Many datasets put their geometries on their own predicates (GeoNames, LinkedGeoData, CORINE,
 osm2rdf), so the index is not limited to `geo:asWKT`. `IndexedPredicates` limits it to some
@@ -207,19 +213,27 @@ radius takes in every geometry it searches; after 16 rounds the plain query runs
 
 ### CRSs
 
-Each projected CRS has its own tree. A `geof:` test or distance between geometries in two CRSs
-transforms the second into the first's CRS (#525), so the index looks in the other trees too:
+The geometries of every CRS that transforms to CRS84 are in the frame tree. A `geof:` test or
+distance between geometries in two CRSs transforms the second into the first's CRS (#525), so the
+index looks at the other CRSs' geometries too, in that one tree:
 
-- A constant test searches each other tree with the constant's box (grown by the margin) as that
-  tree's CRS sees it: the box's boundary, 8 points a side, transformed, with 1% added for the
-  curves between them. As a distance is measured in the first geometry's CRS, the box is the
-  larger of the margin taken before and after the transformation. A box that does not transform
-  (it reaches past what the projection covers) takes in the whole tree.
-- A join sweeps or probes each pair of trees, with the boxes of one side's geometries transformed
-  into the other's CRS the same way.
-- The nearest geometries are searched in each tree whose distances are numbers (one of its
-  geometries tells); the first radius comes from a projected tree when the constant's own has no
-  geometries.
+- A constant test takes the constant's box (grown by the margin) into the frame once: the box's
+  boundary, 8 points a side, transformed, with 1% added for the curves between them, and a box
+  that does not transform (it reaches past what the projection covers) takes in everything. It
+  reads the entries of its own CRS for an `st:` function or with `--strict-crs`, and of every CRS
+  for a `geof:` test. As a distance is measured in the first geometry's CRS, which may be
+  another projected one, a margin in metres that may meet other CRSs is taken 10% longer (a
+  projection's scale factor stays above 0.91 where it is meant to be used). Trees of CRSs with
+  no transform are searched as before: the box transformed into theirs, when it can be.
+- A join against every indexed geometry sweeps the probes in the frame (an indexed probe by its
+  frame box, with no transform) against the frame tree's boxes as they are. A join of two
+  query sides on term ids sweeps, across CRSs, every projected geometry by the frame box the
+  store saved for it, with no transform (a Lambert 72 class against a CRS84 class of 90,000
+  each: 0.8 s instead of 5.9 s, debug build); one without a saved box (written since the last checkpoint,
+  or in a store kept in memory) is transformed into the probes' coordinates as before.
+- The nearest geometries are searched in each CRS whose distances are numbers (one of its
+  geometries tells); the first radius comes from the frame tree, around the constant's centre
+  in lon/lat.
 
 Every candidate is tested exactly, so the answers are those of the evaluator, and of an explicit
 `geof:transform`. One exception: a single geometry that does not transform although its tree's CRS
