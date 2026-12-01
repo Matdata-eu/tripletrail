@@ -167,6 +167,16 @@ pub(crate) fn long_tag(record: &[u8]) -> bool {
         .is_some_and(|iri| tag_of(iri).is_some())
 }
 
+/// The tag a record names `crs` with: [`CRS84`], [`EPSG4326`], a table tag, [`EPSG_CODE`] or
+/// [`OTHER`].
+pub(crate) fn tag_of_crs(crs: &Crs) -> u8 {
+    match crs {
+        Crs::Crs84 => CRS84,
+        Crs::Epsg4326 => EPSG4326,
+        crs => tag_of(crs.iri()).map_or(OTHER, |(tag, _)| tag),
+    }
+}
+
 /// Appends the record of `geom` to `out`; `false` (and nothing appended) for a geometry this
 /// form does not hold.
 pub(crate) fn encode(geom: &Geom, out: &mut Vec<u8>) -> bool {

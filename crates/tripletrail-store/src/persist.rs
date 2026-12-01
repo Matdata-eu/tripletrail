@@ -373,7 +373,7 @@ fn finish(w: Summing<BufWriter<File>>) -> io::Result<Sum> {
     Ok(sum)
 }
 
-fn sum_of(bytes: &[u8]) -> Sum {
+pub(crate) fn sum_of(bytes: &[u8]) -> Sum {
     let mut crc = crc32fast::Hasher::new();
     // In parallel pieces for large files, combined in order.
     const PIECE: usize = 64 << 20;
@@ -486,7 +486,12 @@ pub(crate) fn files_to_check(dir: &Path) -> Result<FilesToCheck, StoreError> {
     let Some(sums) = read_sums(dir)? else {
         return Ok(FilesToCheck(Vec::new()));
     };
-    let mut names: Vec<(String, Sum)> = sums.into_iter().collect();
+    // The feature table is checked when it is first used, and built again if damaged: it never
+    // makes the store damaged (#678).
+    let mut names: Vec<(String, Sum)> = sums
+        .into_iter()
+        .filter(|(name, _)| name != crate::features::FILE)
+        .collect();
     names.sort();
     let mut files = Vec::with_capacity(names.len());
     for (name, sum) in names {
@@ -1741,6 +1746,7 @@ impl Disk {
         geometries: EncodeGeometry<'_>,
         render_wkt: bool,
         rewrite: bool,
+        features: Option<&crate::features::Table>,
     ) -> Result<(), StoreError> {
         let next = self.generation + 1;
         let target = checkpoint_dir(&self.dir, next);
@@ -1757,6 +1763,7 @@ impl Disk {
                 Reuse::Link(&previous, &self.dict_pieces)
             },
             render_wkt,
+            features,
         )?;
         File::create(wal_path(&self.dir, next))?.sync_all()?;
         // For followers that read the old log to its end before it is deleted (#217).
@@ -1815,10 +1822,11 @@ fn write_checkpoint(
     geometries: EncodeGeometry<'_>,
     reuse: Reuse<'_>,
     render_wkt: bool,
+    features: Option<&crate::features::Table>,
 ) -> io::Result<Vec<DictPiece>> {
     // The keys, their index and geometries are read in order.
     dict.reading_in_order(|| {
-        write_checkpoint_files(target, dict, quads, geometries, reuse, render_wkt)
+        write_checkpoint_files(target, dict, quads, geometries, reuse, render_wkt, features)
     })
 }
 
@@ -1830,6 +1838,7 @@ fn write_checkpoint_files(
     geometries: EncodeGeometry<'_>,
     reuse: Reuse<'_>,
     render_wkt: bool,
+    features: Option<&crate::features::Table>,
 ) -> io::Result<Vec<DictPiece>> {
     fs::create_dir_all(target)?;
     let mut pieces = match reuse {
@@ -1900,6 +1909,12 @@ fn write_checkpoint_files(
             "stats.bin".to_owned(),
             Box::new(|| write_stats(&target.join("stats.bin"), quads)) as Job,
         )])
+        .chain(features.map(|table| {
+            (
+                crate::features::FILE.to_owned(),
+                Box::new(move || write_features(&target.join(crate::features::FILE), table)) as Job,
+            )
+        }))
         .chain((dict.namespaces().len() > 0).then(|| {
             (
                 NAMESPACES.to_owned(),
@@ -2051,6 +2066,7 @@ pub(crate) fn save(
     quads: &QuadIndex,
     geometries: EncodeGeometry<'_>,
     render_wkt: bool,
+    features: Option<&crate::features::Table>,
 ) -> Result<(), StoreError> {
     match fs::read_dir(path) {
         Ok(mut entries) => {
@@ -2086,6 +2102,7 @@ pub(crate) fn save(
             geometries,
             Reuse::Copy,
             render_wkt,
+            features,
         )?;
         if render_wkt {
             mark_render_wkt(&tmp, true)?;
@@ -2887,6 +2904,48 @@ fn write_stats(path: &Path, quads: &QuadIndex) -> io::Result<Sum> {
 
 /// Sets the counts of the segments from the checkpoint in `dir`: a cache, so nothing happens
 /// when the file is missing (older checkpoints), damaged or for other segments.
+/// Writes the feature table to `path` (see [`crate::features`]).
+fn write_features(path: &Path, table: &crate::features::Table) -> io::Result<Sum> {
+    let mut w = summing(path)?;
+    w.write_all(crate::features::MAGIC)?;
+    write_u64s(
+        &mut w,
+        &[
+            u64::from(tripletrail_geo::TRANSFORM_VERSION),
+            table.len() as u64,
+            0,
+        ],
+    )?;
+    let mut result = Ok(());
+    table.for_each(|r| {
+        if result.is_ok() {
+            result = w.write_all(&r.to_bytes());
+        }
+    });
+    result?;
+    finish(w)
+}
+
+/// The feature table saved in the checkpoint in `dir`, unchecked: `None` when it has none, or
+/// one of another version or transform stamp, or of the wrong length (it is built again then).
+/// Its sum is checked when it is first used.
+pub(crate) fn read_features(dir: &Path) -> Option<crate::features::Base> {
+    use crate::features::{Base, HEADER, MAGIC, ROW};
+    let sums = read_sums(dir).ok()??;
+    let &sum = sums.get(crate::features::FILE)?;
+    let file = Mapped::open(dir.join(crate::features::FILE)).ok()?;
+    let (_, h) = file.header(&[MAGIC], 3).ok()?;
+    let n = usize::try_from(h[1]).ok()?;
+    if h[0] != u64::from(tripletrail_geo::TRANSFORM_VERSION)
+        || sum.0 != file.map.len() as u64
+        || n.checked_mul(ROW)?.checked_add(HEADER)? != file.map.len()
+    {
+        return None;
+    }
+    let rows = file.buf(HEADER, h[1], true).ok()?;
+    Some(Base::saved(rows, Arc::clone(&file.map), sum))
+}
+
 fn read_stats(dir: &Path, quads: &QuadIndex) {
     let read = || -> Option<Vec<crate::stats::SegStats>> {
         let file = Mapped::open(dir.join("stats.bin")).ok()?;
