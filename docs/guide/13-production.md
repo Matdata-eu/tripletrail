@@ -1,8 +1,8 @@
 # 13. Running TripleTrail in production
 
 This chapter puts the pieces together for a server others depend on: data on disk, backups,
-new releases of the data without downtime, limits, monitoring, HTTPS and containers. Each
-section is a starting point; the [server reference](../server.md) has every option.
+new releases of the data without downtime, limits, monitoring, HTTPS, containers and
+encryption at rest. Each section is a starting point; the [server reference](../server.md) has every option.
 
 ## A checklist
 
@@ -14,6 +14,8 @@ section is a starting point; the [server reference](../server.md) has every opti
 - `--timeout` so that no query holds the server for long, and limits per dataset or caller
   if many people share it.
 - Backups on a schedule, kept somewhere else.
+- The data, backups, write-ahead log archive, temporary files and logs on an encrypted
+  volume: see [encryption at rest](#encryption-at-rest).
 - `/$/ready` for the load balancer, `/$/metrics` for Prometheus.
 - The operator's part of the [security model](../security.md#the-operators-part): host names,
   the proxy, least privilege for remote sources, and who may read the files and logs.
@@ -1323,6 +1325,109 @@ curl -s -o /dev/null -D - -H 'Accept: text/html' \
 Content-Security-Policy: default-src 'self'; script-src 'self'
 ```
 
+## Encryption at rest
+
+TripleTrail does not encrypt its files itself, and has no per-dataset keys. To keep the data
+encrypted on disk, put every directory it writes on an encrypted volume. The engine needs no
+change and no option for this: the volume's driver encrypts each block as it is written and
+decrypts it as it is read.
+
+### Where data lands
+
+Each of these holds data, or query text that can hold data. Put each one on the encrypted
+volume, or keep it off the machine:
+
+- **The datasets:** the `--location` directory, with each dataset's segments, dictionary and
+  write-ahead log, and a read replica's copy (`<location>/NAME.r<n>`).
+- **Backups:** `--backup-dir` (by default `backups` inside `--location`).
+- **Write-ahead log archive:** `--wal-archive`, which holds every transaction since the last
+  store backup.
+- **Workspaces:** `--workspace-dir` (by default `.workspaces` inside `--location`).
+- **Temporary files:** the system's temporary directory, which TripleTrail uses for uploads
+  being imported, the mappings it generates from a database's tables, and workspaces when
+  there is no `--location`. On Linux and macOS, set `TMPDIR` to a directory on the encrypted volume. On
+  Windows, set `TEMP` and `TMP`.
+- **Logs that hold query text:** the slow query log (`--slow-query-ms`) and, in the
+  enterprise edition, the audit log with `--audit-reads`. They go to standard error or to the
+  audit log's file, so they end up wherever your process manager keeps them, such as the
+  systemd journal under `/var/log/journal` or a container's log driver. Keep those on an
+  encrypted disk too, or send them to a log system that encrypts what it stores.
+
+The simplest layout keeps everything under one mount point:
+
+<!-- test: run -->
+```sh
+mkdir -p secure/tmp
+tripletrail load --location secure/data --dataset rail network.ttl
+```
+
+<!-- test: serve -->
+```sh
+env TMPDIR=secure/tmp tripletrail serve --location secure/data --dataset rail \
+  --backup-dir secure/backups --wal-archive secure/wal --admin-token adm1n
+```
+
+<!-- test: run -->
+```sh
+curl -s -X POST -H 'Authorization: Bearer adm1n' 'http://localhost:7878/$/backup/rail'
+```
+
+<!-- test: output contains -->
+```text
+"file":"rail_
+"taskId":
+```
+
+Here `secure` stands for the mount point of the encrypted volume, such as `/srv/tripletrail`.
+
+### Encrypting the volume
+
+These commands need root, so the guide's tests don't run them. On **Linux**, with LUKS
+(dm-crypt) on a spare disk `/dev/sdb`:
+
+```sh
+cryptsetup luksFormat /dev/sdb               # asks for a passphrase; erases the disk
+cryptsetup open /dev/sdb tripletrail         # /dev/mapper/tripletrail
+mkfs.ext4 /dev/mapper/tripletrail
+mkdir -p /srv/tripletrail
+mount /dev/mapper/tripletrail /srv/tripletrail
+```
+
+To open it at boot, add a line to `/etc/crypttab` (with a key file readable only by root, or
+`none` to be asked for the passphrase) and one to `/etc/fstab`. Then start TripleTrail only
+after the mount, for example with `RequiresMountsFor=/srv/tripletrail` in its systemd unit.
+
+- **Cloud block storage:**
+  - **AWS EBS:** create the volume encrypted (`--encrypted`, with a KMS key), or turn on
+    encryption by default for the account and region.
+  - **Azure managed disks:** encrypted at rest by default, with platform-managed keys. Use
+    customer-managed keys if you need to hold the key.
+  - **Google Cloud persistent disks:** encrypted at rest by default. Use customer-managed
+    keys (CMEK) if you need to hold the key.
+  - **Hetzner Cloud volumes:** Hetzner's documentation does not say they are encrypted at
+    rest, so use LUKS on the volume as above.
+- **Windows:** turn on BitLocker for the drive that holds the data (`manage-bde -on D:
+  -RecoveryPassword`, or from the drive's properties), and keep the recovery key off the
+  machine.
+- **Docker:** mount a directory of the encrypted volume as the container's `/data`
+  (`volumes: ["/srv/tripletrail:/data"]`), rather than a named volume in Docker's own storage,
+  unless that storage is on an encrypted disk too. Set `TMPDIR` to a directory under `/data`.
+- **Kubernetes:** give the chart's volume a storage class that encrypts, such as the AWS EBS
+  CSI driver's with `encrypted: "true"`, or a node disk that is encrypted.
+
+### What it costs
+
+Close to nothing in query time. The store reads its files through memory maps, so a read that
+the page cache already holds is answered from memory, which is plain text, and pays nothing
+for the encryption. Only reads from the disk and writes to it go through the kernel's block
+layer, which encrypts them with the processor's AES instructions. A query that has to read
+cold data from disk is bound by the disk more than by the encryption.
+
+The page cache and swap hold decrypted data while the server runs. Encrypt swap too, or turn
+it off. Encryption at rest protects a disk or a backup that leaves the machine. It does not
+protect a machine that is running and unlocked, so access control
+([chapter 12](12-access-control.md)) and file permissions still matter.
+
 ## What you learnt
 
 - Backups are one admin request, run on a schedule; store backups restore fastest.
@@ -1342,6 +1447,8 @@ Content-Security-Policy: default-src 'self'; script-src 'self'
 - The enterprise edition is a separate build that reads an offline licence and never stops
   the server when it expires; its audit log records who changed what, in a chain that shows
   tampering.
+- Encryption at rest comes from the volume: the datasets, backups, write-ahead log archive,
+  temporary files and query logs all on an encrypted disk, at almost no cost to queries.
 
 That is the end of the guide. For everything else, the [reference
 documentation](../../README.md#documentation) has every option, and the

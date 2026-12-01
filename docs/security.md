@@ -19,7 +19,8 @@ vulnerability, see [SECURITY.md](../SECURITY.md).
   - OpenTelemetry export headers.
 - **AI keys:** the AI assistant's key (MatGUI, the Workbench), kept in the user's browser.
 - **Backups:** `--backup-dir`, WAL archives (`--wal-archive`) and store copies. They hold the
-  whole dataset, unencrypted.
+  whole dataset, unencrypted: keep them on an encrypted volume, as
+  [encryption at rest](guide/13-production.md#encryption-at-rest) shows.
 - **Logs:** the request log, the slow query log, the audit log and traces. They can hold
   query text, and so data.
 
@@ -158,6 +159,10 @@ TripleTrail cannot do these for you:
   - The dataset directories, `--backup-dir`, `--wal-archive` and logs readable only by
     the server's account.
   - Backups kept encrypted and away from the server.
+  - Every directory that holds data (datasets, backups, the WAL archive, workspaces,
+    temporary files) and the logs that hold query text on an encrypted volume: see
+    [encryption at rest](guide/13-production.md#encryption-at-rest). TripleTrail does not
+    encrypt its files itself.
 - **Logs:**
   - The slow query log (`--slow-query-ms`) and `--audit-reads` record query text. Treat
     them as data.
