@@ -872,7 +872,9 @@ impl Compiler<'_> {
     /// A SPARQL-based target (`sh:select`), or an instance of a SPARQL-based target type.
     fn target_query(&self, t: &Term) -> Result<ShapeQuery, ShaclError> {
         let select = |q: &Term, constants| -> Result<ShapeQuery, ShaclError> {
-            let text = self.text(q, sh::SELECT).expect("checked");
+            let text = self
+                .text(q, sh::SELECT)
+                .ok_or_else(|| bad(format!("{q}: a SPARQL target needs sh:select")))?;
             let prefixes = sparql::prefixes(self.g, q)?;
             let query = sparql::parse(&text, &prefixes, None, q)?;
             if !matches!(query, Query::Select { .. }) {

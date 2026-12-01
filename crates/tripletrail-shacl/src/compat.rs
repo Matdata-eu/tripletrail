@@ -367,7 +367,9 @@ impl Compiler<'_> {
                         best = Some((n, v));
                     }
                 }
-                let (n, original) = best.expect("values is not empty");
+                let Some((n, original)) = best else {
+                    return Ok(false);
+                };
                 let bound: Term = match factor {
                     None => original.clone(),
                     Some(_) => Literal::from(n).into(),
