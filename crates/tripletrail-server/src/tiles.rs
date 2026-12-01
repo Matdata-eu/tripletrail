@@ -42,6 +42,9 @@ const CROWDED: usize = 1000;
 const MAX_ZOOM: u32 = 24;
 /// Features in one layer of one tile; past it the tile is refused, so a client zooms in.
 const MAX_FEATURES: usize = 200_000;
+/// Bytes the tile builds of a dataset may hold at once (#633), when it has no memory quota;
+/// with one, a quarter of it, at most this.
+const BUILD_BYTES: usize = 1 << 30;
 /// Bytes of tiles kept in the cache of a dataset; the least recently used go first.
 const CACHE_BYTES: usize = 256 << 20;
 /// A layer tile larger than this is made again on every request rather than kept.
@@ -62,6 +65,8 @@ pub(crate) struct TileCaches {
     /// Whether the map is being warmed again after a write, by [`warm_in_background`] or by
     /// the server's map watch ([`crate::Handle::rewarm_map`]).
     warming: Arc<std::sync::atomic::AtomicBool>,
+    /// Bytes the dataset's tile builds hold now, by their [`Budget`] (#633).
+    building: Arc<std::sync::atomic::AtomicUsize>,
     /// The labels of facet values (#260).
     labelled: Mutex<Labelled>,
     /// The unfiltered facets of each collection with `measure=` (#591).
@@ -83,6 +88,7 @@ impl Default for TileCaches {
             cache: Mutex::new(TileCache::new(CACHE_BYTES, CACHE_TILE_BYTES)),
             previews: Mutex::default(),
             warming: Arc::default(),
+            building: Arc::default(),
             labelled: Mutex::default(),
             measured: Mutex::default(),
             unfiltered: Mutex::default(),
@@ -1334,10 +1340,12 @@ pub(crate) fn route(
         .iter()
         .map(|c| (c.id.clone(), encode_tile(&c.id, EXTENT, &[])))
         .collect();
+    // What the builds of this tile may hold (#633).
+    let budget = Budget::of(state, entry);
     for c in &from_index {
         let (index, positions) = &found[c.id.as_str()];
         let filter = filters.get(c.id.as_str());
-        if let Some(tile) = index_tile(c, index, positions, filter, z, x, y)? {
+        if let Some(tile) = index_tile(c, index, positions, filter, z, x, y, &budget)? {
             made.push((c.id.clone(), tile));
         }
     }
@@ -1366,6 +1374,7 @@ pub(crate) fn route(
         y,
         timeout,
         view,
+        &budget,
     )?);
     let missing: Vec<&Collection> = empty.into_iter().chain(from_index).chain(missing).collect();
     for (id, tile) in made {
@@ -4469,6 +4478,7 @@ fn make_tiles(
     y: u32,
     timeout: Option<Duration>,
     view: &View,
+    budget: &Budget,
 ) -> Result<Layers, HttpError> {
     let mut groups: Vec<Vec<&Collection>> = Vec::new();
     // A filtered collection is read on its own, with its filter.
@@ -4525,6 +4535,7 @@ fn make_tiles(
                         y,
                         timeout,
                         view,
+                        budget,
                     );
                     let failed = result.is_err();
                     results
@@ -4561,6 +4572,137 @@ fn too_many(id: &str, z: u32, x: u32, y: u32) -> HttpError {
     )
 }
 
+/// What the tile builds of a dataset may hold at once (#633): the geometries they read and
+/// the copies they draw, roughly. A build takes its part before it draws a layer and gives it
+/// back when it is done, so a tile with very large geometries, or many low-zoom tiles asked
+/// for at once, are refused rather than grow the server's memory without a bound.
+pub(crate) struct Budget {
+    held: Arc<std::sync::atomic::AtomicUsize>,
+    limit: usize,
+}
+
+impl Budget {
+    /// The budget of `entry`'s tile builds: [`BUILD_BYTES`], or a quarter of its memory quota
+    /// when that is less.
+    pub(crate) fn of(state: &State, entry: &Entry) -> Self {
+        let quota = crate::limits::Limits::of(state, &entry.name).max_memory;
+        Self {
+            held: Arc::clone(&entry.map.tiles.building),
+            limit: quota.map_or(BUILD_BYTES, |q| {
+                usize::try_from(q / 4).map_or(BUILD_BYTES, |q| q.min(BUILD_BYTES))
+            }),
+        }
+    }
+
+    /// No budget, for the tests that compare the ways a layer is drawn.
+    #[cfg(test)]
+    pub(crate) fn unlimited() -> Self {
+        Self {
+            held: Arc::default(),
+            limit: usize::MAX,
+        }
+    }
+
+    /// Takes `bytes` for drawing layer `id` of tile `z`/`x`/`y`, until the answer is dropped:
+    /// 413 when the build alone needs more than the budget, 503 when the other builds of the
+    /// dataset hold the rest of it now.
+    fn take(&self, bytes: usize, id: &str, z: u32, x: u32, y: u32) -> Result<Taken, HttpError> {
+        let mut taken = Taken {
+            held: Arc::clone(&self.held),
+            bytes: 0,
+        };
+        taken.grow(self, bytes, id, z, x, y)?;
+        Ok(taken)
+    }
+}
+
+/// A tile build's part of its dataset's [`Budget`], given back when dropped.
+struct Taken {
+    held: Arc<std::sync::atomic::AtomicUsize>,
+    bytes: usize,
+}
+
+impl Taken {
+    /// Takes `more` bytes of `budget` too, as [`Budget::take`].
+    fn grow(
+        &mut self,
+        budget: &Budget,
+        more: usize,
+        id: &str,
+        z: u32,
+        x: u32,
+        y: u32,
+    ) -> Result<(), HttpError> {
+        use std::sync::atomic::Ordering;
+        let mine = self.bytes.saturating_add(more);
+        let before = self.held.fetch_add(more, Ordering::Relaxed);
+        if before.saturating_add(more) <= budget.limit {
+            self.bytes = mine;
+            return Ok(());
+        }
+        self.held.fetch_sub(more, Ordering::Relaxed);
+        let mb = |b: usize| b.div_ceil(1 << 20);
+        if mine > budget.limit {
+            return Err(HttpError(
+                413,
+                format!(
+                    "Drawing {id} in tile {z}/{x}/{y} needs about {} MB, more than the {} MB the                      dataset's tile builds may hold: zoom in, or give the collection an                      tts:minZoom in the dataset's shapes",
+                    mb(mine),
+                    mb(budget.limit)
+                ),
+            ));
+        }
+        Err(HttpError(
+            503,
+            format!(
+                "Other tile builds of the dataset hold {} of the {} MB they may hold at once:                  ask for tile {z}/{x}/{y} again shortly",
+                mb(before.saturating_sub(self.bytes)),
+                mb(budget.limit)
+            ),
+        ))
+    }
+}
+
+impl Drop for Taken {
+    fn drop(&mut self) {
+        self.held
+            .fetch_sub(self.bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::Budget;
+
+    /// A build alone past the budget is a 413; one that fits but finds the rest held by other
+    /// builds is a 503; what a build held is given back when it is done (#633).
+    #[test]
+    fn a_build_takes_its_part_and_gives_it_back() {
+        let budget = Budget {
+            held: Default::default(),
+            limit: 100,
+        };
+        let first = budget.take(60, "c", 3, 4, 2).unwrap();
+        assert_eq!(budget.take(60, "c", 3, 4, 2).err().unwrap().0, 503);
+        assert_eq!(budget.take(150, "c", 3, 4, 2).err().unwrap().0, 413);
+        let mut second = budget.take(30, "c", 3, 4, 2).unwrap();
+        assert_eq!(second.grow(&budget, 20, "c", 3, 4, 2).unwrap_err().0, 503);
+        assert_eq!(second.grow(&budget, 80, "c", 3, 4, 2).unwrap_err().0, 413);
+        drop(first);
+        second.grow(&budget, 20, "c", 3, 4, 2).unwrap();
+        drop(second);
+        assert_eq!(budget.held.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert!(budget.take(100, "c", 3, 4, 2).is_ok());
+    }
+}
+
+/// Bytes a build holds for drawing `g`, roughly: the geometry and the copies it draws in the
+/// tile (projected, then clipped and simplified).
+fn drawing_bytes(g: &tripletrail::geo::Geom) -> usize {
+    use geo::CoordsIter;
+    64 + 3 * 16 * g.geometry.coords_count()
+}
+
 /// The layers of collections that share a geometry path, from one query.
 #[allow(clippy::too_many_arguments)]
 fn group_tiles(
@@ -4575,6 +4717,7 @@ fn group_tiles(
     y: u32,
     timeout: Option<Duration>,
     view: &View,
+    budget: &Budget,
 ) -> Result<Layers, HttpError> {
     let mut drawn = drawn_in_tile(entry, group, only, filter, z, x, y, timeout, view)?;
     let mut out = Vec::new();
@@ -4583,6 +4726,15 @@ fn group_tiles(
         if order.len() > MAX_FEATURES {
             return Err(too_many(&collection.id, z, x, y));
         }
+        // The rows' WKT, before it is parsed (#633), then the geometries drawn of it.
+        let text: usize = order
+            .iter()
+            .map(|(_, w)| match w {
+                Term::Literal(l) => l.value().len(),
+                _ => 0,
+            })
+            .sum();
+        let mut taken = budget.take(text, &collection.id, z, x, y)?;
         // The colouring facet's value of each feature, then those of the `prop.` facets.
         let names: Vec<&NamedNode> = order.iter().map(|(f, _)| f).collect();
         let colored = match color {
@@ -4614,7 +4766,13 @@ fn group_tiles(
                     extra,
                 }
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let drawing = features
+            .iter()
+            .filter_map(|d| d.geometry.as_deref())
+            .map(drawing_bytes)
+            .sum();
+        taken.grow(budget, drawing, &collection.id, z, x, y)?;
         out.push((
             collection.id.clone(),
             encode_layer(&collection.id, features, z, x, y)?,
@@ -4627,6 +4785,7 @@ fn group_tiles(
 /// (those whose boxes meet the tile's window) with the geometry each draws there, as
 /// [`group_tiles`] encodes the rows of its query. None when a geometry's window test cannot
 /// be made: the layer is then read with the query.
+#[allow(clippy::too_many_arguments)]
 fn index_tile(
     collection: &Collection,
     index: &crate::facet_index::Index,
@@ -4635,6 +4794,7 @@ fn index_tile(
     z: u32,
     x: u32,
     y: u32,
+    budget: &Budget,
 ) -> Result<Option<Vec<u8>>, HttpError> {
     let window = tripletrail::geo::parse_wkt_literal_uncached(
         &Literal::new_typed_literal(tile_window(z, x, y), NamedNode::new_unchecked(WKT)).into(),
@@ -4677,6 +4837,13 @@ fn index_tile(
             extra,
         });
     }
+    // The geometries are the index's; the copies drawn of them are the build's (#633).
+    let drawing = features
+        .iter()
+        .filter_map(|d| d.geometry.as_deref())
+        .map(drawing_bytes)
+        .sum();
+    let _taken = budget.take(drawing, &collection.id, z, x, y)?;
     encode_layer(&collection.id, features, z, x, y).map(Some)
 }
 
@@ -5679,13 +5846,35 @@ mod tests {
         let mut sec1_only = false;
         for &(z, x, y) in &tiles {
             let positions = index.near(&tile_rect(z, x, y), MAX_FEATURES).unwrap();
-            let drawn = index_tile(track, &index, &positions, None, z, x, y)
-                .unwrap()
-                .expect("a window test");
-            let queried = group_tiles(&entry, &[track], None, "", None, &[], z, x, y, None, &view)
-                .unwrap()
-                .remove(0)
-                .1;
+            let drawn = index_tile(
+                track,
+                &index,
+                &positions,
+                None,
+                z,
+                x,
+                y,
+                &Budget::unlimited(),
+            )
+            .unwrap()
+            .expect("a window test");
+            let queried = group_tiles(
+                &entry,
+                &[track],
+                None,
+                "",
+                None,
+                &[],
+                z,
+                x,
+                y,
+                None,
+                &view,
+                &Budget::unlimited(),
+            )
+            .unwrap()
+            .remove(0)
+            .1;
             assert_eq!(drawn, queried, "track {z}/{x}/{y}");
             if (z, x, y) == tiles[tiles.len() - 1] {
                 assert_eq!(drawn, early, "the same bytes before the index");
@@ -5837,9 +6026,18 @@ mod tests {
                 let filter = facet_filter(track, &params, false, None, &scope).unwrap();
                 assert!(filter.answered_by(&index), "{q}");
                 let positions = index.near(&tile_rect(z, x, y), MAX_FEATURES).unwrap();
-                let from_index = index_tile(track, &index, &positions, Some(&filter), z, x, y)
-                    .unwrap()
-                    .unwrap();
+                let from_index = index_tile(
+                    track,
+                    &index,
+                    &positions,
+                    Some(&filter),
+                    z,
+                    x,
+                    y,
+                    &Budget::unlimited(),
+                )
+                .unwrap()
+                .unwrap();
                 let color = filter.color.as_ref().map(|(p, r)| (p.as_str(), *r));
                 let props: Vec<(&str, &str, bool)> = filter
                     .props
@@ -5858,6 +6056,7 @@ mod tests {
                     y,
                     None,
                     &view,
+                    &Budget::unlimited(),
                 )
                 .unwrap()
                 .remove(0)

@@ -725,6 +725,13 @@ The answers say `Cache-Control: no-cache`: a cache may keep a tile but asks the 
 time whether it is still current, which costs a few bytes. When several users open the same
 view at once, the server draws each new tile once and answers the others from its cache.
 
+A tile cannot grow the server's memory without a bound. The tiles a dataset draws at the same
+time may hold 1 GB of geometries between them, or a quarter of the dataset's memory quota
+(`maxMemory`, see the production chapter) when that is less. A tile that would need more on
+its own is refused with `413`, which says to zoom in or give the class a `tts:minZoom`. A tile
+asked for while other tiles hold the rest gets `503`: ask again a moment later. The tiles under
+the budget are the same as without one.
+
 ### Narrow facets and tiles to an area, a graph or a text
 
 `/ds/tiles/facets/{collection}` counts what the Map page's filters keep. Three more filters

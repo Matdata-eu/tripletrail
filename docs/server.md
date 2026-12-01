@@ -3823,7 +3823,13 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   before it are used while new ones are made in the background (making them profiles the
   data), so a class a write adds shows up a moment later. Tiles made meanwhile are not kept,
   and the extents follow the collections they were made for. A layer with more than 200,000 features
-  in one tile is refused with `413`: zoom in, or set an `tts:minZoom`.
+  in one tile is refused with `413`: zoom in, or set an `tts:minZoom`. The tile builds of a
+  dataset hold at most a budget at once (#633): 1 GiB, or a quarter of its `maxMemory` when
+  that is less. A build takes its part, the WKT its query read and about 48 bytes a point of
+  the geometries it draws (projected, then clipped and simplified), before it draws each
+  layer, and gives it back when done. A build that alone needs more than the budget is
+  refused with `413` and the bytes it needed; one that fits but finds the rest held by other
+  builds gets `503`, to ask again. A tile under the budget is the same as without one.
 - A tile answer has a weak `ETag` (#595), made from the data version, the caller's grants,
   the layer, the tile and every query parameter (in any order), with `Cache-Control: no-cache`.
   A request whose `If-None-Match` names it gets `304` with no body, before any tile is looked
