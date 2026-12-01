@@ -272,8 +272,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   `FROM`, `FROM NAMED` and `GRAPH` of a query (where `GRAPH ?g` binds `?g` to it when
   `FROM NAMED` names it, and otherwise lists only the named graphs), in `default-graph-uri` and
   `named-graph-uri`, in an update's `USING`, and in a policy's `sg:readGraph`, which a caller
-  needs to read it by that name. Queries that name it are answered by the general evaluator,
-  without the id-level shortcuts below; on the Oxigraph store (`--store oxigraph`) it is an
+  needs to read it by that name. A `GRAPH ?g` bound to it by `VALUES` or `BIND` reads it too,
+  but not a name computed at run time (`IRI(…)`). Queries that name it are answered by the
+  general evaluator, without the id-level shortcuts below; on the Oxigraph store (`--store oxigraph`) it is an
   ordinary graph name. Queries on the union
   keep the id-level shortcuts (counts from the indexes, joins on ids): on a store with named
   graphs they read every graph and skip the copies of a triple in later graphs (#808). The

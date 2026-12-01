@@ -14,6 +14,7 @@ pub mod canon;
 pub mod complexity;
 mod cosine_order;
 mod direct;
+mod graph_use;
 pub use cache::{CacheStatus, ResultCacheStats};
 pub use direct::IdSolutions;
 #[doc(hidden)]
@@ -285,6 +286,13 @@ impl ReadableGraphs {
                 .collect(),
             None => all(),
         };
+        // Without `FROM NAMED`, a caller who may read the default graph reads it by its name
+        // in `GRAPH` (#706), which `GRAPH ?g` does not list.
+        let unlisted = if named.is_none() && self.default_graph {
+            vec![NamedNode::new_unchecked(tripletrail_store::STORED_DEFAULT_GRAPH).into()]
+        } else {
+            Vec::new()
+        };
         let named = match named {
             Some(graphs) => graphs
                 .into_iter()
@@ -298,6 +306,7 @@ impl ReadableGraphs {
         let mut narrowed = QueryDataset::new();
         narrowed.set_default_graph(default);
         narrowed.set_available_named_graphs(named);
+        narrowed.set_unlisted_named_graphs(unlisted);
         Ok(narrowed)
     }
 }
@@ -2803,6 +2812,18 @@ impl Engine {
         use oxigraph::model::GraphName;
         if has_own_dataset(&query) {
             return query;
+        }
+        // The view below holds the caller's graphs for the default graph only: a `GRAPH`
+        // pattern would read the other named graphs of the store through it. The evaluator
+        // reads `GRAPH` within the caller's named graphs.
+        if dataset.is_some() {
+            let (spargebra::Query::Select { pattern, .. }
+            | spargebra::Query::Construct { pattern, .. }
+            | spargebra::Query::Describe { pattern, .. }
+            | spargebra::Query::Ask { pattern, .. }) = &query;
+            if graph_use::graph_use(pattern, "").graph {
+                return query;
+            }
         }
         let cancelled = || self.is_cancelled();
         let merge = |hidden: Option<Arc<tripletrail_store::RowFilter>>| match (hidden, rows) {
@@ -5360,19 +5381,41 @@ impl SpatialContext for Scoped<'_> {
 }
 
 /// Whether a query, or the dataset it is evaluated on, names the stored default graph
-/// ([`tripletrail_store::STORED_DEFAULT_GRAPH`], #706).
+/// ([`tripletrail_store::STORED_DEFAULT_GRAPH`], #706): in `FROM`, `FROM NAMED`, the protocol's
+/// dataset, `GRAPH`, or as a constant of `VALUES` or an expression, which a `GRAPH ?g` may be
+/// bound to. A name computed at run time (`IRI(…)`) is not seen.
 fn names_stored_default_graph(query: &spargebra::Query, dataset: Option<&QueryDataset>) -> bool {
-    let named = |g: &GraphName| matches!(g, GraphName::NamedNode(n) if n.as_str() == tripletrail_store::STORED_DEFAULT_GRAPH);
-    dataset.is_some_and(|d| {
-        d.default_graph_graphs().is_some_and(|l| l.iter().any(named))
-            || d.available_named_graphs().is_some_and(|l| {
-                l.iter().any(|g| {
-                    matches!(g, NamedOrBlankNode::NamedNode(n) if n.as_str() == tripletrail_store::STORED_DEFAULT_GRAPH)
-                })
-            })
-    }) || query
-        .to_string()
-        .contains(tripletrail_store::STORED_DEFAULT_GRAPH)
+    use tripletrail_store::STORED_DEFAULT_GRAPH as URN;
+    let in_dataset = dataset.is_some_and(|d| {
+        d.default_graph_graphs().is_some_and(|l| {
+            l.iter()
+                .any(|g| matches!(g, GraphName::NamedNode(n) if n.as_str() == URN))
+        }) || d.available_named_graphs().is_some_and(|l| {
+            l.iter()
+                .any(|g| matches!(g, NamedOrBlankNode::NamedNode(n) if n.as_str() == URN))
+        })
+    });
+    let (own, pattern) = match query {
+        spargebra::Query::Select {
+            dataset, pattern, ..
+        }
+        | spargebra::Query::Construct {
+            dataset, pattern, ..
+        }
+        | spargebra::Query::Describe {
+            dataset, pattern, ..
+        }
+        | spargebra::Query::Ask {
+            dataset, pattern, ..
+        } => (dataset, pattern),
+    };
+    let in_own = own.as_ref().is_some_and(|d| {
+        d.default
+            .iter()
+            .chain(d.named.iter().flatten())
+            .any(|n| n.as_str() == URN)
+    });
+    in_dataset || in_own || graph_use::graph_use(pattern, URN).names
 }
 
 /// Whether a query names its own dataset (`FROM` / `FROM NAMED`).

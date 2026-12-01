@@ -102,6 +102,14 @@ fn the_stored_default_graph_is_named_by_urn_x_arq_default_graph() {
                 n(3),
                 "{at}"
             );
+            // A GRAPH ?g bound to the name by VALUES.
+            assert_eq!(
+                q(
+                    "SELECT (COUNT(*) AS ?n) WHERE { VALUES ?g { <urn:x-arq:DefaultGraph> } GRAPH ?g { ?s ?p ?o } }"
+                ),
+                n(3),
+                "{at}"
+            );
             // Without a dataset, the default graph is as before: the union, or the stored one.
             assert_eq!(
                 q("SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }"),
@@ -151,32 +159,47 @@ fn the_stored_default_graph_is_named_by_urn_x_arq_default_graph() {
 #[test]
 fn a_caller_reads_the_stored_default_graph_by_name_only_when_granted() {
     use tripletrail::ReadableGraphs;
-    let (engine, _dir) = engine(false, true);
-    let as_caller = |readable: &ReadableGraphs, text: &str| {
-        count(
-            &engine,
-            text,
-            QueryOptions {
-                readable: Some(readable.clone()),
-                ..QueryOptions::default()
-            },
-        )
-    };
-    let default = ReadableGraphs {
-        default_graph: true,
-        named: Vec::new(),
-    };
-    let g0 = ReadableGraphs {
-        default_graph: false,
-        named: vec![NamedNode::new("http://ex/g0").unwrap()],
-    };
-    let from = "SELECT (COUNT(*) AS ?n) FROM <urn:x-arq:DefaultGraph> WHERE { ?s ?p ?o }";
-    let graph = "SELECT (COUNT(*) AS ?n) WHERE { GRAPH <urn:x-arq:DefaultGraph> { ?s ?p ?o } }";
-    let named = "SELECT (COUNT(*) AS ?n) FROM NAMED <urn:x-arq:DefaultGraph> WHERE { GRAPH ?g { ?s ?p ?o } }";
-    assert_eq!(as_caller(&default, from), n(3));
-    assert_eq!(as_caller(&default, named), n(3));
-    // Not granted the default graph: nothing of it, by any name.
-    assert_eq!(as_caller(&g0, from), n(0));
-    assert_eq!(as_caller(&g0, graph), n(0));
-    assert_eq!(as_caller(&g0, named), n(0));
+    for union in [false, true] {
+        let (engine, _dir) = engine(false, union);
+        let as_caller = |readable: &ReadableGraphs, text: &str| {
+            count(
+                &engine,
+                text,
+                QueryOptions {
+                    readable: Some(readable.clone()),
+                    ..QueryOptions::default()
+                },
+            )
+        };
+        let g0 = || NamedNode::new("http://ex/g0").unwrap();
+        let default = ReadableGraphs {
+            default_graph: true,
+            named: Vec::new(),
+        };
+        let default_and_g0 = ReadableGraphs {
+            default_graph: true,
+            named: vec![g0()],
+        };
+        let only_g0 = ReadableGraphs {
+            default_graph: false,
+            named: vec![g0()],
+        };
+        let from = "SELECT (COUNT(*) AS ?n) FROM <urn:x-arq:DefaultGraph> WHERE { ?s ?p ?o }";
+        let graph = "SELECT (COUNT(*) AS ?n) WHERE { GRAPH <urn:x-arq:DefaultGraph> { ?s ?p ?o } }";
+        let named = "SELECT (COUNT(*) AS ?n) FROM NAMED <urn:x-arq:DefaultGraph> WHERE { GRAPH ?g { ?s ?p ?o } }";
+        let graphs = "SELECT (COUNT(DISTINCT ?g) AS ?n) WHERE { GRAPH ?g { ?s ?p ?o } }";
+        for caller in [&default, &default_and_g0] {
+            let at = format!("union {union}, {caller:?}");
+            assert_eq!(as_caller(caller, from), n(3), "{at}");
+            assert_eq!(as_caller(caller, graph), n(3), "{at}");
+            assert_eq!(as_caller(caller, named), n(3), "{at}");
+        }
+        // GRAPH ?g lists the real graphs only.
+        assert_eq!(as_caller(&default, graphs), n(0));
+        assert_eq!(as_caller(&default_and_g0, graphs), n(1));
+        // Not granted the default graph: nothing of it, by any name.
+        for text in [from, graph, named] {
+            assert_eq!(as_caller(&only_g0, text), n(0), "union {union}: {text}");
+        }
+    }
 }
