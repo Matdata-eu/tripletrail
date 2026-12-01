@@ -90,8 +90,13 @@ fn saved(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
-        for e in std::fs::read_dir(d).unwrap() {
-            let p = e.unwrap().path();
+        // A checkpoint's directory can go while this walks (the store retires the one before
+        // in the background): what is gone holds no index file.
+        let Ok(entries) = std::fs::read_dir(d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
             if p.is_dir() {
                 todo.push(p);
             } else if p.file_name().is_some_and(|n| {
