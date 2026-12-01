@@ -1737,8 +1737,8 @@ fn detach_now(
     {
         let _ = store.checkpoint();
     }
-    // The spatial index a checkpoint saves is written on a thread of its own (#491): a
-    // directory deleted while it writes there would not be empty when removed.
+    // The checkpoint's spatial index is saved on a thread of its own (#491): the directory
+    // cannot be removed while that still writes in it.
     entry.engine.wait_for_saved_index();
     let location = entry.location.clone();
     drop(entry);
