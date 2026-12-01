@@ -697,7 +697,8 @@ window.TripleTrailMap = (function () {
     const allNone = el("div", { class: "map-all" },
       el("button", { type: "button", class: "btn small", onclick: () => every(true), title: "Show every layer" }, "Show all"),
       el("button", { type: "button", class: "btn small", onclick: () => every(false), title: "Hide every layer" }, "Hide all"));
-    target.replaceChildren(collections.length > 1 ? allNone : null, ...collections.map((c) => {
+    // replaceChildren writes a null as the text "null" (#656), so the one-layer case spreads none.
+    target.replaceChildren(...(collections.length > 1 ? [allNone] : []), ...collections.map((c) => {
       const eye = el("button", { type: "button", class: "map-eye", onclick: () => toggle(c, hidden.has(c.id)) });
       eyes.set(c.id, eye);
       const title = c.description ? c.title + ": " + c.description : c.title;

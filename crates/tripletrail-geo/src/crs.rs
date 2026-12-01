@@ -147,6 +147,14 @@ fn registry(code: u32) -> Option<Registry> {
 
 /// The parsed definitions of [`crate::national::NATIONAL`] (`None` for one `proj4rs` cannot
 /// read), and WGS 84 longitude/latitude.
+#[allow(
+    clippy::expect_used,
+    reason = "a fixed proj string that the tests parse"
+)]
+fn wgs84() -> proj4rs::Proj {
+    proj4rs::Proj::from_proj_string("+proj=longlat +datum=WGS84 +no_defs").expect("WGS 84")
+}
+
 fn national() -> &'static (Vec<Option<proj4rs::Proj>>, proj4rs::Proj) {
     static PROJS: std::sync::OnceLock<(Vec<Option<proj4rs::Proj>>, proj4rs::Proj)> =
         std::sync::OnceLock::new();
@@ -156,7 +164,7 @@ fn national() -> &'static (Vec<Option<proj4rs::Proj>>, proj4rs::Proj) {
                 .iter()
                 .map(|n| proj4rs::Proj::from_proj_string(n.proj4).ok())
                 .collect(),
-            proj4rs::Proj::from_proj_string("+proj=longlat +datum=WGS84 +no_defs").expect("WGS 84"),
+            wgs84(),
         )
     })
 }

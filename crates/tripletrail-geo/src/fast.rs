@@ -237,6 +237,10 @@ pub(crate) fn position_on_line(l: &LineString<f64>, p: Coord<f64>) -> Position {
     }
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "called only with constant DE-9IM patterns"
+)]
 fn matrix(s: &str) -> IntersectionMatrix {
     IntersectionMatrix::from_str(s).expect("valid DE-9IM matrix")
 }

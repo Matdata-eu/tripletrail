@@ -148,10 +148,11 @@ test("Query: a SELECT answers a table of results", async (t) => {
   const page = await open(t);
   const q = `SELECT ?s WHERE { ?s a <${EX}Station> } ORDER BY ?s`;
   await page.goto(base + "/$/ui/query/ds?query=" + encodeURIComponent(q));
-  // The query editor's own tour, on a first visit.
+  // The query editor's own tour, on a first visit. It can show a moment after the Run
+  // button, and then covers it: wait for it a little.
   const skip = page.getByRole("button", { name: "Skip" });
   await page.locator(".yasgui-runButton").waitFor();
-  if (await skip.count()) await skip.first().click();
+  await skip.first().waitFor({ timeout: 2000 }).then(() => skip.first().click(), () => {});
   await page.click(".yasgui-runButton");
   // The table may be drawn more than once (the editor can also run the linked query on
   // opening): wait until it holds the ten stations, then read it in one go.

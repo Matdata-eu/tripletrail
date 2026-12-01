@@ -109,7 +109,9 @@ pub(crate) fn remove_repeated(c: &[Coord<f64>], tol: f64, ring: bool) -> Vec<Coo
             Some(&q) if close(p, q) && !last => {}
             Some(&q) if last && close(p, q) && out.len() > 1 => {
                 // The closing point replaces a near-duplicate before it.
-                *out.last_mut().unwrap() = p;
+                if let Some(q) = out.last_mut() {
+                    *q = p;
+                }
             }
             _ => out.push(p),
         }
