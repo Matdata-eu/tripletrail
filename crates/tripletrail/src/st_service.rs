@@ -364,10 +364,7 @@ impl ServiceHandler for StService {
                     .copied()
                     .filter(|&i| inputs[i].is_some())
                     .collect();
-                let terms: Vec<Term> = present
-                    .iter()
-                    .map(|&i| inputs[i].clone().unwrap())
-                    .collect();
+                let terms: Vec<Term> = present.iter().filter_map(|&i| inputs[i].clone()).collect();
                 for (slot, v) in present.iter().zip(f(&terms)) {
                     out[*slot] = v;
                 }
