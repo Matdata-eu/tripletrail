@@ -10,6 +10,7 @@ versions may change the store format and the API; the release notes say how to u
 ### Fixed
 
 - With `--allow` (and the server's Facade-X allowed directories), a Facade-X location that is missing inside an allowed directory is reported as missing ("cannot read … (os error 2)"), as without `--allow` (#645). It was refused as outside the allowed directories when the resolved path differed from the one given: on Windows, and on a base reached through a symbolic link. Paths outside the directories, missing or not, and links that leave them are still refused as outside.
+- A SHACL-SPARQL constraint whose `$this` is used only inside a nested group, such as a `UNION` branch holding only `FILTER NOT EXISTS { $this ex:p ?v }`, now reports its focus nodes (#668). `$this` was bound where the query's outer pattern joins it, so such a group, which SPARQL evaluates on its own, saw it unbound and the constraint gave no result. It is now pre-bound in every group that uses it (the right side of a join, `OPTIONAL`, `UNION` branches, `GRAPH`), as SHACL asks and as pySHACL and TopBraid do. SHACL-AF SPARQL rules get the same fix.
 
 ## 0.3.2 - 2026-12-01
 
