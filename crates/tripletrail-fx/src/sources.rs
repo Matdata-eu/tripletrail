@@ -33,9 +33,12 @@ pub fn resolve(config: &FxConfig, location: &str) -> Result<PathBuf, FxError> {
         let real = match path.canonicalize() {
             Ok(real) => real,
             // A path that does not exist: denied all the same when it is outside, so that
-            // the error does not tell whether a file outside exists.
+            // the error does not tell whether a file outside exists. It is placed by its
+            // deepest existing directory, resolved as the allowed ones are (#645), so that a
+            // base reached through a link, or Windows' `\\?\` form of a resolved path, does
+            // not make a missing file inside look outside.
             Err(source) => {
-                if !dirs.iter().any(|dir| lexical(&path).starts_with(dir)) {
+                if !dirs.iter().any(|dir| missing(&path).starts_with(dir)) {
                     return Err(denied());
                 }
                 return Err(FxError::Read {
@@ -49,6 +52,20 @@ pub fn resolve(config: &FxConfig, location: &str) -> Result<PathBuf, FxError> {
         }
     }
     Ok(path)
+}
+
+/// Where `path`, which does not exist, would be: its deepest existing ancestor resolved
+/// (links followed), with the rest of it appended, `.` and `..` taken out.
+fn missing(path: &std::path::Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    for ancestor in path.ancestors().skip(1) {
+        if let Ok(real) = ancestor.canonicalize()
+            && let Ok(rest) = path.strip_prefix(ancestor)
+        {
+            return lexical(&real.join(rest));
+        }
+    }
+    lexical(&path)
 }
 
 /// `path` made absolute, with `.` and `..` taken out without reading the file system.
