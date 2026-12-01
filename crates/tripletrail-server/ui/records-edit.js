@@ -114,7 +114,9 @@
     let json = null;
     try { json = JSON.parse(text); } catch (e) { /* text */ }
     if (r.status === 401) ui.openToken("Writing records needs a token that may write.");
-    return { status: r.status, etag: r.headers.get("ETag"), flagged: Number(r.headers.get("TripleTrail-Violations")) || 0, json, text: text.trim() };
+    // An error is a problem (RFC 9457): its detail says what is wrong.
+    const said = json && typeof json.detail === "string" ? json.detail : text.trim();
+    return { status: r.status, etag: r.headers.get("ETag"), flagged: Number(r.headers.get("TripleTrail-Violations")) || 0, json, text: said };
   }
 
   /**

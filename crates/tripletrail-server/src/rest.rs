@@ -265,7 +265,10 @@ pub(crate) fn route(
                 set.members("?f")
             );
             if run(entry, &is, timeout, view)?.is_empty() {
-                return Err(HttpError(404, format!("No record {id} in {slug}")));
+                return Err(HttpError(
+                    404,
+                    format!("No record {} in {slug}", iri.as_str()),
+                ));
             }
             let mut records = records(entry, &sets, set, &[iri], timeout, view)?;
             match format {
@@ -477,7 +480,7 @@ fn reply(linked: bool, body: &Value) -> Reply {
 fn find<'a>(sets: &'a [ApiSet], slug: &str) -> Result<&'a ApiSet, HttpError> {
     sets.iter()
         .find(|s| s.slug == slug)
-        .ok_or_else(|| HttpError(404, format!("No dataset {slug}")))
+        .ok_or_else(|| HttpError(404, format!("No class {slug}")))
 }
 
 /// `/{ds}/api/v1`: the datasets.
@@ -1517,7 +1520,7 @@ fn yaml(value: &Value) -> yaml_rust2::Yaml {
 /// An OpenAPI 3.1 definition of the API, from the same datasets.
 fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
     let param = |name: &str, place: &str, schema: Value, description: &str| json!({ "name": name, "in": place, "required": place == "path", "schema": schema, "description": description });
-    let error = json!({ "description": "An error, as text", "content": { "text/plain": { "schema": { "type": "string" } } } });
+    let error = json!({ "description": "An error (RFC 9457)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
     let mut paths = Map::new();
     let mut schemas = Map::new();
     schemas.insert(
@@ -1704,10 +1707,12 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
         "Problem".into(),
         json!({
             "type": "object",
-            "description": "Why a write was refused (RFC 9457); a dry run's violations are items of errors",
+            "description": "Why a request was refused (RFC 9457); a refused write's or a dry run's violations are items of errors",
             "properties": {
+                "type": { "type": "string" },
                 "title": { "type": "string" },
                 "status": { "type": "integer" },
+                "detail": { "type": "string" },
                 "errors": { "type": "array", "items": { "type": "object", "properties": {
                     "key": { "type": "string" },
                     "value": {},

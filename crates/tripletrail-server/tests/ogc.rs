@@ -398,7 +398,9 @@ fn features_from_the_shapes() {
     ] {
         let (status, _, refused) = get(&url);
         assert_eq!(status, 400, "{refused}");
-        let refused = refused.as_str().unwrap();
+        // A problem (#659): its detail says what is wrong.
+        let problem: Value = serde_json::from_str(refused.as_str().unwrap()).unwrap();
+        let refused = problem["detail"].as_str().unwrap();
         let mut taken: Vec<&str> = refused
             .split("takes ")
             .nth(1)
@@ -4901,4 +4903,81 @@ fn facets_measure_kilometres_and_features_without_a_value() {
         let (status, _, answer) = get(&format!("{base}/kg/tiles/facets/sections?{bad}"));
         assert_eq!(status, 400, "{bad}: {answer}");
     }
+}
+
+/// Status, content type and body of a GET, whatever its status.
+fn raw(url: &str) -> (u16, String, String) {
+    match ureq::get(url).call() {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => (
+            r.status(),
+            r.content_type().to_owned(),
+            r.into_string().unwrap(),
+        ),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+#[test]
+fn errors_are_problem_details_and_every_status_is_documented() {
+    let engine = Engine::new_tripletrail();
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:s1 a ex:Station ; ex:name \"S1\" ;\n\
+         geo:hasGeometry [ geo:asWKT \"POINT(4 50)\"^^geo:wktLiteral ] .\n\
+         ex:s2 a ex:Station ; ex:name \"S2\" ;\n\
+         geo:hasGeometry [ geo:asWKT \"POINT(5 51)\"^^geo:wktLiteral ] .\n";
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine);
+    let ogc = format!("{base}/kg/ogc");
+
+    // A missing collection, a missing feature, a bad parameter (#659).
+    for (url, status, detail) in [
+        (
+            format!("{ogc}/collections/Nope/items"),
+            404,
+            "No collection Nope",
+        ),
+        (
+            format!("{ogc}/collections/Station/items/nope"),
+            404,
+            "No feature nope",
+        ),
+        (format!("{ogc}/collections/Station/items?limit=0"), 400, ""),
+    ] {
+        let (code, kind, body) = raw(&url);
+        assert_eq!(code, status, "{url}: {body}");
+        assert_eq!(kind, "application/problem+json", "{url}");
+        let problem: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(problem["status"], status, "{body}");
+        assert_eq!(problem["type"], "about:blank", "{body}");
+        assert!(problem["title"].is_string(), "{body}");
+        assert!(
+            problem["detail"].as_str().unwrap().starts_with(detail),
+            "{body}"
+        );
+    }
+
+    // Each GET path, with a feature that is there and one that is not, answers only statuses
+    // its definition lists.
+    let openapi: Value = serde_json::from_str(&raw(&format!("{ogc}/api")).2).unwrap();
+    let mut walked = 0;
+    for (path, item) in openapi["paths"].as_object().unwrap() {
+        let Some(responses) = item["get"]["responses"].as_object() else {
+            continue;
+        };
+        for id in ["http%3A%2F%2Fexample.com%2Fs1", "nope"] {
+            let url = format!("{ogc}{}", path.replace("{featureId}", id));
+            assert!(
+                !url.contains('{'),
+                "{path}: a parameter the walk does not fill"
+            );
+            let (status, _, body) = raw(&url);
+            assert!(
+                responses.contains_key(&status.to_string()),
+                "GET {path} answers {status}, which it does not list: {body}"
+            );
+            walked += 1;
+        }
+    }
+    assert!(walked > 4, "{walked}");
 }

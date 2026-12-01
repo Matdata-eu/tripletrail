@@ -400,7 +400,12 @@ feature again; a request counts without lengths if it is not made in time. They 
 dataset's entry (#584): its `MapState` (`map_state.rs`) is made with the entry and dropped with
 it, so deleting or replacing a dataset frees them with no call per cache. `MapState::bytes()` is
 `mapCaches`, and `MapState::on_new_version()` drops what is kept of the data before a version
-once its warm-up is over (#511). The caches of `tiles.rs` are its fields (tiles, previews, the
+once its warm-up is over (#511). Before that, the warm-up's incremental index update
+(`facet_index::update`) answers the boxes of the features a write changed, before and after it,
+and `TileCaches::carry` re-keys the collection's unfiltered tiles that meet none of them to the
+new version (#596); the tile route looks them up at the new version while the collections are
+made again. An index made whole (or with its boxes cut short) answers none, and nothing is
+carried. The caches of `tiles.rs` are its fields (tiles, previews, the
 warm-up flag, labels, unfiltered and measured counts, failures, class sizes), and those of
 `ogc.rs` too (`OgcCaches`: the extents, the collection lists of each reader and view, the
 rebuild flags and the items pages' counts), the facet indexes (`FacetIndexes`, by view and
