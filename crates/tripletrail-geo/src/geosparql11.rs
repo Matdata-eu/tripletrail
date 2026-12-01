@@ -207,7 +207,7 @@ pub(crate) fn boundary(g: &Geometry<f64>) -> Geometry<f64> {
             if l.0.len() < 2 || l.is_closed() {
                 continue;
             }
-            for c in [l.0[0], *l.0.last().unwrap()] {
+            for c in [l.0[0], l.0[l.0.len() - 1]] {
                 match ends.iter().position(|e| *e == c) {
                     Some(i) => {
                         ends.swap_remove(i);
@@ -231,7 +231,10 @@ pub(crate) fn boundary(g: &Geometry<f64>) -> Geometry<f64> {
             .collect();
         match rings.len() {
             0 => empty(),
-            1 => Geometry::LineString(rings.into_iter().next().unwrap()),
+            1 => rings
+                .into_iter()
+                .next()
+                .map_or_else(empty, Geometry::LineString),
             _ => Geometry::MultiLineString(MultiLineString(rings)),
         }
     }
@@ -1046,7 +1049,10 @@ fn union_all(all: &Geometry<f64>) -> Geometry<f64> {
     match (area.0.is_empty(), others.is_empty()) {
         (false, true) if area.0.len() == 1 => Geometry::Polygon(area.0[0].clone()),
         (false, true) => Geometry::MultiPolygon(area),
-        (true, false) if others.len() == 1 => others.into_iter().next().unwrap(),
+        (true, false) if others.len() == 1 => others
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| Geometry::GeometryCollection(geo::GeometryCollection(Vec::new()))),
         _ => {
             let mut parts: Vec<Geometry<f64>> = area.0.into_iter().map(Geometry::Polygon).collect();
             parts.extend(others);

@@ -51,8 +51,8 @@ approach; to work on an open issue, say so in a comment on it.
   CodeQL (`.github/workflows/codeql.yml`) scans actions, JavaScript/TypeScript and Python on
   every pull request, and Rust (about 25 minutes) only on main, weekly and by hand.
 
-  `tripletrail-server`, `tripletrail-routing`, `tripletrail-pgr`, `tripletrail-rml` and
-  `tripletrail-shacl` deny `unwrap`, `expect` and `panic!` outside tests (#400): return an error
+  `tripletrail-server`, `tripletrail-routing`, `tripletrail-pgr`, `tripletrail-rml`,
+  `tripletrail-shacl` and `tripletrail-geo` deny `unwrap`, `expect` and `panic!` outside tests (#400): return an error
   instead (`crate::internal` for a 500 that should not happen in the server, `PgrError` in pgr,
   `RmlError` in rml, `ShaclError` in shacl, `None` or an early return in routing; a poisoned lock
   is taken with `unwrap_or_else(PoisonError::into_inner)`). Where one truly cannot
@@ -170,7 +170,9 @@ is no source package, which would need the workspace and `vendor/` around `pytho
 the JavaScript client.
 After the GitHub release, it publishes them to PyPI (`tripletrail`) and npm
 (`@matdata/tripletrail-client`, a pre-release under the `next` tag), each only while the repository
-variable `PUBLISH_PYPI` or `PUBLISH_NPM` is `true`. Both use trusted publishing (no token):
+variable `PUBLISH_PYPI` or `PUBLISH_NPM` is `true`. A wheel that fails to build, such as the macOS wheel when
+GitHub has no macOS runner free, does not hold back PyPI: the other wheels are published, and
+re-running the failed jobs uploads the missing one later. Both use trusted publishing (no token):
 the publisher on pypi.org and npmjs.com names `Matdata-eu/tripletrail`, the workflow
 `release.yml` and the environment `pypi` or `npm`. PyPI takes a "pending" publisher before the
 project exists. npm does not, so the client's first version is published once by hand, by a

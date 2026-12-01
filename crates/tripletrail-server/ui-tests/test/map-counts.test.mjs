@@ -119,6 +119,9 @@ test("Map counts: a layer counts what it draws, before and after its filter pane
   // Ten drawn, not the class's twelve; the two without a geometry said apart.
   assert.equal(closed.count, "10");
   assert.equal(closed.apart, "· 2 without a location");
+  // Several layers: Show all and Hide all head the list (#656).
+  await page.locator("#map-layers .map-all").getByRole("button", { name: "Show all" }).waitFor();
+  assert.equal(await page.locator("#map-layers .map-all").getByRole("button", { name: "Hide all" }).count(), 1);
   await page.getByTitle("Filter Station by its values").click();
   await page.locator('#map-layers .map-entry[data-id="Station"] .map-facets').getByText(/Counting…/).waitFor({ state: "detached" });
   assert.deepEqual(await stationCount(page), closed, "the count did not change as its panel opened");

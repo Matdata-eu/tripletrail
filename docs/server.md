@@ -689,7 +689,12 @@ it reads and diffs well. Its node shapes go on top of the generated ones, replac
 the same IRI with their property shapes (a generated shape's IRI is `urn:tripletrail:shape:` and
 the percent-encoded class IRI), and those whose class one of its node shapes written for the
 readers targets (one with an `tts:` annotation, such as `tts:geometry`, and without
-`tts:onlyFor`), whatever its IRI; a plain SHACL constraint shape adds to the generated one. A replacing shape without `tts:instances`
+`tts:onlyFor`), whatever its IRI; a plain SHACL constraint shape adds to the generated one.
+Such a plain shape (only SHACL, RDF and RDFS on it and its property shapes, so not written for
+a reader) is no class of its own for the readers when its classes have another node shape: its
+property shapes and node-level constraints join each of those, so the REST and GraphQL APIs,
+the search and the record forms list the class once, require what it requires, and check a
+write against it (#658); validation applies it through its own target. A replacing shape without `tts:instances`
 takes the generated shape's count. A shape with the same IRI and `tts:refines true` changes the
 shape below instead of replacing it: what it says about the node shape replaces the lower
 values of those predicates, each of its property shapes replaces the lower one with the same

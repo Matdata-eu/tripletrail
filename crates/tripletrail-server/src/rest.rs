@@ -712,7 +712,7 @@ fn fields_of(
         .collect();
     properties.sort_by_key(|p| (order(*p), p.to_string()));
     let mut keys: HashSet<String> = RESERVED.iter().map(|k| (*k).to_owned()).collect();
-    let mut fields = Vec::new();
+    let mut fields: Vec<Field> = Vec::new();
     for p in properties {
         let Some(path_term) = shapes.object_for_subject_predicate(p, &sh("path")) else {
             continue;
@@ -737,7 +737,19 @@ fn fields_of(
         while RESERVED.contains(&key.as_str()) || LIST_PARAMS.contains(&key.as_str()) {
             key.push('_');
         }
+        // Only a shape of the dataset's own (or its pack's): a write is checked against
+        // those, while a generated shape's `sh:minCount` only says that every record has
+        // the key now, and asks nothing of a write (#576).
+        let required = !p.to_string().starts_with("<urn:tripletrail:shape:")
+            && text(p, &sh("minCount"))
+                .and_then(|n| n.trim().parse::<u64>().ok())
+                .is_some_and(|n| n >= 1);
         if !keys.insert(key.clone()) {
+            // A second property shape of the same path, such as a constraint shape's that
+            // joined the class's own (#658), makes the key required when it does.
+            if let Some(f) = fields.iter_mut().find(|f| f.key == key && f.path == path) {
+                f.required |= required;
+            }
             continue;
         }
         let named = |p2: &str| match shapes.object_for_subject_predicate(p, &sh(p2)) {
@@ -785,13 +797,7 @@ fn fields_of(
             path,
             predicate,
             single: text(p, &sh("maxCount")).is_some_and(|n| n.trim() == "1"),
-            // Only a shape of the dataset's own (or its pack's): a write is checked against
-            // those, while a generated shape's `sh:minCount` only says that every record has
-            // the key now, and asks nothing of a write (#576).
-            required: !p.to_string().starts_with("<urn:tripletrail:shape:")
-                && text(p, &sh("minCount"))
-                    .and_then(|n| n.trim().parse::<u64>().ok())
-                    .is_some_and(|n| n >= 1),
+            required,
             datatype: named("datatype"),
             iri,
             class,
