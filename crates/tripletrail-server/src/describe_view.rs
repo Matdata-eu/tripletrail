@@ -3947,7 +3947,7 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 /// The points of a geometry in longitude/latitude, at most `MAX_LIVE_POINTS`.
 fn lon_lat_points(g: &tripletrail::geo::Geom) -> Vec<(f64, f64)> {
     use geo::CoordsIter;
-    tripletrail::geo::transform(&g.geometry, &g.crs, &tripletrail::geo::Crs::Crs84)
+    crate::lon_lat::lon_lat(g)
         .map(|g| {
             g.coords_iter()
                 .take(MAX_LIVE_POINTS)
@@ -5615,13 +5615,7 @@ fn live_map_data(geometries: &[(&Geometry, bool)]) -> Option<Json> {
     use geo::BoundingRect;
     let lon_lat: Vec<geo::Geometry<f64>> = geometries
         .iter()
-        .map(|(g, _)| {
-            tripletrail::geo::transform(
-                &g.geom.geometry,
-                &g.geom.crs,
-                &tripletrail::geo::Crs::Crs84,
-            )
-        })
+        .map(|(g, _)| crate::lon_lat::lon_lat(&g.geom))
         .collect::<Option<_>>()?;
     let total: usize = lon_lat.iter().map(geo::CoordsIter::coords_count).sum();
     let step = total.div_ceil(MAX_LIVE_POINTS).max(1);

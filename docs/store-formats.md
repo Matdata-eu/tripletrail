@@ -85,6 +85,7 @@ spare bytes of an old version.
 | `gspo.seg`, `gpos.seg`, `gosp.seg`, `gpso.seg` | `OXGSSEG5`, a view that reads the blocks of the graph-last segment; `OXGSSEG4` when the blocks are its own | `write_graph_first`, `read_view` | a new version (level 2) | final, unless **#6** lands |
 | `{perm}.{i}a.seg`, `{perm}.{i}r.seg` | `OXGSSEG4`: the runs of quads added and removed since the segment was written | `write_segment`, `read_parts` | a new version (level 2) | final |
 | `stats.bin` | `OXGSSTA2`: the counts of each permutation, six or eight | `write_stats`, `read_stats` | a cache: counted again when it is missing, damaged or does not match | cache |
+| `features.bin` | `OXGSFEA1`: the feature table (#678, decision record 0011 decision 8), below | `write_features`, `read_features` | a file of level 3: built again from the quads when it is missing, of another version or transform stamp, or fails its sum; never makes the store damaged | final (level 3) |
 
 ### Inside the dictionary and segments
 
@@ -159,6 +160,27 @@ The files above hold two encodings, and these are fixed with the files that hold
   and the literals' text are unchanged: a frame box only chooses candidates.
   `Snapshot::geometry_frame_box` reads it. A projected geometry takes about 20 bytes more.
 
+- **The feature table** (#678, decision record 0011 decision 8). `features.bin` holds one row
+  per feature and geometry literal, for every `?f geo:hasGeometry ?g . ?g geo:asWKT ?wkt` and
+  `?f geo:hasDefaultGeometry ?g . ?g geo:asWKT ?wkt` in any graph whose literal is a valid
+  geometry, sorted by feature and then literal: one table for every class, not one per class.
+  It starts with `OXGSFEA1` and three `u64`: the transform stamp of #522, the rows, and a word
+  kept zero. Each row is 40 bytes: the feature's id and the literal's id (`u64`), the
+  literal's frame box (4 `f32`, NaN when it has none) and its CRS tag (`u32`, then a zero
+  `u32`), little-endian. It is written with each checkpoint and listed in `checksums`, but
+  as a file of level 3 (decision record 0009 decision 3): one that is missing, of another
+  version or stamp, or that fails its sum (checked when it is first used, never by the check
+  of the store's files) is built again from the quads without a word, and written anew by
+  the next checkpoint. Each commit patches it, the write-ahead log's replay at open too: the
+  rows of each feature the commit touched, directly or through its geometry, are found again,
+  and a commit that touches no `geo:hasGeometry`, `geo:hasDefaultGeometry` or `geo:asWKT`
+  triple leaves it as it is. A change that is not a commit (a bulk load) builds it again on
+  its next use. Older builds leave the file alone and do not carry it over.
+  `Snapshot::class_features` reads a class's rows by merging the class's `?f a C` range with
+  it. On 500,000 features (half Lambert 72 points, half CRS84 squares) it takes 20 MB, builds
+  in 0.47 s (a bulk load of them takes 7.5 s), and gives a class's rows in 0.1 s against 0.8 s
+  through the quad indexes.
+
 ## Outside the store directory
 
 | Structure | Format | Where | Verdict |
@@ -178,7 +200,8 @@ checkpoint file (level 3), so it needs no break and can land in any 1.x.
 - the full-text index;
 - the map's facet index and caches (#483);
 - the string ranks (`crates/tripletrail-store/src/ranks.rs`);
-- the per-class feature, geometry and box table that joins and the map build again (#493).
+- the joins' and the map's own structures built from the feature table (#679 to #681); the
+  table itself is saved as `features.bin` since #678.
 
 ## Planned format changes
 
@@ -188,7 +211,7 @@ checkpoint file (level 3), so it needs no break and can land in any 1.x.
 | #6 default-graph-only layout | the graph-first segments left out at creation | up to a third less index memory and build time for data in the default graph only | slower `GRAPH ?g` patterns, and a second layout to test. An older build would take the missing files for damage, so a left-out permutation needs a file of a new segment version that it refuses | decide before the release candidate: after 1.0 it fits only as an opt-in that older 1.x refuse |
 | #491 saved R-tree | a new checkpoint file | start-up without the rebuild: 11.3 GB of the 13.7 GB heap after an OSM Europe start was the index built at start | the file's size, about that of the boxes | not required: a new file (level 3) |
 | #492 grid-cell coverings | a new checkpoint file | 1.26x to 5.8x on spatial self-joins in libspatialjoin (SIGSPATIAL 2025), from fewer exact tests | covering size per large polygon; build time at checkpoint | not required: a new file (level 3) |
-| #493 feature, geometry and box table | a new checkpoint file per class | joins and the map read their sides instead of building them at every start (minutes at 1B triples) | disk and checkpoint time | not required: a new file (level 3) |
+| #493 feature, geometry and box table | one new checkpoint file for every class, `features.bin` (#678, landed); its use in joins, the map warm-up and the index build follows (#679 to #681) | joins and the map read their sides instead of building them at every start (minutes at 1B triples) | 40 bytes per feature and literal, and building it at checkpoints after a bulk load (about 6 % of the load above) | not required: a new file (level 3) |
 | #494 diagonal boxes | 8 more bytes per saved box: a new `geoms.bin` version, or a file of its own | 1.11x to 1.15x on self-joins in libspatialjoin, from fewer false candidates | if `geoms.bin` changes, an older build parses every geometry again at open; a file of its own avoids that | not required if it is a file of its own (level 3) |
 
 #491, #492, #493 and, as a file of its own, #494 can land after 1.0 without a break. They stay in

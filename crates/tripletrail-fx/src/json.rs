@@ -475,7 +475,7 @@ impl<'a> Parser<'a> {
             .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(|| self.error("invalid \\u escape"))?;
         self.pos += 4;
-        Ok(u32::from_str_radix(h, 16).expect("hex digits"))
+        u32::from_str_radix(h, 16).map_err(|_| self.error("invalid \\u escape"))
     }
 }
 

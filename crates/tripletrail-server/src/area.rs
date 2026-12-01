@@ -20,7 +20,7 @@ use crate::ogc::{Collection, run};
 use crate::{HttpError, Params, View};
 use geo::BoundingRect;
 use std::time::Duration;
-use tripletrail::geo::{Crs, parse_wkt_literal_uncached, transform, wkt_literal};
+use tripletrail::geo::{Crs, wkt_literal};
 use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
 
 const GEO: &str = "http://www.opengis.net/ont/geosparql#";
@@ -266,8 +266,10 @@ fn area_geometry(entry: &Entry, view: &View, area: &str) -> Result<geo::Geometry
                 "An area of more than {MAX_WKT} bytes of WKT"
             )));
         }
-        return crs84(&Literal::new_typed_literal(area, NamedNode::new_unchecked(WKT)).into())
-            .ok_or_else(|| HttpError::bad_request(format!("area: not a WKT geometry: {area}")));
+        return crate::lon_lat::lon_lat_of(
+            &Literal::new_typed_literal(area, NamedNode::new_unchecked(WKT)).into(),
+        )
+        .ok_or_else(|| HttpError::bad_request(format!("area: not a WKT geometry: {area}")));
     }
     let iri =
         NamedNode::new(area).map_err(|e| HttpError::bad_request(format!("area {area}: {e}")))?;
@@ -283,7 +285,7 @@ fn area_geometry(entry: &Entry, view: &View, area: &str) -> Result<geo::Geometry
     let mut parts: Vec<geo::Geometry<f64>> = rows
         .into_iter()
         .filter_map(|row| row.into_iter().next().flatten())
-        .filter_map(|w| crs84(&w))
+        .filter_map(|w| crate::lon_lat::lon_lat_of(&w))
         .collect();
     match parts.len() {
         0 => Err(HttpError::bad_request(format!(
@@ -294,12 +296,6 @@ fn area_geometry(entry: &Entry, view: &View, area: &str) -> Result<geo::Geometry
             parts,
         ))),
     }
-}
-
-/// A WKT literal's geometry in CRS84.
-fn crs84(term: &Term) -> Option<geo::Geometry<f64>> {
-    let g = parse_wkt_literal_uncached(term)?;
-    transform(&g.geometry, &g.crs, &Crs::Crs84)
 }
 
 /// The box of `g` widened by `metres` on every side, as CRS84 WKT: a little wider than the
@@ -336,8 +332,10 @@ mod tests {
     fn a_widened_box_holds_the_distance() {
         let p = geo::Geometry::Point(geo::Point::new(10.0, 60.0));
         let wkt = widened_box(&p, 1000.0);
-        let g =
-            crs84(&Literal::new_typed_literal(wkt, NamedNode::new_unchecked(WKT)).into()).unwrap();
+        let g = crate::lon_lat::lon_lat_of(
+            &Literal::new_typed_literal(wkt, NamedNode::new_unchecked(WKT)).into(),
+        )
+        .unwrap();
         let r = g.bounding_rect().unwrap();
         // 1 km is about 0.009° of latitude and 0.018° of longitude at 60° N.
         assert!(

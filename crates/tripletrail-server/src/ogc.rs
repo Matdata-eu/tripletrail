@@ -1170,10 +1170,11 @@ fn extent_of(
     (!stale.load(Ordering::Acquire)).then_some(Extent { bbox, interval })
 }
 
-/// The box around a collection's geometries in CRS84: each geometry is reprojected as items
-/// are (GeoJSON is CRS84), so literals in different CRSs add up; an empty geometry, one that
-/// does not parse, or one in a CRS that cannot be converted is left out. The literals are
-/// parsed without the geometry cache, so a fill over many features does not fill it. The
+/// The box around a collection's geometries in CRS84 (GeoJSON is CRS84), so literals in
+/// different CRSs add up: each geometry's box in longitude/latitude, read from the store
+/// where it can be ([`crate::lon_lat::lon_lat_box`]); an empty geometry, one that does not
+/// parse, or one in a CRS that cannot be converted is left out. Literals are parsed without
+/// the geometry cache, so a fill over many features does not fill it. The
 /// outer `None` is a fill stopped by `stale`; the inner one a box that cannot be told.
 fn bbox_of(
     engine: &tripletrail::Engine,
@@ -1181,8 +1182,6 @@ fn bbox_of(
     stale: &AtomicBool,
     view: &View,
 ) -> Option<Option<[f64; 4]>> {
-    use geo::BoundingRect;
-    use tripletrail::geo::{Crs, parse_wkt_literal_uncached, transform};
     let (engine, _deadline) = crate::with_deadline(engine, Some(EXTENT_TIMEOUT));
     let query = format!(
         "SELECT ?w WHERE {{ {} {} }}",
@@ -1200,47 +1199,20 @@ fn bbox_of(
         // A failed row (a timeout) leaves the box unknown rather than too small.
         let Ok(row) = row else { return Some(None) };
         let Some(term) = row.get("w") else { continue };
-        let Some(geom) = parse_wkt_literal_uncached(term) else {
+        // A projected geometry's box holds its edges and is padded (about 10 cm): a `bbox`
+        // of the extent is transformed back into that CRS to be compared (#525), and a feature
+        // on the extent's edge must stay in it whatever the round trip rounds (#521; Lambert
+        // 72's datum shift there and back moves a point by more than 1e-9 degrees).
+        let Some([x1, y1, x2, y2]) = crate::lon_lat::lon_lat_box(&engine, term) else {
             continue;
         };
-        let Some(rect) =
-            transform(&geom.geometry, &geom.crs, &Crs::Crs84).and_then(|g| g.bounding_rect())
-        else {
-            continue;
-        };
-        let (lo, hi) = (rect.min(), rect.max());
-        if ![lo.x, lo.y, hi.x, hi.y].iter().all(|v| v.is_finite()) {
-            continue;
-        }
-        // A box from another CRS, widened by 1e-6 degrees (about 10 cm): a `bbox` of the
-        // extent is transformed back into that CRS to be compared (#525), and a feature on the
-        // extent's edge must stay in it whatever the round trip rounds (#521; Lambert 72's
-        // datum shift there and back moves a point by more than 1e-9 degrees).
-        let slack = if geom.crs.is_geographic() {
-            0.0
-        } else {
-            EXTENT_SLACK
-        };
-        let (lo, hi) = (
-            geo::Coord {
-                x: lo.x - slack,
-                y: lo.y - slack,
-            },
-            geo::Coord {
-                x: hi.x + slack,
-                y: hi.y + slack,
-            },
-        );
         bbox = Some(match bbox {
-            None => [lo.x, lo.y, hi.x, hi.y],
-            Some([a, b, c, d]) => [a.min(lo.x), b.min(lo.y), c.max(hi.x), d.max(hi.y)],
+            None => [x1, y1, x2, y2],
+            Some([a, b, c, d]) => [a.min(x1), b.min(y1), c.max(x2), d.max(y2)],
         });
     }
     Some(bbox)
 }
-
-/// Degrees a collection's extent is widened by around a geometry in a projected CRS.
-const EXTENT_SLACK: f64 = 1e-6;
 
 /// The collections the `ogc-features` reader reads (that `view` sees, when given).
 fn collections(
