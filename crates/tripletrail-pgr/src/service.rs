@@ -39,6 +39,87 @@ pub enum PgrError {
     Cancelled,
 }
 
+/// The cache key of an edge sub-select: its algebra, with its blank nodes renamed `[b0]`, `[b1]`,
+/// ... in the order they first appear (#700). Each blank node, written as `[ ... ]` or made for
+/// the middle of a sequence path such as `ex:vendor/ex:country`, gets a fresh random name at
+/// every parse: `_:` and hex digits, or, once the evaluator hands the SERVICE pattern over, a
+/// variable of up to 32 hex digits. With those names the key would differ at every call and the
+/// network would never be found again. Renaming them in order of appearance (to names no query
+/// can write) keeps two keys equal exactly when the edge sets are the same up to those names.
+fn edge_set_key(pattern: &GraphPattern) -> String {
+    let text = pattern.to_string();
+    let mut out = String::with_capacity(text.len());
+    let mut names: Vec<&str> = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(c) = rest.chars().next() {
+        if let Some((name, end)) = blank_node(rest) {
+            let n = match names.iter().position(|&m| m == name) {
+                Some(n) => n,
+                None => {
+                    names.push(name);
+                    names.len() - 1
+                }
+            };
+            out.push_str(&format!("[b{n}]"));
+            rest = &rest[end..];
+            continue;
+        }
+        match c {
+            // An IRI's text is copied as it is (an IRI holds no space, unlike a `<` comparison).
+            '<' if rest[1..]
+                .find(|d: char| d == '>' || d.is_whitespace())
+                .is_some_and(|i| rest[1 + i..].starts_with('>')) =>
+            {
+                let end = rest.find('>').map_or(rest.len(), |i| i + 1);
+                out.push_str(&rest[..end]);
+                rest = &rest[end..];
+            }
+            // So is a literal's, whatever it holds.
+            '"' => {
+                let mut end = rest.len();
+                let mut escaped = false;
+                for (i, d) in rest.char_indices().skip(1) {
+                    if escaped {
+                        escaped = false;
+                    } else if d == '\\' {
+                        escaped = true;
+                    } else if d == '"' {
+                        end = i + 1;
+                        break;
+                    }
+                }
+                out.push_str(&rest[..end]);
+                rest = &rest[end..];
+            }
+            _ => {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    out
+}
+
+/// The name of the blank node `text` starts with, and where it ends: `_:` and any name, or a
+/// variable named by up to 32 hex digits (24 at least), as the evaluator names a blank node it
+/// turns into one.
+fn blank_node(text: &str) -> Option<(&str, usize)> {
+    let name_end = |from: usize| {
+        text[from..]
+            .find(|d: char| !(d.is_alphanumeric() || d == '_' || d == '-'))
+            .map_or(text.len(), |i| i + from)
+    };
+    if text.starts_with("_:") {
+        let end = name_end(2);
+        return Some((&text[2..end], end));
+    }
+    let end = name_end(1);
+    let name = text.strip_prefix('?')?.get(..end - 1)?;
+    // A random 128-bit number in hex, without its leading zeros: 32 digits but for 1 in 16.
+    ((24..=32).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some((name, end))
+}
+
 /// A part of the request that `Request::parse` checks is there: an error, not a panic, if a
 /// caller got here without it.
 pub(crate) fn required<T>(value: Option<T>, what: &str) -> Result<T, PgrError> {
@@ -196,7 +277,7 @@ impl PgrService {
     ) -> Result<(Arc<Network>, bool), PgrError> {
         match edges {
             EdgeSource::Query(pattern) => self.cache.get_or_build(
-                self.key(pattern.to_string()),
+                self.key(edge_set_key(pattern)),
                 request.directed,
                 predicates_read(pattern),
                 false,
@@ -1442,7 +1523,7 @@ impl PgrService {
         let fine = required(request.fine.as_ref(), "pgr:fine")?;
         let (network, _) = match fine {
             EdgeSource::Query(pattern) => self.cache.get_or_build(
-                self.key(pattern.to_string()),
+                self.key(edge_set_key(pattern)),
                 request.directed,
                 predicates_read(pattern),
                 false,
@@ -1993,5 +2074,76 @@ impl ServiceHandler for PgrService {
             variables,
             solutions.into_iter().map(Ok::<_, QueryEvaluationError>),
         ))
+    }
+}
+
+#[cfg(test)]
+mod edge_set_keys {
+    use super::edge_set_key;
+    use spargebra::algebra::GraphPattern;
+    use spargebra::{Query, SparqlParser};
+
+    fn key(where_: &str) -> String {
+        let q = format!("PREFIX ex: <http://example.com/> SELECT * WHERE {{ {where_} }}");
+        let Query::Select { pattern, .. } = SparqlParser::new().parse_query(&q).unwrap() else {
+            panic!()
+        };
+        let pattern: GraphPattern = pattern;
+        edge_set_key(&pattern)
+    }
+
+    #[test]
+    fn the_same_text_gives_the_same_key() {
+        for q in [
+            "?id ex:from ?s ; ex:to ?t ; ex:vendor/ex:country ?c",
+            "?id ex:from ?s ; ex:to ?t ; ex:vendor [ ex:country ?c ]",
+            "?id ex:from ?s ; ex:to ?t ; ex:a/ex:b/ex:c ?c FILTER(?c < 3 && ?c > 1)",
+            "?id ex:from ?s ; ex:to ?t . [] ex:p ?id",
+        ] {
+            assert_eq!(key(q), key(q), "{q}");
+        }
+        // As the evaluator hands a SERVICE pattern over: its blank nodes as variables of 32
+        // hex digits.
+        let hex = |a: &str, b: &str| key(&format!("?id ex:p ?{a} . ?{a} ex:q ?{b} . ?{b} ex:r ?c"));
+        assert_eq!(
+            hex(
+                "85ed8e76bf6413c0a5b2041757d6f0a6",
+                "0123456789abcdef0123456789abcdef"
+            ),
+            // Without its leading zero.
+            hex(
+                "c3cb03de135e78d7e600dac6b3a59799",
+                "314556bf636c04f99f2de068027d22c"
+            ),
+        );
+        // Other variables keep their names, short hex ones too.
+        assert_ne!(key("?id ex:p ?a"), key("?id ex:p ?b"));
+        assert_ne!(key("?id ex:p ?cafe"), key("?id ex:p ?beef"));
+    }
+
+    #[test]
+    fn different_edge_sets_get_different_keys() {
+        let pairs = [
+            ("?id ex:vendor/ex:country ?c", "?id ex:vendor/ex:region ?c"),
+            ("?id ex:vendor/ex:country ?c", "?id ex:owner/ex:country ?c"),
+            // Which blank node sits where.
+            (
+                "?id ex:p [ ex:q ?c ] ; ex:r [ ex:s ?d ]",
+                "?id ex:p [ ex:q ?d ] ; ex:r [ ex:s ?c ]",
+            ),
+            (
+                "?id ex:p [ ex:q ?c ; ex:r ?d ]",
+                "?id ex:p [ ex:q ?c ] ; ex:p [ ex:r ?d ]",
+            ),
+            // Text that looks like a blank node inside a literal or an IRI is left alone.
+            (r#"?id ex:p "_:x""#, r#"?id ex:p "_:y""#),
+            (
+                "?id ex:p <http://example.com/_:x>",
+                "?id ex:p <http://example.com/_:y>",
+            ),
+        ];
+        for (a, b) in pairs {
+            assert_ne!(key(a), key(b), "{a} | {b}");
+        }
     }
 }

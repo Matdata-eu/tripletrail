@@ -33,7 +33,9 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
   SERVICE variables that way too, so both stores give that answer. Use `OPTIONAL` around the
   lookup to keep such rows.
 - The graph built from an edge sub-select is cached by the sub-select's algebra and reused until
-  the data changes, within `--network-cache-mb` (least recently used dropped first).
+  the data changes, within `--network-cache-mb` (least recently used dropped first). Blank nodes
+  in it, written as `[ ... ]` or made by a sequence path such as `ex:vendor/ex:country`, count by
+  where they stand, not by name, so the same sub-select finds its graph again.
 
 ### Named networks
 

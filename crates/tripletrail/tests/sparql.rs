@@ -103,6 +103,31 @@ fn dijkstra_over_runtime_edge_query() {
     assert!(e.last_routing_stats().cache_hit);
 }
 
+/// An edge sub-select with blank nodes, written as `[ ... ]` or made for the middle of a
+/// sequence path, is built once and then found in the network cache like any other (#700): the
+/// parser names those blank nodes afresh at every parse.
+#[test]
+fn edge_sets_with_blank_nodes_are_cached() {
+    for edges in [
+        "?id a ex:Edge ; ex:from ?source ; ex:to ?target ; ex:len ?cost ; \
+         geo:hasGeometry/geo:asWKT ?wkt",
+        "?id a ex:Edge ; ex:from ?source ; ex:to ?target ; ex:len ?cost ; \
+         geo:hasGeometry [ geo:asWKT ?wkt ]",
+    ] {
+        let e = engine();
+        let q = format!(
+            r#"SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:end_vid ex:d ;
+               pgr:agg_cost ?agg .
+            {{ SELECT ?id ?source ?target ?cost WHERE {{ {edges} }} }} }} }}"#
+        );
+        assert_eq!(rows(&e, &q), vec![vec![s("3")]], "{edges}");
+        assert!(!e.last_routing_stats().cache_hit, "{edges}");
+        assert_eq!(rows(&e, &q), vec![vec![s("3")]], "{edges}");
+        assert!(e.last_routing_stats().cache_hit, "{edges}");
+    }
+}
+
 #[test]
 fn directed_and_reverse_cost() {
     let e = engine();
