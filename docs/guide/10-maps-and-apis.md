@@ -369,7 +369,8 @@ When you may write the dataset (on a server with tokens, see
 the keys you can write: a box per value, drawn by its editor (a checkbox for a boolean, a date
 picker for a date, a number box for a number), a row per language for text with a language,
 and **+ Add** for a key that takes several values. A reference to another record is found by
-its name: type a few letters and pick it from the list. A key the dataset's own shapes require
+its name: type a few letters and pick it from the list. A name typed in full is taken when you
+leave the box, if exactly one record has it (whatever its case); when several do, pick one. A key the dataset's own shapes require
 (`sh:minCount`) is marked with `*`. The generated shapes require nothing: that every record has
 a key now does not stop you from removing it (see [The REST API](#the-rest-api) below).
 

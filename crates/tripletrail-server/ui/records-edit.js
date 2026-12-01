@@ -171,6 +171,7 @@
     let answered = {}; // the server's last problems, by key
     let warned = false; // they are the shapes' violations, which do not stop a save
     const unpicked = new Map(); // a reference box whose text names no record: its id → key
+    const pending = new Set(); // the lookups of reference boxes just left (#578)
     const redraw = []; // each field's draw
     /** Asks the server whether the record as edited would be written (`?dry=true`). */
     async function check() {
@@ -234,30 +235,54 @@
         placeholder: f.target ? "Find by name" : "IRI" });
       let found = [];
       let asking = null;
-      input.addEventListener("input", () => {
-        const text = input.value.trim();
-        const hit = found.find((r) => r.shown === text);
+      /** Takes `hit` as the value, or `text` when it is an IRI; otherwise marks the box. */
+      const take = (text, hit) => {
         const iri = !text || /^[a-z][a-z0-9+.-]*:\S+$/i.test(text);
         // Text that names no record found is not a value: the field says so and Save waits.
         if (hit || iri) unpicked.delete(id);
         else unpicked.set(id, f.key);
         show();
-        if (hit) { set({ id: hit.iri, label: hit.label }); return; }
-        if (iri) set(text);
+        if (hit) set({ id: hit.iri, label: hit.label });
+        else if (iri) set(text);
         else if (unpicked.size) status.textContent = "Pick the records marked below.";
+        return !!(hit || iri);
+      };
+      /** The one record found whose label is `text`, case aside (#578): as a combo box takes it. */
+      const exact = (text) => {
+        const same = found.filter((r) => (r.label || r.iri).toLowerCase() === text.toLowerCase());
+        return same.length === 1 ? same[0] : null;
+      };
+      /** Finds the records of the target class named like `text`, for the list. */
+      async function lookup(text) {
+        try {
+          const out = await ui.api("GET", "/" + enc(ctx.ds) + "/search/labels", { params: { q: text, class: f.target, limit: "10" } });
+          if (input.value.trim() !== text) return;
+          found = out.results || [];
+          // Records of one label are told apart by their IRI.
+          const seen = {};
+          for (const r of found) seen[r.label || r.iri] = (seen[r.label || r.iri] || 0) + 1;
+          for (const r of found) r.shown = seen[r.label || r.iri] > 1 ? (r.label || r.iri) + " (" + r.iri + ")" : r.label || r.iri;
+          options.replaceChildren(...found.map((r) => el("option", { value: r.shown }, r.iri)));
+        } catch (e) { /* no suggestions */ }
+      }
+      input.addEventListener("input", () => {
+        const text = input.value.trim();
+        if (take(text, found.find((r) => r.shown === text))) { clearTimeout(asking); return; }
         clearTimeout(asking);
         if (!f.target || text.length < 2) return;
-        asking = setTimeout(async () => {
-          try {
-            const out = await ui.api("GET", "/" + enc(ctx.ds) + "/search/labels", { params: { q: text, class: f.target, limit: "10" } });
-            found = out.results || [];
-            // Records of one label are told apart by their IRI.
-            const seen = {};
-            for (const r of found) seen[r.label || r.iri] = (seen[r.label || r.iri] || 0) + 1;
-            for (const r of found) r.shown = seen[r.label || r.iri] > 1 ? (r.label || r.iri) + " (" + r.iri + ")" : r.label || r.iri;
-            options.replaceChildren(...found.map((r) => el("option", { value: r.shown }, r.iri)));
-          } catch (e) { /* no suggestions */ }
-        }, 250);
+        asking = setTimeout(() => lookup(text), 250);
+      });
+      // Leaving a box whose text is not yet a record: the text is looked up now, and taken when
+      // it is exactly one record's label. Save waits for it.
+      input.addEventListener("change", () => {
+        const text = input.value.trim();
+        if (!unpicked.has(id) || !f.target || !text) return;
+        clearTimeout(asking);
+        const done = lookup(text).then(() => {
+          if (input.value.trim() === text && unpicked.has(id)) take(text, exact(text));
+        });
+        pending.add(done);
+        done.finally(() => pending.delete(done));
       });
       return el("span", {}, input, options);
     }
@@ -304,6 +329,7 @@
 
     save.onclick = async () => {
       clearTimeout(checking);
+      if (pending.size) await Promise.all([...pending]);
       if (unpicked.size) { show(); status.textContent = "Not saved: pick the records marked below."; return; }
       const body = payload();
       if (ctx.iri && !Object.keys(body).length) { ctx.closed(); return; }

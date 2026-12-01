@@ -318,3 +318,44 @@ test("Records: a reference is picked by name, and the server's problems show at 
   await page.locator(".toast.warn", { hasText: "Saved, but it breaks the shapes in one place." }).waitFor();
   await page.locator("#records-edit").waitFor();
 });
+
+test("Records: a reference typed as exactly one record's label is taken without picking it (#578)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/records/ds?class=Section&iri=" + encodeURIComponent(EX + "S07"));
+  await page.click("#records-edit");
+  const from = page.locator("#records-edit-from-0");
+  await from.waitFor();
+  const field = page.locator('.records-edit-field[data-key="from"] .records-edit-problem');
+  // Typed whole, in another case, never picked from the list: leaving the box (Tab) takes it.
+  await from.fill("namur");
+  await page.keyboard.press("Tab");
+  await page.route(/\/ds\/api\/v1\/Section\/[^?]+$/, (route) => route.request().method() === "PATCH"
+    ? route.fulfill({ status: 200, contentType: "application/ld+json", body: JSON.stringify({ id: EX + "S07" }) })
+    : route.continue());
+  const saved = page.waitForRequest((r) => r.method() === "PATCH" && !r.url().includes("dry=true"));
+  await page.click("#records-save");
+  assert.deepEqual((await saved).postDataJSON(), { from: EX + "NAM" });
+  assert.equal(await field.filter({ hasText: "Pick a record" }).count(), 0);
+});
+
+test("Records: a typed label two records share still asks to pick one (#578)", async (t) => {
+  const page = await open(t);
+  // Two stations of one name, as the search answers them.
+  await page.route(/\/ds\/search\/labels/, (route) => route.fulfill({
+    status: 200, contentType: "application/json",
+    body: JSON.stringify({ results: [{ iri: EX + "MEC", label: "Mechelen" }, { iri: EX + "MEC2", label: "Mechelen" }] }),
+  }));
+  await page.goto(base + "/$/ui/records/ds?class=Section&iri=" + encodeURIComponent(EX + "S07"));
+  await page.click("#records-edit");
+  const from = page.locator("#records-edit-from-0");
+  await from.waitFor();
+  let writes = 0;
+  page.on("request", (r) => { if (r.method() === "PATCH" && !r.url().includes("dry=true")) writes++; });
+  await from.fill("Mechelen");
+  await from.blur();
+  const field = page.locator('.records-edit-field[data-key="from"] .records-edit-problem');
+  await field.filter({ hasText: "Pick a record from the list, or give an IRI." }).waitFor();
+  await page.click("#records-save");
+  await page.locator(".records-edit-status", { hasText: "Not saved: pick the records" }).waitFor();
+  assert.equal(writes, 0);
+});
