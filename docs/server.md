@@ -2030,7 +2030,8 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   that holds only the geometries of the readable graphs: it is made on the first spatial
   query of a set of grants (a lookup per indexed geometry) and kept, for up to eight sets of
   grants, until the next write. Nearest-neighbour shortcuts, counts from statistics and the
-  range index are left out for such callers. Explain evaluates the query on the readable
+  range index are left out for such callers, and their queries with a `GRAPH` pattern are
+  answered by the general evaluator. Explain evaluates the query on the readable
   graphs and answers its row count alone (`{"rows":N,"restricted":true}`): the plan and the
   spatial rewrite's counters are chosen from what the whole store holds, so they would tell
   whether other graphs hold a guessed triple. `/{ds}/void`
