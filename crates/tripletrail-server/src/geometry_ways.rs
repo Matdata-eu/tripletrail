@@ -581,8 +581,8 @@ impl Way {
 
 /// The instances of a line way, each with the box of its line (CRS84), sorted by instance.
 type Boxes = Arc<Vec<(NamedNode, Rect<f64>)>>;
-/// Dataset, caller's view, store generation and the way (its ends and the ways before it).
-type BoxKey = (u64, Option<u64>, u64, String);
+/// Caller's view, store generation and the way (its ends and the ways before it).
+type BoxKey = (Option<u64>, u64, String);
 
 enum Slot {
     /// Being read in the background.
@@ -592,8 +592,10 @@ enum Slot {
     Read(Option<Boxes>, usize, u64),
 }
 
+/// The boxes of a dataset's line ways: a field of its [`crate::map_state::MapState`], dropped
+/// with it (#584). A read in the background holds it until the read is over, not the dataset.
 #[derive(Default)]
-struct BoxCache {
+pub(crate) struct BoxCache {
     slots: HashMap<BoxKey, Slot>,
     /// The bytes of the boxes kept.
     bytes: usize,
@@ -602,10 +604,10 @@ struct BoxCache {
 }
 
 impl BoxCache {
-    /// Takes out the slots of `key`'s dataset, view and way at other generations than
-    /// `keep` (the slots being read stay: their reader puts them back).
+    /// Takes out the slots of `key`'s view and way at other generations than `keep` (the
+    /// slots being read stay: their reader puts them back).
     fn drop_others(&mut self, key: &BoxKey, keep: u64) {
-        let same = |k: &BoxKey| k.0 == key.0 && k.1 == key.1 && k.3 == key.3 && k.2 != keep;
+        let same = |k: &BoxKey| k.0 == key.0 && k.2 == key.2 && k.1 != keep;
         let mut freed = 0;
         self.slots.retain(|k, slot| match slot {
             Slot::Read(_, bytes, _) if same(k) => {
@@ -618,11 +620,12 @@ impl BoxCache {
     }
 }
 
-/// The boxes per key.
-static BOXES: Mutex<Option<BoxCache>> = Mutex::new(None);
-/// The most bytes of boxes kept, over all keys; one set of more than half of it is not kept.
+/// The boxes of a dataset, shared with the background reads.
+pub(crate) type SharedBoxes = Arc<Mutex<BoxCache>>;
+/// The most bytes of boxes a dataset keeps, over all keys; one set of more than half of it is
+/// not kept.
 const MAX_BOX_BYTES: usize = 128 << 20;
-/// The most slots kept, read or empty.
+/// The most slots a dataset keeps, read or empty.
 const MAX_BOX_SLOTS: usize = 256;
 
 /// What [`boxes`] found.
@@ -650,10 +653,10 @@ fn boxes(entry: &Entry, view: &View, before: &[Way], a: &str, b: &str) -> Lookup
         ));
     }
     query.push_str(" }");
-    let key: BoxKey = (entry.id, view.fingerprint(), generation, query.clone());
+    let key: BoxKey = (view.fingerprint(), generation, query.clone());
+    let shared = Arc::clone(&entry.map.boxes);
     {
-        let mut guard = BOXES.lock().unwrap_or_else(|e| e.into_inner());
-        let cache = guard.get_or_insert_with(BoxCache::default);
+        let mut cache = shared.lock().unwrap_or_else(|e| e.into_inner());
         cache.clock += 1;
         let now = cache.clock;
         match cache.slots.get_mut(&key) {
@@ -664,15 +667,17 @@ fn boxes(entry: &Entry, view: &View, before: &[Way], a: &str, b: &str) -> Lookup
             Some(Slot::Reading) => return Lookup::Reading,
             None => {}
         }
-        let reading = cache.slots.iter().any(|(k, slot)| {
-            matches!(slot, Slot::Reading) && k.0 == key.0 && k.1 == key.1 && k.3 == key.3
-        });
+        let reading = cache
+            .slots
+            .iter()
+            .any(|(k, slot)| matches!(slot, Slot::Reading) && k.0 == key.0 && k.2 == key.2);
         if reading {
             return Lookup::Reading;
         }
         cache.slots.insert(key.clone(), Slot::Reading);
     }
     let (engine, view, failed) = (entry.engine.clone(), view.clone(), key.clone());
+    let kept = Arc::clone(&shared);
     let spawned = std::thread::Builder::new()
         .name("tripletrail-line-boxes".into())
         .spawn(move || {
@@ -684,11 +689,11 @@ fn boxes(entry: &Entry, view: &View, before: &[Way], a: &str, b: &str) -> Lookup
             });
             let boxes = boxes.filter(|_| bytes <= MAX_BOX_BYTES / 2);
             let bytes = if boxes.is_some() { bytes } else { 0 };
-            let mut guard = BOXES.lock().unwrap_or_else(|e| e.into_inner());
-            let cache = guard.get_or_insert_with(BoxCache::default);
+            let mut guard = kept.lock().unwrap_or_else(|e| e.into_inner());
+            let cache = &mut *guard;
             cache.clock += 1;
             let now = cache.clock;
-            cache.drop_others(&key, key.2);
+            cache.drop_others(&key, key.1);
             cache.slots.insert(key, Slot::Read(boxes, bytes, now));
             cache.bytes += bytes;
             // The least recently used go until the rest fits, in bytes and in slots (an empty
@@ -712,10 +717,11 @@ fn boxes(entry: &Entry, view: &View, before: &[Way], a: &str, b: &str) -> Lookup
             }
         });
     if spawned.is_err() {
-        let mut guard = BOXES.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cache) = guard.as_mut() {
-            cache.slots.remove(&failed);
-        }
+        shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .slots
+            .remove(&failed);
         return Lookup::Read(None);
     }
     Lookup::Reading
@@ -757,6 +763,63 @@ fn read_boxes(engine: &tripletrail::Engine, view: &View, query: &str) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The boxes of a line way are their dataset's (#584): another dataset has none, and they
+    /// go with the dataset's entry, even while it is the one that read them.
+    #[test]
+    fn line_boxes_are_their_datasets() {
+        use oxigraph::io::RdfFormat;
+        let entry = |data: &str| {
+            let engine = tripletrail::Engine::new_tripletrail();
+            engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+            Arc::new(Entry::new(
+                "lines".to_owned(),
+                engine,
+                None,
+                crate::admin::Mode::ReadWrite,
+            ))
+        };
+        let lines = entry(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             ex:s ex:from [ geo:asWKT \"POINT(4.4 50.8)\"^^geo:wktLiteral ] ;\n\
+                  ex:to [ geo:asWKT \"POINT(4.5 50.9)\"^^geo:wktLiteral ] .\n",
+        );
+        let other = entry("");
+        let ways = Ways(vec![Way::Line(
+            "<http://example.com/from>/<http://www.opengis.net/ont/geosparql#asWKT>".into(),
+            "<http://example.com/to>/<http://www.opengis.net/ont/geosparql#asWKT>".into(),
+            None,
+        )]);
+        let until = Instant::now() + Duration::from_secs(10);
+        assert!(ways.read_line_boxes(&lines, &View::default(), until));
+        let read = |e: &Entry| {
+            e.map
+                .boxes
+                .lock()
+                .unwrap()
+                .slots
+                .values()
+                .filter_map(|s| match s {
+                    Slot::Read(Some(b), _, _) => Some(Arc::downgrade(b)),
+                    _ => None,
+                })
+                .next()
+        };
+        let kept = read(&lines).expect("the boxes are kept");
+        assert_eq!(kept.upgrade().unwrap().len(), 1);
+        assert!(other.map.boxes.lock().unwrap().slots.is_empty());
+        drop(lines);
+        // Once the background read that kept them has let go of the cache too.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while kept.upgrade().is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "the boxes outlived their dataset"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     #[test]
     fn a_paths_prefixes_reach_every_node_before_its_end() {

@@ -24,6 +24,8 @@ unsafe impl Pod for u32 {}
 unsafe impl Pod for u64 {}
 // SAFETY: as above.
 unsafe impl Pod for [u64; 4] {}
+// SAFETY: as above.
+unsafe impl Pod for [u32; 4] {}
 
 pub(crate) enum Buf<T: Pod> {
     Owned(Vec<T>),

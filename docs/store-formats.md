@@ -80,7 +80,7 @@ spare bytes of an old version.
 | `dict.bin`, `dict-1.bin`, … | `OXGSDIC3`, `OXGSDIC6`, `OXGSDIC8` or `OXGSDIC9`, by what the piece may hold (`dict_magic`); `8` and `9` (#456) hold the highest CRS tag of their compact WKT keys as a third header field; also reads `OXGSDIC1`, `2`, `4`, `5` and `7` | `write_dict`, `write_dict_compact`; `read_parts` | a new version, refused by older builds (level 2); a CRS tag past the build's table is refused the same way | **changes before 1.0 in #514** (term id kinds) |
 | `namespaces.bin` | `OXGSNSP1` | `write_namespaces`, `read_namespaces` | a new version (level 2) | final |
 | `dict.idx`, `dict-1.idx`, … | `OXGSDIX1`, with the hash function's check in its header | `write_index`, `read_index` | a cache: built again on the heap when it is missing, damaged or for another hash | cache |
-| `geoms.bin`, `geoms-1.bin`, … | `OXGSGEO4` (boxes of geometries over 64 bytes, in CRS84, EPSG:4326 and the CRS table's CRSs, and the highest CRS tag last, #456); also reads `OXGSGEO1`, `2` and `3` | `write_geoms`, `read_geometries` | an older build ignores a newer version, or a CRS tag past its table, and parses the geometries from the keys again | possibly **#494** (diagonal boxes) |
+| `geoms.bin`, `geoms-1.bin`, … | `OXGSGEO4` (boxes of geometries over 64 bytes, in CRS84, EPSG:4326 and the CRS table's CRSs, and the highest CRS tag, #456; then the lon/lat frame boxes of the projected geometries and the transform stamp, #522); also reads `OXGSGEO1`, `2` and `3` | `write_geoms`, `read_geometries` | an older build ignores a newer version, or a CRS tag past its table, and parses the geometries from the keys again; a file of another transform stamp is read without its frame boxes (level 2) | possibly **#494** (diagonal boxes) |
 | `spog.seg`, `posg.seg`, `ospg.seg`, `psog.seg` | `OXGSSEG4`; also reads `OXGSSEG1` to `3` | `write_segment`, `read_segment_v4` | a new version (level 2) | final, unless **#6** lands |
 | `gspo.seg`, `gpos.seg`, `gosp.seg`, `gpso.seg` | `OXGSSEG5`, a view that reads the blocks of the graph-last segment; `OXGSSEG4` when the blocks are its own | `write_graph_first`, `read_view` | a new version (level 2) | final, unless **#6** lands |
 | `{perm}.{i}a.seg`, `{perm}.{i}r.seg` | `OXGSSEG4`: the runs of quads added and removed since the segment was written | `write_segment`, `read_parts` | a new version (level 2) | final |
@@ -141,6 +141,23 @@ The files above hold two encodings, and these are fixed with the files that hold
   writes it anew in format 4. Dictionary keys
   were never written with tag `1` for an ETRS89 literal (its text differs from the tag's
   spelling, so it stayed tag `2`), and need nothing.
+
+- **Frame boxes** (#522, decision record 0011). Beside its source-CRS boxes, `OXGSGEO4` keeps
+  the box in the lon/lat index frame (CRS84) of every geometry in a projected CRS with a
+  transform to CRS84 here (tags `4` to `99`, and tags `2` and `3` that transform), short ones
+  too: four `f32` rounded outward, from the vertices with every edge densified to at most a
+  kilometre in the CRS's unit (10 m past 80 degrees of latitude, where a parallel curves fast),
+  padded by 1e-6 degree (and 1e-4 more on a pole's side past 80 degrees). A geometry whose transform fails at a
+  vertex (or lands off the globe), or whose box is wider than 180 degrees, gets none. The
+  file ends with the frame boxes after the CRS tags (their ordinals, padded, then their
+  corners), and a trailer of six `u64`: count, records' length, boxes' count, highest CRS
+  tag, **transform stamp** (`tripletrail_geo::TRANSFORM_VERSION`) and frame boxes' count. A
+  file of another stamp is read without its frame boxes, which are computed again when asked
+  for, and written anew at the next checkpoint. No tagged release wrote `OXGSGEO4` before, so
+  the version did not change; a file main wrote between #456 and #522 (a trailer of four
+  words) does not read as format 4 and is parsed from the keys again. The stored coordinates
+  and the literals' text are unchanged: a frame box only chooses candidates.
+  `Snapshot::geometry_frame_box` reads it. A projected geometry takes about 20 bytes more.
 
 ## Outside the store directory
 

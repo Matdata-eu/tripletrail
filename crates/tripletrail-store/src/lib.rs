@@ -259,6 +259,35 @@ impl Inner {
         })
     }
 
+    /// See [`Snapshot::geometry_frame_box`].
+    fn geometry_frame_box(&self, id: TermId) -> Option<[f32; 4]> {
+        use geo::BoundingRect;
+        if id.kind() != Kind::Geometry {
+            return None;
+        }
+        let o = id.payload() as u32;
+        if let Some(b) = self.geometries.saved_frame_box(o) {
+            return Some(b);
+        }
+        // A geographic geometry's own box, as saved when it was.
+        if let Some((crs, b)) = self.geometries.saved_bbox(o)
+            && crs.is_geographic()
+        {
+            return b.map(geobin::outward);
+        }
+        let g = self.geometry_transient(id)?;
+        if g.crs.is_geographic() {
+            let r = g.geometry.bounding_rect()?;
+            return Some(geobin::outward([
+                r.min().x,
+                r.min().y,
+                r.max().x,
+                r.max().y,
+            ]));
+        }
+        tripletrail_geo::frame_box(&g.geometry, &g.crs).map(geobin::outward)
+    }
+
     /// The parsed geometry of a stored geometry literal, without keeping it: the one already
     /// parsed if there is one, else decoded or parsed for this caller only. A join that reads
     /// millions of polygons once each (#2) would otherwise keep them all in memory.
@@ -1899,6 +1928,11 @@ impl Store {
             .bounding_rect()
             .map(|r| [r.min().x, r.min().y, r.max().x, r.max().y]);
         Some((parsed.crs.clone(), b))
+    }
+
+    /// See [`Snapshot::geometry_frame_box`].
+    pub fn geometry_frame_box(&self, id: TermId) -> Option<[f32; 4]> {
+        self.inner.geometry_frame_box(id)
     }
 
     /// Writes a new checkpoint and empties the write-ahead log. No-op for in-memory stores,
@@ -4263,6 +4297,19 @@ impl Snapshot {
     /// store's cache (one already there is returned).
     pub fn geometry_transient(&self, id: TermId) -> Option<Arc<Geom>> {
         self.inner.geometry_transient(id)
+    }
+
+    /// The box (`[min lon, min lat, max lon, max lat]`) of the geometry literal with id `id` in
+    /// the lon/lat index frame (#522, decision record 0011), as `f32` rounded outward: a lens
+    /// for finding candidates, never an answer. For a projected geometry, the frame box the
+    /// checkpoint saved (with this build's transform stamp), else computed from the geometry
+    /// ([`tripletrail_geo::frame_box`]); for a geographic one, its own box as it is, which is
+    /// not bounded like a projected one's (it may be wider than 180 degrees or reach off the
+    /// globe). `None` for an empty geometry, one that is not valid, or a projected one whose
+    /// CRS has no transform to CRS84 here (or that leaves the globe or spans more than 180
+    /// degrees).
+    pub fn geometry_frame_box(&self, id: TermId) -> Option<[f32; 4]> {
+        self.inner.geometry_frame_box(id)
     }
 
     fn quad_ids(&self, quad: QuadRef<'_>) -> Option<[u64; 4]> {

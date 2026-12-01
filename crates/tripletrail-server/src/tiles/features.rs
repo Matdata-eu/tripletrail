@@ -16,7 +16,7 @@ use crate::ogc::{Collection, DataVersion};
 use crate::{HttpError, Params};
 use geo::{BoundingRect, Rect};
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tripletrail::geo::{Crs, parse_wkt_literal_uncached, transform};
 use tripletrail::oxigraph::model::Term;
@@ -47,38 +47,52 @@ type Read = Result<Arc<Kept>, HttpError>;
 /// A row of the page: its collection, its feature and the feature's box.
 type Row<'a> = (&'a Collection, &'a Arc<str>, Option<[f64; 4]>);
 
-/// Dataset, grants' fingerprint, data version, and the collection with its filters'
-/// signature: the key of the facet counts.
-type Key = (u64, Option<u64>, DataVersion, String);
+/// Grants' fingerprint, data version, and the collection with its filters' signature: the
+/// key of the facet counts.
+type Key = (Option<u64>, DataVersion, String);
 
-static KEPT: LazyLock<Mutex<HashMap<Key, Arc<Kept>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Drops the kept lists of the dataset `id`, under its memory quota (#583): read again on
-/// request.
-pub(crate) fn forget(id: u64) {
-    KEPT.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|k, _| k.0 != id);
+/// The feature lists kept of one dataset: a field of its [`crate::map_state::MapState`],
+/// dropped with it (#584).
+#[derive(Default)]
+pub(crate) struct FeatureLists {
+    kept: Mutex<HashMap<Key, Arc<Kept>>>,
 }
 
-/// Bytes the kept lists of the dataset `id` hold, roughly (#392).
-pub(crate) fn bytes(id: u64) -> usize {
-    const ROW: usize = size_of::<(Arc<str>, Option<[f64; 4]>)>() + 16;
-    KEPT.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(k, _)| k.0 == id)
-        .map(|(k, kept)| {
-            super::KEY_BYTES
-                + k.3.capacity()
-                + kept
-                    .rows
-                    .iter()
-                    .map(|(iri, _)| ROW + iri.len())
-                    .sum::<usize>()
+impl FeatureLists {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Key, Arc<Kept>>> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Drops the kept lists, under the dataset's memory quota (#583): read again on request.
+    pub(crate) fn forget(&self) {
+        self.lock().clear();
+    }
+
+    /// One of the lists kept, to see when it is freed, for the tests.
+    #[cfg(test)]
+    pub(crate) fn any(&self) -> Option<std::sync::Weak<dyn std::any::Any + Send + Sync>> {
+        self.lock().values().next().map(|k| {
+            let k: Arc<dyn std::any::Any + Send + Sync> = k.clone();
+            Arc::downgrade(&k)
         })
-        .sum()
+    }
+
+    /// Bytes the kept lists hold, roughly (#392).
+    pub(crate) fn bytes(&self) -> usize {
+        const ROW: usize = size_of::<(Arc<str>, Option<[f64; 4]>)>() + 16;
+        self.lock()
+            .iter()
+            .map(|(k, kept)| {
+                super::KEY_BYTES
+                    + k.2.capacity()
+                    + kept
+                        .rows
+                        .iter()
+                        .map(|(iri, _)| ROW + iri.len())
+                        .sum::<usize>()
+            })
+            .sum()
+    }
 }
 
 /// The answer of `GET /{ds}/tiles/features`: the collections named by `collection=`
@@ -281,14 +295,13 @@ fn kept(
     let all = facet_filter(collection, params, true, None, &scope)?;
     let key = version.map(|v| {
         (
-            entry.id,
             view.fingerprint(),
             v,
             format!("{}\n{}", collection.id, all.signature),
         )
     });
     if let Some(key) = &key
-        && let Some(kept) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(key)
+        && let Some(kept) = entry.map.features.lock().get(key)
     {
         return Ok(Arc::clone(kept));
     }
@@ -434,9 +447,9 @@ fn kept(
     let kept = Arc::new(Kept { rows, bbox, stale });
     // A list longer than all the lists may hold together is read again for each page.
     if let Some(key) = key.filter(|_| kept.rows.len() <= KEPT_ROWS && !stale) {
-        let mut lists = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-        // The dataset's older data versions are listed no more.
-        lists.retain(|k, _| k.0 != key.0 || k.2 == key.2);
+        let mut lists = entry.map.features.lock();
+        // Older data versions are listed no more.
+        lists.retain(|k, _| k.1 == key.1);
         let rows: usize = lists.values().map(|k| k.rows.len()).sum();
         if lists.len() >= KEPT_LISTS || rows + kept.rows.len() > KEPT_ROWS {
             lists.clear();

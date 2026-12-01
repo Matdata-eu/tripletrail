@@ -333,6 +333,37 @@ pub(crate) fn saved_box(record: &[u8]) -> Option<(u8, [u64; 4])> {
     Some((tag, b.unwrap_or([f64::NAN; 4]).map(f64::to_bits)))
 }
 
+/// The box of `record` in the lon/lat index frame (#522, decision record 0011): four `f32`
+/// (as bits), rounded outward, from [`tripletrail_geo::frame_box`], for a record of any length
+/// in a projected CRS with a transform to CRS84. `None` for a geographic record (its source
+/// box is its frame box), a malformed one, or one [`tripletrail_geo::frame_box`] gives none.
+pub(crate) fn frame_box(record: &[u8]) -> Option<[u32; 4]> {
+    let tag = crs_tag(record)?;
+    if tag == CRS84 || tag == EPSG4326 || table_code(tag).is_some_and(|c| c == 4258 || c == 4937) {
+        return None;
+    }
+    let g = decode(record)?;
+    if g.crs.is_geographic() {
+        return None;
+    }
+    let b = tripletrail_geo::frame_box(&g.geometry, &g.crs)?;
+    Some(outward(b).map(f32::to_bits))
+}
+
+/// `b` as `f32`, rounded outward: down for the minima, up for the maxima, so the box still
+/// holds every point of `b`.
+pub(crate) fn outward(b: [f64; 4]) -> [f32; 4] {
+    let down = |x: f64| {
+        let f = x as f32;
+        if f64::from(f) > x { f.next_down() } else { f }
+    };
+    let up = |x: f64| {
+        let f = x as f32;
+        if f64::from(f) < x { f.next_up() } else { f }
+    };
+    [down(b[0]), down(b[1]), up(b[2]), up(b[3])]
+}
+
 struct Reader<'a>(&'a [u8]);
 
 impl Reader<'_> {
@@ -510,9 +541,10 @@ impl Reader<'_> {
 #[derive(Default)]
 pub(crate) struct Saved {
     parts: Vec<SavedPart>,
-    /// The parts with records, and those with boxes, in ordinal order.
+    /// The parts with records, those with boxes and those with frame boxes, in ordinal order.
     with_records: Vec<usize>,
     with_boxes: Vec<usize>,
+    with_frames: Vec<usize>,
 }
 
 /// The saved geometries of the ordinals in one range, as read from one file (mapped).
@@ -523,6 +555,9 @@ pub(crate) struct SavedPart {
     bytes: crate::buf::Buf<u8>,
     /// The saved boxes (format 3): ordinals (ascending), corners as bits, CRS tags.
     boxes: SavedBoxes,
+    /// The saved boxes in the lon/lat index frame (#522): ordinals (ascending), corners as
+    /// `f32` bits. Empty for a file of another transform stamp.
+    frames: SavedFrames,
     /// Written before #524 (formats 1 to 3), when EPSG:4258 was read as EPSG:4326: its
     /// EPSG:4326 records and boxes may be ETRS89 geometries, so they are not read, and the
     /// geometries are parsed from their keys again, each time the part is read: a checkpoint
@@ -536,6 +571,30 @@ pub(crate) struct SavedBoxes {
     ordinals: crate::buf::Buf<u32>,
     corners: crate::buf::Buf<[u64; 4]>,
     tags: crate::buf::Buf<u8>,
+}
+
+/// The frame boxes of a [`SavedPart`], by ordinal (see [`frame_box`]).
+#[derive(Default)]
+pub(crate) struct SavedFrames {
+    ordinals: crate::buf::Buf<u32>,
+    corners: crate::buf::Buf<[u32; 4]>,
+}
+
+impl SavedFrames {
+    /// `None` unless the two have one entry per ordinal and the ordinals ascend.
+    pub(crate) fn new(
+        ordinals: impl Into<crate::buf::Buf<u32>>,
+        corners: impl Into<crate::buf::Buf<[u32; 4]>>,
+    ) -> Option<Self> {
+        let (ordinals, corners) = (ordinals.into(), corners.into());
+        (corners.len() == ordinals.len() && ordinals.is_sorted())
+            .then_some(Self { ordinals, corners })
+    }
+
+    fn get(&self, ordinal: u32) -> Option<[f32; 4]> {
+        let i = self.ordinals.binary_search(&ordinal).ok()?;
+        Some(self.corners[i].map(f32::from_bits))
+    }
 }
 
 impl SavedBoxes {
@@ -586,6 +645,7 @@ impl SavedPart {
             offsets,
             bytes,
             boxes: SavedBoxes::default(),
+            frames: SavedFrames::default(),
             etrs89_as_4326: false,
         })
     }
@@ -601,6 +661,11 @@ impl SavedPart {
     /// The part with its saved boxes.
     pub(crate) fn with_boxes(self, boxes: SavedBoxes) -> Self {
         Self { boxes, ..self }
+    }
+
+    /// The part with its saved frame boxes (#522).
+    pub(crate) fn with_frames(self, frames: SavedFrames) -> Self {
+        Self { frames, ..self }
     }
 
     fn record(&self, ordinal: u32) -> Option<&[u8]> {
@@ -623,7 +688,11 @@ impl Saved {
     pub(crate) fn from_parts(parts: Vec<SavedPart>) -> Option<Self> {
         let parts: Vec<SavedPart> = parts
             .into_iter()
-            .filter(|p| !p.ordinals.is_empty() || !p.boxes.ordinals.is_empty())
+            .filter(|p| {
+                !p.ordinals.is_empty()
+                    || !p.boxes.ordinals.is_empty()
+                    || !p.frames.ordinals.is_empty()
+            })
             .collect();
         let with = |ordinals: fn(&SavedPart) -> &[u32]| -> Option<Vec<usize>> {
             let at: Vec<usize> = (0..parts.len())
@@ -636,10 +705,12 @@ impl Saved {
         };
         let with_records = with(|p| &p.ordinals)?;
         let with_boxes = with(|p| &p.boxes.ordinals)?;
+        let with_frames = with(|p| &p.frames.ordinals)?;
         Some(Self {
             parts,
             with_records,
             with_boxes,
+            with_frames,
         })
     }
 
@@ -661,6 +732,13 @@ impl Saved {
         let parts = &self.with_boxes;
         let i = parts.partition_point(|&p| self.parts[p].boxes.ordinals.last() < Some(&ordinal));
         self.parts[*parts.get(i)?].bbox(ordinal)
+    }
+
+    /// The saved frame box of `ordinal` (#522), if one was saved.
+    pub(crate) fn frame_box(&self, ordinal: u32) -> Option<[f32; 4]> {
+        let parts = &self.with_frames;
+        let i = parts.partition_point(|&p| self.parts[p].frames.ordinals.last() < Some(&ordinal));
+        self.parts[*parts.get(i)?].frames.get(ordinal)
     }
 }
 
