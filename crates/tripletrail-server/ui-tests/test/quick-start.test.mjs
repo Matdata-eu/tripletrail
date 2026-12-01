@@ -145,10 +145,15 @@ test("a new user opens the web UI, runs the README's query and sees the stations
   assert.equal((await entry.locator(".map-count").innerText()).trim(), "3");
 });
 
-test("with one layer, the Layers panel holds no stray text", { todo: "tripletrail#656" }, async (t) => {
+test("with one layer, the Layers panel holds the layer and its count, no stray text (#656)", async (t) => {
   const page = await open(t);
   await page.goto(base + "/$/ui/map/ds");
   await skipTour(page);
   await page.locator('#map-layers .map-entry[data-id="Station"]').waitFor();
-  assert.doesNotMatch(await page.locator("#map-layers").innerText(), /\bnull\b/);
+  await page.locator('#map-layers .map-entry[data-id="Station"] .map-count:not(.map-counting)').waitFor();
+  const text = await page.locator("#map-layers").innerText();
+  assert.doesNotMatch(text, /\bnull\b/);
+  assert.match(text, /Station\s+3/);
+  // One layer has nothing to show or hide all of.
+  assert.equal(await page.locator("#map-layers .map-all").count(), 0);
 });
