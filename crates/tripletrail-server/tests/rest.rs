@@ -1339,3 +1339,69 @@ fn a_plain_constraint_shape_adds_to_its_class() {
     assert_eq!(status, 200, "{written}");
     assert_eq!(flagged.as_deref(), Some("1"), "{written}");
 }
+
+/// Status, content type and body of a GET, whatever its status.
+fn raw(url: &str) -> (u16, String, String) {
+    match ureq::get(url).call() {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => (
+            r.status(),
+            r.content_type().to_owned(),
+            r.into_string().unwrap(),
+        ),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+#[test]
+fn errors_are_problem_details_and_every_status_is_documented() {
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data().as_bytes()).unwrap();
+    let base = start(engine);
+    let api = format!("{base}/kg/api");
+
+    // A missing class, a missing record (its id decoded), a bad parameter (#659).
+    for (url, status, detail) in [
+        (format!("{api}/v1/Nope"), 404, "No class Nope"),
+        (
+            format!("{api}/v1/Station/https%3A%2F%2Fexample.org%2Frail%23NOPE"),
+            404,
+            "No record https://example.org/rail#NOPE in Station",
+        ),
+        (format!("{api}/v1/Station?colour=red"), 400, ""),
+    ] {
+        let (code, kind, body) = raw(&url);
+        assert_eq!(code, status, "{url}: {body}");
+        assert_eq!(kind, "application/problem+json", "{url}");
+        let problem: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(problem["status"], status, "{body}");
+        assert_eq!(problem["type"], "about:blank", "{body}");
+        assert!(problem["title"].is_string(), "{body}");
+        assert!(
+            problem["detail"].as_str().unwrap().starts_with(detail),
+            "{body}"
+        );
+    }
+
+    // Each GET path, with a record of the class and with one that is not, answers only
+    // statuses its definition lists.
+    let openapi: Value = serde_json::from_str(&raw(&format!("{api}/openapi.json")).2).unwrap();
+    let mut walked = 0;
+    for (path, item) in openapi["paths"].as_object().unwrap() {
+        let Some(responses) = item["get"]["responses"].as_object() else {
+            continue;
+        };
+        for id in [
+            "http%3A%2F%2Fexample.com%2Fs1",
+            "http%3A%2F%2Fexample.com%2Fnope",
+        ] {
+            let url = format!("{api}{}", path.replace("{id}", id));
+            let (status, _, body) = raw(&url);
+            assert!(
+                responses.contains_key(&status.to_string()),
+                "GET {path} answers {status}, which it does not list: {body}"
+            );
+            walked += 1;
+        }
+    }
+    assert!(walked > 4, "{walked}");
+}
