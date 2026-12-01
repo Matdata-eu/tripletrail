@@ -23,11 +23,6 @@ const UOM: &str = "http://www.opengis.net/def/uom/OGC/1.0/";
 /// Fewest metres in a degree of latitude, so margins derived from it never fall short.
 const METRES_PER_DEGREE: f64 = 110_000.0;
 
-/// How much longer than on the ground a distance in a projected CRS can be, where a search
-/// in the lon/lat frame that may meet geometries of other CRSs takes a margin in metres
-/// (#669): a projection's scale factor stays above 0.91 over the area it is meant for (0.9996
-/// for UTM, about 0.97 at the edges of Europe for ETRS89-LAEA).
-const SCALE_SLACK: f64 = 1.1;
 /// A join whose sides cannot be evaluated separately is answered from all pairs of indexed
 /// geometries. Probing the R-tree with each of them (the fixed rules) gives up beyond this many
 /// candidate pairs and leaves the join to the evaluator.
@@ -444,31 +439,6 @@ impl Margin {
         AABB::from_corners([x0 - dx, y0 - dy], [x1 + dx, y1 + dy])
     }
 
-    /// The margin, in the lon/lat frame, of a box in the frame of a geometry in `from` (#669):
-    /// for a projected one, its distance in metres (from the CRS's unit for a planar one),
-    /// longer by [`SCALE_SLACK`] since a projected distance may be longer than on the ground.
-    fn in_degrees(self, from: &Crs) -> Self {
-        if from.is_geographic() {
-            return self;
-        }
-        match self {
-            Margin::None => Margin::None,
-            Margin::Planar(d) => Margin::Metres(
-                d * tripletrail_geo::metres_per_unit(from).unwrap_or(1.0) * SCALE_SLACK,
-            ),
-            Margin::Metres(d) => Margin::Metres(d * SCALE_SLACK),
-        }
-    }
-
-    /// The margin for a search in the lon/lat frame that may meet geometries of other CRSs,
-    /// whose distances may be measured in their own (projected) metres: see [`SCALE_SLACK`].
-    fn slack(self) -> Self {
-        match self {
-            Margin::Metres(d) => Margin::Metres(d * SCALE_SLACK),
-            m => m,
-        }
-    }
-
     /// The box in the coordinates of `to` that holds every point within the margin of the
     /// box `bbox` in `from` (#525): the margin taken in `from` and the box transformed, or
     /// the box transformed and the margin taken in `to`, whichever is larger, since a
@@ -636,32 +606,31 @@ impl Plan {
         self.geof && !strict_crs()
     }
 
-    /// The box to search in the lon/lat frame for geometries (of the CRS `only`, or of any)
-    /// that may pass the test with one whose box is `bbox` in `from`: grown by the margin in
-    /// `from` and taken into the frame, and grown by the margin in degrees too where it may
-    /// meet geometries of another CRS. `None` when `from` cannot be transformed.
+    /// Whether a search in the lon/lat frame across CRSs is made once per CRS there: for a
+    /// distance, which a projected CRS measures in its own metres, longer or shorter than on
+    /// the ground by its scale (well under 0.9 for ETRS89-LAEA far from its centre), so the
+    /// margin is taken in each CRS's own coordinates as the test measures it.
+    fn frame_per_crs(&self) -> bool {
+        self.crosses_crs() && !matches!(self.margin, Margin::None)
+    }
+
+    /// The box to search in the lon/lat frame for geometries (of the CRS `only`, or of any
+    /// when the test needs no margin or stays in one CRS: see [`Plan::frame_per_crs`]) that
+    /// may pass the test with one whose box is `bbox` in `from`: grown by the margin in the
+    /// coordinates the test measures it in, as [`Plan::reach_in`] does, and taken into the
+    /// frame. `None` when none can, or a CRS cannot be transformed.
     fn in_frame(&self, from: &Crs, bbox: [f64; 4], only: Option<&Crs>) -> Option<AABB<[f64; 2]>> {
-        let others = self.crosses_crs() && only.is_none_or(|o| !same_space(o, from));
-        let margin = if others {
-            self.margin.slack()
-        } else {
-            self.margin
+        let into_frame = |crs: &Crs, b: AABB<[f64; 2]>| {
+            if crs.is_geographic() {
+                Some(b)
+            } else {
+                Margin::None.around_in(crs, corners_of(b), &Crs::Crs84)
+            }
         };
-        if from.is_geographic() {
-            return Some(margin.around(from, bbox));
+        match only.filter(|o| !same_space(o, from)) {
+            None => into_frame(from, self.margin.around(from, bbox)),
+            Some(to) => into_frame(to, self.reach_in(from, bbox, to)?),
         }
-        if !others {
-            // The margin in `from`, then the box into the frame.
-            return Margin::None.around_in(
-                from,
-                {
-                    let b = margin.around(from, bbox);
-                    [b.lower()[0], b.lower()[1], b.upper()[0], b.upper()[1]]
-                },
-                &Crs::Crs84,
-            );
-        }
-        margin.around_in(from, bbox, &Crs::Crs84)
     }
 
     /// The box to search in the coordinate space of `to` for geometries that may pass the
@@ -700,7 +669,17 @@ fn searches(
 ) -> Vec<Search> {
     let mut out = Vec::new();
     let reached = |target: &Crs| same_space(target, crs) || plan.crosses_crs();
-    if only.is_none_or(reached)
+    if only.is_none() && plan.frame_per_crs() {
+        // A distance across CRSs: each CRS of the frame with its own box.
+        for target in index.frame_spaces() {
+            if let Some(envelope) = plan.in_frame(crs, bbox, Some(&target)) {
+                out.push(Search::Frame {
+                    only: Some(target),
+                    envelope,
+                });
+            }
+        }
+    } else if only.is_none_or(reached)
         && let Some(envelope) = plan.in_frame(crs, bbox, only)
     {
         let only = match only {
@@ -723,6 +702,11 @@ fn searches(
         }
     }
     out
+}
+
+/// A box as `[west, south, east, north]`.
+fn corners_of(b: AABB<[f64; 2]>) -> [f64; 4] {
+    [b.lower()[0], b.lower()[1], b.upper()[0], b.upper()[1]]
 }
 
 /// Whether two CRSs share a coordinate space (one tree of the index).
@@ -1461,10 +1445,24 @@ fn sweep_lazy(
     max_candidates: usize,
 ) -> Option<Vec<(u32, u32)>> {
     // Where a geometry is swept: in the coordinates of its own CRS (a geographic one in the
-    // lon/lat frame, key `None`), or, across CRSs, a projected one in the frame by the box
-    // the store saved for it there (#669).
+    // lon/lat frame, key `None`), where its parts refine the candidates. For a test with no
+    // margin between geometries of several CRSs, a projected one goes into the frame by the
+    // box the store saved for it there instead (#669), so that every CRS meets every other
+    // in one sweep. A distance is measured in a CRS's own metres, so it stays in its CRS.
+    fn space(g: &SideGeometry) -> Option<&str> {
+        match &g.crs {
+            Crs::Other(iri) => Some(iri.as_str()),
+            _ => None,
+        }
+    }
+    let first = probe.first().or(other.first()).map(|l| space(l.geometry));
+    let mixed = probe
+        .iter()
+        .chain(other)
+        .any(|l| Some(space(l.geometry)) != first);
+    let framed = crosses_crs && mixed && matches!(margin, Margin::None);
     let home = |g: &SideGeometry| match &g.crs {
-        Crs::Other(_) if crosses_crs && g.frame.is_some() => (None, g.frame),
+        Crs::Other(_) if framed && g.frame.is_some() => (None, g.frame),
         Crs::Other(iri) => (Some(iri.clone()), None),
         _ => (None, None),
     };
@@ -1472,11 +1470,10 @@ fn sweep_lazy(
     let mut spaces: BTreeMap<Option<String>, (Side<'_, '_>, Side<'_, '_>)> = BTreeMap::new();
     for l in probe {
         let g = l.geometry;
-        let (key, framed) = home(g);
-        // In the frame across CRSs, the margin holds for a distance in another CRS too.
-        let bbox = match framed {
-            Some(f) => margin.slack().in_degrees(&g.crs).around(&Crs::Crs84, f),
-            None if key.is_none() && crosses_crs => margin.slack().around(&g.crs, g.bbox),
+        let (key, in_frame) = home(g);
+        // A box in the frame has no margin (see `framed`).
+        let bbox = match in_frame {
+            Some(f) => Margin::None.around(&Crs::Crs84, f),
             None => margin.around(&g.crs, g.bbox),
         };
         let (side, _) = spaces.entry(key).or_default();
@@ -1488,10 +1485,10 @@ fn sweep_lazy(
     // between them (#525): transformed, unless both are in the frame.
     for l in other {
         let g = l.geometry;
-        let (own, framed) = home(g);
+        let (own, in_frame) = home(g);
         for (key, (_, side)) in spaces.iter_mut() {
             let bbox = if *key == own {
-                Some(Margin::None.around(&Crs::Crs84, framed.unwrap_or(g.bbox)))
+                Some(Margin::None.around(&Crs::Crs84, in_frame.unwrap_or(g.bbox)))
             } else if crosses_crs {
                 let to = key
                     .as_ref()
@@ -1733,6 +1730,18 @@ fn reaches(margin: Margin, crs: &Crs, g: &geo::Geometry<f64>, other: &sweep::Bbo
     }
 }
 
+/// Where [`sweep_pairs`] sweeps a probe against the index's geometries.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place<'a> {
+    /// The frame tree: its geometries of every CRS, or of the probes' CRSs.
+    Frame,
+    /// The frame tree's geometries of one CRS, by its position in
+    /// [`SpatialIndex::frame_spaces`] (a distance across CRSs: see [`Plan::frame_per_crs`]).
+    FrameOf(usize),
+    /// The tree of a CRS without frame boxes.
+    Own(&'a str),
+}
+
 /// The pairs of `probe` and `other` (every indexed geometry when `None`) whose boxes meet
 /// and that pass `accepts`, at most `limit`; `probe_entries`: the index's entries of the
 /// probes, in order, when they are every indexed geometry. `None` when cancelled.
@@ -1759,6 +1768,7 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
     let corners = |b: AABB<[f64; 2]>| (b.lower(), b.upper());
     let margin = plan.margin;
     let mut spaces: BTreeMap<Option<String>, (Crs, Side<'a, K>, Side<'a, K>)> = BTreeMap::new();
+    let mut placed_spaces: BTreeMap<Place<'a>, (Crs, Side<'a, K>, Side<'a, K>)> = BTreeMap::new();
     match other {
         Some(items) => {
             // Two sets of geometries, none from the index: swept in the probes' own
@@ -1801,40 +1811,41 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
             // indexed one without a margin by its box in the frame), and into the tree of
             // each CRS without frame boxes that the test reaches.
             let own: Vec<&str> = index.own_trees().collect();
+            let frame_spaces = index.frame_spaces();
             let placed = sweep::par_map(
                 &(0..probe.len()).collect::<Vec<usize>>(),
                 threads,
                 1024,
                 |&i| {
                     let g = &probe[i].1;
-                    let mut out: Vec<(Option<&str>, sweep::Bbox)> = Vec::new();
+                    let mut out: Vec<(Place<'_>, sweep::Bbox)> = Vec::new();
                     let Some(r) = g.geometry.bounding_rect() else {
                         return out;
                     };
                     let bbox = [r.min().x, r.min().y, r.max().x, r.max().y];
-                    // An indexed probe by its box in the frame, with no transform.
-                    let entry = probe_entries.map(|es| es[i]).filter(|e| index.in_frame(e));
-                    let framed = match entry {
-                        Some(e) => {
-                            let (lo, hi) = e.bbox();
-                            let margin = if plan.crosses_crs() {
-                                margin.slack()
-                            } else {
-                                margin
-                            };
-                            Some(corners(
-                                margin
-                                    .in_degrees(&g.crs)
-                                    .around(&Crs::Crs84, [lo[0], lo[1], hi[0], hi[1]]),
-                            ))
+                    if plan.frame_per_crs() {
+                        // A distance across CRSs: each CRS of the frame with its own box.
+                        for (t, target) in frame_spaces.iter().enumerate() {
+                            if let Some(b) = plan.in_frame(&g.crs, bbox, Some(target)) {
+                                out.push((Place::FrameOf(t), corners(b)));
+                            }
                         }
-                        None => plan.in_frame(&g.crs, bbox, None).map(corners),
-                    };
-                    out.extend(framed.map(|b| (None, b)));
+                    } else {
+                        // An indexed probe with no margin by its box in the frame, with no
+                        // transform.
+                        let entry = probe_entries
+                            .map(|es| es[i])
+                            .filter(|e| index.in_frame(e) && matches!(margin, Margin::None));
+                        let framed = match entry {
+                            Some(e) => Some(e.bbox()),
+                            None => plan.in_frame(&g.crs, bbox, None).map(corners),
+                        };
+                        out.extend(framed.map(|b| (Place::Frame, b)));
+                    }
                     for iri in &own {
                         let to = Crs::Other((*iri).to_owned());
                         if let Some(b) = plan.reach_in(&g.crs, bbox, &to) {
-                            out.push((Some(*iri), corners(b)));
+                            out.push((Place::Own(iri), corners(b)));
                         }
                     }
                     out
@@ -1846,19 +1857,20 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
                 if !probe_crss.iter().any(|c| same_space(c, &g.crs)) {
                     probe_crss.push(g.crs.clone());
                 }
-                for (tree, bbox) in places {
-                    let (_, side, _) = spaces
-                        .entry(tree.map(str::to_owned))
+                for (place, bbox) in places {
+                    let (_, side, _) = placed_spaces
+                        .entry(place)
                         .or_insert_with(|| (Crs::Crs84, Default::default(), Default::default()));
                     side.0.push((l, g));
                     side.1.push(bbox);
                 }
             }
-            for (tree, (_, _, side)) in spaces.iter_mut() {
-                let entries: Box<dyn Iterator<Item = &crate::index::Entry>> = match tree {
-                    Some(iri) => Box::new(index.own_entries(iri)),
-                    None if plan.crosses_crs() => index.frame_entries(None),
-                    None => Box::new(
+            for (place, (_, _, side)) in placed_spaces.iter_mut() {
+                let entries: Box<dyn Iterator<Item = &crate::index::Entry>> = match place {
+                    Place::Own(iri) => Box::new(index.own_entries(iri)),
+                    Place::FrameOf(t) => index.frame_entries(Some(&frame_spaces[*t])),
+                    Place::Frame if plan.crosses_crs() => index.frame_entries(None),
+                    Place::Frame => Box::new(
                         probe_crss
                             .iter()
                             .flat_map(|crs| index.frame_entries(Some(crs))),
@@ -1875,7 +1887,7 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
         }
     }
     let mut out = Vec::new();
-    for (_, (pl, pb), (ol, ob)) in spaces.into_values() {
+    for (_, (pl, pb), (ol, ob)) in spaces.into_values().chain(placed_spaces.into_values()) {
         let found = sweep::join(&pb, &ob, threads, limit - out.len(), &|i, j| {
             accepts(pl[i].1, ol[j].1)
         })?;

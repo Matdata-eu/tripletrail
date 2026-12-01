@@ -18,6 +18,10 @@ PREFIX uom: <http://www.opengis.net/def/uom/OGC/1.0/>
 
 const LAMBERT: &str = "http://www.opengis.net/def/crs/EPSG/0/31370";
 const UTM: &str = "http://www.opengis.net/def/crs/EPSG/0/32631";
+/// ETRS89-LAEA Europe and WGS 84 / North Pole LAEA Europe: equal-area, so their scale along
+/// one axis drops far below 1 away from their centres.
+const LAEA_EUROPE: &str = "http://www.opengis.net/def/crs/EPSG/0/3035";
+const LAEA_NORTH: &str = "http://www.opengis.net/def/crs/EPSG/0/3575";
 /// A CRS this build has no definition of: its geometries keep a tree of their own.
 const LOCAL: &str = "http://example.com/crs/site-grid";
 
@@ -46,6 +50,34 @@ fn data() -> String {
                 "ex:u{i}_{j} a ex:PointU ; geo:hasGeometry [ geo:asWKT \"<{UTM}> POINT({x} {y})\"^^geo:wktLiteral ] .\n"
             );
         }
+    }
+    // Points along longitude 10 near latitude -20 in two equal-area CRSs, far from where
+    // their scale is 1: a distance in their metres is far shorter than on the ground. And
+    // CRS84 points beside them.
+    for (class, crs) in [("PointA", LAEA_EUROPE), ("PointN", LAEA_NORTH)] {
+        for k in 0..200 {
+            let lat = -21.0 + f64::from(k) * 0.01;
+            let wkt = tripletrail::oxigraph::model::Literal::new_typed_literal(
+                format!("POINT(10 {lat})"),
+                tripletrail::oxigraph::model::NamedNode::new_unchecked(
+                    "http://www.opengis.net/ont/geosparql#wktLiteral",
+                ),
+            )
+            .into();
+            let to = tripletrail::geo::Crs::Other(crs.to_owned());
+            let g = tripletrail::geo::parse_wkt_literal_uncached(&wkt).unwrap();
+            let moved = tripletrail::geo::transform_geom(&g, &to).unwrap();
+            let literal = tripletrail::geo::wkt_literal(&moved.geometry, &to);
+            ttl += &format!(
+                "ex:{class}{k} a ex:{class} ; geo:hasGeometry [ geo:asWKT {literal} ] .\n"
+            );
+        }
+    }
+    for k in 0..40 {
+        ttl += &format!(
+            "ex:south{k} a ex:South ; geo:hasGeometry [ geo:asWKT \"POINT(10.05 {})\"^^geo:wktLiteral ] .\n",
+            -20.5 + f64::from(k) * 0.025
+        );
     }
     for i in 0..5 {
         ttl += &format!(
@@ -135,6 +167,16 @@ fn full_scan(lenient: &Engine) {
             "SELECT ?f WHERE {{ {any} }} ORDER BY (geof:distance(?w, {p})) LIMIT 9"
         ));
     }
+    // Far from the equal-area CRSs' centres (#669 review): a distance in their metres.
+    let south = r#""POINT(10 -20)"^^geo:wktLiteral"#;
+    for d in [5000, 8500, 20000] {
+        queries.push(format!(
+            "SELECT ?f WHERE {{ {any} FILTER(geof:distance(?w, {south}, uom:metre) < {d}) }}"
+        ));
+        queries.push(format!(
+            "SELECT ?f WHERE {{ {any} FILTER(geof:distance({south}, ?w, uom:metre) < {d}) }}"
+        ));
+    }
     queries.push(format!(
         "SELECT ?f WHERE {{ {any} FILTER(st:ST_DWithin(?w, {p_l}, 900)) }}"
     ));
@@ -157,6 +199,17 @@ fn full_scan(lenient: &Engine) {
         ("SquareL", "PointL", "st:ST_Intersects(?x, ?y)"),
         ("SquareL", "PointL", "st:ST_DWithin(?x, ?y, 100)"),
         ("Square84", "PointL", "st:ST_Intersects(?x, ?y)"),
+        ("PointN", "South", "geof:distance(?x, ?y, uom:metre) < 8500"),
+        (
+            "South",
+            "PointA",
+            "geof:distance(?y, ?x, uom:metre) < 20000",
+        ),
+        (
+            "PointA",
+            "PointN",
+            "geof:distance(?x, ?y, uom:metre) < 5000",
+        ),
     ] {
         queries.push(format!(
             "SELECT ?a ?b WHERE {{ ?a a ex:{a} ; geo:hasGeometry/geo:asWKT ?x . ?b a ex:{b} ; geo:hasGeometry/geo:asWKT ?y FILTER({test}) }}"

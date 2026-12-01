@@ -951,6 +951,20 @@ impl SpatialIndex {
         out
     }
 
+    /// The CRSs of the frame tree's entries (CRS84 for the geographic ones), each once.
+    pub(crate) fn frame_spaces(&self) -> Vec<Crs> {
+        let mut out = Vec::new();
+        if self.counts.first().is_some_and(|n| *n > 0) {
+            out.push(Crs::Crs84);
+        }
+        for (t, iri) in self.crss.iter().enumerate() {
+            if self.counts.get(t + 1).is_some_and(|n| *n > 0) {
+                out.push(Crs::Other(iri.clone()));
+            }
+        }
+        out
+    }
+
     /// Every indexed entry.
     pub(crate) fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.frame

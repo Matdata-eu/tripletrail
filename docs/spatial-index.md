@@ -221,16 +221,23 @@ index looks at the other CRSs' geometries too, in that one tree:
   boundary, 8 points a side, transformed, with 1% added for the curves between them, and a box
   that does not transform (it reaches past what the projection covers) takes in everything. It
   reads the entries of its own CRS for an `st:` function or with `--strict-crs`, and of every CRS
-  for a `geof:` test. As a distance is measured in the first geometry's CRS, which may be
-  another projected one, a margin in metres that may meet other CRSs is taken 10% longer (a
-  projection's scale factor stays above 0.91 where it is meant to be used). Trees of CRSs with
+  for a `geof:` test. A distance is measured in the first geometry's CRS, which may be another
+  projected one, whose metres differ from those on the ground by its scale (well under 0.9 for
+  ETRS89-LAEA far from its centre): a distance test across CRSs searches the entries of each
+  CRS in the frame apart, the box grown by the margin in the coordinates the distance is
+  measured in and then taken into the frame, so no fixed allowance is needed. Trees of CRSs with
   no transform are searched as before: the box transformed into theirs, when it can be.
-- A join against every indexed geometry sweeps the probes in the frame (an indexed probe by its
-  frame box, with no transform) against the frame tree's boxes as they are. A join of two
-  query sides on term ids sweeps, across CRSs, every projected geometry by the frame box the
-  store saved for it, with no transform (a Lambert 72 class against a CRS84 class of 90,000
-  each: 0.8 s instead of 5.9 s, debug build); one without a saved box (written since the last checkpoint,
-  or in a store kept in memory) is transformed into the probes' coordinates as before.
+- A join against every indexed geometry sweeps the probes in the frame (an indexed probe of a
+  test with no margin by its frame box, with no transform) against the frame tree's boxes as
+  they are; for a distance across CRSs, against each CRS's entries apart, as above.
+- A join of two query sides on term ids whose geometries are all in one CRS is swept in that
+  CRS's coordinates, where a line's segments refine the candidates. One whose sides mix CRSs,
+  for a test with no margin (`geof:sfIntersects` and the other relations), sweeps every
+  projected geometry by the frame box the store saved for it, with no transform (a Lambert 72
+  class against a CRS84 class of 90,000 each: 0.8 s instead of 5.9 s, debug build); one without
+  a saved box (written since the last checkpoint, or in a store kept in memory), and every
+  geometry of a distance join across CRSs, is transformed into the probes' coordinates as
+  before.
 - The nearest geometries are searched in each CRS whose distances are numbers (one of its
   geometries tells); the first radius comes from the frame tree, around the constant's centre
   in lon/lat.
