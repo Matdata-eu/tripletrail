@@ -223,7 +223,9 @@ impl TileCaches {
         let moving: Vec<Key> = cache
             .tiles
             .keys()
-            .filter(|k| k.1.is_none() && k.2 == from && (k.3 == collection || Some(&k.3) == answer.as_ref()))
+            .filter(|k| {
+                k.1.is_none() && k.2 == from && (k.3 == collection || Some(&k.3) == answer.as_ref())
+            })
             .filter(|k| {
                 let tile = tile_rect(k.4, k.5, k.6);
                 !changed.iter().any(|b| meets(b, &tile))
