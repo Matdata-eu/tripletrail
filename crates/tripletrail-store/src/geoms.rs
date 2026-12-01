@@ -55,6 +55,11 @@ impl Geometries {
         self.saved.as_ref()?.bbox(ordinal)
     }
 
+    /// The saved frame box of `ordinal` (#522), if the checkpoint saved one.
+    pub(crate) fn saved_frame_box(&self, ordinal: u32) -> Option<[f32; 4]> {
+        self.saved.as_ref()?.frame_box(ordinal)
+    }
+
     /// The geometry of `ordinal` if it was asked for already (`Some(None)`: not valid).
     pub(crate) fn peek(&self, ordinal: u32) -> Option<Option<Arc<Geom>>> {
         let chunks = self.chunks.get()?;

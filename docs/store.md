@@ -520,8 +520,11 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   table's CRSs get a saved box as CRS84's do. The pieces that may hold WKT in binary form are
   then format 8 (`OXGSDIC8`), or 9 (`OXGSDIC9`) with namespaces, and record the highest CRS
   tag their keys use, so a binary from before refuses them; the geometries files are format 4
-  (`OXGSGEO4`), which older binaries leave, parsing the geometries from their keys again. See
-  [store formats](store-formats.md). `Store::dictionary_usage()` reads every
+  (`OXGSGEO4`), which older binaries leave, parsing the geometries from their keys again.
+  Each geometry in a projected CRS with a transform to CRS84 also gets a box in the lon/lat
+  index frame there, four `f32` rounded outward (#522, about 20 bytes per geometry), with the
+  version of the transformations that made it; a build with another version computes them
+  again. See [store formats](store-formats.md). `Store::dictionary_usage()` reads every
   key and counts keys and bytes by kind of term (`tripletrail disk-usage`, #152).
 - **Upgrades in place.** A dataset written by a release opens with every later release as it
   is. Its checkpoints carry its files over: a checkpoint links the dictionary pieces and
