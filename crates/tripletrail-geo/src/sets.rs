@@ -268,26 +268,24 @@ pub fn cluster_dbscan(geoms: &[Term], eps: f64, min_points: usize) -> Vec<Option
         .iter()
         .map(|g| g.as_ref().and_then(|g| g.geometry.bounding_rect()))
         .collect();
-    let mut order: Vec<usize> = (0..n).filter(|&i| boxes[i].is_some()).collect();
-    order.sort_by(|&a, &b| {
-        boxes[a]
-            .unwrap()
-            .min()
-            .x
-            .total_cmp(&boxes[b].unwrap().min().x)
-    });
+    let mut order: Vec<(usize, Rect<f64>)> = boxes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| b.map(|b| (i, b)))
+        .collect();
+    order.sort_by(|(_, a), (_, b)| a.min().x.total_cmp(&b.min().x));
     let mut neighbours: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (k, &i) in order.iter().enumerate() {
-        let bi = boxes[i].unwrap();
-        for &j in &order[k + 1..] {
-            let bj = boxes[j].unwrap();
+    for (k, &(i, bi)) in order.iter().enumerate() {
+        for &(j, bj) in &order[k + 1..] {
             if bj.min().x > bi.max().x + eps {
                 break;
             }
             if bj.min().y > bi.max().y + eps || bi.min().y > bj.max().y + eps {
                 continue;
             }
-            let (a, b) = (g[i].as_ref().unwrap(), g[j].as_ref().unwrap());
+            let (Some(a), Some(b)) = (g[i].as_ref(), g[j].as_ref()) else {
+                continue;
+            };
             if Euclidean.distance(&a.geometry, &b.geometry) <= eps {
                 neighbours[i].push(j);
                 neighbours[j].push(i);
@@ -333,7 +331,7 @@ pub fn cluster_kmeans(geoms: &[Term], k: usize, max_radius: Option<f64>) -> Vec<
         .map(|g| g.as_ref().and_then(|g| g.geometry.centroid()).map(|p| p.0))
         .collect();
     let valid: Vec<usize> = (0..pts.len()).filter(|&i| pts[i].is_some()).collect();
-    let xs: Vec<Coord<f64>> = valid.iter().map(|&i| pts[i].unwrap()).collect();
+    let xs: Vec<Coord<f64>> = pts.iter().flatten().copied().collect();
     if xs.is_empty() || k == 0 {
         return vec![None; geoms.len()];
     }
@@ -397,7 +395,7 @@ fn kmeans(xs: &[Coord<f64>], k: usize) -> (Vec<usize>, Vec<Coord<f64>>) {
         for (i, &p) in xs.iter().enumerate() {
             let best = (0..centers.len())
                 .min_by(|&a, &b| d2(p, centers[a]).total_cmp(&d2(p, centers[b])))
-                .unwrap();
+                .unwrap_or(0);
             if best != assign[i] {
                 assign[i] = best;
                 changed = true;
@@ -472,11 +470,12 @@ pub enum CoverageKind {
 /// polygon without invalid edges).
 pub fn coverage(kind: CoverageKind, geoms: &[Term], param: f64) -> Vec<Option<Term>> {
     let g = parsed(geoms);
-    let present: Vec<usize> = (0..g.len()).filter(|&i| g[i].is_some()).collect();
-    let parts: Vec<Geometry<f64>> = present
+    let present: Vec<(usize, &std::sync::Arc<Geom>)> = g
         .iter()
-        .map(|&i| g[i].as_ref().unwrap().geometry.clone())
+        .enumerate()
+        .filter_map(|(i, g)| g.as_ref().map(|g| (i, g)))
         .collect();
+    let parts: Vec<Geometry<f64>> = present.iter().map(|(_, g)| g.geometry.clone()).collect();
     let results: Vec<Option<Geometry<f64>>> = match kind {
         CoverageKind::InvalidEdges => crate::postgis_p2::coverage_invalid_edges(&parts, param),
         CoverageKind::Simplify => crate::postgis_p2::coverage_simplify(&parts, param)
@@ -489,8 +488,8 @@ pub fn coverage(kind: CoverageKind, geoms: &[Term], param: f64) -> Vec<Option<Te
             .collect(),
     };
     let mut out = vec![None; geoms.len()];
-    for (slot, r) in present.iter().zip(results) {
-        out[*slot] = r.map(|r| geom_literal(&Geom::new(r, g[*slot].as_ref().unwrap().crs.clone())));
+    for ((slot, from), r) in present.iter().zip(results) {
+        out[*slot] = r.map(|r| geom_literal(&Geom::new(r, from.crs.clone())));
     }
     out
 }

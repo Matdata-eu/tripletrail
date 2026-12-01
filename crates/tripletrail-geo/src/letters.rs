@@ -166,7 +166,13 @@ fn square(c: Coord<f64>) -> Polygon<f64> {
 fn outline(spec: &str) -> MultiPolygon<f64> {
     let strokes: Vec<Vec<Coord<f64>>> = spec
         .split(';')
-        .map(|s| stroke(s).expect("built-in glyphs parse"))
+        .map(|s| {
+            #[allow(
+                clippy::expect_used,
+                reason = "the built-in glyphs, which the tests draw"
+            )]
+            stroke(s).expect("built-in glyphs parse")
+        })
         .collect();
     let lines: Vec<LineString<f64>> = strokes
         .iter()

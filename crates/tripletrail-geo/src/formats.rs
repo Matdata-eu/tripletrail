@@ -595,6 +595,7 @@ pub fn encode_flatgeobuf(features: &[Feature], index: bool, name: Option<&str>) 
         let keys: Vec<u32> = boxes
             .iter()
             .map(|b| {
+                #[allow(clippy::expect_used, reason = "only features with a box are indexed")]
                 let b = b.expect("indexed features have a geometry");
                 let c = b.center();
                 hilbert(scale(c.x, e.min().x, w), scale(c.y, e.min().y, h))
@@ -708,6 +709,7 @@ pub fn encode_flatgeobuf(features: &[Feature], index: bool, name: Option<&str>) 
         let mut nodes: Vec<([f64; 4], u64)> = vec![([0.0; 4], 0); total];
         let mut offset = 0u64;
         for (i, f) in features.iter().enumerate() {
+            #[allow(clippy::unwrap_used, reason = "only features with a box are indexed")]
             let r = f
                 .geom
                 .as_ref()
