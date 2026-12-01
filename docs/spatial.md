@@ -286,6 +286,11 @@ every mix an error again on every dataset, as before 0.4.0; in the library,
 and its clones': other engines in the process, and queries running on them at the same time,
 keep their own.
 
+How to keep a feature in several CRSs (the surveyed original as `geo:hasDefaultGeometry`, CRS84
+copies made from it with `prov:wasDerivedFrom`), and why ETRS89 or a national grid and not
+WGS 84 is the system to archive in: the guide's
+[A feature in several coordinate systems](guide/04-spatial.md#a-feature-in-several-coordinate-systems).
+
 
 A geometry in one of the common national CRSs (Belgian Lambert 72 and 2008, the ETRS89 and WGS 84
 UTM zones 28N to 38N, Web Mercator, ETRS89-LAEA, RD New, British National Grid, Lambert-93,
