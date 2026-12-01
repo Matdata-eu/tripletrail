@@ -110,6 +110,28 @@ fn saved(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// The saved delta files under `dir` (#702), by name.
+fn deltas(dir: &Path) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("spatial-") && n.contains(".dlt"))
+        .collect();
+    found.sort();
+    found
+}
+
+/// Writes a geometry literal for `subject` (`INSERT` or `DELETE`).
+fn geometry(engine: &Engine, verb: &str, subject: &str, wkt: &str) {
+    engine
+        .update(&format!(
+            "PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+             {verb} DATA {{ <http://example.com/{subject}> geo:asWKT \"{wkt}\"^^geo:wktLiteral }}"
+        ))
+        .unwrap();
+}
+
 /// A store loaded and checkpointed, and the answers of [`QUERIES`] on it, from a built index.
 fn loaded(dir: &Path) -> Vec<Vec<String>> {
     let engine = Engine::open_tripletrail(dir).unwrap();
@@ -151,7 +173,7 @@ fn a_checkpoint_after_writes_without_geometries_names_the_same_file() {
     assert!(engine.spatial_index().unwrap().is_mapped());
     assert_eq!(answers(&engine), expected);
 
-    // A geometry written: a new file, and the old one goes.
+    // A geometry written: a delta beside the same file (#702).
     engine
         .update(
             r#"PREFIX geo: <http://www.opengis.net/ont/geosparql#>
@@ -160,7 +182,8 @@ fn a_checkpoint_after_writes_without_geometries_names_the_same_file() {
         .unwrap();
     let after = answers(&engine);
     checkpoint(&engine);
-    assert_ne!(the_file(&dir).0, before.0);
+    assert_eq!(the_file(&dir), before, "not written again");
+    assert_eq!(deltas(&dir).len(), 1);
     drop(engine);
     let engine = Engine::open_tripletrail(&*dir).unwrap();
     assert!(engine.spatial_index().unwrap().is_mapped());
@@ -273,4 +296,179 @@ fn a_write_after_the_checkpoint_leaves_the_saved_index_unused() {
     assert!(!engine.spatial_index().unwrap().is_mapped());
     assert_eq!(answers(&engine), expected);
     assert!(expected[2].contains(&"<http://example.com/new>".to_owned()));
+}
+
+/// After geometry writes a checkpoint writes one delta beside the full file, holding every
+/// change since it (inserts, removals, a new CRS), and removes the delta before; a store
+/// opened again maps the full file with the delta's changes on top, with the same answers
+/// (#702).
+#[test]
+fn checkpoints_after_small_geometry_writes_save_a_delta() {
+    let dir = tripletrail_testdir::tempdir("saved-index-delta");
+    loaded(&dir);
+    let before = the_file(&dir);
+    let full = std::fs::metadata(&before.0).unwrap().len();
+    let engine = Engine::open_tripletrail(&*dir).unwrap();
+    assert!(engine.spatial_index().unwrap().is_mapped());
+    geometry(&engine, "INSERT", "a", "POINT(4.352 50.852)");
+    checkpoint(&engine);
+    assert_eq!(the_file(&dir), before, "the full file is not written again");
+    let [first] = deltas(&dir).try_into().unwrap();
+    assert!(first.ends_with(".1.dlt"), "{first}");
+    let small = std::fs::metadata(dir.join(&first)).unwrap().len();
+    assert!(small * 20 < full, "{small} bytes against {full}");
+
+    // More writes: a point removed from the full file's tree, one in a CRS with no tree yet,
+    // a square. The new delta holds them all, and the one before goes.
+    engine
+        .update(
+            r#"PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+               DELETE WHERE { <http://example.com/p3_4> geo:hasGeometry ?g . ?g geo:asWKT ?w }"#,
+        )
+        .unwrap();
+    geometry(
+        &engine,
+        "INSERT",
+        "b",
+        "<http://example.com/crs/other-grid> POINT(5 5)",
+    );
+    geometry(
+        &engine,
+        "INSERT",
+        "c",
+        "POLYGON((4.36 50.86, 4.37 50.86, 4.37 50.87, 4.36 50.87, 4.36 50.86))",
+    );
+    let expected = answers(&engine);
+    checkpoint(&engine);
+    assert_eq!(the_file(&dir), before, "the full file is not written again");
+    let [second] = deltas(&dir).try_into().unwrap();
+    assert!(second.ends_with(".2.dlt"), "{second}");
+    drop(engine);
+
+    let engine = Engine::open_tripletrail(&*dir).unwrap();
+    assert!(engine.spatial_index().unwrap().is_mapped());
+    assert_eq!(answers(&engine), expected);
+    assert!(!expected[0].contains(&"<http://example.com/p3_4>".to_owned()));
+    // The geometries written directly under `geo:asWKT`: `a`, `b` in its own CRS, and `c`.
+    let direct = r#"PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+       PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+       SELECT ?f WHERE { ?f geo:asWKT ?w .
+         FILTER(geof:sfWithin(?w, "<http://example.com/crs/other-grid> POLYGON((4 4, 6 4, 6 6, 4 6, 4 4))"^^geo:wktLiteral)
+                || geof:sfIntersects(?w, "POLYGON((4.35 50.85, 4.365 50.85, 4.365 50.865, 4.35 50.865, 4.35 50.85))"^^geo:wktLiteral)) }
+       ORDER BY ?f"#;
+    let found = |engine: &Engine| match engine.query(direct).unwrap() {
+        QueryResults::Solutions(s) => s
+            .map(|s| s.unwrap()[0].to_string())
+            .filter(|f| {
+                ["a>", "b>", "c>"]
+                    .iter()
+                    .any(|n| f.ends_with(&format!("/{n}")))
+            })
+            .collect::<Vec<_>>(),
+        _ => panic!("not a SELECT"),
+    };
+    assert_eq!(found(&engine).len(), 3, "{:?}", found(&engine));
+
+    // Opened from the delta, a write and a checkpoint write the next delta on top.
+    geometry(&engine, "DELETE", "a", "POINT(4.352 50.852)");
+    let expected = answers(&engine);
+    checkpoint(&engine);
+    assert_eq!(the_file(&dir), before);
+    let [third] = deltas(&dir).try_into().unwrap();
+    assert!(third.ends_with(".3.dlt"), "{third}");
+    drop(engine);
+    let engine = Engine::open_tripletrail(&*dir).unwrap();
+    assert!(engine.spatial_index().unwrap().is_mapped());
+    assert_eq!(answers(&engine), expected);
+    assert_eq!(found(&engine).len(), 2, "{:?}", found(&engine));
+}
+
+/// Once a tree's changes pass its repacking threshold (an eighth of its entries, at least
+/// 1,024), the checkpoint writes a full file again and the deltas go (#702).
+#[test]
+fn many_geometry_writes_save_a_full_file_again() {
+    let dir = tripletrail_testdir::tempdir("saved-index-repack");
+    loaded(&dir);
+    let before = the_file(&dir);
+    let engine = Engine::open_tripletrail(&*dir).unwrap();
+    assert!(engine.spatial_index().unwrap().is_mapped());
+    geometry(&engine, "INSERT", "a", "POINT(4.352 50.852)");
+    checkpoint(&engine);
+    assert_eq!(deltas(&dir).len(), 1);
+    let mut many =
+        String::from("PREFIX geo: <http://www.opengis.net/ont/geosparql#> INSERT DATA {");
+    for i in 0..1_500 {
+        let x = 4.30 + f64::from(i) * 0.0002;
+        many +=
+            &format!(" <http://example.com/m{i}> geo:asWKT \"POINT({x} 50.9)\"^^geo:wktLiteral .");
+    }
+    many += " }";
+    engine.update(&many).unwrap();
+    let expected = answers(&engine);
+    checkpoint(&engine);
+    assert_ne!(the_file(&dir).0, before.0, "a full file");
+    assert!(!before.0.exists(), "the one before goes");
+    assert!(deltas(&dir).is_empty(), "{:?}", deltas(&dir));
+    drop(engine);
+    let engine = Engine::open_tripletrail(&*dir).unwrap();
+    assert!(engine.spatial_index().unwrap().is_mapped());
+    assert_eq!(answers(&engine), expected);
+}
+
+/// A damaged delta, or a key naming a delta that is gone, leaves the saved index unused: it
+/// is built again, with the same answers (#702).
+#[test]
+fn a_damaged_or_missing_delta_builds_the_index_again() {
+    for damaged in [true, false] {
+        let dir = tripletrail_testdir::tempdir("saved-index-bad-delta");
+        loaded(&dir);
+        let engine = Engine::open_tripletrail(&*dir).unwrap();
+        assert!(engine.spatial_index().unwrap().is_mapped());
+        geometry(&engine, "INSERT", "a", "POINT(4.352 50.852)");
+        let expected = answers(&engine);
+        checkpoint(&engine);
+        drop(engine);
+        let [delta] = deltas(&dir).try_into().unwrap();
+        let delta = dir.join(delta);
+        if damaged {
+            let mut bad = std::fs::read(&delta).unwrap();
+            let middle = bad.len() / 2;
+            bad[middle] ^= 0x5a;
+            std::fs::write(&delta, &bad).unwrap();
+        } else {
+            std::fs::remove_file(&delta).unwrap();
+        }
+        let engine = Engine::open_tripletrail(&*dir).unwrap();
+        assert!(
+            !engine.spatial_index().unwrap().is_mapped(),
+            "damaged: {damaged}"
+        );
+        assert_eq!(answers(&engine), expected);
+    }
+}
+
+/// An index built rather than opened is saved in full once; after that, its checkpoints
+/// write deltas too (#702): a server that built its index does not write it in full at each
+/// checkpoint.
+#[test]
+fn a_built_index_saves_deltas_after_its_first_save() {
+    let dir = tripletrail_testdir::tempdir("saved-index-built-delta");
+    let engine = Engine::open_tripletrail(&*dir).unwrap();
+    engine.load(RdfFormat::Turtle, data().as_bytes()).unwrap();
+    checkpoint(&engine);
+    assert!(!engine.spatial_index().unwrap().is_mapped());
+    engine.wait_for_saved_index();
+    let before = the_file(&dir);
+    geometry(&engine, "INSERT", "a", "POINT(4.352 50.852)");
+    checkpoint(&engine);
+    geometry(&engine, "INSERT", "b", "POINT(4.353 50.853)");
+    let expected = answers(&engine);
+    checkpoint(&engine);
+    assert_eq!(the_file(&dir), before, "the full file is not written again");
+    let [delta] = deltas(&dir).try_into().unwrap();
+    assert!(delta.ends_with(".2.dlt"), "{delta}");
+    drop(engine);
+    let engine = Engine::open_tripletrail(&*dir).unwrap();
+    assert!(engine.spatial_index().unwrap().is_mapped());
+    assert_eq!(answers(&engine), expected);
 }

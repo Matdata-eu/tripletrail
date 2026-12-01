@@ -20,22 +20,48 @@
 //!   node boxes of each level (four `f32` each).
 //! - A CRC-32 of everything before it, as a `u64`.
 //!
-//! In the checkpoint's directory, `spatial.key` says which index file holds the index of that
-//! checkpoint: `OXGSSPK1`, the file's origin, the checkpoint's key and a CRC-32 of those four
-//! words, each a `u64`. A checkpoint whose index did not change since the last save writes only
-//! its own `spatial.key`, naming the same file (see [`SpatialIndex::link_saved`]); a save of a
-//! changed index writes a new file and removes the other index files of the store.
+//! The trees are written as they are packed in memory. The changes since their packing (and
+//! the slots added since the file) go to a delta file beside it (#702, decision record 0011's
+//! amendment): `spatial-<generation>-<timeline>.<n>.dlt`, named by the full file's origin and a
+//! number counting up from 1. It is little-endian and aligned the same way:
+//!
+//! - `OXGSSPD1`, then fourteen `u64`: the transform stamp, the predicates hash, the full file's
+//!   origin (two words), the key of the checkpoint it was written for (two words), its number,
+//!   the slot counts of the full file and of the delta's index, the `geo:asWKT` objects that
+//!   are not geometry literals, the literals left out, then the counts of literals left out
+//!   with a term id, of projected CRSs and of trees.
+//! - The term ids of the slots after the full file's, then their source CRS tags.
+//! - The term ids of the literals left out, the projected CRSs and the frame tree's entries by
+//!   tag, all in full (they replace the full file's).
+//! - Each tree of the index by name, as in the full file: the counts of slots removed from its
+//!   packed entries and of entries added, then those slots (`u32` each) and entries.
+//! - A CRC-32 of everything before it, as a `u64`.
+//!
+//! A delta holds every change since its full file (it is cumulative, never one of a chain), so
+//! an open reads the full file and at most one delta. A save writes a delta while every tree
+//! still has the packing the full file holds; once a tree packs itself again (its changes past
+//! an eighth of its entries, see [`Tree`]), the save writes a full file.
+//!
+//! In the checkpoint's directory, `spatial.key` says which files hold the index of that
+//! checkpoint: `OXGSSPK2`, the full file's origin, the checkpoint's key, the delta's number (0
+//! for none) and a CRC-32 of those five words, each a `u64`. A checkpoint whose index did not
+//! change since the last save writes only its own `spatial.key`, naming the same files (see
+//! [`SpatialIndex::link_saved`]). A delta is written, synced and renamed into place, then the
+//! key naming it, and only then are the older deltas of its full file removed; a full save
+//! removes the other index files of the store once its key is written. A key naming a delta
+//! that is gone (an older checkpoint's) is a mismatch.
 //!
 //! Any mismatch (another stamp, predicate set or checkpoint, a short file, a failed sum)
-//! leaves the file unused: the index is built again, as when there is none. The file is a
-//! derived one (level 3 of `docs/store-formats.md`): its layout can change in any release,
+//! leaves the files unused: the index is built again, as when there are none. The files are
+//! derived ones (level 3 of `docs/store-formats.md`): their layout can change in any release,
 //! with a new magic.
 
-use super::mapped::{Mapped, Pod, bytes_of};
+use super::mapped::{Appended, Mapped, Pod, bytes_of};
 use super::tree::{NodeBox, Tree};
 use super::{CACHE_CHUNK, Entry, IndexStats, IndexedPredicates, OWN, Slots, SpatialIndex, Tested};
 use memmap2::Mmap;
 use oxigraph::model::Term;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -56,8 +82,41 @@ pub fn file_of(dir: &Path, origin: [u64; 2]) -> Option<std::path::PathBuf> {
     )
 }
 
+/// The delta file `n` of the index file of origin `origin` (see [`file_of`]).
+fn delta_of(dir: &Path, origin: [u64; 2], n: u64) -> Option<std::path::PathBuf> {
+    Some(dir.parent()?.join(format!(
+        "spatial-{:016x}-{:016x}.{n}.dlt",
+        origin[0], origin[1]
+    )))
+}
+
 const MAGIC: &[u8; 8] = b"OXGSSPX1";
-const KEY_MAGIC: &[u8; 8] = b"OXGSSPK1";
+const DELTA_MAGIC: &[u8; 8] = b"OXGSSPD1";
+const KEY_MAGIC: &[u8; 8] = b"OXGSSPK2";
+
+/// The files a save of an index left, for the next save of the same engine (#702): the full
+/// file (by its origin), its delta (by number, 0 for none), and the slots and tree packings
+/// the full file holds, so that the next save can write a delta against it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedIndex {
+    origin: [u64; 2],
+    delta: u64,
+    slots: usize,
+    /// The trees by name (empty for the lon/lat frame), with their [`Tree::packing`].
+    trees: Vec<(String, u64)>,
+}
+
+impl SavedIndex {
+    /// The key of the checkpoint the full file was first written for.
+    pub fn origin(&self) -> [u64; 2] {
+        self.origin
+    }
+
+    /// The number of the delta file, 0 when there is none.
+    pub fn delta(&self) -> u64 {
+        self.delta
+    }
+}
 
 /// Writes `bytes` to `path` through a temporary file beside it, synced and renamed into place.
 fn write_whole(
@@ -80,10 +139,11 @@ fn write_whole(
     Ok(())
 }
 
-/// Writes `dir/spatial.key`: the index file there, of origin `origin`, holds checkpoint `key`.
-fn write_key(dir: &Path, origin: [u64; 2], key: [u64; 2]) -> io::Result<()> {
+/// Writes `dir/spatial.key`: the index file there of origin `origin`, with its delta `delta`
+/// (0: none), holds checkpoint `key`.
+fn write_key(dir: &Path, origin: [u64; 2], key: [u64; 2], delta: u64) -> io::Result<()> {
     let mut bytes = KEY_MAGIC.to_vec();
-    for v in [origin[0], origin[1], key[0], key[1]] {
+    for v in [origin[0], origin[1], key[0], key[1], delta] {
         bytes.extend_from_slice(&v.to_le_bytes());
     }
     let sum = u64::from(crc32fast::hash(&bytes));
@@ -91,10 +151,10 @@ fn write_key(dir: &Path, origin: [u64; 2], key: [u64; 2]) -> io::Result<()> {
     write_whole(&dir.join(KEY_FILE), |w| w.write_all(&bytes))
 }
 
-/// The origin and checkpoint key `dir/spatial.key` holds, if it reads whole.
-fn read_key(dir: &Path) -> Option<([u64; 2], [u64; 2])> {
+/// The origin, checkpoint key and delta number `dir/spatial.key` holds, if it reads whole.
+fn read_key(dir: &Path) -> Option<([u64; 2], [u64; 2], u64)> {
     let bytes = std::fs::read(dir.join(KEY_FILE)).ok()?;
-    if bytes.len() != 48 || &bytes[..8] != KEY_MAGIC {
+    if bytes.len() != 56 || &bytes[..8] != KEY_MAGIC {
         return None;
     }
     let word = |i: usize| {
@@ -102,8 +162,30 @@ fn read_key(dir: &Path) -> Option<([u64; 2], [u64; 2])> {
         word.copy_from_slice(&bytes[8 * i..8 * i + 8]);
         u64::from_le_bytes(word)
     };
-    (u64::from(crc32fast::hash(&bytes[..40])) == word(5))
-        .then(|| ([word(1), word(2)], [word(3), word(4)]))
+    (u64::from(crc32fast::hash(&bytes[..48])) == word(6))
+        .then(|| ([word(1), word(2)], [word(3), word(4)], word(5)))
+}
+
+/// Removes the store's index files (`spatial-*` ending in `.idx`, `.dlt` or either with
+/// `.tmp`) that `keep` does not accept. One still mapped stays readable until unmapped; where
+/// it cannot be removed (Windows), a later save tries again.
+fn remove_index_files(dir: &Path, keep: impl Fn(&Path) -> bool) {
+    let Some(store_dir) = dir.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(store_dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let ours = [".idx", ".idx.tmp", ".dlt", ".dlt.tmp"]
+            .iter()
+            .any(|end| name.ends_with(end));
+        if name.starts_with("spatial-") && ours && !keep(&e.path()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// A hash of the predicates an index holds, so that a file saved for others is not used.
@@ -151,6 +233,15 @@ impl<W: Write> Out<W> {
         self.bytes(bytes_of(v))
     }
 
+    /// Two runs of values as one array: `first`, then `second`, padded once.
+    fn values_in_two<T: Pod>(&mut self, (first, second): (&[T], &[T])) -> io::Result<()> {
+        let first = bytes_of(first);
+        self.w.write_all(first)?;
+        self.crc.update(first);
+        self.len += first.len();
+        self.bytes(bytes_of(second))
+    }
+
     fn name(&mut self, s: &str) -> io::Result<()> {
         self.u64(s.len() as u64)?;
         self.bytes(s.as_bytes())
@@ -158,46 +249,92 @@ impl<W: Write> Out<W> {
 }
 
 impl SpatialIndex {
+    /// The trees by name (empty for the lon/lat frame, first).
+    fn named_trees(&self) -> Vec<(&str, &Tree)> {
+        let mut trees: Vec<(&str, &Tree)> = vec![("", &self.frame)];
+        trees.extend(self.projected.iter().map(|(iri, t)| (iri.as_str(), t)));
+        trees
+    }
+
+    /// Whether a delta against `last` can hold the index (#702): its full file and delta are
+    /// still there, every tree of that file still has the packing it holds, a tree added
+    /// since has no packed part, and no slot is gone.
+    fn fits(&self, dir: &Path, last: &SavedIndex) -> bool {
+        let trees = self.named_trees();
+        self.slots.ids.len() >= last.slots
+            && last.trees.iter().all(|(name, packing)| {
+                trees
+                    .iter()
+                    .any(|(n, t)| n == name && t.packing() == *packing)
+            })
+            && trees
+                .iter()
+                .all(|(name, t)| t.packing() == 0 || last.trees.iter().any(|(n, _)| n == name))
+            && file_of(dir, last.origin).is_some_and(|f| f.is_file())
+            && (last.delta == 0
+                || delta_of(dir, last.origin, last.delta).is_some_and(|f| f.is_file()))
+    }
+
     /// Writes the index to `dir` (a checkpoint's directory) for the checkpoint `key`, each file
-    /// through a temporary one beside it, so that [`SpatialIndex::open_saved`] can map it. Only
-    /// an index whose every slot has a term id of the store can be saved (one built on the
-    /// tripletrail store); `Ok(false)` otherwise, and on a big-endian machine. Takes about the
-    /// time to write the file: call it off the store's locks.
-    pub fn save(&self, dir: &Path, key: [u64; 2]) -> io::Result<bool> {
-        let ids: &[u64] = &self.slots.ids;
-        if !matches!(self.store, Dataset::TripleTrail(_))
-            || cfg!(target_endian = "big")
-            || ids.contains(&TermId::DEFAULT_GRAPH.0)
-        {
-            return Ok(false);
-        }
+    /// through a temporary one beside it, so that [`SpatialIndex::open_saved`] can map it.
+    /// `last`: what the engine's previous save of this index left (see [`SavedIndex`]); when the
+    /// index still fits it, only a delta is written, holding the changes since its full file
+    /// (#702). Only an index whose every slot has a term id of the store can be saved (one
+    /// built on the tripletrail store); `Ok(None)` otherwise, and on a big-endian machine.
+    /// Takes about the time to write the files: call it off the store's locks.
+    pub fn save(
+        &self,
+        dir: &Path,
+        key: [u64; 2],
+        last: Option<&SavedIndex>,
+    ) -> io::Result<Option<SavedIndex>> {
         let Dataset::TripleTrail(store) = &self.store else {
-            return Ok(false);
+            return Ok(None);
         };
+        let last = last.filter(|last| self.fits(dir, last));
+        // A slot without a term id cannot be saved. Those of the full file were checked when
+        // it was written: a delta checks only the slots after them.
+        if cfg!(target_endian = "big")
+            || self
+                .slots
+                .ids
+                .iter_from(last.map_or(0, |l| l.slots))
+                .any(|id| id == TermId::DEFAULT_GRAPH.0)
+        {
+            return Ok(None);
+        }
         // The literals left out, by id: each must be in the store.
         let mut unindexed = Vec::with_capacity(self.unindexed.len());
         for l in &self.unindexed {
             match store.term_id(l.as_ref().into()) {
                 Some(id) => unindexed.push(id.0),
-                None => return Ok(false),
+                None => return Ok(None),
             }
         }
-        // The trees packed afresh when they changed since their packing.
-        let mut trees: Vec<(&str, std::borrow::Cow<'_, Tree>)> =
-            vec![("", std::borrow::Cow::Borrowed(&self.frame))];
-        trees.extend(
-            self.projected
-                .iter()
-                .map(|(iri, t)| (iri.as_str(), std::borrow::Cow::Borrowed(t))),
-        );
-        for (_, t) in &mut trees {
-            if t.changed() {
-                *t =
-                    std::borrow::Cow::Owned(Tree::bulk_load(t.clone().into_owned().into_entries()));
-            }
+        if let Some(last) = last {
+            let n = last.delta + 1;
+            let Some(delta) = delta_of(dir, last.origin, n) else {
+                return Ok(None);
+            };
+            self.write_delta(&delta, last, key, n, &unindexed)?;
+            write_key(dir, last.origin, key, n)?;
+            // The older deltas of the same full file go once the key names the new one.
+            remove_index_files(dir, |p| {
+                p == delta
+                    || !p.file_name().is_some_and(|f| {
+                        f.to_string_lossy().starts_with(&format!(
+                            "spatial-{:016x}-{:016x}.",
+                            last.origin[0], last.origin[1]
+                        )) && f.to_string_lossy().contains(".dlt")
+                    })
+            });
+            return Ok(Some(SavedIndex {
+                delta: n,
+                ..last.clone()
+            }));
         }
         let Some(file) = file_of(dir, key) else {
-            return Ok(false);
+            return Ok(None);
         };
         // A key file left from before goes first: until the new one is written, the index
         // file does not count.
@@ -205,6 +342,7 @@ impl SpatialIndex {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
+        let trees = self.named_trees();
         write_whole(&file, |w| {
             let mut out = Out {
                 w,
@@ -219,22 +357,19 @@ impl SpatialIndex {
                 key[1],
                 self.non_literals as u64,
                 self.stats.skipped as u64,
-                ids.len() as u64,
+                self.slots.ids.len() as u64,
                 unindexed.len() as u64,
                 trees.len() as u64,
             ] {
                 out.u64(v)?;
             }
-            out.values(ids)?;
-            out.values::<u8>(&self.slots.tags)?;
+            // The mapped slots and those added since, without copying them (#702).
+            out.values_in_two(self.slots.ids.parts())?;
+            out.values_in_two(self.slots.tags.parts())?;
             out.values(&unindexed)?;
-            out.u64(self.crss.len() as u64)?;
-            for c in &self.crss {
-                out.name(c)?;
-            }
-            let mut counts = self.counts.clone();
-            counts.resize(self.crss.len() + 1, 0);
-            out.values(&counts.iter().map(|&c| c as u64).collect::<Vec<u64>>())?;
+            self.write_crss(&mut out)?;
+            // Each tree's packed part as it is in memory: its changes since go to the delta,
+            // so that the next save can write a delta against this file.
             for (name, tree) in &trees {
                 out.name(name)?;
                 let (entries, levels) = tree.packed_parts();
@@ -249,48 +384,124 @@ impl SpatialIndex {
             let sum = u64::from(out.crc.clone().finalize());
             out.w.write_all(&sum.to_le_bytes())
         })?;
-        write_key(dir, key, key)?;
-        // The store's other index files are of checkpoints before this one. One still mapped
-        // stays readable until unmapped; where it cannot be removed (Windows), a later save
-        // tries again.
-        if let Some(store_dir) = dir.parent()
-            && let Ok(entries) = std::fs::read_dir(store_dir)
-        {
-            for e in entries.flatten() {
-                let name = e.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with("spatial-")
-                    && (name.ends_with(".idx") || name.ends_with(".idx.tmp"))
-                    && e.path() != file
-                {
-                    let _ = std::fs::remove_file(e.path());
-                }
-            }
+        let mut saved = SavedIndex {
+            origin: key,
+            delta: 0,
+            slots: self.slots.ids.len(),
+            trees: trees
+                .iter()
+                .filter(|(_, t)| t.packing() != 0)
+                .map(|(n, t)| ((*n).to_owned(), t.packing()))
+                .collect(),
+        };
+        if trees.iter().any(|(_, t)| t.changed()) {
+            let Some(delta) = delta_of(dir, key, 1) else {
+                return Ok(None);
+            };
+            self.write_delta(&delta, &saved, key, 1, &unindexed)?;
+            saved.delta = 1;
         }
-        Ok(true)
+        write_key(dir, key, key, saved.delta)?;
+        // The store's other index files are of checkpoints before this one.
+        let delta = delta_of(dir, key, saved.delta);
+        remove_index_files(dir, |p| {
+            p == file || (saved.delta > 0 && delta.as_deref() == Some(p))
+        });
+        Ok(Some(saved))
     }
 
-    /// The origin of the index file `dir`'s `spatial.key` names (see [`SpatialIndex::save`]).
-    pub fn saved_origin(dir: &Path) -> Option<[u64; 2]> {
-        read_key(dir).map(|(origin, _)| origin)
+    /// Writes the projected CRSs and the frame tree's entries by tag.
+    fn write_crss<W: Write>(&self, out: &mut Out<W>) -> io::Result<()> {
+        out.u64(self.crss.len() as u64)?;
+        for c in &self.crss {
+            out.name(c)?;
+        }
+        let mut counts = self.counts.clone();
+        counts.resize(self.crss.len() + 1, 0);
+        out.values(&counts.iter().map(|&c| c as u64).collect::<Vec<u64>>())
     }
 
-    /// Makes the index file of origin `origin` (see [`SpatialIndex::save`]) the one of the
-    /// checkpoint `key` in `dir`, without writing it again, by writing only `dir`'s
-    /// `spatial.key`: for an index that did not change since it was saved. `Ok(false)` when
-    /// that file is gone: then save the index.
-    pub fn link_saved(dir: &Path, origin: [u64; 2], key: [u64; 2]) -> io::Result<bool> {
-        if !file_of(dir, origin).is_some_and(|f| f.is_file()) {
+    /// Writes the delta `n` of the full file `base` to `path`, for the checkpoint `key`.
+    fn write_delta(
+        &self,
+        path: &Path,
+        base: &SavedIndex,
+        key: [u64; 2],
+        n: u64,
+        unindexed: &[u64],
+    ) -> io::Result<()> {
+        let trees = self.named_trees();
+        write_whole(path, |w| {
+            let mut out = Out {
+                w,
+                crc: crc32fast::Hasher::new(),
+                len: 0,
+            };
+            out.bytes(DELTA_MAGIC)?;
+            for v in [
+                u64::from(tripletrail_geo::TRANSFORM_VERSION),
+                predicates_hash(&self.predicates),
+                base.origin[0],
+                base.origin[1],
+                key[0],
+                key[1],
+                n,
+                base.slots as u64,
+                self.slots.ids.len() as u64,
+                self.non_literals as u64,
+                self.stats.skipped as u64,
+                unindexed.len() as u64,
+                self.crss.len() as u64,
+                trees.len() as u64,
+            ] {
+                out.u64(v)?;
+            }
+            out.values(&self.slots.ids.iter_from(base.slots).collect::<Vec<u64>>())?;
+            out.values(&self.slots.tags.iter_from(base.slots).collect::<Vec<u8>>())?;
+            out.values(unindexed)?;
+            self.write_crss(&mut out)?;
+            for (name, tree) in &trees {
+                let (added, removed) = tree.patches();
+                let mut removed: Vec<u32> = removed.iter().copied().collect();
+                removed.sort_unstable();
+                let added: Vec<Entry> = added.copied().collect();
+                out.name(name)?;
+                out.u64(removed.len() as u64)?;
+                out.u64(added.len() as u64)?;
+                out.values(&removed)?;
+                out.values(&added)?;
+            }
+            let sum = u64::from(out.crc.clone().finalize());
+            out.w.write_all(&sum.to_le_bytes())
+        })
+    }
+
+    /// What the files the index was opened from are (see [`SpatialIndex::open_saved`]): the
+    /// engine's next save of it writes a delta against them.
+    pub fn saved(&self) -> Option<&SavedIndex> {
+        self.opened.as_ref()
+    }
+
+    /// Makes the files `saved` (see [`SpatialIndex::save`]) the ones of the checkpoint `key`
+    /// in `dir`, without writing them again, by writing only `dir`'s `spatial.key`: for an
+    /// index that did not change since it was saved. `Ok(false)` when they are gone: then save
+    /// the index.
+    pub fn link_saved(dir: &Path, saved: &SavedIndex, key: [u64; 2]) -> io::Result<bool> {
+        let there = |f: Option<std::path::PathBuf>| f.is_some_and(|f| f.is_file());
+        if !there(file_of(dir, saved.origin))
+            || (saved.delta > 0 && !there(delta_of(dir, saved.origin, saved.delta)))
+        {
             return Ok(false);
         }
-        write_key(dir, origin, key)?;
+        write_key(dir, saved.origin, key, saved.delta)?;
         Ok(true)
     }
 
     /// The index saved in `dir` (a checkpoint's directory) for the checkpoint `key` and these
-    /// predicates, mapped, on `store` (the tripletrail store that checkpoint opened): `None`
-    /// when there is no such file, or it was saved for another checkpoint, predicate set or
-    /// transform version, or does not read whole.
+    /// predicates, mapped, on `store` (the tripletrail store that checkpoint opened), with the
+    /// changes of its delta, if any, on the heap: `None` when there is no such file, or it was
+    /// saved for another checkpoint, predicate set or transform version, or does not read
+    /// whole.
     pub fn open_saved(
         dir: &Path,
         store: &Dataset,
@@ -301,54 +512,31 @@ impl SpatialIndex {
         let Dataset::TripleTrail(s) = store else {
             return None;
         };
-        let (origin, saved_for) = read_key(dir)?;
+        let (origin, saved_for, delta) = read_key(dir)?;
         if saved_for != key {
             return None;
         }
-        let file = File::open(file_of(dir, origin)?).ok()?;
-        // SAFETY: the file is written once, through a rename, and never changed in place; it is
-        // only removed (unlinked), which leaves a mapping readable.
-        let map = Arc::new(unsafe { Mmap::map(&file) }.ok()?);
-        let body = map.len().checked_sub(8)?;
-        if map.get(..8)? != MAGIC || body % 8 != 0 {
-            return None;
-        }
-        let sum = u64::from_le_bytes(map[body..].try_into().ok()?);
-        if u64::from(crc32fast::hash(&map[..body])) != sum {
-            return None;
-        }
-        let mut at = 8;
-        let mut word = || -> Option<u64> {
-            let v = u64::from_le_bytes(map.get(at..at + 8)?.try_into().ok()?);
-            at += 8;
-            Some(v)
-        };
-        let header: Vec<u64> = (0..9).map(|_| word()).collect::<Option<_>>()?;
+        let map = map_whole(&file_of(dir, origin)?, MAGIC)?;
+        let body = map.len() - 8;
+        let mut reader = Reader { map: &map, at: 8 };
+        let header: Vec<u64> = (0..9).map(|_| reader.u64()).collect::<Option<_>>()?;
         if header[0] != u64::from(tripletrail_geo::TRANSFORM_VERSION)
             || header[1] != predicates_hash(&predicates)
             || [header[2], header[3]] != origin
         {
             return None;
         }
-        let (non_literals, skipped) = (header[4] as usize, header[5] as usize);
+        let (mut non_literals, mut skipped) = (header[4] as usize, header[5] as usize);
         let (n, n_unindexed, n_trees) = (
             usize::try_from(header[6]).ok()?,
             usize::try_from(header[7]).ok()?,
             usize::try_from(header[8]).ok()?,
         );
-        let mut reader = Reader { map: &map, at };
         let ids = reader.values::<u64>(n)?;
         let tags = reader.values::<u8>(n)?;
-        let unindexed_ids = reader.values::<u64>(n_unindexed)?;
-        let n_crss = usize::try_from(reader.u64()?).ok()?;
-        let crss: Vec<String> = (0..n_crss).map(|_| reader.name()).collect::<Option<_>>()?;
-        let counts: Vec<usize> = reader
-            .values::<u64>(n_crss + 1)?
-            .iter()
-            .map(|&c| usize::try_from(c).ok())
-            .collect::<Option<_>>()?;
-        let mut frame = None;
-        let mut projected = Vec::new();
+        let mut unindexed_ids = reader.values::<u64>(n_unindexed)?.to_vec();
+        let (mut crss, mut counts) = reader.crss()?;
+        let mut trees: Vec<(String, Tree)> = Vec::with_capacity(n_trees);
         for _ in 0..n_trees {
             let name = reader.name()?;
             let n_entries = usize::try_from(reader.u64()?).ok()?;
@@ -362,27 +550,101 @@ impl SpatialIndex {
             if entries.iter().any(|e| e.slot as usize >= n) {
                 return None;
             }
-            let tree = Tree::from_packed(entries, levels)?;
-            if name.is_empty() {
-                frame = Some(tree);
-            } else {
-                projected.push((name, tree));
-            }
+            trees.push((name, Tree::from_packed(entries, levels)?));
         }
-        if reader.at != body || tags.iter().any(|&t| t != OWN && usize::from(t) > n_crss) {
+        if reader.at != body
+            || tags
+                .iter()
+                .any(|&t| t != OWN && usize::from(t) > crss.len())
+        {
             return None;
         }
-        let mut unindexed = Vec::with_capacity(n_unindexed);
-        for &id in unindexed_ids.iter() {
+        let opened = SavedIndex {
+            origin,
+            delta,
+            slots: n,
+            trees: trees
+                .iter()
+                .map(|(n, t)| (n.clone(), t.packing()))
+                .collect(),
+        };
+        let (mut ids, mut tags) = (
+            Appended::new(ids, Vec::new()),
+            Appended::new(tags, Vec::new()),
+        );
+        if delta > 0 {
+            let map = map_whole(&delta_of(dir, origin, delta)?, DELTA_MAGIC)?;
+            let body = map.len() - 8;
+            let mut reader = Reader { map: &map, at: 8 };
+            let header: Vec<u64> = (0..14).map(|_| reader.u64()).collect::<Option<_>>()?;
+            if header[0] != u64::from(tripletrail_geo::TRANSFORM_VERSION)
+                || header[1] != predicates_hash(&predicates)
+                || [header[2], header[3]] != origin
+                || header[6] != delta
+                || header[7] != n as u64
+            {
+                return None;
+            }
+            let total = usize::try_from(header[8]).ok()?.checked_sub(n)?;
+            (non_literals, skipped) = (header[9] as usize, header[10] as usize);
+            let n_unindexed = usize::try_from(header[11]).ok()?;
+            let n_trees = usize::try_from(header[13]).ok()?;
+            let new_ids = reader.values::<u64>(total)?.to_vec();
+            let new_tags = reader.values::<u8>(total)?.to_vec();
+            unindexed_ids = reader.values::<u64>(n_unindexed)?.to_vec();
+            let (all_crss, all_counts) = reader.crss()?;
+            if all_crss.len() as u64 != header[12] || !all_crss.starts_with(&crss) {
+                return None;
+            }
+            (crss, counts) = (all_crss, all_counts);
+            if new_tags
+                .iter()
+                .any(|&t| t != OWN && usize::from(t) > crss.len())
+            {
+                return None;
+            }
+            let all = n + total;
+            let mut patched: Vec<(String, Tree)> = Vec::with_capacity(n_trees);
+            for _ in 0..n_trees {
+                let name = reader.name()?;
+                let n_removed = usize::try_from(reader.u64()?).ok()?;
+                let n_added = usize::try_from(reader.u64()?).ok()?;
+                let removed: HashSet<u32> =
+                    reader.values::<u32>(n_removed)?.iter().copied().collect();
+                let added = reader.values::<Entry>(n_added)?.to_vec();
+                if removed.iter().any(|&r| r as usize >= n)
+                    || added.iter().any(|e| e.slot as usize >= all)
+                {
+                    return None;
+                }
+                let base = match trees.iter().position(|(t, _)| *t == name) {
+                    Some(i) => trees.swap_remove(i).1,
+                    None if removed.is_empty() => Tree::new(),
+                    None => return None,
+                };
+                patched.push((name, base.with_patches(added, removed)));
+            }
+            // Every tree of the full file is in its delta.
+            if reader.at != body || !trees.is_empty() {
+                return None;
+            }
+            trees = patched;
+            ids = Appended::new(ids.into_base(), new_ids);
+            tags = Appended::new(tags.into_base(), new_tags);
+        }
+        let mut unindexed = Vec::with_capacity(unindexed_ids.len());
+        for &id in &unindexed_ids {
             match s.dictionary_term(TermId(id))? {
                 Term::Literal(l) => unindexed.push(l),
                 _ => return None,
             }
         }
-        let frame = frame?;
+        let i = trees.iter().position(|(name, _)| name.is_empty())?;
+        let frame = trees.remove(i).1;
+        let projected = trees;
         let geometries = frame.size() + projected.iter().map(|(_, t)| t.size()).sum::<usize>();
         let mut cache = Vec::new();
-        cache.resize_with(n.div_ceil(CACHE_CHUNK), OnceLock::new);
+        cache.resize_with(ids.len().div_ceil(CACHE_CHUNK), OnceLock::new);
         Some(Self {
             frame,
             projected,
@@ -405,13 +667,29 @@ impl SpatialIndex {
             },
             histograms: OnceLock::new(),
             tested: Tested::default(),
+            opened: Some(opened),
         })
     }
 
     /// Whether the index's packed trees and slots are mapped from a saved file.
     pub fn is_mapped(&self) -> bool {
-        !self.slots.ids.is_owned()
+        self.slots.ids.is_mapped()
     }
+}
+
+/// `path` mapped, when it starts with `magic`, is a whole number of words and its last word
+/// is the CRC-32 of the rest.
+fn map_whole(path: &Path, magic: &[u8; 8]) -> Option<Arc<Mmap>> {
+    let file = File::open(path).ok()?;
+    // SAFETY: the file is written once, through a rename, and never changed in place; it is
+    // only removed (unlinked), which leaves a mapping readable.
+    let map = Arc::new(unsafe { Mmap::map(&file) }.ok()?);
+    let body = map.len().checked_sub(8)?;
+    if map.get(..8)? != magic || body % 8 != 0 {
+        return None;
+    }
+    let sum = u64::from_le_bytes(map[body..].try_into().ok()?);
+    (u64::from(crc32fast::hash(&map[..body])) == sum).then_some(map)
 }
 
 /// Reads the parts of a mapped `spatial-*.idx` in order.
@@ -434,6 +712,18 @@ impl Reader<'_> {
             .checked_add(len.checked_mul(size_of::<T>())?)?
             .next_multiple_of(8);
         Some(v)
+    }
+
+    /// The projected CRSs and the frame tree's entries by tag.
+    fn crss(&mut self) -> Option<(Vec<String>, Vec<usize>)> {
+        let n = usize::try_from(self.u64()?).ok()?;
+        let crss: Vec<String> = (0..n).map(|_| self.name()).collect::<Option<_>>()?;
+        let counts = self
+            .values::<u64>(n + 1)?
+            .iter()
+            .map(|&c| usize::try_from(c).ok())
+            .collect::<Option<_>>()?;
+        Some((crss, counts))
     }
 
     fn name(&mut self) -> Option<String> {
