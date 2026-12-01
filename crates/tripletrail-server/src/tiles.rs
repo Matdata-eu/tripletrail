@@ -218,11 +218,12 @@ impl TileCaches {
         changed: &[geo::Rect<f64>],
     ) -> usize {
         let mut cache = lock(&self.cache);
-        let answer = format!("\u{0}answer:{collection}?");
+        // The layer `all` is every collection's: its answers are not one collection's to carry.
+        let answer = (collection != "all").then(|| format!("\u{0}answer:{collection}?"));
         let moving: Vec<Key> = cache
             .tiles
             .keys()
-            .filter(|k| k.1.is_none() && k.2 == from && (k.3 == collection || k.3 == answer))
+            .filter(|k| k.1.is_none() && k.2 == from && (k.3 == collection || Some(&k.3) == answer.as_ref()))
             .filter(|k| {
                 let tile = tile_rect(k.4, k.5, k.6);
                 !changed.iter().any(|b| meets(b, &tile))
