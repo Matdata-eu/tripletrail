@@ -1706,6 +1706,7 @@ mod tests {
             drawn: Vec::new(),
             lengths: Vec::new(),
             ties: Default::default(),
+            boxes_cut: false,
             grid: Default::default(),
         };
         let view = |i: usize| View {
