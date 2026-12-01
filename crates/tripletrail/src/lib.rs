@@ -4834,7 +4834,18 @@ impl SpatialContext for Engine {
                                     return None;
                                 }
                                 if let Some((crs, Some(bbox))) = store.geometry_bbox(id) {
-                                    out.push(tripletrail_spatial::SideGeometry { id, crs, bbox });
+                                    // A projected one's box in the lon/lat frame, as saved,
+                                    // for a join across CRSs (#669).
+                                    let frame = (!strict && !crs.is_geographic())
+                                        .then(|| store.geometry_saved_frame_box(id))
+                                        .flatten()
+                                        .map(|b| b.map(f64::from));
+                                    out.push(tripletrail_spatial::SideGeometry {
+                                        id,
+                                        crs,
+                                        bbox,
+                                        frame,
+                                    });
                                 }
                             }
                             Some(out)

@@ -81,6 +81,8 @@ const CACHE_CHUNK: usize = 1024;
 #[derive(Clone, Default)]
 struct Slots {
     ids: Vec<TermId>,
+    /// The source CRS of each slot's geometry, by tag (see [`SpatialIndex::crss`]).
+    tags: Vec<u8>,
     cache: Vec<OnceLock<Box<[Cached]>>>,
     /// Roughly the heap bytes of the literals read into `cache` (#225).
     literal_bytes: Bytes,
@@ -105,9 +107,10 @@ fn literal_size(l: &Literal) -> usize {
 
 impl Slots {
     /// A new slot; `known`: its literal and geometry, when read already.
-    fn push(&mut self, id: Option<TermId>, known: Option<(&Literal, Arc<Geom>)>) -> u32 {
+    fn push(&mut self, id: Option<TermId>, tag: u8, known: Option<(&Literal, Arc<Geom>)>) -> u32 {
         let slot = u32::try_from(self.ids.len()).expect("fewer than 2^32 geometries");
         self.ids.push(id.unwrap_or(TermId::DEFAULT_GRAPH));
+        self.tags.push(tag);
         let chunks = self.ids.len().div_ceil(CACHE_CHUNK);
         self.cache.resize_with(chunks, OnceLock::new);
         if let Some((literal, geom)) = known {
@@ -235,12 +238,21 @@ pub struct IndexStats {
 }
 
 /// R-trees over the distinct geometry literals of the store, whatever predicate carries them
-/// (see [`IndexedPredicates`]): one for geographic coordinates
-/// (CRS84/EPSG:4326, as longitude/latitude) and one per other CRS.
+/// (see [`IndexedPredicates`]). One tree in the lon/lat frame (#669, decision record 0011)
+/// holds every geometry in a geographic CRS (CRS84/EPSG:4326, as longitude/latitude) by its
+/// own box and every projected one that transforms to CRS84 by its frame box (see
+/// [`tripletrail_geo::frame_box`]); each entry's slot keeps the tag of its source CRS. One
+/// tree per other CRS holds the geometries without a frame box (no transform, or a box that
+/// leaves the globe or spans more than 180 degrees), in their own coordinates.
 #[derive(Clone)]
 pub struct SpatialIndex {
-    geographic: Tree,
+    frame: Tree,
     projected: Vec<(String, Tree)>,
+    /// The projected CRSs of the frame tree's entries: tag `t` (from 1) is `crss[t - 1]`; tag
+    /// 0 is the geographic CRSs.
+    crss: Vec<String>,
+    /// The frame tree's entries by tag.
+    counts: Vec<usize>,
     /// Literals that are not in a tree: invalid, or empty geometries.
     unindexed: Vec<Literal>,
     /// `geo:asWKT` objects that are not geometry literals.
@@ -252,7 +264,7 @@ pub struct SpatialIndex {
     /// The store the index was built on, which slots read their literal and geometry from.
     store: Dataset,
     stats: IndexStats,
-    /// Histograms of the trees (geographic first, then `projected` in order), built on the
+    /// Histograms of the trees (the frame tree first, then `projected` in order), built on the
     /// first estimate and dropped by [`SpatialIndex::apply`].
     histograms: OnceLock<Vec<Histogram>>,
     /// The geometries that recent tests against a constant passed, dropped by
@@ -427,24 +439,37 @@ impl SpatialIndex {
             0
         };
         let mut skipped = non_literals;
-        let mut geographic = Vec::new();
+        let mut frame = Vec::new();
         let mut projected: Vec<(String, Vec<Entry>)> = Vec::new();
         let mut unindexed = Vec::new();
         let mut slots = Slots::default();
+        let mut crss = Vec::new();
+        let mut counts = vec![0];
         let mut place = |crs: &Crs,
                          envelope: AABB<[f64; 2]>,
+                         framed: Option<AABB<[f64; 2]>>,
                          id: Option<TermId>,
                          known: Option<(&Literal, Arc<Geom>)>| {
-            let entry = Entry {
-                envelope: widen(&envelope),
-                slot: slots.push(id, known),
-            };
-            match crs {
-                Crs::Other(iri) => match projected.iter_mut().find(|(i, _)| i == iri) {
-                    Some((_, v)) => v.push(entry),
-                    None => projected.push((iri.clone(), vec![entry])),
-                },
-                _ => geographic.push(entry),
+            match placing(&mut crss, crs, envelope, framed) {
+                Place::Frame(tag, envelope) => {
+                    let slot = slots.push(id, tag, known);
+                    counts.resize(counts.len().max(usize::from(tag) + 1), 0);
+                    counts[usize::from(tag)] += 1;
+                    frame.push(Entry {
+                        envelope: widen(&envelope),
+                        slot,
+                    });
+                }
+                Place::Own(iri, envelope) => {
+                    let entry = Entry {
+                        envelope: widen(&envelope),
+                        slot: slots.push(id, OWN, known),
+                    };
+                    match projected.iter_mut().find(|(i, _)| *i == iri) {
+                        Some((_, v)) => v.push(entry),
+                        None => projected.push((iri, vec![entry])),
+                    }
+                }
             }
         };
         // Reading boxes (the tripletrail store) or parsing (Oxigraph's) is spread over the cores.
@@ -459,16 +484,34 @@ impl SpatialIndex {
                 let workers: Vec<_> = ids
                     .chunks(chunk)
                     .map(|part| {
-                        scope.spawn(move || part.iter().map(|&id| s.geometry_bbox(id)).collect())
+                        scope.spawn(move || {
+                            part.iter()
+                                .map(|&id| {
+                                    let bbox = s.geometry_bbox(id);
+                                    // The frame box the checkpoint saved, of a projected one.
+                                    let framed = match &bbox {
+                                        Some((crs, Some(_))) if !crs.is_geographic() => {
+                                            s.geometry_frame_box(id)
+                                        }
+                                        _ => None,
+                                    };
+                                    (bbox, framed)
+                                })
+                                .collect()
+                        })
                     })
                     .collect();
-                workers.into_iter().map(|w| w.join().unwrap()).collect()
+                workers
+                    .into_iter()
+                    .map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                    .collect()
             });
-            for (bbox, &id) in boxes.into_iter().flatten().zip(&ids) {
+            for ((bbox, framed), &id) in boxes.into_iter().flatten().zip(&ids) {
                 match bbox {
                     Some((crs, Some(b))) => place(
                         &crs,
                         AABB::from_corners([b[0], b[1]], [b[2], b[3]]),
+                        framed.map(frame_envelope),
                         Some(id),
                         None,
                     ),
@@ -499,18 +542,28 @@ impl SpatialIndex {
                     unindexed.push(literal.clone());
                     continue;
                 };
-                place(&geom.crs.clone(), envelope, None, Some((literal, geom)));
+                let framed = framed_box(&geom);
+                place(
+                    &geom.crs.clone(),
+                    envelope,
+                    framed,
+                    None,
+                    Some((literal, geom)),
+                );
             }
         }
         slots.ids.shrink_to_fit();
-        let geographic = Tree::bulk_load(geographic);
-        let geometries = geographic.size() + projected.iter().map(|(_, v)| v.len()).sum::<usize>();
+        slots.tags.shrink_to_fit();
+        let frame = Tree::bulk_load(frame);
+        let geometries = frame.size() + projected.iter().map(|(_, v)| v.len()).sum::<usize>();
         Ok(Self {
-            geographic,
+            frame,
             projected: projected
                 .into_iter()
                 .map(|(iri, v)| (iri, Tree::bulk_load(v)))
                 .collect(),
+            crss,
+            counts,
             unindexed,
             non_literals,
             predicates,
@@ -532,7 +585,11 @@ impl SpatialIndex {
     pub fn retain(&self, keep: &(dyn Fn(Option<TermId>, &Literal) -> bool + Sync)) -> Self {
         let start = Instant::now();
         let visible = |e: &&Entry| keep(self.slots.id(e.slot), self.literal(e));
-        let geographic = Tree::bulk_load(self.geographic.iter().filter(visible).cloned().collect());
+        let frame = Tree::bulk_load(self.frame.iter().filter(visible).cloned().collect());
+        let mut counts = vec![0; self.counts.len()];
+        for e in frame.iter() {
+            counts[usize::from(self.slots.tags[e.slot as usize])] += 1;
+        }
         let projected: Vec<(String, Tree)> = self
             .projected
             .iter()
@@ -547,10 +604,12 @@ impl SpatialIndex {
             .filter(|l| keep(None, l))
             .cloned()
             .collect();
-        let geometries = geographic.size() + projected.iter().map(|(_, t)| t.size()).sum::<usize>();
+        let geometries = frame.size() + projected.iter().map(|(_, t)| t.size()).sum::<usize>();
         Self {
-            geographic,
+            frame,
             projected,
+            crss: self.crss.clone(),
+            counts,
             stats: IndexStats {
                 geometries,
                 skipped: unindexed.len(),
@@ -619,27 +678,42 @@ impl SpatialIndex {
                     })
                 })
                 .collect();
-            workers.into_iter().map(|w| w.join().unwrap()).collect()
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
         });
         // New entries, put in their trees at the end: in bulk when they are many.
-        let mut new: Vec<(Crs, Entry)> = Vec::new();
+        let mut new: Vec<(Option<String>, Entry)> = Vec::new();
         for looked in looked_up.into_iter().flatten() {
             let (literal, wanted, parsed) = looked?;
             match parsed {
-                Some((envelope, geom, id, present)) => {
-                    let crs = geom.crs.clone();
+                Some((envelope, geom, id, framed, present)) => {
                     if wanted && present.is_none() {
-                        let slot = self.slots.push(id, Some((literal, geom)));
+                        let (tree, tag, envelope) =
+                            match placing(&mut self.crss, &geom.crs, envelope, framed) {
+                                Place::Frame(tag, envelope) => {
+                                    let t = usize::from(tag);
+                                    self.counts.resize(self.counts.len().max(t + 1), 0);
+                                    self.counts[t] += 1;
+                                    (None, tag, envelope)
+                                }
+                                Place::Own(iri, envelope) => (Some(iri), OWN, envelope),
+                            };
+                        let slot = self.slots.push(id, tag, Some((literal, geom)));
                         new.push((
-                            crs,
+                            tree,
                             Entry {
                                 envelope: widen(&envelope),
                                 slot,
                             },
                         ));
                         self.stats.geometries += 1;
-                    } else if let Some(e) = present.filter(|_| !wanted) {
-                        self.tree_mut(&crs).remove(&e);
+                    } else if let Some((e, tree)) = present.filter(|_| !wanted) {
+                        if tree.is_none() {
+                            self.counts[usize::from(self.slots.tags[e.slot as usize])] -= 1;
+                        }
+                        self.tree_mut(tree.as_deref()).remove(&e);
                         self.stats.geometries -= 1;
                     }
                 }
@@ -693,23 +767,54 @@ impl SpatialIndex {
                 Dataset::TripleTrail(s) => s.term_id(term.as_ref()),
                 Dataset::Oxigraph(_) => None,
             };
-            let present = self
-                .candidates(&geom.crs, envelope)
-                .find(|e| e.envelope == widen(&envelope) && self.slots.is(e.slot, id, literal))
-                .copied();
-            (envelope, geom, id, present)
+            // The frame box as the build read it: the store's, else made from the geometry.
+            let framed = match (store, id) {
+                _ if geom.crs.is_geographic() => None,
+                (Dataset::TripleTrail(s), Some(id)) => s.geometry_frame_box(id).map(frame_envelope),
+                _ => framed_box(&geom),
+            };
+            // In the frame tree, or the tree of its CRS.
+            let in_frame = match &geom.crs {
+                Crs::Other(_) => framed.map(|f| (None, f)),
+                _ => Some((None, envelope)),
+            };
+            let own = match &geom.crs {
+                Crs::Other(iri) => Some((Some(iri.clone()), envelope)),
+                _ => None,
+            };
+            let present = in_frame
+                .into_iter()
+                .chain(own)
+                .find_map(|(tree, envelope)| {
+                    let found = match &tree {
+                        None => self.frame.locate_in_envelope_intersecting(widen(&envelope)),
+                        Some(iri) => self
+                            .projected
+                            .iter()
+                            .find(|(i, _)| i == iri)?
+                            .1
+                            .locate_in_envelope_intersecting(widen(&envelope)),
+                    };
+                    found
+                        .filter(|e| self.slots.is(e.slot, id, literal))
+                        .copied()
+                        .next()
+                        .map(|e| (e, tree))
+                });
+            (envelope, geom, id, framed, present)
         });
         Ok((literal, wanted, parsed))
     }
 
-    /// Puts new entries in their trees: one by one when they are few next to the tree, else
-    /// by loading the tree again in bulk, which is quicker than as many inserts.
-    fn insert_all(&mut self, mut new: Vec<(Crs, Entry)>) {
-        while let Some((crs, _)) = new.first() {
-            let crs = crs.clone();
-            let (these, rest): (Vec<_>, Vec<_>) = new.into_iter().partition(|(c, _)| *c == crs);
+    /// Puts new entries in their trees (`None`: the frame tree, else the tree of that CRS):
+    /// one by one when they are few next to the tree, else by loading the tree again in bulk,
+    /// which is quicker than as many inserts.
+    fn insert_all(&mut self, mut new: Vec<(Option<String>, Entry)>) {
+        while let Some((key, _)) = new.first() {
+            let key = key.clone();
+            let (these, rest): (Vec<_>, Vec<_>) = new.into_iter().partition(|(c, _)| *c == key);
             new = rest;
-            let tree = self.tree_mut(&crs);
+            let tree = self.tree_mut(key.as_deref());
             if these.len() < 1024 || these.len() < tree.size() / 8 {
                 for (_, e) in these {
                     tree.insert(e);
@@ -725,14 +830,14 @@ impl SpatialIndex {
         }
     }
 
-    fn tree_mut(&mut self, crs: &Crs) -> &mut Tree {
-        let Crs::Other(iri) = crs else {
-            return &mut self.geographic;
+    fn tree_mut(&mut self, tree: Option<&str>) -> &mut Tree {
+        let Some(iri) = tree else {
+            return &mut self.frame;
         };
         let i = match self.projected.iter().position(|(i, _)| i == iri) {
             Some(i) => i,
             None => {
-                self.projected.push((iri.clone(), Tree::new()));
+                self.projected.push((iri.to_owned(), Tree::new()));
                 self.projected.len() - 1
             }
         };
@@ -747,7 +852,7 @@ impl SpatialIndex {
     /// its histograms and the results of recent tests against a constant. The parsed geometries are the store's, and not counted here
     /// (#225).
     pub fn heap_size(&self) -> usize {
-        let trees = self.geographic.heap_size()
+        let trees = self.frame.heap_size()
             + self
                 .projected
                 .iter()
@@ -756,6 +861,7 @@ impl SpatialIndex {
         let slots = &self.slots;
         let chunks = slots.cache.iter().filter(|c| c.get().is_some()).count();
         let slots = slots.ids.capacity() * size_of::<TermId>()
+            + slots.tags.capacity()
             + slots.cache.capacity() * size_of::<OnceLock<Box<[Cached]>>>()
             + chunks * CACHE_CHUNK * size_of::<Cached>()
             + slots.literal_bytes.0.load(Ordering::Relaxed);
@@ -779,35 +885,118 @@ impl SpatialIndex {
         self.slots.geom(e.slot, &self.store)
     }
 
-    /// Every indexed entry in the coordinate space of `crs`.
-    pub(crate) fn entries_in<'a>(&'a self, crs: &Crs) -> Box<dyn Iterator<Item = &'a Entry> + 'a> {
+    /// The tag of the frame tree's entries in `crs` (0 for a geographic CRS); `None` when
+    /// it has none.
+    fn tag(&self, crs: &Crs) -> Option<u8> {
         match crs {
-            Crs::Other(iri) => match self.projected.iter().find(|(i, _)| i == iri) {
-                Some((_, t)) => Box::new(t.iter()),
-                None => Box::new(std::iter::empty()),
-            },
-            _ => Box::new(self.geographic.iter()),
+            Crs::Other(iri) => {
+                let t = self.crss.iter().position(|c| c == iri)? + 1;
+                u8::try_from(t).ok()
+            }
+            _ => Some(0),
         }
     }
 
-    /// The coordinate spaces the index has geometries in, each named by a CRS of it
-    /// (CRS84 for the geographic one), with their number of entries.
-    pub(crate) fn spaces(&self) -> Vec<(Crs, usize)> {
-        std::iter::once((Crs::Crs84, self.geographic.size()))
-            .chain(
-                self.projected
+    fn own_tree(&self, iri: &str) -> Option<&Tree> {
+        self.projected
+            .iter()
+            .find(|(i, _)| i == iri)
+            .map(|(_, t)| t)
+    }
+
+    /// The CRSs with a tree of their own (geometries without a frame box).
+    pub(crate) fn own_trees(&self) -> impl Iterator<Item = &str> {
+        self.projected
+            .iter()
+            .filter(|(_, t)| t.size() > 0)
+            .map(|(iri, _)| iri.as_str())
+    }
+
+    /// Every indexed entry whose geometry is in `crs` (any geographic CRS for a geographic
+    /// one): those of the frame tree with its tag, then those of its own tree.
+    pub(crate) fn entries_in<'a>(&'a self, crs: &Crs) -> Box<dyn Iterator<Item = &'a Entry> + 'a> {
+        let framed: Box<dyn Iterator<Item = &'a Entry> + 'a> = match self.tag(crs) {
+            Some(t) if self.counts.get(usize::from(t)).is_some_and(|&n| n > 0) => Box::new(
+                self.frame
                     .iter()
-                    .map(|(iri, t)| (Crs::Other(iri.clone()), t.size())),
-            )
-            .filter(|(_, n)| *n > 0)
-            .collect()
+                    .filter(move |e| self.slots.tags[e.slot as usize] == t),
+            ),
+            _ => Box::new(std::iter::empty()),
+        };
+        let own = match crs {
+            Crs::Other(iri) => self.own_tree(iri),
+            _ => None,
+        };
+        Box::new(framed.chain(own.into_iter().flat_map(|t| t.iter())))
+    }
+
+    /// The CRSs the index has geometries in (CRS84 for every geographic one), with their
+    /// number of entries.
+    pub(crate) fn spaces(&self) -> Vec<(Crs, usize)> {
+        let mut out: Vec<(Crs, usize)> = vec![(Crs::Crs84, self.counts[0])];
+        for (t, iri) in self.crss.iter().enumerate() {
+            let n = self.counts.get(t + 1).copied().unwrap_or(0);
+            out.push((Crs::Other(iri.clone()), n));
+        }
+        for (iri, t) in &self.projected {
+            match out
+                .iter_mut()
+                .find(|(c, _)| matches!(c, Crs::Other(i) if i == iri))
+            {
+                Some((_, n)) => *n += t.size(),
+                None => out.push((Crs::Other(iri.clone()), t.size())),
+            }
+        }
+        out.retain(|(_, n)| *n > 0);
+        out
+    }
+
+    /// The CRSs of the frame tree's entries (CRS84 for the geographic ones), each once.
+    pub(crate) fn frame_spaces(&self) -> Vec<Crs> {
+        let mut out = Vec::new();
+        if self.counts.first().is_some_and(|n| *n > 0) {
+            out.push(Crs::Crs84);
+        }
+        for (t, iri) in self.crss.iter().enumerate() {
+            if self.counts.get(t + 1).is_some_and(|n| *n > 0) {
+                out.push(Crs::Other(iri.clone()));
+            }
+        }
+        out
     }
 
     /// Every indexed entry.
     pub(crate) fn entries(&self) -> impl Iterator<Item = &Entry> {
-        self.geographic
+        self.frame
             .iter()
             .chain(self.projected.iter().flat_map(|(_, t)| t.iter()))
+    }
+
+    /// The entries of the frame tree (of those whose source CRS is `only`, if set), by their
+    /// boxes in the frame.
+    pub(crate) fn frame_entries<'a>(
+        &'a self,
+        only: Option<&Crs>,
+    ) -> Box<dyn Iterator<Item = &'a Entry> + 'a> {
+        match only.map(|crs| self.tag(crs)) {
+            None => Box::new(self.frame.iter()),
+            Some(Some(t)) => Box::new(
+                self.frame
+                    .iter()
+                    .filter(move |e| self.slots.tags[e.slot as usize] == t),
+            ),
+            Some(None) => Box::new(std::iter::empty()),
+        }
+    }
+
+    /// Whether an entry is in the frame tree, by its box in the frame.
+    pub(crate) fn in_frame(&self, e: &Entry) -> bool {
+        self.slots.tags[e.slot as usize] != OWN
+    }
+
+    /// The entries of the tree of the CRS `iri`, by their own boxes.
+    pub(crate) fn own_entries(&self, iri: &str) -> impl Iterator<Item = &Entry> {
+        self.own_tree(iri).into_iter().flat_map(|t| t.iter())
     }
 
     /// Whether every `geo:asWKT` value is in the index: the predicate is indexed and all its
@@ -816,14 +1005,32 @@ impl SpatialIndex {
         self.non_literals == 0 && self.predicates.covers(AS_WKT.as_str())
     }
 
-    /// The distance, in the coordinates of `crs`, from `point` to the bounding box of the
-    /// `n`-th nearest entry in that coordinate space (of the farthest if there are fewer).
-    pub(crate) fn nth_nearest_distance(&self, crs: &Crs, point: [f64; 2], n: usize) -> Option<f64> {
-        let tree = match crs {
-            Crs::Other(iri) => &self.projected.iter().find(|(i, _)| i == iri)?.1,
-            _ => &self.geographic,
+    /// The distance, in degrees, from `point` (lon/lat) to the box in the frame of the
+    /// `n`-th nearest entry of the frame tree whose source CRS is `only` (any if `None`), or
+    /// of the farthest if there are fewer.
+    pub(crate) fn nth_nearest_in_frame(
+        &self,
+        only: Option<&Crs>,
+        point: [f64; 2],
+        n: usize,
+    ) -> Option<f64> {
+        let tag = match only {
+            Some(crs) => Some(self.tag(crs)?),
+            None => None,
         };
-        tree.nearest_neighbor_iter_with_distance_2([point[0] as f32, point[1] as f32])
+        self.frame
+            .nearest_neighbor_iter_with_distance_2([point[0] as f32, point[1] as f32])
+            .filter(|(e, _)| tag.is_none_or(|t| self.slots.tags[e.slot as usize] == t))
+            .take(n.max(1))
+            .last()
+            .map(|(_, d2)| f64::from(d2).sqrt())
+    }
+
+    /// The distance, in the coordinates of the CRS `iri`, from `point` to the box of the
+    /// `n`-th nearest entry of its own tree (of the farthest if there are fewer).
+    pub(crate) fn nth_nearest_in_own(&self, iri: &str, point: [f64; 2], n: usize) -> Option<f64> {
+        self.own_tree(iri)?
+            .nearest_neighbor_iter_with_distance_2([point[0] as f32, point[1] as f32])
             .take(n.max(1))
             .last()
             .map(|(_, d2)| f64::from(d2).sqrt())
@@ -834,36 +1041,57 @@ impl SpatialIndex {
         &self.unindexed
     }
 
-    /// About how many entries in the coordinate space of `crs` have a bounding box meeting
-    /// `envelope` (the candidates [`SpatialIndex::candidates`] would return, before any exact
-    /// test). Read from a coarse grid histogram of the tree, so it costs the same however many
-    /// entries match; small answers are counted exactly in the R-tree instead.
-    pub fn estimate_candidates(&self, crs: &Crs, envelope: AABB<[f64; 2]>) -> usize {
-        let position = match crs {
-            Crs::Other(iri) => match self.projected.iter().position(|(i, _)| i == iri) {
-                Some(p) => p + 1,
-                None => return 0,
-            },
-            _ => 0,
+    /// About how many entries `search` finds (the candidates [`SpatialIndex::candidates`]
+    /// would return, before any exact test). Read from a coarse grid histogram of the tree,
+    /// so it costs the same however many entries match (in the frame tree, the share of the
+    /// entries in the CRS searched); small answers are counted exactly in the R-tree instead.
+    pub(crate) fn estimate_candidates(&self, search: &Search) -> usize {
+        let (position, envelope, tag) = match search {
+            Search::Frame { only, envelope } => {
+                let tag = match only {
+                    Some(crs) => match self.tag(crs) {
+                        Some(t) => Some(t),
+                        None => return 0,
+                    },
+                    None => None,
+                };
+                (0, *envelope, tag)
+            }
+            Search::Own { iri, envelope } => {
+                match self.projected.iter().position(|(i, _)| i == iri) {
+                    Some(p) => (p + 1, *envelope, None),
+                    None => return 0,
+                }
+            }
         };
         let tree = if position == 0 {
-            &self.geographic
+            &self.frame
         } else {
             &self.projected[position - 1].1
+        };
+        let share = match tag {
+            Some(t) => {
+                let n = self.counts.get(usize::from(t)).copied().unwrap_or(0);
+                if n == 0 {
+                    return 0;
+                }
+                n as f64 / tree.size().max(1) as f64
+            }
+            None => 1.0,
         };
         if tree.size() == 0 {
             return 0;
         }
         let histograms = self.histograms.get_or_init(|| {
-            std::iter::once(&self.geographic)
+            std::iter::once(&self.frame)
                 .chain(self.projected.iter().map(|(_, t)| t))
                 .map(Histogram::build)
                 .collect()
         });
-        let estimate = histograms[position].estimate(&envelope);
+        let estimate = histograms[position].estimate(&envelope) * share;
         if estimate < EXACT_BELOW {
-            return tree
-                .locate_in_envelope_intersecting(widen(&envelope))
+            return self
+                .candidates(search)
                 .take(4 * EXACT_BELOW as usize)
                 .count();
         }
@@ -912,31 +1140,119 @@ impl SpatialIndex {
         self.slots.literal(slot, &self.store)
     }
 
-    /// Entries in the same coordinate space as `crs` whose bounding box intersects `envelope`.
+    /// The entries `search` finds: those whose box meets its envelope, in its tree.
     pub(crate) fn candidates<'a>(
         &'a self,
-        crs: &Crs,
-        envelope: AABB<[f64; 2]>,
+        search: &Search,
     ) -> Box<dyn Iterator<Item = &'a Entry> + 'a> {
-        let tree = match crs {
-            Crs::Other(iri) => match self.projected.iter().find(|(i, _)| i == iri) {
-                Some((_, t)) => t,
-                None => return Box::new(std::iter::empty()),
+        match search {
+            Search::Frame { only, envelope } => {
+                let found = self.frame.locate_in_envelope_intersecting(widen(envelope));
+                match only {
+                    None => Box::new(found),
+                    Some(crs) => match self.tag(crs) {
+                        Some(t) => {
+                            Box::new(found.filter(move |e| self.slots.tags[e.slot as usize] == t))
+                        }
+                        None => Box::new(std::iter::empty()),
+                    },
+                }
+            }
+            Search::Own { iri, envelope } => match self.own_tree(iri) {
+                Some(t) => Box::new(t.locate_in_envelope_intersecting(widen(envelope))),
+                None => Box::new(std::iter::empty()),
             },
-            _ => &self.geographic,
-        };
-        Box::new(tree.locate_in_envelope_intersecting(widen(&envelope)))
+        }
     }
 }
 
 type Parsed = (AABB<[f64; 2]>, Arc<Geom>);
 
+/// The tag of a slot whose entry is in a projected tree, in its own coordinates.
+const OWN: u8 = u8::MAX;
+
+/// Where an entry goes: the frame tree, with its source CRS's tag and its box in the frame,
+/// or the tree of its own CRS, with its own box.
+enum Place {
+    Frame(u8, AABB<[f64; 2]>),
+    Own(String, AABB<[f64; 2]>),
+}
+
+/// Where a geometry in `crs` with the box `envelope` and the frame box `framed` goes: a
+/// geographic one in the frame tree by its own box (tag 0), a projected one by its frame box
+/// under its CRS's tag (one added to `crss` if it has none yet), and the others, or those of
+/// a CRS past the 254 the tags can name, in their own CRS's tree.
+fn placing(
+    crss: &mut Vec<String>,
+    crs: &Crs,
+    envelope: AABB<[f64; 2]>,
+    framed: Option<AABB<[f64; 2]>>,
+) -> Place {
+    let Crs::Other(iri) = crs else {
+        return Place::Frame(0, envelope);
+    };
+    let Some(framed) = framed else {
+        return Place::Own(iri.clone(), envelope);
+    };
+    let tag = match crss.iter().position(|c| c == iri) {
+        Some(i) => i + 1,
+        None if crss.len() + 1 < usize::from(OWN) => {
+            crss.push(iri.clone());
+            crss.len()
+        }
+        None => return Place::Own(iri.clone(), envelope),
+    };
+    match u8::try_from(tag) {
+        Ok(tag) => Place::Frame(tag, framed),
+        Err(_) => Place::Own(iri.clone(), envelope),
+    }
+}
+
+/// A frame box as the store keeps it, `[min lon, min lat, max lon, max lat]`.
+fn frame_envelope(b: [f32; 4]) -> AABB<[f64; 2]> {
+    AABB::from_corners(
+        [f64::from(b[0]), f64::from(b[1])],
+        [f64::from(b[2]), f64::from(b[3])],
+    )
+}
+
+/// The frame box of a projected geometry (`None` for a geographic one, whose own box is its
+/// place in the frame, and for one without a frame box).
+fn framed_box(geom: &Geom) -> Option<AABB<[f64; 2]>> {
+    if geom.crs.is_geographic() {
+        return None;
+    }
+    let b = tripletrail_geo::frame_box(&geom.geometry, &geom.crs)?;
+    Some(AABB::from_corners([b[0], b[1]], [b[2], b[3]]))
+}
+
+/// What a search of the index looks in: the frame tree, for the entries of the source CRS
+/// `only` (any, if `None`) whose box meets `envelope` (lon/lat), or the tree of the CRS
+/// `iri`, for those whose own box meets `envelope`.
+#[derive(Clone, Debug)]
+pub(crate) enum Search {
+    Frame {
+        only: Option<Crs>,
+        envelope: AABB<[f64; 2]>,
+    },
+    Own {
+        iri: String,
+        envelope: AABB<[f64; 2]>,
+    },
+}
+
 /// A literal an update touched, whether the index wants it, and if it is a geometry: its box,
-/// geometry, term id and present entry.
+/// geometry, term id, frame box and present entry with its tree (`None`: the frame tree).
 type Looked<'l> = (
     &'l Literal,
     bool,
-    Option<(AABB<[f64; 2]>, Arc<Geom>, Option<TermId>, Option<Entry>)>,
+    Option<(
+        AABB<[f64; 2]>,
+        Arc<Geom>,
+        Option<TermId>,
+        Option<AABB<[f64; 2]>>,
+        Option<(Entry, Option<String>)>,
+    )>,
 );
 
 /// The bounding box and parsed geometry of a literal (`stored`: parsed by the store already);
@@ -976,7 +1292,15 @@ mod tests {
     }
 
     fn exact(index: &SpatialIndex, envelope: AABB<[f64; 2]>) -> usize {
-        index.candidates(&Crs::Crs84, envelope).count()
+        index.candidates(&wgs(envelope)).count()
+    }
+
+    /// The geographic geometries whose boxes meet `envelope`.
+    fn wgs(envelope: AABB<[f64; 2]>) -> Search {
+        Search::Frame {
+            only: Some(Crs::Crs84),
+            envelope,
+        }
     }
 
     fn close(estimate: usize, exact: usize) -> bool {
@@ -993,7 +1317,7 @@ mod tests {
         let near = AABB::from_corners([1.5, 1.5], [4.5, 4.5]);
         let first = index
             .tested("near".to_owned(), || {
-                Some(index.candidates(&Crs::Crs84, near).collect())
+                Some(index.candidates(&wgs(near)).collect())
             })
             .unwrap();
         let mut found: Vec<String> = first
@@ -1016,7 +1340,7 @@ mod tests {
             .unwrap();
         let after = index
             .tested("near".to_owned(), || {
-                Some(index.candidates(&Crs::Crs84, near).collect())
+                Some(index.candidates(&wgs(near)).collect())
             })
             .unwrap();
         assert_eq!(after.len(), 4);
@@ -1044,13 +1368,10 @@ mod tests {
         let index = SpatialIndex::build(&store).unwrap();
         // Small: counted exactly, where the stretched grid had estimated the whole tree.
         let small = AABB::from_corners([4.0, 4.0], [4.5, 4.5]);
-        assert_eq!(
-            index.estimate_candidates(&Crs::Crs84, small),
-            exact(&index, small)
-        );
+        assert_eq!(index.estimate_candidates(&wgs(small)), exact(&index, small));
         for (lo, hi) in [([0.0, 0.0], [4.0, 4.0]), ([2.0, 3.0], [9.0, 6.5])] {
             let envelope = AABB::from_corners(lo, hi);
-            let estimate = index.estimate_candidates(&Crs::Crs84, envelope);
+            let estimate = index.estimate_candidates(&wgs(envelope));
             let exact = exact(&index, envelope);
             assert!(
                 close(estimate, exact),
@@ -1059,7 +1380,7 @@ mod tests {
         }
         // The far ones are still counted, in the edge cells.
         let all = AABB::from_corners([-2.0e8, -2.0e8], [2.0e5, 2.0e5]);
-        assert!(index.estimate_candidates(&Crs::Crs84, all) >= 40_000);
+        assert!(index.estimate_candidates(&wgs(all)) >= 40_000);
     }
 
     #[test]
@@ -1094,7 +1415,7 @@ mod tests {
             ([5.0, 5.0], [9.95, 9.95]),
         ] {
             let envelope = AABB::from_corners(lo, hi);
-            let estimate = index.estimate_candidates(&Crs::Crs84, envelope);
+            let estimate = index.estimate_candidates(&wgs(envelope));
             let exact = exact(&index, envelope);
             assert!(
                 exact > EXACT_BELOW as usize && close(estimate, exact),
@@ -1103,19 +1424,22 @@ mod tests {
         }
         // Small answers are exact.
         let small = AABB::from_corners([1.0, 1.0], [1.5, 1.2]);
-        assert_eq!(
-            index.estimate_candidates(&Crs::Crs84, small),
-            exact(&index, small)
-        );
+        assert_eq!(index.estimate_candidates(&wgs(small)), exact(&index, small));
         let away = AABB::from_corners([50.0, 50.0], [60.0, 60.0]);
-        assert_eq!(index.estimate_candidates(&Crs::Crs84, away), 0);
+        assert_eq!(index.estimate_candidates(&wgs(away)), 0);
         // Another CRS has its own tree.
         let other = Crs::Other("http://www.opengis.net/def/crs/EPSG/0/25833".into());
-        assert_eq!(index.estimate_candidates(&other, small), 0);
+        assert_eq!(
+            index.estimate_candidates(&Search::Frame {
+                only: Some(other),
+                envelope: small,
+            }),
+            0
+        );
 
         // 5000 points in one corner: the histogram is rebuilt after the write.
         let corner = AABB::from_corners([8.9, 8.9], [9.2, 9.2]);
-        let before = index.estimate_candidates(&Crs::Crs84, corner);
+        let before = index.estimate_candidates(&wgs(corner));
         let added: Vec<Quad> = (0..5_000)
             .map(|i| {
                 let (x, y) = (9.0 + (i % 50) as f64 * 0.001, 9.0 + (i / 50) as f64 * 0.001);
@@ -1133,7 +1457,7 @@ mod tests {
                     .map(|q| (true, q.predicate.as_ref(), &q.object)),
             )
             .unwrap();
-        let after = index.estimate_candidates(&Crs::Crs84, corner);
+        let after = index.estimate_candidates(&wgs(corner));
         let exact = exact(&index, corner);
         assert!(after > before + 4_000, "{before} -> {after}");
         assert!(close(after, exact), "{after} vs {exact}");
