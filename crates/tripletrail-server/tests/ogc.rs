@@ -565,6 +565,60 @@ fn holds(tile: &[u8], text: &str) -> bool {
     tile.windows(text.len()).any(|w| w == text.as_bytes())
 }
 
+fn varint(b: &[u8], i: &mut usize) -> u64 {
+    let (mut out, mut shift) = (0, 0);
+    loop {
+        let byte = b[*i];
+        *i += 1;
+        out |= u64::from(byte & 0x7f) << shift;
+        shift += 7;
+        if byte < 0x80 {
+            return out;
+        }
+    }
+}
+
+/// The fields of a protocol buffer message: (field, varint value or bytes).
+fn fields(b: &[u8]) -> Vec<(u64, u64, &[u8])> {
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        let key = varint(b, &mut i);
+        match key & 7 {
+            0 => out.push((key >> 3, varint(b, &mut i), &b[..0])),
+            2 => {
+                let n = usize::try_from(varint(b, &mut i)).unwrap();
+                out.push((key >> 3, 0, &b[i..i + n]));
+                i += n;
+            }
+            other => panic!("wire type {other}"),
+        }
+    }
+    out
+}
+
+/// Whether a tile has feature `iri`: by its IRI, or, for one smaller than a pixel from zoom 8
+/// to 12 (#597) or in a generalised low-zoom layer (#261), by its number.
+fn shows(tile: &[u8], iri: &str) -> bool {
+    if holds(tile, iri) {
+        return true;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in iri.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let number = hash & 0xff_ffff_ffff;
+    fields(tile)
+        .iter()
+        .filter(|f| f.0 == 3)
+        .any(|(_, _, layer)| {
+            fields(layer)
+                .iter()
+                .filter(|f| f.0 == 2)
+                .any(|(_, _, feature)| fields(feature).iter().any(|x| x.0 == 1 && x.1 == number))
+        })
+}
+
 #[test]
 fn a_tile_has_the_same_bytes_whatever_order_the_data_came_in() {
     let station = |i: u32| {
@@ -613,10 +667,10 @@ fn a_tile_of_a_large_class_and_a_small_one_holds_both() {
     let both = "collection=Track&collection=Station&allZoom=Track";
     let (status, brussels) = tile(&format!("{base}/kg/tiles/all/10/524/343.mvt?{both}"));
     assert_eq!(status, 200);
-    assert!(holds(&brussels, "http://example.com/t0") && holds(&brussels, "http://example.com/s1"));
-    assert!(!holds(&brussels, "http://example.com/t1"));
+    assert!(shows(&brussels, "http://example.com/t0") && shows(&brussels, "http://example.com/s1"));
+    assert!(!shows(&brussels, "http://example.com/t1"));
     let (_, chile) = tile(&format!("{base}/kg/tiles/all/10/310/603.mvt?{both}"));
-    assert!(holds(&chile, "http://example.com/t1") && !holds(&chile, "http://example.com/t0"));
+    assert!(shows(&chile, "http://example.com/t1") && !shows(&chile, "http://example.com/t0"));
 }
 
 #[test]
@@ -678,8 +732,8 @@ fn a_tile_shows_the_first_instance_a_write_adds_to_a_class() {
         for _ in 0..500 {
             let (status, body) = tile(&url);
             assert_eq!(status, 200);
-            if holds(&body, "http://example.com/d1") {
-                assert!(holds(&body, "http://example.com/s1"));
+            if shows(&body, "http://example.com/d1") {
+                assert!(shows(&body, "http://example.com/s1"));
                 shown = true;
                 break;
             }
@@ -712,7 +766,7 @@ fn vector_tiles_from_the_shapes() {
     assert!(holds(&world, "Zone") && holds(&world, "http://example.com/z1"));
     // One layer; Brussels at z10 is tile 524/343.
     let (_, station) = tile(&format!("{tiles}/Station/10/524/343.mvt"));
-    assert!(holds(&station, "http://example.com/s1"));
+    assert!(shows(&station, "http://example.com/s1"));
     assert!(!holds(&station, "Line"));
     // Elsewhere, an empty tile.
     let (status, empty) = tile(&format!("{tiles}/all/10/0/0.mvt"));
@@ -3711,8 +3765,8 @@ fn select_by_location_outside_a_layer_is_one_join() {
         "{base}/kg/tiles/Station/8/130/86.mvt?area=layer:Zone&rel=disjoint"
     ));
     assert_eq!(code, 200);
-    assert!(!holds(&outside, "http://example.com/s0_0"));
-    assert!(holds(&outside, "http://example.com/s1_0"));
+    assert!(!shows(&outside, "http://example.com/s0_0"));
+    assert!(shows(&outside, "http://example.com/s1_0"));
     let (code, _, page) = get(&format!(
         "{base}/kg/ogc/collections/Station/items?area=layer:Zone&rel=disjoint&limit=1000"
     ));
@@ -4401,13 +4455,13 @@ fn a_box_finds_features_stored_only_in_a_projected_crs() {
     let all = ids(&format!("{},{},{},{}", e[0], e[1], e[2], e[3]));
     assert_eq!(all.len(), 3, "extent {e:?}: {all:?}");
     // The tiles that cover them, at z10, and the facets of a box.
-    assert!(holds(
+    assert!(shows(
         &tile(&format!("{base}/kg/tiles/Site/10/524/343.mvt")).1,
-        "brussels"
+        "http://example.com/brussels"
     ));
-    assert!(holds(
+    assert!(shows(
         &tile(&format!("{base}/kg/tiles/Site/10/537/297.mvt")).1,
-        "oslo"
+        "http://example.com/oslo"
     ));
     let (_, _, facets) = get(&format!(
         "{base}/kg/tiles/facets/Site?bbox=4.2,50.7,4.5,51.0"

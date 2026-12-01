@@ -38,9 +38,19 @@ const SIMPLIFY_UNITS: f64 = 1.0;
 const LOW_ZOOM_BELOW: u32 = 8;
 const LOW_EXTENT: u32 = 512;
 const CROWDED: usize = 1000;
+/// From [`LOW_ZOOM_BELOW`] to below this zoom (a collection's `tts:mergeBelow` when it has one)
+/// a line, polygon or point smaller than a screen pixel shares its pixel with
+/// the other small features there (#597): one of them is sent, the one drawn on top (the last),
+/// with its number instead of its IRI (#261), as tile generators reduce what cannot be told
+/// apart on screen (a z9 tile of RINF: a third of its features were under a pixel). Features
+/// a pixel or larger keep their IRI. From this zoom every feature is sent.
+const MERGE_BELOW: u32 = 13;
+/// Tile units in a screen pixel: a tile of [`EXTENT`] units is drawn 256 pixels wide.
+const PIXEL: f64 = EXTENT as f64 / 256.0;
 /// Deepest zoom served.
 const MAX_ZOOM: u32 = 24;
-/// Features in one layer of one tile; past it the tile is refused, so a client zooms in.
+/// Features in one layer of one tile; past it the layer is thinned (#597): the features read
+/// first up to it, then one per pixel, per two pixels, and so on until they fit.
 const MAX_FEATURES: usize = 200_000;
 /// Bytes the tile builds of a dataset may hold at once (#633), when it has no memory quota;
 /// with one, a quarter of it, at most this.
@@ -4256,7 +4266,9 @@ fn style(
                 "minzoom": min,
                 "filter": filter,
                 "paint": paint,
-                "metadata": { "tripletrail:collection": c.id },
+                // From this zoom a tile sends every feature of the layer with its IRI, so a
+                // click finds each one (#597); below it small features share their pixel.
+                "metadata": { "tripletrail:collection": c.id, "tripletrail:completeFrom": min.max(merge_below(c)) },
             })
         };
         fills.push(layer(
@@ -4648,16 +4660,6 @@ fn make_tiles(
     Ok(out)
 }
 
-fn too_many(id: &str, z: u32, x: u32, y: u32) -> HttpError {
-    HttpError(
-        413,
-        format!(
-            "More than {MAX_FEATURES} features of {id} in tile {z}/{x}/{y}: zoom in, or give the \
-             collection an tts:minZoom in the dataset's shapes"
-        ),
-    )
-}
-
 /// What the tile builds of a dataset may hold at once (#633): the geometries they read and
 /// the copies they draw, roughly. A build takes its part before it draws a layer and gives it
 /// back when it is done, so a tile with very large geometries, or many low-zoom tiles asked
@@ -4879,10 +4881,9 @@ fn group_tiles(
         drawn_in_tile(entry, group, only, filter, z, x, y, timeout, view, budget)?;
     let mut out = Vec::new();
     for collection in group {
-        let order = drawn.remove(collection.id.as_str()).unwrap_or_default();
-        if order.len() > MAX_FEATURES {
-            return Err(too_many(&collection.id, z, x, y));
-        }
+        let mut order = drawn.remove(collection.id.as_str()).unwrap_or_default();
+        // Past the limit, the features read first (#597); the layer is thinned below.
+        order.truncate(MAX_FEATURES);
         // The colouring facet's value of each feature, then those of the `prop.` facets.
         let names: Vec<&NamedNode> = order.iter().map(|(f, _)| f).collect();
         let colored = match color {
@@ -4923,7 +4924,7 @@ fn group_tiles(
         taken.grow(budget, drawing, &collection.id, z, x, y)?;
         out.push((
             collection.id.clone(),
-            encode_layer(&collection.id, features, z, x, y)?,
+            encode_layer(&collection.id, features, z, x, y, merge_below(collection))?,
         ));
     }
     Ok(out)
@@ -4992,7 +4993,7 @@ fn index_tile(
         .map(drawing_bytes)
         .sum();
     let _taken = budget.take(drawing, &collection.id, z, x, y)?;
-    encode_layer(&collection.id, features, z, x, y).map(Some)
+    encode_layer(&collection.id, features, z, x, y, merge_below(collection)).map(Some)
 }
 
 /// The value a tile carries of a feature's `values` of a facet, as [`feature_values`] reads
@@ -5038,17 +5039,23 @@ struct Drawn<'a> {
     extra: Vec<(&'a str, String)>,
 }
 
-/// The layer `id` of tile `z`/`x`/`y` with `order`'s features.
+/// The zoom below which `collection`'s small features share their pixel (#597): its
+/// `tts:mergeBelow`, else [`MERGE_BELOW`].
+fn merge_below(collection: &Collection) -> u32 {
+    collection.merge_below.unwrap_or(MERGE_BELOW)
+}
+
+/// The layer `id` of tile `z`/`x`/`y` with `order`'s features; below zoom `merge_below`, one
+/// feature smaller than a pixel per pixel (#597).
 fn encode_layer(
     id: &str,
     mut order: Vec<Drawn<'_>>,
     z: u32,
     x: u32,
     y: u32,
+    merge_below: u32,
 ) -> Result<Vec<u8>, HttpError> {
-    if order.len() > MAX_FEATURES {
-        return Err(too_many(id, z, x, y));
-    }
+    use geo::BoundingRect;
     let (x1, y1, x2, y2) = bounds(z, x, y, 0.0);
     let tile_bounds = Term::from(Literal::new_typed_literal(
         format!("<{EPSG3857}> POLYGON(({x1} {y1}, {x2} {y1}, {x2} {y2}, {x1} {y2}, {x1} {y1}))"),
@@ -5063,6 +5070,8 @@ fn encode_layer(
         0.0
     };
     let low = z < LOW_ZOOM_BELOW && order.len() > CROWDED;
+    // Below MERGE_BELOW, features under a pixel share it (#597).
+    let merge = !low && (LOW_ZOOM_BELOW..merge_below).contains(&z);
     let (extent, buffer) = if low {
         (LOW_EXTENT, BUFFER * LOW_EXTENT / EXTENT)
     } else {
@@ -5075,6 +5084,10 @@ fn encode_layer(
     // At low zooms, the index in `features` of the feature at each position, so a later one
     // there replaces it.
     let mut at: HashMap<String, usize> = HashMap::new();
+    // Below MERGE_BELOW, the index in `features` of the small feature in each pixel.
+    let mut in_pixel: HashMap<(i64, i64), usize> = HashMap::new();
+    // Each feature's box centre, in tile units, to thin a layer past MAX_FEATURES.
+    let mut centres: Vec<(f64, f64)> = Vec::with_capacity(order.len());
     for f in &order {
         let Some(geometry) = &f.geometry else {
             continue;
@@ -5089,6 +5102,10 @@ fn encode_layer(
         ) else {
             continue;
         };
+        let rect = geometry.bounding_rect();
+        let centre = rect.map_or((0.0, 0.0), |r| (r.center().x, r.center().y));
+        // A feature that fits in a pixel, at the zooms that merge them.
+        let small = merge && rect.is_some_and(|r| r.width() < PIXEL && r.height() < PIXEL);
         let replaces = if low {
             // In whole tile units already: equal shapes are drawn on the same pixels.
             let key = format!("{geometry:?}");
@@ -5099,10 +5116,20 @@ fn encode_layer(
                     None
                 }
             }
+        } else if small {
+            let key = cell(centre, PIXEL);
+            match in_pixel.get(&key) {
+                Some(i) => Some(*i),
+                None => {
+                    in_pixel.insert(key, features.len());
+                    None
+                }
+            }
         } else {
             None
         };
-        let mut properties = if low {
+        let numbered = low || small;
+        let mut properties = if numbered {
             // No IRI: the feature's number instead (#261), which
             // `/{ds}/tiles/iris/{collection}` turns back into it. Most of a generalised
             // tile's bytes were IRIs; RINF Atlas sends a number too.
@@ -5118,15 +5145,62 @@ fn encode_layer(
         }
         let feature = Feature {
             geometry,
-            id: low.then(|| feature_number(f.iri)),
+            id: numbered.then(|| feature_number(f.iri)),
             properties,
         };
         match replaces {
-            Some(i) => features[i] = feature,
-            None => features.push(feature),
+            Some(i) => {
+                features[i] = feature;
+                centres[i] = centre;
+            }
+            None => {
+                features.push(feature);
+                centres.push(centre);
+            }
         }
     }
+    let features = thinned(features, &centres, f64::from(extent) / 256.0);
     Ok(encode_tile(id, extent, &features))
+}
+
+/// The cell of side `side` tile units that `point` falls in.
+fn cell((x, y): (f64, f64), side: f64) -> (i64, i64) {
+    ((x / side).floor() as i64, (y / side).floor() as i64)
+}
+
+/// `features` thinned to at most [`MAX_FEATURES`] (#597): one per cell of `pixel` tile units by
+/// its box centre, the last there, then of two pixels, four, and so on until they fit; the
+/// order of those kept stays. Fewer are returned as they are.
+fn thinned(features: Vec<Feature>, centres: &[(f64, f64)], pixel: f64) -> Vec<Feature> {
+    if features.len() <= MAX_FEATURES {
+        return features;
+    }
+    let mut side = pixel;
+    let keep = loop {
+        let mut last: HashMap<(i64, i64), usize> = HashMap::new();
+        for (i, c) in centres.iter().enumerate() {
+            last.insert(cell(*c, side), i);
+        }
+        if last.len() <= MAX_FEATURES {
+            let mut keep: Vec<usize> = last.into_values().collect();
+            keep.sort_unstable();
+            break keep;
+        }
+        side *= 2.0;
+    };
+    let mut keep = keep.into_iter().peekable();
+    features
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            if keep.peek() == Some(&i) {
+                keep.next();
+                Some(f)
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// The features each collection draws in a tile, with the WKT each draws.
@@ -5217,12 +5291,15 @@ pub(crate) fn drawn_in_tile(
             limit + 1
         );
         let mut rows = 0;
-        crate::ogc::try_each_row(entry, &query, timeout, view, |row| {
+        let mut full = false;
+        let read = crate::ogc::try_each_row(entry, &query, timeout, view, |row| {
             #[cfg(test)]
             ROWS_READ.with(|n| n.set(n.get() + 1));
             rows += 1;
             if rows > limit {
-                return Err(too_many(&group[0].id, z, x, y));
+                // Enough to draw the layers thinned (#597): the rest is not read.
+                full = true;
+                return Err(HttpError(0, String::new()));
             }
             if kept >= taken.bytes + step {
                 taken.grow(budget, kept - taken.bytes, &group[0].id, z, x, y)?;
@@ -5256,7 +5333,11 @@ pub(crate) fn drawn_in_tile(
                 Some(_) => {}
             }
             Ok(())
-        })?;
+        });
+        match read {
+            Err(HttpError(0, _)) if full => {}
+            read => read?,
+        }
     }
     // A feature kept with a later alternative's geometry whose earlier alternative gives it one
     // outside the tile is not drawn here: it is drawn where that one is.
@@ -5510,6 +5591,35 @@ fn iris_of_numbers(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_layer_past_the_limit_keeps_one_feature_per_cell() {
+        // 300,000 points over a 512-unit square: 1.1 per unit.
+        let point = |i: usize| {
+            let (x, y) = ((i % 600) as f64 * 0.85, (i / 600) as f64 * 1.0);
+            Feature {
+                geometry: geo::Geometry::Point(geo::Point::new(x, y)),
+                id: Some(i as u64),
+                properties: Vec::new(),
+            }
+        };
+        let features: Vec<Feature> = (0..300_000).map(point).collect();
+        let centres: Vec<(f64, f64)> = (0..300_000)
+            .map(|i| ((i % 600) as f64 * 0.85, (i / 600) as f64))
+            .collect();
+        let kept = thinned(features, &centres, 1.0);
+        assert!(
+            kept.len() <= MAX_FEATURES && kept.len() > MAX_FEATURES / 4,
+            "{}",
+            kept.len()
+        );
+        // The order stays, and the last in each cell is the one kept.
+        let ids: Vec<u64> = kept.iter().map(|f| f.id.unwrap()).collect();
+        assert!(ids.windows(2).all(|w| w[0] < w[1]));
+        // Fewer than the limit come back as they are.
+        let few: Vec<Feature> = (0..10).map(point).collect();
+        assert_eq!(thinned(few, &centres[..10], 1.0).len(), 10);
+    }
+
     /// The tile at zoom `z` over the point `lon lat`.
     fn tile_of(z: u32, lon: f64, lat: f64) -> (u32, u32) {
         let n = f64::from(1u32 << z);
@@ -5556,7 +5666,8 @@ mod tests {
         server.spawn();
         let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
         warm(&state, &entry, Duration::from_secs(60)).unwrap();
-        let z = 10;
+        // A zoom that sends every feature with its IRI (#597).
+        let z = MERGE_BELOW;
         let tile = |lon: f64, lat: f64| -> Vec<u8> {
             let (x, y) = tile_of(z, lon, lat);
             let r = ureq::get(&format!("{base}/kg/tiles/Station/{z}/{x}/{y}.mvt"))
