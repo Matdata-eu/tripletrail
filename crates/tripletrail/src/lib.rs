@@ -13,6 +13,7 @@ pub mod canon;
 pub mod complexity;
 mod cosine_order;
 mod direct;
+mod graph_use;
 pub use cache::{CacheStatus, ResultCacheStats};
 pub use direct::IdSolutions;
 #[doc(hidden)]
@@ -2529,6 +2530,18 @@ impl Engine {
         use oxigraph::model::GraphName;
         if has_own_dataset(&query) {
             return query;
+        }
+        // The view below holds the caller's graphs for the default graph only: a `GRAPH`
+        // pattern would read the other named graphs of the store through it. The evaluator
+        // reads `GRAPH` within the caller's named graphs.
+        if dataset.is_some() {
+            let (spargebra::Query::Select { pattern, .. }
+            | spargebra::Query::Construct { pattern, .. }
+            | spargebra::Query::Describe { pattern, .. }
+            | spargebra::Query::Ask { pattern, .. }) = &query;
+            if graph_use::graph_use(pattern, "").graph {
+                return query;
+            }
         }
         let cancelled = || self.is_cancelled();
         let merge = |hidden: Option<Arc<tripletrail_store::RowFilter>>| match (hidden, rows) {
