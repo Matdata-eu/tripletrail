@@ -600,11 +600,59 @@ fn in_profiles(shapes: &Graph, shape: NamedOrBlankNodeRef<'_>, profiles: &[Named
         || tagged.any(|p| profiles.iter().any(|q| TermRef::from(q.as_ref()) == p))
 }
 
+/// Whether `node` is a plain SHACL constraint shape of a class (#658): it targets a class,
+/// and it and its property shapes say nothing but SHACL, RDF and RDFS, so it is not written
+/// for a reader (no `tts:` annotation, nor rinf-describe's or DASH's).
+fn is_plain_constraint(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> bool {
+    const PLAIN: [&str; 3] = [
+        SH,
+        "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+        "http://www.w3.org/2000/01/rdf-schema#",
+    ];
+    let plain = |s: NamedOrBlankNodeRef<'_>| {
+        shapes
+            .triples_for_subject(s)
+            .all(|t| PLAIN.iter().any(|ns| t.predicate.as_str().starts_with(ns)))
+    };
+    shapes
+        .object_for_subject_predicate(node, &sh("targetClass"))
+        .is_some()
+        && plain(node)
+        && shapes
+            .objects_for_subject_predicate(node, &sh("property"))
+            .filter_map(subject_of)
+            .all(plain)
+}
+
+/// What of a plain constraint shape's own description stays with it when its checks join
+/// another node shape: its targets, name, links to its property shapes and the like.
+const NOT_A_CHECK: [&str; 13] = [
+    "targetClass",
+    "targetNode",
+    "targetSubjectsOf",
+    "targetObjectsOf",
+    "target",
+    "property",
+    "name",
+    "description",
+    "order",
+    "group",
+    "deactivated",
+    "severity",
+    "message",
+];
+
 /// What `reader` reads of `shapes` with `profiles` active (all node shapes when none is):
 /// hidden and deactivated shapes left out, and for the readers other than validation the
 /// property shapes of the superclasses' node shapes added to each node shape (unless it has
 /// one for that path or of that key), as validation already applies those through their own
 /// targets.
+///
+/// For those readers too, a plain SHACL constraint shape (only SHACL, RDF and RDFS) of a class
+/// that has another node shape is not a class of its own: its property shapes and its
+/// node-level constraints join each other node shape of its classes, so a write to the class
+/// is checked against them and its records require what they require (#658). Validation
+/// applies it through its own target, as it is.
 pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -> Graph {
     let nodes = node_shapes(shapes);
     let property = sh("property");
@@ -619,6 +667,45 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
             visible(shapes, n.as_ref(), reader) && in_profiles(shapes, n.as_ref(), profiles)
         })
         .collect();
+    // The plain constraint shapes that join other node shapes (#658), by the node shape they
+    // join, and those that so are not node shapes of their own here.
+    let mut joining: HashMap<&NamedOrBlankNode, Vec<&NamedOrBlankNode>> = HashMap::new();
+    let mut joined: HashSet<&NamedOrBlankNode> = HashSet::new();
+    if reader.is_some_and(|r| r != Reader::Validation) {
+        let target = sh("targetClass");
+        let classes_of = |n: &NamedOrBlankNode| -> Vec<Term> {
+            shapes
+                .objects_for_subject_predicate(n, &target)
+                .map(TermRef::into_owned)
+                .collect()
+        };
+        let mut hosts: HashMap<Term, Vec<&NamedOrBlankNode>> = HashMap::new();
+        for node in &kept {
+            if !is_plain_constraint(shapes, node.as_ref()) {
+                for class in classes_of(node) {
+                    hosts.entry(class).or_default().push(node);
+                }
+            }
+        }
+        for node in &kept {
+            if !is_plain_constraint(shapes, node.as_ref()) {
+                continue;
+            }
+            let classes = classes_of(node);
+            if !classes.iter().all(|c| hosts.contains_key(c)) {
+                continue;
+            }
+            for class in &classes {
+                for host in &hosts[class] {
+                    let plain = joining.entry(*host).or_default();
+                    if !plain.contains(node) {
+                        plain.push(node);
+                    }
+                }
+            }
+            joined.insert(node);
+        }
+    }
     let properties_of = |node: NamedOrBlankNodeRef<'_>| -> Vec<NamedOrBlankNode> {
         shapes
             .objects_for_subject_predicate(node, &property)
@@ -673,7 +760,18 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
     let mut out = Graph::new();
     let mut copied = HashSet::new();
     for node in &kept {
+        if joined.contains(*node) {
+            continue;
+        }
+        let plain = joining.get(*node).cloned().unwrap_or_default();
         let mut own = properties_of(node.as_ref());
+        for p in &plain {
+            for property in properties_of(p.as_ref()) {
+                if !own.contains(&property) {
+                    own.push(property);
+                }
+            }
+        }
         if reader.is_some_and(|r| r != Reader::Validation) {
             let paths: HashSet<Term> = own.iter().filter_map(path_of).collect();
             let keys: HashSet<String> = own.iter().filter_map(key_of).collect();
@@ -712,6 +810,24 @@ pub fn project(shapes: &Graph, reader: Option<Reader>, profiles: &[NamedNode]) -
             &all_properties,
             &mut copied,
         );
+        // The node-level constraints of the plain shapes that join it (`sh:closed`,
+        // `sh:sparql`, `sh:or`…).
+        for p in &plain {
+            for t in shapes.triples_for_subject(p.as_ref()) {
+                let local = t.predicate.as_str().strip_prefix(SH);
+                if local.is_none_or(|l| NOT_A_CHECK.contains(&l)) {
+                    continue;
+                }
+                out.insert(&Triple::new(
+                    (*node).clone(),
+                    t.predicate.into_owned(),
+                    t.object.into_owned(),
+                ));
+                if let TermRef::BlankNode(b) = t.object {
+                    copy(shapes, &mut out, b.into(), &all_properties, &mut copied);
+                }
+            }
+        }
         for p in own {
             out.insert(&Triple::new((*node).clone(), property.clone(), p.clone()));
             copy(shapes, &mut out, p.as_ref(), &all_properties, &mut copied);

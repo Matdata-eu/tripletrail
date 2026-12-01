@@ -1255,3 +1255,87 @@ fn records_are_checked_dry_and_get_new_iris() {
     );
     assert_eq!(status, 400);
 }
+
+/// #658: a dataset's own plain SHACL constraint shape (no `tts:` annotation) of a class that
+/// has a shape adds its checks to that class: no second class, its key required, and a write
+/// that breaks it flagged.
+#[test]
+fn a_plain_constraint_shape_adds_to_its_class() {
+    let dir = tripletrail_testdir::tempdir("rest-plain-shape");
+    let engine = Engine::new_tripletrail();
+    let mut ttl = "@prefix ex: <http://example.com/> .\n\
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+        .to_owned();
+    for i in 0..12 {
+        ttl.push_str(&format!(
+            "ex:S{i} a ex:Section ; rdfs:label \"S{i}\" ; ex:electrified {} .\n",
+            i % 2 == 0
+        ));
+    }
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 8,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    // The guide's chapter 6 shape, as plain SHACL.
+    let shape = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+        @prefix ex: <http://example.com/> .\n\
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+        ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ;\n\
+          sh:property [ sh:path ex:electrified ; sh:datatype xsd:boolean ; sh:minCount 1 ] .\n";
+    let saved = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/rules.ttl"))
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .send_string(shape);
+    assert!(saved.is_ok(), "{saved:?}");
+
+    // One class, `Section`, whose `electrified` is required.
+    let (_, _, classes) = get(&format!("{base}/kg/search/classes"));
+    let ids: Vec<&str> = classes["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["Section"], "{classes}");
+    let required: Vec<&str> = classes["classes"][0]["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["required"] == true)
+        .map(|p| p["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(required, ["electrified"], "{classes}");
+    // The REST API and its OpenAPI.
+    let api = format!("{base}/kg/api/v1");
+    assert_eq!(get(&format!("{api}/section")).0, 404);
+    let (_, _, openapi) = get(&format!("{base}/kg/api/openapi.json"));
+    let paths: Vec<&String> = openapi["paths"].as_object().unwrap().keys().collect();
+    assert!(
+        paths.iter().all(|p| !p.starts_with("/v1/section")),
+        "{paths:?}"
+    );
+    assert!(paths.iter().any(|p| *p == "/v1/Section"), "{paths:?}");
+
+    // A dry run lists the violation; the write is written and flagged.
+    let s10 = format!("{api}/Section/http%3A%2F%2Fexample.com%2FS10");
+    let (status, flagged, dry) = write(
+        "PATCH",
+        &format!("{s10}?dry=true"),
+        &json!({ "electrified": null }),
+    );
+    assert_eq!((status, flagged), (200, None), "{dry}");
+    assert_eq!(dry["violations"][0]["key"], "electrified", "{dry}");
+    assert_eq!(dry["violations"][0]["constraint"], "sh:minCount", "{dry}");
+    let (status, flagged, written) = write("PATCH", &s10, &json!({ "electrified": null }));
+    assert_eq!(status, 200, "{written}");
+    assert_eq!(flagged.as_deref(), Some("1"), "{written}");
+}
