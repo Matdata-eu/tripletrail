@@ -5102,9 +5102,15 @@ pub(crate) fn drawn_in_tile(
         .is_none_or(|n| n.iter().sum::<u64>() <= CLASS_FIRST_BELOW);
     let class_first = only.is_empty() && sizes.is_some() && few;
     let intersects = format!("FILTER(<{GEOF}sfIntersects>(?w, \"{window}\"^^<{WKT}>))");
-    let rows = if values.is_empty() {
-        Vec::new()
-    } else {
+    // The WKT kept, taken from the budget as the rows are read (#633), in steps: a build past
+    // it stops reading at once.
+    let mut taken = budget.take(0, &group[0].id, z, x, y)?;
+    let step = TAKE_STEP.min(budget.limit / 8).max(1);
+    let mut kept: usize = 0;
+    // Per class, one geometry per feature: of the first alternative of the path with one, the
+    // most detailed, as the items do (#316).
+    let mut by_class: HashMap<NamedNode, (Vec<NamedNode>, Chosen)> = HashMap::new();
+    if !values.is_empty() {
         // Few instances: the classes first (#558). Else the features named or the window
         // first, so the spatial index picks the candidates, and the classes a check on each:
         // read first, RINF's 289,000 running tracks took 0.9 s of a z12 tile whose window
@@ -5127,53 +5133,47 @@ pub(crate) fn drawn_in_tile(
             "SELECT ?c ?f ?w ?r WHERE {{ {only}{pattern}{filter} }} LIMIT {}",
             limit + 1
         );
-        run(entry, &query, timeout, view)?
-    };
-    if rows.len() > limit {
-        return Err(too_many(&group[0].id, z, x, y));
-    }
-    // The WKT kept, taken from the budget as the rows are read (#633), in steps: a build past
-    // it stops reading at once.
-    let mut taken = budget.take(0, &group[0].id, z, x, y)?;
-    let step = TAKE_STEP.min(budget.limit / 8).max(1);
-    let mut kept: usize = 0;
-    // Per class, one geometry per feature: of the first alternative of the path with one, the
-    // most detailed, as the items do (#316).
-    let mut by_class: HashMap<NamedNode, (Vec<NamedNode>, Chosen)> = HashMap::new();
-    for row in rows {
-        #[cfg(test)]
-        ROWS_READ.with(|n| n.set(n.get() + 1));
-        if kept >= taken.bytes + step {
-            taken.grow(budget, kept - taken.bytes, &group[0].id, z, x, y)?;
-        }
-        let (Some(Term::NamedNode(c)), Some(Term::NamedNode(f)), Some(w @ Term::Literal(l))) =
-            (&row[0], &row[1], &row[2])
-        else {
-            continue;
-        };
-        let rank = match &row[3] {
-            Some(Term::Literal(r)) => r.value().parse().unwrap_or(0),
-            _ => 0,
-        };
-        let (order, chosen) = by_class.entry(c.clone()).or_default();
-        match chosen.get(f) {
-            None => {
-                order.push(f.clone());
-                kept += l.value().len();
-                chosen.insert(f.clone(), (rank, w.clone()));
+        let mut rows = 0;
+        crate::ogc::try_each_row(entry, &query, timeout, view, |row| {
+            #[cfg(test)]
+            ROWS_READ.with(|n| n.set(n.get() + 1));
+            rows += 1;
+            if rows > limit {
+                return Err(too_many(&group[0].id, z, x, y));
             }
-            Some((old_rank, Term::Literal(old))) => {
-                let (a, b) = (detail(l.value()), detail(old.value()));
-                if rank < *old_rank
-                    || (rank == *old_rank && (a > b || (a == b && l.value() < old.value())))
-                {
-                    // The kept WKT replaced: only the difference counts.
-                    kept = (kept + l.value().len()).saturating_sub(old.value().len());
+            if kept >= taken.bytes + step {
+                taken.grow(budget, kept - taken.bytes, &group[0].id, z, x, y)?;
+            }
+            let (Some(Term::NamedNode(c)), Some(Term::NamedNode(f)), Some(w @ Term::Literal(l))) =
+                (&row[0], &row[1], &row[2])
+            else {
+                return Ok(());
+            };
+            let rank = match &row[3] {
+                Some(Term::Literal(r)) => r.value().parse().unwrap_or(0),
+                _ => 0,
+            };
+            let (order, chosen) = by_class.entry(c.clone()).or_default();
+            match chosen.get(f) {
+                None => {
+                    order.push(f.clone());
+                    kept += l.value().len();
                     chosen.insert(f.clone(), (rank, w.clone()));
                 }
+                Some((old_rank, Term::Literal(old))) => {
+                    let (a, b) = (detail(l.value()), detail(old.value()));
+                    if rank < *old_rank
+                        || (rank == *old_rank && (a > b || (a == b && l.value() < old.value())))
+                    {
+                        // The kept WKT replaced: only the difference counts.
+                        kept = (kept + l.value().len()).saturating_sub(old.value().len());
+                        chosen.insert(f.clone(), (rank, w.clone()));
+                    }
+                }
+                Some(_) => {}
             }
-            Some(_) => {}
-        }
+            Ok(())
+        })?;
     }
     // A feature kept with a later alternative's geometry whose earlier alternative gives it one
     // outside the tile is not drawn here: it is drawn where that one is.

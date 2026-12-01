@@ -2224,6 +2224,21 @@ pub(crate) fn each_row(
     view: &View,
     mut each: impl FnMut(&[Option<Term>]),
 ) -> Result<(), HttpError> {
+    try_each_row(entry, query, timeout, view, |row| {
+        each(row);
+        Ok(())
+    })
+}
+
+/// Like [`each_row`], but `each` can stop the query with an error, which is the answer: a
+/// tile build past its memory budget stops reading rows at once (#633).
+pub(crate) fn try_each_row(
+    entry: &Entry,
+    query: &str,
+    timeout: Option<Duration>,
+    view: &View,
+    mut each: impl FnMut(&[Option<Term>]) -> Result<(), HttpError>,
+) -> Result<(), HttpError> {
     entry
         .stats
         .own_queries
@@ -2238,7 +2253,7 @@ pub(crate) fn each_row(
         let solution = solution.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
         row.clear();
         row.extend(variables.iter().map(|v| solution.get(v).cloned()));
-        each(&row);
+        each(&row)?;
     }
     Ok(())
 }
