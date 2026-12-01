@@ -169,8 +169,17 @@ const GEO_MAGIC3: &[u8; 8] = b"OXGSGEO3";
 /// Format 3 with short CRS tags (#456, see [`crate::geobin::CRS_TABLE`]): boxes for the
 /// geometries of the table's CRSs too, and the highest CRS tag of the records and boxes after
 /// the boxes' count. A build whose table is shorter leaves the file, as an older one leaves a
-/// newer format, and parses the geometries from their keys again.
+/// newer format, and parses the geometries from their keys again. After the CRS tags, the
+/// frame boxes (#522, see [`crate::geobin::frame_box`]): their ordinals (padded) and corners
+/// (4 x f32); the trailer ends with the transform stamp
+/// ([`tripletrail_geo::TRANSFORM_VERSION`]) and the frame boxes' count. A file of another
+/// stamp is read without its frame boxes and written again at the next checkpoint; one with
+/// the shorter trailer that main wrote before #522 is not read (the geometries are parsed
+/// from their keys again).
 const GEO_MAGIC4: &[u8; 8] = b"OXGSGEO4";
+/// The words at the end of a geometries file of format 4: count, records' length, boxes'
+/// count, highest CRS tag, transform stamp, frame boxes' count.
+const GEO4_TRAILER: usize = 6 * 8;
 /// Format 2 adds `square1` per group (#210); format 1 files are recomputed on first use.
 const STATS_MAGIC: &[u8; 8] = b"OXGSSTA2";
 const CHECKSUMS: &str = "checksums";
@@ -2630,10 +2639,14 @@ struct GeomBoxes {
     tags: Vec<u8>,
     /// The highest CRS tag of the records pushed, boxed or not.
     crs_tag: u8,
+    /// The frame boxes (#522): ordinals and corners.
+    frame_ordinals: Vec<u32>,
+    frames: Vec<[u32; 4]>,
 }
 
 impl GeomBoxes {
-    /// The box of ordinal `o`'s record, if [`crate::geobin::saved_box`] keeps one.
+    /// The box of ordinal `o`'s record, if [`crate::geobin::saved_box`] keeps one, and its
+    /// frame box, if [`crate::geobin::frame_box`] gives one.
     fn push(&mut self, o: u32, record: &[u8]) {
         self.crs_tag = self
             .crs_tag
@@ -2642,6 +2655,10 @@ impl GeomBoxes {
             self.ordinals.push(o);
             self.corners.push(corners);
             self.tags.push(tag);
+        }
+        if let Some(frame) = crate::geobin::frame_box(record) {
+            self.frame_ordinals.push(o);
+            self.frames.push(frame);
         }
     }
 }
@@ -2655,22 +2672,35 @@ struct BoxSpill {
     count: u64,
     /// The highest CRS tag of the records whose boxes were appended (see [`GeomBoxes`]).
     crs_tag: u8,
+    /// The frame boxes (#522), in a file of their own beside it.
+    frames_path: PathBuf,
+    frames: BufWriter<File>,
+    frame_count: u64,
 }
 
 /// The bytes of one box in a [`BoxSpill`]: ordinal, corners, tag.
 const SPILLED_BOX: usize = 4 + 32 + 1;
+/// The bytes of one frame box in a [`BoxSpill`]: ordinal, corners.
+const SPILLED_FRAME: usize = 4 + 16;
 
 impl BoxSpill {
     fn new(beside: &Path) -> io::Result<Self> {
-        let mut name = beside.as_os_str().to_owned();
-        name.push(".boxes");
-        let path = PathBuf::from(name);
+        let named = |ext: &str| {
+            let mut name = beside.as_os_str().to_owned();
+            name.push(ext);
+            PathBuf::from(name)
+        };
+        let (path, frames_path) = (named(".boxes"), named(".frames"));
         let w = BufWriter::new(File::create(&path)?);
+        let frames = BufWriter::new(File::create(&frames_path)?);
         Ok(Self {
             path,
             w,
             count: 0,
             crs_tag: 0,
+            frames_path,
+            frames,
+            frame_count: 0,
         })
     }
 
@@ -2684,30 +2714,64 @@ impl BoxSpill {
         }
         self.count += boxes.ordinals.len() as u64;
         self.crs_tag = self.crs_tag.max(boxes.crs_tag);
+        for (o, c) in boxes.frame_ordinals.iter().zip(&boxes.frames) {
+            self.frames.write_all(&o.to_le_bytes())?;
+            for x in c {
+                self.frames.write_all(&x.to_le_bytes())?;
+            }
+        }
+        self.frame_count += boxes.frame_ordinals.len() as u64;
+        Ok(())
+    }
+
+    /// Copies one field of every entry of the spill file `path` (`count` entries of
+    /// `entry_len` bytes) to `out`, in order: `bytes` bytes at `at` of each.
+    fn copy(
+        path: &Path,
+        count: u64,
+        entry_len: usize,
+        at: usize,
+        bytes: usize,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
+        use std::io::Read;
+        let mut r = io::BufReader::with_capacity(1 << 20, File::open(path)?);
+        let mut entry = vec![0u8; entry_len];
+        for _ in 0..count {
+            r.read_exact(&mut entry)?;
+            out.write_all(&entry[at..at + bytes])?;
+        }
         Ok(())
     }
 
     /// Copies one field of every box to `out`, in order: `bytes` bytes at `at` of each.
     fn copy_field(&self, at: usize, bytes: usize, out: &mut impl Write) -> io::Result<()> {
-        use std::io::Read;
-        let mut r = io::BufReader::with_capacity(1 << 20, File::open(&self.path)?);
-        let mut entry = [0u8; SPILLED_BOX];
-        for _ in 0..self.count {
-            r.read_exact(&mut entry)?;
-            out.write_all(&entry[at..at + bytes])?;
-        }
-        Ok(())
+        Self::copy(&self.path, self.count, SPILLED_BOX, at, bytes, out)
+    }
+
+    /// Copies one field of every frame box to `out`, as [`BoxSpill::copy_field`].
+    fn copy_frame_field(&self, at: usize, bytes: usize, out: &mut impl Write) -> io::Result<()> {
+        Self::copy(
+            &self.frames_path,
+            self.frame_count,
+            SPILLED_FRAME,
+            at,
+            bytes,
+            out,
+        )
     }
 }
 
 impl Drop for BoxSpill {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(&self.frames_path);
     }
 }
 
 /// Ends a geometries file of format 4 whose `len` bytes of records are written: the
-/// ordinals, the offsets, the boxes, the sizes and the highest CRS tag.
+/// ordinals, the offsets, the boxes, the frame boxes (#522), the sizes, the highest CRS tag,
+/// the transform stamp and the frame boxes' count.
 fn finish_geoms(
     mut w: Summing<BufWriter<File>>,
     ordinals: &[u32],
@@ -2728,8 +2792,14 @@ fn finish_geoms(
     boxes.copy_field(4, 32, &mut w)?;
     boxes.copy_field(36, 1, &mut w)?;
     w.write_all(&[0; 8][..pad(m)])?;
+    boxes.frames.flush()?;
+    let f = boxes.frame_count;
+    boxes.copy_frame_field(0, 4, &mut w)?;
+    w.write_all(&[0; 8][..pad(4 * f)])?;
+    boxes.copy_frame_field(4, 16, &mut w)?;
     let tag = u64::from(boxes.crs_tag);
-    write_u64s(&mut w, &[ordinals.len() as u64, len, m, tag])?;
+    let stamp = u64::from(tripletrail_geo::TRANSFORM_VERSION);
+    write_u64s(&mut w, &[ordinals.len() as u64, len, m, tag, stamp, f])?;
     finish(w)
 }
 
@@ -3395,7 +3465,7 @@ fn read_geometries(dir: &Path, keep_mapped: bool) -> (Option<Saved>, HashMap<Str
         }
         let magic = file.map.get(..8)?;
         let tail_len = if magic == GEO_MAGIC4.as_slice() {
-            32
+            GEO4_TRAILER
         } else if magic == GEO_MAGIC3.as_slice() {
             24
         } else if magic == GEO_MAGIC2.as_slice() {
@@ -3407,7 +3477,7 @@ fn read_geometries(dir: &Path, keep_mapped: bool) -> (Option<Saved>, HashMap<Str
         let word = |at: usize| u64::from_le_bytes(file.map[at..at + 8].try_into().unwrap());
         let (n, len) = (word(tail), word(tail + 8));
         // Records in CRSs of a longer table than this build's: parsed from their keys again.
-        if tail_len == 32 && word(tail + 24) > u64::from(crate::geobin::MAX_CRS_TAG) {
+        if tail_len == GEO4_TRAILER && word(tail + 24) > u64::from(crate::geobin::MAX_CRS_TAG) {
             return None;
         }
         let bytes: Buf<u8> = file.buf(8, len, keep_mapped).ok()?;
@@ -3427,17 +3497,35 @@ fn read_geometries(dir: &Path, keep_mapped: bool) -> (Option<Saved>, HashMap<Str
             at = (at + byte_len::<u8>(m, &path).ok()?).next_multiple_of(8);
             boxes = SavedBoxes::new(box_ordinals, corners, tags)?;
         }
+        // The frame boxes (#522), kept when the file's transform stamp is this build's: else
+        // computed again when asked for, and the file written again at the next checkpoint.
+        let mut frames = crate::geobin::SavedFrames::default();
+        let mut current = true;
+        if tail_len == GEO4_TRAILER {
+            let f = word(tail + 40);
+            let frame_ordinals: Buf<u32> = file.buf(at, f, keep_mapped).ok()?;
+            at = (at + byte_len::<u32>(f, &path).ok()?).next_multiple_of(8);
+            let corners: Buf<[u32; 4]> = file.buf(at, f, keep_mapped).ok()?;
+            at += byte_len::<[u32; 4]>(f, &path).ok()?;
+            if word(tail + 32) == u64::from(tripletrail_geo::TRANSFORM_VERSION) {
+                frames = crate::geobin::SavedFrames::new(frame_ordinals, corners)?;
+            } else {
+                current = false;
+            }
+        }
         if at != tail {
             return None;
         }
-        let part = SavedPart::new(ordinals, offsets, bytes)?.with_boxes(boxes);
+        let part = SavedPart::new(ordinals, offsets, bytes)?
+            .with_boxes(boxes)
+            .with_frames(frames);
         // Before #524, EPSG:4258 records were saved as EPSG:4326 ones.
-        let part = if tail_len < 32 {
+        let part = if tail_len < GEO4_TRAILER {
             part.written_before_etrs89()
         } else {
             part
         };
-        Some((part, true))
+        Some((part, current))
     };
     let mut parts = Vec::new();
     let mut linkable = HashMap::new();
@@ -3964,11 +4052,12 @@ mod tests {
         let file = fs::read(&path).unwrap();
         assert_eq!(&file[..8], GEO_MAGIC4);
         let word = |at: usize| u64::from_le_bytes(file[at..at + 8].try_into().unwrap()) as usize;
-        let (n, len) = (word(file.len() - 32), word(file.len() - 24));
+        let t = file.len() - GEO4_TRAILER;
+        let (n, len) = (word(t), word(t + 8));
         let end = (8 + len).next_multiple_of(8) + (4 * n).next_multiple_of(8) + 8 * (n + 1);
         let mut old = GEO_MAGIC2.to_vec();
         old.extend_from_slice(&file[8..end]);
-        old.extend_from_slice(&file[file.len() - 32..file.len() - 16]);
+        old.extend_from_slice(&file[t..t + 16]);
         fs::write(&path, &old).unwrap();
         let sums = fs::read_to_string(cp.join(CHECKSUMS)).unwrap();
         let sums: String = sums
@@ -4003,6 +4092,177 @@ mod tests {
             );
         }
         drop(store);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #522: a geometries file saves the box of every projected geometry with a transform to
+    /// CRS84 in the lon/lat index frame, short ones too, with the transform stamp; a file of
+    /// another stamp is read without them and written again, and one main wrote before #522
+    /// (the shorter trailer) is not read.
+    #[test]
+    fn geometries_files_save_frame_boxes_of_projected_geometries() {
+        use oxigraph::model::{GraphNameRef, Literal, NamedNodeRef, QuadRef};
+        use tripletrail_geo::Crs;
+        let dir = tripletrail_testdir::tempdir("geo-frames");
+        let wkt = |text: &str| {
+            Literal::new_typed_literal(
+                text,
+                NamedNodeRef::new_unchecked("http://www.opengis.net/ont/geosparql#wktLiteral"),
+            )
+        };
+        let epsg = "http://www.opengis.net/def/crs/EPSG/0/";
+        let literals = [
+            // Belgian Lambert 72: a point (a short record) and a polygon.
+            wkt(&format!("<{epsg}31370> POINT(150000 170000)")),
+            wkt(&format!(
+                "<{epsg}31370> POLYGON((140000 160000, 160000 160000, 160000 180000, 140000 160000))"
+            )),
+            // UTM 31N, a line along a parallel: its middle bulges north of its ends.
+            wkt(&format!(
+                "<{epsg}32631> LINESTRING(200000 5600000, 800000 5600000)"
+            )),
+            // An EPSG code outside the table (NZTM), transformed through the registry.
+            wkt(&format!("<{epsg}2193> POINT(1570000 5180000)")),
+            // No frame box: wider than 180 degrees, a vertex that does not transform, a CRS
+            // without a transform, and CRS84 (its own box is its frame box).
+            wkt(&format!("<{epsg}3857> LINESTRING(-19000000 0, 19000000 0)")),
+            wkt(&format!("<{epsg}3035> POINT(100000000 100000000)")),
+            wkt("<http://example.com/crs/local> POINT(1 2)"),
+            wkt("POLYGON((3 50, 4 50, 4 51.5, 3 51, 3 50))"),
+        ];
+        let framed = [true, true, true, true, false, false, false, false];
+        let store = crate::Store::open(&dir).unwrap();
+        let insert = |store: &crate::Store, i: usize, l: &Literal| {
+            store
+                .insert(QuadRef::new(
+                    NamedNodeRef::new_unchecked(&format!("http://example.com/g{i}")),
+                    NamedNodeRef::new_unchecked("http://www.opengis.net/ont/geosparql#asWKT"),
+                    l,
+                    GraphNameRef::DefaultGraph,
+                ))
+                .unwrap();
+        };
+        for (i, l) in literals.iter().enumerate() {
+            insert(&store, i, l);
+        }
+        store.checkpoint().unwrap();
+        let ids: Vec<TermId> = literals
+            .iter()
+            .map(|l| store.term_id(l.as_ref().into()).unwrap())
+            .collect();
+        // The geometries in CRS84, densified as the frame box is, for the checks below.
+        let expected: Vec<Option<[f32; 4]>> = literals
+            .iter()
+            .map(|l| {
+                let g = store.geometry(l.as_ref().into()).unwrap();
+                if g.crs == Crs::Crs84 {
+                    let r = geo::BoundingRect::bounding_rect(&g.geometry).unwrap();
+                    return Some(crate::geobin::outward([
+                        r.min().x,
+                        r.min().y,
+                        r.max().x,
+                        r.max().y,
+                    ]));
+                }
+                tripletrail_geo::frame_box(&g.geometry, &g.crs).map(crate::geobin::outward)
+            })
+            .collect();
+        for (i, &id) in ids.iter().enumerate() {
+            assert_eq!(store.geometry_frame_box(id), expected[i], "geometry {i}");
+            assert_eq!(expected[i].is_some(), framed[i] || i == 7, "geometry {i}");
+            if let Some(b) = expected[i]
+                && framed[i]
+            {
+                // Holds the transformed vertices, padded.
+                let g = store.snapshot().geometry_transient(id).unwrap();
+                let moved = tripletrail_geo::transform(&g.geometry, &g.crs, &Crs::Crs84).unwrap();
+                let r = geo::BoundingRect::bounding_rect(&moved).unwrap();
+                assert!(
+                    f64::from(b[0]) < r.min().x && f64::from(b[1]) < r.min().y,
+                    "{i}"
+                );
+                assert!(
+                    f64::from(b[2]) > r.max().x && f64::from(b[3]) > r.max().y,
+                    "{i}"
+                );
+            }
+        }
+        // The UTM line's box holds its middle, north of its ends (at 50.48 degrees).
+        let b = expected[2].unwrap();
+        assert!(f64::from(b[3]) > 50.55 && f64::from(b[1]) < 50.48, "{b:?}");
+        drop(store);
+        let cp = current_checkpoint(&dir).unwrap();
+        let saved = read_geometries(&cp, false).0.unwrap();
+        for (i, id) in ids.iter().enumerate() {
+            let o = id.payload() as u32;
+            let want = if framed[i] { expected[i] } else { None };
+            assert_eq!(saved.frame_box(o), want, "geometry {i}");
+        }
+        let path = cp.join("geoms.bin");
+        let file = fs::read(&path).unwrap();
+        let t = file.len() - GEO4_TRAILER;
+        let word = |at: usize| u64::from_le_bytes(file[at..at + 8].try_into().unwrap());
+        assert_eq!(word(t + 32), u64::from(tripletrail_geo::TRANSFORM_VERSION));
+        assert_eq!(word(t + 40), 4, "four frame boxes");
+        let rewrite = |bytes: &[u8]| {
+            fs::write(&path, bytes).unwrap();
+            let sums = fs::read_to_string(cp.join(CHECKSUMS)).unwrap();
+            let sums: String = sums
+                .lines()
+                .map(|line| match line.split(' ').next() {
+                    Some("geoms.bin") => {
+                        format!("geoms.bin {} {:08x}\n", bytes.len(), crc32fast::hash(bytes))
+                    }
+                    _ => format!("{line}\n"),
+                })
+                .collect();
+            fs::write(cp.join(CHECKSUMS), sums).unwrap();
+        };
+        // As main wrote it before #522: no frame boxes, and a trailer of four words. Not
+        // read: the geometries are parsed from their keys again.
+        let m = word(t + 16) as usize;
+        let f = word(t + 40) as usize;
+        let frames_at = t - (4 * f).next_multiple_of(8) - 16 * f;
+        let mut old = file[..frames_at].to_vec();
+        old.extend_from_slice(&file[t..t + 32]);
+        assert!(m > 0 && frames_at < t);
+        rewrite(&old);
+        let (saved, linkable) = read_geometries(&cp, false);
+        assert!(saved.is_none_or(
+            |s| ids.iter().all(|id| s.record(id.payload() as u32).is_none()
+                && s.frame_box(id.payload() as u32).is_none())
+        ));
+        assert!(!linkable.contains_key("geoms.bin"));
+        let store = crate::Store::open(&dir).unwrap();
+        for (i, &id) in ids.iter().enumerate() {
+            assert_eq!(store.geometry_frame_box(id), expected[i], "geometry {i}");
+        }
+        drop(store);
+        // Another transform stamp: read without its frame boxes (computed when asked for),
+        // and written again at the next checkpoint.
+        let mut other = file.clone();
+        other[t + 32..t + 40].copy_from_slice(&999u64.to_le_bytes());
+        rewrite(&other);
+        let (saved, linkable) = read_geometries(&cp, false);
+        let saved = saved.unwrap();
+        assert!(!linkable.contains_key("geoms.bin"));
+        for (i, id) in ids.iter().enumerate() {
+            let o = id.payload() as u32;
+            assert_eq!(saved.frame_box(o), None, "geometry {i}");
+        }
+        let store = crate::Store::open(&dir).unwrap();
+        for (i, &id) in ids.iter().enumerate() {
+            assert_eq!(store.geometry_frame_box(id), expected[i], "geometry {i}");
+        }
+        insert(&store, 99, &wkt("POINT(5 51)"));
+        store.checkpoint().unwrap();
+        drop(store);
+        let cp = current_checkpoint(&dir).unwrap();
+        let saved = read_geometries(&cp, false).0.unwrap();
+        for (i, id) in ids.iter().enumerate() {
+            let want = if framed[i] { expected[i] } else { None };
+            assert_eq!(saved.frame_box(id.payload() as u32), want, "geometry {i}");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 

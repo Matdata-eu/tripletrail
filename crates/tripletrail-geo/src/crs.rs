@@ -308,6 +308,124 @@ fn oxiri_like(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
+/// The version of the transformations to CRS84 (#522, decision record 0011): a store saves it
+/// with the boxes it derives in the lon/lat index frame ([`frame_box`]), and recomputes those
+/// of another version. Bump it by hand with any change that can move a transformed coordinate:
+/// a `proj4rs` or `crs-definitions` update, [`crate::national`], the projections computed here,
+/// or the densification of [`frame_box`]. The test `the_transform_version_is_pinned` hashes
+/// the definitions and fails until it is bumped.
+pub const TRANSFORM_VERSION: u32 = 1;
+
+/// The longest edge [`frame_box`] transforms without densifying it, in metres.
+const FRAME_EDGE: f64 = 1000.0;
+
+/// The padding of a [`frame_box`], in degrees.
+const FRAME_PAD: f64 = 1e-6;
+
+/// The box (`[min lon, min lat, max lon, max lat]`, degrees) in the lon/lat index frame of
+/// `g` in the projected CRS `from` (#522, decision record 0011): its vertices, with every edge
+/// densified to at most a kilometre in the CRS's unit (10 m past 80 degrees of latitude),
+/// transformed to CRS84, padded by 1e-6 degree (and 1e-4 more on a pole's side past 80) (within the globe). `None` for a geographic CRS (whose own box is its frame
+/// box), a CRS without a transform or unit here, an empty geometry, a vertex that does not
+/// transform (or lands off the globe), or a box wider than 180 degrees.
+pub fn frame_box(g: &Geometry<f64>, from: &Crs) -> Option<[f64; 4]> {
+    let p = projection(from)?;
+    if p == Projection::Geographic {
+        return None;
+    }
+    let step = FRAME_EDGE / metres_per_unit(from)?;
+    let mut b = sampled(g, p, step)?;
+    let mut pole = 0.0;
+    // Near a pole a parallel curves fast: the latitude of an edge strays from its samples by
+    // up to half a step on the pole's side (25 m for a kilometre 5 km from the pole). There
+    // the edges are sampled every 10 m, and the pole's side padded by the most that can
+    // still stray (5 m, where an edge passes the pole).
+    if b[1] < -POLAR || b[3] > POLAR {
+        b = sampled(g, p, step / 100.0)?;
+        pole = FRAME_POLE_PAD;
+    }
+    let ok = b[0] <= b[2] && b[1] <= b[3] && b[2] - b[0] <= 180.0;
+    ok.then(|| {
+        let south = if b[1] < -POLAR { pole } else { 0.0 };
+        let north = if b[3] > POLAR { pole } else { 0.0 };
+        [
+            (b[0] - FRAME_PAD).max(-180.0),
+            (b[1] - FRAME_PAD - south).max(-90.0),
+            (b[2] + FRAME_PAD).min(180.0),
+            (b[3] + FRAME_PAD + north).min(90.0),
+        ]
+    })
+}
+
+/// The latitude past which [`frame_box`] samples edges finer.
+const POLAR: f64 = 80.0;
+
+/// The extra padding of a [`frame_box`] on a pole's side, in degrees: half of its 10 m step
+/// there, rounded up.
+const FRAME_POLE_PAD: f64 = 1e-4;
+
+/// The box of `g`'s vertices in projection `p` and of the points every `step` (in its unit)
+/// along its edges, transformed to CRS84 and unpadded; `None` when one does not transform or
+/// lands off the globe, or `g` is empty.
+fn sampled(g: &Geometry<f64>, p: Projection, step: f64) -> Option<[f64; 4]> {
+    use geo::CoordsIter;
+    let mut b = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut add = |c: Coord<f64>| -> bool {
+        let r = inverse(p, c);
+        // NaN where the transform fails; a longitude or latitude off the globe is no place
+        // either.
+        if !(r.x.abs() <= 180.0 && r.y.abs() <= 90.0) {
+            return false;
+        }
+        b = [b[0].min(r.x), b[1].min(r.y), b[2].max(r.x), b[3].max(r.y)];
+        true
+    };
+    for c in g.coords_iter() {
+        if !add(c) {
+            return None;
+        }
+    }
+    let mut ok = true;
+    each_line(g, &mut |line| {
+        let (d, s) = (line.delta(), line.start);
+        let n = ((d.x.hypot(d.y) / step).ceil() as usize).min(1 << 24);
+        for i in 1..n {
+            let t = i as f64 / n as f64;
+            ok = ok
+                && add(Coord {
+                    x: s.x + d.x * t,
+                    y: s.y + d.y * t,
+                });
+        }
+    });
+    (ok && b[0] <= b[2]).then_some(b)
+}
+
+/// Calls `f` with every edge of `g`: of its lines, rings and parts.
+fn each_line(g: &Geometry<f64>, f: &mut impl FnMut(geo::Line<f64>)) {
+    let rings = |p: &geo::Polygon<f64>, f: &mut dyn FnMut(geo::Line<f64>)| {
+        for r in std::iter::once(p.exterior()).chain(p.interiors()) {
+            r.lines().for_each(&mut *f);
+        }
+    };
+    match g {
+        Geometry::Point(_) | Geometry::MultiPoint(_) => {}
+        Geometry::Line(l) => f(*l),
+        Geometry::LineString(l) => l.lines().for_each(f),
+        Geometry::MultiLineString(m) => m.0.iter().flat_map(|l| l.lines()).for_each(f),
+        Geometry::Polygon(p) => rings(p, f),
+        Geometry::MultiPolygon(m) => m.0.iter().for_each(|p| rings(p, f)),
+        Geometry::Rect(r) => rings(&r.to_polygon(), f),
+        Geometry::Triangle(t) => rings(&t.to_polygon(), f),
+        Geometry::GeometryCollection(c) => c.0.iter().for_each(|g| each_line(g, f)),
+    }
+}
+
 /// Converts a geometry between two supported CRSs. Geographic coordinates are (lon, lat).
 pub fn transform(g: &Geometry<f64>, from: &Crs, to: &Crs) -> Option<Geometry<f64>> {
     let (p, q) = (projection(from)?, projection(to)?);
@@ -1126,5 +1244,130 @@ mod tests {
         // Longitude/latitude of another datum: its axis order is not in the registry's
         // definition.
         assert!(transform(&g, &Crs::Crs84, &epsg(4269)).is_none());
+    }
+
+    /// The hash of what the transformations to CRS84 read (#522): the national CRSs, the
+    /// registry's definitions and the shifts added to them. A change fails here until
+    /// [`TRANSFORM_VERSION`] is bumped and the pair below updated (frame boxes saved by a
+    /// store are then recomputed).
+    #[test]
+    fn the_transform_version_is_pinned() {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |bytes: &[u8]| {
+            for &b in bytes.iter().chain([0xff].iter()) {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for n in crate::national::NATIONAL {
+            eat(&n.code.to_le_bytes());
+            eat(n.proj4.as_bytes());
+        }
+        for code in 1..=u32::from(u16::MAX) {
+            if let Some(def) = crs_definitions::from_code(code as u16) {
+                eat(&code.to_le_bytes());
+                eat(def.proj4.as_bytes());
+            }
+        }
+        eat(NAD27.as_bytes());
+        for code in REGISTRY_SKIP {
+            eat(&code.to_le_bytes());
+        }
+        eat(&FRAME_EDGE.to_le_bytes());
+        eat(&FRAME_PAD.to_le_bytes());
+        eat(&POLAR.to_le_bytes());
+        eat(&FRAME_POLE_PAD.to_le_bytes());
+        assert_eq!(
+            (TRANSFORM_VERSION, format!("{h:016x}")),
+            (1, "0055c45ba5fcfcac".to_owned()),
+            "the transformations changed: bump TRANSFORM_VERSION and pin the new hash"
+        );
+    }
+
+    /// #522: a projected geometry's box in the lon/lat frame holds its transformed vertices
+    /// and the points of its edges in between; none for a geographic CRS, a vertex that does
+    /// not transform or a box wider than 180 degrees.
+    #[test]
+    fn frame_boxes() {
+        use geo::{line_string, polygon};
+        let epsg = |code: u32| Crs::Other(format!("{EPSG}{code}"));
+        // A Lambert 72 square around Brussels.
+        let square: Geometry<f64> = polygon![
+            (x: 140_000.0, y: 160_000.0), (x: 160_000.0, y: 160_000.0),
+            (x: 160_000.0, y: 180_000.0), (x: 140_000.0, y: 180_000.0),
+        ]
+        .into();
+        let b = frame_box(&square, &epsg(31370)).unwrap();
+        let moved = transform(&square, &epsg(31370), &Crs::Crs84).unwrap();
+        let r = geo::BoundingRect::bounding_rect(&moved).unwrap();
+        assert!(b[0] < r.min().x && b[1] < r.min().y && b[2] > r.max().x && b[3] > r.max().y);
+        assert!(
+            b[0] > r.min().x - 0.01 && b[3] < r.max().y + 0.01,
+            "{b:?} {r:?}"
+        );
+        // A UTM 31N line along a parallel bulges north between its ends: the densified edge
+        // holds the bulge.
+        let line: Geometry<f64> =
+            line_string![(x: 200_000.0, y: 5_600_000.0), (x: 800_000.0, y: 5_600_000.0)].into();
+        let b = frame_box(&line, &epsg(32631)).unwrap();
+        let ends = transform(&line, &epsg(32631), &Crs::Crs84).unwrap();
+        let r = geo::BoundingRect::bounding_rect(&ends).unwrap();
+        let middle = transform(
+            &geo::Point::new(500_000.0, 5_600_000.0).into(),
+            &epsg(32631),
+            &Crs::Crs84,
+        )
+        .unwrap();
+        let Geometry::Point(m) = middle else { panic!() };
+        assert!(m.y() > r.max().y + 0.01, "the middle is north of the ends");
+        assert!(b[3] >= m.y(), "{b:?} {m:?}");
+        // Near a pole, against the edge sampled every centimetre: a kilometre 10 km from
+        // the south pole (polar stereographic), and 5 km from the north pole (UPS North).
+        for (code, a, z) in [
+            (3031, (10_000.0, -500.0), (10_000.0, 500.0)),
+            (
+                32661,
+                (2_005_000.0, 1_999_500.0),
+                (2_005_000.0, 2_000_500.0),
+            ),
+            (3995, (20_000.0, -400.0), (20_000.0, 400.0)),
+        ] {
+            let edge: Geometry<f64> = geo::Line::new(a, z).into();
+            let b = frame_box(&edge, &epsg(code)).unwrap();
+            let fine: Geometry<f64> = geo::MultiPoint::from(
+                (0..=100_000)
+                    .map(|i| {
+                        let t = f64::from(i) / 100_000.0;
+                        (a.0 + (z.0 - a.0) * t, a.1 + (z.1 - a.1) * t)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .into();
+            let moved = transform(&fine, &epsg(code), &Crs::Crs84).unwrap();
+            let r = geo::BoundingRect::bounding_rect(&moved).unwrap();
+            assert!(
+                b[0] <= r.min().x && b[1] <= r.min().y && b[2] >= r.max().x && b[3] >= r.max().y,
+                "EPSG:{code}: {b:?} {r:?}"
+            );
+        }
+        // Geographic: none.
+        assert_eq!(frame_box(&square, &Crs::Crs84), None);
+        assert_eq!(frame_box(&square, &Crs::Epsg4326), None);
+        // A vertex that does not transform.
+        let far: Geometry<f64> = geo::Point::new(1e8, 1e8).into();
+        assert_eq!(frame_box(&far, &epsg(3035)), None);
+        // One whose longitude leaves the globe (Web Mercator far east of the antimeridian).
+        assert_eq!(frame_box(&far, &epsg(3857)), None);
+        // Web Mercator across the whole world: wider than 180 degrees.
+        let world: Geometry<f64> =
+            line_string![(x: -19_000_000.0, y: 0.0), (x: 19_000_000.0, y: 0.0)].into();
+        assert_eq!(frame_box(&world, &epsg(3857)), None);
+        // An empty geometry, and a CRS without a transform.
+        let empty: Geometry<f64> = geo::MultiPoint::<f64>(vec![]).into();
+        assert_eq!(frame_box(&empty, &epsg(31370)), None);
+        assert_eq!(
+            frame_box(&square, &Crs::Other("http://example.com/crs".into())),
+            None
+        );
     }
 }

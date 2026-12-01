@@ -4158,9 +4158,11 @@ fn geometries_in_national_crss_keep_short_crs_tags() {
         // table, the file is left out and the geometries are parsed from their text again.
         let geoms = std::fs::read(cp.join("geoms.bin")).unwrap();
         assert_eq!(&geoms[..8], b"OXGSGEO4");
-        let tag = u64::from_le_bytes(geoms[geoms.len() - 8..].try_into().unwrap());
+        // The trailer ends with the tag, the transform stamp and the frame boxes' count (#522).
+        let tag_at = geoms.len() - 24;
+        let tag = u64::from_le_bytes(geoms[tag_at..tag_at + 8].try_into().unwrap());
         assert_eq!(tag, 10, "ETRS89 / UTM 32N, the highest of the table's used");
-        patch("geoms.bin", usize::MAX, 99);
+        patch("geoms.bin", tag_at, 99);
         check(&Store::open(&dir).unwrap());
         let dict = std::fs::read(cp.join("dict.bin")).unwrap();
         if !render_wkt {
