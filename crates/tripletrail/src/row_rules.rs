@@ -11,9 +11,10 @@
 
 use crate::{Engine, Error, RowFilter};
 use oxigraph::model::{Graph, GraphName, NamedNode, Term, TermRef};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tripletrail_geo::sync::LockUnpoisoned;
 use tripletrail_store::{Dataset, Snapshot};
 
@@ -252,12 +253,61 @@ pub(crate) struct Cache {
     /// The filters of the last earlier generation that had any: brought up to date from the
     /// writes since ([`RowCompiler::compile_incremental`]) rather than compiled anew.
     previous: Option<(u64, HashMap<CacheKey, Arc<RowFilter>>)>,
+    /// The computes running, by generation and key: a request that needs the same filter
+    /// waits for it rather than computing it again (enterprise #110).
+    flights: HashMap<(u64, CacheKey), Arc<Flight>>,
+    /// The newest filter of each key with the view it was judged on: a read under the rules
+    /// is answered from it while the filter of a newer generation is computed.
+    ready: HashMap<CacheKey, Ready>,
+    /// The rules to compute in the background, and the keys queued or being computed.
+    queue: VecDeque<RowRules>,
+    queued: HashSet<CacheKey>,
+    /// A background compute runs.
+    worker: bool,
 }
 
 type CacheKey = (u64, Vec<RowRule>, Option<String>, Option<Vec<GraphName>>);
 
 /// Filters kept per generation, at most.
 const CACHED: usize = 256;
+
+/// How long a filter no read asked for is kept, and brought up to date after writes.
+const READY_IDLE: Duration = Duration::from_secs(600);
+
+/// A compute of a filter that other requests may wait for: its filter once done, `None` when
+/// it failed (each waiter then computes for itself).
+#[derive(Default)]
+struct Flight {
+    done: Mutex<Option<Option<Arc<RowFilter>>>>,
+    finished: Condvar,
+}
+
+struct Ready {
+    /// The view the filter was judged on, as [`Snapshot::again`] gives it.
+    view: Snapshot,
+    filter: Arc<RowFilter>,
+    rules: RowRules,
+    /// When a read last took it.
+    read: Instant,
+}
+
+/// Ends a compute of a [`Flight`] however it stops, a panic included: the waiters wake.
+struct Landing<'a> {
+    cache: &'a Mutex<Cache>,
+    key: Option<(u64, CacheKey)>,
+    flight: Arc<Flight>,
+    filter: Option<Arc<RowFilter>>,
+}
+
+impl Drop for Landing<'_> {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            self.cache.lock_unpoisoned().flights.remove(&key);
+        }
+        *self.flight.done.lock_unpoisoned() = Some(self.filter.take());
+        self.flight.finished.notify_all();
+    }
+}
 
 impl Engine {
     /// Compiles row rules (#202) to a [`RowFilter`] over the store as it is now.
@@ -329,21 +379,133 @@ impl Engine {
         Ok(out)
     }
 
-    /// A view of the store as it is now without what `rules` hide, for the readers that read
-    /// the store directly rather than through a query (describe, Linked Data, …): the filter
-    /// is judged on the quads of this same view.
+    /// A view of the store without what `rules` hide, for the readers that read the store
+    /// directly rather than through a query (describe, Linked Data, …): the filter is judged
+    /// on the quads of this same view, which may be those of an earlier generation while the
+    /// filter of the current one is computed (see [`Engine::row_read`]).
     pub fn row_view(&self, rules: &RowRules) -> Result<Snapshot, Error> {
+        let (view, filter) = self.row_read(rules)?;
+        Ok(view.with_rows(Some(filter)))
+    }
+
+    /// The view a read under `rules` reads, and the filter judged on it (enterprise #110): the
+    /// store as it is now when its filter is ready; while a write's recompute runs, the view
+    /// of the newest generation whose filter is ready, so that a read never waits for a compute
+    /// it can do without, nor sees what its rules hide. The compute then runs once, in the
+    /// background. Without a filter of any generation, the filter is computed now, once for
+    /// every request that needs it at the same time.
+    pub fn row_read(&self, rules: &RowRules) -> Result<(Snapshot, Arc<RowFilter>), Error> {
         let Dataset::TripleTrail(store) = self.store() else {
             return Err(need_tripletrail());
         };
         let snapshot = store.snapshot();
+        let generation = snapshot.generation().unwrap_or_default();
+        let key = rules.key();
+        {
+            let mut cache = self.spatial.row_filters.lock_unpoisoned();
+            if cache.generation == generation
+                && let Some(filter) = cache.filters.get(&key).cloned()
+            {
+                if let Some(ready) = cache.ready.get_mut(&key) {
+                    ready.read = Instant::now();
+                }
+                return Ok((snapshot, filter));
+            }
+            if let Some(ready) = cache.ready.get_mut(&key) {
+                ready.read = Instant::now();
+                let out = (ready.view.again(), Arc::clone(&ready.filter));
+                if out.0.generation() < Some(generation) {
+                    self.queue_row_rules(&mut cache, rules.clone());
+                }
+                return Ok(out);
+            }
+        }
         let filter = self.row_filter_for(&snapshot, rules)?;
-        Ok(snapshot.with_rows(Some(filter)))
+        Ok((snapshot, filter))
+    }
+
+    /// Starts the compute of the filter of `rules` over the store as it is now, in the
+    /// background (enterprise #110): a server does so for the rules it expects once it read
+    /// its policies, so that the first read under them does not compute them itself.
+    pub fn warm_row_rules(&self, rules: RowRules) {
+        if !row_policies_available() || rules.rules.is_empty() {
+            return;
+        }
+        let mut cache = self.spatial.row_filters.lock_unpoisoned();
+        self.queue_row_rules(&mut cache, rules);
+    }
+
+    /// After a write: the filters reads asked for lately are computed again in the background,
+    /// for the new generation.
+    pub(crate) fn rows_written(&self) {
+        let mut cache = self.spatial.row_filters.lock_unpoisoned();
+        if cache.ready.is_empty() {
+            return;
+        }
+        cache.ready.retain(|_, r| r.read.elapsed() < READY_IDLE);
+        let stale: Vec<RowRules> = cache.ready.values().map(|r| r.rules.clone()).collect();
+        for rules in stale {
+            self.queue_row_rules(&mut cache, rules);
+        }
+    }
+
+    fn queue_row_rules(&self, cache: &mut Cache, rules: RowRules) {
+        if !cache.queued.insert(rules.key()) {
+            return;
+        }
+        cache.queue.push_back(rules);
+        if cache.worker {
+            return;
+        }
+        // Not stopped by the request that asked for it: other requests wait for it too.
+        let engine = Self {
+            cancellation: None,
+            ..self.clone()
+        };
+        let spawned = std::thread::Builder::new()
+            .name("row-rules".to_owned())
+            .spawn(move || engine.compute_queued());
+        cache.worker = spawned.is_ok();
+        if !cache.worker {
+            cache.queue.clear();
+            cache.queued.clear();
+        }
+    }
+
+    /// Computes the queued rules one after the other, each over the store as it is when its
+    /// turn comes.
+    fn compute_queued(&self) {
+        let Dataset::TripleTrail(store) = self.store() else {
+            return;
+        };
+        loop {
+            let rules = {
+                let mut cache = self.spatial.row_filters.lock_unpoisoned();
+                let Some(rules) = cache.queue.pop_front() else {
+                    cache.worker = false;
+                    return;
+                };
+                rules
+            };
+            let snapshot = store.snapshot();
+            let computed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.row_filter_for(&snapshot, &rules)
+            }));
+            if let Ok(Err(e)) | Err(e) = computed.map_err(|_| Error::Request("panicked".into())) {
+                eprintln!("tripletrail: the row rules could not be computed: {e}");
+            }
+            self.spatial
+                .row_filters
+                .lock_unpoisoned()
+                .queued
+                .remove(&rules.key());
+        }
     }
 
     /// The filter of `rules` over the quads of `snapshot`: the one compiled before for the same
-    /// generation of the store, or compiled now (and kept). The filter and the query that uses
-    /// it must read the same snapshot, or a write between them would be shown unjudged.
+    /// generation of the store, or compiled now (and kept), once for every request that needs
+    /// it at the same time. The filter and the query that uses it must read the same snapshot,
+    /// or a write between them would be shown unjudged.
     pub fn row_filter_for(
         &self,
         snapshot: &Snapshot,
@@ -355,26 +517,111 @@ impl Engine {
             return Ok(Arc::new(filter));
         };
         let key = rules.key();
-        let base = {
-            let cache = self.spatial.row_filters.lock_unpoisoned();
-            if cache.generation == generation
-                && let Some(filter) = cache.filters.get(&key)
-            {
-                return Ok(Arc::clone(filter));
-            }
-            // The filter of an earlier generation, to bring up to date.
-            let earlier = |g: u64, filters: &HashMap<CacheKey, Arc<RowFilter>>| {
-                (g < generation)
-                    .then(|| filters.get(&key).map(|f| (g, Arc::clone(f))))
-                    .flatten()
-            };
-            earlier(cache.generation, &cache.filters).or_else(|| {
+        loop {
+            let (base, flight) = {
+                let mut cache = self.spatial.row_filters.lock_unpoisoned();
+                if cache.generation == generation
+                    && let Some(filter) = cache.filters.get(&key)
+                {
+                    return Ok(Arc::clone(filter));
+                }
+                if let Some(flight) = cache.flights.get(&(generation, key.clone())).cloned() {
+                    drop(cache);
+                    // Another request computes it: its filter, or a compute of our own if it
+                    // failed (it may have been cancelled).
+                    match self.wait_for(&flight)? {
+                        Some(filter) => return Ok(filter),
+                        None => continue,
+                    }
+                }
+                let flight = Arc::new(Flight::default());
                 cache
-                    .previous
-                    .as_ref()
-                    .and_then(|(g, filters)| earlier(*g, filters))
-            })
-        };
+                    .flights
+                    .insert((generation, key.clone()), Arc::clone(&flight));
+                (earlier_filter(&cache, &key, generation), flight)
+            };
+            let mut landing = Landing {
+                cache: &self.spatial.row_filters,
+                key: Some((generation, key.clone())),
+                flight,
+                filter: None,
+            };
+            let filter = Arc::new(self.compute_filter(snapshot, rules, generation, base)?);
+            let mut cache = self.spatial.row_filters.lock_unpoisoned();
+            // Only a newer generation replaces what is kept: a query on an older snapshot does
+            // not throw away the filters of the current one.
+            if generation > cache.generation || cache.filters.is_empty() {
+                if !cache.filters.is_empty() {
+                    let filters = std::mem::take(&mut cache.filters);
+                    cache.previous = Some((cache.generation, filters));
+                }
+                cache.generation = generation;
+            }
+            if cache.generation == generation {
+                if cache.filters.len() >= CACHED {
+                    cache.filters.clear();
+                }
+                cache.filters.insert(key.clone(), Arc::clone(&filter));
+            }
+            let newer = cache
+                .ready
+                .get(&key)
+                .is_none_or(|r| r.view.generation() < Some(generation));
+            if newer {
+                if cache.ready.len() >= CACHED && !cache.ready.contains_key(&key) {
+                    cache.ready.retain(|_, r| r.read.elapsed() < READY_IDLE);
+                    if let Some(oldest) = cache
+                        .ready
+                        .iter()
+                        .min_by_key(|(_, r)| r.read)
+                        .map(|(k, _)| k.clone())
+                        .filter(|_| cache.ready.len() >= CACHED)
+                    {
+                        cache.ready.remove(&oldest);
+                    }
+                }
+                let read = cache.ready.get(&key).map_or_else(Instant::now, |r| r.read);
+                cache.ready.insert(
+                    key.clone(),
+                    Ready {
+                        view: snapshot.again(),
+                        filter: Arc::clone(&filter),
+                        rules: rules.clone(),
+                        read,
+                    },
+                );
+            }
+            drop(cache);
+            landing.filter = Some(Arc::clone(&filter));
+            return Ok(filter);
+        }
+    }
+
+    /// Waits for another request's compute; `None` when it failed.
+    fn wait_for(&self, flight: &Flight) -> Result<Option<Arc<RowFilter>>, Error> {
+        let mut done = flight.done.lock_unpoisoned();
+        loop {
+            if let Some(filter) = &*done {
+                return Ok(filter.clone());
+            }
+            self.check_cancelled()?;
+            done = flight
+                .finished
+                .wait_timeout(done, Duration::from_millis(50))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// Compiles the filter of `rules` over `snapshot`, from `base` (the filter of an earlier
+    /// generation) where the writes since allow.
+    fn compute_filter(
+        &self,
+        snapshot: &Snapshot,
+        rules: &RowRules,
+        generation: u64,
+        base: Option<(u64, Arc<RowFilter>)>,
+    ) -> Result<RowFilter, Error> {
         let cancelled = || self.is_cancelled();
         let incremental = match (&base, self.store()) {
             (Some((from, before)), Dataset::TripleTrail(store)) => {
@@ -407,25 +654,30 @@ impl Engine {
             None => compiler()?.compile(snapshot, rules, &cancelled)?,
         };
         hide_triple_terms(snapshot, rules, &mut filter);
-        let filter = Arc::new(filter);
-        let mut cache = self.spatial.row_filters.lock_unpoisoned();
-        // Only a newer generation replaces what is kept: a query on an older snapshot does
-        // not throw away the filters of the current one.
-        if generation > cache.generation || cache.filters.is_empty() {
-            if !cache.filters.is_empty() {
-                let filters = std::mem::take(&mut cache.filters);
-                cache.previous = Some((cache.generation, filters));
-            }
-            cache.generation = generation;
-        }
-        if cache.generation == generation {
-            if cache.filters.len() >= CACHED {
-                cache.filters.clear();
-            }
-            cache.filters.insert(key, Arc::clone(&filter));
-        }
         Ok(filter)
     }
+}
+
+/// The filter of `key` of the newest generation before `generation` that the cache holds, to
+/// bring up to date.
+fn earlier_filter(cache: &Cache, key: &CacheKey, generation: u64) -> Option<(u64, Arc<RowFilter>)> {
+    let earlier = |g: u64, filters: &HashMap<CacheKey, Arc<RowFilter>>| {
+        (g < generation)
+            .then(|| filters.get(key).map(|f| (g, Arc::clone(f))))
+            .flatten()
+    };
+    earlier(cache.generation, &cache.filters)
+        .or_else(|| {
+            cache
+                .previous
+                .as_ref()
+                .and_then(|(g, filters)| earlier(*g, filters))
+        })
+        .or_else(|| {
+            let ready = cache.ready.get(key)?;
+            let g = ready.view.generation()?;
+            (g < generation).then(|| (g, Arc::clone(&ready.filter)))
+        })
 }
 
 /// Hides the RDF 1.2 triple terms whose triple `filter` hides (enterprise #9): a reader of

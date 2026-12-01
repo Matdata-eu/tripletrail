@@ -1961,15 +1961,10 @@ impl Engine {
         calls_functions: bool,
     ) -> Result<(QueryResults<'static>, CacheStatus), Error> {
         if let Some(rules) = options.row_rules.take() {
-            let Dataset::TripleTrail(store) = &self.store else {
-                return Err(Error::Request(
-                    "Row-level access rules need the tripletrail store".to_owned(),
-                ));
-            };
             // Even when the rules hide nothing now, the query reads the snapshot they were
-            // judged on.
-            let snapshot = store.snapshot();
-            let rows = self.row_filter_for(&snapshot, &rules)?;
+            // judged on: an earlier generation's while the filter of the current one is
+            // computed (enterprise #110).
+            let (snapshot, rows) = self.row_read(&rules)?;
             return Ok((
                 self.run_query_rows(query, options, rows, Some(snapshot))?,
                 CacheStatus::Bypass,
@@ -3674,6 +3669,10 @@ impl Engine {
         match result {
             Ok(changes) => {
                 self.refresh_changes(&changes);
+                // The writer reads its write: the filter of its rules is ready for the new
+                // generation when the write returns (other callers' are computed in the
+                // background meanwhile, enterprise #110). A failure here is the next read's.
+                let _ = self.row_filter_for(&store.snapshot(), rules);
                 Ok(())
             }
             Err(tripletrail_store::UpdateError::Forbidden(m)) => Err(Error::Forbidden(m)),
@@ -3941,6 +3940,9 @@ impl Engine {
             _ => u64::MAX,
         };
         at.store(next, Ordering::SeqCst);
+        drop(_index);
+        // The hidden sets reads asked for lately, for the new generation (enterprise #110).
+        self.rows_written();
     }
 
     /// See [`Engine::refresh`].

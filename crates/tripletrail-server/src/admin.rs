@@ -162,6 +162,9 @@ pub(crate) struct Entry {
     pub(crate) gate: crate::limits::Gate,
     /// What the map, its tiles and the OGC API keep of the dataset (#584), dropped with it.
     pub(crate) map: crate::map_state::MapState,
+    /// The [`crate::auth::Auth::loads`] whose shared row rules were computed for the dataset
+    /// (enterprise #110).
+    pub(crate) rules_warmed: std::sync::atomic::AtomicU64,
 }
 
 impl Entry {
@@ -171,6 +174,7 @@ impl Entry {
         Self {
             id,
             map: crate::map_state::MapState::default(),
+            rules_warmed: std::sync::atomic::AtomicU64::new(0),
             name,
             engine,
             location,
@@ -1326,15 +1330,14 @@ fn add_dataset(state: &State, params: &Params) -> Result<Reply, HttpError> {
             format!("A dataset or alias {name} exists already"),
         ));
     }
-    registry.datasets.insert(
+    let entry = Arc::new(Entry::new(
         name.clone(),
-        Arc::new(Entry::new(
-            name.clone(),
-            state.prepare(&name, engine),
-            location,
-            mode,
-        )),
-    );
+        state.prepare(&name, engine),
+        location,
+        mode,
+    ));
+    crate::warm_row_rules(state, &entry);
+    registry.datasets.insert(name.clone(), entry);
     created.dir = None;
     let v = describe(&registry, &name, false);
     Ok(json_reply(200, &v.unwrap_or(Value::Null)))
