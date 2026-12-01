@@ -10,7 +10,7 @@ use tripletrail_store::{Dataset, DatasetError, TermId};
 
 mod mapped;
 mod saved;
-pub use saved::{KEY_FILE as SAVED_KEY_FILE, file_of as saved_file_of};
+pub use saved::{KEY_FILE as SAVED_KEY_FILE, SavedIndex, file_of as saved_file_of};
 mod tree;
 use tree::Tree;
 
@@ -106,10 +106,11 @@ const CACHE_CHUNK: usize = 1024;
 /// geometry has) and what has been read for them.
 #[derive(Clone, Default)]
 struct Slots {
-    /// Term ids, as `u64`; on the heap, or mapped from `spatial-*.idx` (#491).
-    ids: mapped::Mapped<u64>,
+    /// Term ids, as `u64`; on the heap, or mapped from `spatial-*.idx` (#491) with those
+    /// added since on the heap (#702).
+    ids: mapped::Appended<u64>,
     /// The source CRS of each slot's geometry, by tag (see [`SpatialIndex::crss`]).
-    tags: mapped::Mapped<u8>,
+    tags: mapped::Appended<u8>,
     cache: Vec<OnceLock<Box<[Cached]>>>,
     /// Roughly the heap bytes of the literals read into `cache` (#225).
     literal_bytes: Bytes,
@@ -140,10 +141,8 @@ impl Slots {
             reason = "slots are 32 bits, as the store's term ids: a store holds fewer geometries"
         )]
         let slot = u32::try_from(self.ids.len()).expect("fewer than 2^32 geometries");
-        self.ids
-            .to_mut()
-            .push(id.unwrap_or(TermId::DEFAULT_GRAPH).0);
-        self.tags.to_mut().push(tag);
+        self.ids.push(id.unwrap_or(TermId::DEFAULT_GRAPH).0);
+        self.tags.push(tag);
         let chunks = self.ids.len().div_ceil(CACHE_CHUNK);
         self.cache.resize_with(chunks, OnceLock::new);
         if let Some((literal, geom)) = known {
@@ -303,6 +302,8 @@ pub struct SpatialIndex {
     /// The geometries that recent tests against a constant passed, dropped by
     /// [`SpatialIndex::apply`]: see [`SpatialIndex::tested`].
     tested: Tested,
+    /// The saved files the index was opened from (#702), for the engine's next save.
+    opened: Option<saved::SavedIndex>,
 }
 
 /// Results of [`SpatialIndex::tested`]: the slots of the passing entries by the test's key,
@@ -606,6 +607,7 @@ impl SpatialIndex {
             },
             histograms: OnceLock::new(),
             tested: Tested::default(),
+            opened: None,
         })
     }
 
@@ -652,6 +654,7 @@ impl SpatialIndex {
             store: self.store.clone(),
             histograms: OnceLock::new(),
             tested: Tested::default(),
+            opened: None,
         }
     }
 

@@ -50,6 +50,16 @@ pub(crate) struct Tree {
     added: RTree<Entry>,
     /// Slots of packed entries removed since the packing.
     removed: HashSet<u32>,
+    /// Which packing `entries` and `levels` are, unique in the process (0: none, an empty
+    /// tree): a save writes only the changes since a file holding the same packing (#702).
+    packing: u64,
+}
+
+/// The next [`Tree::packing`].
+static PACKINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_packing() -> u64 {
+    PACKINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 fn centre(e: &Entry) -> [f32; 2] {
@@ -105,6 +115,7 @@ impl Tree {
             levels,
             added: RTree::new(),
             removed: HashSet::new(),
+            packing: next_packing(),
         }
     }
 
@@ -129,12 +140,32 @@ impl Tree {
             levels,
             added: RTree::new(),
             removed: HashSet::new(),
+            packing: next_packing(),
         })
     }
 
     /// The packed entries and node boxes, to save (#491).
     pub(crate) fn packed_parts(&self) -> (&[Entry], &[Mapped<NodeBox>]) {
         (&self.entries, &self.levels)
+    }
+
+    /// Which packing the tree's packed part is (see [`Tree::packing`]); 0 for none.
+    pub(crate) fn packing(&self) -> u64 {
+        self.packing
+    }
+
+    /// The changes since the packing: the entries inserted, and the slots of packed entries
+    /// removed (#702).
+    pub(crate) fn patches(&self) -> (impl Iterator<Item = &Entry>, &HashSet<u32>) {
+        (self.added.iter(), &self.removed)
+    }
+
+    /// The tree with these changes on top of its packing, as a saved delta holds them (#702):
+    /// not packed again, whatever their number.
+    pub(crate) fn with_patches(mut self, added: Vec<Entry>, removed: HashSet<u32>) -> Self {
+        self.added = RTree::bulk_load(added);
+        self.removed = removed;
+        self
     }
 
     /// Whether entries were inserted or removed since the packing.

@@ -431,10 +431,22 @@ about none) are read back from the dictionary at open.
   nothing when a refresh came out of order or a bulk load dropped the index. The index is then
   written on a thread of its own, after the lock is released, so the checkpoint does not wait
   for it. When no write changed the index since the last save, the checkpoint's `spatial.key`
-  names the same file and nothing else is written; otherwise a new file is written and the
-  store's older ones are removed (a mapped one stays readable until it is unmapped). An index
-  built on a store whose log is empty is saved at once. A tree with patches is packed again for
-  the file; the index in memory keeps its patches. A server that stops waits for the save of its
+  names the same files and nothing else is written. An index built on a store whose log is
+  empty is saved at once.
+- **Deltas (#702).** The full file holds each tree as it is packed in memory. The changes
+  since the packing (entries added, packed entries removed, and slots added since the file)
+  go to a delta file beside it, `spatial-<generation>-<timeline>.<n>.dlt`, named by the full
+  file's origin and a number. Each delta holds every change since its full file, so a store
+  opens with one full file and at most one delta. While every tree keeps the packing the full
+  file holds, a checkpoint after geometry writes writes only a new delta: about the size of
+  the changes since the full file, at most an eighth of the entries, never the whole index. A
+  tree packs itself again once its changes pass an eighth of its entries (at least 1,024); the
+  next save then writes a full file and removes the store's older files (a mapped one stays
+  readable until it is unmapped). An index built rather than opened is written in full at its
+  first save, and deltas follow. The delta is written to a `.tmp` file, synced and renamed,
+  then the key naming it, and only then are the older deltas of the same full file removed: a
+  crash at any point leaves a key whose files are whole, or a key naming a delta that is gone,
+  which builds the index again. A server that stops waits for the save of its
   last checkpoint (`Engine::wait_for_saved_index`), and so does a deleted dataset before its
   files go. The save holds the store until the file is written, so the directory stays locked
   and a second open never finds a save half done (#707). When the last clone of an engine is
@@ -447,14 +459,23 @@ about none) are read back from the dictionary at open.
   holds the file's origin (the checkpoint it was written for) and the checkpoint's key
   (generation and timeline) with a CRC-32; the index file's header holds its origin, a hash of
   the indexed predicates and the transform stamp, and a CRC-32 of the whole file closes it.
-  Anything else, a damaged or cut-short file too, and the index is built as before. A write
-  after the open patches the mapped index: the parts it changes are copied onto the heap first.
+  `spatial.key` also names the delta, if any, which is checked the same way and must belong
+  to that full file. Anything else, a damaged or cut-short file too, and the index is built as
+  before. The delta's changes are read onto the heap, as a write's patches are, and counted
+  in the index's memory (`/$/stats`, `--memory-limit`). A write after the open patches the
+  mapped index: the slots it adds go on the heap after the mapped ones, and the trees it
+  changes keep their changes beside the mapped entries.
 - **Format.** `OXGSSPX1`, then the header above, the counts, the trees by CRS (the lon/lat frame
   first), each its entries (20 bytes: the box in `f32` and the slot) and its levels (16 bytes a
   node), the slots' term ids (8 bytes) and tags (1 byte), the CRS IRIs of the frame tree's tags
   and their counts, and the term ids of the literals left out; each part starts on an 8-byte
-  boundary, little-endian. A cache like `dict.idx`: a build that does not know the file leaves
-  it, and older releases never read it. See [store formats](store-formats.md).
+  boundary, little-endian. A delta is `OXGSSPD1`, then its header (the full file's origin, the
+  checkpoint it was written for, its number, the slot counts, the counts left out), the slots
+  added since the full file, the literals left out and the frame tree's CRSs and counts in
+  full, then each tree's removed slots (4 bytes each) and added entries (20 bytes each), and a
+  CRC-32. Caches like `dict.idx`: a build that does not know the files leaves them, and older
+  releases never read them (a release that reads only `OXGSSPK1` builds the index). See
+  [store formats](store-formats.md).
 - **Measured.** 3M synthetic features (2.1M CRS84 points, 600k small CRS84 polygons, 300k
   Lambert 72 points), release build, two runs each: the index file takes 90 MB; the server's
   index is ready 1.0 s after start instead of 4.5 s; its anonymous memory after the first window
@@ -463,7 +484,10 @@ about none) are read back from the dictionary at open.
   130 to 153 ms instead of 136 to 160 ms, and 10-nearest queries 5.8 to 6.2 ms instead of 6.0 to
   6.4 ms. A checkpoint of 1M points takes the same 57 to 80 ms with a saved index as without
   one (release build, 6 checkpoints each, two runs); the save after it takes 60 to 332 ms on its
-  own thread when a geometry was written, and 1 to 2 ms (the key file) when none was.
+  own thread when a geometry was written, and 1 to 2 ms (the key file) when none was. With
+  deltas (#702), a checkpoint after one point written on 1M points writes a delta of 208 to
+  400 bytes in 4 to 8 ms instead of the 30 MB file in 341 to 403 ms (release build, 8
+  checkpoints, two runs); the checkpoint itself takes the same 53 to 73 ms.
 - **Not yet.** A store opened read-only builds the index as before, and Oxigraph's store has no
   checkpoint to save it with.
 
