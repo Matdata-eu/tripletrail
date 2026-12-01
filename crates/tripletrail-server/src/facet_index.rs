@@ -62,6 +62,9 @@ pub(crate) struct Index {
     ties: HashMap<u32, Vec<Arc<Geom>>>,
     /// Where the boxes are, made on the first tile that asks (#557).
     grid: std::sync::OnceLock<Grid>,
+    /// Whether `boxes` is None because their query ran out of time, not because a geometry
+    /// is outside CRS84: the index is then worth making again with more time (#643).
+    boxes_cut: bool,
 }
 
 /// The features whose boxes meet each cell of [`CELL`] degrees, by position, and those
@@ -467,6 +470,13 @@ impl Index {
         self.boxes.is_some()
     }
 
+    /// Whether it lacks the boxes because their query ran out of time (#643): made again
+    /// with more time, its collection's tiles are drawn from it rather than read with a query
+    /// each.
+    pub(crate) fn boxes_cut(&self) -> bool {
+        self.boxes.is_none() && self.boxes_cut
+    }
+
     /// The geometry the feature at `position` draws in a tile whose window (CRS84) is
     /// `window` (#599): of its geometries on the alternative it is drawn from, the first (most
     /// detailed) that meets the window, as the tile's query chose it among the rows in the
@@ -658,7 +668,7 @@ pub(crate) fn make(
             Err(e) => return Err(e),
         }
     }
-    let (boxes, shapes, drawn, ties) = match timeout() {
+    let read = match timeout() {
         Some(t) => read_boxes(
             entry,
             &members,
@@ -668,8 +678,11 @@ pub(crate) fn make(
             view,
             &mut features,
         )?,
-        None => (None, HashMap::new(), Vec::new(), HashMap::new()),
+        None => None,
     };
+    let boxes_cut = read.is_none();
+    let (boxes, shapes, drawn, ties) =
+        read.unwrap_or_else(|| (None, HashMap::new(), Vec::new(), HashMap::new()));
     let n = features.names.len();
     let columns = pairs_of
         .into_iter()
@@ -687,6 +700,7 @@ pub(crate) fn make(
         drawn,
         ties,
         grid: Default::default(),
+        boxes_cut,
     })
 }
 
@@ -936,7 +950,8 @@ pub(crate) fn update(
                 return Ok(None);
             };
             match read_boxes(entry, &members, &only, &geometry, t, view, &mut features)? {
-                (Some(boxes), shapes, drawn, ties) => {
+                None => return Ok(None),
+                Some((Some(boxes), shapes, drawn, ties)) => {
                     new_boxes.extend(
                         boxes
                             .iter()
@@ -952,7 +967,7 @@ pub(crate) fn update(
                     );
                     new_ties.extend(ties);
                 }
-                (None, ..) => boxes_usable = false,
+                Some((None, ..)) => boxes_usable = false,
             }
         }
     }
@@ -967,15 +982,17 @@ pub(crate) fn update(
             Err(e) => return Err(e),
         }
     }
-    let (whole_boxes, whole_shapes, whole_drawn, whole_ties) =
-        if boxes_partial || before.boxes.is_none() {
-            (None, HashMap::new(), Vec::new(), HashMap::new())
-        } else {
-            match timeout() {
-                Some(t) => read_boxes(entry, &members, "", &geometry, t, view, &mut features)?,
-                None => return Ok(None),
-            }
-        };
+    let whole = if boxes_partial || before.boxes.is_none() {
+        Some((None, HashMap::new(), Vec::new(), HashMap::new()))
+    } else {
+        match timeout() {
+            Some(t) => read_boxes(entry, &members, "", &geometry, t, view, &mut features)?,
+            None => None,
+        }
+    };
+    let Some((whole_boxes, whole_shapes, whole_drawn, whole_ties)) = whole else {
+        return Ok(None);
+    };
     let n = features.names.len();
     let replaced: HashSet<u32> = affected
         .iter()
@@ -1056,6 +1073,7 @@ pub(crate) fn update(
         drawn,
         ties,
         grid: Default::default(),
+        boxes_cut: before.boxes_cut,
     }))
 }
 
@@ -1221,7 +1239,7 @@ impl Features {
 }
 
 /// The box of each feature's geometries, by position, or None when one is in a space other
-/// than CRS84's, or its query fails (the window's facets are then filtered in SPARQL); the
+/// than CRS84's (the window's facets are then filtered in SPARQL); the
 /// geometries of the features other than those of one point; and the geometry a tile draws of
 /// each, by position (empty with no boxes). A geometry several features share (a section's
 /// line, for its tracks) is kept once.
@@ -1239,6 +1257,7 @@ type Best = (
     Vec<((usize, usize), Term, Arc<Geom>)>,
 );
 
+/// [`Boxes`] of the features of `members`, or None when their query ran out of `timeout`.
 fn read_boxes(
     entry: &Entry,
     members: &str,
@@ -1247,7 +1266,7 @@ fn read_boxes(
     timeout: Duration,
     view: &View,
     features: &mut Features,
-) -> Result<Boxes, HttpError> {
+) -> Result<Option<Boxes>, HttpError> {
     // With the rank of the way and alternative of each geometry, as the tiles read them, so
     // that the one they draw is known (#598). The same geometries as without.
     let query = format!(
@@ -1340,10 +1359,11 @@ fn read_boxes(
                 }
             }
             ties.shrink_to_fit();
-            Ok((Some(boxes), shapes, drawn, ties))
+            Ok(Some((Some(boxes), shapes, drawn, ties)))
         }
-        Ok(()) => Ok((None, HashMap::new(), Vec::new(), HashMap::new())),
-        Err(e) if e.1 == crate::TIMED_OUT => Ok((None, HashMap::new(), Vec::new(), HashMap::new())),
+        Ok(()) => Ok(Some((None, HashMap::new(), Vec::new(), HashMap::new()))),
+        // Out of time: None, so that the index is made again with more (#643).
+        Err(e) if e.1 == crate::TIMED_OUT => Ok(None),
         Err(e) => Err(e),
     }
 }
