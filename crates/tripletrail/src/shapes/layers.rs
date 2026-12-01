@@ -1035,7 +1035,7 @@ pub fn inline_select(pattern: &str, f: &str, v: &str) -> Result<String, String> 
                 out.push('<');
                 if iri {
                     for _ in 0..=rest.chars().count() {
-                        out.push(chars.next().expect("counted"));
+                        out.extend(chars.next());
                     }
                     last = Some('>');
                     continue;

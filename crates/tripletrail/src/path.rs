@@ -552,12 +552,11 @@ impl ServiceHandler for PathService {
         });
         for start in &starts {
             let before = found.paths.len();
-            match &mut back {
-                Some(back) => {
-                    let end = ends.iter().next().expect("one end");
+            match (&mut back, ends.iter().next()) {
+                (Some(back), Some(end)) => {
                     self.meet(start, end, &search, &mut edges, back, &mut found)?;
                 }
-                None => self.search(start, &ends, &search, &mut edges, &mut found)?,
+                _ => self.search(start, &ends, &search, &mut edges, &mut found)?,
             }
             if backwards {
                 for p in &mut found.paths[before..] {

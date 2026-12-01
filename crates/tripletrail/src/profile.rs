@@ -556,14 +556,17 @@ impl Profiler<'_> {
                 if lookup {
                     c.lookups += 1;
                     let types = self.types_of(o)?;
-                    let c = props.get_mut(p).expect("inserted above");
-                    for t in types {
-                        *c.classes.entry(t).or_default() += 1;
+                    if let Some(c) = props.get_mut(p) {
+                        for t in types {
+                            *c.classes.entry(t).or_default() += 1;
+                        }
                     }
                 }
             }
             for (p, n) in per_instance {
-                let c = props.get_mut(p).expect("counted above");
+                let Some(c) = props.get_mut(p) else {
+                    continue;
+                };
                 c.instances += 1;
                 c.max = c.max.max(n);
                 c.min = Some(c.min.map_or(n, |m| m.min(n)));

@@ -274,7 +274,9 @@ fn extract(patterns: Vec<TriplePattern>) -> (Vec<TriplePattern>, Vec<Call>) {
         let NamedNodePattern::NamedNode(p) = &t.predicate else {
             continue;
         };
-        let kind = kind(p.as_str()).unwrap();
+        let Some(kind) = kind(p.as_str()) else {
+            continue;
+        };
         // Only the object of these takes an argument list.
         let takes_list = matches!(
             kind,
@@ -1076,6 +1078,7 @@ fn spatial(f: Spatial, c: &Call) -> Option<GraphPattern> {
                 })
                 .collect();
             let name = format!("{GEOF}sfIntersects");
+            #[allow(clippy::unwrap_used, reason = "cardinal_boxes gives one box or two")]
             let test = move |w: Expression| {
                 boxes
                     .iter()
