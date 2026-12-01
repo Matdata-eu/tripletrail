@@ -11,7 +11,7 @@
 
 use crate::{Engine, Error, RowFilter};
 use oxigraph::model::{Graph, GraphName, NamedNode, Term, TermRef};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -259,9 +259,10 @@ pub(crate) struct Cache {
     /// The newest filter of each key with the view it was judged on: a read under the rules
     /// is answered from it while the filter of a newer generation is computed.
     ready: HashMap<CacheKey, Ready>,
-    /// The rules to compute in the background, and the keys queued or being computed.
+    /// The rules to compute in the background, and the keys queued or being computed:
+    /// `true` once asked for again while being computed.
     queue: VecDeque<RowRules>,
-    queued: HashSet<CacheKey>,
+    queued: HashMap<CacheKey, bool>,
     /// A background compute runs.
     worker: bool,
 }
@@ -501,9 +502,16 @@ impl Engine {
     }
 
     fn queue_row_rules(&self, cache: &mut Cache, rules: RowRules) {
-        if !cache.queued.insert(rules.key()) {
+        let key = rules.key();
+        if let Some(again) = cache.queued.get_mut(&key) {
+            // Waiting: it will read the store as it is then. Being computed: perhaps on data
+            // older than the caller's, so once more after.
+            if !cache.queue.iter().any(|r| r.key() == key) {
+                *again = true;
+            }
             return;
         }
+        cache.queued.insert(key, false);
         cache.queue.push_back(rules);
         if cache.worker {
             return;
@@ -545,11 +553,16 @@ impl Engine {
             if let Ok(Err(e)) | Err(e) = computed.map_err(|_| Error::Request("panicked".into())) {
                 eprintln!("tripletrail: the row rules could not be computed: {e}");
             }
-            self.spatial
-                .row_filters
-                .lock_unpoisoned()
-                .queued
-                .remove(&rules.key());
+            let mut cache = self.spatial.row_filters.lock_unpoisoned();
+            let key = rules.key();
+            let again = cache.queued.get(&key) == Some(&true)
+                && snapshot.generation() < Some(store.generation());
+            if again {
+                cache.queued.insert(key, false);
+                cache.queue.push_back(rules);
+            } else {
+                cache.queued.remove(&key);
+            }
         }
     }
 
