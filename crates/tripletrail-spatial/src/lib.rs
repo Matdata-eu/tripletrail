@@ -6,6 +6,7 @@
 //! `geof:distance(?wkt, ...) < 500`, ...) and adds a `VALUES ?wkt { ... }` with the geometries
 //! that pass the test, found through the index. The FILTER stays in place, so results are the
 //! same as without the rewrite; the evaluator just no longer calls the function on every row.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod cost;
 mod index;

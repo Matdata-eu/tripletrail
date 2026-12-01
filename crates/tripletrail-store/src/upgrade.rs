@@ -252,10 +252,11 @@ pub(crate) fn upgrade_with(
         ));
     }
     for from in format..target {
-        let step = steps
-            .iter()
-            .find(|s| s.from == from)
-            .expect("checked by info_with");
+        let Some(step) = steps.iter().find(|s| s.from == from) else {
+            return Err(StoreError::Unsupported(format!(
+                "no upgrade from store format {from}"
+            )));
+        };
         progress(&format!(
             "store format {from} to {}: {}",
             from + 1,

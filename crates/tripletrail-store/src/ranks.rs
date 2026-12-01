@@ -71,6 +71,10 @@ impl StringRanks {
                 by_kind[s].push(o);
             }
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "only terms with a text key were kept above"
+        )]
         let text = |o: u32| text_key(dict, dict.raw_key(o)).expect("a ranked term");
         for list in &mut by_kind {
             list.par_sort_unstable_by(|&a, &b| text(a).cmp(&text(b)));
@@ -125,6 +129,10 @@ impl StringRanks {
         let Some(s) = slot(kind) else { return 0..0 };
         let list = &self.sorted[s];
         let prefix = prefix.as_bytes();
+        #[allow(
+            clippy::expect_used,
+            reason = "the ranks hold only terms with a text key"
+        )]
         let text = |o: u32| text_key(dict, dict.raw_key(o)).expect("a ranked term").0;
         let lo = list.partition_point(|&o| text(o).cmp_bytes(prefix).is_lt());
         let hi = lo + list[lo..].partition_point(|&o| text(o).starts_with(prefix));

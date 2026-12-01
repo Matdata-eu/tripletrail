@@ -1838,6 +1838,10 @@ impl Snapshot {
     ) -> Option<Joined> {
         let width = rows.width;
         let slots = t.slots();
+        #[allow(
+            clippy::expect_used,
+            reason = "the caller joins on a variable of the triple"
+        )]
         let at = (0..3)
             .find(|&i| slots[i] == IdSlot::Var(var))
             .expect("the shared variable is in the triple");
@@ -2086,8 +2090,14 @@ fn keyable(t: &IdTriple, key: usize, graph: GraphSelector) -> bool {
 }
 
 /// The position of variable `v` in a triple that has it.
+#[allow(
+    clippy::expect_used,
+    reason = "called only with a variable of the triple"
+)]
 fn centre_at(t: &IdTriple, v: usize) -> usize {
-    (0..3).find(|&i| t.slots()[i] == IdSlot::Var(v)).unwrap()
+    (0..3)
+        .find(|&i| t.slots()[i] == IdSlot::Var(v))
+        .expect("the triple has the variable")
 }
 
 /// The values both sorted runs have, with the product of their counts.

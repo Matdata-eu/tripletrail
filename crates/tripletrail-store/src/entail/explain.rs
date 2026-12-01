@@ -292,7 +292,9 @@ impl Explainer {
                 if p != card || !values.iter().any(|&n| one(n)) {
                     continue;
                 }
-                let n = *values.iter().find(|&&n| one(n)).expect("checked");
+                let Some(&n) = values.iter().find(|&&n| one(n)) else {
+                    continue;
+                };
                 for &q in self.objects(r, self.v.on_property) {
                     if qualified {
                         for &c in self.objects(r, self.v.on_class) {
@@ -781,7 +783,9 @@ impl Explainer {
                 if !self.all.contains(&[x, q, o]) || !self.all.contains(&[x, ty, r]) {
                     continue;
                 }
-                let on = v.on_property.expect("a restriction has one");
+                let Some(on) = v.on_property else {
+                    continue;
+                };
                 let mut premises = vec![card, [r, on, q], [x, ty, r], [x, q, s], [x, q, o]];
                 match (c, v.on_class) {
                     (None, _) if v.max_cardinality == Some(card[1]) => add("cls-maxc2", premises),

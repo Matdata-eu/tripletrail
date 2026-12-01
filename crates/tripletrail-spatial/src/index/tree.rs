@@ -58,6 +58,7 @@ impl Tree {
             slice.sort_unstable_by(by(1));
         }
         let mut levels: Vec<Vec<AABB<[f32; 2]>>> = Vec::new();
+        #[allow(clippy::expect_used, reason = "chunks are never empty")]
         let mut below: Vec<AABB<[f32; 2]>> = entries
             .chunks(FANOUT)
             .map(|c| {

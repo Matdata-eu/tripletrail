@@ -12,6 +12,7 @@
 //!   custom functions and SERVICE handlers run on it as on Oxigraph's store.
 //! - On disk, a store is a checkpoint (dictionary plus segments) and a write-ahead log of
 //!   the transactions since; see [`Store::open`].
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod bgp;
 mod buf;
@@ -657,6 +658,10 @@ impl Store {
         let Store { inner, _open } = store;
         // Its writer is none already.
         drop(_open);
+        #[allow(
+            clippy::expect_used,
+            reason = "the store was opened here and is not shared yet"
+        )]
         let inner = Arc::into_inner(inner).expect("a store nobody else holds yet");
         let store = Self::with_inner(Inner {
             read_only: true,
@@ -1652,7 +1657,10 @@ impl Store {
             drop(tx);
             (
                 produced,
-                worker.join().expect("the interning thread does not panic"),
+                // Its panic, if it had one, goes on here.
+                worker
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
             )
         });
         produced?;
@@ -2627,9 +2635,18 @@ impl KeyBatch {
         if let Some(&i) = seen.find(h, |&i| hashes[i as usize] == h && key_of(i) == &key[..]) {
             return BatchTerm::Key(kind, i);
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "a batch holds PARSE_BATCH (65,536) quads: 4 GB of keys is 16 KB a term"
+        )]
         let i = u32::try_from(ends.len()).expect("fewer than 2^32 keys in a batch");
+        #[allow(
+            clippy::expect_used,
+            reason = "a batch holds PARSE_BATCH (65,536) quads: 4 GB of keys is 16 KB a term"
+        )]
+        let end = u32::try_from(bytes.len() + key.len()).expect("a batch's keys fit in 4 GB");
         bytes.extend_from_slice(key);
-        ends.push(u32::try_from(bytes.len()).expect("a batch's keys fit in 4 GB"));
+        ends.push(end);
         hashes.push(h);
         seen.insert_unique(h, i, |&i| hashes[i as usize]);
         BatchTerm::Key(kind, i)
@@ -2990,6 +3007,10 @@ impl<'a> Transaction<'a> {
     }
 
     /// [`Transaction::entail_rdfs`] under a regime.
+    #[allow(
+        clippy::expect_used,
+        reason = "only cancelled when `cancelled` says so, never here"
+    )]
     pub fn entail(&mut self, into: NamedNodeRef<'_>, regime: entail::Regime) -> entail::Entailed {
         self.entail_until(into, regime, &|| false)
             .expect("never cancelled")
@@ -3242,6 +3263,10 @@ const SMALL_WRITE: usize = 4 * LOOKUP_CHUNK;
 /// with the CPU idle: on as many threads as cores, a commit of 10,000 new triples into a
 /// billion-triple store took a minute. More threads keep more reads waiting at once; once
 /// the pages are cached, they cost little more than the cores would.
+#[allow(
+    clippy::expect_used,
+    reason = "without threads the store cannot answer: as when the process cannot start one"
+)]
 fn lookup_pool() -> &'static rayon::ThreadPool {
     static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {

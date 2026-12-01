@@ -1681,7 +1681,6 @@ impl Disk {
         // can report success all the same: no more writes until the store is reopened.
         self.durable.check()?;
         use rayon::prelude::*;
-        use std::fmt::Write as _;
         // Large transactions are written out in parallel, in pieces (#292), a group of pieces
         // at a time so that the text of a large one is never held whole (#382).
         const PIECE: usize = 16_384;
@@ -1693,7 +1692,7 @@ impl Disk {
                     let mut text = String::new();
                     for &(q, insert) in chunk {
                         let sign = if insert { '+' } else { '-' };
-                        writeln!(text, "{sign} {} .", decode(q)).expect("writing to a string");
+                        text.push_str(&format!("{sign} {} .\n", decode(q)));
                     }
                     text
                 })
@@ -2540,9 +2539,7 @@ fn write_index_in(
     let mut map = unsafe { memmap2::MmapMut::map_mut(&file)? };
     {
         let body = &mut map[INDEX_HEADER..];
-        let slot = |body: &[u8], i: usize| {
-            u64::from_le_bytes(body[8 * i..8 * i + 8].try_into().expect("8 bytes"))
-        };
+        let slot = |body: &[u8], i: usize| le64(&body[8 * i..8 * i + 8]);
         let mut i = 0;
         for entry in carry {
             while slot(body, i) != 0 {
@@ -3215,7 +3212,10 @@ pub(crate) struct RunWriter {
 impl RunWriter {
     /// Appends block bytes.
     pub(crate) fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.w.as_mut().expect("not finished").write_all(bytes)?;
+        self.w
+            .as_mut()
+            .ok_or_else(|| io::Error::other("the segment file is finished"))?
+            .write_all(bytes)?;
         self.bytes += bytes.len();
         Ok(())
     }
@@ -3239,7 +3239,10 @@ impl RunWriter {
     ) -> Result<Segment, (StoreError, Vec<u8>)> {
         let written = (|| -> Result<Segment, StoreError> {
             let bytes = self.bytes;
-            let mut w = self.w.take().expect("not finished");
+            let mut w = self
+                .w
+                .take()
+                .ok_or_else(|| io::Error::other("the segment file is finished"))?;
             write_segment_end(&mut w, len, firsts, offsets, starts, bytes)?;
             let (w, sum) = w.finish();
             // Not synced: the write-ahead log keeps the writes; a checkpoint syncs the files
@@ -3261,6 +3264,10 @@ impl RunWriter {
                 Ok(segment)
             }
             Err(e) => {
+                #[allow(
+                    clippy::expect_used,
+                    reason = "the segment's rows are in that file alone: without them it cannot go on"
+                )]
                 let bytes = self
                     .read_back()
                     .expect("a segment file just written can be read back");
@@ -3486,7 +3493,7 @@ fn read_geometries(dir: &Path, keep_mapped: bool) -> (Option<Saved>, HashMap<Str
             return None;
         };
         let tail = file.map.len().checked_sub(tail_len).filter(|&t| t >= 8)?;
-        let word = |at: usize| u64::from_le_bytes(file.map[at..at + 8].try_into().unwrap());
+        let word = |at: usize| le64(&file.map[at..at + 8]);
         let (n, len) = (word(tail), word(tail + 8));
         // Records in CRSs of a longer table than this build's: parsed from their keys again.
         if tail_len == GEO4_TRAILER && word(tail + 24) > u64::from(crate::geobin::MAX_CRS_TAG) {
@@ -3905,6 +3912,13 @@ fn inline_values(dict: Dictionary, quads: QuadIndex) -> (Dictionary, QuadIndex) 
         .map(|[s, p, o, g]| [s, p, ids.get(&o).copied().unwrap_or(o), g])
         .collect();
     (dict, QuadIndex::from_quads(migrated))
+}
+
+/// The little-endian number in the first 8 bytes of `b`, which has at least 8.
+fn le64(b: &[u8]) -> u64 {
+    let mut word = [0; 8];
+    word.copy_from_slice(&b[..8]);
+    u64::from_le_bytes(word)
 }
 
 #[cfg(test)]

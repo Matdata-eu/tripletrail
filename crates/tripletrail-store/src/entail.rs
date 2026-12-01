@@ -1687,6 +1687,10 @@ pub fn rdfs(snapshot: &Snapshot, skip: Option<TermId>) -> Vec<[TermId; 3]> {
 }
 
 /// [`rdfs`] under a regime.
+#[allow(
+    clippy::expect_used,
+    reason = "only cancelled when `cancelled` says so, never here"
+)]
 pub fn entail(snapshot: &Snapshot, skip: Option<TermId>, regime: Regime) -> Vec<[TermId; 3]> {
     entail_until(snapshot, skip, regime, &|| false).expect("never cancelled")
 }

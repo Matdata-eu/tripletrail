@@ -112,15 +112,25 @@ fn graph_first_from_sources(segments: &mut [Option<Arc<Segment>>; PERMS]) {
         if !GRAPH_FIRST.contains(&perm) {
             continue;
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "DERIVED builds each source before its perms"
+        )]
         let source = segments[source].as_mut().expect("built before");
         // Built here, so not shared yet.
+        #[allow(
+            clippy::expect_used,
+            reason = "built here from the default graph, not shared"
+        )]
         let view = Arc::get_mut(source)
             .and_then(Segment::graph_first)
             .expect("a segment of the default graph only, held once");
         segments[perm] = Some(Arc::new(view));
     }
     GRAPH_FIRST.par_iter().for_each(|&perm| {
-        segments[perm].as_ref().expect("set").stats();
+        if let Some(segment) = &segments[perm] {
+            segment.stats();
+        }
     });
 }
 
@@ -906,6 +916,10 @@ impl QuadIndex {
             }
             let from = inverse(&ORDERS[source]);
             let order = &ORDERS[perm];
+            #[allow(
+                clippy::expect_used,
+                reason = "DERIVED builds each source before its perms"
+            )]
             segments[source]
                 .as_ref()
                 .expect("built before")
@@ -920,6 +934,10 @@ impl QuadIndex {
         if !named {
             graph_first_from_sources(&mut segments);
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "each perm is built (or derived) before the segments are read"
+        )]
         let perms: Vec<Perm> = segments
             .into_iter()
             .map(|s| Perm {
@@ -992,6 +1010,10 @@ impl QuadIndex {
         if !named {
             graph_first_from_sources(&mut segments);
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "each perm is built (or derived) before the segments are read"
+        )]
         let perms: Vec<Perm> = segments
             .into_iter()
             .map(|s| Perm {

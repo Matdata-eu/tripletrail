@@ -717,7 +717,12 @@ impl Builder {
             Err(e) => {
                 eprintln!("tripletrail-store: building a segment on the heap: {e}");
                 // What the file holds comes back to the heap, and the rest stays there.
+                #[allow(clippy::expect_used, reason = "self.run is Some: checked above")]
                 let run = self.run.take().expect("checked above");
+                #[allow(
+                    clippy::expect_used,
+                    reason = "the segment's rows are in that file alone: without them it cannot go on"
+                )]
                 let mut bytes = run
                     .read_back()
                     .expect("a segment file just written can be read back");

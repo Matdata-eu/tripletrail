@@ -108,6 +108,10 @@ fn literal_size(l: &Literal) -> usize {
 impl Slots {
     /// A new slot; `known`: its literal and geometry, when read already.
     fn push(&mut self, id: Option<TermId>, tag: u8, known: Option<(&Literal, Arc<Geom>)>) -> u32 {
+        #[allow(
+            clippy::expect_used,
+            reason = "slots are 32 bits, as the store's term ids: a store holds fewer geometries"
+        )]
         let slot = u32::try_from(self.ids.len()).expect("fewer than 2^32 geometries");
         self.ids.push(id.unwrap_or(TermId::DEFAULT_GRAPH));
         self.tags.push(tag);
@@ -534,7 +538,10 @@ impl SpatialIndex {
                         scope.spawn(move || part.iter().map(|(l, g)| parse(store, l, g)).collect())
                     })
                     .collect();
-                workers.into_iter().map(|w| w.join().unwrap()).collect()
+                workers
+                    .into_iter()
+                    .map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                    .collect()
             });
             for (parsed, (literal, _)) in parsed.into_iter().flatten().zip(&literals) {
                 let Some((envelope, geom)) = parsed else {

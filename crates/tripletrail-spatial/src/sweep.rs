@@ -110,7 +110,7 @@ pub(crate) fn join_until(
                 .collect();
             workers
                 .into_iter()
-                .flat_map(|w| w.join().unwrap())
+                .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
                 .collect()
         })
     };
@@ -153,7 +153,7 @@ pub(crate) fn par_map<T: Sync, U: Send>(
             .collect();
         workers
             .into_iter()
-            .flat_map(|w| w.join().unwrap())
+            .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
             .collect()
     })
 }

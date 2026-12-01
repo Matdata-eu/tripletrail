@@ -127,6 +127,10 @@ impl Piece {
 }
 
 /// The piece of `pieces` that holds `ordinal`.
+#[allow(
+    clippy::expect_used,
+    reason = "a dictionary is made with one piece and never loses its last"
+)]
 fn piece_of(pieces: &[Piece], ordinal: u32) -> &Piece {
     // Usually one or two pieces: the last is checked first, then the others in turn.
     let last = pieces.last().expect("a dictionary has a piece");
@@ -255,6 +259,7 @@ impl Namespaces {
         };
         let mut table = HashTable::with_capacity(ns.len());
         for i in 0..ns.len() {
+            #[allow(clippy::expect_used, reason = "i is below ns.len()")]
             let h = namespace_hash(ns.get(i as u64).expect("in range"));
             table.insert_unique(h, i as u32, |_| unreachable!("the table has room"));
         }
@@ -463,10 +468,8 @@ pub(crate) fn split_key(key: &[u8]) -> (&[u8], &[u8]) {
     {
         key.split_at(1)
     } else {
-        let zero = key
-            .iter()
-            .position(|&c| c == 0)
-            .expect("keys have a separator");
+        // Keys of these kinds are written with a separator; one without is read as all name.
+        let zero = key.iter().position(|&c| c == 0).unwrap_or(key.len() - 1);
         key.split_at(zero + 1)
     }
 }
@@ -503,7 +506,8 @@ pub(crate) fn is_compact(key: &[u8]) -> bool {
 }
 
 fn compact_hash(key: &[u8]) -> Option<u64> {
-    is_compact(key).then(|| u64::from_le_bytes(key[2..COMPACT_HEADER].try_into().unwrap()))
+    let bytes: [u8; 8] = key.get(2..COMPACT_HEADER)?.try_into().ok()?;
+    is_compact(key).then(|| u64::from_le_bytes(bytes))
 }
 
 /// The geometry record of a compact key.
@@ -522,6 +526,10 @@ pub(crate) fn expand(key: &[u8]) -> Vec<u8> {
 }
 
 /// Appends the WKT text of the compact key `key` to `out`.
+#[allow(
+    clippy::expect_used,
+    reason = "compact keys are checked when written, and the files by their CRC-32 when opened"
+)]
 fn write_text(key: &[u8], out: &mut String) {
     let style = [key[COMPACT_HEADER], key[COMPACT_HEADER + 1]];
     crate::wkt::write(&key[COMPACT_HEADER + 2..], style, out)
@@ -596,6 +604,10 @@ pub(crate) fn inline_term(id: TermId) -> Option<Term> {
 }
 
 /// The term a dictionary key stands for.
+#[allow(
+    clippy::expect_used,
+    reason = "keys are written by this crate, and the files checked by their CRC-32 when opened"
+)]
 pub(crate) fn decode(key: &[u8]) -> Term {
     let text = |b: &[u8]| String::from_utf8(b.to_vec()).expect("keys are UTF-8");
     let split = |b: &[u8]| {
@@ -721,6 +733,10 @@ impl Dictionary {
     }
 
     /// Number of keys.
+    #[allow(
+        clippy::expect_used,
+        reason = "a dictionary is made with one piece and never loses its last"
+    )]
     pub(crate) fn len(&self) -> usize {
         let last = self.pieces.last().expect("a dictionary has a piece");
         last.first as usize - 1 + last.len()
@@ -762,6 +778,10 @@ impl Dictionary {
             return Literal::new_typed_literal(text, WKT_LITERAL).into();
         }
         if let Some((ns, rest)) = self.ns.parts(key) {
+            #[allow(
+                clippy::expect_used,
+                reason = "keys are written by this crate from UTF-8 text"
+            )]
             let iri = String::from_utf8(Text(ns, rest).to_vec()).expect("keys are UTF-8");
             return NamedNode::new_unchecked(iri).into();
         }
@@ -915,6 +935,10 @@ impl Dictionary {
         if let Some(o) = find(&self.table, &self.pieces, h, |o| self.key_is(o, key, &[])) {
             return (o, false);
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "term ids are 32 bits in every store format: a dictionary cannot hold more"
+        )]
         let ordinal = u32::try_from(self.len() + 1).expect("fewer than 2^32 terms");
         let mut compact = Vec::new();
         let key = self.stored(key, &mut compact);
@@ -941,6 +965,10 @@ impl Dictionary {
                 spilled: false,
             });
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "a dictionary is made with one piece and never loses its last"
+        )]
         let last = pieces.last_mut().expect("a dictionary has a piece");
         let bytes = last.bytes.to_mut();
         bytes.extend_from_slice(key);
@@ -987,6 +1015,10 @@ impl Dictionary {
         if self.tail_bytes() == 0 {
             return Ok(());
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "a dictionary is made with one piece and never loses its last"
+        )]
         let last = self.pieces.last_mut().expect("a dictionary has a piece");
         if last.len() == 0 {
             return Ok(());

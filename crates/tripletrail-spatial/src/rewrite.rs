@@ -1696,7 +1696,10 @@ impl Join<'_> {
                 let workers: Vec<_> = (0..threads.min(cuts.len() - 1))
                     .map(|_| scope.spawn(|| tripletrail_geo::with_strict_crs(strict, work)))
                     .collect();
-                workers.into_iter().map(|w| w.join().unwrap()).collect()
+                workers
+                    .into_iter()
+                    .map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                    .collect()
             })
         };
         parts.into_iter().flatten().collect()
@@ -2804,7 +2807,8 @@ impl<'a> Rewriter<'a> {
                 start_rows: first_rows,
             });
         }
-        let block = blocks.into_iter().next().unwrap();
+        #[allow(clippy::expect_used, reason = "blocks was matched as one block above")]
+        let block = blocks.into_iter().next().expect("one block");
         let pinned = GraphPattern::Lateral {
             left: Box::new(block),
             right: Box::new(bgp(triples)),
@@ -3009,7 +3013,9 @@ impl<'a> Rewriter<'a> {
     /// subject's geometry (its default geometry, for a feature), unless the data asserts the
     /// property for that subject, in which case the asserted value is used.
     fn virtual_property(&mut self, t: &TriplePattern) -> GraphPattern {
-        let (property, function) = virtual_function(t).unwrap();
+        let Some((property, function)) = virtual_function(t) else {
+            return bgp(vec![t.clone()]);
+        };
         self.stats.virtual_properties += 1;
         let w = self.fresh();
         let value = Expression::FunctionCall(
@@ -3098,7 +3104,9 @@ impl<'a> Rewriter<'a> {
         let mut test: Option<Expression> = None;
         let mut asserted = false;
         for t in &relations {
-            let name = relation(t).unwrap();
+            let Some(name) = relation(t) else {
+                continue;
+            };
             asserted |= self.ctx.has_predicate(&format!("{GEO}{name}"));
             let (wa, wb) = (self.fresh(), self.fresh());
             inner = join(inner, self.geometry_of(&t.subject, &wa));
@@ -3110,8 +3118,12 @@ impl<'a> Rewriter<'a> {
             });
             self.stats.triples += 1;
         }
+        // Never None: the relations were checked to be there.
+        let Some(test) = test else {
+            return original;
+        };
         let inferred = GraphPattern::Filter {
-            expr: test.unwrap(),
+            expr: test,
             inner: Box::new(inner),
         };
         // Asserted relation triples count too.
