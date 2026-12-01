@@ -1575,9 +1575,11 @@ impl Join<'_> {
         let parts: Vec<Vec<(u32, u32)>> = if threads <= 1 || cuts.len() <= 2 {
             vec![work()]
         } else {
+            // Helpers keep the query's CRS setting (#564).
+            let strict = tripletrail_geo::strict_crs();
             std::thread::scope(|scope| {
                 let workers: Vec<_> = (0..threads.min(cuts.len() - 1))
-                    .map(|_| scope.spawn(work))
+                    .map(|_| scope.spawn(|| tripletrail_geo::with_strict_crs(strict, work)))
                     .collect();
                 workers.into_iter().map(|w| w.join().unwrap()).collect()
             })

@@ -1,6 +1,6 @@
-//! `set_strict_crs` (#525): GeoSPARQL functions of two geometries in different CRSs are an
-//! error again, as before they computed in the first one's CRS. A process-wide setting, so
-//! tested in a process of its own.
+//! `with_strict_crs` (#525, #564): GeoSPARQL functions of two geometries in different CRSs
+//! are an error again, as before they computed in the first one's CRS, on the thread that
+//! runs in the setting only.
 
 use oxigraph::model::{Literal, NamedNode, Term};
 
@@ -29,10 +29,16 @@ fn strict_crs_makes_two_crss_an_error_again() {
     );
     assert!(distance(&[point.clone(), area.clone()]).is_some());
     assert_eq!(predicate(&parsed(&point), &parsed(&area), &[]), Some(1.0));
-    tripletrail_geo::set_strict_crs(true);
-    assert!(within(&[point.clone(), area.clone()]).is_none());
-    assert!(distance(&[point.clone(), area.clone()]).is_none());
-    assert_eq!(predicate(&parsed(&point), &parsed(&area), &[]), None);
-    tripletrail_geo::set_strict_crs(false);
+    tripletrail_geo::with_strict_crs(true, || {
+        assert!(tripletrail_geo::strict_crs());
+        assert!(within(&[point.clone(), area.clone()]).is_none());
+        assert!(distance(&[point.clone(), area.clone()]).is_none());
+        assert_eq!(predicate(&parsed(&point), &parsed(&area), &[]), None);
+        // Another thread keeps its own setting.
+        std::thread::scope(|s| {
+            s.spawn(|| assert!(within(&[point.clone(), area.clone()]).is_some()));
+        });
+    });
+    assert!(!tripletrail_geo::strict_crs());
     assert!(within(&[point, area]).is_some());
 }

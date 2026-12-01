@@ -102,9 +102,11 @@ pub(crate) fn join_until(
     let mut parts: Vec<(usize, Vec<(usize, usize)>)> = if threads == 1 || stripes == 1 {
         work()
     } else {
+        // Helpers keep the query's CRS setting (#564).
+        let strict = tripletrail_geo::strict_crs();
         std::thread::scope(|scope| {
             let workers: Vec<_> = (0..threads.min(stripes))
-                .map(|_| scope.spawn(work))
+                .map(|_| scope.spawn(|| tripletrail_geo::with_strict_crs(strict, work)))
                 .collect();
             workers
                 .into_iter()
@@ -136,10 +138,18 @@ pub(crate) fn par_map<T: Sync, U: Send>(
         return items.iter().map(f).collect();
     }
     let f = &f;
+    // Helpers keep the query's CRS setting (#564).
+    let strict = tripletrail_geo::strict_crs();
     std::thread::scope(|scope| {
         let workers: Vec<_> = items
             .chunks(chunk)
-            .map(|part| scope.spawn(move || part.iter().map(f).collect::<Vec<U>>()))
+            .map(|part| {
+                scope.spawn(move || {
+                    tripletrail_geo::with_strict_crs(strict, || {
+                        part.iter().map(f).collect::<Vec<U>>()
+                    })
+                })
+            })
             .collect();
         workers
             .into_iter()

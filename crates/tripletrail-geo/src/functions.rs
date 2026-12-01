@@ -185,23 +185,32 @@ pub(crate) fn same_space(a: &Geom, b: &Geom) -> bool {
     a.crs == b.crs || (a.crs.is_geographic() && b.crs.is_geographic())
 }
 
-/// Whether GeoSPARQL functions refuse geometries in different CRSs, as before #525 (see
-/// [`set_strict_crs`]).
-static STRICT_CRS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Makes the GeoSPARQL functions (`geof:`) on two geometries in different CRSs an error, as
-/// the PostGIS-style ones (`st:`) always are, instead of computing in the first one's CRS
-/// (#525). For the whole process: `tripletrail serve --strict-crs`.
-///
-/// It is one switch for every engine in the process (Python's too): set it once, before the
-/// first query. A per-engine setting is #564.
-pub fn set_strict_crs(strict: bool) {
-    STRICT_CRS.store(strict, std::sync::atomic::Ordering::Relaxed);
+thread_local! {
+    /// Whether GeoSPARQL functions refuse geometries in different CRSs on this thread, as
+    /// before #525 ([`with_strict_crs`]).
+    static STRICT_CRS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether [`set_strict_crs`] is on.
+/// Runs `f` with the GeoSPARQL functions (`geof:`) on two geometries in different CRSs an
+/// error, as the PostGIS-style ones (`st:`) always are, instead of computing in the first
+/// one's CRS (#525), or not, on this thread; then puts back the setting before. An engine
+/// runs each query in its own setting (`Engine::with_strict_crs`, #564); a query that
+/// spreads its work over helper threads gives them the setting with this.
+pub fn with_strict_crs<R>(strict: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            STRICT_CRS.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(STRICT_CRS.with(|c| c.replace(strict)));
+    f()
+}
+
+/// Whether the query running on this thread refuses geometries in different CRSs
+/// ([`with_strict_crs`]); off outside a query.
 pub fn strict_crs() -> bool {
-    STRICT_CRS.load(std::sync::atomic::Ordering::Relaxed)
+    STRICT_CRS.with(std::cell::Cell::get)
 }
 
 /// `b` in the coordinate space of `a`, for a GeoSPARQL function of both: itself when they
