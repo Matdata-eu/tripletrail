@@ -416,6 +416,42 @@ Nearest neighbours, same data, median of 5 runs:
 | 10 nearest geometries | 945 ms | 1.6 ms |
 | 100 nearest geometries | 991 ms | 6.1 ms |
 
+### Saved with the checkpoint (#491)
+
+On the TripleTrail store the index is saved as `spatial.idx` in the checkpoint directory, and a
+store opened again maps that file instead of building the index: the trees' entries and levels
+and the slots' term ids and CRS tags stay in the page cache, not on the heap, and the first
+query reads only the pages it needs. Only the literals left out of the trees (invalid and empty
+geometries, about none) are read back from the dictionary at open.
+
+- **When it is saved.** Each checkpoint saves the index the engine holds, while the writer's
+  lock keeps the quads as the checkpoint wrote them, when the index holds exactly those quads:
+  the engine follows the store generation each write's refresh patched the index to, and saves
+  nothing when a refresh came out of order or a bulk load dropped the index. An index built on
+  a store whose log is empty is saved at once. A tree with patches is packed again for the
+  file; the index in memory keeps its patches.
+- **When it is used.** Only when the store holds the checkpoint it was saved with, untouched
+  (no write in the log), for the same indexed predicates and transform version: the file's
+  header holds the checkpoint's generation and timeline, a hash of the indexed predicates and
+  the transform stamp, and a CRC-32 of the whole file closes it. Anything else, a damaged or
+  cut-short file too, and the index is built as before. A write after the open patches the
+  mapped index: the parts it changes are copied onto the heap first.
+- **Format.** `OXGSSPX1`, then the header above, the counts, the trees by CRS (the lon/lat frame
+  first), each its entries (20 bytes: the box in `f32` and the slot) and its levels (16 bytes a
+  node), the slots' term ids (8 bytes) and tags (1 byte), the CRS IRIs of the frame tree's tags
+  and their counts, and the term ids of the literals left out; each part starts on an 8-byte
+  boundary, little-endian. A cache like `dict.idx`: a build that does not know the file leaves
+  it, and older releases never read it. See [store formats](store-formats.md).
+- **Measured.** 3M synthetic features (2.1M CRS84 points, 600k small CRS84 polygons, 300k
+  Lambert 72 points), release build, two runs each: `spatial.idx` takes 90 MB; the server's
+  index is ready 1.0 s after start instead of 4.5 s; its anonymous memory after the first window
+  query is 439 MB instead of 559 to 569 MB; the index in `/$/stats` takes 103 MB instead of
+  194 MB (the rest is the literals the queries read); warm windows of about 40,000 features take
+  130 to 153 ms instead of 136 to 160 ms, and 10-nearest queries 5.8 to 6.2 ms instead of 6.0 to
+  6.4 ms.
+- **Not yet.** A store opened read-only builds the index as before, and Oxigraph's store has no
+  checkpoint to save it with.
+
 ### Cost model
 
 In [tripletrail-bench](https://github.com/Matdata-eu/tripletrail-bench), `cargo run --release -p tripletrail-bench --bin cost [h v k]` generates the network above with an
@@ -476,8 +512,9 @@ for; they now run on the parsed geometries (see "Exact tests").
 
 ## Next
 
-The index is patched by writes and saved with the store's checkpoint. Still open:
+The index is patched by writes and saved with the store's checkpoint (#491). Still open:
 
+- Open the saved index on a store opened read-only too.
 
 - Joins on term ids on Oxigraph's store, inside `GRAPH` and with a union default graph; sides
   that are not plain basic graph patterns (`OPTIONAL`, `FILTER` on a side).

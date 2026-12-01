@@ -79,7 +79,7 @@ use std::io::Read;
 use tripletrail_geo::sync::LockUnpoisoned;
 use tripletrail_pgr::{NetworkCache, PGR_SERVICE, PgrService};
 use tripletrail_spatial::{
-    IndexedPredicates, RewriteStats, SpatialContext, SpatialIndex, rewrite_query,
+    IndexedPredicates, RewriteStats, SAVED_FILE, SpatialContext, SpatialIndex, rewrite_query,
 };
 use tripletrail_store::{Dataset, DatasetError, GraphSelector, Snapshot};
 
@@ -1053,6 +1053,11 @@ struct SpatialState {
     /// Advanced by every write that changes the index (or drops it): a build that saw it
     /// change while it read the store is out of date.
     generation: AtomicU64,
+    /// The [`Store::generation`](tripletrail_store::Store::generation) whose quads the index
+    /// holds, kept up to date by each write's refresh and set to `u64::MAX` when that is not
+    /// known (a refresh came out of order, or without the commit's generation): a checkpoint
+    /// saves the index only when it is the store's (#491). Changed under the index lock.
+    indexed_at: AtomicU64,
     /// The predicates whose geometry literals the index holds.
     predicates: Mutex<IndexedPredicates>,
     /// Whether the index is rebuilt in the background as soon as a write drops it
@@ -1209,6 +1214,28 @@ impl Engine {
         let st = StService::new(store.clone(), geo_evaluator);
         let window = WindowService::new(store.clone(), geo_evaluator);
         let spatial = Arc::new(SpatialState::default());
+        spatial.indexed_at.store(u64::MAX, Ordering::SeqCst);
+        if let Dataset::TripleTrail(s) = &store {
+            // Each checkpoint saves the index beside it, when the index holds its quads (#491).
+            let state = Arc::downgrade(&spatial);
+            s.on_checkpoint(Arc::new(move |store, dir, key| {
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                let index = {
+                    let index = state.index.lock_unpoisoned();
+                    if state.indexed_at.load(Ordering::SeqCst) != store.generation() {
+                        return;
+                    }
+                    index.clone()
+                };
+                if let Some(index) = index
+                    && let Err(e) = index.save(&dir.join(SAVED_FILE), key)
+                {
+                    eprintln!("tripletrail: spatial index not saved with the checkpoint: {e}");
+                }
+            }));
+        }
         spatial.enabled.store(true, Ordering::Relaxed);
         spatial.costed.store(true, Ordering::Relaxed);
         spatial.sweep.store(true, Ordering::Relaxed);
@@ -3819,6 +3846,26 @@ impl Engine {
         generation: Option<u64>,
         geometries: impl IntoIterator<Item = (bool, NamedNodeRef<'a>, &'a Term)>,
     ) {
+        self.patch(predicates, changes, generation, geometries);
+        // Only now, with the index patched: the index holds the commit's quads if it held the
+        // previous commit's.
+        let _index = self.spatial.index.lock_unpoisoned();
+        let at = &self.spatial.indexed_at;
+        let next = match generation {
+            Some(g) if at.load(Ordering::SeqCst).checked_add(1) == Some(g) => g,
+            _ => u64::MAX,
+        };
+        at.store(next, Ordering::SeqCst);
+    }
+
+    /// See [`Engine::refresh`].
+    fn patch<'a>(
+        &self,
+        predicates: &HashSet<&str>,
+        changes: Option<impl IntoIterator<Item = (bool, Quad)>>,
+        generation: Option<u64>,
+        geometries: impl IntoIterator<Item = (bool, NamedNodeRef<'a>, &'a Term)>,
+    ) {
         if predicates.is_empty() {
             return;
         }
@@ -3870,10 +3917,43 @@ impl Engine {
             // Read before the store: a write that the build may have missed moves it on.
             let generation = self.spatial.generation.load(Ordering::SeqCst);
             let predicates = self.spatial.predicates.lock_unpoisoned().clone();
-            let built = Arc::new(SpatialIndex::build_with(&self.store, predicates)?);
+            let store = match &self.store {
+                Dataset::TripleTrail(s) => Some(s),
+                Dataset::Oxigraph(_) => None,
+            };
+            let quads_at = store.map(|s| s.generation());
+            // The index saved with the checkpoint the store holds, if any (#491).
+            let checkpoint = store.and_then(|s| s.clean_checkpoint());
+            let saved = checkpoint.as_ref().and_then(|(dir, key)| {
+                SpatialIndex::open_saved(
+                    &dir.join(SAVED_FILE),
+                    &self.store,
+                    predicates.clone(),
+                    *key,
+                )
+            });
+            let opened = saved.is_some();
+            let built = Arc::new(match saved {
+                Some(saved) => saved,
+                None => SpatialIndex::build_with(&self.store, predicates)?,
+            });
             let mut index = self.spatial.index.lock_unpoisoned();
             if self.spatial.generation.load(Ordering::SeqCst) == generation {
                 *index = Some(Arc::clone(&built));
+                self.spatial
+                    .indexed_at
+                    .store(quads_at.unwrap_or(u64::MAX), Ordering::SeqCst);
+                drop(index);
+                // Saved for the next start when the store still holds the checkpoint's quads:
+                // until then, each checkpoint saves it (see `with_cache`).
+                if !opened
+                    && let (Some(s), Some((dir, key))) = (store, checkpoint)
+                    && quads_at == Some(s.generation())
+                    && s.clean_checkpoint().is_some_and(|(_, k)| k == key)
+                    && let Err(e) = built.save(&dir.join(SAVED_FILE), key)
+                {
+                    eprintln!("tripletrail: spatial index not saved: {e}");
+                }
                 return Ok(built);
             }
             if attempt == ATTEMPTS {
@@ -4287,6 +4367,7 @@ impl Engine {
     fn drop_index(&self) {
         let mut index = self.spatial.index.lock_unpoisoned();
         self.spatial.generation.fetch_add(1, Ordering::SeqCst);
+        self.spatial.indexed_at.store(u64::MAX, Ordering::SeqCst);
         *index = None;
         drop(index);
         if self.spatial.warm.load(Ordering::Relaxed) {

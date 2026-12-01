@@ -85,6 +85,7 @@ spare bytes of an old version.
 | `gspo.seg`, `gpos.seg`, `gosp.seg`, `gpso.seg` | `OXGSSEG5`, a view that reads the blocks of the graph-last segment; `OXGSSEG4` when the blocks are its own | `write_graph_first`, `read_view` | a new version (level 2) | final, unless **#6** lands |
 | `{perm}.{i}a.seg`, `{perm}.{i}r.seg` | `OXGSSEG4`: the runs of quads added and removed since the segment was written | `write_segment`, `read_parts` | a new version (level 2) | final |
 | `stats.bin` | `OXGSSTA2`: the counts of each permutation, six or eight | `write_stats`, `read_stats` | a cache: counted again when it is missing, damaged or does not match | cache |
+| `spatial.idx` | `OXGSSPX1`: the spatial index's packed trees and slots, for this checkpoint (#491), written after `checksums` and not listed there | `SpatialIndex::save`, `SpatialIndex::open_saved` (`crates/tripletrail-spatial/src/index/saved.rs`) | a cache: built again when it is missing, damaged (its own CRC-32), or saved for another checkpoint, timeline, set of indexed predicates or transform stamp | cache |
 
 ### Inside the dictionary and segments
 
@@ -174,7 +175,6 @@ The files above hold two encodings, and these are fixed with the files that hold
 These are built at start or on first use and have no files in 0.2.0. Saving one later is a new
 checkpoint file (level 3), so it needs no break and can land in any 1.x.
 
-- the spatial index's packed R-tree (saving it is #491);
 - the full-text index;
 - the map's facet index and caches (#483);
 - the string ranks (`crates/tripletrail-store/src/ranks.rs`);
@@ -190,12 +190,12 @@ checkpoint file (level 3), so it needs no break and can land in any 1.x.
 |---|---|---|---|---|
 | user CRS tags (100 to 127) | a table of the store's own CRS IRIs, kept with the checkpoint and logged before its first use | 4 B less per geometry in a CRS outside the EPSG registry | a new log line (#513) and checkpoint file | not required: only when a user needs it (decision record 0007) |
 | #6 default-graph-only layout | the graph-first segments left out at creation | up to a third less index memory and build time for data in the default graph only | slower `GRAPH ?g` patterns, and a second layout to test. An older build would take the missing files for damage, so a left-out permutation needs a file of a new segment version that it refuses | decide before the release candidate: after 1.0 it fits only as an opt-in that older 1.x refuse |
-| #491 saved R-tree | a new checkpoint file | start-up without the rebuild: 11.3 GB of the 13.7 GB heap after an OSM Europe start was the index built at start | the file's size, about that of the boxes | not required: a new file (level 3) |
+| #491 saved R-tree | done: `spatial.idx`, a new checkpoint file | start-up without the rebuild: 11.3 GB of the 13.7 GB heap after an OSM Europe start was the index built at start | the file's size, about that of the boxes | not required: a new file (level 3) |
 | #492 grid-cell coverings | a new checkpoint file | 1.26x to 5.8x on spatial self-joins in libspatialjoin (SIGSPATIAL 2025), from fewer exact tests | covering size per large polygon; build time at checkpoint | not required: a new file (level 3) |
 | #493 feature, geometry and box table | dropped (#693) | joins read their sides 2 to 5 times slower from it than from the boxes in memory (#679) | 258 MB and checkpoint time on 32.9M triples | no |
 | #494 diagonal boxes | 8 more bytes per saved box: a new `geoms.bin` version, or a file of its own | 1.11x to 1.15x on self-joins in libspatialjoin, from fewer false candidates | if `geoms.bin` changes, an older build parses every geometry again at open; a file of its own avoids that | not required if it is a file of its own (level 3) |
 
-#491, #492 and, as a file of its own, #494 can land after 1.0 without a break. They stay in
+#492 and, as a file of its own, #494 can land after 1.0 without a break, as #491 did. They stay in
 v0.4.0 for their own reasons: the speed of v1.0.
 
 ## Checking this page

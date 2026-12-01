@@ -224,6 +224,12 @@ Brussels-Central,Brussels-South,1880
 The spatial index turns such a filter into a search of the index rather than a comparison of
 every pair, so the same query stays fast on millions of geometries.
 
+The index is built the first time a query needs it (or at start, on a server) and saved with
+the dataset each time its writes are written into a new checkpoint. A server that starts again
+on an unchanged dataset opens the saved index instead of building it, so its first spatial
+query is answered at once, and the index stays in the operating system's page cache rather
+than in the server's memory.
+
 ## Measure
 
 Some GeoSPARQL properties are computed from the geometry rather than stored:
