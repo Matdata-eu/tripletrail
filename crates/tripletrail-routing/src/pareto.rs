@@ -239,11 +239,14 @@ pub fn pareto_paths(
                 // A full bag keeps its lexicographically smallest labels, so the paths
                 // returned under the cap are the lexicographically first. The label given up
                 // is never settled: settled labels are no greater than `next`.
-                let (slot, &largest) = bag
+                // Never empty: `max_paths` is at least 1 here.
+                let Some((slot, &largest)) = bag
                     .iter()
                     .enumerate()
                     .max_by(|a, b| lex(&costs, k, *a.1, *b.1))
-                    .expect("max_paths >= 1");
+                else {
+                    continue;
+                };
                 if lex_cmp(&next, &costs[largest * k..(largest + 1) * k]).is_ge() {
                     continue;
                 }

@@ -142,7 +142,7 @@ impl Problem<'_> {
             return Some(0.0);
         }
         let s = self.schedule(v, route)?;
-        Some(s.last().unwrap().departure - s[0].arrival)
+        Some(s.last()?.departure - s.first()?.arrival)
     }
 
     /// The cheapest feasible insertion of order `o` into route `v`: (added duration, route).
@@ -299,7 +299,14 @@ pub fn pick_deliver(
         .iter()
         .enumerate()
         .filter(|(_, r)| !r.is_empty())
-        .map(|(v, r)| (v, p.schedule(v, r).expect("planned routes are feasible")))
+        .map(|(v, r)| {
+            #[allow(
+                clippy::expect_used,
+                reason = "a stop is inserted only where the route's schedule stays feasible"
+            )]
+            let schedule = p.schedule(v, r).expect("planned routes are feasible");
+            (v, schedule)
+        })
         .collect();
     unassigned.sort_unstable();
     Plan { routes, unassigned }

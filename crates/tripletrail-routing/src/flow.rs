@@ -171,7 +171,8 @@ impl Residual {
                 }
                 // Dead end: retreat.
                 level[v as usize] = NONE;
-                let a = path.pop().unwrap();
+                // Not at `s`, so the path has an arc to go back on.
+                let Some(a) = path.pop() else { break };
                 v = self.head[self.twin[a] as usize];
                 next[v as usize] += 1;
             }

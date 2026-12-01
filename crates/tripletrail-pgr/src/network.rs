@@ -244,7 +244,11 @@ impl Network {
                     .collect();
                 workers
                     .into_iter()
-                    .map(|w| w.join().expect("edge query thread panicked"))
+                    .map(|w| {
+                        w.join().unwrap_or_else(|_| {
+                            Err(PgrError::EdgeQuery("an edge query thread panicked".into()))
+                        })
+                    })
                     .collect::<Result<_, _>>()
             })?
         };
