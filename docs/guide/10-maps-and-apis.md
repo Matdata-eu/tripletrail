@@ -1869,6 +1869,41 @@ The forms draw each field with the editor its shape names (`dash:editor`, such a
 box for a boolean, a list for `sh:in`, a date picker for a date. The web UI's pages share one
 renderer for this, `/$/ui/forms.js`; see [the reference](../server.md#shapes).
 
+### Add your own SHACL rules
+
+Shapes you already have, plain SHACL without a `tts:` annotation (like the one in
+[chapter 6](06-validation-and-reasoning.md)), can be the dataset's own shapes as they are. Such
+a constraint shape is no class of its own: its rules join the shape of the class it targets.
+This one says every section must say whether it is electrified:
+
+<!-- test: file rules.ttl -->
+```turtle
+@prefix ex:  <https://example.org/rail#> .
+@prefix sh:  <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex:SectionRules a sh:NodeShape ;
+  sh:targetClass ex:Section ;
+  sh:property [ sh:path ex:electrified ; sh:datatype xsd:boolean ; sh:minCount 1 ] .
+```
+
+The REST API still has one `Section`, and a change that leaves `electrified` out is flagged (a
+dry run here, which writes nothing):
+
+<!-- test: run -->
+```sh
+curl -s -X PUT 'http://localhost:7878/$/datasets/ds/shapes/files/rules.ttl' --data-binary @rules.ttl -o /dev/null
+curl -s 'http://localhost:7878/ds/search/classes' | grep -io '"id":"section"'
+curl -s -X PATCH 'http://localhost:7878/ds/api/v1/Section/https%3A%2F%2Fexample.org%2Frail%23S01?dry=true' \
+  -H 'Content-Type: application/json' -d '{"electrified": null}' | grep -o '"key":"electrified","message":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"id":"Section"
+"key":"electrified","message":"Fails sh:minCount"
+```
+
 ### Show data quality on the map
 
 A SHACL validation report of the data ([chapter 6](06-validation-and-reasoning.md)), stored in

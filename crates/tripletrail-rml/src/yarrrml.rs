@@ -747,7 +747,10 @@ impl Generator {
 
     /// `{mapping: name, condition: {function: equal, parameters: [[str1, $(a), s], ...]}}`.
     fn link(&self, h: &yaml_rust2::yaml::Hash, from: &str) -> Result<Link, RmlError> {
-        let mapping = text_of(get(h, &["mapping"]).expect("checked"))?;
+        let mapping = text_of(
+            get(h, &["mapping"])
+                .ok_or_else(|| RmlError::Mapping(format!("a join in {from} names no mapping")))?,
+        )?;
         let mut conditions = Vec::new();
         for c in get(h, &["condition", "conditions"])
             .map(many)
