@@ -1760,7 +1760,9 @@ impl Engine {
 
     /// `results`, read in this engine's CRS setting ([`Engine::with_strict_crs`]): solutions
     /// and triples are evaluated as they are read, after [`Engine::scope`] has ended, so each
-    /// read is put back in the setting. The default setting needs nothing.
+    /// read is put back in the setting. The default setting needs nothing: a lenient engine's
+    /// results read inside a strict engine's scope, on the same thread, would be evaluated
+    /// strictly, which nothing does today.
     fn in_crs_setting(&self, results: QueryResults<'static>) -> QueryResults<'static> {
         if !self.strict_crs {
             return results;
