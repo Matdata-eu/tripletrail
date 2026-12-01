@@ -45,7 +45,7 @@ pub use crs::{
 pub use dggs::H3_LITERAL;
 pub use functions::{
     Func, FunctionTable, GEOF, ST, function, function_table, line_metres, register, register_with,
-    register_with_source, set_strict_crs, strict_crs,
+    register_with_source, strict_crs, with_strict_crs,
 };
 pub use geosparql11::{aggregate_functions, as_geojson};
 pub use hash::{FastBuildHasher, SampledHasher};

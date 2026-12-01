@@ -281,8 +281,10 @@ measured in Lambert 72, and the intersection of a Lambert 72 and a CRS84 geometr
 which filters the row out. The `st:` functions keep refusing two SRIDs, as PostGIS does. The
 spatial index answers these tests the same way (see
 [spatial-index.md](spatial-index.md#crss)). `serve --strict-crs` (`TRIPLETRAIL_STRICT_CRS`) makes
-every mix an error again, as before 0.4.0; `tripletrail::set_strict_crs(true)` does it in the
-library.
+every mix an error again on every dataset, as before 0.4.0; in the library,
+`engine.with_strict_crs(true)` gives an engine that does (#564). The setting is that engine's
+and its clones': other engines in the process, and queries running on them at the same time,
+keep their own.
 
 
 A geometry in one of the common national CRSs (Belgian Lambert 72 and 2008, the ETRS89 and WGS 84

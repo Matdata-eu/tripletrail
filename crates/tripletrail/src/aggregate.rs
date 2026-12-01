@@ -174,34 +174,38 @@ pub(crate) fn parallel(
     }
     let threads = tripletrail_store::par::cores();
     let chunk = rows.len().div_ceil(threads).max(256);
+    // Helpers keep the query's CRS setting (#564).
+    let strict = tripletrail_geo::strict_crs();
     let computed: Result<Vec<Vec<Option<f64>>>, Stop> = std::thread::scope(|scope| {
         let workers: Vec<_> = rows
             .chunks(chunk)
             .map(|part| {
                 let plans = &plans;
                 scope.spawn(move || {
-                    let work = || {
-                        let mut out = Vec::with_capacity(part.len());
-                        for (i, row) in part.iter().enumerate() {
-                            if i % 1024 == 0 && cancelled() {
-                                return Err(Stop::Cancelled);
+                    tripletrail_geo::with_strict_crs(strict, || {
+                        let work = || {
+                            let mut out = Vec::with_capacity(part.len());
+                            for (i, row) in part.iter().enumerate() {
+                                if i % 1024 == 0 && cancelled() {
+                                    return Err(Stop::Cancelled);
+                                }
+                                let mut v = Vec::with_capacity(plans.len());
+                                for (_, e) in plans {
+                                    v.push(match e.eval(row) {
+                                        None => None,
+                                        Some(t) => Some(double(&t).ok_or(Stop::NotDouble)?),
+                                    });
+                                }
+                                out.push(v);
                             }
-                            let mut v = Vec::with_capacity(plans.len());
-                            for (_, e) in plans {
-                                v.push(match e.eval(row) {
-                                    None => None,
-                                    Some(t) => Some(double(&t).ok_or(Stop::NotDouble)?),
-                                });
-                            }
-                            out.push(v);
+                            Ok(out)
+                        };
+                        // The store's parsed geometries, as in the evaluator.
+                        match source {
+                            Some(source) => tripletrail_geo::with_geometry_source(source, work),
+                            None => work(),
                         }
-                        Ok(out)
-                    };
-                    // The store's parsed geometries, as in the evaluator.
-                    match source {
-                        Some(source) => tripletrail_geo::with_geometry_source(source, work),
-                        None => work(),
-                    }
+                    })
                 })
             })
             .collect();
@@ -321,6 +325,8 @@ fn by_ids(
     let width = rows.width;
     let threads = tripletrail_store::par::cores();
     let per = rows.len().div_ceil(threads).max(4096) * width;
+    // Helpers keep the query's CRS setting (#564).
+    let strict = tripletrail_geo::strict_crs();
     let parts: Vec<Result<Vec<Vec<Option<Term>>>, crate::Error>> = std::thread::scope(|scope| {
         let workers: Vec<_> = rows
             .ids
@@ -328,36 +334,40 @@ fn by_ids(
             .map(|part| {
                 let bound = &bound;
                 scope.spawn(move || {
-                    let reader = snapshot.reader();
-                    let mut decoded: HashMap<tripletrail_store::TermId, Term> = HashMap::new();
-                    let mut out = Vec::with_capacity(part.len() / width.max(1));
-                    for (k, row) in part.chunks_exact(width).enumerate() {
-                        if k % 4096 == 0 && cancelled() {
-                            return Err(oxigraph::sparql::QueryEvaluationError::Cancelled.into());
+                    tripletrail_geo::with_strict_crs(strict, || {
+                        let reader = snapshot.reader();
+                        let mut decoded: HashMap<tripletrail_store::TermId, Term> = HashMap::new();
+                        let mut out = Vec::with_capacity(part.len() / width.max(1));
+                        for (k, row) in part.chunks_exact(width).enumerate() {
+                            if k % 4096 == 0 && cancelled() {
+                                return Err(
+                                    oxigraph::sparql::QueryEvaluationError::Cancelled.into()
+                                );
+                            }
+                            let mut values = Vec::with_capacity(vars.len());
+                            for (c, &id) in row[..vars.len()].iter().enumerate() {
+                                values.push(if !bound[c] {
+                                    None
+                                } else if c >= keys && id.kind() == Kind::Geometry {
+                                    Some(Term::Literal(Literal::new_typed_literal(
+                                        format!("{GEOMETRY_ID}{}", id.0),
+                                        tripletrail_geo::WKT_LITERAL,
+                                    )))
+                                } else {
+                                    Some(match decoded.get(&id) {
+                                        Some(t) => t.clone(),
+                                        None => {
+                                            let t = reader.term(id).map_err(DatasetError::from)?;
+                                            decoded.insert(id, t.clone());
+                                            t
+                                        }
+                                    })
+                                });
+                            }
+                            out.push(values);
                         }
-                        let mut values = Vec::with_capacity(vars.len());
-                        for (c, &id) in row[..vars.len()].iter().enumerate() {
-                            values.push(if !bound[c] {
-                                None
-                            } else if c >= keys && id.kind() == Kind::Geometry {
-                                Some(Term::Literal(Literal::new_typed_literal(
-                                    format!("{GEOMETRY_ID}{}", id.0),
-                                    tripletrail_geo::WKT_LITERAL,
-                                )))
-                            } else {
-                                Some(match decoded.get(&id) {
-                                    Some(t) => t.clone(),
-                                    None => {
-                                        let t = reader.term(id).map_err(DatasetError::from)?;
-                                        decoded.insert(id, t.clone());
-                                        t
-                                    }
-                                })
-                            });
-                        }
-                        out.push(values);
-                    }
-                    Ok(out)
+                        Ok(out)
+                    })
                 })
             })
             .collect();
