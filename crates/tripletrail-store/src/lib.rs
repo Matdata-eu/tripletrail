@@ -4146,6 +4146,7 @@ impl Snapshot {
             rows: None,
             generation: self.generation,
             stored: self.stored,
+            stored_default: Arc::default(),
         }
     }
 
