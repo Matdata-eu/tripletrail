@@ -4,6 +4,7 @@
 //! evaluator, and spatial and routing features plug in through its custom function and SERVICE
 //! hooks. Before evaluation, spatial FILTERs against a
 //! constant geometry are rewritten to use a spatial index.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod aggregate;
 mod bind;
@@ -1413,6 +1414,10 @@ impl Engine {
     /// with what this registers.
     pub fn evaluator(&self) -> SparqlEvaluator {
         let functions = self.functions.get_or_init(|| {
+            #[allow(
+                clippy::expect_used,
+                reason = "tripletrail_geo's aggregates always hold it"
+            )]
             let make_line = tripletrail_geo::aggregate_functions()
                 .into_iter()
                 .find(|(n, _)| n.as_str() == MAKE_LINE_AGG)
@@ -4839,7 +4844,7 @@ impl SpatialContext for Engine {
                 .collect();
             workers
                 .into_iter()
-                .map(|w| w.join().unwrap())
+                .map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
                 .collect::<Option<Vec<_>>>()
         })?
         .into_iter()

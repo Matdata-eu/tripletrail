@@ -1009,7 +1009,12 @@ impl Engine {
                 (stats, None)
             });
             let loaded = self.store().load_quad_batches(rx);
-            (loaded, producer.join().expect("GeoParquet reader thread"))
+            (
+                loaded,
+                producer
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+            )
         });
         // As `Engine::load`: a bulk load invalidates the spatial index (rebuilt in the
         // background or on first use) rather than patching it geometry by geometry.

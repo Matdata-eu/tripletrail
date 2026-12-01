@@ -550,9 +550,9 @@ pub(super) fn write(
         let found = of_class(class, "$this", &mut *note);
         for (i, e) in &found {
             let c = checks[*i].as_ref();
-            let key = shapes
-                .object_for_subject_predicate(c, &atlas("check"))
-                .expect("a check");
+            let Some(key) = shapes.object_for_subject_predicate(c, &atlas("check")) else {
+                continue;
+            };
             let label = text(c, rdfs::LABEL).unwrap_or_else(|| key.to_string());
             add_facet(
                 out,
@@ -629,9 +629,9 @@ pub(super) fn write(
             continue;
         };
         any += 1;
-        let key = shapes
-            .object_for_subject_predicate(c, &atlas("check"))
-            .expect("a check");
+        let Some(key) = shapes.object_for_subject_predicate(c, &atlas("check")) else {
+            continue;
+        };
         let label = text(c, rdfs::LABEL).unwrap_or_else(|| key.to_string());
         add_facet(out, &section.node, key, &label, comment(c), order(c), &e);
     }

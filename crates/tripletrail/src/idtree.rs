@@ -1580,7 +1580,7 @@ impl Eval<'_> {
             .collect();
         let vars: Vec<Variable> = keep
             .iter()
-            .map(|&c| compiled.columns[c].clone().unwrap())
+            .filter_map(|&c| compiled.columns[c].clone())
             .collect();
         let maybe = vec![false; vars.len()];
         if !compiled.empty && compiled.columns.is_empty() {

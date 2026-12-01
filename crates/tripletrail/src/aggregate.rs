@@ -211,7 +211,7 @@ pub(crate) fn parallel(
             .collect();
         let mut all = Vec::with_capacity(rows.len());
         for w in workers {
-            all.extend(w.join().unwrap()?);
+            all.extend(w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))?);
         }
         Ok(all)
     });
@@ -371,7 +371,10 @@ fn by_ids(
                 })
             })
             .collect();
-        workers.into_iter().map(|w| w.join().unwrap()).collect()
+        workers
+            .into_iter()
+            .map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
     });
     let mut out = Vec::with_capacity(rows.len());
     for part in parts {
