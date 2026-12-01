@@ -271,6 +271,10 @@ type CacheKey = (u64, Vec<RowRule>, Option<String>, Option<Vec<GraphName>>);
 /// Filters kept per generation, at most.
 const CACHED: usize = 256;
 
+/// How long a read under row rules after a write waits for the filter of the new generation
+/// before it is answered from the previous one (enterprise #110).
+const ROW_WAIT: Duration = Duration::from_millis(25);
+
 /// How long a filter no read asked for is kept, and brought up to date after writes.
 const READY_IDLE: Duration = Duration::from_secs(600);
 
@@ -389,10 +393,10 @@ impl Engine {
     }
 
     /// The view a read under `rules` reads, and the filter judged on it (enterprise #110): the
-    /// store as it is now when its filter is ready; while a write's recompute runs, the view
-    /// of the newest generation whose filter is ready, so that a read never waits for a compute
-    /// it can do without, nor sees what its rules hide. The compute then runs once, in the
-    /// background. Without a filter of any generation, the filter is computed now, once for
+    /// store as it is now when its filter is ready or becomes so within [`ROW_WAIT`]; while a
+    /// longer recompute after a write runs, the view of the newest generation whose filter is
+    /// ready, so that a read does not wait for a compute it can do without, nor sees what its
+    /// rules hide. The compute runs once, in the background. Without a filter of any generation, the filter is computed now, once for
     /// every request that needs it at the same time.
     pub fn row_read(&self, rules: &RowRules) -> Result<(Snapshot, Arc<RowFilter>), Error> {
         let Dataset::TripleTrail(store) = self.store() else {
@@ -414,14 +418,61 @@ impl Engine {
             if let Some(ready) = cache.ready.get_mut(&key) {
                 ready.read = Instant::now();
                 let out = (ready.view.again(), Arc::clone(&ready.filter));
-                if out.0.generation() < Some(generation) {
-                    self.queue_row_rules(&mut cache, rules.clone());
+                if out.0.generation() >= Some(generation) {
+                    return Ok(out);
+                }
+                self.queue_row_rules(&mut cache, rules.clone());
+                drop(cache);
+                // A short recompute is waited for, so that a read after a write sees it; a
+                // longer one is not.
+                if let Some(filter) = self.wait_briefly(generation, &key)? {
+                    return Ok((snapshot, filter));
                 }
                 return Ok(out);
             }
         }
         let filter = self.row_filter_for(&snapshot, rules)?;
         Ok((snapshot, filter))
+    }
+
+    /// The filter of `key` for `generation` if it is ready within [`ROW_WAIT`].
+    fn wait_briefly(
+        &self,
+        generation: u64,
+        key: &CacheKey,
+    ) -> Result<Option<Arc<RowFilter>>, Error> {
+        let deadline = Instant::now() + ROW_WAIT;
+        loop {
+            let flight = {
+                let cache = self.spatial.row_filters.lock_unpoisoned();
+                if cache.generation == generation
+                    && let Some(filter) = cache.filters.get(key)
+                {
+                    return Ok(Some(Arc::clone(filter)));
+                }
+                cache.flights.get(&(generation, key.clone())).cloned()
+            };
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(None);
+            }
+            match flight {
+                Some(flight) => {
+                    let done = flight.done.lock_unpoisoned();
+                    if done.is_none() {
+                        drop(
+                            flight
+                                .finished
+                                .wait_timeout(done, deadline - now)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                        );
+                    }
+                }
+                // The background compute has not started yet.
+                None => std::thread::sleep(Duration::from_millis(1).min(deadline - now)),
+            }
+            self.check_cancelled()?;
+        }
     }
 
     /// Starts the compute of the filter of `rules` over the store as it is now, in the

@@ -4,7 +4,7 @@
 //! first read when a server expects the rules. The compiler here is a stand-in for the
 //! enterprise one: it hides every resource with an `ex:secret`, slowly, and counts its runs.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::{Duration, Instant};
 use tripletrail::oxigraph::model::{Graph, NamedNode, NamedNodeRef, Term};
@@ -20,6 +20,8 @@ const SECRET: NamedNodeRef<'_> = NamedNodeRef::new_unchecked("http://example.com
 const COMPUTE: Duration = Duration::from_millis(400);
 
 static COMPUTES: AtomicUsize = AtomicUsize::new(0);
+/// Computes take no time.
+static FAST: AtomicBool = AtomicBool::new(false);
 
 struct Slow;
 
@@ -49,7 +51,9 @@ impl RowCompiler for Slow {
         _: &dyn Fn() -> bool,
     ) -> Result<RowFilter, Error> {
         COMPUTES.fetch_add(1, Ordering::SeqCst);
-        std::thread::sleep(COMPUTE);
+        if !FAST.load(Ordering::SeqCst) {
+            std::thread::sleep(COMPUTE);
+        }
         Ok(Self::hidden(snapshot, None))
     }
 
@@ -254,4 +258,22 @@ fn warmed_rules_are_ready_for_the_first_read() {
     let t = Instant::now();
     assert_eq!(names(&engine, &rules), ["a"]);
     assert!(t.elapsed() < COMPUTE / 2);
+}
+
+#[test]
+fn a_short_recompute_is_waited_for() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_dir, engine) = engine("rows-short-recompute");
+    let rules = rules("http://example.com/short");
+    assert_eq!(names(&engine, &rules), ["a"]);
+    FAST.store(true, Ordering::SeqCst);
+    // Another caller's write is read right after it.
+    engine
+        .update("INSERT DATA { <http://example.com/f> <http://example.com/name> \"f\" }")
+        .unwrap();
+    let got = names(&engine, &rules);
+    FAST.store(false, Ordering::SeqCst);
+    assert_eq!(got, ["a", "f"]);
 }
