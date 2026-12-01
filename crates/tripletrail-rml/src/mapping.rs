@@ -730,7 +730,9 @@ impl<'a> Doc<'a> {
         let source = match source_node {
             Some(TermRef::Literal(l)) => SourceRef::Path(l.value().to_owned()),
             Some(t) => {
-                let s = node(t).expect("not a literal");
+                let Some(s) = node(t) else {
+                    return Err(RmlError::Mapping(format!("source {t} is not a node")));
+                };
                 // New RML: rml:path (of a RelativePathSource or a FilePath); legacy: csvw:url.
                 let path = self.string(s, "path")?.or_else(|| {
                     match self
@@ -1341,7 +1343,9 @@ impl<'a> Doc<'a> {
             Some(t) => return Err(RmlError::Mapping(format!("term type {t} is not an IRI"))),
         };
         let value = match values.len() {
-            1 => values.pop().unwrap(),
+            1 => values
+                .pop()
+                .ok_or_else(|| RmlError::Mapping(format!("term map {n} lost its value")))?,
             0 if explicit == Some(TermType::BlankNode) || gather.is_some() => Value::Fresh,
             0 => {
                 return Err(RmlError::Mapping(format!(

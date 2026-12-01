@@ -63,7 +63,9 @@ impl Path {
                 .collect::<Result<Vec<_>, _>>()?;
             return match members.len() {
                 0 => Err(ShaclError::Shape("an empty sequence path".into())),
-                1 => Ok(members.pop().unwrap()),
+                1 => members
+                    .pop()
+                    .ok_or_else(|| ShaclError::Shape("an empty sequence path".into())),
                 _ => Ok(Self::Sequence(members)),
             };
         }

@@ -164,7 +164,7 @@ impl<'m, 'r> Builder<'m, 'r> {
             SourceRef::View(i) => (
                 self.views[*i]
                     .as_ref()
-                    .expect("views are built in order")
+                    .ok_or_else(|| RmlError::Mapping("a view is used before it is built".into()))?
                     .iter()
                     .cloned()
                     .map(Json::Object)
@@ -210,7 +210,7 @@ impl<'m, 'r> Builder<'m, 'r> {
         for j in &v.joins {
             let parent = self.views[j.parent]
                 .as_ref()
-                .expect("views are built in order");
+                .ok_or_else(|| RmlError::Mapping("a view is joined before it is built".into()))?;
             let mut index: HashMap<Vec<String>, Vec<usize>> = HashMap::new();
             for (n, p) in parent.iter().enumerate() {
                 let p = Json::Object(p.clone());

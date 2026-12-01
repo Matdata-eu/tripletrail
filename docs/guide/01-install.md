@@ -5,22 +5,18 @@ validate and transform data without one. Pick the way to get it that suits you.
 
 ## With Docker (no build needed)
 
-If you have [Docker](https://docs.docker.com/get-docker/), the image has everything. Until
-the first release is published, build the image once from the source:
+If you have [Docker](https://docs.docker.com/get-docker/), the published image,
+`ghcr.io/matdata-eu/tripletrail`, has everything. Its tags are `latest`, each minor version
+(such as `0.3`) and each release (such as `0.3.1`); pin one of the last two to choose when you
+upgrade.
 
-```sh
-git clone https://github.com/Matdata-eu/tripletrail
-cd tripletrail
-docker build -t tripletrail .
-```
-
-Then start it, keeping its data in a Docker volume. The image listens on every interface, so
+Start it, keeping its data in a Docker volume. The image listens on every interface, so
 it starts only when changes need a token: pick two secrets and pass them in.
 
 ```sh
 export TRIPLETRAIL_UPDATE_TOKEN=change-me TRIPLETRAIL_ADMIN_TOKEN=change-me-too
 docker run -p 7878:7878 -v tripletrail-data:/data \
-  -e TRIPLETRAIL_UPDATE_TOKEN -e TRIPLETRAIL_ADMIN_TOKEN tripletrail
+  -e TRIPLETRAIL_UPDATE_TOKEN -e TRIPLETRAIL_ADMIN_TOKEN ghcr.io/matdata-eu/tripletrail
 ```
 
 Queries stay open to anyone who reaches the port; writes need the update token and the `/$/`
@@ -29,40 +25,17 @@ both tokens or `--auth-config` it stops with an error that names the three ways 
 on your own machine without any, add `-e TRIPLETRAIL_OPEN=true`: it then starts with a warning
 that anyone who reaches it may change data and manage datasets.
 
-Once releases are out, `ghcr.io/matdata-eu/tripletrail` in place of `tripletrail` does the same
-without the build.
-
 To run the other commands of this guide in the container on the files of the current folder,
-put `docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work tripletrail` where the guide
-writes `tripletrail`. For example:
+put `docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/matdata-eu/tripletrail`
+where the guide writes `tripletrail`. For example:
 
 ```sh
-docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work tripletrail validate --data network.ttl --shapes shapes.ttl
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/matdata-eu/tripletrail \
+  validate --data network.ttl --shapes shapes.ttl
 ```
 
-## From source
-
-You need [Rust](https://rustup.rs) 1.95 or later. Building takes a few minutes the first
-time:
-
-```sh
-git clone https://github.com/Matdata-eu/tripletrail
-cd tripletrail
-cargo install --locked --path crates/tripletrail-server
-```
-
-This puts the `tripletrail` command in `~/.cargo/bin`, which `rustup` adds to your `PATH`. Check
-that it works:
-
-<!-- test: run -->
-```sh
-tripletrail --help
-```
-
-<!-- test: output contains -->
-```text
-Usage: tripletrail <COMMAND>
-```
+To build the image yourself from a checkout of the source instead, run
+`docker build -t tripletrail .` in it and use `tripletrail` as the image's name.
 
 ## From a release
 
@@ -93,6 +66,30 @@ It prints `Verified OK`. To check several files, check `SHA256SUMS` the same way
 against it with `sha256sum --check --ignore-missing SHA256SUMS`. A release with no
 `.sigstore.json` files was made before signing began. The Docker image and the Helm chart are
 signed too: see [the server's image](../server.md#quick-start).
+
+## From source
+
+You need [Rust](https://rustup.rs) 1.95 or later. Building takes a few minutes the first
+time:
+
+```sh
+git clone https://github.com/Matdata-eu/tripletrail
+cd tripletrail
+cargo install --locked --path crates/tripletrail-server
+```
+
+This puts the `tripletrail` command in `~/.cargo/bin`, which `rustup` adds to your `PATH`. Check
+that it works:
+
+<!-- test: run -->
+```sh
+tripletrail --help
+```
+
+<!-- test: output contains -->
+```text
+Usage: tripletrail <COMMAND>
+```
 
 ## Python
 

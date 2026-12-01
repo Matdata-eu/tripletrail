@@ -1487,6 +1487,10 @@ fn strata(
     let mut done = vec![false; k];
     let mut out = Vec::with_capacity(k);
     while out.len() < k {
+        #[allow(
+            clippy::expect_used,
+            reason = "strongly connected components always form an acyclic graph"
+        )]
         let next = (0..k)
             .filter(|&c| !done[c] && needs[c].iter().all(|&d| done[d]))
             .min_by_key(|&c| components[c][0])
@@ -1578,6 +1582,7 @@ fn par_map<T: Send, R: Send>(threads: usize, items: Vec<T>, f: impl Fn(T) -> R +
     });
     out.into_iter()
         .map(|r| {
+            #[allow(clippy::expect_used, reason = "the scope above maps every item")]
             r.into_inner()
                 .unwrap_or_else(|e| e.into_inner())
                 .expect("every item mapped")

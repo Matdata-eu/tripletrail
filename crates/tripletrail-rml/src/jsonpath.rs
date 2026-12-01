@@ -52,8 +52,10 @@ impl Path {
                 } else if r.starts_with('[') {
                     let (step, r) = bracket(r).ok_or_else(|| err("invalid brackets"))?;
                     match step {
-                        Step::Keys(k) if k.len() == 1 => {
-                            steps.push(Step::Descend(k.into_iter().next().unwrap()))
+                        Step::Keys(mut k) if k.len() == 1 => {
+                            if let Some(key) = k.pop() {
+                                steps.push(Step::Descend(key))
+                            }
                         }
                         Step::All => steps.push(Step::DescendAll),
                         _ => return Err(err("only one key can follow `..`")),

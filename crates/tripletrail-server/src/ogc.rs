@@ -973,10 +973,32 @@ impl Extents {
     }
 }
 
-type ExtentCache = HashMap<(u64, Option<u64>), (DataVersion, Arc<Extents>)>;
-/// The extents per dataset (by [`Entry::id`]) and set of grants (by their fingerprint, #203),
-/// with the data version they were made for.
-static EXTENTS: Mutex<Option<ExtentCache>> = Mutex::new(None);
+/// The OGC API's caches of one dataset (#584), held by its [`crate::map_state::MapState`]
+/// and dropped with it: what were process-wide statics keyed by dataset.
+#[derive(Default)]
+pub(crate) struct OgcCaches {
+    /// The extents per set of grants (by their fingerprint, #203), with the data version
+    /// they were made for.
+    extents: Mutex<HashMap<Option<u64>, KeptExtents>>,
+    /// The collections a set of grants sees, by reader and grants' fingerprint.
+    visible: Mutex<HashMap<(Reader, u64), (DataVersion, Collections)>>,
+    /// The collections per reader, with the data version they were made for.
+    collections: Mutex<HashMap<Reader, (DataVersion, Collections)>>,
+    /// The readers whose collections are being made again in the background.
+    rebuilding: Mutex<HashSet<Reader>>,
+    /// The number of features of each collection unfiltered, by collection and grants'
+    /// fingerprint, with the data version it was counted at.
+    counts: Mutex<HashMap<CountKey, (DataVersion, usize)>>,
+}
+
+/// Extents and the data version they were made for.
+type KeptExtents = (DataVersion, Arc<Extents>);
+/// A collection's id and a set of grants' fingerprint.
+type CountKey = (String, Option<u64>);
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 /// How long a request waits for extents being made before answering without them.
 const EXTENT_WAIT: Duration = Duration::from_millis(250);
 /// The longest a collection's extent may take (it reads every geometry of the class).
@@ -1002,10 +1024,9 @@ fn extents(
     let Some(version) = version else {
         return HashMap::new();
     };
-    let key = (entry.id, view.fingerprint());
+    let key = view.fingerprint();
     let (extents, started) = {
-        let mut cache = EXTENTS.lock().unwrap_or_else(|e| e.into_inner());
-        let cache = cache.get_or_insert_with(HashMap::new);
+        let mut cache = lock(&entry.map.ogc.extents);
         match cache.get(&key) {
             Some((made_for, extents)) if *made_for == version => (Arc::clone(extents), false),
             _ => {
@@ -1244,10 +1265,7 @@ fn versioned(
     Ok((seen, version))
 }
 
-type VisibleCache = HashMap<(u64, Reader, u64), (DataVersion, Collections)>;
-/// The collections a set of grants sees, by (dataset, reader, grants' fingerprint).
-static VISIBLE: Mutex<Option<VisibleCache>> = Mutex::new(None);
-/// Sets of grants whose collections are kept, over all datasets.
+/// Sets of grants whose collections are kept, per dataset.
 const VISIBLE_KEPT: usize = 64;
 
 /// The collections a caller who may read only `view` graphs sees (#203): made from shapes
@@ -1267,13 +1285,9 @@ pub(crate) fn visible(
     let Some(fingerprint) = view.fingerprint() else {
         return Ok(Arc::clone(collections));
     };
-    let key = (entry.id, reader, fingerprint);
+    let key = (reader, fingerprint);
     if let Some(version) = version
-        && let Some((made_for, seen)) = VISIBLE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|c| c.get(&key))
+        && let Some((made_for, seen)) = lock(&entry.map.ogc.visible).get(&key)
         && *made_for == version
     {
         return Ok(Arc::clone(seen));
@@ -1284,8 +1298,7 @@ pub(crate) fn visible(
         make_collections(state, entry, reader, view)?,
     ));
     if let Some(version) = version {
-        let mut cache = VISIBLE.lock().unwrap_or_else(|e| e.into_inner());
-        let cache = cache.get_or_insert_with(HashMap::new);
+        let mut cache = lock(&entry.map.ogc.visible);
         if cache.len() >= VISIBLE_KEPT {
             cache.clear();
         }
@@ -1335,57 +1348,33 @@ pub(crate) fn data_version(state: &State, entry: &Entry) -> Option<DataVersion> 
 type Collections = Arc<Vec<Collection>>;
 /// Store generation and shapes version: see [`data_version`].
 pub(crate) type DataVersion = (u64, Option<u64>);
-type CollectionCache = HashMap<(u64, Reader), (DataVersion, Collections)>;
-/// The collections per (dataset, reader), with the data version they were made for.
-static COLLECTIONS: Mutex<Option<CollectionCache>> = Mutex::new(None);
-
-/// The bytes the OGC API's and the map's collections, extents and counts of the dataset `id`
-/// hold (#392); collections shared between the caches counted once.
-pub(crate) fn cache_bytes(id: u64) -> usize {
-    let mut seen: HashSet<*const Vec<Collection>> = HashSet::new();
-    let mut bytes = 0;
-    let mut add = |c: &Collections| {
-        if seen.insert(Arc::as_ptr(c)) {
-            bytes += c.iter().map(collection_bytes).sum::<usize>();
-        }
-    };
-    if let Some(cache) = COLLECTIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-    {
-        cache
-            .iter()
-            .filter(|(k, _)| k.0 == id)
-            .for_each(|(_, (_, c))| add(c));
-    }
-    if let Some(cache) = VISIBLE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        cache
-            .iter()
-            .filter(|(k, _)| k.0 == id)
-            .for_each(|(_, (_, c))| add(c));
-    }
-    // A count or an extent: its key, a collection's id and the numbers.
-    const KEPT: usize = 96;
-    if let Some(cache) = COUNTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        bytes += cache
+impl OgcCaches {
+    /// The bytes the OGC API's and the map's collections, extents and counts of the dataset
+    /// hold (#392); collections shared between the caches counted once.
+    pub(crate) fn bytes(&self) -> usize {
+        let mut seen: HashSet<*const Vec<Collection>> = HashSet::new();
+        let mut bytes = 0;
+        let mut add = |c: &Collections| {
+            if seen.insert(Arc::as_ptr(c)) {
+                bytes += c.iter().map(collection_bytes).sum::<usize>();
+            }
+        };
+        lock(&self.collections).values().for_each(|(_, c)| add(c));
+        lock(&self.visible).values().for_each(|(_, c)| add(c));
+        // A count or an extent: its key, a collection's id and the numbers.
+        const KEPT: usize = 96;
+        bytes += lock(&self.counts)
             .keys()
-            .filter(|k| k.0 == id)
-            .map(|k| KEPT + k.1.capacity())
+            .map(|k| KEPT + k.0.capacity())
             .sum::<usize>();
-    }
-    if let Some(cache) = EXTENTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        for (_, (_, extents)) in cache.iter().filter(|(k, _)| k.0 == id) {
-            bytes += extents
-                .by_collection
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+        for (_, extents) in lock(&self.extents).values() {
+            bytes += lock(&extents.by_collection)
                 .keys()
                 .map(|k| KEPT + size_of::<Extent>() + k.capacity())
                 .sum::<usize>();
         }
+        bytes
     }
-    bytes
 }
 
 /// Roughly the heap bytes of a collection: its texts, property paths, facets and the JSON
@@ -1416,9 +1405,6 @@ fn collection_bytes(c: &Collection) -> usize {
             .sum::<usize>()
 }
 
-/// The collections being made again in the background, by (dataset, reader).
-static REBUILDING: Mutex<Option<HashSet<(u64, Reader)>>> = Mutex::new(None);
-
 /// The collections `reader` reads, kept until the dataset or its shapes change. After a
 /// write (a new store generation, the same shapes), the collections made before it are
 /// answered while [`refresh_collections`] makes new ones in the background: making them
@@ -1438,20 +1424,15 @@ pub(crate) fn collections_for(
     reader: Reader,
 ) -> Result<(Collections, Option<DataVersion>), HttpError> {
     let version = data_version(state, entry);
-    let key = (entry.id, reader);
     if let Some(version) = version
-        && let Some((made_for, collections)) = COLLECTIONS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|c| c.get(&key))
-        && (*made_for == version || (made_for.1 == version.1 && rebuilding(key)))
+        && let Some((made_for, collections)) = kept_collections(entry, reader)
+        && (made_for == version || (made_for.1 == version.1 && rebuilding(entry, reader)))
     {
-        return Ok((Arc::clone(collections), Some(*made_for)));
+        return Ok((collections, Some(made_for)));
     }
     let collections = Arc::new(make_collections(state, entry, reader, &View::default())?);
     if let Some(version) = version {
-        keep_collections(key, version, &collections);
+        keep_collections(entry, reader, version, &collections);
     }
     Ok((collections, version))
 }
@@ -1465,20 +1446,15 @@ pub(crate) fn fresh_collections(
     reader: Reader,
 ) -> Result<(Collections, Option<DataVersion>), HttpError> {
     let version = data_version(state, entry);
-    let key = (entry.id, reader);
     if let Some(version) = version
-        && let Some((made_for, collections)) = COLLECTIONS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|c| c.get(&key))
-        && *made_for == version
+        && let Some((made_for, collections)) = kept_collections(entry, reader)
+        && made_for == version
     {
-        return Ok((Arc::clone(collections), Some(version)));
+        return Ok((collections, Some(version)));
     }
     let collections = Arc::new(make_collections(state, entry, reader, &View::default())?);
     if let Some(version) = version {
-        keep_collections(key, version, &collections);
+        keep_collections(entry, reader, version, &collections);
     }
     Ok((collections, version))
 }
@@ -1489,34 +1465,31 @@ pub(crate) fn kept_collections(
     entry: &Entry,
     reader: Reader,
 ) -> Option<(DataVersion, Collections)> {
-    COLLECTIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|c| c.get(&(entry.id, reader)))
+    lock(&entry.map.ogc.collections)
+        .get(&reader)
         .map(|(v, c)| (*v, Arc::clone(c)))
 }
 
-fn rebuilding(key: (u64, Reader)) -> bool {
-    REBUILDING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .is_some_and(|r| r.contains(&key))
+fn rebuilding(entry: &Entry, reader: Reader) -> bool {
+    lock(&entry.map.ogc.rebuilding).contains(&reader)
 }
 
 /// Keeps `collections` made for `version`, unless newer ones (of a later store generation
 /// with the same shapes) are kept already.
-fn keep_collections(key: (u64, Reader), version: DataVersion, collections: &Collections) {
-    let mut cache = COLLECTIONS.lock().unwrap_or_else(|e| e.into_inner());
-    let cache = cache.get_or_insert_with(HashMap::new);
+fn keep_collections(
+    entry: &Entry,
+    reader: Reader,
+    version: DataVersion,
+    collections: &Collections,
+) {
+    let mut cache = lock(&entry.map.ogc.collections);
     if cache
-        .get(&key)
+        .get(&reader)
         .is_some_and(|(kept, _)| kept.1 == version.1 && kept.0 > version.0)
     {
         return;
     }
-    cache.insert(key, (version, Arc::clone(collections)));
+    cache.insert(reader, (version, Arc::clone(collections)));
 }
 
 /// Starts making the collections of `reader` again on a thread when a write made the kept
@@ -1527,45 +1500,28 @@ pub(crate) fn refresh_collections(state: &Arc<State>, entry: &Arc<Entry>, reader
     let Some(version) = data_version(state, entry) else {
         return;
     };
-    let key = (entry.id, reader);
-    let stale = COLLECTIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|c| c.get(&key))
+    let stale = kept_collections(entry, reader)
         .is_some_and(|(made_for, _)| made_for.1 == version.1 && made_for.0 < version.0);
-    if !stale
-        || !REBUILDING
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(HashSet::new)
-            .insert(key)
-    {
+    if !stale || !lock(&entry.map.ogc.rebuilding).insert(reader) {
         return;
     }
     let (state, entry) = (Arc::clone(state), Arc::clone(entry));
     std::thread::spawn(move || {
         // Done, failed or panicked, the rebuild is over: a key left behind would answer the
         // old collections for ever.
-        struct Over((u64, Reader));
+        struct Over(Arc<Entry>, Reader);
         impl Drop for Over {
             fn drop(&mut self) {
-                if let Some(r) = REBUILDING
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_mut()
-                {
-                    r.remove(&self.0);
-                }
+                lock(&self.0.map.ogc.rebuilding).remove(&self.1);
             }
         }
-        let _over = Over(key);
+        let _over = Over(Arc::clone(&entry), reader);
         // The version is read before the data: a write during the rebuild leaves it out of
         // date, and the next request starts another.
         if let Some(version) = data_version(&state, &entry)
             && let Ok(collections) = make_collections(&state, &entry, reader, &View::default())
         {
-            keep_collections(key, version, &Arc::new(collections));
+            keep_collections(&entry, reader, version, &Arc::new(collections));
         }
     });
 }
@@ -2643,11 +2599,7 @@ fn page_of(
 /// out (#317).
 const COUNT_WAIT: Duration = Duration::from_secs(1);
 
-type CountCache = HashMap<(u64, String, Option<u64>), (DataVersion, usize)>;
-/// The number of features of each collection unfiltered, by (dataset, collection, grants'
-/// fingerprint), with the data version it was counted at.
-static COUNTS: Mutex<Option<CountCache>> = Mutex::new(None);
-/// Counts kept, over all datasets.
+/// Counts kept, per dataset.
 const COUNTS_KEPT: usize = 4096;
 
 /// The number of features `pattern` (on `?f`) matches. Unfiltered (no `stop`), a
@@ -2663,15 +2615,11 @@ fn number_matched(
     timeout: Option<Duration>,
     view: &View,
 ) -> Option<usize> {
-    let key = (entry.id, collection.id.clone(), view.fingerprint());
+    let key = (collection.id.clone(), view.fingerprint());
     let kept = stop.is_none();
     if kept
         && let Some(version) = version
-        && let Some((at, n)) = COUNTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|c| c.get(&key))
+        && let Some((at, n)) = lock(&entry.map.ogc.counts).get(&key)
         && *at == version
     {
         return Some(*n);
@@ -2688,8 +2636,7 @@ fn number_matched(
         _ => return None,
     };
     if kept && let Some(version) = version {
-        let mut cache = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
-        let cache = cache.get_or_insert_with(HashMap::new);
+        let mut cache = lock(&entry.map.ogc.counts);
         if cache.len() >= COUNTS_KEPT {
             cache.clear();
         }
@@ -3566,6 +3513,85 @@ fn openapi(entry: &Entry, base: &str, collections: &[Collection]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The OGC API's collections, counts and extents are their dataset's (#584): another
+    /// dataset's requests leave them alone, and deleting the dataset frees them with it.
+    #[test]
+    fn the_ogc_caches_are_their_datasets() {
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let engine = || {
+            let engine = Engine::new_tripletrail();
+            engine
+                .load(
+                    RdfFormat::Turtle,
+                    "@prefix ex: <http://example.com/> .\n\
+                     @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                     ex:a a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(4.4 50.8)\"^^geo:wktLiteral ] .\n\
+                     ex:b a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.9)\"^^geo:wktLiteral ] .\n"
+                        .as_bytes(),
+                )
+                .unwrap();
+            engine
+        };
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("one".to_owned(), engine()), ("two".to_owned(), engine())],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let entry = |name: &str| Arc::clone(&state.registry.read().unwrap().datasets[name]);
+        let (one, two) = (entry("one"), entry("two"));
+        let before = two.map.ogc.bytes();
+        let r = ureq::get(&format!("{base}/one/ogc/collections/Station/items"))
+            .call()
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let body: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+        assert_eq!(body["numberMatched"], 2, "{body}");
+        assert!(one.map.ogc.bytes() > 0);
+        assert!(
+            !lock(&one.map.ogc.collections).is_empty(),
+            "the collections are kept"
+        );
+        assert_eq!(
+            two.map.ogc.bytes(),
+            before,
+            "the other dataset's caches moved"
+        );
+        let collections = lock(&one.map.ogc.collections)
+            .values()
+            .map(|(_, c)| Arc::downgrade(c))
+            .next()
+            .unwrap();
+        let kept = Arc::downgrade(&one);
+        drop(one);
+        let r = ureq::delete(&format!("{base}/$/datasets/one"))
+            .set("Authorization", "Bearer t")
+            .call()
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        // Once the requests and background work that held the entry are over.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while kept.upgrade().is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the entry is still held"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            collections.upgrade().is_none(),
+            "the collections outlived their dataset"
+        );
+    }
 
     #[test]
     fn bbox_as_wkt() {

@@ -66,6 +66,7 @@
 //! Without a value it is a new blank node each time; with one (a template, constant or
 //! reference) the members of every record naming the same collection in the same graph are
 //! gathered into it. An empty one is made only with `rml:allowEmptyListAndContainer`.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[cfg(feature = "postgres")]
 mod database;
