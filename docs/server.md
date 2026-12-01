@@ -614,7 +614,8 @@ percent-encoded, so a customised set can override it by IRI) with:
   them as a JavaScript `RegExp`, so keep to what both read the same, as inline flags such as
   `(?i)` or `\z` are not: then the page strips nothing while the server does), `tts:searchable`, `tts:iriTemplate` (never generated: the IRI of a new
   record, see [writes](#rest-api-json-ld)), `tts:geometry` (each path to a geometry with
-  its types), map `tts:color` and `tts:minZoom`, `tts:facet` (`tts:Facet-Values` for a code
+  its types), map `tts:color` and `tts:minZoom`, `tts:mergeBelow` (never generated: the zoom below which a
+  map tile sends one feature per pixel of those smaller than one, 13 without it), `tts:facet` (`tts:Facet-Values` for a code
   list, `tts:Facet-Range` for numbers and dates, `tts:Facet-Text` for other strings), `tts:time` (never generated: the OGC API's
   `datetime` filter), `tts:drawOrder` (never generated: where the map draws the class), `tts:colorClasses`
   with `tts:upTo` (never generated: a range facet's classes on the map), `tts:colorBy` (never
@@ -3818,8 +3819,19 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   number made from its IRI (the low 40 bits of its 64-bit FNV-1a hash, the same in every store
   and version), which `/{ds}/tiles/iris/{collection}?id=N&id=M` turns back into IRIs (#261).
   On RINF's eight countries this takes nine z6 tiles of every class around Brussels from
-  2,481 KB to 756 KB (RINF Atlas 1,019 KB). A layer of fewer features keeps them all at every
-  zoom, with `iri`.
+  2,481 KB to 756 KB (RINF Atlas 1,019 KB). A layer of fewer features keeps them all below
+  zoom 8, with `iri`.
+- From zoom 8 to 12, a feature smaller than a screen pixel (its box under 16 of the 4096 units
+  a side: every point, and the lines and polygons that small) shares its pixel with the other
+  small features of its layer there (#597), as tile generators reduce what cannot be told
+  apart on screen: one of them is sent, the one drawn on top (the last by IRI), with its
+  number instead of `iri`, as below zoom 8. Features a pixel or larger are all sent, with
+  `iri`. From zoom 13 every feature is sent with `iri`. A node shape's `tts:mergeBelow` (an
+  integer from 0 to 24) moves that zoom for its collection: `tts:mergeBelow 0` sends every
+  feature at every zoom from 8 on. On RINF's eight countries the
+  z9 tile over Paris goes from 5,857 features in 395 KB to 4,106 in 201 KB, and nine tiles
+  of every class around Paris, Frankfurt, Brussels and Zurich from zoom 8 to 12 take 30% to
+  73% fewer bytes.
 - A client whose `Accept-Encoding` takes gzip gets tiles gzipped (level 3; level 5 for an
   answer of a megabyte or more, such as a page of features), as it does the
   styles, facets, counts and searches under `/{ds}/tiles/` and every answer of the OGC API
@@ -3848,7 +3860,13 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   filtered tiles, a limited caller's tiles and the `all` answers (made again from the layer
   tiles carried). With 130,000 stations, the 64 z12 tiles over a dense area load in 0.15 s
   after a write elsewhere, instead of 1.5 to 1.6 s (debug build). A layer with more than 200,000 features
-  in one tile is refused with `413`: zoom in, or set an `tts:minZoom`. The tile builds of a
+  in one tile, drawn from its facet index, is thinned instead of refused (#597): one feature
+  per pixel by the centre of its box, the last there, then per two pixels and so on until they
+  fit, so they spread over the whole tile. A layer read with its query (filtered by a facet the
+  index does not hold, or before the warm-up made the index) is still refused with `413`: its
+  rows come in no order, so the ones read first would be one part of the tile. The facet index
+  finds up to 3.2 million features near a tile; past that the layer is read with its query
+  too. Zoom in, or set an `tts:minZoom`, to see every one. The tile builds of a
   dataset hold at most a budget at once (#633): 1 GiB, or a quarter of its `maxMemory` when
   that is less. A build takes its part as it goes, and gives it back when done: the WKT it
   keeps of its query's rows, taken in steps of 1 MiB (at most an eighth of the budget) as the
@@ -3885,6 +3903,10 @@ dataset, the one the web UI's Map page draws:
   first, so a few stations are not hidden under thousands of track sections.
   The legend lists them by their node shape's `sh:order`, then by title, and last those whose
   class the profile did not find in the data.
+- Each layer's `metadata."tripletrail:completeFrom"` is the zoom from which its tiles send
+  every feature with `iri` (#597): the collection's `tts:mergeBelow` (13 without one), or its
+  `tts:minZoom` when higher. Below it a click on a small feature finds one of those in its
+  pixel.
 - `metadata."tripletrail:collections"` lists the collections for a legend: `id`, `title`,
   `description`, `class`, `color`, `minZoom`, `instances` (from the profile) and `time`
   (`true` when its shapes mark a `tts:time`, which `datetime` filters on).

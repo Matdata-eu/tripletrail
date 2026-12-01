@@ -212,6 +212,12 @@ tts:minZoom a rdf:Property ;
     rdfs:domain sh:NodeShape ;
     rdfs:range xsd:integer .
 
+tts:mergeBelow a rdf:Property ;
+    rdfs:label "merge below zoom"@en ;
+    rdfs:comment "The web map zoom level below which a map tile sends one of the instances smaller than a screen pixel at each pixel, as their number instead of their IRI; from it, every instance with its IRI. 13 without it; 0 sends every instance at every zoom."@en ;
+    rdfs:domain sh:NodeShape ;
+    rdfs:range xsd:integer .
+
 tts:drawOrder a rdf:Property ;
     rdfs:label "draw order"@en ;
     rdfs:comment "Where a map draws the instances among those of other classes of the same kind of geometry (areas, lines, points): higher on top. Without it, classes with more instances are drawn first, below the others."@en ;

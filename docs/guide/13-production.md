@@ -1404,8 +1404,8 @@ after the mount, for example with `RequiresMountsFor=/srv/tripletrail` in its sy
     customer-managed keys if you need to hold the key.
   - **Google Cloud persistent disks:** encrypted at rest by default. Use customer-managed
     keys (CMEK) if you need to hold the key.
-  - **Hetzner Cloud volumes:** not encrypted by the provider, so use LUKS on the volume as
-    above.
+  - **Hetzner Cloud volumes:** Hetzner's documentation does not say they are encrypted at
+    rest, so use LUKS on the volume as above.
 - **Windows:** turn on BitLocker for the drive that holds the data (`manage-bde -on D:
   -RecoveryPassword`, or from the drive's properties), and keep the recovery key off the
   machine.

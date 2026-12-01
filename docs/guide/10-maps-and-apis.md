@@ -683,8 +683,22 @@ features in a tile is drawn coarser (512 units a side instead of 4,096), and one
 remains where several fall on the same position. Each feature names its resource in the
 attribute `iri`; in such a coarser layer it has a number instead, the feature's id, and
 `/ds/tiles/iris/{collection}?id=…` gives the IRIs of numbers (the Map page asks it when you
-click such a feature). The small network here keeps every feature, with `iri`, but the
-lookup works on any number; `97728579416` is the number of `ex:LV`:
+click such a feature). From zoom 8 to 12, a feature smaller than a pixel (every station, and
+lines that short) shares its pixel with the others there: one of them is sent, by its number,
+and the larger features keep `iri`. From zoom 13 every feature has its `iri`; the style says
+so per layer, and a shape's `tts:mergeBelow` moves that zoom (`0` sends every feature):
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/tiles/style.json | grep -o '"tripletrail:completeFrom":[0-9]*' | sort -u
+```
+
+<!-- test: output -->
+```text
+"tripletrail:completeFrom":13
+```
+
+The lookup works on any number; `97728579416` is the number of `ex:LV`:
 
 <!-- test: run -->
 ```sh

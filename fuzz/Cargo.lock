@@ -1936,7 +1936,9 @@ dependencies = [
 name = "tripletrail-spatial"
 version = "0.3.1"
 dependencies = [
+ "crc32fast",
  "geo",
+ "memmap2",
  "oxigraph",
  "rstar 0.14.0",
  "spargebra",

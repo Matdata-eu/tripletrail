@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 use tripletrail_geo::{Crs, Geom, parse_wkt_literal};
 use tripletrail_store::{Dataset, DatasetError, TermId};
 
+mod mapped;
+mod saved;
+pub use saved::{KEY_FILE as SAVED_KEY_FILE, file_of as saved_file_of};
 mod tree;
 use tree::Tree;
 
@@ -23,11 +26,21 @@ const AS_WKT: NamedNodeRef<'static> =
 /// Kept without a niche on purpose: rstar's bulk load (used for the trees in tests) collects each
 /// leaf in place when a tree node is no larger than an entry, and the leaf then keeps the whole
 /// capacity of the slab it was cut from (over 900 MB for 700k entries of 128 bytes).
+///
+/// Laid out as the file `spatial-*.idx` keeps it (#491): five little-endian words.
 #[derive(Clone, Copy)]
+#[repr(C)]
 pub(crate) struct Entry {
-    envelope: AABB<[f32; 2]>,
+    lower: [f32; 2],
+    upper: [f32; 2],
     slot: u32,
 }
+
+// SAFETY: `#[repr(C)]` of `f32` and `u32` fields, 20 bytes with no padding; any bits are a
+// value (a NaN box meets nothing).
+unsafe impl mapped::Pod for Entry {}
+
+const _: () = assert!(size_of::<Entry>() == 20);
 
 /// `envelope` in `f32`, rounded outwards so that it holds `envelope`.
 fn widen(envelope: &AABB<[f64; 2]>) -> AABB<[f32; 2]> {
@@ -46,9 +59,22 @@ fn widen(envelope: &AABB<[f64; 2]>) -> AABB<[f32; 2]> {
 const _: () = assert!(size_of::<rstar::RTreeNode<Entry>>() > size_of::<Entry>());
 
 impl Entry {
+    pub(crate) fn new(envelope: AABB<[f32; 2]>, slot: u32) -> Self {
+        Self {
+            lower: envelope.lower(),
+            upper: envelope.upper(),
+            slot,
+        }
+    }
+
+    /// The bounding box (holding the geometry's, see [`Entry`]).
+    pub(crate) fn envelope(&self) -> AABB<[f32; 2]> {
+        AABB::from_corners(self.lower, self.upper)
+    }
+
     /// The bounding box, as lower and upper corners (holding the geometry's, see [`Entry`]).
     pub(crate) fn bbox(&self) -> ([f64; 2], [f64; 2]) {
-        let (lo, hi) = (self.envelope.lower(), self.envelope.upper());
+        let (lo, hi) = (self.lower, self.upper);
         (
             [f64::from(lo[0]), f64::from(lo[1])],
             [f64::from(hi[0]), f64::from(hi[1])],
@@ -80,9 +106,10 @@ const CACHE_CHUNK: usize = 1024;
 /// geometry has) and what has been read for them.
 #[derive(Clone, Default)]
 struct Slots {
-    ids: Vec<TermId>,
+    /// Term ids, as `u64`; on the heap, or mapped from `spatial-*.idx` (#491).
+    ids: mapped::Mapped<u64>,
     /// The source CRS of each slot's geometry, by tag (see [`SpatialIndex::crss`]).
-    tags: Vec<u8>,
+    tags: mapped::Mapped<u8>,
     cache: Vec<OnceLock<Box<[Cached]>>>,
     /// Roughly the heap bytes of the literals read into `cache` (#225).
     literal_bytes: Bytes,
@@ -109,8 +136,10 @@ impl Slots {
     /// A new slot; `known`: its literal and geometry, when read already.
     fn push(&mut self, id: Option<TermId>, tag: u8, known: Option<(&Literal, Arc<Geom>)>) -> u32 {
         let slot = u32::try_from(self.ids.len()).expect("fewer than 2^32 geometries");
-        self.ids.push(id.unwrap_or(TermId::DEFAULT_GRAPH));
-        self.tags.push(tag);
+        self.ids
+            .to_mut()
+            .push(id.unwrap_or(TermId::DEFAULT_GRAPH).0);
+        self.tags.to_mut().push(tag);
         let chunks = self.ids.len().div_ceil(CACHE_CHUNK);
         self.cache.resize_with(chunks, OnceLock::new);
         if let Some((literal, geom)) = known {
@@ -126,7 +155,7 @@ impl Slots {
     }
 
     fn id(&self, slot: u32) -> Option<TermId> {
-        Some(self.ids[slot as usize]).filter(|&id| id != TermId::DEFAULT_GRAPH)
+        Some(TermId(self.ids[slot as usize])).filter(|&id| id != TermId::DEFAULT_GRAPH)
     }
 
     fn cached(&self, slot: u32) -> &Cached {
@@ -189,14 +218,14 @@ impl RTreeObject for Entry {
     type Envelope = AABB<[f32; 2]>;
 
     fn envelope(&self) -> Self::Envelope {
-        self.envelope
+        Entry::envelope(self)
     }
 }
 
 /// Distance to the bounding box, for nearest-entry searches.
 impl rstar::PointDistance for Entry {
     fn distance_2(&self, point: &[f32; 2]) -> f32 {
-        self.envelope.distance_2(point)
+        Entry::envelope(self).distance_2(point)
     }
 }
 
@@ -455,16 +484,10 @@ impl SpatialIndex {
                     let slot = slots.push(id, tag, known);
                     counts.resize(counts.len().max(usize::from(tag) + 1), 0);
                     counts[usize::from(tag)] += 1;
-                    frame.push(Entry {
-                        envelope: widen(&envelope),
-                        slot,
-                    });
+                    frame.push(Entry::new(widen(&envelope), slot));
                 }
                 Place::Own(iri, envelope) => {
-                    let entry = Entry {
-                        envelope: widen(&envelope),
-                        slot: slots.push(id, OWN, known),
-                    };
+                    let entry = Entry::new(widen(&envelope), slots.push(id, OWN, known));
                     match projected.iter_mut().find(|(i, _)| *i == iri) {
                         Some((_, v)) => v.push(entry),
                         None => projected.push((iri, vec![entry])),
@@ -701,13 +724,7 @@ impl SpatialIndex {
                                 Place::Own(iri, envelope) => (Some(iri), OWN, envelope),
                             };
                         let slot = self.slots.push(id, tag, Some((literal, geom)));
-                        new.push((
-                            tree,
-                            Entry {
-                                envelope: widen(&envelope),
-                                slot,
-                            },
-                        ));
+                        new.push((tree, Entry::new(widen(&envelope), slot)));
                         self.stats.geometries += 1;
                     } else if let Some((e, tree)) = present.filter(|_| !wanted) {
                         if tree.is_none() {
@@ -860,8 +877,8 @@ impl SpatialIndex {
                 .sum::<usize>();
         let slots = &self.slots;
         let chunks = slots.cache.iter().filter(|c| c.get().is_some()).count();
-        let slots = slots.ids.capacity() * size_of::<TermId>()
-            + slots.tags.capacity()
+        let slots = slots.ids.heap_size()
+            + slots.tags.heap_size()
             + slots.cache.capacity() * size_of::<OnceLock<Box<[Cached]>>>()
             + chunks * CACHE_CHUNK * size_of::<Cached>()
             + slots.literal_bytes.0.load(Ordering::Relaxed);

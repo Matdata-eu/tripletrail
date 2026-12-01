@@ -8,18 +8,44 @@
 //! is packed again.
 
 use super::Entry;
+use super::mapped::{Mapped, Pod};
 use rstar::{AABB, Envelope, RTree};
 use std::collections::{BinaryHeap, HashSet};
 
 /// Items per node.
 const FANOUT: usize = 16;
 
-/// The entries of one coordinate space, packed, with the changes since.
+/// A node's box as the file `spatial-*.idx` keeps it (#491): lower then upper corner.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(crate) struct NodeBox {
+    lower: [f32; 2],
+    upper: [f32; 2],
+}
+
+// SAFETY: `#[repr(C)]` of four `f32`, no padding; any bits are a value.
+unsafe impl Pod for NodeBox {}
+
+impl NodeBox {
+    fn of(b: AABB<[f32; 2]>) -> Self {
+        Self {
+            lower: b.lower(),
+            upper: b.upper(),
+        }
+    }
+
+    fn aabb(&self) -> AABB<[f32; 2]> {
+        AABB::from_corners(self.lower, self.upper)
+    }
+}
+
+/// The entries of one coordinate space, packed, with the changes since. The packed entries
+/// and node boxes are on the heap, or mapped from `spatial-*.idx` (#491).
 #[derive(Clone, Default)]
 pub(crate) struct Tree {
-    entries: Vec<Entry>,
+    entries: Mapped<Entry>,
     /// The node boxes, from the level just above the entries to the root (one box).
-    levels: Vec<Vec<AABB<[f32; 2]>>>,
+    levels: Vec<Mapped<NodeBox>>,
     /// Entries inserted since the packing.
     added: RTree<Entry>,
     /// Slots of packed entries removed since the packing.
@@ -27,7 +53,8 @@ pub(crate) struct Tree {
 }
 
 fn centre(e: &Entry) -> [f32; 2] {
-    let (lo, hi) = (e.envelope.lower(), e.envelope.upper());
+    let b = e.envelope();
+    let (lo, hi) = (b.lower(), b.upper());
     [lo[0] / 2.0 + hi[0] / 2.0, lo[1] / 2.0 + hi[1] / 2.0]
 }
 
@@ -57,32 +84,62 @@ impl Tree {
         for slice in entries.chunks_mut(per_slice.max(1)) {
             slice.sort_unstable_by(by(1));
         }
-        let mut levels: Vec<Vec<AABB<[f32; 2]>>> = Vec::new();
+        let mut levels: Vec<Mapped<NodeBox>> = Vec::new();
         let mut below: Vec<AABB<[f32; 2]>> = entries
             .chunks(FANOUT)
-            .map(|c| {
-                c.iter()
-                    .map(|e| e.envelope)
-                    .reduce(|a, b| a.merged(&b))
-                    .expect("not empty")
-            })
+            .map(|c| merged(&c.iter().map(Entry::envelope).collect::<Vec<_>>()))
             .collect();
         while !below.is_empty() {
             let done = below.len() == 1;
             let next: Vec<_> = below.chunks(FANOUT).map(merged).collect();
-            below.shrink_to_fit();
-            levels.push(below);
+            levels.push(Mapped::from(
+                below.iter().copied().map(NodeBox::of).collect::<Vec<_>>(),
+            ));
             if done {
                 break;
             }
             below = next;
         }
         Self {
-            entries,
+            entries: Mapped::from(entries),
             levels,
             added: RTree::new(),
             removed: HashSet::new(),
         }
+    }
+
+    /// A tree of entries and node boxes packed by [`Tree::bulk_load`] (read from a saved
+    /// index, #491): `None` when the levels do not fit the entries.
+    pub(crate) fn from_packed(
+        entries: Mapped<Entry>,
+        levels: Vec<Mapped<NodeBox>>,
+    ) -> Option<Self> {
+        let mut below = entries.len();
+        for level in &levels {
+            if below == 0 || level.len() != below.div_ceil(FANOUT) {
+                return None;
+            }
+            below = level.len();
+        }
+        if (below > 1) || (entries.is_empty() != levels.is_empty()) {
+            return None;
+        }
+        Some(Self {
+            entries,
+            levels,
+            added: RTree::new(),
+            removed: HashSet::new(),
+        })
+    }
+
+    /// The packed entries and node boxes, to save (#491).
+    pub(crate) fn packed_parts(&self) -> (&[Entry], &[Mapped<NodeBox>]) {
+        (&self.entries, &self.levels)
+    }
+
+    /// Whether entries were inserted or removed since the packing.
+    pub(crate) fn changed(&self) -> bool {
+        self.added.size() > 0 || !self.removed.is_empty()
     }
 
     pub(crate) fn size(&self) -> usize {
@@ -91,7 +148,7 @@ impl Tree {
 
     /// A box holding every entry (after removals, perhaps more than their box).
     pub(crate) fn envelope(&self) -> AABB<[f32; 2]> {
-        let packed = self.levels.last().map(|root| root[0]);
+        let packed = self.levels.last().map(|root| root[0].aabb());
         match (packed, self.added.size()) {
             (Some(p), 0) => p,
             (Some(p), _) => p.merged(&self.added.root().envelope()),
@@ -128,7 +185,7 @@ impl Tree {
             return Some(e);
         }
         let found = self
-            .locate_in_envelope_intersecting(e.envelope)
+            .locate_in_envelope_intersecting(e.envelope())
             .find(|x| x.slot == e.slot)
             .copied()?;
         self.removed.insert(found.slot);
@@ -169,7 +226,7 @@ impl Tree {
     ) -> impl Iterator<Item = (&Entry, f32)> {
         let mut heap = BinaryHeap::new();
         if let Some(top) = self.levels.len().checked_sub(1) {
-            let d = self.levels[top][0].distance_2(&point);
+            let d = self.levels[top][0].aabb().distance_2(&point);
             heap.push(Near {
                 distance: d,
                 level: top + 1,
@@ -192,9 +249,9 @@ impl Tree {
 
     /// Roughly the heap bytes of the tree.
     pub(crate) fn heap_size(&self) -> usize {
-        let boxes: usize = self.levels.iter().map(|l| l.capacity()).sum();
-        self.entries.capacity() * size_of::<Entry>()
-            + boxes * size_of::<AABB<[f32; 2]>>()
+        let boxes: usize = self.levels.iter().map(Mapped::heap_size).sum();
+        self.entries.heap_size()
+            + boxes
             + self.added.size() * size_of::<rstar::RTreeNode<Entry>>() * 7 / 6
             + self.removed.capacity() * (size_of::<u32>() + 1)
     }
@@ -225,14 +282,14 @@ impl<'t> Iterator for Window<'t> {
         loop {
             for i in self.leaf.by_ref() {
                 let e = &tree.entries[i];
-                if e.envelope.intersects(&self.envelope)
+                if e.envelope().intersects(&self.envelope)
                     && (tree.removed.is_empty() || !tree.removed.contains(&e.slot))
                 {
                     return Some(e);
                 }
             }
             let (level, at) = self.stack.pop()?;
-            if !tree.levels[level][at].intersects(&self.envelope) {
+            if !tree.levels[level][at].aabb().intersects(&self.envelope) {
                 continue;
             }
             if level == 0 {
@@ -300,7 +357,7 @@ impl<'t> Iterator for Nearest<'t> {
             }
             if level == 1 {
                 for i in children(0, at, tree.entries.len()) {
-                    let d = tree.entries[i].envelope.distance_2(&self.point);
+                    let d = tree.entries[i].envelope().distance_2(&self.point);
                     self.heap.push(Near {
                         distance: d,
                         level: 0,
@@ -310,7 +367,7 @@ impl<'t> Iterator for Nearest<'t> {
             } else {
                 let below = &tree.levels[level - 2];
                 for i in children(level - 1, at, below.len()) {
-                    let d = below[i].distance_2(&self.point);
+                    let d = below[i].aabb().distance_2(&self.point);
                     self.heap.push(Near {
                         distance: d,
                         level: level - 1,
@@ -363,10 +420,7 @@ mod tests {
                 let (x, y) = (next() * 100.0, next() * 100.0);
                 let size = if i % 97 == 0 { 30.0 } else { 0.5 };
                 let (w, h) = (next() * size, next() * size);
-                Entry {
-                    envelope: AABB::from_corners([x, y], [x + w, y + h]),
-                    slot: i as u32,
-                }
+                Entry::new(AABB::from_corners([x, y], [x + w, y + h]), i as u32)
             })
             .collect()
     }
@@ -397,7 +451,7 @@ mod tests {
                 let window = if i % 5 == 0 {
                     AABB::from_corners([-1.0, -1.0], [101.0, 101.0])
                 } else {
-                    w.envelope
+                    w.envelope()
                 };
                 assert_eq!(
                     slots(packed.locate_in_envelope_intersecting(window)),

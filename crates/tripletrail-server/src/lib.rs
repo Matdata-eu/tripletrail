@@ -1121,6 +1121,8 @@ impl Server {
             {
                 eprintln!("checkpoint of {}: {e}", entry.name);
             }
+            // The spatial index that checkpoint saves, written after it (#491).
+            entry.engine.wait_for_saved_index();
         }
         if left == 0 {
             for w in workers {
