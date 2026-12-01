@@ -67,7 +67,7 @@ pub(crate) fn envelopes_intersect(a: &Geom, b: &Geom) -> Option<bool> {
 pub(crate) fn simple_features(local: &str, a: &Geom, b: &Geom) -> Option<bool> {
     let &(geof, _, rel) = SF.iter().find(|(g, s, _)| *g == local || *s == local)?;
     let b = &*if local.starts_with("ST_") {
-        same_space(a, b).then_some(std::borrow::Cow::Borrowed(b))?
+        same_space(a, b).then_some(crate::functions::Aligned::Same(b))?
     } else {
         aligned(a, b)?
     };

@@ -208,14 +208,110 @@ pub fn strict_crs() -> bool {
 /// share one, otherwise transformed into the CRS of `a`, as GeoSPARQL 1.1 computes a function
 /// of two geometries "in the spatial reference system of geom1" (#525). `None`, an error, when
 /// either CRS has no transformation here or [`strict_crs`] is on.
-pub(crate) fn aligned<'b>(a: &Geom, b: &'b Geom) -> Option<std::borrow::Cow<'b, Geom>> {
+pub(crate) fn aligned<'b>(a: &Geom, b: &'b Geom) -> Option<Aligned<'b>> {
     if same_space(a, b) {
-        return Some(std::borrow::Cow::Borrowed(b));
+        return Some(Aligned::Same(b));
     }
     if strict_crs() {
         return None;
     }
-    crate::crs::transform_geom(b, &a.crs).map(std::borrow::Cow::Owned)
+    if b.crs.is_geographic() && !a.crs.is_geographic() && b.surface.is_none() {
+        // Edges of longitude and latitude bend in a projected CRS: a box's lower edge (a
+        // parallel) is an arc in Lambert 72, and its two corners alone leave out the features
+        // along it (#521). Densified first, to a hundredth of a degree (about a kilometre,
+        // whose chord is within millimetres of the arc), and kept: `b` is most often a
+        // query's constant, tested against every candidate.
+        return moved_densified(b, &a.crs).map(Aligned::Shared);
+    }
+    crate::crs::transform_geom(b, &a.crs).map(Aligned::Moved)
+}
+
+/// A geometry as [`aligned`] gives it: the second one itself, or moved into the first's CRS.
+pub(crate) enum Aligned<'b> {
+    Same(&'b Geom),
+    Moved(Geom),
+    Shared(Arc<Geom>),
+}
+
+impl std::ops::Deref for Aligned<'_> {
+    type Target = Geom;
+
+    fn deref(&self) -> &Geom {
+        match self {
+            Aligned::Same(g) => g,
+            Aligned::Moved(g) => g,
+            Aligned::Shared(g) => g,
+        }
+    }
+}
+
+/// The longest edge, in degrees, of a geographic geometry transformed into a projected CRS
+/// to be compared with a geometry there ([`aligned`]); longer for a large geometry, so that
+/// one has at most [`DENSIFY_POINTS`] points.
+const DENSIFY_DEGREES: f64 = 0.01;
+const DENSIFY_POINTS: f64 = 16_384.0;
+
+/// The geographic geometries densified and transformed lately on this thread, by their CRS,
+/// geometry and target CRS ([`moved_densified`]).
+struct Moved {
+    from: Crs,
+    to: Crs,
+    source: geo::Geometry<f64>,
+    moved: Arc<Geom>,
+}
+
+/// How many [`Moved`] a thread keeps, and the largest source geometry (in coordinates) kept:
+/// comparing a candidate with them costs a look at each of their coordinates.
+const MOVED_KEPT: usize = 4;
+const MOVED_LARGEST: usize = 1024;
+
+thread_local! {
+    static MOVED: std::cell::RefCell<Vec<Moved>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The geographic `b` densified and transformed into `to`. A query's constant (the box of an
+/// OGC API `bbox`, of a tile) comes here once for each candidate: it is transformed once on
+/// each thread and kept, with its prepared form, for the next calls (#521).
+fn moved_densified(b: &Geom, to: &Crs) -> Option<Arc<Geom>> {
+    use geo::{BoundingRect, CoordsIter};
+    let small = b.geometry.coords_count() <= MOVED_LARGEST;
+    if small {
+        let hit = MOVED.with(|m| {
+            m.borrow()
+                .iter()
+                .find(|m| m.from == b.crs && m.to == *to && m.source == b.geometry)
+                .map(|m| Arc::clone(&m.moved))
+        });
+        if hit.is_some() {
+            return hit;
+        }
+    }
+    let step = b.geometry.bounding_rect().map_or(DENSIFY_DEGREES, |r| {
+        DENSIFY_DEGREES.max(2.0 * (r.width() + r.height()) / DENSIFY_POINTS)
+    });
+    let dense = Geom {
+        geometry: crate::postgis::densify(&b.geometry, step),
+        crs: b.crs.clone(),
+        zm: b.zm.clone(),
+        surface: None,
+        prepared: Default::default(),
+    };
+    let moved = Arc::new(crate::crs::transform_geom(&dense, to)?);
+    if small {
+        MOVED.with(|m| {
+            let mut m = m.borrow_mut();
+            if m.len() >= MOVED_KEPT {
+                m.remove(0);
+            }
+            m.push(Moved {
+                from: b.crs.clone(),
+                to: to.clone(),
+                source: b.geometry.clone(),
+                moved: Arc::clone(&moved),
+            });
+        });
+    }
+    Some(moved)
 }
 
 fn unit_iri(t: Option<&Term>) -> Option<&str> {
@@ -1217,7 +1313,7 @@ pub fn function_table() -> FunctionTable {
                 let b = if geosparql {
                     aligned(&a, &b)?
                 } else {
-                    same_space(&a, &b).then_some(std::borrow::Cow::Borrowed(&*b))?
+                    same_space(&a, &b).then_some(Aligned::Same(&b))?
                 };
                 let r = crate::setops::set_operation(op, &a, &b)?;
                 Some(literal_like(&r, &a.crs, &args[0]))

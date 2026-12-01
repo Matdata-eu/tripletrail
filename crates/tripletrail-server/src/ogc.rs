@@ -1186,6 +1186,25 @@ fn bbox_of(
         if ![lo.x, lo.y, hi.x, hi.y].iter().all(|v| v.is_finite()) {
             continue;
         }
+        // A box from another CRS, widened by 1e-6 degrees (about 10 cm): a `bbox` of the
+        // extent is transformed back into that CRS to be compared (#525), and a feature on the
+        // extent's edge must stay in it whatever the round trip rounds (#521; Lambert 72's
+        // datum shift there and back moves a point by more than 1e-9 degrees).
+        let slack = if geom.crs.is_geographic() {
+            0.0
+        } else {
+            EXTENT_SLACK
+        };
+        let (lo, hi) = (
+            geo::Coord {
+                x: lo.x - slack,
+                y: lo.y - slack,
+            },
+            geo::Coord {
+                x: hi.x + slack,
+                y: hi.y + slack,
+            },
+        );
         bbox = Some(match bbox {
             None => [lo.x, lo.y, hi.x, hi.y],
             Some([a, b, c, d]) => [a.min(lo.x), b.min(lo.y), c.max(hi.x), d.max(hi.y)],
@@ -1193,6 +1212,9 @@ fn bbox_of(
     }
     Some(bbox)
 }
+
+/// Degrees a collection's extent is widened by around a geometry in a projected CRS.
+const EXTENT_SLACK: f64 = 1e-6;
 
 /// The collections the `ogc-features` reader reads (that `view` sees, when given).
 fn collections(
