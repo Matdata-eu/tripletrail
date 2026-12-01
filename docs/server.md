@@ -203,7 +203,15 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   #501), and the counts are made in memory, four collections at a time. On RINF's eight countries this takes the warm-up from about 4 to 6.5
   minutes and the server's memory after it from 1.35 GB (before #478) to 2.3 GB, and the facets
   of all 31 collections in a new box from 1.1 to 6.8 s to 43 to 95 ms (over 40 random boxes,
-  38 ms at the median and 52 ms at p95).
+  38 ms at the median and 52 ms at p95). A collection whose facet index the five minutes ran
+  out before, or ran out while reading its boxes, is indexed right after, in the background, one
+  collection at a time and each in at most ten minutes (#643); the log line then ends `; out
+  of time for the facet index of C, which is made in the background`, and logs
+  `{ds}: facet index of C made in S s` when it is. A tile that finds a collection without its
+  index (the warm-up was skipped or cut short) starts the same, once per data version. Until
+  then the collection's tiles are read with a query each: on all of RINF (101 graphs), the
+  tunnels' tiles, whose geometry is up to three links away, took 2 to 8 s each, empty or not,
+  and several GB of memory when asked for together.
   A collection whose facets or boxes run out of time, or whose geometries are in another
   CRS, keeps being counted with queries. After a load, an update or a change of the shapes, it makes the map again
   once the dataset has kept still for 30 s (#258), and logs `{ds}: after a change, map ready:

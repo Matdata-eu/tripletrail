@@ -383,6 +383,9 @@ pub(crate) struct Warmed {
     pub(crate) of_graphs: usize,
     /// The collections whose facet values were read into memory (#483).
     pub(crate) indexed: usize,
+    /// The collections whose facet index the warm-up's time ran out before, or whose boxes
+    /// it did (#643): made in the background after it ([`index_later`]).
+    pub(crate) unindexed: Vec<String>,
     /// Those of them brought up to date from the index before a write (#508).
     pub(crate) updated: usize,
 }
@@ -426,6 +429,7 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
         graphs: 0,
         of_graphs: 0,
         indexed: 0,
+        unindexed: Vec::new(),
         updated: 0,
     };
     // After a write, first each collection's facet index brought up to date from the one
@@ -567,12 +571,24 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
             };
             match crate::facet_index::make(entry, c, timeout, &view) {
                 Ok(index) => {
+                    if index.boxes_cut() {
+                        out.unindexed.push(c.id.clone());
+                    }
                     crate::facet_index::keep(entry, &view, version, &c.id, index);
                     out.indexed += 1;
                 }
                 Err(e) => out.failed.push(format!("{} values: {}", c.id, e.1)),
             }
         }
+        // Those the time ran out before (the last of RINF's 31 collections on its 101
+        // graphs, #643): left, their tiles would be read with a query each until the next
+        // write.
+        out.unindexed.extend(
+            collections
+                .iter()
+                .filter(|c| !crate::facet_index::has(entry, &view, version, &c.id))
+                .map(|c| c.id.clone()),
+        );
     }
     if graphs.len() <= WARM_GRAPHS {
         out.of_graphs = graphs.len();
@@ -684,6 +700,170 @@ fn warm_in_background(state: &Arc<State>, entry: &Arc<Entry>) {
         let _slot = slot;
         let _ = warm(&state, &entry, WARM_UP_LIMIT);
     });
+}
+
+/// The longest the background may take to make one collection's facet index
+/// ([`index_later`]).
+const INDEX_LATER_LIMIT: Duration = Duration::from_secs(600);
+
+/// A collection's facet index to make in the background, for its data version.
+struct IndexJob {
+    state: Arc<State>,
+    entry: Arc<Entry>,
+    collection: Collection,
+    version: crate::ogc::DataVersion,
+}
+
+/// The facet indexes asked of [`index_later`] (dataset, data version, collection), those
+/// waiting, and whether a thread makes them. A waiting job keeps its dataset's [`Entry`]
+/// alive, also after the dataset is removed, until the thread comes to it (and does nothing,
+/// its data version being gone).
+#[derive(Default)]
+struct IndexQueue {
+    asked: HashSet<(u64, crate::ogc::DataVersion, String)>,
+    jobs: VecDeque<IndexJob>,
+    running: bool,
+}
+
+static INDEX_QUEUE: LazyLock<Mutex<IndexQueue>> =
+    LazyLock::new(|| Mutex::new(IndexQueue::default()));
+
+/// Makes the facet index of `collection` for the data version `version` in the background,
+/// once per version, for the whole view, as the warm-up makes it (#643): the warm-up's time
+/// ran out before it, or before its boxes, and a tile asked for it. Without it each of the
+/// collection's tiles is read with a query, which takes seconds, empty or not, for a
+/// collection whose geometry is links away (RINF's tunnels, on all 101 graphs). One thread
+/// makes them one at a time, in the order asked, each in at most [`INDEX_LATER_LIMIT`].
+pub(crate) fn index_later(
+    state: &Arc<State>,
+    entry: &Arc<Entry>,
+    collection: &Collection,
+    version: crate::ogc::DataVersion,
+) {
+    let mut queue = lock(&INDEX_QUEUE);
+    queue
+        .asked
+        .retain(|(id, v, _)| *id != entry.id || !older(*v, version));
+    if !queue
+        .asked
+        .insert((entry.id, version, collection.id.clone()))
+    {
+        return;
+    }
+    queue.jobs.push_back(IndexJob {
+        state: Arc::clone(state),
+        entry: Arc::clone(entry),
+        collection: collection.clone(),
+        version,
+    });
+    if !queue.running {
+        queue.running = true;
+        std::thread::spawn(index_jobs);
+    }
+}
+
+/// [`index_later`] for the collections `ids` of the map of `entry` as it is now.
+pub(crate) fn index_later_all(state: &Arc<State>, entry: &Arc<Entry>, ids: &[String]) {
+    let Ok((collections, Some(version))) = collections_for(state, entry, Reader::Map) else {
+        return;
+    };
+    for c in collections.iter().filter(|c| ids.contains(&c.id)) {
+        index_later(state, entry, c, version);
+    }
+}
+
+/// The thread of [`index_later`]: makes the indexes asked until none waits.
+fn index_jobs() {
+    struct Running;
+    impl Drop for Running {
+        fn drop(&mut self) {
+            // A panic ends the thread: the next job asked starts another.
+            if std::thread::panicking() {
+                lock(&INDEX_QUEUE).running = false;
+            }
+        }
+    }
+    let _running = Running;
+    loop {
+        let job = {
+            let mut queue = lock(&INDEX_QUEUE);
+            match queue.jobs.pop_front() {
+                Some(job) => job,
+                None => {
+                    queue.running = false;
+                    return;
+                }
+            }
+        };
+        index_job(&job);
+    }
+}
+
+/// One job of [`index_jobs`]: nothing when the data changed since it was asked (the warm-up
+/// after the write makes the index), or the index draws already.
+fn index_job(job: &IndexJob) {
+    let IndexJob {
+        state,
+        entry,
+        collection,
+        version,
+    } = job;
+    let view = View::default();
+    let current = || data_version(state, entry) == Some(*version);
+    let drawn = || {
+        crate::facet_index::of(entry, &view, *version, &collection.id)
+            .is_some_and(|i| !i.boxes_cut())
+    };
+    let started = std::time::Instant::now();
+    // Its own time, not the dataset's timeout for a request: the warm-up's ran out. None once
+    // a write overtook it, so that it stops at its next query.
+    let deadline = started + INDEX_LATER_LIMIT;
+    let timeout = || {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        (!left.is_zero() && current()).then_some(left)
+    };
+    // Not while a request or the warm-up makes it (#628): once the build is this one's, the
+    // index it waited for may draw already.
+    let _making = loop {
+        if !current() || drawn() {
+            return;
+        }
+        let Some(wait) = timeout() else {
+            return;
+        };
+        if let Some(mine) = crate::facet_index::making(entry, &view, &collection.id, wait) {
+            if drawn() {
+                return;
+            }
+            break mine;
+        }
+    };
+    match crate::facet_index::make(entry, collection, timeout, &view) {
+        Ok(index) if current() => {
+            let cut = index.boxes_cut();
+            crate::facet_index::keep(entry, &view, *version, &collection.id, index);
+            eprintln!(
+                "{}: facet index of {} made in {:.1} s{}",
+                entry.name,
+                collection.id,
+                started.elapsed().as_secs_f64(),
+                if cut {
+                    format!(
+                        ", without its boxes (out of time, {} s): its tiles are read with a \
+                         query each",
+                        INDEX_LATER_LIMIT.as_secs()
+                    )
+                } else {
+                    String::new()
+                }
+            );
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!(
+            "{}: facet index of {} not made: {}",
+            entry.name, collection.id, e.1
+        ),
+    }
 }
 
 /// Whether `id` has the form of a preview's id (128 random bits in hex).
@@ -1133,6 +1313,18 @@ pub(crate) fn route(
                 i.draws() && filters.get(c.id.as_str()).is_none_or(|f| f.answered_by(i))
             })
         });
+    // A collection read with a query for want of its index, or of the boxes in it, which the
+    // warm-up's time ran out before: made in the background, for the next tiles (#643).
+    if let Some(v) = version
+        && previewed.is_none()
+        && view.fingerprint().is_none()
+    {
+        for c in &missing {
+            if crate::facet_index::of(entry, view, v, &c.id).is_none_or(|i| i.boxes_cut()) {
+                index_later(state, entry, c, v);
+            }
+        }
+    }
     let candidates: HashMap<&str, Vec<String>> = found
         .iter()
         .filter(|(id, _)| missing.iter().any(|c| c.id == **id))
