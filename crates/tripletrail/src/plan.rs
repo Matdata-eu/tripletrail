@@ -880,6 +880,19 @@ fn correlated(p: GraphPattern, bound: &HashSet<Name>) -> GraphPattern {
             expr,
             inner: Box::new(correlated(*inner, bound)),
         },
+        // A `BIND` after the triples computes its value on each of their rows, in whatever
+        // order they are joined: the triples under it are ordered from the bound variables
+        // too (#671). `FILTER NOT EXISTS { ?a ... $this ... BIND(...) FILTER(...) }` was left
+        // in its written order, starting from the triples without `$this`.
+        GraphPattern::Extend {
+            inner,
+            variable,
+            expression,
+        } => GraphPattern::Extend {
+            inner: Box::new(correlated(*inner, bound)),
+            variable,
+            expression,
+        },
         GraphPattern::Graph { name, inner } => {
             let mut inner_bound = bound.clone();
             if let NamedNodePattern::Variable(v) = &name
@@ -1267,6 +1280,31 @@ mod tests {
             .unwrap();
         assert!(on < loc && loc < ty, "{sse}");
         assert!(sse.contains("lateral"), "{sse}");
+    }
+
+    #[test]
+    fn not_exists_with_binds_starts_from_the_outer_variable() {
+        // An overlap check: the BINDs and the FILTER on the joined rows must not keep the
+        // triples in their written order, which starts from every ex:Area (#671).
+        let sse = plan(
+            "PREFIX ex: <http://example.com/> SELECT * WHERE {
+                ?t a ex:Track .
+                FILTER NOT EXISTS {
+                    ?a a ex:Area ; ex:loc ?al . ?al ex:on ?ne ; ex:begin ?ab .
+                    ?t ex:loc ?tl . ?tl ex:on ?ne ; ex:begin ?tb .
+                    BIND(?ab + 1 AS ?ae)
+                    BIND(?tb + 1 AS ?te)
+                    FILTER(?ab <= ?te && ?ae >= ?tb)
+                }
+            }",
+        );
+        let track = sse.find("?t <http://example.com/loc> ?tl").unwrap();
+        let area = sse
+            .find("?a <http://www.w3.org/1999/02/22-rdf-syntax-ns#type>")
+            .unwrap();
+        assert!(track < area, "{sse}");
+        assert!(sse.contains("lateral"), "{sse}");
+        assert!(sse.contains("(extend"), "{sse}");
     }
 
     #[test]
