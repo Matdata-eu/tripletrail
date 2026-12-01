@@ -3860,9 +3860,13 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   filtered tiles, a limited caller's tiles and the `all` answers (made again from the layer
   tiles carried). With 130,000 stations, the 64 z12 tiles over a dense area load in 0.15 s
   after a write elsewhere, instead of 1.5 to 1.6 s (debug build). A layer with more than 200,000 features
-  in one tile is thinned instead of refused (#597): the features read first up to 200,000 (the
-  rest are not read), then one per pixel, per two pixels and so on until they fit. Zoom in, or
-  set an `tts:minZoom`, to see every one. The tile builds of a
+  in one tile, drawn from its facet index, is thinned instead of refused (#597): one feature
+  per pixel by the centre of its box, the last there, then per two pixels and so on until they
+  fit, so they spread over the whole tile. A layer read with its query (filtered by a facet the
+  index does not hold, or before the warm-up made the index) is still refused with `413`: its
+  rows come in no order, so the ones read first would be one part of the tile. The facet index
+  finds up to 3.2 million features near a tile; past that the layer is read with its query
+  too. Zoom in, or set an `tts:minZoom`, to see every one. The tile builds of a
   dataset hold at most a budget at once (#633): 1 GiB, or a quarter of its `maxMemory` when
   that is less. A build takes its part as it goes, and gives it back when done: the WKT it
   keeps of its query's rows, taken in steps of 1 MiB (at most an eighth of the budget) as the

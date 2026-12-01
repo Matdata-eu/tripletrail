@@ -388,8 +388,30 @@ fn features_smaller_than_a_pixel_share_it_from_zoom_8_to_12() {
     assert_eq!(complete_from(&style), Some(serde_json::json!(0)));
 }
 
+/// The columns and rows (`ex:p{column}_{row}`) of the stations a tile names by IRI.
+fn station_places(tile: &[u8]) -> Vec<(u32, u32)> {
+    let needle = b"http://example.com/p";
+    let mut out = Vec::new();
+    for at in 0..tile.len().saturating_sub(needle.len()) {
+        if &tile[at..at + needle.len()] != needle {
+            continue;
+        }
+        let rest = &tile[at + needle.len()..];
+        let end = rest
+            .iter()
+            .position(|b| !(b.is_ascii_digit() || *b == b'_'))
+            .unwrap_or(rest.len());
+        let text = std::str::from_utf8(&rest[..end]).unwrap();
+        if let Some((i, j)) = text.split_once('_') {
+            out.push((i.parse().unwrap(), j.parse().unwrap()));
+        }
+    }
+    out
+}
+
 #[test]
-fn a_layer_past_the_feature_limit_is_thinned_not_refused() {
+fn a_layer_past_the_feature_limit_is_thinned_from_its_facet_index() {
+    let dir = tripletrail_testdir::tempdir("low-zoom-thinned");
     // 202,500 stations 0.00008° apart in one zoom 13 tile, whose pixels are 0.00017° wide.
     let (x, y) = tile_of(4.34, 50.33, 13);
     let (west, north) = corner(x, y, 13);
@@ -415,14 +437,39 @@ fn a_layer_past_the_feature_limit_is_thinned_not_refused() {
         vec![("kg".to_owned(), engine)],
         Options {
             threads: 2,
+            location: Some(dir.join("data")),
             ..Options::default()
         },
     )
     .unwrap();
     let base = format!("http://{}/kg/tiles", server.address());
+    let handle = server.handle();
     server.spawn();
-    // Not a 413: at most 200,000 features, one per pixel or wider, each with its IRI.
-    let thinned = tile(&format!("{base}/Station/13/{x}/{y}.mvt"));
-    let drawn = stations(&thinned);
-    assert!(drawn > 10_000 && drawn <= 200_000, "{drawn}");
+    let url = format!("{base}/Station/13/{x}/{y}.mvt");
+    // Read with its query, whose rows come in no order: too many to draw, refused.
+    match ureq::get(&url).call() {
+        Err(ureq::Error::Status(413, _)) => {}
+        other => panic!("{:?}", other.map(|r| r.status())),
+    }
+    // From the facet index: at most 200,000, one per pixel or wider, each with its IRI, spread
+    // over the whole tile rather than the part a query read first.
+    let done = handle.warm_map("kg").unwrap();
+    assert!(!done.contains("failed"), "{done}");
+    let places = station_places(&tile(&url));
+    assert!(
+        places.len() > 10_000 && places.len() <= 200_000,
+        "{}",
+        places.len()
+    );
+    for (left, top) in [(true, true), (false, true), (true, false), (false, false)] {
+        let n = places
+            .iter()
+            .filter(|(i, j)| (*i < 225) == left && (*j < 225) == top)
+            .count();
+        assert!(
+            n > places.len() / 8,
+            "{n} of {} in one quarter",
+            places.len()
+        );
+    }
 }

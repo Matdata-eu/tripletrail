@@ -42,16 +42,21 @@ const CROWDED: usize = 1000;
 /// a line, polygon or point smaller than a screen pixel shares its pixel with
 /// the other small features there (#597): one of them is sent, the one drawn on top (the last),
 /// with its number instead of its IRI (#261), as tile generators reduce what cannot be told
-/// apart on screen (a z9 tile of RINF: a third of its features were under a pixel). Features
+/// apart on screen (a third of a z9 tile's features in the dataset of the tile audit, #593). Features
 /// a pixel or larger keep their IRI. From this zoom every feature is sent.
 const MERGE_BELOW: u32 = 13;
 /// Tile units in a screen pixel: a tile of [`EXTENT`] units is drawn 256 pixels wide.
 const PIXEL: f64 = EXTENT as f64 / 256.0;
 /// Deepest zoom served.
 const MAX_ZOOM: u32 = 24;
-/// Features in one layer of one tile; past it the layer is thinned (#597): the features read
-/// first up to it, then one per pixel, per two pixels, and so on until they fit.
+/// Features in one layer of one tile. A layer drawn from its facet index is thinned past it
+/// (#597): one feature per pixel, per two pixels, and so on until they fit. One read with a
+/// query is refused (`413`): its rows come in no order, so those read first are a region of
+/// the tile rather than a spread of it.
 const MAX_FEATURES: usize = 200_000;
+/// Features of a facet index near a tile up to which its layer is drawn thinned (#597); past
+/// it, the layer is read with its query and refused.
+const THIN_FROM: usize = 16 * MAX_FEATURES;
 /// Bytes the tile builds of a dataset may hold at once (#633), when it has no memory quota;
 /// with one, a quarter of it, at most this.
 const BUILD_BYTES: usize = 1 << 30;
@@ -1389,7 +1394,7 @@ pub(crate) fn route(
         missing.into_iter().partition(|c| {
             let Some((index, positions)) = version.and_then(|v| {
                 let index = crate::facet_index::of(entry, view, v, &c.id)?;
-                let positions = index.near(&near, MAX_FEATURES)?;
+                let positions = index.near(&near, THIN_FROM)?;
                 Some((index, positions))
             }) else {
                 return false;
@@ -1419,9 +1424,13 @@ pub(crate) fn route(
             }
         }
     }
+    // A query names the features near the tile only when it may draw them all: more are
+    // read from the window, as an index that found too many did before (#597).
     let candidates: HashMap<&str, Vec<String>> = found
         .iter()
-        .filter(|(id, _)| missing.iter().any(|c| c.id == **id))
+        .filter(|(id, (_, positions))| {
+            positions.len() <= MAX_FEATURES && missing.iter().any(|c| c.id == **id)
+        })
         .map(|(id, (index, positions))| (*id, positions.iter().map(|i| index.name(*i)).collect()))
         .collect();
     let mut made: Layers = empty
@@ -1443,12 +1452,14 @@ pub(crate) fn route(
         .partition(|c| made.iter().any(|(id, _)| *id == c.id));
     let candidates: HashMap<&str, Vec<String>> = candidates
         .into_iter()
-        .chain(read.iter().map(|c| {
+        .chain(read.iter().filter_map(|c| {
             let (index, positions) = &found[c.id.as_str()];
-            (
-                c.id.as_str(),
-                positions.iter().map(|i| index.name(*i)).collect(),
-            )
+            (positions.len() <= MAX_FEATURES).then(|| {
+                (
+                    c.id.as_str(),
+                    positions.iter().map(|i| index.name(*i)).collect(),
+                )
+            })
         }))
         .collect();
     let missing: Vec<&Collection> = missing.into_iter().chain(read).collect();
@@ -4652,6 +4663,16 @@ fn make_tiles(
     Ok(out)
 }
 
+fn too_many(id: &str, z: u32, x: u32, y: u32) -> HttpError {
+    HttpError(
+        413,
+        format!(
+            "More than {MAX_FEATURES} features of {id} in tile {z}/{x}/{y}: zoom in, or give the \
+             collection an tts:minZoom in the dataset's shapes"
+        ),
+    )
+}
+
 /// What the tile builds of a dataset may hold at once (#633): the geometries they read and
 /// the copies they draw, roughly. A build takes its part before it draws a layer and gives it
 /// back when it is done, so a tile with very large geometries, or many low-zoom tiles asked
@@ -4873,9 +4894,10 @@ fn group_tiles(
         drawn_in_tile(entry, group, only, filter, z, x, y, timeout, view, budget)?;
     let mut out = Vec::new();
     for collection in group {
-        let mut order = drawn.remove(collection.id.as_str()).unwrap_or_default();
-        // Past the limit, the features read first (#597); the layer is thinned below.
-        order.truncate(MAX_FEATURES);
+        let order = drawn.remove(collection.id.as_str()).unwrap_or_default();
+        if order.len() > MAX_FEATURES {
+            return Err(too_many(&collection.id, z, x, y));
+        }
         // The colouring facet's value of each feature, then those of the `prop.` facets.
         let names: Vec<&NamedNode> = order.iter().map(|(f, _)| f).collect();
         let colored = match color {
@@ -4953,13 +4975,36 @@ fn index_tile(
             carried.push((key.as_str(), key.as_str(), *range));
         }
     }
-    'features: for &i in positions {
-        for test in tests {
-            let values = index.values_at(test.key(), i).unwrap_or_default();
-            if !test.passes(&values) {
-                continue 'features;
-            }
-        }
+    let mut passing: Vec<u32> = positions
+        .iter()
+        .copied()
+        .filter(|&i| {
+            tests.iter().all(|test| {
+                let values = index.values_at(test.key(), i).unwrap_or_default();
+                test.passes(&values)
+            })
+        })
+        .collect();
+    if passing.len() > MAX_FEATURES {
+        // One per pixel of the tile by the centre of the feature's box, then per two pixels
+        // and so on (#597): a spread of the layer, where the first ones were a region of it.
+        let (minx, miny, maxx, maxy) = bounds(z, x, y, 0.0);
+        let centres: Vec<(f64, f64)> = passing
+            .iter()
+            .map(|&i| {
+                index.box_at(i).map_or((f64::NAN, f64::NAN), |r| {
+                    let (mx, my) = mercator(r.center().x, r.center().y);
+                    (
+                        (mx - minx) / (maxx - minx) * 256.0,
+                        (maxy - my) / (maxy - miny) * 256.0,
+                    )
+                })
+            })
+            .collect();
+        let keep = thinned(&centres, 1.0);
+        passing = keep.into_iter().map(|k| passing[k]).collect();
+    }
+    for i in passing {
         let g = match index.drawn_in(i, &window) {
             Ok(Some(g)) => g,
             Ok(None) => continue,
@@ -5048,6 +5093,9 @@ fn encode_layer(
     merge_below: u32,
 ) -> Result<Vec<u8>, HttpError> {
     use geo::BoundingRect;
+    if order.len() > MAX_FEATURES {
+        return Err(too_many(id, z, x, y));
+    }
     let (x1, y1, x2, y2) = bounds(z, x, y, 0.0);
     let tile_bounds = Term::from(Literal::new_typed_literal(
         format!("<{EPSG3857}> POLYGON(({x1} {y1}, {x2} {y1}, {x2} {y2}, {x1} {y2}, {x1} {y1}))"),
@@ -5078,8 +5126,6 @@ fn encode_layer(
     let mut at: HashMap<String, usize> = HashMap::new();
     // Below MERGE_BELOW, the index in `features` of the small feature in each pixel.
     let mut in_pixel: HashMap<(i64, i64), usize> = HashMap::new();
-    // Each feature's box centre, in tile units, to thin a layer past MAX_FEATURES.
-    let mut centres: Vec<(f64, f64)> = Vec::with_capacity(order.len());
     for f in &order {
         let Some(geometry) = &f.geometry else {
             continue;
@@ -5141,17 +5187,10 @@ fn encode_layer(
             properties,
         };
         match replaces {
-            Some(i) => {
-                features[i] = feature;
-                centres[i] = centre;
-            }
-            None => {
-                features.push(feature);
-                centres.push(centre);
-            }
+            Some(i) => features[i] = feature,
+            None => features.push(feature),
         }
     }
-    let features = thinned(features, &centres, f64::from(extent) / 256.0);
     Ok(encode_tile(id, extent, &features))
 }
 
@@ -5160,15 +5199,15 @@ fn cell((x, y): (f64, f64), side: f64) -> (i64, i64) {
     ((x / side).floor() as i64, (y / side).floor() as i64)
 }
 
-/// `features` thinned to at most [`MAX_FEATURES`] (#597): one per cell of `pixel` tile units by
-/// its box centre, the last there, then of two pixels, four, and so on until they fit; the
-/// order of those kept stays. Fewer are returned as they are.
-fn thinned(features: Vec<Feature>, centres: &[(f64, f64)], pixel: f64) -> Vec<Feature> {
-    if features.len() <= MAX_FEATURES {
-        return features;
+/// The positions in `centres` kept to thin a layer to at most [`MAX_FEATURES`] (#597): one
+/// per cell of `side` units (the last there), then of twice that, and so on until they fit;
+/// in order. A centre that is not a number (a feature without a box) shares one cell.
+fn thinned(centres: &[(f64, f64)], side: f64) -> Vec<usize> {
+    if centres.len() <= MAX_FEATURES {
+        return (0..centres.len()).collect();
     }
-    let mut side = pixel;
-    let keep = loop {
+    let mut side = side;
+    loop {
         let mut last: HashMap<(i64, i64), usize> = HashMap::new();
         for (i, c) in centres.iter().enumerate() {
             last.insert(cell(*c, side), i);
@@ -5176,23 +5215,19 @@ fn thinned(features: Vec<Feature>, centres: &[(f64, f64)], pixel: f64) -> Vec<Fe
         if last.len() <= MAX_FEATURES {
             let mut keep: Vec<usize> = last.into_values().collect();
             keep.sort_unstable();
-            break keep;
+            return keep;
         }
         side *= 2.0;
-    };
-    let mut keep = keep.into_iter().peekable();
-    features
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, f)| {
-            if keep.peek() == Some(&i) {
-                keep.next();
-                Some(f)
-            } else {
-                None
-            }
-        })
-        .collect()
+    }
+}
+
+/// The Web Mercator point of `lon lat`, as [`lon_lat`] turns it back.
+fn mercator(lon: f64, lat: f64) -> (f64, f64) {
+    let lat = lat.clamp(-85.06, 85.06).to_radians();
+    (
+        lon / 180.0 * HALF,
+        lat.tan().asinh() / std::f64::consts::PI * HALF,
+    )
 }
 
 /// The features each collection draws in a tile, with the WKT each draws.
@@ -5283,15 +5318,14 @@ pub(crate) fn drawn_in_tile(
             limit + 1
         );
         let mut rows = 0;
-        let mut full = false;
-        let read = crate::ogc::try_each_row(entry, &query, timeout, view, |row| {
+        crate::ogc::try_each_row(entry, &query, timeout, view, |row| {
             #[cfg(test)]
             ROWS_READ.with(|n| n.set(n.get() + 1));
             rows += 1;
             if rows > limit {
-                // Enough to draw the layers thinned (#597): the rest is not read.
-                full = true;
-                return Err(HttpError(0, String::new()));
+                // The rows come in no order: the ones read are a region of the tile, not a
+                // spread of it (#597). Thinned tiles are drawn from the facet index alone.
+                return Err(too_many(&group[0].id, z, x, y));
             }
             if kept >= taken.bytes + step {
                 taken.grow(budget, kept - taken.bytes, &group[0].id, z, x, y)?;
@@ -5325,11 +5359,7 @@ pub(crate) fn drawn_in_tile(
                 Some(_) => {}
             }
             Ok(())
-        });
-        match read {
-            Err(HttpError(0, _)) if full => {}
-            read => read?,
-        }
+        })?;
     }
     // A feature kept with a later alternative's geometry whose earlier alternative gives it one
     // outside the tile is not drawn here: it is drawn where that one is.
@@ -5586,30 +5616,37 @@ mod tests {
     #[test]
     fn a_layer_past_the_limit_keeps_one_feature_per_cell() {
         // 300,000 points over a 512-unit square: 1.1 per unit.
-        let point = |i: usize| {
-            let (x, y) = ((i % 600) as f64 * 0.85, (i / 600) as f64 * 1.0);
-            Feature {
-                geometry: geo::Geometry::Point(geo::Point::new(x, y)),
-                id: Some(i as u64),
-                properties: Vec::new(),
-            }
-        };
-        let features: Vec<Feature> = (0..300_000).map(point).collect();
         let centres: Vec<(f64, f64)> = (0..300_000)
             .map(|i| ((i % 600) as f64 * 0.85, (i / 600) as f64))
             .collect();
-        let kept = thinned(features, &centres, 1.0);
+        let kept = thinned(&centres, 1.0);
         assert!(
             kept.len() <= MAX_FEATURES && kept.len() > MAX_FEATURES / 4,
             "{}",
             kept.len()
         );
-        // The order stays, and the last in each cell is the one kept.
-        let ids: Vec<u64> = kept.iter().map(|f| f.id.unwrap()).collect();
-        assert!(ids.windows(2).all(|w| w[0] < w[1]));
+        // The order stays, and they are spread over the whole square.
+        assert!(kept.windows(2).all(|w| w[0] < w[1]));
+        for (x0, y0) in [(0.0, 0.0), (256.0, 0.0), (0.0, 256.0), (256.0, 256.0)] {
+            let n = kept
+                .iter()
+                .filter(|&&k| {
+                    let (x, y) = centres[k];
+                    (x0..x0 + 256.0).contains(&x) && (y0..y0 + 250.0).contains(&y)
+                })
+                .count();
+            assert!(
+                n > kept.len() / 5,
+                "{n} of {} in the quarter at {x0} {y0}",
+                kept.len()
+            );
+        }
         // Fewer than the limit come back as they are.
-        let few: Vec<Feature> = (0..10).map(point).collect();
-        assert_eq!(thinned(few, &centres[..10], 1.0).len(), 10);
+        assert_eq!(thinned(&centres[..10], 1.0), (0..10).collect::<Vec<_>>());
+        // Lon/lat to Web Mercator and back.
+        let (x, y) = mercator(4.35, 50.85);
+        let (lon, lat) = lon_lat(x, y);
+        assert!((lon - 4.35).abs() < 1e-9 && (lat - 50.85).abs() < 1e-9);
     }
 
     /// The tile at zoom `z` over the point `lon lat`.
