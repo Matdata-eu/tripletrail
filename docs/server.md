@@ -3771,6 +3771,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   `timeout`, `f`, and `area`, `rel` and `dist` for the items, #367) and their `400`; the
   `{id}.{key}` filters of an `area=layer:{id}` are the other collection's and are not listed. Queries run under the dataset's
   limits and timeout, like any other read.
+- **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457): `type` (`about:blank`),
+  `title` (the status's name), `status` and `detail`, such as `No collection Nope` or
+  `No feature nope`. The definition lists the statuses each GET path gives: `400`, and `404`
+  for one feature.
 - **HTML.** Every resource is also a page: with `f=html`, or without `f` for a client whose
   `Accept` names HTML before any JSON type (a browser), so `http://localhost:7878/kg/ogc` can
   be browsed. A page is made from the JSON document of the same resource and links back to
@@ -4234,6 +4238,10 @@ curl http://localhost:7878/kg/api/openapi.json
   through SPARQL only (403).
 - **`/{ds}/api/openapi.json`** (and **`openapi.yaml`**, the same as YAML) is an OpenAPI 3.1 definition made from the same shapes: a path
   per dataset and per record, with their reads and writes, and a schema per dataset.
+- **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457, the `Problem` schema):
+  `type` (`about:blank`), `title`, `status` and `detail`, such as `No class Nope` or
+  `No record https://example.org/rail#NOPE in Station` (the id decoded). A refused write's
+  422 adds `errors`, one per key.
 - **Docs page.** With the web UI on, `/$/ui/api/{ds}` shows the definition in Swagger UI
   (5.34.0, Apache-2.0, built in), where each request can be tried out; `/{ds}/api/v1` links to it
   as `docs`.

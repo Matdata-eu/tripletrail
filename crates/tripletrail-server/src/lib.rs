@@ -1584,6 +1584,34 @@ impl<W: std::io::Write> std::io::Write for CloseHeader<W> {
     }
 }
 
+/// Whether `url` is under a dataset's OGC API (`/{ds}/ogc`) or REST API (`/{ds}/api`), whose
+/// 4xx answers are `application/problem+json` (#659).
+fn answers_problems(url: &str) -> bool {
+    let path = url.split_once('?').map_or(url, |(p, _)| p);
+    let mut segments = path.split('/').filter(|s| !s.is_empty());
+    matches!(
+        (segments.next(), segments.next()),
+        (Some(ds), Some("ogc" | "api")) if ds != "$"
+    )
+}
+
+/// An error as `application/problem+json` (RFC 9457): `type`, `title`, `status`, `detail`.
+pub(crate) fn problem_reply(status: u16, detail: &str) -> Reply {
+    let title = tiny_http::StatusCode(status).default_reason_phrase();
+    Reply::bytes(
+        status,
+        "application/problem+json",
+        serde_json::json!({
+            "type": "about:blank",
+            "title": title,
+            "status": status,
+            "detail": detail,
+        })
+        .to_string()
+        .into_bytes(),
+    )
+}
+
 fn handle(state: &Arc<State>, mut request: Request) {
     // With TLS, the HTTP server listens on loopback for the relay only. A connection the relay
     // has not registered (opened from this machine directly, or one whose client is no longer
@@ -1618,6 +1646,8 @@ fn handle(state: &Arc<State>, mut request: Request) {
     {
         trace.enter();
     }
+    // OGC API and REST errors are JSON for the clients of those APIs (#659).
+    let problem_json = answers_problems(request.url());
     // A panic while answering (a bug, e.g. in a geometry function) becomes a 500 for this
     // request instead of taking the worker thread down with it.
     let mut answer = || {
@@ -1643,7 +1673,11 @@ fn handle(state: &Arc<State>, mut request: Request) {
     }
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {
         context.trip = metrics::Trip::of_error(status, &message);
-        let mut reply = Reply::bytes(status, "text/plain; charset=utf-8", message.into_bytes());
+        let mut reply = if problem_json && (400..500).contains(&status) {
+            problem_reply(status, &message)
+        } else {
+            Reply::bytes(status, "text/plain; charset=utf-8", message.into_bytes())
+        };
         if status == 401 {
             reply.headers.push((
                 "WWW-Authenticate",

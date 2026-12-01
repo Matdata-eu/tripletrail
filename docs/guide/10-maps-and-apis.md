@@ -1127,6 +1127,19 @@ curl -s -X PATCH http://localhost:7878/ds/api/v1/Station/https%3A%2F%2Fexample.o
 {"errors":[{"key":"code","message":"Expects a string","value":5}],"status":422
 ```
 
+Every error of the REST API, and of the OGC API, is such a problem (RFC 9457): its `detail`
+says what is wrong, here a record that is not there:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/api/v1/Station/https%3A%2F%2Fexample.org%2Frail%23NOPE
+```
+
+<!-- test: output -->
+```text
+{"detail":"No record https://example.org/rail#NOPE in Station","status":404,"title":"Not Found","type":"about:blank"}
+```
+
 The generated shapes describe the data as it is, so they only decide how values are read. Once
 the dataset has shapes of its own, every write is checked against the record's shape:
 `sh:minCount`, `sh:in`, `sh:class` and the rest of SHACL, with your `sh:message`s. A record
