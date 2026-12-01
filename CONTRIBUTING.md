@@ -51,7 +51,7 @@ approach; to work on an open issue, say so in a comment on it.
   CodeQL (`.github/workflows/codeql.yml`) scans actions, JavaScript/TypeScript and Python on
   every pull request, and Rust (about 25 minutes) only on main, weekly and by hand.
 
-  `tripletrail-server`, `tripletrail-routing`, `tripletrail-pgr`, `tripletrail-rml`,
+  `tripletrail`, `tripletrail-server`, `tripletrail-routing`, `tripletrail-pgr`, `tripletrail-rml`,
   `tripletrail-shacl` and `tripletrail-geo` deny `unwrap`, `expect` and `panic!` outside tests (#400): return an error
   instead (`crate::internal` for a 500 that should not happen in the server, `PgrError` in pgr,
   `RmlError` in rml, `ShaclError` in shacl, `None` or an early return in routing; a poisoned lock
