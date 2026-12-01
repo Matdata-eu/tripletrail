@@ -23,6 +23,15 @@ fn dataset_graphs(
     snapshot: &Snapshot,
 ) -> Vec<GraphSelector> {
     let id = |g: oxigraph::model::NamedOrBlankNodeRef<'_>| snapshot.term_id(g.into());
+    // The stored default graph by its name (#706) is the default graph.
+    let graph = |g: oxigraph::model::NamedOrBlankNodeRef<'_>| match g {
+        oxigraph::model::NamedOrBlankNodeRef::NamedNode(n)
+            if n.as_str() == tripletrail_store::STORED_DEFAULT_GRAPH =>
+        {
+            Some(GraphSelector::Default)
+        }
+        g => id(g).map(GraphSelector::Graph),
+    };
     if let Some(d) = dataset {
         let mut graphs = Vec::new();
         match d.default_graph_graphs() {
@@ -31,9 +40,7 @@ fn dataset_graphs(
                 for g in list {
                     match g {
                         GraphName::DefaultGraph => graphs.push(GraphSelector::Default),
-                        GraphName::NamedNode(n) => {
-                            graphs.extend(id(n.as_ref().into()).map(GraphSelector::Graph))
-                        }
+                        GraphName::NamedNode(n) => graphs.extend(graph(n.as_ref().into())),
                         GraphName::BlankNode(b) => {
                             graphs.extend(id(b.as_ref().into()).map(GraphSelector::Graph))
                         }
@@ -43,11 +50,7 @@ fn dataset_graphs(
         }
         match d.available_named_graphs() {
             None => graphs.push(GraphSelector::AnyNamed),
-            Some(list) => graphs.extend(
-                list.iter()
-                    .filter_map(|g| id(g.as_ref()))
-                    .map(GraphSelector::Graph),
-            ),
+            Some(list) => graphs.extend(list.iter().filter_map(|g| graph(g.as_ref()))),
         }
         return graphs;
     }
@@ -64,8 +67,7 @@ fn dataset_graphs(
                 .default
                 .iter()
                 .chain(own.named.iter().flatten())
-                .filter_map(|n| id(n.as_ref().into()))
-                .map(GraphSelector::Graph)
+                .filter_map(|n| graph(n.as_ref().into()))
                 .collect();
             if own.named.is_none() {
                 graphs.push(GraphSelector::AnyNamed);

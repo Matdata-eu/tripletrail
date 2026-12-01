@@ -668,6 +668,10 @@ pub(crate) fn merged_view(
                 .iter()
                 .filter_map(|g| match g {
                     GraphName::DefaultGraph => Some(crate::TermId::DEFAULT_GRAPH),
+                    // The stored default graph by its name (#706).
+                    GraphName::NamedNode(n) if n.as_str() == crate::STORED_DEFAULT_GRAPH => {
+                        Some(crate::TermId::DEFAULT_GRAPH)
+                    }
                     GraphName::NamedNode(n) => view.term_id(n.as_ref().into()),
                     GraphName::BlankNode(b) => view.term_id(b.as_ref().into()),
                 })

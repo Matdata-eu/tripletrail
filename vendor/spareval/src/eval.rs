@@ -59,7 +59,14 @@ impl<'a, D: QueryableDataset<'a>> EvalDataset<'a, D> {
         specification: QueryDatasetSpecification,
         cancellation_token: CancellationToken,
     ) -> Result<Self, QueryEvaluationError> {
+        let unlisted = specification
+            .unlisted_named_graphs()
+            .iter()
+            .map(|g| dataset.internalize_term(g.clone().into()))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| QueryEvaluationError::Dataset(Box::new(e)))?;
         let specification = EncodedDatasetSpec {
+            unlisted,
             default: specification
                 .default
                 .map(|graph_names| {
@@ -133,6 +140,7 @@ impl<'a, D: QueryableDataset<'a>> EvalDataset<'a, D> {
                     .named
                     .as_ref()
                     .is_none_or(|d| d.contains(graph_name))
+                    || self.specification.unlisted.contains(graph_name)
                 {
                     // It is in the set of allowed named graphs (if this set exists), we query it
                     Box::new(self.underlying_internal_quads_for_pattern(
@@ -296,7 +304,9 @@ impl<'a, D: QueryableDataset<'a>> EvalDataset<'a, D> {
         &self,
         graph_name: &D::InternalTerm,
     ) -> Result<bool, QueryEvaluationError> {
-        if let Some(named_graphs) = &self.specification.named {
+        if let Some(named_graphs) = &self.specification.named
+            && !self.specification.unlisted.contains(graph_name)
+        {
             Ok(named_graphs.contains(graph_name))
         } else {
             self.dataset
@@ -371,6 +381,8 @@ impl<'a, D: QueryableDataset<'a>> Clone for EvalDataset<'a, D> {
 struct EncodedDatasetSpec<T> {
     default: Option<Vec<Option<T>>>,
     named: Option<Vec<T>>,
+    /// tripletrail: read by name, never listed.
+    unlisted: Vec<T>,
 }
 
 pub struct InternalTuple<T> {

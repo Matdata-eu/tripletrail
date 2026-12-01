@@ -1037,6 +1037,7 @@ impl Store {
             ),
             quads: quads.clone(),
             ephemeral: Arc::default(),
+            stored_default: Arc::default(),
             all_graphs: false,
             merged_default: MergedDefault::Plain,
             tables: table::pending(),
@@ -3251,6 +3252,7 @@ impl<'a> Transaction<'a> {
             inner: Arc::clone(&self.store().inner),
             quads: self.base.clone(),
             ephemeral: Arc::default(),
+            stored_default: Arc::default(),
             all_graphs: false,
             merged_default: MergedDefault::Plain,
             tables: table::pending(),
@@ -3273,6 +3275,7 @@ impl<'a> Transaction<'a> {
             inner: Arc::clone(&self.store().inner),
             quads,
             ephemeral: Arc::default(),
+            stored_default: Arc::default(),
             all_graphs: false,
             merged_default: MergedDefault::Plain,
             tables: table::pending(),
@@ -3464,6 +3467,8 @@ pub struct Snapshot {
     quads: QuadIndex,
     /// Read under a shared lock, so the query threads decode its terms side by side.
     ephemeral: Arc<RwLock<Ephemeral>>,
+    /// The id of [`STORED_DEFAULT_GRAPH`] in this view, once asked (#706).
+    stored_default: Arc<std::sync::OnceLock<TermId>>,
     /// Whether "any graph" scans read the default graph too, which a query whose default
     /// graph is the union of all graphs needs (see [`Snapshot::with_all_graphs`]).
     all_graphs: bool,
@@ -4830,6 +4835,19 @@ impl Snapshot {
             TermId::new(Kind::Ephemeral, i)
         })
     }
+
+    /// Whether `graph` is [`STORED_DEFAULT_GRAPH`], the name of the stored default graph in a
+    /// query (#706): `GRAPH`, `FROM` and `FROM NAMED` read it as the stored default graph, as
+    /// Jena does, whatever the query's default graph is.
+    fn is_stored_default(&self, graph: TermId) -> bool {
+        matches!(graph.kind(), Kind::Iri | Kind::Ephemeral)
+            && graph
+                == *self.stored_default.get_or_init(|| {
+                    self.internal_id(
+                        oxigraph::model::NamedNode::new_unchecked(STORED_DEFAULT_GRAPH).into(),
+                    )
+                })
+    }
 }
 
 /// What [`Snapshot::count_triples`] counts.
@@ -4907,6 +4925,34 @@ impl<'a> QueryableDataset<'a> for Snapshot {
                 })
             })));
         }
+        // The stored default graph by its name (#706): its quads, named so.
+        if let Some(Some(g)) = graph_name
+            && self.is_stored_default(*g)
+        {
+            let g = *g;
+            let unknown = [subject, predicate, object]
+                .into_iter()
+                .flatten()
+                .any(|t| t.kind() == Kind::Ephemeral);
+            let scan = (!unknown).then(|| {
+                self.quad_ids_for_pattern(
+                    subject.copied(),
+                    predicate.copied(),
+                    object.copied(),
+                    GraphSelector::Default,
+                )
+            });
+            return Either::Left(Either::Right(Either::Right(
+                scan.into_iter().flatten().map(move |q| {
+                    Ok(InternalQuad {
+                        subject: q[0],
+                        predicate: q[1],
+                        object: q[2],
+                        graph_name: Some(g),
+                    })
+                }),
+            )));
+        }
         // A term the store doesn't have matches nothing.
         let unknown = [subject, predicate, object, graph_name.flatten()]
             .into_iter()
@@ -4916,12 +4962,12 @@ impl<'a> QueryableDataset<'a> for Snapshot {
             None if self.all_graphs => GraphSelector::All,
             None => GraphSelector::AnyNamed,
             Some(None) if !matches!(self.merged_default, MergedDefault::Plain) => {
-                return Either::Left(Either::Right(self.merged_quads(
+                return Either::Left(Either::Right(Either::Left(self.merged_quads(
                     subject.copied(),
                     predicate.copied(),
                     object.copied(),
                     unknown,
-                )));
+                ))));
             }
             Some(None) => GraphSelector::Default,
             Some(Some(g)) => GraphSelector::Graph(*g),
@@ -4955,6 +5001,12 @@ impl<'a> QueryableDataset<'a> for Snapshot {
     }
 
     fn contains_internal_graph_name(&self, graph_name: &TermId) -> Result<bool, StoreError> {
+        if self.is_stored_default(*graph_name) {
+            return Ok(self
+                .quad_ids_for_pattern(None, None, None, GraphSelector::Default)
+                .next()
+                .is_some());
+        }
         if graph_name.kind() == Kind::Ephemeral {
             return Ok(false);
         }
