@@ -3771,6 +3771,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   `timeout`, `f`, and `area`, `rel` and `dist` for the items, #367) and their `400`; the
   `{id}.{key}` filters of an `area=layer:{id}` are the other collection's and are not listed. Queries run under the dataset's
   limits and timeout, like any other read.
+- **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457): `type` (`about:blank`),
+  `title` (the status's name), `status` and `detail`, such as `No collection Nope` or
+  `No feature nope`. The definition lists the statuses each GET path gives: `400`, and `404`
+  for one feature.
 - **HTML.** Every resource is also a page: with `f=html`, or without `f` for a client whose
   `Accept` names HTML before any JSON type (a browser), so `http://localhost:7878/kg/ogc` can
   be browsed. A page is made from the JSON document of the same resource and links back to
@@ -3833,7 +3837,16 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   kept the same way, so a cached tile is a lookup; after a write, the collections made
   before it are used while new ones are made in the background (making them profiles the
   data), so a class a write adds shows up a moment later. Tiles made meanwhile are not kept,
-  and the extents follow the collections they were made for. A layer with more than 200,000 features
+  and the extents follow the collections they were made for. A write leaves the tiles it
+  did not change (#596): once the warm-up has brought a collection's facet index up to date
+  from it, the collection's unfiltered tiles whose box meets none of the features the write
+  changed (their boxes before and after it) are carried over to the new data, with the
+  gzipped answer of that layer alone, and answer while the collections are made again and
+  after. A write that makes the index whole instead (a bulk load, a blank node,
+  `rdfs:subClassOf` and the like) or a change of the shapes still gives new tiles, as do
+  filtered tiles, a limited caller's tiles and the `all` answers (made again from the layer
+  tiles carried). With 130,000 stations, the 64 z12 tiles over a dense area load in 0.15 s
+  after a write elsewhere, instead of 1.5 to 1.6 s (debug build). A layer with more than 200,000 features
   in one tile is refused with `413`: zoom in, or set an `tts:minZoom`. The tile builds of a
   dataset hold at most a budget at once (#633): 1 GiB, or a quarter of its `maxMemory` when
   that is less. A build takes its part as it goes, and gives it back when done: the WKT it
@@ -4234,6 +4247,10 @@ curl http://localhost:7878/kg/api/openapi.json
   through SPARQL only (403).
 - **`/{ds}/api/openapi.json`** (and **`openapi.yaml`**, the same as YAML) is an OpenAPI 3.1 definition made from the same shapes: a path
   per dataset and per record, with their reads and writes, and a schema per dataset.
+- **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457, the `Problem` schema):
+  `type` (`about:blank`), `title`, `status` and `detail`, such as `No class Nope` or
+  `No record https://example.org/rail#NOPE in Station` (the id decoded). A refused write's
+  422 adds `errors`, one per key.
 - **Docs page.** With the web UI on, `/$/ui/api/{ds}` shows the definition in Swagger UI
   (5.34.0, Apache-2.0, built in), where each request can be tried out; `/{ds}/api/v1` links to it
   as `docs`.

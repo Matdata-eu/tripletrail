@@ -396,12 +396,20 @@ feature again; a request counts without lengths if it is not made in time. They 
 dataset's entry (#584): its `MapState` (`map_state.rs`) is made with the entry and dropped with
 it, so deleting or replacing a dataset frees them with no call per cache. `MapState::bytes()` is
 `mapCaches`, and `MapState::on_new_version()` drops what is kept of the data before a version
-once its warm-up is over (#511). The caches of `tiles.rs` are its fields (tiles, previews, the
+once its warm-up is over (#511). Before that, the warm-up's incremental index update
+(`facet_index::update`) answers the boxes of the features a write changed, before and after it,
+and `TileCaches::carry` re-keys the collection's unfiltered tiles that meet none of them to the
+new version (#596); the tile route looks them up at the new version while the collections are
+made again. An index made whole (or with its boxes cut short) answers none, and nothing is
+carried. The caches of `tiles.rs` are its fields (tiles, previews, the
 warm-up flag, labels, unfiltered and measured counts, failures, class sizes), and those of
 `ogc.rs` too (`OgcCaches`: the extents, the collection lists of each reader and view, the
-rebuild flags and the items pages' counts); those of `facet_index.rs`, `tiles/features.rs` and
-`geometry_ways.rs` are still process-wide
-statics keyed by dataset id, and move into it one module at a time. A store-level table of
+rebuild flags and the items pages' counts), the facet indexes (`FacetIndexes`, by view and
+data version), the feature lists of `/tiles/features` (`FeatureLists`) and the boxes of line
+ways (`geometry_ways.rs`, shared with the background read that fills them, which holds the
+boxes and not the dataset). Only the record of which facet index builds are running
+(`facet_index::making`) is still a process-wide static keyed by dataset id; it holds nothing
+once a build ends. A store-level table of
 features, geometries and boxes saved with the checkpoint (#493) is the planned source the
 warm-up reads instead of querying.
 

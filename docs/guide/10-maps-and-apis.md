@@ -105,7 +105,10 @@ dataset's IRIs and strings once, for queries with `MIN`, `MAX` or `ORDER BY` on 
 log line `ds: string ranks of N terms`). A load, an update or new shapes make the counts
 out of date, so the server makes the map again once the dataset has kept still for half a
 minute after one, and logs `ds: after a change, map ready: …`; a load of many batches is
-made again once, after its last batch. A visitor who comes before that gets the counts from
+made again once, after its last batch. The map tiles away from what a write changed are kept
+for the new data as soon as the server knows what changed, at the start of that work, so
+panning elsewhere stays quick; the log line says how many (`keeping N map tiles away from
+what the writes changed`). A visitor who comes before that gets the counts from
 before the write at once, marked `"stale": true`, the unfiltered ones and those of a box
 alike, and the server starts making the map again right away; the panel then shows the new
 counts on its next request. Under other filters, the features they keep are found on the new
@@ -1125,6 +1128,19 @@ curl -s -X PATCH http://localhost:7878/ds/api/v1/Station/https%3A%2F%2Fexample.o
 <!-- test: output contains -->
 ```text
 {"errors":[{"key":"code","message":"Expects a string","value":5}],"status":422
+```
+
+Every error of the REST API, and of the OGC API, is such a problem (RFC 9457): its `detail`
+says what is wrong, here a record that is not there:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/api/v1/Station/https%3A%2F%2Fexample.org%2Frail%23NOPE
+```
+
+<!-- test: output -->
+```text
+{"detail":"No record https://example.org/rail#NOPE in Station","status":404,"title":"Not Found","type":"about:blank"}
 ```
 
 The generated shapes describe the data as it is, so they only decide how values are read. Once

@@ -856,6 +856,7 @@ fn extremes(column: &[Option<&Term>], frames: &[(usize, isize)], max: bool) -> V
     for (k, v) in values.iter().enumerate() {
         bad[k + 1] = bad[k] + usize::from(matches!(v, Some(None)));
     }
+    #[allow(clippy::expect_used, reason = "only rows holding a number are queued")]
     let number = |k: usize| values[k].flatten().expect("a number");
     // `a` beats `b` strictly.
     let beats = |a: Number, b: Number| {

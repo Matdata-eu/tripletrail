@@ -704,6 +704,9 @@ pub(crate) fn make(
     })
 }
 
+/// The boxes (CRS84) of the features a write changed, before and after it (#596).
+pub(crate) type Changed = Vec<Rect<f64>>;
+
 /// Makes the index of `collection` for the data version `now` from `before`, the one made for
 /// `from` with the same shapes, re-reading only the features the commits between could have
 /// changed (#508): those whose facet or geometry paths reach a subject or object of a quad
@@ -714,6 +717,11 @@ pub(crate) fn make(
 /// commits since), one of them changed a blank node or the schema, a path repeats (`*`,
 /// `+`), many of the features changed, or a query ran out of time. [`make`] then reads it
 /// whole. A facet whose query failed when `before` was made stays out.
+///
+/// With the index, the boxes (CRS84) of what the commits changed (#596): the box before and
+/// after of each feature read again, so that a kept tile that meets none of them draws the
+/// same now. `None` when that is not known: a facet or the boxes were read again whole, or
+/// `before` has no boxes.
 pub(crate) fn update(
     entry: &Entry,
     collection: &Collection,
@@ -722,7 +730,7 @@ pub(crate) fn update(
     now: DataVersion,
     timeout: impl Fn() -> Option<Duration>,
     view: &View,
-) -> Result<Option<Index>, HttpError> {
+) -> Result<Option<(Index, Option<Changed>)>, HttpError> {
     let tripletrail::store::Dataset::TripleTrail(store) = entry.engine.store() else {
         return Ok(None);
     };
@@ -971,6 +979,8 @@ pub(crate) fn update(
             }
         }
     }
+    // Whether every facet was read for the changed features alone (#596).
+    let only_changed = whole.is_empty();
     let mut whole_read: Vec<(String, Read)> = Vec::new();
     for facet in whole {
         let Some(t) = timeout() else {
@@ -1035,6 +1045,21 @@ pub(crate) fn update(
     for (key, (pairs, values, numeric)) in whole_read {
         columns.insert(key, Column::of(pairs, values, numeric, n));
     }
+    // What changed, where (#596): the boxes before and after of the features read again,
+    // when every facet and the boxes were read for those alone.
+    let changed = (only_changed
+        && boxes_partial
+        && boxes_usable
+        && !before.boxes_cut
+        && before.boxes.is_some())
+    .then(|| {
+        let old = before.boxes.as_deref().unwrap_or_default();
+        replaced
+            .iter()
+            .filter_map(|&f| old.get(f as usize).copied().flatten())
+            .chain(new_boxes.iter().map(|(_, b)| *b))
+            .collect::<Vec<Rect<f64>>>()
+    });
     let (boxes, shapes, drawn, ties) = if !boxes_partial {
         (whole_boxes, whole_shapes, whole_drawn, whole_ties)
     } else if !boxes_usable {
@@ -1063,18 +1088,21 @@ pub(crate) fn update(
         (Some(boxes), shapes, drawn, ties)
     };
     let Features { ids, names } = features;
-    Ok(Some(Index {
-        features: ids,
-        names,
-        columns,
-        boxes,
-        shapes,
-        lengths: lengths_of(&drawn),
-        drawn,
-        ties,
-        grid: Default::default(),
-        boxes_cut: before.boxes_cut,
-    }))
+    Ok(Some((
+        Index {
+            features: ids,
+            names,
+            columns,
+            boxes,
+            shapes,
+            lengths: lengths_of(&drawn),
+            drawn,
+            ties,
+            grid: Default::default(),
+            boxes_cut: before.boxes_cut,
+        },
+        changed,
+    )))
 }
 
 /// The predicates the pattern `pattern` (SPARQL, in a `WHERE`) reads, its `EXISTS` included;
@@ -1510,14 +1538,63 @@ pub(crate) static MADE: LazyLock<Mutex<HashMap<u64, usize>>> =
 pub(crate) static SLOW: LazyLock<Mutex<HashMap<u64, Duration>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Dataset, grants' fingerprint, data version and collection.
-type Key = (u64, Option<u64>, DataVersion, String);
+/// Grants' fingerprint, data version and collection.
+type Key = (Option<u64>, DataVersion, String);
 
 /// An index made, and the stamp of its last use.
 type Kept = (Arc<Index>, u64);
 
-/// The indexes made, for the data version they were made on.
-static INDEXES: LazyLock<Mutex<HashMap<Key, Kept>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// The facet indexes of one dataset, for the data version they were made on: a field of its
+/// [`crate::map_state::MapState`], dropped with it (#584).
+#[derive(Default)]
+pub(crate) struct FacetIndexes {
+    kept: Mutex<HashMap<Key, Kept>>,
+}
+
+impl FacetIndexes {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Key, Kept>> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Drops the indexes of limited views only, or every one (#583). Answers the bytes they
+    /// held.
+    pub(crate) fn forget_views(&self, limited_only: bool) -> usize {
+        let mut freed = 0;
+        self.lock().retain(|k, (i, _)| {
+            let goes = !limited_only || k.0.is_some();
+            if goes {
+                freed += k.2.capacity() + i.bytes();
+            }
+            !goes
+        });
+        freed
+    }
+
+    /// Drops the indexes made for data versions before `than`, whatever the grants and
+    /// collection: once the warm-up for `than` is over, a window of a collection it could not
+    /// index is counted on the data (#511), and the index of a collection the shapes no longer
+    /// have is not kept until the restart.
+    pub(crate) fn forget_older(&self, than: DataVersion) {
+        self.lock().retain(|k, _| !crate::tiles::older(k.1, than));
+    }
+
+    /// One of the indexes kept, to see when it is freed, for the tests.
+    #[cfg(test)]
+    pub(crate) fn any(&self) -> Option<std::sync::Weak<dyn std::any::Any + Send + Sync>> {
+        self.lock().values().next().map(|(i, _)| {
+            let i: Arc<dyn std::any::Any + Send + Sync> = i.clone();
+            Arc::downgrade(&i)
+        })
+    }
+
+    /// Bytes the indexes hold.
+    pub(crate) fn bytes(&self) -> usize {
+        self.lock()
+            .iter()
+            .map(|(k, (i, _))| k.2.capacity() + i.bytes())
+            .sum()
+    }
+}
 
 /// The stamp of the last use of an index.
 static STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1535,10 +1612,11 @@ pub(crate) fn of(
     version: DataVersion,
     collection: &str,
 ) -> Option<Arc<Index>> {
-    INDEXES
+    entry
+        .map
+        .facets
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_mut(&(entry.id, view.fingerprint(), version, collection.to_owned()))
+        .get_mut(&(view.fingerprint(), version, collection.to_owned()))
         .map(|(index, used)| {
             *used = STAMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Arc::clone(index)
@@ -1553,30 +1631,26 @@ pub(crate) fn before(
     now: DataVersion,
     collection: &str,
 ) -> Option<(DataVersion, Arc<Index>)> {
-    INDEXES
+    entry
+        .map
+        .facets
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
         .iter()
         .filter(|(k, _)| {
-            k.0 == entry.id
-                && k.1 == view.fingerprint()
-                && k.3 == collection
-                && k.2.1 == now.1
-                && k.2.0 < now.0
+            k.0 == view.fingerprint() && k.2 == collection && k.1.1 == now.1 && k.1.0 < now.0
         })
-        .max_by_key(|(k, _)| k.2.0)
-        .map(|(k, (i, _))| (k.2, Arc::clone(i)))
+        .max_by_key(|(k, _)| k.1.0)
+        .map(|(k, (i, _))| (k.1, Arc::clone(i)))
 }
 
 /// Forgets the index of `collection` for `version`, made from collections that turned out to
 /// differ from those made for it.
 pub(crate) fn forget(entry: &Entry, view: &View, version: DataVersion, collection: &str) {
-    INDEXES.lock().unwrap_or_else(|e| e.into_inner()).remove(&(
-        entry.id,
-        view.fingerprint(),
-        version,
-        collection.to_owned(),
-    ));
+    entry
+        .map
+        .facets
+        .lock()
+        .remove(&(view.fingerprint(), version, collection.to_owned()));
 }
 
 /// What an index is read with from a collection: its members, geometry and facets.
@@ -1611,21 +1685,19 @@ pub(crate) fn keep(
     // Its grid made now, by the warm-up, not by the first tile that asks (about 0.1 s for
     // RINF's 31 collections).
     index.grid();
-    let mut kept = INDEXES.lock().unwrap_or_else(|e| e.into_inner());
-    kept.retain(|k, _| {
-        k.0 != entry.id || k.1 != view.fingerprint() || k.3 != collection || k.2 == version
-    });
+    let mut kept = entry.map.facets.lock();
+    kept.retain(|k, _| k.0 != view.fingerprint() || k.2 != collection || k.1 == version);
     let used = STAMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     kept.insert(
-        (entry.id, view.fingerprint(), version, collection.to_owned()),
+        (view.fingerprint(), version, collection.to_owned()),
         (Arc::new(index), used),
     );
     // At most LIMITED_VIEWS limited views keep indexes (#583), this one among them.
     if let Some(this) = view.fingerprint() {
         loop {
             let mut last_use: HashMap<u64, u64> = HashMap::new();
-            for (k, (_, used)) in kept.iter().filter(|(k, _)| k.0 == entry.id) {
-                if let Some(fp) = k.1 {
+            for (k, (_, used)) in kept.iter() {
+                if let Some(fp) = k.0 {
                     let at = last_use.entry(fp).or_default();
                     *at = (*at).max(*used);
                 }
@@ -1640,46 +1712,9 @@ pub(crate) fn keep(
             else {
                 break;
             };
-            kept.retain(|k, _| k.0 != entry.id || k.1 != Some(oldest));
+            kept.retain(|k, _| k.0 != Some(oldest));
         }
     }
-}
-
-/// Drops the indexes of the dataset `id`: those of limited views only, or every one (#583).
-/// Answers the bytes they held.
-pub(crate) fn forget_views(id: u64, limited_only: bool) -> usize {
-    let mut kept = INDEXES.lock().unwrap_or_else(|e| e.into_inner());
-    let mut freed = 0;
-    kept.retain(|k, (i, _)| {
-        let goes = k.0 == id && (!limited_only || k.1.is_some());
-        if goes {
-            freed += k.3.capacity() + i.bytes();
-        }
-        !goes
-    });
-    freed
-}
-
-/// Drops the indexes of the dataset `id` made for data versions before `than`, whatever the
-/// grants and collection: once the warm-up for `than` is over, a window of a collection it
-/// could not index is counted on the data (#511), and the index of a collection the shapes no
-/// longer have is not kept until the restart.
-pub(crate) fn forget_older(id: u64, than: DataVersion) {
-    INDEXES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|k, _| k.0 != id || !crate::tiles::older(k.2, than));
-}
-
-/// Bytes the indexes of the dataset `id` hold.
-pub(crate) fn bytes(id: u64) -> usize {
-    INDEXES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .filter(|(k, _)| k.0 == id)
-        .map(|(k, (i, _))| k.3.capacity() + i.bytes())
-        .sum()
 }
 
 #[cfg(test)]
@@ -1690,7 +1725,7 @@ mod tests {
     /// (#583), the one used least recently going first; the default view's is not counted.
     #[test]
     fn limited_views_keep_at_most_the_cap_of_indexes() {
-        use super::{Index, LIMITED_VIEWS, View, forget_views, keep, of};
+        use super::{Index, LIMITED_VIEWS, View, keep, of};
         let entry = crate::admin::Entry::new(
             "views".to_owned(),
             tripletrail::Engine::new_tripletrail(),
@@ -1739,10 +1774,10 @@ mod tests {
         assert!(kept[LIMITED_VIEWS] && kept[LIMITED_VIEWS + 1], "{kept:?}");
         assert!(of(&entry, &View::default(), version, "c").is_some());
         // Under the memory quota: limited views first, then the default view's.
-        forget_views(entry.id, true);
+        entry.map.facets.forget_views(true);
         assert!((0..LIMITED_VIEWS + 2).all(|i| of(&entry, &view(i), version, "c").is_none()));
         assert!(of(&entry, &View::default(), version, "c").is_some());
-        forget_views(entry.id, false);
+        entry.map.facets.forget_views(false);
         assert!(of(&entry, &View::default(), version, "c").is_none());
     }
 

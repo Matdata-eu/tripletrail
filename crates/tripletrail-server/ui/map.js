@@ -87,7 +87,13 @@ window.TripleTrailMap = (function () {
   const headers = () => ui.viewAs.headers();
   async function getJson(url) {
     const r = await fetch(url, { headers: { Accept: "application/json", ...headers() } });
-    if (!r.ok) throw new Error((await r.text()).trim() || r.statusText);
+    if (!r.ok) {
+      // The OGC API's errors are problems (RFC 9457, #659): their detail says what is wrong.
+      const text = (await r.text()).trim();
+      let said = text;
+      try { const p = JSON.parse(text); if (p && typeof p.detail === "string") said = p.detail; } catch (e) { /* text */ }
+      throw new Error(said || r.statusText);
+    }
     return r.json();
   }
   const service = (ds, path) => "/" + encodeURIComponent(ds) + "/" + path;
@@ -697,7 +703,8 @@ window.TripleTrailMap = (function () {
     const allNone = el("div", { class: "map-all" },
       el("button", { type: "button", class: "btn small", onclick: () => every(true), title: "Show every layer" }, "Show all"),
       el("button", { type: "button", class: "btn small", onclick: () => every(false), title: "Hide every layer" }, "Hide all"));
-    target.replaceChildren(collections.length > 1 ? allNone : null, ...collections.map((c) => {
+    // replaceChildren writes a null as the text "null" (#656), so the one-layer case spreads none.
+    target.replaceChildren(...(collections.length > 1 ? [allNone] : []), ...collections.map((c) => {
       const eye = el("button", { type: "button", class: "map-eye", onclick: () => toggle(c, hidden.has(c.id)) });
       eyes.set(c.id, eye);
       const title = c.description ? c.title + ": " + c.description : c.title;

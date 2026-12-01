@@ -632,7 +632,9 @@ fn service_first(p: GraphPattern) -> GraphPattern {
             left: Box::new(left),
             right: Box::new(right),
         })
-        .expect("at least one service");
+        .unwrap_or_else(|| GraphPattern::Bgp {
+            patterns: Vec::new(),
+        });
     if !chained.is_empty() {
         // A service row that leaves a linking variable unbound (the last row of a route has
         // no edge) joined no triple in the join this replaces: such rows are dropped first,

@@ -32,6 +32,8 @@ const CRS84: &str = "http://www.opengis.net/def/crs/OGC/1.3/CRS84";
 const DEFAULT_LIMIT: usize = 10;
 const MAX_LIMIT: usize = 10_000;
 const GEOJSON: &str = "application/geo+json";
+/// RFC 9457 problem details, the body of a 4xx (#659).
+const PROBLEM: &str = "application/problem+json";
 /// JSON-FG (OGC Features and Geometries JSON, #497): GeoJSON with `time`, `place` (a geometry
 /// in another CRS) and `conformsTo`.
 pub(crate) const JSON_FG: &str = "application/vnd.ogc.fg+json";
@@ -3321,14 +3323,30 @@ fn openapi(entry: &Entry, base: &str, collections: &[Collection]) -> Value {
         }
         p
     };
+    // Errors (#659): RFC 9457 problem details.
+    let problem = json!({
+        "type": "object",
+        "properties": {
+            "type": { "type": "string" },
+            "title": { "type": "string" },
+            "status": { "type": "integer" },
+            "detail": { "type": "string" },
+        },
+    });
     let ok = |kind: &str, description: &str| json!({ "200": { "description": description, "content": { kind: {} } } });
     // Features: GeoJSON, or JSON-FG for `Accept: application/vnd.ogc.fg+json` or `f=jsonfg`.
     // An unknown parameter or a bad value is refused (#367).
     let ok_features = |description: &str| {
         json!({
             "200": { "description": description, "content": { GEOJSON: {}, JSON_FG: {}, "text/html": {} } },
-            "400": { "description": "An unknown parameter, or a bad value", "content": { "text/plain": {} } },
+            "400": { "description": "An unknown parameter, or a bad value", "content": { PROBLEM: { "schema": problem.clone() } } },
         })
+    };
+    // One feature is also not found (#659).
+    let ok_feature = |description: &str| {
+        let mut responses = ok_features(description);
+        responses["404"] = json!({ "description": "No such feature", "content": { PROBLEM: { "schema": problem.clone() } } });
+        responses
     };
     // The parameters of one feature and of the items alike (#356, #367).
     let feature_params = |c: &Collection| {
@@ -3471,7 +3489,7 @@ fn openapi(entry: &Entry, base: &str, collections: &[Collection]) -> Value {
         }
         paths.insert(format!("/collections/{id}/queryables"), json!({ "get": { "summary": format!("Queryables of {id}"), "operationId": format!("getQueryables_{id}"), "responses": ok(SCHEMA, "The queryables, as a JSON Schema") } }));
         paths.insert(format!("/collections/{id}/items"), json!({ "get": { "summary": format!("Features of {id}"), "operationId": format!("getFeatures_{id}"), "parameters": items_params, "responses": ok_features("A page of features") } }));
-        paths.insert(format!("/collections/{id}/items/{{featureId}}"), json!({ "get": { "summary": format!("One feature of {id}"), "operationId": format!("getFeature_{id}"), "parameters": std::iter::once(param("featureId", "path", json!({ "type": "string" }), "The feature's IRI (or, with a base IRI, its local part), percent-encoded")).chain(feature_params(c)).collect::<Vec<_>>(), "responses": ok_features("The feature") } }));
+        paths.insert(format!("/collections/{id}/items/{{featureId}}"), json!({ "get": { "summary": format!("One feature of {id}"), "operationId": format!("getFeature_{id}"), "parameters": std::iter::once(param("featureId", "path", json!({ "type": "string" }), "The feature's IRI (or, with a base IRI, its local part), percent-encoded")).chain(feature_params(c)).collect::<Vec<_>>(), "responses": ok_feature("The feature") } }));
     }
     // A tag per collection (and one for the rest), and a description per operation, as
     // Spectral's OpenAPI rules ask.
