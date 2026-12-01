@@ -7,6 +7,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Fixed
+
+- With `--allow` (and the server's Facade-X allowed directories), a Facade-X location that is missing inside an allowed directory is reported as missing ("cannot read … (os error 2)"), as without `--allow` (#645). It was refused as outside the allowed directories when the resolved path differed from the one given: on Windows, and on a base reached through a symbolic link. Paths outside the directories, missing or not, and links that leave them are still refused as outside.
+
 ## 0.3.2 - 2026-12-01
 
 A fix for map layers whose facet index the warm-up ran out of time for: on all of RINF, the tunnel tiles took seconds each. It brings two changes that the fix builds on: each dataset keeps its own map caches, and a facet index is built once when several requests ask for it.
