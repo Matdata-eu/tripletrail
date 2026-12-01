@@ -161,6 +161,11 @@ impl<T: Pod> Appended<T> {
         self.tail.push(v);
     }
 
+    /// The values in two runs: those before the appended ones, then the appended ones.
+    pub(crate) fn parts(&self) -> (&[T], &[T]) {
+        (&self.base, &self.tail)
+    }
+
     /// The values from `from` on.
     pub(crate) fn iter_from(&self, from: usize) -> impl Iterator<Item = T> + '_ {
         let base = self.base.get(from..).unwrap_or_default();

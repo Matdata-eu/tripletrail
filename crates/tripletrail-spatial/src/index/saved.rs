@@ -233,6 +233,15 @@ impl<W: Write> Out<W> {
         self.bytes(bytes_of(v))
     }
 
+    /// Two runs of values as one array: `first`, then `second`, padded once.
+    fn values_in_two<T: Pod>(&mut self, (first, second): (&[T], &[T])) -> io::Result<()> {
+        let first = bytes_of(first);
+        self.w.write_all(first)?;
+        self.crc.update(first);
+        self.len += first.len();
+        self.bytes(bytes_of(second))
+    }
+
     fn name(&mut self, s: &str) -> io::Result<()> {
         self.u64(s.len() as u64)?;
         self.bytes(s.as_bytes())
@@ -334,8 +343,6 @@ impl SpatialIndex {
             _ => {}
         }
         let trees = self.named_trees();
-        let ids: Vec<u64> = self.slots.ids.iter_from(0).collect();
-        let tags: Vec<u8> = self.slots.tags.iter_from(0).collect();
         write_whole(&file, |w| {
             let mut out = Out {
                 w,
@@ -350,14 +357,15 @@ impl SpatialIndex {
                 key[1],
                 self.non_literals as u64,
                 self.stats.skipped as u64,
-                ids.len() as u64,
+                self.slots.ids.len() as u64,
                 unindexed.len() as u64,
                 trees.len() as u64,
             ] {
                 out.u64(v)?;
             }
-            out.values(&ids)?;
-            out.values::<u8>(&tags)?;
+            // The mapped slots and those added since, without copying them (#702).
+            out.values_in_two(self.slots.ids.parts())?;
+            out.values_in_two(self.slots.tags.parts())?;
             out.values(&unindexed)?;
             self.write_crss(&mut out)?;
             // Each tree's packed part as it is in memory: its changes since go to the delta,
@@ -379,7 +387,7 @@ impl SpatialIndex {
         let mut saved = SavedIndex {
             origin: key,
             delta: 0,
-            slots: ids.len(),
+            slots: self.slots.ids.len(),
             trees: trees
                 .iter()
                 .filter(|(_, t)| t.packing() != 0)
@@ -621,8 +629,8 @@ impl SpatialIndex {
                 return None;
             }
             trees = patched;
-            ids = Appended::new(ids_base(ids), new_ids);
-            tags = Appended::new(ids_base(tags), new_tags);
+            ids = Appended::new(ids.into_base(), new_ids);
+            tags = Appended::new(tags.into_base(), new_tags);
         }
         let mut unindexed = Vec::with_capacity(unindexed_ids.len());
         for &id in &unindexed_ids {
@@ -667,11 +675,6 @@ impl SpatialIndex {
     pub fn is_mapped(&self) -> bool {
         self.slots.ids.is_mapped()
     }
-}
-
-/// The mapped part of values read from the full file (they have no appended ones yet).
-fn ids_base<T: Pod>(v: Appended<T>) -> Mapped<T> {
-    v.into_base()
 }
 
 /// `path` mapped, when it starts with `magic`, is a whole number of words and its last word
