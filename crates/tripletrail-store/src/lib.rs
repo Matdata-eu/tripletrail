@@ -19,7 +19,6 @@ mod dataset;
 mod dict;
 pub mod entail;
 mod estimate;
-mod features;
 mod geobin;
 mod geoms;
 mod id;
@@ -43,7 +42,6 @@ pub use bgp::{
 };
 pub use dataset::{Dataset, DatasetError, QuadIter, RowView};
 pub use dict::KindUsage;
-pub use features::FeatureRow;
 pub use labels::BlankNodes;
 pub use persist::{LogEntry, STORE_FORMAT, Version};
 pub use restore::{RestorePoint, Rollback};
@@ -298,28 +296,6 @@ impl Inner {
         tripletrail_geo::frame_box(&g.geometry, &g.crs).map(geobin::outward)
     }
 
-    /// The frame box and CRS tag of a geometry literal, for the feature table (#678); `None`
-    /// for an id that is not a valid geometry literal.
-    fn feature_geometry(&self, id: TermId) -> Option<(Option<[f32; 4]>, u8)> {
-        if id.kind() != Kind::Geometry {
-            return None;
-        }
-        let o = id.payload() as u32;
-        if let Some(tag) = self.geometries.saved_record(o).and_then(geobin::crs_tag) {
-            return Some((self.geometry_frame_box(id), tag));
-        }
-        let g = self.geometry_transient(id)?;
-        let frame = if g.crs.is_geographic() {
-            use geo::BoundingRect;
-            g.geometry
-                .bounding_rect()
-                .map(|r| geobin::outward([r.min().x, r.min().y, r.max().x, r.max().y]))
-        } else {
-            tripletrail_geo::frame_box(&g.geometry, &g.crs).map(geobin::outward)
-        };
-        Some((frame, geobin::tag_of_crs(&g.crs)))
-    }
-
     /// The parsed geometry of a stored geometry literal, without keeping it: the one already
     /// parsed if there is one, else decoded or parsed for this caller only. A join that reads
     /// millions of polygons once each (#2) would otherwise keep them all in memory.
@@ -363,15 +339,6 @@ const TOUCHED_QUADS: usize = 1 << 16;
 
 /// How many commits [`Store::touched_between`] can look back over.
 const TOUCHED_COMMITS: usize = 64;
-
-/// The ids of the predicates the feature table follows (#678), `None` for one a view does not
-/// hold.
-#[derive(Clone, Copy)]
-struct FeatureIds {
-    /// `geo:hasGeometry` and `geo:hasDefaultGeometry`.
-    links: [Option<TermId>; 2],
-    as_wkt: Option<TermId>,
-}
 
 /// A triple term of the dictionary and the ids of its parts ([`Snapshot::triple_terms`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -465,11 +432,6 @@ struct Inner {
     idle_watch: std::sync::atomic::AtomicBool,
     /// Commits and checkpoints since the store opened (see [`Store::write_stats`]).
     write_counts: WriteCounts,
-    /// The feature table (#678) as of the latest generation it was asked for or saved: read
-    /// from the checkpoint, then patched from what the commits changed, or built again.
-    features: Mutex<Option<Arc<features::Table>>>,
-    /// How often the feature table was built from the quads (see [`Store::features_built`]).
-    features_built: std::sync::atomic::AtomicU64,
 }
 
 /// See [`Store::write_stats`].
@@ -642,8 +604,6 @@ impl Store {
             writing: Default::default(),
             idle_watch: Default::default(),
             write_counts: Default::default(),
-            features: Default::default(),
-            features_built: Default::default(),
         })
     }
 
@@ -664,7 +624,6 @@ impl Store {
         let render_wkt = persist::render_wkt(path.as_ref());
         let checkpoint = disk.checkpoint_path();
         let store = Self::from_parts(dict, quads, Some(disk), saved, false, true);
-        store.read_features(checkpoint.as_deref());
         store
             .inner
             .render_wkt
@@ -687,7 +646,6 @@ impl Store {
         restore::check_no_rollback(path.as_ref())?;
         let (dict, quads, saved, log, lock) = persist::open_read_only(path.as_ref())?;
         let store = Self::from_parts(dict, quads, None, saved, false, true);
-        store.read_features(persist::current_checkpoint(path.as_ref()).as_deref());
         let render_wkt = persist::render_wkt(path.as_ref());
         store
             .inner
@@ -700,11 +658,6 @@ impl Store {
         // Its writer is none already.
         drop(_open);
         let inner = Arc::into_inner(inner).expect("a store nobody else holds yet");
-        // The feature table, patched by the replay, is that of the generation the store starts
-        // at again.
-        if let Some(t) = inner.features.lock_unpoisoned().as_mut() {
-            *t = Arc::new(t.at(0));
-        }
         let store = Self::with_inner(Inner {
             read_only: true,
             mapped: true,
@@ -879,63 +832,9 @@ impl Store {
                 }
             }
             let pending: Vec<([u64; 4], bool)> = txn.finish().into_iter().collect();
-            // The commit patches the saved feature table, however long the log is.
             store.commit(&pending, false, &mut writer)?;
         }
         Ok(())
-    }
-
-    /// Brings the kept feature table (#678) from the generation before `generation` to it,
-    /// with the quads the commit that made it changed (`pending`), so that it stays current
-    /// however many commits go by: a commit that touches no `geo:hasGeometry`,
-    /// `geo:hasDefaultGeometry` or `geo:asWKT` triple only moves it on, any other patches
-    /// the features it touched. A table further behind is dropped (built again when read);
-    /// one a reader already brought to `generation` is kept.
-    fn follow_features(&self, generation: u64, pending: &[([u64; 4], bool)]) {
-        let mut kept = self.inner.features.lock_unpoisoned();
-        let Some(t) = kept.as_ref() else { return };
-        if t.generation >= generation {
-            return;
-        }
-        if t.generation + 1 != generation {
-            *kept = None;
-            return;
-        }
-        let snapshot = self.snapshot();
-        let ids = snapshot.feature_ids();
-        let followed = [ids.links[0], ids.links[1], ids.as_wkt];
-        let mut changed: Vec<[u64; 3]> = pending
-            .iter()
-            .filter(|(q, _)| followed.contains(&Some(TermId(q[1]))))
-            .map(|(q, _)| [q[0], q[1], q[2]])
-            .collect();
-        if changed.is_empty() {
-            *kept = Some(Arc::new(t.at(generation)));
-            return;
-        }
-        changed.sort_unstable();
-        changed.dedup();
-        *kept = (snapshot.generation == Some(generation))
-            .then(|| snapshot.features_patched(t, &changed))
-            .flatten()
-            .map(Arc::new);
-    }
-
-    /// Takes the feature table saved in the checkpoint in `dir`, if it has one this build
-    /// reads (see [`persist::read_features`]).
-    fn read_features(&self, dir: Option<&Path>) {
-        if let Some(base) = dir.and_then(persist::read_features) {
-            *self.inner.features.lock_unpoisoned() = Some(Arc::new(features::Table::saved(base)));
-        }
-    }
-
-    /// How many times the feature table (#678) was built from the quads since the store
-    /// opened, rather than read from its checkpoint or patched: for tests.
-    #[doc(hidden)]
-    pub fn features_built(&self) -> u64 {
-        self.inner
-            .features_built
-            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether the store is kept on disk.
@@ -1371,9 +1270,6 @@ impl Store {
             drop(quads);
             self.note_touched(generation, pending);
             applied.generation = Some(generation);
-        }
-        if let Some(generation) = applied.generation {
-            self.follow_features(generation, pending);
         }
         // The transaction is durable once it is in the log: a checkpoint that fails now is
         // not its failure. The log stays as it is and the next commit tries again.
@@ -2406,17 +2302,9 @@ impl Store {
     fn save_locked(&self, path: &Path) -> Result<(), StoreError> {
         let mut quads = self.inner.quads.read_unpoisoned().clone();
         quads.compact();
-        let features = self.snapshot().feature_table();
         let dict = self.inner.dict.read_unpoisoned();
         let encode = |o: u32, out: &mut Vec<u8>| self.inner.encode_geometry(&dict, o, out);
-        persist::save(
-            path,
-            &dict,
-            &quads,
-            &encode,
-            self.render_wkt(),
-            features.as_deref(),
-        )
+        persist::save(path, &dict, &quads, &encode, self.render_wkt())
     }
 
     /// Writes a checkpoint. While the files of a large store are still checked after it
@@ -2469,33 +2357,10 @@ impl Store {
         quads.spill = Some(Arc::clone(&disk.spill));
         quads.compact();
         *self.inner.quads.write_unpoisoned() = quads.clone();
-        // Brought up to date with the quads written: the writer lock keeps them so.
-        let features = self.snapshot().feature_table();
         {
             let dict = self.inner.dict.read_unpoisoned();
             let encode = |o: u32, out: &mut Vec<u8>| self.inner.encode_geometry(&dict, o, out);
-            disk.checkpoint(
-                &dict,
-                &quads,
-                &encode,
-                self.render_wkt(),
-                rewrite,
-                features.as_deref(),
-            )?;
-        }
-        // The table just written takes the place of the one on the heap.
-        if let Some(t) = &features
-            && let Some(base) = disk
-                .checkpoint_path()
-                .as_deref()
-                .and_then(persist::read_features)
-        {
-            let mut kept = self.inner.features.lock_unpoisoned();
-            if kept.as_ref().is_none_or(|k| k.generation <= t.generation) {
-                *kept = Some(Arc::new(
-                    features::Table::saved(base.trusted()).at(t.generation),
-                ));
-            }
+            disk.checkpoint(&dict, &quads, &encode, self.render_wkt(), rewrite)?;
         }
         // The data just written takes the place of its copies on the heap: mapped, it can
         // stay in the page cache or leave it (#218). The writer lock keeps it unchanged.
@@ -4461,221 +4326,6 @@ impl Snapshot {
     /// degrees).
     pub fn geometry_frame_box(&self, id: TermId) -> Option<[f32; 4]> {
         self.inner.geometry_frame_box(id)
-    }
-
-    /// The feature table's rows of the features of class `class` in `graph` (#678): for each
-    /// `?f a <class>` in `graph`, in the order of `?f`, a row per geometry literal `?wkt` of
-    /// `?f geo:hasGeometry ?g . ?g geo:asWKT ?wkt` or `?f geo:hasDefaultGeometry ?g . ?g
-    /// geo:asWKT ?wkt`, in any graph, once each. The rows come from the feature table, read
-    /// from the checkpoint and patched from what the commits since changed, or built again from
-    /// the quads; a view that hides rows (#202) or holds a transaction's writes finds them
-    /// through the quad indexes ([`Snapshot::class_features_by_lookup`]) instead.
-    pub fn class_features(&self, class: TermId, graph: GraphSelector) -> Vec<FeatureRow> {
-        let features = self.class_members(class, graph);
-        let mut out = Vec::new();
-        match self.feature_table() {
-            Some(table) => {
-                for f in features {
-                    table.rows_of(f, &mut out);
-                }
-            }
-            None => {
-                let ids = self.feature_ids();
-                for f in features {
-                    self.feature_rows_of(f, &ids, &mut out);
-                }
-            }
-        }
-        out.into_iter().map(features::Raw::row).collect()
-    }
-
-    /// The rows of [`Snapshot::class_features`], found through the quad indexes alone, without
-    /// the feature table.
-    pub fn class_features_by_lookup(&self, class: TermId, graph: GraphSelector) -> Vec<FeatureRow> {
-        let ids = self.feature_ids();
-        let mut out = Vec::new();
-        for f in self.class_members(class, graph) {
-            self.feature_rows_of(f, &ids, &mut out);
-        }
-        out.into_iter().map(features::Raw::row).collect()
-    }
-
-    /// The subjects of `?f a <class>` in `graph`, sorted, once each.
-    fn class_members(&self, class: TermId, graph: GraphSelector) -> Vec<u64> {
-        let Some(rdf_type) = self.term_id(oxigraph::model::vocab::rdf::TYPE.into()) else {
-            return Vec::new();
-        };
-        let mut features: Vec<u64> = self
-            .quad_ids_sorted(None, Some(rdf_type), Some(class), graph, 0)
-            .map(|q| q[0].0)
-            .collect();
-        if !features.is_sorted() {
-            features.sort_unstable();
-        }
-        features.dedup();
-        features
-    }
-
-    /// The ids of the predicates the feature table follows, those this view holds.
-    fn feature_ids(&self) -> FeatureIds {
-        let id = |iri: &str| self.term_id(NamedNodeRef::new_unchecked(iri).into());
-        const GEO: &str = "http://www.opengis.net/ont/geosparql#";
-        FeatureIds {
-            links: [
-                id(&format!("{GEO}hasGeometry")),
-                id(&format!("{GEO}hasDefaultGeometry")),
-            ],
-            as_wkt: id(&format!("{GEO}asWKT")),
-        }
-    }
-
-    /// Appends the rows of feature `f` to `out`, found through the quad indexes, sorted by
-    /// literal and once each.
-    fn feature_rows_of(&self, f: u64, ids: &FeatureIds, out: &mut Vec<features::Raw>) {
-        let Some(as_wkt) = ids.as_wkt else { return };
-        let mut literals = Vec::new();
-        for link in ids.links.into_iter().flatten() {
-            for q in
-                self.quad_ids_for_pattern(Some(TermId(f)), Some(link), None, GraphSelector::All)
-            {
-                literals.extend(
-                    self.quad_ids_for_pattern(Some(q[2]), Some(as_wkt), None, GraphSelector::All)
-                        .map(|w| w[2].0),
-                );
-            }
-        }
-        literals.sort_unstable();
-        literals.dedup();
-        out.extend(literals.into_iter().filter_map(|l| {
-            let (frame, crs) = self.inner.feature_geometry(TermId(l))?;
-            Some(features::Raw::new(f, l, frame, crs))
-        }));
-    }
-
-    /// The feature table built from this view's quads.
-    fn build_features(&self) -> Vec<features::Raw> {
-        let ids = self.feature_ids();
-        let Some(as_wkt) = ids.as_wkt else {
-            return Vec::new();
-        };
-        // Geometry, feature.
-        let mut links: Vec<(u64, u64)> = Vec::new();
-        for link in ids.links.into_iter().flatten() {
-            links.extend(
-                self.quad_ids_for_pattern(None, Some(link), None, GraphSelector::All)
-                    .map(|q| (q[2].0, q[0].0)),
-            );
-        }
-        if links.is_empty() {
-            return Vec::new();
-        }
-        links.par_sort_unstable();
-        links.dedup();
-        // Geometry, literal.
-        let mut wkt: Vec<(u64, u64)> = self
-            .quad_ids_for_pattern(None, Some(as_wkt), None, GraphSelector::All)
-            .filter(|q| q[2].kind() == Kind::Geometry)
-            .map(|q| (q[0].0, q[2].0))
-            .collect();
-        wkt.par_sort_unstable();
-        wkt.dedup();
-        // Feature, literal.
-        let mut pairs = Vec::new();
-        let mut w = 0;
-        for (g, f) in links {
-            while wkt.get(w).is_some_and(|x| x.0 < g) {
-                w += 1;
-            }
-            pairs.extend(wkt[w..].iter().take_while(|x| x.0 == g).map(|x| (f, x.1)));
-        }
-        pairs.par_sort_unstable();
-        pairs.dedup();
-        pairs
-            .par_iter()
-            .filter_map(|&(f, l)| {
-                let (frame, crs) = self.inner.feature_geometry(TermId(l))?;
-                Some(features::Raw::new(f, l, frame, crs))
-            })
-            .collect()
-    }
-
-    /// `table` brought up to this view's generation, given the triples the commits since it
-    /// added or removed (`changed`): the rows of each feature they touched, directly or
-    /// through its geometry, found again. `None` when it should be built again instead.
-    fn features_patched(
-        &self,
-        table: &features::Table,
-        changed: &[[u64; 3]],
-    ) -> Option<features::Table> {
-        let generation = self.generation?;
-        let ids = self.feature_ids();
-        let mut touched = Vec::new();
-        for &[s, p, _] in changed {
-            if ids.links.contains(&Some(TermId(p))) {
-                touched.push(s);
-            } else if ids.as_wkt == Some(TermId(p)) {
-                for link in ids.links.into_iter().flatten() {
-                    touched.extend(
-                        self.quad_ids_for_pattern(
-                            None,
-                            Some(link),
-                            Some(TermId(s)),
-                            GraphSelector::All,
-                        )
-                        .map(|q| q[0].0),
-                    );
-                }
-            }
-        }
-        touched.sort_unstable();
-        touched.dedup();
-        let changes = touched
-            .into_iter()
-            .map(|f| {
-                let mut rows = Vec::new();
-                self.feature_rows_of(f, &ids, &mut rows);
-                (f, rows)
-            })
-            .collect();
-        table.patched(generation, changes)
-    }
-
-    /// The feature table as of this view (#678): the one kept, which every commit brings up to
-    /// date ([`Store::follow_features`]), patched from the commits since when it is behind and
-    /// they are known, or built again and kept. `None` for a view that hides rows, holds a
-    /// transaction's writes, or is older than the table kept.
-    fn feature_table(&self) -> Option<Arc<features::Table>> {
-        let generation = self.generation?;
-        if self.rows.is_some() {
-            return None;
-        }
-        let mut kept = self.inner.features.lock_unpoisoned();
-        if let Some(t) = kept.as_ref() {
-            // An older view reads through the quad indexes rather than build a table for one
-            // call.
-            if t.generation > generation {
-                return None;
-            }
-            if t.generation == generation && t.verified() {
-                return Some(Arc::clone(t));
-            }
-            if t.generation < generation
-                && let Some(changed) =
-                    Store::changed_between_inner(&self.inner, t.generation, generation)
-                && t.verified()
-                && let Some(patched) = self.features_patched(t, &changed)
-            {
-                let patched = Arc::new(patched);
-                *kept = Some(Arc::clone(&patched));
-                return Some(patched);
-            }
-        }
-        self.inner
-            .features_built
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let built = Arc::new(features::Table::built(generation, self.build_features()));
-        *kept = Some(Arc::clone(&built));
-        Some(built)
     }
 
     fn quad_ids(&self, quad: QuadRef<'_>) -> Option<[u64; 4]> {
