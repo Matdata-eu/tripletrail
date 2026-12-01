@@ -754,6 +754,7 @@ impl Writer<'_> {
             return n.clone();
         }
         let doc = self.doc;
+        #[allow(clippy::expect_used, reason = "called only with element nodes")]
         let (name, _, _) = doc.element(e).expect("an element");
         let mut own = name.replace(':', "|");
         let classes = doc.classes(e);
@@ -791,6 +792,7 @@ impl Writer<'_> {
         let group = self.groups.entry((p, name.clone())).or_insert_with(|| {
             let mut g = Group::default();
             for s in doc.child_elements(p) {
+                #[allow(clippy::expect_used, reason = "called only with element nodes")]
                 let (n, _, _) = doc.element(s).expect("an element");
                 if n.replace(':', "|").to_lowercase() != name {
                     continue;
@@ -867,6 +869,7 @@ impl Writer<'_> {
                     sink.emit(&node, &p, v);
                 }
             }
+            #[allow(clippy::expect_used, reason = "called only with element nodes")]
             let (name, _, attrs) = doc.element(e).expect("an element");
             sink.class(&node, self.uri(e, name));
             for (k, v) in attrs {
@@ -997,6 +1000,7 @@ fn text_of(doc: &Doc, n: usize, out: &mut String) {
         }
         Kind::Element { .. } => {
             let tag = doc.tag(n);
+            #[allow(clippy::expect_used, reason = "called only with element nodes")]
             let (name, _, _) = doc.element(n).expect("an element");
             let leading = tag.block
                 || name == "br"
@@ -1650,6 +1654,10 @@ fn parse_compound(chars: &[char], mut i: usize) -> Result<(Compound, usize), Str
                         {
                             value = value[1..value.len() - 1].to_owned();
                         }
+                        #[allow(
+                            clippy::expect_used,
+                            reason = "the operators are non-empty constants"
+                        )]
                         let kind = op.chars().next().expect("an operator");
                         Simple::Attr(key, Some((kind, value)))
                     }
@@ -1759,6 +1767,10 @@ impl Complex {
         // Fill forward: x has a match before it if its step does, or has one before it.
         let mut value = known;
         for &x in chain.iter().rev() {
+            #[allow(
+                clippy::expect_used,
+                reason = "the chain holds only elements with a step back"
+            )]
             let p = step(x).expect("each element in the chain has a step back");
             value = value || self.matches(doc, p, k, id, memo);
             memo.before.insert(key(x), value);

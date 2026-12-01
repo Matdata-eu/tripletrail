@@ -22,6 +22,8 @@
 //!
 //! [Facade-X]: https://w3c-facade-x.github.io/facade-x-specs/
 
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod archive;
 mod correlate;
 mod csv;

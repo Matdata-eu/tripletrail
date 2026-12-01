@@ -73,10 +73,11 @@ fn split_unescaped(s: &str, sep: char) -> Vec<String> {
             parts.push(String::new());
             continue;
         }
-        let last = parts.last_mut().unwrap();
-        last.push(c);
-        if c == '\\' {
-            last.extend(chars.next());
+        if let Some(last) = parts.last_mut() {
+            last.push(c);
+            if c == '\\' {
+                last.extend(chars.next());
+            }
         }
     }
     parts
@@ -101,7 +102,7 @@ fn unescape(s: &str) -> String {
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\\' && matches!(chars.peek(), Some(',' | '=')) {
-            out.push(chars.next().unwrap());
+            out.extend(chars.next());
         } else {
             out.push(c);
         }
@@ -257,20 +258,19 @@ pub(crate) fn prepare(iri: &str, pattern: &GraphPattern) -> Result<Call, FxError
             }
             true
         });
-        if !slots.is_empty() {
-            let expr = slots
-                .into_iter()
-                .map(|v| {
-                    Expression::FunctionCall(
-                        Function::StrStarts,
-                        vec![
-                            Expression::FunctionCall(Function::Str, vec![Expression::Variable(v)]),
-                            Expression::Literal(Literal::new_simple_literal(format!("{RDF}_"))),
-                        ],
-                    )
-                })
-                .reduce(|a, b| Expression::And(Box::new(a), Box::new(b)))
-                .unwrap();
+        if let Some(expr) = slots
+            .into_iter()
+            .map(|v| {
+                Expression::FunctionCall(
+                    Function::StrStarts,
+                    vec![
+                        Expression::FunctionCall(Function::Str, vec![Expression::Variable(v)]),
+                        Expression::Literal(Literal::new_simple_literal(format!("{RDF}_"))),
+                    ],
+                )
+            })
+            .reduce(|a, b| Expression::And(Box::new(a), Box::new(b)))
+        {
             let inner = std::mem::replace(p, GraphPattern::Bgp { patterns: vec![] });
             *p = GraphPattern::Filter {
                 expr,

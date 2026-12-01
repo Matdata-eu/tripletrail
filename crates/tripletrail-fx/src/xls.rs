@@ -131,10 +131,7 @@ fn workbook_stream(bytes: &[u8]) -> Result<Vec<u8>, FxError> {
     let maxid = bytes.len() / size;
 
     // The DIFAT: 109 ids in the header, then a chain of DIFAT sectors.
-    let mut difat: Vec<u32> = header[76..512]
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
-        .collect();
+    let mut difat: Vec<u32> = header[76..512].chunks_exact(4).map(le32).collect();
     let mut id = difat_start;
     let mut steps = 0usize;
     while id < DIFSECT {
@@ -143,23 +140,14 @@ fn workbook_stream(bytes: &[u8]) -> Result<Vec<u8>, FxError> {
             return Err(malformed("the DIFAT chain loops"));
         }
         let sector = compound.sector(id)?;
-        difat.extend(
-            sector
-                .chunks_exact(4)
-                .map(|c| u32::from_le_bytes(c.try_into().unwrap())),
-        );
+        difat.extend(sector.chunks_exact(4).map(le32));
         id = difat
             .pop()
             .ok_or_else(|| malformed("the DIFAT chain is short"))?;
     }
     let mut fats = Vec::new();
     for id in difat.into_iter().filter(|&id| id < DIFSECT) {
-        fats.extend(
-            compound
-                .sector(id)?
-                .chunks_exact(4)
-                .map(|c| u32::from_le_bytes(c.try_into().unwrap())),
-        );
+        fats.extend(compound.sector(id)?.chunks_exact(4).map(le32));
         if fats.len() > maxid.saturating_mul(size / 4) + size {
             return Err(malformed("the allocation table is larger than the file"));
         }
@@ -189,10 +177,7 @@ fn workbook_stream(bytes: &[u8]) -> Result<Vec<u8>, FxError> {
     let (mini, mini_fats) = if mini_fat_len > 0 {
         let mini = compound.chain(u32_at(root, 116).unwrap_or(ENDOFCHAIN), length(root))?;
         let table = compound.chain(mini_fat_start, mini_fat_len.saturating_mul(size))?;
-        let table: Vec<u32> = table
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
-            .collect();
+        let table: Vec<u32> = table.chunks_exact(4).map(le32).collect();
         (mini, table)
     } else {
         (Vec::new(), Vec::new())
@@ -510,4 +495,12 @@ pub(crate) fn check(bytes: &[u8], max: u64, max_bytes: u64) -> Result<(), FxErro
             .saturating_add(formulas.area());
     }
     Ok(())
+}
+
+/// The little-endian `u32` of a 4-byte chunk (`chunks_exact(4)`).
+fn le32(c: &[u8]) -> u32 {
+    match c {
+        [a, b, c, d, ..] => u32::from_le_bytes([*a, *b, *c, *d]),
+        _ => 0,
+    }
 }

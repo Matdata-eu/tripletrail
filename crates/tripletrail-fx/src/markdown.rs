@@ -71,8 +71,9 @@ pub(crate) fn triplify(bytes: &[u8], sink: &mut Sink<'_>) -> Result<(), FxError>
     while b.stack.len() > 1 {
         b.close();
     }
-    let root = b.stack.pop().expect("the root frame");
-    b.flush_frame(root);
+    if let Some(root) = b.stack.pop() {
+        b.flush_frame(root);
+    }
     Ok(())
 }
 
@@ -132,13 +133,19 @@ struct Builder<'s, 'a> {
 }
 
 impl Builder<'_, '_> {
+    #[allow(
+        clippy::expect_used,
+        reason = "the root frame is popped only at the end"
+    )]
     fn top(&mut self) -> &mut Frame {
         self.stack.last_mut().expect("the root frame")
     }
 
     /// Writes the pending text of the top frame in its next slot.
     fn flush(&mut self) {
-        let frame = self.stack.last_mut().expect("the root frame");
+        let Some(frame) = self.stack.last_mut() else {
+            return;
+        };
         if frame.text.is_empty() || frame.literal {
             return;
         }
@@ -191,8 +198,9 @@ impl Builder<'_, '_> {
     }
 
     fn close(&mut self) {
-        if self.stack.len() > 1 {
-            let frame = self.stack.pop().expect("an open frame");
+        if self.stack.len() > 1
+            && let Some(frame) = self.stack.pop()
+        {
             self.flush_frame(frame);
         }
     }
@@ -230,7 +238,9 @@ impl Builder<'_, '_> {
 
     /// Whether the top frame is a container of kind `name`.
     fn at(&self, name: &str) -> bool {
-        let frame = self.stack.last().expect("the root frame");
+        let Some(frame) = self.stack.last() else {
+            return false;
+        };
         let lower = format!("/{}/", name.to_ascii_lowercase());
         let path = format!("/{}", frame.path);
         path.rsplit_once('/')
@@ -238,8 +248,7 @@ impl Builder<'_, '_> {
     }
 
     fn definitions_before(&mut self, definitions: &mut Vec<Definition>, offset: usize) {
-        while definitions.last().is_some_and(|d| d.span.start < offset) {
-            let d = definitions.pop().expect("a definition");
+        while let Some(d) = definitions.pop_if(|d| d.span.start < offset) {
             let node = self.open("LinkReferenceDefinition");
             self.key(&node, "label", &d.label);
             self.key(&node, "destination", &d.destination);
