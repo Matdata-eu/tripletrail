@@ -4351,3 +4351,70 @@ fn an_upgrade_gives_old_geometries_their_short_crs_tags() {
         "{info:?}"
     );
 }
+
+/// Some unreleased builds saved a feature table with each checkpoint (`features.bin`, #678),
+/// dropped again (#693): a checkpoint written now has none, and a store with one left over
+/// opens, checks, answers and checkpoints, whether the file is whole, damaged or gone.
+#[test]
+fn a_leftover_feature_table_is_ignored() {
+    let checkpoint_dir = |dir: &Path| -> PathBuf {
+        let n = std::fs::read_to_string(dir.join("CURRENT")).unwrap();
+        dir.join(format!("checkpoint-{}", n.trim()))
+    };
+    let leftovers: [(&str, Option<&[u8]>); 3] = [
+        ("whole", Some(b"OXGSFEA1 rows")),
+        ("damaged", Some(b"not the bytes the sum says")),
+        ("gone", None),
+    ];
+    for (case, bytes) in leftovers {
+        let dir = temp_dir(&format!("leftover-features-{case}"));
+        let expected = {
+            let store = Store::open(&dir).unwrap();
+            store.bulk_load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+            store.checkpoint().unwrap();
+            sorted(&store)
+        };
+        let checkpoint = checkpoint_dir(&dir);
+        assert!(
+            !checkpoint.join("features.bin").exists(),
+            "a checkpoint writes no feature table"
+        );
+        // Listed in `checksums` as #678 listed it: 13 bytes, of sum 0x1234.
+        let mut sums = std::fs::read_to_string(checkpoint.join("checksums")).unwrap();
+        sums.push_str("features.bin 13 00001234\n");
+        std::fs::write(checkpoint.join("checksums"), sums).unwrap();
+        if let Some(bytes) = bytes {
+            std::fs::write(checkpoint.join("features.bin"), bytes).unwrap();
+        }
+        // Checked in the background, as a checkpoint above 1 GiB is (#436), which reads every
+        // file `checksums` lists.
+        Store::verify_in_background_above(0);
+        let store = Store::open(&dir).unwrap_or_else(|e| panic!("{case}: {e}"));
+        Store::verify_in_background_above(1 << 30);
+        store
+            .wait_verified()
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert_eq!(sorted(&store), expected, "{case}");
+        let ex = |s: &str| NamedNodeRef::new_unchecked(s).into_owned();
+        store
+            .insert(&Quad::new(
+                ex("http://example.com/after"),
+                ex("http://example.com/n"),
+                Literal::from(1),
+                GraphNameRef::DefaultGraph,
+            ))
+            .unwrap();
+        store.checkpoint().unwrap();
+        drop(store);
+        let checkpoint = checkpoint_dir(&dir);
+        assert!(!checkpoint.join("features.bin").exists(), "{case}");
+        assert!(
+            !std::fs::read_to_string(checkpoint.join("checksums"))
+                .unwrap()
+                .contains("features.bin"),
+            "{case}"
+        );
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(store.len(), expected.len() + 1, "{case}");
+    }
+}
