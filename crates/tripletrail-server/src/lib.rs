@@ -694,6 +694,12 @@ impl Handle {
                 warmed.updated
             ));
         }
+        if warmed.carried > 0 {
+            done.push_str(&format!(
+                ", keeping {} map tiles away from what the writes changed",
+                warmed.carried
+            ));
+        }
         if !warmed.failed.is_empty() {
             done.push_str(&format!(
                 "; facets that failed: {}",

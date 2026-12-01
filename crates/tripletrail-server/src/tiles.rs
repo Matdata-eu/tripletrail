@@ -202,6 +202,47 @@ impl TileCaches {
         tiles + unfiltered + labels
     }
 
+    /// Carries the default view's unfiltered tiles of `collection` kept for the data version
+    /// `from` over to `now`, but for those that meet one of `changed`, the boxes (CRS84) of
+    /// what the commits between changed in the collection (#596): those draw the same now.
+    /// Called once its facet index is brought up to date for `now`, which tells what changed.
+    /// The gzipped whole answers of the collection alone, with no parameters, go along: they
+    /// hold that tile and nothing else. A filtered tile, a limited view's, and other answers
+    /// are not carried: what they draw can depend on more than the collection's own features.
+    /// Answers the collection's tiles carried.
+    pub(crate) fn carry(
+        &self,
+        from: crate::ogc::DataVersion,
+        now: crate::ogc::DataVersion,
+        collection: &str,
+        changed: &[geo::Rect<f64>],
+    ) -> usize {
+        let mut cache = lock(&self.cache);
+        // The layer `all` is every collection's: its answers are not one collection's to carry.
+        let answer = (collection != "all").then(|| format!("\u{0}answer:{collection}?"));
+        let moving: Vec<Key> = cache
+            .tiles
+            .keys()
+            .filter(|k| {
+                k.1.is_none() && k.2 == from && (k.3 == collection || Some(&k.3) == answer.as_ref())
+            })
+            .filter(|k| {
+                let tile = tile_rect(k.4, k.5, k.6);
+                !changed.iter().any(|b| meets(b, &tile))
+            })
+            .cloned()
+            .collect();
+        for key in &moving {
+            if let Some((tile, _)) = cache.tiles.remove(key) {
+                cache.bytes -= cost(key, &tile);
+                let mut carried = key.clone();
+                carried.2 = now;
+                cache.insert(carried, tile);
+            }
+        }
+        moving.iter().filter(|k| k.3 == collection).count()
+    }
+
     /// Drops the unfiltered counts kept for data versions before `than` (an older store
     /// generation, or the same with other shapes), which `previous` answers stale after a
     /// write: once the warm-up for `than` is over, a collection it could not count is counted
@@ -411,6 +452,8 @@ pub(crate) struct Warmed {
     pub(crate) unindexed: Vec<String>,
     /// Those of them brought up to date from the index before a write (#508).
     pub(crate) updated: usize,
+    /// The kept tiles of those that the write left as they were, kept for the new data (#596).
+    pub(crate) carried: usize,
 }
 
 /// Named graphs a dataset has at most for the warm-up to count the facets of each (#478).
@@ -454,6 +497,7 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
         indexed: 0,
         unindexed: Vec::new(),
         updated: 0,
+        carried: 0,
     };
     // After a write, first each collection's facet index brought up to date from the one
     // before it (#508), with the collections the map shows until new ones are made (90 s on
@@ -671,8 +715,12 @@ fn update_indexes(
             continue;
         };
         match crate::facet_index::update(entry, c, &before, from, version, timeout, &view) {
-            Ok(Some(index)) => {
+            Ok(Some((index, changed))) => {
                 crate::facet_index::keep(entry, &view, version, &c.id, index);
+                // The tiles away from what changed stay (#596); the others are made again.
+                if let Some(changed) = changed {
+                    out.carried += entry.map.tiles.carry(from, version, &c.id, &changed);
+                }
                 out.indexed += 1;
                 out.updated += 1;
                 updated.push(c.id.clone());
@@ -1288,6 +1336,15 @@ pub(crate) fn route(
         };
         version.map(|v| (entry.id, grants, v, name, z, x, y))
     };
+    // While the collections are made again after a write, the unfiltered tiles that the write
+    // left as they were, carried over to the data as it is once the facet index was brought up
+    // to date (#596), answer too: they were drawn from the same features.
+    let carried = match (version, made_for) {
+        (None, Some(made_for)) if grants.is_none() => {
+            data_version(state, entry).filter(|now| now.1 == made_for.1)
+        }
+        _ => None,
+    };
     let mut tiles: HashMap<&str, Arc<Vec<u8>>> = HashMap::new();
     {
         let mut cache = entry
@@ -1297,7 +1354,11 @@ pub(crate) fn route(
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         for c in &shown {
-            if let Some(tile) = key(c).and_then(|k| cache.get(&k)) {
+            let kept = key(c).or_else(|| {
+                let now = carried.filter(|_| !filters.contains_key(c.id.as_str()))?;
+                Some((entry.id, None, now, c.id.clone(), z, x, y))
+            });
+            if let Some(tile) = kept.and_then(|k| cache.get(&k)) {
                 tiles.insert(&c.id, tile);
             }
         }
@@ -4405,6 +4466,14 @@ fn map_views(collections: &[Collection]) -> Vec<serde_json::Value> {
     views.into_iter().map(|(_, _, v)| v).collect()
 }
 
+/// Whether two boxes meet, their edges included.
+fn meets(a: &geo::Rect<f64>, b: &geo::Rect<f64>) -> bool {
+    a.min().x <= b.max().x
+        && b.min().x <= a.max().x
+        && a.min().y <= b.max().y
+        && b.min().y <= a.max().y
+}
+
 /// [`tile_window`] as a box (CRS84).
 fn tile_rect(z: u32, x: u32, y: u32) -> geo::Rect<f64> {
     let grow = f64::from(BUFFER) / f64::from(EXTENT);
@@ -5441,6 +5510,171 @@ fn iris_of_numbers(
 
 #[cfg(test)]
 mod tests {
+    /// The tile at zoom `z` over the point `lon lat`.
+    fn tile_of(z: u32, lon: f64, lat: f64) -> (u32, u32) {
+        let n = f64::from(1u32 << z);
+        let x = ((lon + 180.0) / 360.0 * n).floor() as u32;
+        let lat = lat.to_radians();
+        let y = ((1.0 - (lat.tan() + 1.0 / lat.cos()).ln() / std::f64::consts::PI) / 2.0 * n)
+            .floor() as u32;
+        (x, y)
+    }
+
+    /// After a write that the facet index follows, the kept tiles away from what it changed
+    /// stay for the new data, and those over the moved feature's old and new place are made
+    /// again (#596); a change of the shapes keeps none.
+    #[test]
+    fn a_write_keeps_the_tiles_away_from_what_it_changed() {
+        use super::{Arc, Duration, lock, warm};
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-carried");
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:a a ex:Station ; geo:hasGeometry ex:ga . ex:ga geo:asWKT \"POINT(4.4 50.8)\"^^geo:wktLiteral .\n\
+                 ex:b a ex:Station ; geo:hasGeometry ex:gb . ex:gb geo:asWKT \"POINT(10.0 45.0)\"^^geo:wktLiteral .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let z = 10;
+        let tile = |lon: f64, lat: f64| -> Vec<u8> {
+            let (x, y) = tile_of(z, lon, lat);
+            let r = ureq::get(&format!("{base}/kg/tiles/Station/{z}/{x}/{y}.mvt"))
+                .call()
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            let mut body = Vec::new();
+            std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
+            body
+        };
+        // Whether the tile over `lon lat` is kept for the data version `v`.
+        let kept = |v, lon: f64, lat: f64| {
+            let (x, y) = tile_of(z, lon, lat);
+            lock(&entry.map.tiles.cache)
+                .tiles
+                .keys()
+                .any(|k| k.2 == v && k.3 == "Station" && (k.4, k.5, k.6) == (z, x, y))
+        };
+        let shows = |body: &[u8], iri: &str| body.windows(iri.len()).any(|w| w == iri.as_bytes());
+        let before = crate::ogc::data_version(&state, &entry).unwrap();
+        assert!(shows(&tile(4.4, 50.8), "http://example.com/a"));
+        assert!(shows(&tile(10.0, 45.0), "http://example.com/b"));
+        assert!(kept(before, 4.4, 50.8) && kept(before, 10.0, 45.0));
+        // Gzipped whole answers, kept for a body big enough to be worth it, here put in.
+        for (lon, lat) in [(4.4, 50.8), (10.0, 45.0)] {
+            let (x, y) = tile_of(z, lon, lat);
+            let k = (
+                entry.id,
+                None,
+                before,
+                "\u{0}answer:Station?".to_owned(),
+                z,
+                x,
+                y,
+            );
+            lock(&entry.map.tiles.cache).insert(k, Arc::new(b"zipped".to_vec()));
+        }
+        let write = |update: &str| {
+            let r = ureq::post(&format!("{base}/kg/update"))
+                .set("Authorization", "Bearer t")
+                .set("Content-Type", "application/sparql-update")
+                .send_string(update)
+                .unwrap();
+            assert_eq!(r.status(), 200);
+        };
+        // b moves from 10 45 to 2 48; a, far from both, is left alone.
+        write(
+            "PREFIX geo: <http://www.opengis.net/ont/geosparql#> \
+             DELETE { <http://example.com/gb> geo:asWKT ?w } \
+             INSERT { <http://example.com/gb> geo:asWKT \"POINT(2.0 48.0)\"^^geo:wktLiteral } \
+             WHERE { <http://example.com/gb> geo:asWKT ?w }",
+        );
+        // The warm-up's first step: the facet index brought up to date, the collections not
+        // made again yet.
+        let now = crate::ogc::data_version(&state, &entry).unwrap();
+        assert_ne!(now, before);
+        let (made_for, collections) = crate::ogc::kept_collections(&entry, Reader::Map).unwrap();
+        assert_eq!(made_for, before);
+        let mut warmed = super::Warmed {
+            collections: 0,
+            counted: 0,
+            failed: Vec::new(),
+            left: Vec::new(),
+            graphs: 0,
+            of_graphs: 0,
+            indexed: 0,
+            unindexed: Vec::new(),
+            updated: 0,
+            carried: 0,
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        super::update_indexes(&entry, &collections, now, deadline, None, &mut warmed);
+        assert_eq!(
+            (warmed.updated, warmed.carried),
+            (1, 1),
+            "{:?}",
+            warmed.failed
+        );
+        assert!(kept(now, 4.4, 50.8), "the tile away from the write stays");
+        assert!(!kept(now, 10.0, 45.0), "the tile b left is made again");
+        // Its gzipped answer goes along.
+        let answered = |v, lon: f64, lat: f64| {
+            let (x, y) = tile_of(z, lon, lat);
+            lock(&entry.map.tiles.cache)
+                .tiles
+                .keys()
+                .any(|k| k.2 == v && k.3 == "\u{0}answer:Station?" && (k.4, k.5, k.6) == (z, x, y))
+        };
+        assert!(answered(now, 4.4, 50.8) && !answered(now, 10.0, 45.0));
+        // Meanwhile, the kept tile answers: marked here, to tell it from one made again.
+        {
+            let (x, y) = tile_of(z, 4.4, 50.8);
+            let mut cache = lock(&entry.map.tiles.cache);
+            let k = (entry.id, None, now, "Station".to_owned(), z, x, y);
+            cache.tiles.get_mut(&k).unwrap().0 = Arc::new(b"carried".to_vec());
+        }
+        assert_eq!(tile(4.4, 50.8), b"carried");
+        {
+            let (x, y) = tile_of(z, 4.4, 50.8);
+            lock(&entry.map.tiles.cache)
+                .tiles
+                .retain(|k, _| (k.4, k.5, k.6) != (z, x, y) || k.2 != now);
+        }
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        assert!(shows(&tile(4.4, 50.8), "http://example.com/a"));
+        assert!(!shows(&tile(10.0, 45.0), "http://example.com/b"));
+        assert!(shows(&tile(2.0, 48.0), "http://example.com/b"));
+        // A write the index cannot follow (the schema) keeps none.
+        write(
+            "INSERT DATA { <http://example.com/Station> \
+             <http://www.w3.org/2000/01/rdf-schema#subClassOf> <http://example.com/Place> }",
+        );
+        let warmed = warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let later = crate::ogc::data_version(&state, &entry).unwrap();
+        assert_eq!(warmed.carried, 0);
+        assert!(!kept(later, 4.4, 50.8));
+    }
+
     #[test]
     fn one_warm_up_of_a_dataset_at_a_time() {
         let entry = |name: &str| {
