@@ -251,9 +251,24 @@ pub fn prebind(query: Query, variables: Vec<Variable>, values: Vec<Term>) -> Que
 }
 
 /// Joins `values` in as the first element of the `WHERE` clause of a query's pattern
-/// (below its solution modifiers, projection and grouping).
+/// (below its solution modifiers, projection and grouping), and of each nested group that
+/// uses one of its variables: the right side of a join, an `OPTIONAL`, a `UNION` branch, a
+/// `GRAPH` pattern. SHACL pre-binds `$this` in every part of the query (#668), so a group
+/// such as `{ FILTER NOT EXISTS { $this ex:p ?v } }`, which SPARQL evaluates before joining
+/// it, must see the focus node too; joining the same values on both sides of a join keeps
+/// its answers otherwise.
 fn inject(pattern: GraphPattern, values: GraphPattern, top: bool) -> GraphPattern {
     let b = |p: Box<GraphPattern>, values, top| Box::new(inject(*p, values, top));
+    // A nested group, with `values` joined in when it uses one of their variables. A
+    // sub-select is left to `inject_subselects`, which joins them inside it when it returns
+    // them, and leaves its own `$this` alone when it does not.
+    let nested = |p: Box<GraphPattern>, values: &GraphPattern| {
+        if !is_subselect(&p) && uses_any(&p, values) {
+            Box::new(inject(*p, values.clone(), false))
+        } else {
+            p
+        }
+    };
     match pattern {
         GraphPattern::Slice {
             inner,
@@ -306,13 +321,13 @@ fn inject(pattern: GraphPattern, values: GraphPattern, top: bool) -> GraphPatter
             right,
             expression,
         } => GraphPattern::LeftJoin {
+            right: nested(right, &values),
             left: b(left, values, false),
-            right,
             expression,
         },
         GraphPattern::Join { left, right } => GraphPattern::Join {
+            right: nested(right, &values),
             left: b(left, values, false),
-            right,
         },
         // Pre-binding binds the variables in both branches (a `FILTER ($this = …)` alone in
         // a branch must see `$this`).
@@ -325,8 +340,12 @@ fn inject(pattern: GraphPattern, values: GraphPattern, top: bool) -> GraphPatter
             right,
         },
         GraphPattern::Lateral { left, right } => GraphPattern::Lateral {
+            right: nested(right, &values),
             left: b(left, values, false),
-            right,
+        },
+        GraphPattern::Graph { name, inner } => GraphPattern::Graph {
+            name,
+            inner: b(inner, values, false),
         },
         other => GraphPattern::Join {
             left: Box::new(values),
@@ -692,11 +711,36 @@ fn without_closed_subselects(pattern: GraphPattern, top: bool) -> GraphPattern {
 
 /// Whether `?this` (or `$this`) is anywhere in a pattern, its expressions included.
 fn mentions_this(pattern: &GraphPattern) -> bool {
+    mentions(&pattern.to_string(), "this")
+}
+
+/// Whether `pattern` is a sub-select: a projection, under its solution modifiers.
+fn is_subselect(pattern: &GraphPattern) -> bool {
+    match pattern {
+        GraphPattern::Project { .. } => true,
+        GraphPattern::Slice { inner, .. }
+        | GraphPattern::Distinct { inner }
+        | GraphPattern::Reduced { inner } => is_subselect(inner),
+        _ => false,
+    }
+}
+
+/// Whether `pattern` uses one of the variables of `values` (a `VALUES` pattern), its
+/// expressions included.
+fn uses_any(pattern: &GraphPattern, values: &GraphPattern) -> bool {
+    let GraphPattern::Values { variables, .. } = values else {
+        return false;
+    };
     let text = pattern.to_string();
+    variables.iter().any(|v| mentions(&text, v.as_str()))
+}
+
+/// Whether the variable `?name` (or `$name`) is in `text`, a pattern written out.
+fn mentions(text: &str, name: &str) -> bool {
     let bytes = text.as_bytes();
-    text.match_indices("this").any(|(i, _)| {
+    text.match_indices(name).any(|(i, _)| {
         let before = i.checked_sub(1).map(|j| bytes[j]);
-        let after = bytes.get(i + 4).copied();
+        let after = bytes.get(i + name.len()).copied();
         matches!(before, Some(b'?' | b'$'))
             && !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80)
     })
