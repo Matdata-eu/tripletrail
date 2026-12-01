@@ -203,10 +203,14 @@ pub struct ReadableGraphs {
 }
 
 impl ReadableGraphs {
-    /// Whether `graph` may be read.
+    /// Whether `graph` may be read. [`tripletrail_store::STORED_DEFAULT_GRAPH`] names the
+    /// store's default graph (#706).
     pub fn contains(&self, graph: GraphNameRef<'_>) -> bool {
         match graph {
             GraphNameRef::DefaultGraph => self.default_graph,
+            GraphNameRef::NamedNode(n) if n.as_str() == tripletrail_store::STORED_DEFAULT_GRAPH => {
+                self.default_graph
+            }
             GraphNameRef::NamedNode(n) => self.named.iter().any(|m| m.as_ref() == n),
             GraphNameRef::BlankNode(_) => false,
         }
@@ -2152,6 +2156,17 @@ impl Engine {
     ) -> Result<QueryResults<'static>, Error> {
         self.bind_join(&mut query, &options)?;
         let dataset = options.dataset.filter(|d| !d.is_default_dataset());
+        if names_stored_default_graph(&query, dataset.as_ref()) {
+            // `<urn:x-arq:DefaultGraph>` in `GRAPH`, `FROM` or the protocol's dataset (#706):
+            // the store reads it as the stored default graph, which the rewrites and shortcuts
+            // that look graphs up by name do not know. The evaluator alone answers it.
+            let dataset = dataset.or_else(|| {
+                (!has_own_dataset(&query))
+                    .then(|| self.union_dataset())
+                    .flatten()
+            });
+            return self.run_query_with(query, dataset.as_ref(), options.substitutions, false);
+        }
         if dataset.is_none()
             && !has_own_dataset(&query)
             && let Some(union) = self.union_dataset()
@@ -3260,11 +3275,13 @@ impl Engine {
             Some(r) => Some(r.narrow(&query, None)?),
             None => None,
         };
-        if let (Some(readable), Some(dataset)) = (readable, &narrowed) {
+        // As evaluate: a query naming the stored default graph (#706) goes to the evaluator.
+        let plain = names_stored_default_graph(&query, narrowed.as_ref());
+        if !plain && let (Some(readable), Some(dataset)) = (readable, &narrowed) {
             query = self.scoped_spatial_rewrite(query, readable, dataset)?;
             stats = self.last_spatial_stats();
             stats.decisions.clear();
-        } else if self.spatial_rewrite_on() {
+        } else if self.spatial_rewrite_on() && !plain {
             let (rewritten, s) = rewrite_query(query, self);
             stats = s;
             if reads_union && !has_own_dataset(&rewritten) {
@@ -3284,6 +3301,7 @@ impl Engine {
         // As run_query_scoped: evaluated on the view the rewrites read.
         let mut base = None;
         if narrowed.is_none()
+            && !plain
             && let Some(at) = &at
         {
             let snapshot = at.clone();
@@ -5339,6 +5357,22 @@ impl SpatialContext for Scoped<'_> {
     fn cancelled(&self) -> bool {
         self.engine.is_cancelled()
     }
+}
+
+/// Whether a query, or the dataset it is evaluated on, names the stored default graph
+/// ([`tripletrail_store::STORED_DEFAULT_GRAPH`], #706).
+fn names_stored_default_graph(query: &spargebra::Query, dataset: Option<&QueryDataset>) -> bool {
+    let named = |g: &GraphName| matches!(g, GraphName::NamedNode(n) if n.as_str() == tripletrail_store::STORED_DEFAULT_GRAPH);
+    dataset.is_some_and(|d| {
+        d.default_graph_graphs().is_some_and(|l| l.iter().any(named))
+            || d.available_named_graphs().is_some_and(|l| {
+                l.iter().any(|g| {
+                    matches!(g, NamedOrBlankNode::NamedNode(n) if n.as_str() == tripletrail_store::STORED_DEFAULT_GRAPH)
+                })
+            })
+    }) || query
+        .to_string()
+        .contains(tripletrail_store::STORED_DEFAULT_GRAPH)
 }
 
 /// Whether a query names its own dataset (`FROM` / `FROM NAMED`).

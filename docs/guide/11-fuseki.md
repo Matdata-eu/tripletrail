@@ -408,6 +408,62 @@ x
 14
 ```
 
+### The default graph by name
+
+As in Jena, `<urn:x-arq:DefaultGraph>` names the stored default graph: in `FROM`, `FROM NAMED`
+and `GRAPH` of a query, in `default-graph-uri` and `named-graph-uri`, and in `USING`. With
+`--union-default-graph`, it still reads the stored default graph alone, not the union. Here the
+default graph holds the network and a timetable version, and a named graph holds a draft of the
+next one:
+
+<!-- test: file versions.trig -->
+```trig
+@prefix ex: <https://example.org/rail#> .
+ex:timetable ex:version "2026" .
+ex:draft { ex:timetable ex:version "2027" . }
+```
+
+<!-- test: serve -->
+```sh
+tripletrail serve --load network.ttl --load versions.trig --union-default-graph ds
+```
+
+The union holds both versions; `FROM <urn:x-arq:DefaultGraph>` reads the stored one:
+
+<!-- test: query -->
+```sparql
+PREFIX ex: <https://example.org/rail#>
+SELECT ?version FROM <urn:x-arq:DefaultGraph> WHERE { ex:timetable ex:version ?version }
+```
+
+<!-- test: output -->
+```text
+version
+2026
+```
+
+With `FROM NAMED`, `GRAPH ?g` binds `?g` to that name:
+
+<!-- test: query -->
+```sparql
+PREFIX ex: <https://example.org/rail#>
+SELECT ?g ?version
+FROM NAMED <urn:x-arq:DefaultGraph>
+FROM NAMED ex:draft
+WHERE { GRAPH ?g { ex:timetable ex:version ?version } }
+ORDER BY ?version
+```
+
+<!-- test: output -->
+```text
+g,version
+urn:x-arq:DefaultGraph,2026
+https://example.org/rail#draft,2027
+```
+
+A `GRAPH ?g` without `FROM NAMED` lists the named graphs only, as in Jena. Queries that name it
+are answered by the general evaluator, without the shortcuts that read the indexes directly.
+
 ## Without a server
 
 Jena's command-line tools have counterparts that work on files, or on a dataset folder while

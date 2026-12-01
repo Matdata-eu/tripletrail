@@ -267,8 +267,14 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   graph, and `FROM` / `USING` keep their own dataset. The `st:`, `window`, `path` and `pgr`
   services read the union too, including the `pgr:edgeQuery` of a named network stored in a
   named graph (#861). `COPY`, `MOVE` and `ADD DEFAULT TO <g>`
-  take the stored default graph, not the union, as Fuseki does. In the `USING` of an update,
-  `<urn:x-arq:DefaultGraph>` names the stored default graph, as in Jena. Queries on the union
+  take the stored default graph, not the union, as Fuseki does. As in Jena,
+  `<urn:x-arq:DefaultGraph>` names the stored default graph, with or without the union (#706): in
+  `FROM`, `FROM NAMED` and `GRAPH` of a query (where `GRAPH ?g` binds `?g` to it when
+  `FROM NAMED` names it, and otherwise lists only the named graphs), in `default-graph-uri` and
+  `named-graph-uri`, in an update's `USING`, and in a policy's `sg:readGraph`, which a caller
+  needs to read it by that name. Queries that name it are answered by the general evaluator,
+  without the id-level shortcuts below; on the Oxigraph store (`--store oxigraph`) it is an
+  ordinary graph name. Queries on the union
   keep the id-level shortcuts (counts from the indexes, joins on ids): on a store with named
   graphs they read every graph and skip the copies of a triple in later graphs (#808). The
   copies are found by one scan of the store, made by the first query whose triple patterns
