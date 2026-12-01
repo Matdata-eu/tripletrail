@@ -987,3 +987,88 @@ fn map_caches_go_before_the_query_indexes_under_a_memory_quota() {
         .unwrap();
     assert_eq!(r.status(), 200);
 }
+
+/// A tile build holds at most its dataset's budget (#633): a quarter of the memory quota.
+/// Under it a tile is the same, byte for byte, as without one; past it the build is refused
+/// with 413 and the reason, and the server goes on.
+#[test]
+fn a_tile_build_past_its_budget_is_refused() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..300 {
+        let (x, y) = (4.0 + (i % 20) as f64 * 0.01, 50.0 + (i / 20) as f64 * 0.01);
+        ttl.push_str(&format!(
+            "ex:l{i} a ex:Line ; geo:hasGeometry [ geo:asWKT \"LINESTRING({x} {y}, {} {}, {} {})\"^^geo:wktLiteral ] .\n",
+            x + 0.004,
+            y + 0.002,
+            x + 0.008,
+            y + 0.006
+        ));
+    }
+    let engine = || {
+        let engine = Engine::new().unwrap();
+        engine
+            .load(tripletrail::oxigraph::io::RdfFormat::Turtle, ttl.as_bytes())
+            .unwrap();
+        engine
+    };
+    let dir = tripletrail_testdir::tempdir("tile-budget");
+    let limits = dir.join("limits.json");
+    // A quota the data is over (writes would be refused), whose quarter still holds a tile.
+    let quota = |bytes: u64| {
+        std::fs::write(
+            &limits,
+            format!(r#"{{"datasets": {{"limited": {{"maxMemory": {bytes}}}}}}}"#),
+        )
+        .unwrap();
+    };
+    quota(64 << 20);
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [
+            ("free".to_owned(), engine()),
+            ("limited".to_owned(), engine()),
+        ],
+        Options {
+            threads: 2,
+            limits: Some(limits.clone()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let tile = |ds: &str, z: u32, x: u32, y: u32| match ureq::get(&format!(
+        "{base}/{ds}/tiles/all/{z}/{x}/{y}.mvt"
+    ))
+    .call()
+    {
+        Ok(r) => {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut r.into_reader(), &mut bytes).unwrap();
+            (200, bytes)
+        }
+        Err(ureq::Error::Status(code, r)) => (code, r.into_string().unwrap().into_bytes()),
+        Err(e) => panic!("{e}"),
+    };
+    let (code, free) = tile("free", 9, 261, 173);
+    assert_eq!(code, 200);
+    assert!(free.len() > 100, "{}", free.len());
+    let (code, limited) = tile("limited", 9, 261, 173);
+    assert_eq!(code, 200);
+    assert_eq!(limited, free, "the same tile under the budget");
+    // A budget of 256 bytes: no layer of these lines fits.
+    thread::sleep(Duration::from_millis(1100));
+    quota(1024);
+    thread::sleep(Duration::from_millis(1100));
+    let (code, body) = tile("limited", 10, 523, 347);
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert_eq!(code, 413, "{body}");
+    assert!(body.contains("tile builds may hold"), "{body}");
+    // The dataset without the quota is drawn as before. (The limited dataset's cached tiles
+    // may be gone: over its memory quota, the map caches go first, #583.)
+    assert_eq!(tile("free", 10, 523, 347).0, 200);
+    assert_eq!(tile("free", 9, 261, 173), (200, free));
+}
