@@ -87,6 +87,7 @@ const AS_WKT: NamedNodeRef<'static> =
     NamedNodeRef::new_unchecked("http://www.opengis.net/ont/geosparql#asWKT");
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 pub use tripletrail_fx as fx;
 use tripletrail_fx::{FxConfig, FxService};
@@ -881,6 +882,9 @@ pub(crate) fn executor_ids() -> bool {
 /// A store plus the evaluator extensions. Cheap to clone.
 #[derive(Clone)]
 pub struct Engine {
+    /// Waits for a running spatial index save when the last clone goes (#707). First, so it
+    /// is dropped before the store: the save is finished before the store's lock is released.
+    _saves: Arc<SavesWait>,
     store: Dataset,
     networks: Arc<NetworkCache>,
     pgr: PgrService,
@@ -1104,6 +1108,9 @@ struct Saves {
 }
 
 struct SaveJob {
+    /// The store, held until the index is saved, so its directory stays locked while the
+    /// file is written (#707): a second open never sees a save half done.
+    _store: tripletrail_store::Store,
     index: Arc<SpatialIndex>,
     /// `SpatialState::generation` when the index was taken.
     generation: u64,
@@ -1133,6 +1140,76 @@ fn save_index(state: &Arc<SpatialState>, job: SaveJob) {
     }
 }
 
+/// Waits for the spatial index saves of an engine when its last clone is dropped (#707), at
+/// most [`SAVE_WAIT`].
+struct SavesWait(Arc<SpatialState>);
+
+impl Drop for SavesWait {
+    fn drop(&mut self) {
+        wait_for_saves(&self.0, Some(SAVE_WAIT));
+    }
+}
+
+/// How long a dropped engine waits for its spatial index save (#707). A save not done by
+/// then goes on: it holds the store, so the directory stays locked until it ends, and a
+/// process that exits meanwhile leaves a `.tmp` file, which the next open removes.
+const SAVE_WAIT: Duration = Duration::from_secs(120);
+
+/// Waits until `state`'s index saves are written, at most `limit`; false if they are not.
+/// A wait over a second is logged.
+fn wait_for_saves(state: &SpatialState, limit: Option<Duration>) -> bool {
+    let started = Instant::now();
+    let mut saves = state.saves.lock_unpoisoned();
+    while saves.busy {
+        let waited = started.elapsed();
+        if limit.is_some_and(|l| waited >= l) {
+            eprintln!(
+                "tripletrail: the spatial index save goes on after {:.1} s: not waited for",
+                waited.as_secs_f64()
+            );
+            return false;
+        }
+        let step = limit.map_or(Duration::from_secs(1), |l| {
+            (l - waited).min(Duration::from_secs(1))
+        });
+        saves = match state.saved.wait_timeout(saves, step) {
+            Ok((saves, _)) => saves,
+            Err(e) => e.into_inner().0,
+        };
+    }
+    drop(saves);
+    let waited = started.elapsed();
+    if waited >= Duration::from_secs(1) {
+        eprintln!(
+            "tripletrail: waited {:.1} s for the spatial index save",
+            waited.as_secs_f64()
+        );
+    }
+    true
+}
+
+/// Milliseconds each spatial index save waits before it writes, for tests of a slow save
+/// (#707): [`slow_spatial_index_saves`], or `TRIPLETRAIL_TEST_SAVE_DELAY_MS` read once.
+static SAVE_DELAY_MS: OnceLock<AtomicU64> = OnceLock::new();
+
+fn save_delay() -> &'static AtomicU64 {
+    SAVE_DELAY_MS.get_or_init(|| {
+        AtomicU64::new(
+            std::env::var("TRIPLETRAIL_TEST_SAVE_DELAY_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+        )
+    })
+}
+
+/// Makes every spatial index save in this process wait `ms` milliseconds before it writes:
+/// a hook for tests of a slow save (#707).
+#[doc(hidden)]
+pub fn slow_spatial_index_saves(ms: u64) {
+    save_delay().store(ms, Ordering::SeqCst);
+}
+
 fn save_pending(state: &SpatialState) {
     loop {
         let (job, last) = {
@@ -1146,6 +1223,10 @@ fn save_pending(state: &SpatialState) {
                 }
             }
         };
+        let delay = save_delay().load(Ordering::SeqCst);
+        if delay > 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
         let linked = match last {
             Some((origin, g)) if g == job.generation => {
                 SpatialIndex::link_saved(&job.dir, origin, job.key).unwrap_or(false)
@@ -1310,6 +1391,7 @@ impl Engine {
                         return;
                     }
                     index.clone().map(|index| SaveJob {
+                        _store: store.clone(),
                         index,
                         generation: state.generation.load(Ordering::SeqCst),
                         dir: dir.to_path_buf(),
@@ -1325,6 +1407,7 @@ impl Engine {
         spatial.costed.store(true, Ordering::Relaxed);
         spatial.sweep.store(true, Ordering::Relaxed);
         Self {
+            _saves: Arc::new(SavesWait(Arc::clone(&spatial))),
             store,
             networks,
             pgr,
@@ -4037,6 +4120,7 @@ impl Engine {
                         save_index(
                             &self.spatial,
                             SaveJob {
+                                _store: s.clone(),
                                 index: Arc::clone(&built),
                                 generation,
                                 dir,
@@ -4058,14 +4142,7 @@ impl Engine {
     /// are written on a thread of their own, so that a checkpoint does not wait for them. For a
     /// server that stops, and for tests.
     pub fn wait_for_saved_index(&self) {
-        let mut saves = self.spatial.saves.lock_unpoisoned();
-        while saves.busy {
-            saves = self
-                .spatial
-                .saved
-                .wait(saves)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
+        wait_for_saves(&self.spatial, None);
     }
 
     /// Sets which predicates' geometry literals the spatial index holds: every predicate by
