@@ -12,5 +12,7 @@ oxigraph.workspace = true
 spargebra.workspace = true
 geo.workspace = true
 rstar = "0.14"
+memmap2 = "0.9"
+crc32fast = "1.5"
 tripletrail-geo.workspace = true
 tripletrail-store.workspace = true
