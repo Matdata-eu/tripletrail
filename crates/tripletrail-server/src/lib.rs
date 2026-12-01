@@ -61,6 +61,7 @@ pub mod lift;
 mod lift_out;
 mod limits;
 mod linked_data;
+mod lon_lat;
 mod map_state;
 mod mcp;
 mod memory;

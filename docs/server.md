@@ -3741,9 +3741,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   Mercator metres), named by their IRI (`http://www.opengis.net/def/crs/EPSG/0/3857`), and the
   answer says which in `Content-Crs`. `bbox-crs` does the same for `bbox`. The data is kept in
   CRS84 (`storageCrs`); other CRSs are refused with `400`.
-- **Extents.** A collection gives `extent.spatial` (the box around its geometries in CRS84, each
-  reprojected as the items are, so literals in different CRSs add up; empty geometries and
-  ones in a CRS that cannot be converted are left out) and, with `tts:time`, `extent.temporal`
+- **Extents.** A collection gives `extent.spatial` (the box around its geometries in CRS84, so
+  literals in different CRSs add up; a projected geometry's box holds its edges, which are arcs
+  in longitude and latitude, and is a little wider, by about 10 cm; empty geometries and ones
+  in a CRS that cannot be converted are left out) and, with `tts:time`, `extent.temporal`
   (the earliest start or instant to the latest end or instant; open when a feature has a start
   and no end), so QGIS can zoom to a layer. They read every geometry of the class, so they are
   made in the background when the data or shapes change: the first answer waits up to 250 ms

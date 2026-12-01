@@ -1598,9 +1598,46 @@ fn extents_reproject_and_skip_empty_geometries() {
         .iter()
         .map(|v| v.as_f64().unwrap())
         .collect();
-    assert!((bbox[0] - 9.0).abs() < 1e-6, "{bbox:?}");
+    // UTM's box is a little wider (#670): padded, and rounded outward to `f32`.
+    assert!(bbox[0] < 9.0 && bbox[0] > 9.0 - 1e-5, "{bbox:?}");
     assert!((bbox[1] - 60.0).abs() < 0.01, "{bbox:?}");
     assert_eq!(bbox[2..], [11.0, 61.0], "{bbox:?}");
+}
+
+#[test]
+fn extents_hold_the_arcs_of_projected_edges() {
+    // A straight Lambert 72 edge of 260 km is an arc in longitude and latitude, north of its
+    // ends: the extent holds the arc (#670), and a `bbox` of the extent finds the line.
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:l a ex:Line ; geo:hasGeometry [ geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> LINESTRING(20000 160000, 280000 160000)\"^^geo:wktLiteral ] .\n\
+         ex:m a ex:Mid ; geo:hasGeometry [ geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000 160000)\"^^geo:wktLiteral ] .\n\
+         ex:e a ex:End ; geo:hasGeometry [ geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> MULTIPOINT((20000 160000), (280000 160000))\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine);
+    let bbox = |class: &str| -> Vec<f64> {
+        let c = with_extent(&format!("{base}/kg/ogc/collections/{class}"));
+        c["extent"]["spatial"]["bbox"][0]
+            .as_array()
+            .unwrap_or_else(|| panic!("{c}"))
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect()
+    };
+    let (line, middle, ends) = (bbox("Line"), bbox("Mid"), bbox("End"));
+    // The ends' box, as the line's transformed corners gave it, misses the middle.
+    assert!(middle[3] > ends[3] + 1e-4, "{middle:?} {ends:?}");
+    assert!(line[3] >= middle[3], "{line:?} {middle:?}");
+    assert!(line[0] <= ends[0] && line[2] >= ends[2] && line[1] <= ends[1]);
+    let b = line
+        .iter()
+        .map(f64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let (status, _, items) = get(&format!("{base}/kg/ogc/collections/Line/items?bbox={b}"));
+    assert_eq!(status, 200);
+    assert_eq!(items["features"].as_array().unwrap().len(), 1, "{items}");
 }
 
 #[test]

@@ -14,11 +14,10 @@ use crate::View;
 use crate::admin::Entry;
 use crate::ogc::{Collection, DataVersion};
 use crate::{HttpError, Params};
-use geo::{BoundingRect, Rect};
+use geo::Rect;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tripletrail::geo::{Crs, parse_wkt_literal_uncached, transform};
 use tripletrail::oxigraph::model::Term;
 
 /// Features a page has without `limit`.
@@ -384,15 +383,9 @@ fn kept(
                 else {
                     return;
                 };
-                let Some(g) = parse_wkt_literal_uncached(w) else {
+                let Some(r) = crate::lon_lat::lon_lat_box(&entry.engine, w) else {
                     return;
                 };
-                let Some(r) =
-                    transform(&g.geometry, &g.crs, &Crs::Crs84).and_then(|g| g.bounding_rect())
-                else {
-                    return;
-                };
-                let r = corners(r);
                 boxes
                     .entry(f.as_str().into())
                     .and_modify(|b| *b = union(*b, r))
