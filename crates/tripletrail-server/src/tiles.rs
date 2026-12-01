@@ -5481,6 +5481,8 @@ mod tests {
     /// Deleting a dataset frees its map caches with it (#584): they are its entry's, not a
     /// process-wide map that a delete must remember to clear.
     #[test]
+    /// Deleting a dataset frees its map caches (#584): kept tiles, facet indexes and feature
+    /// lists, which another dataset's requests leave alone.
     fn deleting_a_dataset_frees_its_tile_caches() {
         use tripletrail::Engine;
         use tripletrail::oxigraph::io::RdfFormat;
@@ -5497,7 +5499,10 @@ mod tests {
             .unwrap();
         let server = crate::Server::bind(
             "127.0.0.1:0",
-            vec![("kg".to_owned(), engine)],
+            vec![
+                ("kg".to_owned(), engine),
+                ("other".to_owned(), Engine::new_tripletrail()),
+            ],
             crate::Options {
                 threads: 2,
                 admin_token: Some("t".to_owned()),
@@ -5512,7 +5517,12 @@ mod tests {
             .call()
             .unwrap();
         assert_eq!(r.status(), 200);
+        let r = ureq::get(&format!("{base}/kg/tiles/features?collection=Station"))
+            .call()
+            .unwrap();
+        assert_eq!(r.status(), 200);
         let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let other = Arc::clone(&state.registry.read().unwrap().datasets["other"]);
         assert!(entry.map.tiles.bytes() > 0, "a tile kept");
         let tile = lock(&entry.map.tiles.cache)
             .tiles
@@ -5520,6 +5530,18 @@ mod tests {
             .map(|(t, _)| Arc::downgrade(t))
             .next()
             .unwrap();
+        let list = entry.map.features.any().expect("a feature list kept");
+        // The warm-up makes the collection's facet index.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let index = loop {
+            if let Some(index) = entry.map.facets.any() {
+                break index;
+            }
+            assert!(std::time::Instant::now() < deadline, "no facet index made");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(other.map.facets.bytes() + other.map.features.bytes(), 0);
+        drop(other);
         let kept = Arc::downgrade(&entry);
         drop(entry);
         let r = ureq::delete(&format!("{base}/$/datasets/kg"))
@@ -5537,6 +5559,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(tile.upgrade().is_none(), "the tile outlived its dataset");
+        assert!(
+            list.upgrade().is_none(),
+            "the feature list outlived its dataset"
+        );
+        assert!(
+            index.upgrade().is_none(),
+            "the facet index outlived its dataset"
+        );
     }
 
     /// A collection's facet index is made once (#628) when measured requests and the warm-up

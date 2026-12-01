@@ -170,7 +170,7 @@ impl Entry {
         let id = IDS.fetch_add(1, Ordering::Relaxed);
         Self {
             id,
-            map: crate::map_state::MapState::new(id),
+            map: crate::map_state::MapState::default(),
             name,
             engine,
             location,
