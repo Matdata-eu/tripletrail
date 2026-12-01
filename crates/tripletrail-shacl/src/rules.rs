@@ -484,41 +484,78 @@ impl<'a> Inference<'a> {
                     let now = inferred.len();
                     let mut tasks = Vec::with_capacity(batch.len());
                     for &i in &batch {
-                        let rule = rules[i];
-                        if let Some(observer) = self.observer {
-                            observer(&RuleRun {
-                                group: if self.sequential { i + 1 } else { number + 1 },
-                                recursive,
-                                pass,
-                                rule: &rule.node,
-                                shape: &self.shapes.get(rule.shape).node,
-                                done: false,
-                                focus_nodes: 0,
-                                constructed: 0,
-                                new: 0,
-                                elapsed: std::time::Duration::ZERO,
-                            });
-                        }
                         // After the rule's first run: only what the delta can add (#110).
                         let since = std::mem::replace(&mut seen[i], now);
                         let before = last_foci[i].take().filter(|_| recursive);
                         tasks.push((i, since, before));
                     }
-                    let results = par_map(threads, tasks, |(i, since, before)| {
-                        let reuse = Reuse {
-                            found: &found,
-                            reads: focus_reads[i].as_ref(),
-                            latest: &latest,
-                            now,
+                    let run =
+                        |i: usize, done: Option<(usize, usize, usize, std::time::Duration)>| {
+                            if let Some(observer) = self.observer {
+                                let rule = rules[i];
+                                let (focus_nodes, constructed, new, elapsed) =
+                                    done.unwrap_or_default();
+                                observer(&RuleRun {
+                                    group: if self.sequential { i + 1 } else { number + 1 },
+                                    recursive,
+                                    pass,
+                                    rule: &rule.node,
+                                    shape: &self.shapes.get(rule.shape).node,
+                                    done: done.is_some(),
+                                    focus_nodes,
+                                    constructed,
+                                    new,
+                                    elapsed,
+                                });
+                            }
                         };
-                        ctx.run_rule(rules[i], &inferred, since, before, semi_naive, reuse)
-                    });
+                    // The observer hears of each rule as a thread starts it and, in batch order,
+                    // as it is done (#671): a slow rule holds up only the reports of the rules
+                    // after it, not those of the whole batch. Its new triples are counted as the
+                    // merge below counts them, against what the rules before it in the batch
+                    // constructed.
+                    let mut batch_new: FxHashSet<Triple> = FxHashSet::default();
+                    let results = par_map_observed(
+                        threads,
+                        tasks,
+                        |(i, since, before)| {
+                            let reuse = Reuse {
+                                found: &found,
+                                reads: focus_reads[i].as_ref(),
+                                latest: &latest,
+                                now,
+                            };
+                            ctx.run_rule(rules[i], &inferred, since, before, semi_naive, reuse)
+                        },
+                        |k, result| {
+                            let i = batch[k];
+                            let Some(result) = result else {
+                                return run(i, None);
+                            };
+                            let Ok((focus_nodes, constructed, _, _, elapsed)) = result else {
+                                return;
+                            };
+                            let mut new = 0;
+                            if self.observer.is_some() {
+                                for t in constructed {
+                                    let s: Term = t.subject.clone().into();
+                                    if !self.data.contains(&s, t.predicate.as_ref(), &t.object)
+                                        && !inferred.contains(t)
+                                        && batch_new.insert(t.clone())
+                                    {
+                                        new += 1;
+                                    }
+                                }
+                            }
+                            run(i, Some((*focus_nodes, constructed.len(), new, *elapsed)));
+                        },
+                    );
+                    drop(batch_new);
                     for (&i, result) in batch.iter().zip(results) {
                         let rule = rules[i];
                         let shape = &self.shapes.get(rule.shape).node;
-                        let (focus_nodes, constructed, traces, ran_on, elapsed) = result?;
+                        let (_, constructed, traces, ran_on, _) = result?;
                         last_foci[i] = ran_on;
-                        let count = constructed.len();
                         let mut new = 0;
                         let mut traces = traces.into_iter();
                         for t in constructed {
@@ -556,20 +593,6 @@ impl<'a> Inference<'a> {
                             }
                         }
                         added |= new > 0;
-                        if let Some(observer) = self.observer {
-                            observer(&RuleRun {
-                                group: if self.sequential { i + 1 } else { number + 1 },
-                                recursive,
-                                pass,
-                                rule: &rule.node,
-                                shape,
-                                done: true,
-                                focus_nodes,
-                                constructed: count,
-                                new,
-                                elapsed,
-                            });
-                        }
                     }
                 }
                 if !added || !recursive {
@@ -1552,40 +1575,73 @@ pub(crate) fn focus_reads(shapes: &Shapes, rule: &Rule) -> Option<BTreeSet<Strin
     Some(r.out)
 }
 
-/// `f` of each item, in their order, on up to `threads` threads at once (#891).
-fn par_map<T: Send, R: Send>(threads: usize, items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
+/// `f` of each item, in their order, on up to `threads` threads at once (#891). On the calling
+/// thread, `event(k, None)` as item `k` starts, and `event(k, Some(result))` once it and every
+/// item before it are done, in item order (#671).
+fn par_map_observed<T: Send, R: Send>(
+    threads: usize,
+    items: Vec<T>,
+    f: impl Fn(T) -> R + Sync,
+    mut event: impl FnMut(usize, Option<&R>),
+) -> Vec<R> {
     let threads = threads.min(items.len());
     if threads <= 1 {
-        return items.into_iter().map(f).collect();
+        return items
+            .into_iter()
+            .enumerate()
+            .map(|(k, item)| {
+                event(k, None);
+                let r = f(item);
+                event(k, Some(&r));
+                r
+            })
+            .collect();
     }
+    let n = items.len();
     let slots: Vec<std::sync::Mutex<Option<T>>> = items
         .into_iter()
         .map(|t| std::sync::Mutex::new(Some(t)))
         .collect();
-    let out: Vec<std::sync::Mutex<Option<R>>> =
-        slots.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    let mut out: Vec<Option<R>> = (0..n).map(|_| None).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let (send, receive) = std::sync::mpsc::channel::<(usize, Option<R>)>();
     std::thread::scope(|scope| {
         for _ in 0..threads {
-            scope.spawn(|| {
+            let send = send.clone();
+            let (slots, next, f) = (&slots, &next, &f);
+            scope.spawn(move || {
                 loop {
                     let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(slot) = slots.get(k) else { break };
                     let item = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
                     if let Some(item) = item {
+                        let _ = send.send((k, None));
                         let r = f(item);
-                        *out[k].lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                        let _ = send.send((k, Some(r)));
                     }
                 }
             });
+        }
+        drop(send);
+        // Ends when every thread is done and has dropped its sender.
+        let mut reported = 0;
+        for (k, r) in receive {
+            match r {
+                None => event(k, None),
+                Some(r) => {
+                    out[k] = Some(r);
+                    while let Some(Some(r)) = out.get(reported) {
+                        event(reported, Some(r));
+                        reported += 1;
+                    }
+                }
+            }
         }
     });
     out.into_iter()
         .map(|r| {
             #[allow(clippy::expect_used, reason = "the scope above maps every item")]
-            r.into_inner()
-                .unwrap_or_else(|e| e.into_inner())
-                .expect("every item mapped")
+            r.expect("every item mapped")
         })
         .collect()
 }
@@ -1958,5 +2014,49 @@ impl<'a> Reads<'a> {
             _ => return None,
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::par_map_observed;
+
+    /// A slow first item holds back only the reports of the items after it; each is reported
+    /// started, then done in item order, and the results keep their order (#671).
+    #[test]
+    fn rules_are_reported_done_in_order_as_they_finish() {
+        for threads in [1, 4] {
+            let mut events = Vec::new();
+            let out = par_map_observed(
+                threads,
+                vec![60u64, 0, 0, 0],
+                |ms| {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    ms * 2
+                },
+                |k, r| events.push((k, r.copied())),
+            );
+            assert_eq!(out, vec![120, 0, 0, 0]);
+            let done: Vec<usize> = events
+                .iter()
+                .filter(|(_, r)| r.is_some())
+                .map(|(k, _)| *k)
+                .collect();
+            assert_eq!(done, vec![0, 1, 2, 3], "{threads}: {events:?}");
+            for k in 0..4 {
+                let started = events.iter().position(|e| *e == (k, None));
+                let finished = events.iter().position(|(j, r)| *j == k && r.is_some());
+                assert!(started < finished, "{threads}: {events:?}");
+            }
+            if threads > 1 {
+                // The quick items started while the slow one ran.
+                let first_done = events.iter().position(|(_, r)| r.is_some());
+                let starts_before = events[..first_done.unwrap_or(0)]
+                    .iter()
+                    .filter(|(_, r)| r.is_none())
+                    .count();
+                assert_eq!(starts_before, 4, "{events:?}");
+            }
+        }
     }
 }
