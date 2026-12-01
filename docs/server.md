@@ -2586,10 +2586,14 @@ version.
 
     A read can take a dataset over its memory quota: the first `tt:search`, spatial query
     or numeric range FILTER builds an index that stays. The next write that finds the
-    dataset over its memory quota first drops the indexes and caches queries built
-    (#18), largest first, until it is under: the full-text, spatial, vector and range
-    indexes and the result cache, with their views for callers who see some graphs. The
-    next query that needs one builds it again, slower that once. The data, its
+    dataset over its memory quota first drops the map's caches of it (#583), which the map
+    makes again on request, in this order until it is under: the kept tiles, facet counts
+    and labels, the kept feature lists, the facet indexes of callers who see some graphs or
+    rows, then the facet index of the full view. Only then go the indexes and caches
+    queries built (#18), largest first: the full-text, spatial, vector and range indexes
+    and the result cache, with their views for callers who see some graphs. The next query
+    or map request that needs one builds it again, slower that once. The OGC API's
+    collections stay. The data, its
     dictionary, the parsed geometries and the routing networks (which have a budget of
     their own) stay. Each time, the log says what was dropped, and `quotaEvictions` in
     `/$/stats/{name}` and `tripletrail_dataset_quota_evictions_total` in `/$/metrics`
@@ -2637,9 +2641,11 @@ version.
   `MIN`, `MAX` and `ORDER BY` read) and `mapCaches` (the map's and the OGC API's collections,
   tiles, facet counts and labels of the dataset, #392, and its facet index: each feature's
   facet values, box and drawn geometry, with the grid that finds them in a window, #573,
-  #598). A memory quota counts all of them;
-  over it, the indexes and caches the engine can build again are dropped, the map's caches
-  stay. `/$/metrics` has `tripletrail_dataset_requests_running`,
+  #598). The facet indexes of at most 8 limited views (callers under row policies or graph
+  grants, each with a copy of its own) are kept per dataset, the one used least recently
+  going first (#583); the full view's is not counted. A memory quota counts all of them; over
+  it, the map's caches are dropped first, then the indexes and caches the engine can build
+  again (above). `/$/metrics` has `tripletrail_dataset_requests_running`,
   `tripletrail_dataset_requests_queued`, `tripletrail_dataset_requests_rejected_total`,
   `tripletrail_dataset_writes_rejected_quota_total`, and `tripletrail_dataset_memory_bytes` with
   the same parts as a `part` label.

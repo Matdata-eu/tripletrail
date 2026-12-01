@@ -54,6 +54,14 @@ type Key = (u64, Option<u64>, DataVersion, String);
 static KEPT: LazyLock<Mutex<HashMap<Key, Arc<Kept>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Drops the kept lists of the dataset `id`, under its memory quota (#583): read again on
+/// request.
+pub(crate) fn forget(id: u64) {
+    KEPT.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|k, _| k.0 != id);
+}
+
 /// Bytes the kept lists of the dataset `id` hold, roughly (#392).
 pub(crate) fn bytes(id: u64) -> usize {
     const ROW: usize = size_of::<(Arc<str>, Option<[f64; 4]>)>() + 16;
