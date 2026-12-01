@@ -277,3 +277,47 @@ fn a_short_recompute_is_waited_for() {
     FAST.store(false, Ordering::SeqCst);
     assert_eq!(got, ["a", "f"]);
 }
+
+#[test]
+fn each_reader_sees_a_write_within_one_compute_of_its_own_rules() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_dir, engine) = engine("rows-many-rule-sets");
+    // Eight agents with rules of their own, each kept for the next write.
+    let agents: Vec<RowRules> = (0..8)
+        .map(|i| rules(&format!("http://example.com/agent{i}")))
+        .collect();
+    let readers: Vec<_> = agents
+        .iter()
+        .map(|r| {
+            let (engine, r) = (engine.clone(), r.clone());
+            std::thread::spawn(move || names(&engine, &r))
+        })
+        .collect();
+    for r in readers {
+        assert_eq!(r.join().unwrap(), ["a"]);
+    }
+    engine
+        .update("INSERT DATA { <http://example.com/a> <http://example.com/secret> true }")
+        .unwrap();
+    let start = Instant::now();
+    // Each agent asks until it sees the write (`a` hidden): every one within about one compute
+    // of its own rules, not after the others' in turn.
+    let readers: Vec<_> = agents
+        .into_iter()
+        .map(|r| {
+            let engine = engine.clone();
+            std::thread::spawn(move || {
+                while names(&engine, &r) != Vec::<String>::new() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                start.elapsed()
+            })
+        })
+        .collect();
+    for r in readers {
+        let took = r.join().unwrap();
+        assert!(took < COMPUTE * 2, "a reader saw the write after {took:?}");
+    }
+}

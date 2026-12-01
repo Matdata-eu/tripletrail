@@ -2170,7 +2170,10 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   (enterprise #110). After a write, a read under row rules waits up to 25 ms for the hidden set
   of the new version; when its compute takes longer, the read is answered from the previous
   version of the data, with that version's hidden set, while the new one is computed once in
-  the background. Such a read does not see the write yet, and never sees what its rules hide.
+  the background: the read starts the compute of its own rules at once, so a caller sees the
+  write after about one compute of its own rules, however many other rule sets are computed
+  after the same write. Such a read does not see the write yet, and never sees what its rules
+  hide.
   A caller writing under row rules reads its own write: its hidden set is ready when the write
   returns. When the server attaches a dataset or reads its access configuration again, it
   starts computing the hidden sets of the anonymous caller and of each group of a policy with

@@ -113,13 +113,13 @@ impl Policy {
         })
     }
 
-    /// Whether the policy applies to a caller with this agent (`None` for anonymous) and these
-    /// groups.
     /// The groups the policy applies to.
     pub fn groups(&self) -> &[String] {
         &self.groups
     }
 
+    /// Whether the policy applies to a caller with this agent (`None` for anonymous) and these
+    /// groups.
     pub fn applies_to(&self, agent: Option<&str>, groups: &[String]) -> bool {
         self.agents.iter().any(|a| match a {
             Agent::Anyone => true,

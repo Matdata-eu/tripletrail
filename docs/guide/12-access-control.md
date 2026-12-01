@@ -348,7 +348,8 @@ about a hidden section is refused.
 
 Bob reads his own writes at once. What someone else writes reaches him once the server has
 worked out again what his rules hide, which it does in the background: on a large dataset his
-queries are answered for a moment from the data as it was before that write, never showing him
+queries are answered, for as long as that takes for his rules, from the data as it was before
+that write, never showing him
 anything his rules hide (see [row rules](../server.md#dataset-access-with-policies)).
 
 To find out why someone does not see a resource, a server admin asks the access explain page:

@@ -257,7 +257,11 @@ pub(crate) struct Cache {
     /// waits for it rather than computing it again (enterprise #110).
     flights: HashMap<(u64, CacheKey), Arc<Flight>>,
     /// The newest filter of each key with the view it was judged on: a read under the rules
-    /// is answered from it while the filter of a newer generation is computed.
+    /// is answered from it while the filter of a newer generation is computed. Each entry pins
+    /// the quads of its generation in memory: until its rules are computed for a newer one
+    /// (at once when a read asks for them, else when the background refresh after a write
+    /// reaches them), or for at most [`READY_IDLE`] after its last read, when the next write or
+    /// a full map drops it.
     ready: HashMap<CacheKey, Ready>,
     /// The rules to compute in the background, and the keys queued or being computed:
     /// `true` once asked for again while being computed.
@@ -422,7 +426,32 @@ impl Engine {
                 if out.0.generation() >= Some(generation) {
                     return Ok(out);
                 }
-                self.queue_row_rules(&mut cache, rules.clone());
+                // The compute of this caller's rules for the data as it is now starts at once,
+                // on a thread of its own: its staleness is one compute of its own rules, however
+                // many other rules wait for theirs (enterprise #110).
+                let base = earlier_filter(&cache, &key, generation);
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    cache.flights.entry((generation, key.clone()))
+                {
+                    let flight = Arc::clone(entry.insert(Arc::new(Flight::default())));
+                    let engine = Self {
+                        cancellation: None,
+                        ..self.clone()
+                    };
+                    let (view, rules, mine) = (snapshot.clone(), rules.clone(), key.clone());
+                    let spawned = std::thread::Builder::new()
+                        .name("row-rules".to_owned())
+                        .spawn(move || {
+                            if let Err(e) =
+                                engine.lead(&view, &rules, generation, mine, base, flight)
+                            {
+                                eprintln!("tripletrail: the row rules could not be computed: {e}");
+                            }
+                        });
+                    if spawned.is_err() {
+                        cache.flights.remove(&(generation, key.clone()));
+                    }
+                }
                 drop(cache);
                 // A short recompute is waited for, so that a read after a write sees it; a
                 // longer one is not.
@@ -604,6 +633,22 @@ impl Engine {
                     .insert((generation, key.clone()), Arc::clone(&flight));
                 (earlier_filter(&cache, &key, generation), flight)
             };
+            return self.lead(snapshot, rules, generation, key, base, flight);
+        }
+    }
+
+    /// Computes the filter of a [`Flight`] this request registered, keeps it, and hands it to
+    /// the requests waiting for it.
+    fn lead(
+        &self,
+        snapshot: &Snapshot,
+        rules: &RowRules,
+        generation: u64,
+        key: CacheKey,
+        base: Option<(u64, Arc<RowFilter>)>,
+        flight: Arc<Flight>,
+    ) -> Result<Arc<RowFilter>, Error> {
+        {
             let mut landing = Landing {
                 cache: &self.spatial.row_filters,
                 key: Some((generation, key.clone())),
@@ -657,7 +702,7 @@ impl Engine {
             }
             drop(cache);
             landing.filter = Some(Arc::clone(&filter));
-            return Ok(filter);
+            Ok(filter)
         }
     }
 
