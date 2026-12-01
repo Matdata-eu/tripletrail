@@ -8,6 +8,13 @@
 //! the same order. Ports, blank node labels and timestamps are written out of the answers
 //! before they are compared.
 //!
+//! More grants are checked the same way (enterprise #116): the default graph only, granted to
+//! read and to write, and the default graph with `urn:release`, each with and without a union
+//! default graph. For every pair, queries with `GRAPH` patterns (counts, samples, `ASK`,
+//! orders, limits, filters, paths) are asked with the id executor and with the evaluator,
+//! which must answer the same: the evaluator is the oracle of the shortcuts that answer from
+//! the store's indexes, and the first server's count of those shortcuts must show they ran.
+//!
 //! In the enterprise build, the same requests check row rules (enterprise #9): the caller
 //! reads every graph, row rules hide some resources and properties, and the second server
 //! holds only what they let it see, its terms loaded first in both.
@@ -70,8 +77,19 @@ fn release() -> String {
 
 /// What only the first server holds: the default graph and `urn:wip`.
 fn hidden() -> String {
+    format!("{}{}", default_graph(), wip())
+}
+
+/// The default graph: features of its own.
+fn default_graph() -> String {
+    format!("{PREFIXES}{}", features("dft", 10, ""))
+}
+
+/// `urn:wip`: properties, classes, labels and geometries of its own, some on the release
+/// graph's subjects.
+fn wip() -> String {
     format!(
-        "{PREFIXES}{}<urn:wip> {{\n{}\
+        "{PREFIXES}<urn:wip> {{\n{}\
          ex:rel1 ex:secret \"about-rel1\" ; ex:n \"7.5\"^^xsd:decimal ; ex:label \"geheim\"@nl .\n\
          ex:relg0 geo:asWKT \"POINT(9.9 9.9)\"^^geo:wktLiteral .\n\
          ex:rel2 ex:owner ex:p1 . ex:p1 a ex:Person ; ex:name \"Secret Person\" .\n\
@@ -85,7 +103,6 @@ fn hidden() -> String {
          ex:rel2 ex:n \"not-a-secret-number\"^^xsd:integer .\n\
          <http://data.example/id/rel1> ex:secret \"about-ld\" .\n\
          <http://data.example/id/sec> a ex:Secret ; ex:name \"Secret IRI\" .\n}}\n",
-        features("dft", 10, ""),
         features("wip", 30, " ex:hiddenprop \"hp\" ; ex:owner ex:p1 ;"),
     )
 }
@@ -93,6 +110,12 @@ fn hidden() -> String {
 struct Pair {
     a: String,
     b: String,
+    /// The first server's engine, for its count of the shortcuts taken.
+    engine: Engine,
+    /// Whether the caller reads the release graph, whose resources and properties most
+    /// requests ask about: without it, the searches, tiles and pages of them are refused in
+    /// both servers (422, 404).
+    reads_release: bool,
     /// The servers' folder, removed with the pair.
     _dir: tripletrail_testdir::TestDir,
 }
@@ -122,6 +145,7 @@ fn start(name: &str, policy: &str, union_default_graph: bool, a: &[String], b: &
             engine.load(RdfFormat::TriG, trig.as_bytes()).unwrap();
         }
         engine.set_union_default_graph(union_default_graph);
+        let kept = engine.clone();
         let mut options = Options {
             threads: 2,
             auth_config: Some(dir.join("guard.json")),
@@ -135,10 +159,16 @@ fn start(name: &str, policy: &str, union_default_graph: bool, a: &[String], b: &
         let server = Server::bind("127.0.0.1:0", [("ds".to_owned(), engine)], options).unwrap();
         let base = format!("http://{}", server.address());
         server.spawn();
-        base
+        (base, kept)
     };
-    let (a, b) = (serve(a, "ws-a"), serve(b, "ws-b"));
-    Pair { a, b, _dir: dir }
+    let ((a, engine), (b, _)) = (serve(a, "ws-a"), serve(b, "ws-b"));
+    Pair {
+        a,
+        b,
+        engine,
+        reads_release: true,
+        _dir: dir,
+    }
 }
 
 /// The status, the headers that tell something about the data, and the body of an answer.
@@ -392,6 +422,43 @@ const QUERIES: &[&str] = &[
     "SELECT (ex:wrap(ex:rel1, ex:secret) AS ?v) {}",
 ];
 
+/// `GRAPH` patterns, and their aggregates, that the id-level shortcuts (#204) answer from the
+/// store's indexes: [`compare`] asks each of the first server with the id executor and without
+/// it (the evaluator is the oracle), and of the second server. A shortcut that reads the store's
+/// named graphs past a caller's graph grant answers differently (enterprise #116).
+const GRAPH_QUERIES: &[&str] = &[
+    "SELECT (COUNT(*) AS ?n) { GRAPH ?g { ?s ?p ?o } }",
+    "SELECT (COUNT(DISTINCT ?g) AS ?n) { GRAPH ?g { ?s ?p ?o } }",
+    "SELECT (COUNT(DISTINCT ?s) AS ?n) { GRAPH ?g { ?s ?p ?o } }",
+    "SELECT ?g (COUNT(*) AS ?n) { GRAPH ?g { ?s ?p ?o } } GROUP BY ?g ORDER BY ?g",
+    "SELECT (SAMPLE(?s) AS ?x) { GRAPH ?g { ?s ?p ?o FILTER(?o != 5) } }",
+    "SELECT (SAMPLE(?g) AS ?x) { GRAPH ?g { ?s a ex:Feature } }",
+    "ASK { GRAPH ?g { ?s ?p ?o } }",
+    "ASK { GRAPH ?g { ?s ex:hiddenprop ?o } }",
+    "ASK { GRAPH ?g { ex:dft0 ?p ?o } }",
+    "SELECT ?g ?s { GRAPH ?g { ?s a ex:Feature } } LIMIT 5",
+    "SELECT ?g ?s { GRAPH ?g { ?s a ex:Feature } } ORDER BY ?g ?s LIMIT 5",
+    "SELECT ?s ?n { GRAPH ?g { ?s ex:n ?n } } ORDER BY DESC(?n) ?s LIMIT 3",
+    "SELECT ?g (COUNT(*) AS ?n) { GRAPH ?g { ?s ?p ?o FILTER(?p != rdfs:label) } } \
+     GROUP BY ?g ORDER BY ?g",
+    "SELECT (COUNT(*) AS ?n) { GRAPH ?g { ?s ?p ?o FILTER(isLiteral(?o)) } }",
+    "SELECT (COUNT(*) AS ?n) { GRAPH ?g { ?s ex:owner* ?o } }",
+    "SELECT (SUM(?n) AS ?t) { GRAPH ?g { ?s ex:n ?n } }",
+    "SELECT (COUNT(*) AS ?n) { { SELECT ?s { GRAPH ?g { ?s ?p ?o } } } }",
+    "SELECT (COUNT(*) AS ?n) { GRAPH ?g { ?s geo:hasGeometry/geo:asWKT ?w } }",
+    "SELECT ?x { GRAPH ?g { ex:rel3 ex:part/ex:name ?x } } ORDER BY ?x",
+    "SELECT (COUNT(*) AS ?n) { GRAPH ?g { ?s ?p ?o } GRAPH ?h { ?s ?q ?x } FILTER(?g != ?h) }",
+    "SELECT (COUNT(*) AS ?n) { VALUES ?g { <urn:wip> <urn:release> <urn:x-arq:DefaultGraph> } \
+     GRAPH ?g { ?s ?p ?o } }",
+    "SELECT (COUNT(*) AS ?n) { GRAPH <urn:x-arq:DefaultGraph> { ?s ?p ?o } }",
+    "SELECT (COUNT(*) AS ?n) { GRAPH <urn:release> { ?s ?p ?o } }",
+    "SELECT (COUNT(*) AS ?n) { GRAPH <urn:wip> { ?s ?p ?o } }",
+    // Without `GRAPH`: the shortcuts answer these for every grant.
+    "SELECT (COUNT(*) AS ?n) { ?s ?p ?o }",
+    "SELECT (COUNT(DISTINCT ?s) AS ?n) { ?s ?p ?o }",
+    "SELECT ?s ?o { ?s ex:n ?o } ORDER BY ?o ?s LIMIT 4",
+];
+
 /// User-defined functions both servers have: three read the data, one is an expression, and
 /// one an expression calling one that reads the data.
 fn functions() -> tripletrail::udf::Functions {
@@ -577,6 +644,7 @@ fn paths() -> Vec<String> {
 
 /// Asks both servers of `pair` everything, twice, and fails with the answers that differ.
 fn compare(pair: &Pair) {
+    let shortcuts = pair.engine.view_shortcuts_taken();
     let mut differ = Vec::new();
     let mut check = |what: String, a: Answer, b: Answer| {
         let (ha, hb) = (normal(&pair.a, &a.1), normal(&pair.b, &b.1));
@@ -623,6 +691,32 @@ fn compare(pair: &Pair) {
                 check(format!("POST {path} {q}"), send(&pair.a), send(&pair.b));
             }
         }
+        // The `GRAPH` queries with each executor, of both servers, and of the first server
+        // with both: the evaluator is the oracle of the id executor and its shortcuts.
+        for q in GRAPH_QUERIES {
+            let send = |base: &str, executor: &str| {
+                let query = format!("#pragma tt.executor {executor}\n{Q}{q}");
+                ask(
+                    base,
+                    "POST",
+                    "/ds/query",
+                    Some(("application/sparql-query", &query)),
+                )
+            };
+            let (ids, evaluator) = (send(&pair.a, "ids"), send(&pair.a, "spareval"));
+            assert_eq!(ids.0, 200, "{q}: {}", ids.2);
+            check(
+                format!("ids against the evaluator: {q}"),
+                ids.clone(),
+                evaluator.clone(),
+            );
+            check(format!("ids: {q}"), ids, send(&pair.b, "ids"));
+            check(
+                format!("evaluator: {q}"),
+                evaluator,
+                send(&pair.b, "spareval"),
+            );
+        }
         // `search/similar` with its parameters as a form, as the Search page sends them: a
         // reader of some graphs is answered as by the GET, and a hidden resource finds nothing.
         for form in [
@@ -647,7 +741,12 @@ fn compare(pair: &Pair) {
         }
     }
     // Most requests are answered (not refused), so the comparison says something.
-    assert!(answered > paths().len() * 3 / 2, "{answered} answered");
+    let least = if pair.reads_release {
+        paths().len() * 3 / 2
+    } else {
+        paths().len()
+    };
+    assert!(answered > least, "{answered} answered");
     // Workspace samples, of a class in both and of one only in the hidden graphs.
     let workspace = |base: &str| {
         let (_, _, made) = ask(
@@ -744,7 +843,7 @@ fn compare(pair: &Pair) {
             )
         };
         let (a, b) = (send(&pair.a), send(&pair.b));
-        if call.contains("ORDER BY ?g ?s ?p ?o") {
+        if call.contains("ORDER BY ?g ?s ?p ?o") && pair.reads_release {
             assert!(
                 a.0 == 200 && a.2.contains("urn:x:rel1"),
                 "{call}: {} {}",
@@ -774,7 +873,7 @@ fn compare(pair: &Pair) {
     ] {
         let send = |base: &str| ask_as(base, "GET", path, None, Some("data.example"));
         let (a, b) = (send(&pair.a), send(&pair.b));
-        if path == "/id/rel1.ttl" {
+        if path == "/id/rel1.ttl" && pair.reads_release {
             assert!(
                 a.0 == 200 && a.2.contains("public"),
                 "{path}: {} {}",
@@ -902,6 +1001,11 @@ fn compare(pair: &Pair) {
         "GET /$/workspaces".to_owned(),
         (la.0, la.1, la.2.replace(&wa, "WS")),
         (lb.0, lb.1, lb.2.replace(&wb, "WS")),
+    );
+    // The shortcuts answered some of it: the comparison checks them, not only the evaluator.
+    assert!(
+        pair.engine.view_shortcuts_taken() > shortcuts,
+        "no query was answered by the shortcuts"
     );
     assert!(
         differ.is_empty(),
@@ -1083,6 +1187,84 @@ fn a_graph_grant_hides_the_other_graphs() {
 #[test]
 fn a_graph_grant_hides_the_other_graphs_under_a_union_default_graph() {
     compare(&graph_grant(true, "union"));
+}
+
+/// A contractor's policy granting `graphs` by `grant` (`sg:readGraph` or `sg:writeGraph`).
+fn grant(grant: &str, graphs: &str) -> String {
+    format!(
+        "@prefix sg: <https://matdata.eu/ns/sparql-guard#> .
+         @prefix ex: <https://example.org/policies/> .
+         ex:C a sg:Policy ; sg:group \"contractor\" ; sg:{grant} {graphs} ."
+    )
+}
+
+/// The servers of a grant of the default graph (`default`) and of `urn:release` (`release`):
+/// the first holds the default graph, `urn:release` and `urn:wip`, the readable ones loaded
+/// first; the second the readable ones only.
+fn graphs_granted(
+    policy: &str,
+    default: bool,
+    release_graph: bool,
+    union_default_graph: bool,
+    name: &str,
+) -> Pair {
+    let mut readable = Vec::new();
+    let mut other = Vec::new();
+    for (doc, granted) in [(default_graph(), default), (release(), release_graph)] {
+        if granted { &mut readable } else { &mut other }.push(doc);
+    }
+    other.push(wip());
+    let all = [readable.clone(), other].concat();
+    let mut pair = start(name, policy, union_default_graph, &all, &readable);
+    pair.reads_release = release_graph;
+    pair
+}
+
+/// Grants that leave the named graphs, or some of them, unreadable (enterprise #116): the
+/// default graph only, granted to read and to write, and the default graph with `urn:release`.
+/// The default graph is `<urn:x-arq:DefaultGraph>` in a policy.
+fn grant_cases(union_default_graph: bool) {
+    let union = if union_default_graph { "-union" } else { "" };
+    let cases = [
+        (
+            grant("readGraph", "<urn:x-arq:DefaultGraph>"),
+            true,
+            false,
+            "default-read",
+        ),
+        (
+            grant("writeGraph", "<urn:x-arq:DefaultGraph>"),
+            true,
+            false,
+            "default-write",
+        ),
+        (
+            grant("readGraph", "<urn:x-arq:DefaultGraph>, <urn:release>"),
+            true,
+            true,
+            "default-release",
+        ),
+    ];
+    // Every case, then the ones that failed (each with its answers above).
+    let mut failed = Vec::new();
+    for (policy, default, release_graph, name) in cases {
+        let name = format!("{name}{union}");
+        let pair = graphs_granted(&policy, default, release_graph, union_default_graph, &name);
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| compare(&pair))).is_err() {
+            failed.push(name);
+        }
+    }
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+#[test]
+fn a_grant_of_the_default_graph_hides_the_named_graphs() {
+    grant_cases(false);
+}
+
+#[test]
+fn a_grant_of_the_default_graph_hides_the_named_graphs_under_a_union_default_graph() {
+    grant_cases(true);
 }
 
 /// Row rules (#202, enterprise #9): the contractor reads every graph, but `sg:visibleIf` hides
