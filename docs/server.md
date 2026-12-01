@@ -3825,9 +3825,11 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   and the extents follow the collections they were made for. A layer with more than 200,000 features
   in one tile is refused with `413`: zoom in, or set an `tts:minZoom`. The tile builds of a
   dataset hold at most a budget at once (#633): 1 GiB, or a quarter of its `maxMemory` when
-  that is less. A build takes its part, the WKT its query read and about 48 bytes a point of
-  the geometries it draws (projected, then clipped and simplified), before it draws each
-  layer, and gives it back when done. A build that alone needs more than the budget is
+  that is less. A build takes its part as it goes, and gives it back when done: the WKT it
+  keeps of its query's rows, taken in steps of 1 MiB (at most an eighth of the budget) as the
+  rows are read, so a build past the budget stops reading at once; then about 48 bytes a
+  point of the geometries it draws (projected, then clipped and simplified) before it draws
+  each layer. The query's own working memory is under the query limits, not this budget. A build that alone needs more than the budget is
   refused with `413` and the bytes it needed; one that fits but finds the rest held by other
   builds gets `503`, to ask again. A tile under the budget is the same as without one.
 - A tile answer has a weak `ETag` (#595), made from the data version, the caller's grants,

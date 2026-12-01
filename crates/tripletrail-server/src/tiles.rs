@@ -45,6 +45,9 @@ const MAX_FEATURES: usize = 200_000;
 /// Bytes the tile builds of a dataset may hold at once (#633), when it has no memory quota;
 /// with one, a quarter of it, at most this.
 const BUILD_BYTES: usize = 1 << 30;
+/// A build reading rows takes its part of the budget in steps of this many bytes, at most an
+/// eighth of the budget (#633), to keep the shared counter cheap.
+const TAKE_STEP: usize = 1 << 20;
 /// Bytes of tiles kept in the cache of a dataset; the least recently used go first.
 const CACHE_BYTES: usize = 256 << 20;
 /// A layer tile larger than this is made again on every request rather than kept.
@@ -4616,8 +4619,14 @@ impl Budget {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The rows [`drawn_in_tile`] has read on this thread, for the tests (#633).
+    pub(crate) static ROWS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A tile build's part of its dataset's [`Budget`], given back when dropped.
-struct Taken {
+pub(crate) struct Taken {
     held: Arc<std::sync::atomic::AtomicUsize>,
     bytes: usize,
 }
@@ -4694,6 +4703,69 @@ mod budget_tests {
         assert_eq!(budget.held.load(std::sync::atomic::Ordering::Relaxed), 0);
         assert!(budget.take(100, "c", 3, 4, 2).is_ok());
     }
+
+    /// A tile's query rows take their WKT from the budget as they are read (#633): a build
+    /// past it stops reading at once, not after holding every row's geometry.
+    #[test]
+    fn a_build_past_the_budget_stops_reading_rows() {
+        use std::sync::Arc;
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let mut ttl = String::from(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+        );
+        for i in 0..300 {
+            let (x, y) = (4.0 + (i % 20) as f64 * 0.01, 50.0 + (i / 20) as f64 * 0.01);
+            ttl.push_str(&format!(
+                "ex:l{i} a ex:Line ; geo:hasGeometry [ geo:asWKT \"LINESTRING({x} {y}, {} {})\"^^geo:wktLiteral ] .\n",
+                x + 0.004,
+                y + 0.004
+            ));
+        }
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options::default(),
+        )
+        .unwrap();
+        let state = Arc::clone(&server.state);
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let (collections, _) =
+            crate::ogc::fresh_collections(&state, &entry, super::Reader::Map).unwrap();
+        let view = crate::View::default();
+        let read = |limit: usize| {
+            super::ROWS_READ.with(|n| n.set(0));
+            let budget = Budget {
+                held: Default::default(),
+                limit,
+            };
+            let answer = super::drawn_in_tile(
+                &entry,
+                &[&collections[0]],
+                None,
+                "",
+                0,
+                0,
+                0,
+                None,
+                &view,
+                &budget,
+            )
+            .map(|(drawn, taken)| (drawn.values().map(Vec::len).sum::<usize>(), taken.bytes));
+            (answer, super::ROWS_READ.with(std::cell::Cell::get))
+        };
+        let (all, rows) = read(usize::MAX);
+        let (features, bytes) = all.unwrap();
+        assert_eq!((features, rows), (300, 300));
+        // Each WKT is about 60 bytes: a budget of 2,000 is passed after about 35 rows.
+        assert!(bytes > 2_000, "{bytes}");
+        let (refused, rows) = read(2_000);
+        assert_eq!(refused.unwrap_err().0, 413);
+        assert!(rows < 60, "read {rows} rows before the refusal");
+    }
 }
 
 /// Bytes a build holds for drawing `g`, roughly: the geometry and the copies it draws in the
@@ -4719,22 +4791,15 @@ fn group_tiles(
     view: &View,
     budget: &Budget,
 ) -> Result<Layers, HttpError> {
-    let mut drawn = drawn_in_tile(entry, group, only, filter, z, x, y, timeout, view)?;
+    // The WKT the rows kept is taken from the budget as they are read (#633).
+    let (mut drawn, mut taken) =
+        drawn_in_tile(entry, group, only, filter, z, x, y, timeout, view, budget)?;
     let mut out = Vec::new();
     for collection in group {
         let order = drawn.remove(collection.id.as_str()).unwrap_or_default();
         if order.len() > MAX_FEATURES {
             return Err(too_many(&collection.id, z, x, y));
         }
-        // The rows' WKT, before it is parsed (#633), then the geometries drawn of it.
-        let text: usize = order
-            .iter()
-            .map(|(_, w)| match w {
-                Term::Literal(l) => l.value().len(),
-                _ => 0,
-            })
-            .sum();
-        let mut taken = budget.take(text, &collection.id, z, x, y)?;
         // The colouring facet's value of each feature, then those of the `prop.` facets.
         let names: Vec<&NamedNode> = order.iter().map(|(f, _)| f).collect();
         let colored = match color {
@@ -4981,6 +5046,9 @@ fn encode_layer(
     Ok(encode_tile(id, extent, &features))
 }
 
+/// The features each collection draws in a tile, with the WKT each draws.
+type Rows = HashMap<String, Vec<(NamedNode, Term)>>;
+
 /// The features each collection of `group` draws in tile `z`/`x`/`y`, with the geometry
 /// drawn of each (#316): what [`group_tiles`] encodes.
 #[allow(clippy::too_many_arguments)]
@@ -4994,7 +5062,8 @@ pub(crate) fn drawn_in_tile(
     y: u32,
     timeout: Option<Duration>,
     view: &View,
-) -> Result<HashMap<String, Vec<(NamedNode, Term)>>, HttpError> {
+    budget: &Budget,
+) -> Result<(Rows, Taken), HttpError> {
     let window = tile_window(z, x, y);
     let mut classes: Vec<&NamedNode> = group.iter().map(|c| &c.class).collect();
     classes.sort();
@@ -5063,10 +5132,20 @@ pub(crate) fn drawn_in_tile(
     if rows.len() > limit {
         return Err(too_many(&group[0].id, z, x, y));
     }
+    // The WKT kept, taken from the budget as the rows are read (#633), in steps: a build past
+    // it stops reading at once.
+    let mut taken = budget.take(0, &group[0].id, z, x, y)?;
+    let step = TAKE_STEP.min(budget.limit / 8).max(1);
+    let mut kept: usize = 0;
     // Per class, one geometry per feature: of the first alternative of the path with one, the
     // most detailed, as the items do (#316).
     let mut by_class: HashMap<NamedNode, (Vec<NamedNode>, Chosen)> = HashMap::new();
     for row in rows {
+        #[cfg(test)]
+        ROWS_READ.with(|n| n.set(n.get() + 1));
+        if kept >= taken.bytes + step {
+            taken.grow(budget, kept - taken.bytes, &group[0].id, z, x, y)?;
+        }
         let (Some(Term::NamedNode(c)), Some(Term::NamedNode(f)), Some(w @ Term::Literal(l))) =
             (&row[0], &row[1], &row[2])
         else {
@@ -5080,6 +5159,7 @@ pub(crate) fn drawn_in_tile(
         match chosen.get(f) {
             None => {
                 order.push(f.clone());
+                kept += l.value().len();
                 chosen.insert(f.clone(), (rank, w.clone()));
             }
             Some((old_rank, Term::Literal(old))) => {
@@ -5087,6 +5167,8 @@ pub(crate) fn drawn_in_tile(
                 if rank < *old_rank
                     || (rank == *old_rank && (a > b || (a == b && l.value() < old.value())))
                 {
+                    // The kept WKT replaced: only the difference counts.
+                    kept = (kept + l.value().len()).saturating_sub(old.value().len());
                     chosen.insert(f.clone(), (rank, w.clone()));
                 }
             }
@@ -5167,7 +5249,10 @@ pub(crate) fn drawn_in_tile(
             .collect();
         out.insert(collection.id.clone(), drawn);
     }
-    Ok(out)
+    if kept > taken.bytes {
+        taken.grow(budget, kept - taken.bytes, &group[0].id, z, x, y)?;
+    }
+    Ok((out, taken))
 }
 
 /// Instances of the tile's classes up to which a tile reads the classes first (#558). On RINF,
@@ -6108,7 +6193,19 @@ mod tests {
             let index = crate::facet_index::of(entry, &view, version, &c.id)
                 .unwrap_or_else(|| panic!("{}: no index", c.id));
             // Today's tile query, on the one tile of zoom 0 that holds every feature.
-            let mut tile = drawn_in_tile(entry, &[c], None, "", 0, 0, 0, None, &view).unwrap();
+            let (mut tile, _) = drawn_in_tile(
+                entry,
+                &[c],
+                None,
+                "",
+                0,
+                0,
+                0,
+                None,
+                &view,
+                &Budget::unlimited(),
+            )
+            .unwrap();
             let mut tile = tile.remove(&c.id).unwrap_or_default();
             tile.sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
             if c.id == "site" {
