@@ -2726,7 +2726,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -2757,7 +2757,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-fx"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "calamine",
  "crabz2",
@@ -2781,7 +2781,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-geo"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "crs-definitions",
  "geo",
@@ -2800,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-pgr"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "geo",
  "oxigraph",
@@ -2817,7 +2817,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-python"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "oxigraph",
  "pyo3",
@@ -2827,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-rml"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "flate2",
  "lzma-rs",
@@ -2848,11 +2848,11 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-routing"
-version = "0.3.1"
+version = "0.3.2"
 
 [[package]]
 name = "tripletrail-shacl"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "oxigraph",
  "oxsdatatypes",
@@ -2866,7 +2866,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-spatial"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "geo",
  "oxigraph",
@@ -2878,7 +2878,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-store"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "crc32fast",
  "geo",

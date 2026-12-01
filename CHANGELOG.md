@@ -7,6 +7,26 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+## 0.3.2 - 2026-12-01
+
+A fix for map layers whose facet index the warm-up ran out of time for: on all of RINF, the tunnel tiles took seconds each. It brings two changes that the fix builds on: each dataset keeps its own map caches, and a facet index is built once when several requests ask for it.
+
+### Upgrading from 0.3.1
+
+- **Store format.** Unchanged: 0.3.2 opens 0.3.1 datasets as they are, and 0.3.1 opens datasets 0.3.2 wrote.
+- **Map caches are per dataset.** The tile cache's 256 MiB and the other map caches' limits now hold for each dataset, where all datasets shared them. A server with several mapped datasets can hold more for its map.
+
+### Changed
+
+- The map's tile caches belong to their dataset (#584, first step): kept tiles, shape previews, facet value labels, unfiltered and measured facet counts, failed computed facets and class sizes are dropped with the dataset when it is deleted or replaced, where they stayed in process-wide caches until pushed out. The tile cache's 256 MiB and the other caches' limits now hold per dataset, where they were shared by all datasets. `mapCaches` in `/$/stats` and `/$/metrics` now counts the kept `measure=` facet answers too (#627), which it left out.
+
+### Fixed
+
+- Tiles of a map layer whose facet index the warm-up ran out of time for were read with a query each, until the next write (#643). On all of RINF (101 graphs), the warm-up's five minutes ran out before the tunnels, the last of its 31 collections, whose geometry comes from the section they are part of: their tiles took 2 to 8 s each, empty ones too, and eight asked for at once took the server from 4.3 to 10.8 GB. The warm-up now makes the indexes it had no time for, or whose boxes it ran out of time reading, right after, in the background, one collection at a time, and names them in its log line; a tile that finds a collection without its index starts the same. On RINF's eight countries, z6 tunnel tiles take 1 to 5 ms with the index and 0.5 to 0.6 s without it.
+- A collection's facet index is built once when a measured facets request (`measure=length`)
+  and the warm-up, or several such requests, find none at the same time: the others wait for that
+  build instead of reading every feature again each (#628).
+
 ## 0.3.1 - 2026-11-30
 
 Map tiles at PostGIS speed, so that RINF Atlas can draw its whole map from TripleTrail. A warmed dataset draws its tiles, plain, filtered or coloured, from the map's facet index with no SPARQL query, and every uncached z9 and coloured z12 tile measured on RINF's eight countries is faster than PostGIS on the same machine. Tiles carry several facets per feature, can be revalidated with an `ETag`, and the facets give kilometres and counts per colour class. The server runs under a path behind a reverse proxy, and `tripletrail store info` and `store upgrade` show and bring a dataset to the formats a build writes. Writes that break the dataset's shapes are now saved and flagged instead of refused.
@@ -45,7 +65,6 @@ Uncached map tiles of a warmed dataset are drawn from the facet index without a 
 
 ### Changed
 
-- The map's tile caches belong to their dataset (#584, first step): kept tiles, shape previews, facet value labels, unfiltered and measured facet counts, failed computed facets and class sizes are dropped with the dataset when it is deleted or replaced, where they stayed in process-wide caches until pushed out. The tile cache's 256 MiB and the other caches' limits now hold per dataset, where they were shared by all datasets. `mapCaches` in `/$/stats` and `/$/metrics` now counts the kept `measure=` facet answers too (#627), which it left out.
 - A write through the REST API, the Records form or a GraphQL mutation whose record breaks the dataset's own shapes is written, and flagged (#624). It was refused with 422. The shapes describe the data; they do not stop you from saving a record that is not finished yet. The write's answer has `TripleTrail-Violations` with the number of violations, a dry run (`?dry=true`) lists them in `violations` (the items a 422 had in `errors`), a GraphQL mutation returns the record with the violations as an error beside it, and the Records form shows them under their fields as warnings and saves. What cannot be written at all (an unknown or read-only key, a value that is not of its datatype) is still refused with 422. An option to refuse writes that break the shapes again, per dataset or per shape, is #625. See [the REST API's writes](docs/server.md#rest-api-json-ld) and [Edit a record](docs/guide/10-maps-and-apis.md#edit-a-record).
 - The map style's vector source asks for tiles up to zoom 16, where it asked up to zoom 18 (#595). Deeper zooms enlarge the zoom 16 tiles, whose grid is 15 cm or less: half a pixel when the map shows zoom 18. Tiles from zoom 14 are not simplified, so zoom 17 and 18 tiles drew the same shapes, and each was a whole level of uncached tile requests more while a user zoomed in. RINF's geometries (two vertices, segments of 47 m and more) draw the same at zoom 18; a line with a vertex every 50 cm shows steps of a pixel or two from zoom 20. A client with its own style is not affected.
 - An unfiltered map tile of a warmed dataset is drawn from the facet index's feature table, with no SPARQL query (#599): the features whose boxes meet the tile, each with the geometry it draws there. A feature with several geometries on the alternative it is drawn from (a track on two sections) is drawn in the tiles of each with the one there, as the query drew it. The tiles are the same bytes (124 tiles of z6 to z15 compared on RINF). On RINF's eight countries with RINF Atlas's 31 collections (4 cores, in a container, not for quoting), 9 uncached tiles of `all` take 12 to 42 ms at z15 instead of 54 to 139 ms (Brussels 12 ms, was 54), 17 to 75 ms at z12 instead of 182 to 462 ms, 30 to 117 ms at z9 instead of 248 to 910 ms, and 85 to 152 ms at z6 around Paris and Frankfurt instead of 2.6 and 4.3 s. Tiles with a filter the index cannot answer (see #600 above), tiles of a collection with a geometry outside CRS84, tiles before the warm-up has made the index, and those of a caller who may read only some graphs keep the query.
