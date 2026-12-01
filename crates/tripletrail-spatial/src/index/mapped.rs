@@ -16,6 +16,8 @@ pub(crate) unsafe trait Pod: Copy + 'static {}
 // SAFETY: integers have no padding and accept every bit pattern.
 unsafe impl Pod for u8 {}
 // SAFETY: as above.
+unsafe impl Pod for u32 {}
+// SAFETY: as above.
 unsafe impl Pod for u64 {}
 
 /// Values on the heap, or `len` values at byte `offset` of a read-only map.
@@ -83,17 +85,6 @@ impl<T: Pod> Mapped<T> {
         })
     }
 
-    /// The values as a vector to change, copied out of the map first.
-    pub(crate) fn to_mut(&mut self) -> &mut Vec<T> {
-        if let Self::Map { .. } = self {
-            *self = Self::Owned(self.to_vec());
-        }
-        match self {
-            Self::Owned(v) => v,
-            Self::Map { .. } => unreachable!("copied above"),
-        }
-    }
-
     /// Whether the values are on the heap.
     pub(crate) fn is_owned(&self) -> bool {
         matches!(self, Self::Owned(_))
@@ -119,5 +110,75 @@ pub(crate) fn bytes_of<T: Pod>(values: &[T]) -> &[u8] {
     // SAFETY: `T: Pod` has no padding, so every byte of the slice is initialised.
     unsafe {
         std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
+    }
+}
+
+/// Values from a saved index file (mapped, or on the heap when there is none), with those
+/// appended since on the heap (#702): a slot added after the file was saved, or read from its
+/// delta, does not copy the mapped ones onto the heap.
+#[derive(Clone, Default)]
+pub(crate) struct Appended<T: Pod> {
+    base: Mapped<T>,
+    tail: Vec<T>,
+}
+
+impl<T: Pod> From<Vec<T>> for Appended<T> {
+    fn from(v: Vec<T>) -> Self {
+        Self {
+            base: Mapped::from(v),
+            tail: Vec::new(),
+        }
+    }
+}
+
+impl<T: Pod> std::ops::Index<usize> for Appended<T> {
+    type Output = T;
+
+    fn index(&self, i: usize) -> &T {
+        match i.checked_sub(self.base.len()) {
+            None => &self.base[i],
+            Some(t) => &self.tail[t],
+        }
+    }
+}
+
+impl<T: Pod> Appended<T> {
+    /// `base` with `tail` after it.
+    pub(crate) fn new(base: Mapped<T>, tail: Vec<T>) -> Self {
+        Self { base, tail }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.base.len() + self.tail.len()
+    }
+
+    /// The values before the appended ones.
+    pub(crate) fn into_base(self) -> Mapped<T> {
+        self.base
+    }
+
+    pub(crate) fn push(&mut self, v: T) {
+        self.tail.push(v);
+    }
+
+    /// The values from `from` on.
+    pub(crate) fn iter_from(&self, from: usize) -> impl Iterator<Item = T> + '_ {
+        let base = self.base.get(from..).unwrap_or_default();
+        let tail = &self.tail[from.saturating_sub(self.base.len()).min(self.tail.len())..];
+        base.iter().chain(tail).copied()
+    }
+
+    /// Whether the values before the appended ones are mapped from a file.
+    pub(crate) fn is_mapped(&self) -> bool {
+        !self.base.is_owned()
+    }
+
+    pub(crate) fn heap_size(&self) -> usize {
+        self.base.heap_size() + self.tail.capacity() * size_of::<T>()
+    }
+
+    pub(crate) fn shrink_to_fit(&mut self) {
+        self.base.shrink_to_fit();
+        self.tail.shrink_to_fit();
     }
 }

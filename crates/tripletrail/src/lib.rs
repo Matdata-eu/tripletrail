@@ -79,7 +79,7 @@ use std::io::Read;
 use tripletrail_geo::sync::LockUnpoisoned;
 use tripletrail_pgr::{NetworkCache, PGR_SERVICE, PgrService};
 use tripletrail_spatial::{
-    IndexedPredicates, RewriteStats, SpatialContext, SpatialIndex, rewrite_query,
+    IndexedPredicates, RewriteStats, SavedIndex, SpatialContext, SpatialIndex, rewrite_query,
 };
 use tripletrail_store::{Dataset, DatasetError, GraphSelector, Snapshot};
 
@@ -1101,10 +1101,11 @@ struct Saves {
     pending: Option<SaveJob>,
     /// Whether a thread is making them.
     busy: bool,
-    /// The origin of the index file last saved (the key of the checkpoint it was written
-    /// for), with the index's generation (`SpatialState::generation`) then: a checkpoint whose
-    /// index still has it names that file instead of writing one.
-    last: Option<([u64; 2], u64)>,
+    /// The index files last saved or opened, with the index's generation
+    /// (`SpatialState::generation`) then: a checkpoint whose index still has it names those
+    /// files instead of writing any, and one whose index changed writes a delta against them
+    /// when it can (#702).
+    last: Option<(SavedIndex, u64)>,
 }
 
 struct SaveJob {
@@ -1215,7 +1216,7 @@ fn save_pending(state: &SpatialState) {
         let (job, last) = {
             let mut saves = state.saves.lock_unpoisoned();
             match saves.pending.take() {
-                Some(job) => (job, saves.last),
+                Some(job) => (job, saves.last.clone()),
                 None => {
                     saves.busy = false;
                     state.saved.notify_all();
@@ -1227,23 +1228,27 @@ fn save_pending(state: &SpatialState) {
         if delay > 0 {
             std::thread::sleep(Duration::from_millis(delay));
         }
-        let linked = match last {
-            Some((origin, g)) if g == job.generation => {
-                SpatialIndex::link_saved(&job.dir, origin, job.key).unwrap_or(false)
+        let linked = match &last {
+            Some((saved, g)) if *g == job.generation => {
+                SpatialIndex::link_saved(&job.dir, saved, job.key).unwrap_or(false)
             }
             _ => false,
         };
-        let saved = linked
-            || match job.index.save(&job.dir, job.key) {
-                Ok(saved) => saved,
-                Err(e) => {
-                    eprintln!("tripletrail: spatial index not saved with the checkpoint: {e}");
-                    false
-                }
-            };
-        if saved && !linked {
-            state.saves.lock_unpoisoned().last = Some((job.key, job.generation));
+        if linked {
+            continue;
         }
+        let saved = match job
+            .index
+            .save(&job.dir, job.key, last.as_ref().map(|(s, _)| s))
+        {
+            Ok(saved) => saved,
+            Err(e) => {
+                eprintln!("tripletrail: spatial index not saved with the checkpoint: {e}");
+                None
+            }
+        };
+        // A save that failed or was not possible leaves nothing to build a delta on.
+        state.saves.lock_unpoisoned().last = saved.map(|s| (s, job.generation));
     }
 }
 
@@ -4115,7 +4120,7 @@ impl Engine {
                 {
                     if opened {
                         self.spatial.saves.lock_unpoisoned().last =
-                            SpatialIndex::saved_origin(&dir).map(|o| (o, generation));
+                            built.saved().map(|s| (s.clone(), generation));
                     } else {
                         save_index(
                             &self.spatial,
