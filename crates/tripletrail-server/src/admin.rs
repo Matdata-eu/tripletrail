@@ -1737,6 +1737,9 @@ fn detach_now(
     {
         let _ = store.checkpoint();
     }
+    // The checkpoint's spatial index is saved on a thread of its own (#491): the directory
+    // cannot be removed while that still writes in it.
+    entry.engine.wait_for_saved_index();
     let location = entry.location.clone();
     drop(entry);
     // An in-memory dataset's shapes go with it, so a later dataset of that name starts afresh.
