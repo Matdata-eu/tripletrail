@@ -235,7 +235,7 @@ fn measured_vertices(t: &Term) -> Option<Vec<Vec<Measure>>> {
         geo_traits::Dimensions::Xyzm => 3,
         _ => return None,
     };
-    let swap = g.crs == Crs::Epsg4326;
+    let swap = g.crs.is_lat_lon();
     let vertices = |l: &wkt::types::LineString<f64>| -> Vec<Measure> {
         l.coords()
             .iter()

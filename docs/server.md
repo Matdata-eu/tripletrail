@@ -203,7 +203,15 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   #501), and the counts are made in memory, four collections at a time. On RINF's eight countries this takes the warm-up from about 4 to 6.5
   minutes and the server's memory after it from 1.35 GB (before #478) to 2.3 GB, and the facets
   of all 31 collections in a new box from 1.1 to 6.8 s to 43 to 95 ms (over 40 random boxes,
-  38 ms at the median and 52 ms at p95).
+  38 ms at the median and 52 ms at p95). A collection whose facet index the five minutes ran
+  out before, or ran out while reading its boxes, is indexed right after, in the background, one
+  collection at a time and each in at most ten minutes (#643); the log line then ends `; out
+  of time for the facet index of C, which is made in the background`, and logs
+  `{ds}: facet index of C made in S s` when it is. A tile that finds a collection without its
+  index (the warm-up was skipped or cut short) starts the same, once per data version. Until
+  then the collection's tiles are read with a query each: on all of RINF (101 graphs), the
+  tunnels' tiles, whose geometry is up to three links away, took 2 to 8 s each, empty or not,
+  and several GB of memory when asked for together.
   A collection whose facets or boxes run out of time, or whose geometries are in another
   CRS, keeps being counted with queries. After a load, an update or a change of the shapes, it makes the map again
   once the dataset has kept still for 30 s (#258), and logs `{ds}: after a change, map ready:
@@ -343,6 +351,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   2.1 s. On-disk datasets the server creates (`POST /$/datasets` with
   `type=disk`, `serve --location` with a new name) and other storages keep the WKT text, as
   before.
+- `--strict-crs` (`TRIPLETRAIL_STRICT_CRS`) makes a `geof:` test or distance between
+  geometries in different CRSs an error, as before 0.4.0. Without it the second geometry is
+  transformed into the first's CRS (#525; see [spatial.md](spatial.md)).
 - `--threads` (4 by default) is the number of worker threads that answer requests.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
@@ -412,22 +423,31 @@ from before the file, is format 1 too, and gets the file the next time it opens 
 The format goes up only when an older TripleTrail would misread the files or the write-ahead log
 of a newer one.
 
-- **Newer TripleTrail, older store:** it opens as it is. Files of older versions are read. A
-  checkpoint writes the files it changes and links the others as they are. Nothing has to be
-  done. `tripletrail store info` lists the files still in an older version, and
-  `tripletrail store upgrade` rewrites them (see below). A store with geometries from before
-  0.4.0 shows its dictionary and geometry files as older: the upgrade writes its geometries
-  with the short CRS tags of #456, smaller on disk. The new terms of a write go into a new
+- **Newer TripleTrail, older store:** `serve` upgrades each read-write dataset that `store info`
+  (below) would list steps for as it opens it, before it serves it (#517): it keeps a restore
+  point, then runs the steps of `store upgrade`, with `upgrade:` lines on standard error. A
+  crash or a kill meanwhile leaves a dataset that opens, and the next start finishes the
+  upgrade. `--upgrade refuse` (`TRIPLETRAIL_UPGRADE`, or `upgrade:` in the configuration file)
+  stops the server instead, naming `tripletrail store upgrade`, and changes nothing;
+  `--upgrade manual` opens such a dataset as it is. Read-only datasets, and the other commands
+  (`load`, `query`, …), always open a dataset as it is. A store with geometries from before
+  0.4.0 has such steps: its dictionary and geometry files are older, and the upgrade writes its
+  geometries with the short CRS tags of #456, smaller on disk. 0.3.1 and earlier refuse the
+  upgraded store; `tripletrail store rollback` makes the restore point current again for them
+  (see below).
+- **A dataset opened as it is** reads files of older versions. A checkpoint writes the files it
+  changes and links the others as they are, and the new terms of a write go into a new
   dictionary piece. In a dataset that keeps WKT in binary form (the default) that piece is in
   the format of #456 (`OXGSDIC8` or `OXGSDIC9`), geometries or not, so from the first
-  checkpoint that adds a term 0.3.1 and earlier refuse the store: keep a backup from before the
-  upgrade to go back. Otherwise it is in the version of the store's dictionary (a store of
-  0.1.0 keeps dictionary format 3).
+  checkpoint that adds a term 0.3.1 and earlier refuse the store, and it has no restore point:
+  keep a backup from before to go back. Otherwise the piece is in the version of the store's
+  dictionary (a store of 0.1.0 keeps dictionary format 3).
 - **Older TripleTrail, newer store:** refused before anything is read, replayed or cut, in both
   modes, with `… is in format 2, written by a newer TripleTrail: this one (0.x) reads up to
   format 1. Open it with a newer tripletrail (it was not changed)`. A single store file of a newer
   version (its magic number, such as `OXGSSEG5`) is refused with the same message instead of
-  "corrupt store file". To go back, restore a store backup taken before the upgrade.
+  "corrupt store file". To go back, `tripletrail store rollback` (below) with the newer binary,
+  or restore a store backup taken before the upgrade.
 - **Backups and replicas:** store backups and bases carry their `FORMAT` file. A restore or
   copy of a newer TripleTrail's backup is refused the same way, before its logs are read, and so
   is a base copied from a leader of a newer format. A replica that already has its copy stops
@@ -453,7 +473,33 @@ and `POST /$/datasets/{name}/upgrade` runs the rewrite as an `Upgrade` task whil
 stays in use (`?dry=true` answers the plan); a plan with a store format step answers `409`,
 as that step needs the dataset closed. A
 release that raises the store format brings its step to `store upgrade`, with its release
-notes. The steps of an upgrade, and of a rollback from a store backup, are in
+notes.
+
+**Restore points** (#517). Before an upgrade changes anything (at `serve`, `store upgrade` or
+the admin task), the dataset's current checkpoint and log are hard-linked into
+`pre-upgrade-<version>/` in its directory, `<version>` being the TripleTrail that upgrades it,
+with an `UPGRADE` file that says which checkpoint it holds and, once the upgrade is done, the
+checkpoint after it. Links take almost no disk until later checkpoints replace the files; where
+the file system has no hard links, the files are copied, which takes as much disk again as the
+checkpoint and its log. A read replica's copy is upgraded as it opens too, and keeps following
+its leader. `store info` shows the restore point
+and the bytes only it holds (`restorePoint` in `--json` and `GET /$/datasets/{name}/upgrade`).
+There is one at most: the next upgrade replaces it, and
+`tripletrail store upgrade --finish --location DIR [--dataset ds]` removes it (also while a
+server has the dataset open). An upgrade a crash stopped keeps its restore point, which holds
+the dataset as it was before that upgrade.
+
+`tripletrail store rollback --location DIR [--dataset ds] [--force]`, on a dataset no server has
+open, makes the restore point current again (and uses it up: a rollback runs once), so that the
+release that wrote it opens the dataset: its checkpoint, log and `FORMAT` come back, and every later checkpoint and log goes. It
+says what that drops: the transactions in the logs since the upgrade, and the checkpoints
+written since the upgrade's own (with whatever they folded in, bulk loads too); when that is
+anything, it refuses and changes nothing unless `--force`. The dataset starts a new timeline
+(its `TIMELINE` file is removed), so that the dropped writes' logs never mix with its own in a
+`--wal-archive` or on a follower: take a new base backup, and seed replicas again. The
+rollback writes a `ROLLBACK` file first and removes it last; a crash in between leaves a dataset
+that every TripleTrail from this one on refuses to open until `store rollback` runs again and
+finishes. The steps of an upgrade, and of a rollback from a store backup, are in
 [upgrading and rolling back](guide/13-production.md#upgrading-and-rolling-back); what a release
 may change is in the [compatibility and deprecation policy](compatibility.md).
 
@@ -510,8 +556,8 @@ admin token is accepted there too. Queries need no token.
 | `POST /$/backups/{file}/verify` | check a backup in the background; 202 with a task id, whose `quads` is what the backup holds |
 | `POST /$/digest/{name}` | compute the SHA-256 of the dataset's RDFC-1.0 canonical N-Quads in the background; 202 with a task id, whose `sha256` is the digest once it finishes. Isomorphic datasets (the same up to blank node labels) have the same digest; see [canonicalization](canonicalization.md). It holds the dataset in memory, so one digest or diff runs at a time (409 otherwise). Needs the admin token, or the dataset's admins |
 | `POST /$/diff/{name}?to={other}` | compare two datasets (two releases) in the background; 202 with a task id, whose `diff` holds the digests and sizes of both, and the added and removed quads in all and per graph, predicate and class of the subject, as `tripletrail diff` prints them. Needs the admin token, or admin of both datasets |
-| `GET /$/datasets/{name}/upgrade` | the versions of the dataset's store files against those this build writes, and the steps an upgrade would run: what `tripletrail store info --json` prints (#516). `409` for a dataset in memory or in Oxigraph's store. Needs the admin token, or the dataset's admins |
-| `POST /$/datasets/{name}/upgrade[?dry=true]` | rewrite the files of older versions of the dataset's store in a new checkpoint, in the background, while the dataset keeps answering and taking writes: 202 with a task id, whose `store` is what `store info` says afterwards (#516). `dry=true` answers the plan and changes nothing. A plan with a store format step, or a read-only dataset, answers `409`: run `tripletrail store upgrade` with the server stopped. Needs the admin token, or the dataset's admins |
+| `GET /$/datasets/{name}/upgrade` | the versions of the dataset's store files against those this build writes, the steps an upgrade would run, and the restore point of the last upgrade (`restorePoint`, #517): what `tripletrail store info --json` prints (#516). `409` for a dataset in memory or in Oxigraph's store. Needs the admin token, or the dataset's admins |
+| `POST /$/datasets/{name}/upgrade[?dry=true]` | rewrite the files of older versions of the dataset's store in a new checkpoint, in the background, while the dataset keeps answering and taking writes, keeping a restore point first: 202 with a task id, whose `store` is what `store info` says afterwards (#516). `dry=true` answers the plan and changes nothing. A plan with a store format step, or a read-only dataset, answers `409`: run `tripletrail store upgrade` with the server stopped. Needs the admin token, or the dataset's admins |
 | `GET /$/tasks`, `GET /$/tasks/{id}` | background tasks and how they ended |
 | `GET /$/stats`, `GET /$/stats/{name}` | requests (Fuseki's keys), queries, updates, uploads, failures, triples, graphs, size on disk, memory-mapped bytes, last write, last swap |
 
@@ -2540,10 +2586,14 @@ version.
 
     A read can take a dataset over its memory quota: the first `tt:search`, spatial query
     or numeric range FILTER builds an index that stays. The next write that finds the
-    dataset over its memory quota first drops the indexes and caches queries built
-    (#18), largest first, until it is under: the full-text, spatial, vector and range
-    indexes and the result cache, with their views for callers who see some graphs. The
-    next query that needs one builds it again, slower that once. The data, its
+    dataset over its memory quota first drops the map's caches of it (#583), which the map
+    makes again on request, in this order until it is under: the kept tiles, facet counts
+    and labels, the kept feature lists, the facet indexes of callers who see some graphs or
+    rows, then the facet index of the full view. Only then go the indexes and caches
+    queries built (#18), largest first: the full-text, spatial, vector and range indexes
+    and the result cache, with their views for callers who see some graphs. The next query
+    or map request that needs one builds it again, slower that once. The OGC API's
+    collections stay. The data, its
     dictionary, the parsed geometries and the routing networks (which have a budget of
     their own) stay. Each time, the log says what was dropped, and `quotaEvictions` in
     `/$/stats/{name}` and `tripletrail_dataset_quota_evictions_total` in `/$/metrics`
@@ -2591,9 +2641,11 @@ version.
   `MIN`, `MAX` and `ORDER BY` read) and `mapCaches` (the map's and the OGC API's collections,
   tiles, facet counts and labels of the dataset, #392, and its facet index: each feature's
   facet values, box and drawn geometry, with the grid that finds them in a window, #573,
-  #598). A memory quota counts all of them;
-  over it, the indexes and caches the engine can build again are dropped, the map's caches
-  stay. `/$/metrics` has `tripletrail_dataset_requests_running`,
+  #598). The facet indexes of at most 8 limited views (callers under row policies or graph
+  grants, each with a copy of its own) are kept per dataset, the one used least recently
+  going first (#583); the full view's is not counted. A memory quota counts all of them; over
+  it, the map's caches are dropped first, then the indexes and caches the engine can build
+  again (above). `/$/metrics` has `tripletrail_dataset_requests_running`,
   `tripletrail_dataset_requests_queued`, `tripletrail_dataset_requests_rejected_total`,
   `tripletrail_dataset_writes_rejected_quota_total`, and `tripletrail_dataset_memory_bytes` with
   the same parts as a `part` label.
@@ -3777,7 +3829,15 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   before it are used while new ones are made in the background (making them profiles the
   data), so a class a write adds shows up a moment later. Tiles made meanwhile are not kept,
   and the extents follow the collections they were made for. A layer with more than 200,000 features
-  in one tile is refused with `413`: zoom in, or set an `tts:minZoom`.
+  in one tile is refused with `413`: zoom in, or set an `tts:minZoom`. The tile builds of a
+  dataset hold at most a budget at once (#633): 1 GiB, or a quarter of its `maxMemory` when
+  that is less. A build takes its part as it goes, and gives it back when done: the WKT it
+  keeps of its query's rows, taken in steps of 1 MiB (at most an eighth of the budget) as the
+  rows are read, so a build past the budget stops reading at once; then about 48 bytes a
+  point of the geometries it draws (projected, then clipped and simplified) before it draws
+  each layer. The query's own working memory is under the query limits, not this budget. A build that alone needs more than the budget is
+  refused with `413` and the bytes it needed; one that fits but finds the rest held by other
+  builds gets `503`, to ask again. A tile under the budget is the same as without one.
 - A tile answer has a weak `ETag` (#595), made from the data version, the caller's grants,
   the layer, the tile and every query parameter (in any order), with `Cache-Control: no-cache`.
   A request whose `If-None-Match` names it gets `304` with no body, before any tile is looked

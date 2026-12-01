@@ -252,8 +252,8 @@ fn srs_tables() {
         "SERVICE <http://w3id.org/tripletrail/st> { [] st:function st:srs ; st:auth_srid ?code }",
         &["code"],
     );
-    // National CRSs (#740): 65 more.
-    assert_eq!(all.len(), 5 + 11 + 60 + 60 + 1 + 65);
+    // National CRSs (#740): 65 more. EPSG:4937, ETRS89 with heights (#524): one more.
+    assert_eq!(all.len(), 6 + 11 + 60 + 60 + 1 + 65);
     // postgis_srs_search: the projected CRSs whose area of use holds the bounds, smallest
     // area first; per input row from a sub-select.
     let found = rows(

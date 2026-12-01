@@ -1184,3 +1184,66 @@ fn tiles_drawn_from_the_facet_index_are_those_drawn_without_it() {
     // Tunnels were drawn, not only empty tiles compared.
     assert!(drawn > 10, "{drawn}");
 }
+
+/// The tile `(z, x, y)` of Web Mercator that holds `(lon, lat)`.
+fn tile_of(lon: f64, lat: f64, z: u32) -> (u32, u32, u32) {
+    let n = f64::from(1u32 << z);
+    let x = ((lon + 180.0) / 360.0 * n).floor() as u32;
+    let r = lat.to_radians();
+    let y =
+        ((1.0 - (r.tan() + 1.0 / r.cos()).ln() / std::f64::consts::PI) / 2.0 * n).floor() as u32;
+    (z, x, y)
+}
+
+#[test]
+fn a_facet_index_the_warm_up_had_no_time_for_is_made_in_the_background() {
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+               @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+               ex:s1 a ex:Station ; ex:kind ex:Hub ; geo:hasGeometry [ geo:asWKT \"POINT(1 1)\"^^geo:wktLiteral ] .\n\
+               ex:s2 a ex:Station ; ex:kind ex:Halt ; geo:hasGeometry [ geo:asWKT \"POINT(2 2)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    // A result cache, whose counts tell how many queries the engine was asked.
+    engine.set_result_cache(16 << 20);
+    let store = engine.clone();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    server.spawn();
+    // Out of time before any facet index (#643): the log names it.
+    let done = handle
+        .warm_map_within("kg", std::time::Duration::ZERO)
+        .unwrap();
+    assert!(
+        done.contains(
+            "out of time for the facet index of Station, which is made in the background"
+        ),
+        "{done}"
+    );
+    let asked = || {
+        let stats = store.result_cache_stats();
+        stats.hits + stats.misses
+    };
+    // Each tile is a new one (none is cached): once the index is made, the tile is drawn from
+    // it, with no query.
+    let mut zooms = 4..=20;
+    wait_for(|| {
+        let (z, x, y) = tile_of(1.0, 1.0, zooms.next().expect("the index was never made"));
+        let before = asked();
+        let reply = ureq::get(&format!("{base}/kg/tiles/Station/{z}/{x}/{y}.mvt"))
+            .call()
+            .unwrap();
+        let mut tile = Vec::new();
+        std::io::Read::read_to_end(&mut reply.into_reader(), &mut tile).unwrap();
+        assert!(!tile.is_empty(), "tile {z}/{x}/{y} holds s1");
+        (asked() == before).then_some(())
+    });
+}

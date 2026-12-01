@@ -40,8 +40,7 @@ taken out of `e` (`e'` is the rest of the FILTER, and without a rest there is no
 row the block lets through passes it, and evaluating it again on each row would only parse and
 test the same geometries a second time. A metre margin on
 geographic data is converted to degrees conservatively (110 km per degree, widened for longitude
-by the latitude). Only geometries in the constant's CRS are candidates, which matches the
-functions: mixing CRSs is an error, and an error filters the row out.
+by the latitude). Geometries in other CRSs are candidates too, as described under [CRSs](#crss).
 
 The Egenhofer and RCC8 relations are rewritten like their Simple Features counterparts. Not
 rewritten: `sfDisjoint`, `ehDisjoint` and `rcc8dc` (most geometries qualify), `?w` bound only
@@ -197,9 +196,37 @@ A SELECT whose solutions are ordered first by ascending `geof:distance(?w, C [, 
 it) and cut by `LIMIT k` is answered by growing a radius `r`, starting at 10 (metres or CRS units)
 and multiplying by 4. Each round runs the query with `?w` restricted to the geometries within `r`
 (from the index) and keeps it if it returns `k` rows: every row it left out is farther than `r`,
-so it sorts after those `k`. Rows whose distance is an error (another CRS, an invalid literal)
-are always kept, because SPARQL sorts errors before every value. The rounds stop when the radius
-takes in every geometry of the constant's CRS; after 16 rounds the plain query runs.
+so it sorts after those `k`. The radius is searched in every tree whose geometries the
+distance transforms to (see [CRSs](#crss)). Rows whose distance is an error (an invalid or empty
+literal, a tree whose CRS does not transform) are always kept, because SPARQL sorts errors before
+every value. An `st:` distance refuses other CRSs; those geometries are left out instead of sorted
+first, where they would fill the answer ahead of the nearest geometries on any dataset that mixes
+CRSs (#520). `last_spatial_stats().other_crs` says how many were left out, and the server logs it
+(`tripletrail-spatial: nearest geometries: left out N in another CRS …`). The rounds stop when the
+radius takes in every geometry it searches; after 16 rounds the plain query runs.
+
+### CRSs
+
+Each projected CRS has its own tree. A `geof:` test or distance between geometries in two CRSs
+transforms the second into the first's CRS (#525), so the index looks in the other trees too:
+
+- A constant test searches each other tree with the constant's box (grown by the margin) as that
+  tree's CRS sees it: the box's boundary, 8 points a side, transformed, with 1% added for the
+  curves between them. As a distance is measured in the first geometry's CRS, the box is the
+  larger of the margin taken before and after the transformation. A box that does not transform
+  (it reaches past what the projection covers) takes in the whole tree.
+- A join sweeps or probes each pair of trees, with the boxes of one side's geometries transformed
+  into the other's CRS the same way.
+- The nearest geometries are searched in each tree whose distances are numbers (one of its
+  geometries tells); the first radius comes from a projected tree when the constant's own has no
+  geometries.
+
+Every candidate is tested exactly, so the answers are those of the evaluator, and of an explicit
+`geof:transform`. One exception: a single geometry that does not transform although its tree's CRS
+does (it lies past what the projection covers) is an error in the evaluator, which sorts it first
+in a nearest-neighbour query; the index path leaves it out, as it is not within any radius. Trees in a CRS that does not transform, and every other tree for an `st:`
+function or with `--strict-crs`, are not searched: the test is an error for all their
+geometries.
 
 ### Cost model
 

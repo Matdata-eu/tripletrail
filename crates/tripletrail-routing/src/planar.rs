@@ -91,7 +91,9 @@ impl State {
             if !(self.conflicting(&top.left, ei) || self.conflicting(&top.right, ei)) {
                 break;
             }
-            let mut q = self.stack.pop().unwrap();
+            let Some(mut q) = self.stack.pop() else {
+                break;
+            };
             if self.conflicting(&q.right, ei) {
                 q.swap();
             }

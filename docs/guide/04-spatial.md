@@ -26,6 +26,31 @@ Coordinates are longitude then latitude, in degrees (the CRS84 system), unless t
 starts with another coordinate system's IRI. Lines are `LINESTRING(x y, x y, …)` and areas
 `POLYGON((x y, …, x y))`, with the first point repeated at the end.
 
+A geometry keeps its coordinate system. European survey data is often in ETRS89
+(`http://www.opengis.net/def/crs/EPSG/0/4258`, latitude first, or `…/4937` with heights): it is
+stored, answered and exported as ETRS89, and `geof:getSRID` names it, while it still compares and
+measures with geometries in WGS 84 or CRS84. The two systems differ by under a metre, so
+TripleTrail does not shift one to the other, but it does not relabel the one as the other either:
+
+<!-- test: query -->
+```sparql
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX uom:  <http://www.opengis.net/def/uom/OGC/1.0/>
+SELECT ?srid ?km WHERE {
+  BIND("<http://www.opengis.net/def/crs/EPSG/0/4258> POINT(50.8466 4.3528)"^^geo:wktLiteral AS ?brussels)
+  BIND("POINT(4.7005 50.8814)"^^geo:wktLiteral AS ?leuven)
+  BIND(geof:getSRID(?brussels) AS ?srid)
+  BIND(ROUND(geof:distance(?brussels, ?leuven, uom:metre) / 1000) AS ?km)
+}
+```
+
+<!-- test: output -->
+```text
+srid,km
+http://www.opengis.net/def/crs/EPSG/0/4258,25
+```
+
 ## Distance
 
 The stations within 30 km of Brussels-Central, nearest first. `geof:distance` takes two
@@ -81,6 +106,32 @@ LIMIT 1
 ```text
 name,metres
 Brussels-North,4072
+```
+
+The point may be in another coordinate system than the stations. `geof:distance` transforms the
+second geometry into the first's system and measures there, so the Atomium given in Belgian
+Lambert 72 (EPSG:31370), rounded to the metre, finds the same station. The `st:` functions refuse two systems instead,
+as PostGIS does, and `tripletrail serve --strict-crs` makes the `geof:` ones refuse them too:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX uom:  <http://www.opengis.net/def/uom/OGC/1.0/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?name ?metres WHERE {
+  ?station a ex:Station ; rdfs:label ?name ; geo:hasGeometry/geo:asWKT ?wkt .
+  BIND(ROUND(geof:distance(?wkt, "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(148097 176062)"^^geo:wktLiteral, uom:metre)) AS ?metres)
+}
+ORDER BY ?metres
+LIMIT 1
+```
+
+<!-- test: output -->
+```text
+name,metres
+Brussels-North,4073
 ```
 
 ## Within an area

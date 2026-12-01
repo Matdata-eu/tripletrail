@@ -392,7 +392,8 @@ tripletrail_commits_total{dataset="rail_v1"} 0
 - `tripletrail_dataset_memory_bytes` is the heap a dataset holds, by part: what a `maxMemory`
   quota counts. An index counts once a query has built it, so a search or a spatial query
   can take a dataset over its quota and stop its writes: give `maxMemory` room for about
-  twice the data when the spatial, full-text, vector and range indexes are all in use:
+  twice the data when the spatial, full-text, vector and range indexes are all in use. Over
+  the quota, the map's caches go first, then those indexes, each built again when needed:
 
 <!-- test: run -->
 ```sh
@@ -668,9 +669,18 @@ stops applying the log of a leader newer than itself until it is upgraded too.
 
 ### 3. Check
 
-The new TripleTrail opens the dataset directories of the older one as they are, and each
-checkpoint writes what changed in its own formats. Check the version, that the server is ready,
-and the answer you noted:
+When a dataset of the older TripleTrail has files the new one would rewrite (`tripletrail store
+info` below lists them), the server upgrades it as it opens it, before it serves it. It first
+keeps a **restore point**: the dataset's checkpoint and log as the older release wrote them,
+hard-linked into `pre-upgrade-<version>/` in the dataset's directory, so they take almost no
+disk until later checkpoints replace those files. Then it runs the steps of `tripletrail store
+upgrade`, with `upgrade:` lines in its log. A crash or a kill meanwhile leaves a dataset that
+opens, and the next start finishes the upgrade. Read-only datasets are served as they are.
+`--upgrade refuse` (or `TRIPLETRAIL_UPGRADE=refuse`) stops the server instead, changing nothing,
+for operators who run `store upgrade` themselves; `--upgrade manual` serves such a dataset as it
+is, for an upgrade later through the admin API.
+
+Check the version, that the server is ready, and the answer you noted:
 
 <!-- test: run -->
 ```sh
@@ -736,14 +746,31 @@ tripletrail store upgrade --location copy --dataset rail_v1
 dataset rail_v1 is up to date: nothing to do
 ```
 
-When a file is older, `store upgrade` writes the dataset's checkpoint again with every file in
-this release's versions, then raises the store's format when the release says so, a step at a
-time, and prints each step as it goes (`--dry-run` prints the steps and changes nothing). Each
-step writes a new checkpoint and makes it current only once it is complete, so a crash or a
-full disk leaves the dataset as it was, and running the command again finishes the work. It
-needs room for one more checkpoint (about the size of the dataset directory). Take the backup of
-step 1 before you run it: a store upgraded to a newer format no longer opens with the older
-release.
+When a file is older, `store upgrade` keeps a restore point, as the server does, then writes
+the dataset's checkpoint again with every file in this release's versions, then raises the
+store's format when the release says so, a step at a time, and prints each step as it goes
+(`--dry-run` prints the steps and changes nothing). Each step writes a new checkpoint and makes
+it current only once it is complete, so a crash or a full disk leaves the dataset as it was,
+and running the command again finishes the work. It needs room for one more checkpoint (about
+the size of the dataset directory), and the restore point keeps the old one until you remove
+it. Here the copy's `stats.bin` is marked as of the older version a release before 0.2 wrote, so
+that there is something to upgrade:
+
+<!-- test: run -->
+```sh
+cp="copy/rail_v1/checkpoint-$(cat copy/rail_v1/CURRENT)"
+printf OXGSSTA1 | dd of="$cp/stats.bin" bs=1 count=8 conv=notrunc status=none
+tripletrail store upgrade --location copy --dataset rail_v1 2>/dev/null
+tripletrail store info --location copy --dataset rail_v1 | grep -E '^(up to date|restore point|  store rollback)'
+```
+
+<!-- test: output contains -->
+```text
+dataset rail_v1 upgraded in
+up to date
+restore point pre-upgrade-
+store rollback goes back to it; store upgrade --finish removes it
+```
 
 A dataset the server has open can be checked and rewritten without stopping it, through the
 admin API. `GET /$/datasets/{name}/upgrade` answers what `store info --json` prints:
@@ -778,9 +805,35 @@ A raise of the store format needs the dataset closed: the server answers `409` f
 
 ### 4. Roll back
 
-Going back to the older binary on the same directory is not always possible. An older
-TripleTrail refuses a store a newer one wrote, before it reads or changes anything in it, and
-says so (here a copy marked as format 2):
+An older TripleTrail refuses a store a newer one wrote, before it reads or changes anything in
+it, so the dataset an upgrade rewrote does not open with the older binary as it is. Go back to
+the restore point first: stop the new server, and run `tripletrail store rollback` with the new
+binary. It makes the checkpoint and log of before the upgrade current again (here on the copy
+upgraded above):
+
+<!-- test: run -->
+```sh
+tripletrail store rollback --location copy --dataset rail_v1
+```
+
+<!-- test: output contains -->
+```text
+dataset rail_v1 rolled back to checkpoint-
+nothing was written since the upgrade
+```
+
+Then start the older binary on the dataset. Everything written since the upgrade is dropped:
+the rollback says how many logged transactions and later checkpoints that is, and refuses,
+changing nothing, unless you add `--force`. The dataset starts a new timeline, so that the logs
+of what was dropped never mix with its own in a `--wal-archive` or on a read replica: take a new
+store backup, and set up replicas again from it. Once the new release has run long enough,
+`tripletrail store upgrade --finish` removes the restore point and frees what only it holds
+(`store info` shows how much); the next upgrade replaces it too. A rollback uses the restore
+point up, so it cannot be run twice.
+
+Without a restore point (removed, or a dataset upgraded by a release before 0.4), go back to the
+backup of step 1. An older TripleTrail says why it refuses a store (here a copy marked as
+format 2):
 
 <!-- test: run fails -->
 ```sh
@@ -793,7 +846,7 @@ tripletrail load --location old --dataset rail_v1 network.ttl
 is in format 2, written by a newer TripleTrail
 ```
 
-So roll back with the backup of step 1. Stop the new server, put its dataset directory aside
+So roll back with the backup. Stop the new server, put its dataset directory aside
 (it holds what was written since the upgrade, should you need it), and put the store backup in
 its place. A store backup is a dataset directory:
 

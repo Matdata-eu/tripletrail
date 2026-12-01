@@ -12,7 +12,7 @@ use geo::{BoundingRect, Rect};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
-use tripletrail::geo::{Crs, Geom, parse_wkt_literal_uncached};
+use tripletrail::geo::{Geom, parse_wkt_literal_uncached};
 use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
 
 const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
@@ -62,6 +62,9 @@ pub(crate) struct Index {
     ties: HashMap<u32, Vec<Arc<Geom>>>,
     /// Where the boxes are, made on the first tile that asks (#557).
     grid: std::sync::OnceLock<Grid>,
+    /// Whether `boxes` is None because their query ran out of time, not because a geometry
+    /// is outside CRS84: the index is then worth making again with more time (#643).
+    boxes_cut: bool,
 }
 
 /// The features whose boxes meet each cell of [`CELL`] degrees, by position, and those
@@ -467,6 +470,13 @@ impl Index {
         self.boxes.is_some()
     }
 
+    /// Whether it lacks the boxes because their query ran out of time (#643): made again
+    /// with more time, its collection's tiles are drawn from it rather than read with a query
+    /// each.
+    pub(crate) fn boxes_cut(&self) -> bool {
+        self.boxes.is_none() && self.boxes_cut
+    }
+
     /// The geometry the feature at `position` draws in a tile whose window (CRS84) is
     /// `window` (#599): of its geometries on the alternative it is drawn from, the first (most
     /// detailed) that meets the window, as the tile's query chose it among the rows in the
@@ -636,6 +646,14 @@ pub(crate) fn make(
     timeout: impl Fn() -> Option<Duration>,
     view: &View,
 ) -> Result<Index, HttpError> {
+    #[cfg(test)]
+    {
+        *MADE.lock().unwrap().entry(entry.id).or_default() += 1;
+        let slow = SLOW.lock().unwrap().get(&entry.id).copied();
+        if let Some(slow) = slow {
+            std::thread::sleep(slow);
+        }
+    }
     // The pattern of its features (#448).
     let members = collection.members("?f");
     let mut features = Features::default();
@@ -650,7 +668,7 @@ pub(crate) fn make(
             Err(e) => return Err(e),
         }
     }
-    let (boxes, shapes, drawn, ties) = match timeout() {
+    let read = match timeout() {
         Some(t) => read_boxes(
             entry,
             &members,
@@ -660,8 +678,11 @@ pub(crate) fn make(
             view,
             &mut features,
         )?,
-        None => (None, HashMap::new(), Vec::new(), HashMap::new()),
+        None => None,
     };
+    let boxes_cut = read.is_none();
+    let (boxes, shapes, drawn, ties) =
+        read.unwrap_or_else(|| (None, HashMap::new(), Vec::new(), HashMap::new()));
     let n = features.names.len();
     let columns = pairs_of
         .into_iter()
@@ -679,6 +700,7 @@ pub(crate) fn make(
         drawn,
         ties,
         grid: Default::default(),
+        boxes_cut,
     })
 }
 
@@ -928,7 +950,8 @@ pub(crate) fn update(
                 return Ok(None);
             };
             match read_boxes(entry, &members, &only, &geometry, t, view, &mut features)? {
-                (Some(boxes), shapes, drawn, ties) => {
+                None => return Ok(None),
+                Some((Some(boxes), shapes, drawn, ties)) => {
                     new_boxes.extend(
                         boxes
                             .iter()
@@ -944,7 +967,7 @@ pub(crate) fn update(
                     );
                     new_ties.extend(ties);
                 }
-                (None, ..) => boxes_usable = false,
+                Some((None, ..)) => boxes_usable = false,
             }
         }
     }
@@ -959,15 +982,17 @@ pub(crate) fn update(
             Err(e) => return Err(e),
         }
     }
-    let (whole_boxes, whole_shapes, whole_drawn, whole_ties) =
-        if boxes_partial || before.boxes.is_none() {
-            (None, HashMap::new(), Vec::new(), HashMap::new())
-        } else {
-            match timeout() {
-                Some(t) => read_boxes(entry, &members, "", &geometry, t, view, &mut features)?,
-                None => return Ok(None),
-            }
-        };
+    let whole = if boxes_partial || before.boxes.is_none() {
+        Some((None, HashMap::new(), Vec::new(), HashMap::new()))
+    } else {
+        match timeout() {
+            Some(t) => read_boxes(entry, &members, "", &geometry, t, view, &mut features)?,
+            None => None,
+        }
+    };
+    let Some((whole_boxes, whole_shapes, whole_drawn, whole_ties)) = whole else {
+        return Ok(None);
+    };
     let n = features.names.len();
     let replaced: HashSet<u32> = affected
         .iter()
@@ -1048,6 +1073,7 @@ pub(crate) fn update(
         drawn,
         ties,
         grid: Default::default(),
+        boxes_cut: before.boxes_cut,
     }))
 }
 
@@ -1213,7 +1239,7 @@ impl Features {
 }
 
 /// The box of each feature's geometries, by position, or None when one is in a space other
-/// than CRS84's, or its query fails (the window's facets are then filtered in SPARQL); the
+/// than CRS84's (the window's facets are then filtered in SPARQL); the
 /// geometries of the features other than those of one point; and the geometry a tile draws of
 /// each, by position (empty with no boxes). A geometry several features share (a section's
 /// line, for its tracks) is kept once.
@@ -1231,6 +1257,7 @@ type Best = (
     Vec<((usize, usize), Term, Arc<Geom>)>,
 );
 
+/// [`Boxes`] of the features of `members`, or None when their query ran out of `timeout`.
 fn read_boxes(
     entry: &Entry,
     members: &str,
@@ -1239,7 +1266,7 @@ fn read_boxes(
     timeout: Duration,
     view: &View,
     features: &mut Features,
-) -> Result<Boxes, HttpError> {
+) -> Result<Option<Boxes>, HttpError> {
     // With the rank of the way and alternative of each geometry, as the tiles read them, so
     // that the one they draw is known (#598). The same geometries as without.
     let query = format!(
@@ -1266,7 +1293,7 @@ fn read_boxes(
                 g
             }
         };
-        if !matches!(g.crs, Crs::Crs84 | Crs::Epsg4326) {
+        if !g.crs.is_geographic() {
             usable = false;
             return;
         }
@@ -1332,10 +1359,11 @@ fn read_boxes(
                 }
             }
             ties.shrink_to_fit();
-            Ok((Some(boxes), shapes, drawn, ties))
+            Ok(Some((Some(boxes), shapes, drawn, ties)))
         }
-        Ok(()) => Ok((None, HashMap::new(), Vec::new(), HashMap::new())),
-        Err(e) if e.1 == crate::TIMED_OUT => Ok((None, HashMap::new(), Vec::new(), HashMap::new())),
+        Ok(()) => Ok(Some((None, HashMap::new(), Vec::new(), HashMap::new()))),
+        // Out of time: None, so that the index is made again with more (#643).
+        Err(e) if e.1 == crate::TIMED_OUT => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -1389,12 +1417,116 @@ fn read(
     Ok((pairs, values, numeric))
 }
 
+/// The collections whose index is being made or updated, by dataset, grants' fingerprint and
+/// collection: whether each build is done, and a signal when it is (#628).
+type Makings = HashMap<(u64, Option<u64>, String), Arc<(Mutex<bool>, std::sync::Condvar)>>;
+static MAKING: LazyLock<Mutex<Makings>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The one build of a collection's index that runs (#628), by the warm-up or the request that
+/// makes it: dropped when that is done, however it ends, which wakes those waiting for it.
+/// Reading every feature of a collection takes minutes on RINF, and a measured request and the
+/// warm-up that both found no index made it twice at once before.
+pub(crate) struct Making(
+    (u64, Option<u64>, String),
+    Arc<(Mutex<bool>, std::sync::Condvar)>,
+);
+
+/// Makes the build of `collection`'s index the caller's, or, when another builds it, waits
+/// until that one is done or `wait` passes and gives `None`: its index is then kept, unless
+/// that build failed or ran out of time.
+pub(crate) fn making(
+    entry: &Entry,
+    view: &View,
+    collection: &str,
+    wait: Duration,
+) -> Option<Making> {
+    let key = (entry.id, view.fingerprint(), collection.to_owned());
+    let other = {
+        let mut makings = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+        match makings.get(&key) {
+            Some(other) => Arc::clone(other),
+            None => {
+                let mine = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+                makings.insert(key.clone(), Arc::clone(&mine));
+                return Some(Making(key, mine));
+            }
+        }
+    };
+    let (done, signal) = &*other;
+    let guard = done.lock().unwrap_or_else(|e| e.into_inner());
+    drop(
+        signal
+            .wait_timeout_while(guard, wait, |done| !*done)
+            .unwrap_or_else(|e| e.into_inner()),
+    );
+    None
+}
+
+/// The build of `collection`'s index for `version` for the warm-up to run: `None` once the
+/// index is made, by another build it waited for, or when `timeout` passes first. A build that
+/// failed is run again by the next caller.
+pub(crate) fn to_make(
+    entry: &Entry,
+    view: &View,
+    version: DataVersion,
+    collection: &str,
+    timeout: impl Fn() -> Option<Duration>,
+) -> Option<Making> {
+    loop {
+        if has(entry, view, version, collection) {
+            return None;
+        }
+        if let Some(mine) = making(entry, view, collection, timeout()?) {
+            // Made while this one looked.
+            return (!has(entry, view, version, collection)).then_some(mine);
+        }
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        let mut makings = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+        // Only this build's: one that gave up waiting may have started the next.
+        if makings
+            .get(&self.0)
+            .is_some_and(|m| Arc::ptr_eq(m, &self.1))
+        {
+            makings.remove(&self.0);
+        }
+        drop(makings);
+        let (done, signal) = &*self.1;
+        *done.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        signal.notify_all();
+    }
+}
+
+/// The builds [`make`] ran, by dataset, for the tests.
+#[cfg(test)]
+pub(crate) static MADE: LazyLock<Mutex<HashMap<u64, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Datasets whose builds [`make`] slows down, for the tests: so that two of them would overlap.
+#[cfg(test)]
+pub(crate) static SLOW: LazyLock<Mutex<HashMap<u64, Duration>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
 /// Dataset, grants' fingerprint, data version and collection.
 type Key = (u64, Option<u64>, DataVersion, String);
 
+/// An index made, and the stamp of its last use.
+type Kept = (Arc<Index>, u64);
+
 /// The indexes made, for the data version they were made on.
-static INDEXES: LazyLock<Mutex<HashMap<Key, Arc<Index>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static INDEXES: LazyLock<Mutex<HashMap<Key, Kept>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The stamp of the last use of an index.
+static STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The limited views (a caller under row policies or graph grants) of a dataset that keep
+/// their facet indexes, at most (#583): each is a whole copy of the collections' facet values
+/// and boxes. The index of the view used least recently goes when another one is kept; the
+/// default view's is never counted, and goes only under the dataset's memory quota.
+pub(crate) const LIMITED_VIEWS: usize = 8;
 
 /// The index of `collection` for the data version `version`, if the warm-up made it.
 pub(crate) fn of(
@@ -1406,8 +1538,11 @@ pub(crate) fn of(
     INDEXES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(&(entry.id, view.fingerprint(), version, collection.to_owned()))
-        .cloned()
+        .get_mut(&(entry.id, view.fingerprint(), version, collection.to_owned()))
+        .map(|(index, used)| {
+            *used = STAMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Arc::clone(index)
+        })
 }
 
 /// The index of `collection` for the newest data version before `now` with the same shapes,
@@ -1430,7 +1565,7 @@ pub(crate) fn before(
                 && k.2.0 < now.0
         })
         .max_by_key(|(k, _)| k.2.0)
-        .map(|(k, i)| (k.2, Arc::clone(i)))
+        .map(|(k, (i, _))| (k.2, Arc::clone(i)))
 }
 
 /// Forgets the index of `collection` for `version`, made from collections that turned out to
@@ -1480,10 +1615,49 @@ pub(crate) fn keep(
     kept.retain(|k, _| {
         k.0 != entry.id || k.1 != view.fingerprint() || k.3 != collection || k.2 == version
     });
+    let used = STAMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     kept.insert(
         (entry.id, view.fingerprint(), version, collection.to_owned()),
-        Arc::new(index),
+        (Arc::new(index), used),
     );
+    // At most LIMITED_VIEWS limited views keep indexes (#583), this one among them.
+    if let Some(this) = view.fingerprint() {
+        loop {
+            let mut last_use: HashMap<u64, u64> = HashMap::new();
+            for (k, (_, used)) in kept.iter().filter(|(k, _)| k.0 == entry.id) {
+                if let Some(fp) = k.1 {
+                    let at = last_use.entry(fp).or_default();
+                    *at = (*at).max(*used);
+                }
+            }
+            if last_use.len() <= LIMITED_VIEWS {
+                break;
+            }
+            let Some((&oldest, _)) = last_use
+                .iter()
+                .filter(|(fp, _)| **fp != this)
+                .min_by_key(|(_, used)| **used)
+            else {
+                break;
+            };
+            kept.retain(|k, _| k.0 != entry.id || k.1 != Some(oldest));
+        }
+    }
+}
+
+/// Drops the indexes of the dataset `id`: those of limited views only, or every one (#583).
+/// Answers the bytes they held.
+pub(crate) fn forget_views(id: u64, limited_only: bool) -> usize {
+    let mut kept = INDEXES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut freed = 0;
+    kept.retain(|k, (i, _)| {
+        let goes = k.0 == id && (!limited_only || k.1.is_some());
+        if goes {
+            freed += k.3.capacity() + i.bytes();
+        }
+        !goes
+    });
+    freed
 }
 
 /// Drops the indexes of the dataset `id` made for data versions before `than`, whatever the
@@ -1504,13 +1678,73 @@ pub(crate) fn bytes(id: u64) -> usize {
         .unwrap_or_else(|e| e.into_inner())
         .iter()
         .filter(|(k, _)| k.0 == id)
-        .map(|(k, i)| k.3.capacity() + i.bytes())
+        .map(|(k, (i, _))| k.3.capacity() + i.bytes())
         .sum()
 }
 
 #[cfg(test)]
 mod tests {
     use super::predicates_of;
+
+    /// Facet indexes of at most [`super::LIMITED_VIEWS`] limited views are kept per dataset
+    /// (#583), the one used least recently going first; the default view's is not counted.
+    #[test]
+    fn limited_views_keep_at_most_the_cap_of_indexes() {
+        use super::{Index, LIMITED_VIEWS, View, forget_views, keep, of};
+        let entry = crate::admin::Entry::new(
+            "views".to_owned(),
+            tripletrail::Engine::new_tripletrail(),
+            None,
+            crate::admin::Mode::ReadWrite,
+        );
+        let empty = || Index {
+            features: Default::default(),
+            names: Vec::new(),
+            columns: Default::default(),
+            boxes: None,
+            shapes: Default::default(),
+            drawn: Vec::new(),
+            lengths: Vec::new(),
+            ties: Default::default(),
+            boxes_cut: false,
+            grid: Default::default(),
+        };
+        let view = |i: usize| View {
+            graphs: Some(tripletrail::ReadableGraphs {
+                default_graph: false,
+                named: vec![tripletrail::oxigraph::model::NamedNode::new_unchecked(
+                    format!("http://example.com/g{i}"),
+                )],
+            }),
+            rows: None,
+        };
+        let version = (1, None);
+        keep(&entry, &View::default(), version, "c", empty());
+        for i in 0..LIMITED_VIEWS {
+            keep(&entry, &view(i), version, "c", empty());
+        }
+        // View 0 used again: view 1 is now the one used least recently.
+        assert!(of(&entry, &view(0), version, "c").is_some());
+        keep(&entry, &view(LIMITED_VIEWS), version, "c", empty());
+        keep(&entry, &view(LIMITED_VIEWS + 1), version, "c", empty());
+        let kept: Vec<bool> = (0..LIMITED_VIEWS + 2)
+            .map(|i| of(&entry, &view(i), version, "c").is_some())
+            .collect();
+        assert_eq!(
+            kept.iter().filter(|k| **k).count(),
+            LIMITED_VIEWS,
+            "{kept:?}"
+        );
+        assert!(kept[0] && !kept[1] && !kept[2], "{kept:?}");
+        assert!(kept[LIMITED_VIEWS] && kept[LIMITED_VIEWS + 1], "{kept:?}");
+        assert!(of(&entry, &View::default(), version, "c").is_some());
+        // Under the memory quota: limited views first, then the default view's.
+        forget_views(entry.id, true);
+        assert!((0..LIMITED_VIEWS + 2).all(|i| of(&entry, &view(i), version, "c").is_none()));
+        assert!(of(&entry, &View::default(), version, "c").is_some());
+        forget_views(entry.id, false);
+        assert!(of(&entry, &View::default(), version, "c").is_none());
+    }
 
     /// The lengths match PostGIS 3.4.2's `ST_Length(geom::geography)` (#591), short segments
     /// (the fast path of `geof:metricLength`) and long ones alike.

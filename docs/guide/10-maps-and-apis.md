@@ -95,7 +95,12 @@ filters stay until the next write, and so do those of each named graph (a panel 
 shows one country's railway at a time asks for `graph=`), which it counts next, when the
 dataset has at most 32 of them. It gives
 each dataset at most five minutes (and each query the dataset's
-timeout), and the named graphs five more; what is left then waits for the first visitor. Before the map it sorts the
+timeout), and the named graphs five more; what is left then waits for the first visitor.
+What it keeps in memory to draw each layer's tiles (its facet index) is the exception: one it had no
+time for is made right after, in the background, one layer at a time, and the log line names
+those layers (`out of time for the facet index of tunnel, which is made in the background`).
+Until a layer's is made, its tiles are read with a query each, which can take seconds on a
+large dataset. Before the map it sorts the
 dataset's IRIs and strings once, for queries with `MIN`, `MAX` or `ORDER BY` on them (the
 log line `ds: string ranks of N terms`). A load, an update or new shapes make the counts
 out of date, so the server makes the map again once the dataset has kept still for half a
@@ -720,6 +725,14 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: $tag" http://localho
 The answers say `Cache-Control: no-cache`: a cache may keep a tile but asks the server each
 time whether it is still current, which costs a few bytes. When several users open the same
 view at once, the server draws each new tile once and answers the others from its cache.
+
+The tiles a dataset draws at the same time share a memory budget: what they keep of the
+geometries they read and draw may be 1 GB between them, or a quarter of the dataset's memory
+quota (`maxMemory`, see the production chapter) when that is less. A tile takes its part as it
+reads its features, so one past the budget stops reading at once. A tile that would need more on
+its own is refused with `413`, which says to zoom in or give the class a `tts:minZoom`. A tile
+asked for while other tiles hold the rest gets `503`: ask again a moment later. The tiles under
+the budget are the same as without one.
 
 ### Narrow facets and tiles to an area, a graph or a text
 

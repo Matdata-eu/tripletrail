@@ -204,7 +204,10 @@ pub fn trsp_avoiding(
         state,
     }) = heap.pop()
     {
-        let label = labels.get_mut(&(u, state)).unwrap();
+        // Every queued item has its label.
+        let Some(label) = labels.get_mut(&(u, state)) else {
+            continue;
+        };
         if label.settled || d > label.dist {
             continue;
         }

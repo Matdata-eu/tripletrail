@@ -178,7 +178,7 @@ pub(crate) fn column_index(columns: &[&str], name: &str) -> Result<usize, PgrErr
                 "pgr:{name} is not a result column of this function (it has {})",
                 columns
                     .iter()
-                    .map(|c| format!("pgr:{}", c.split('|').next().unwrap()))
+                    .map(|c| format!("pgr:{}", c.split('|').next().unwrap_or(c)))
                     .collect::<Vec<_>>()
                     .join(", ")
             ))
@@ -792,9 +792,8 @@ pub(crate) fn sorted_points(mut points: Vec<Term>) -> Vec<Term> {
     let order = ranks(&points);
     let mut sorted = Vec::with_capacity(points.len());
     let mut taken: Vec<Option<Term>> = points.drain(..).map(Some).collect();
-    for i in order {
-        sorted.push(taken[i as usize].take().unwrap());
-    }
+    // `order` is a permutation, so each point is taken once.
+    sorted.extend(order.into_iter().filter_map(|i| taken[i as usize].take()));
     sorted
 }
 

@@ -387,8 +387,12 @@ facets and `.missing`, with no graph, box or area scope. The table tests each fe
 `value` and the `prop.` properties as the query's aggregates would (the highest number, or the
 one value or `__mixed__`). Text filters, date ranges and scoped filters keep the query. A warm-up after start and after
 each write builds them (#485, #508, #539, #556); `facet_reach.rs` works out which features a
-write could have changed. They are kept per view (`View::fingerprint`) and counted in
-`/$/stats` as `mapCaches`, but the memory quota does not drop them. They belong to the
+write could have changed. One build of a collection's index runs at a time (#628,
+`facet_index::making`): a measured request (`measure=length`) that finds none makes it, and the
+warm-up or another request that comes meanwhile waits for that index rather than reading every
+feature again; a request counts without lengths if it is not made in time. They are kept per view (`View::fingerprint`) and counted in
+`/$/stats` as `mapCaches`, and a memory quota drops them before the engine's indexes
+(`MapState::shrink`, #583); at most 8 limited views keep facet indexes. They belong to the
 dataset's entry (#584): its `MapState` (`map_state.rs`) is made with the entry and dropped with
 it, so deleting or replacing a dataset frees them with no call per cache. `MapState::bytes()` is
 `mapCaches`, and `MapState::on_new_version()` drops what is kept of the data before a version

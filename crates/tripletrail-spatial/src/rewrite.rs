@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tripletrail_geo::{
-    Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, ST, geom_predicate, parse_wkt_literal,
+    Crs, FastBuildHasher, GEOF, Geom, GeomPredicate, ST, geom_predicate, is_supported_crs,
+    parse_wkt_literal, strict_crs,
 };
 use tripletrail_store::{IdRows, TermId};
 
@@ -383,6 +384,9 @@ pub struct RewriteStats {
     /// Joins whose block binds every variable of both sides from their evaluated rows, so
     /// the sides' triples were dropped from the query.
     pub materialized: usize,
+    /// Indexed geometries an `st:` nearest-neighbour query left out because they are in
+    /// another CRS than its constant, which `st:` distances refuse (#520).
+    pub other_crs: usize,
 }
 
 /// How far to grow a geometry's bounding box before probing the index.
@@ -429,6 +433,70 @@ impl Margin {
         };
         AABB::from_corners([x0 - dx, y0 - dy], [x1 + dx, y1 + dy])
     }
+
+    /// The box in the coordinates of `to` that holds every point within the margin of the
+    /// box `bbox` in `from` (#525): the margin taken in `from` and the box transformed, or
+    /// the box transformed and the margin taken in `to`, whichever is larger, since a
+    /// distance is measured in the CRS of the function's first geometry. A box that does not
+    /// transform (it reaches past what the projection covers) takes in everything. `None`
+    /// when either CRS cannot be transformed.
+    fn around_in(self, from: &Crs, bbox: [f64; 4], to: &Crs) -> Option<AABB<[f64; 2]>> {
+        if !is_supported_crs(from) || !is_supported_crs(to) {
+            return None;
+        }
+        let everything = AABB::from_corners([-1e30, -1e30], [1e30, 1e30]);
+        let grown = self.around(from, bbox);
+        let (lo, hi) = (grown.lower(), grown.upper());
+        let (Some(a), Some(b)) = (
+            box_into([lo[0], lo[1], hi[0], hi[1]], from, to),
+            box_into(bbox, from, to),
+        ) else {
+            return Some(everything);
+        };
+        let b = self.around(to, b);
+        let (b0, b1) = (b.lower(), b.upper());
+        let [x0, y0, x1, y1] = [
+            a[0].min(b0[0]),
+            a[1].min(b0[1]),
+            a[2].max(b1[0]),
+            a[3].max(b1[1]),
+        ];
+        // For the curves between the transformed points of the boundary.
+        let (dx, dy) = ((x1 - x0) * 0.01 + 1e-9, (y1 - y0) * 0.01 + 1e-9);
+        Some(AABB::from_corners([x0 - dx, y0 - dy], [x1 + dx, y1 + dy]))
+    }
+}
+
+/// The bounding box (west, south, east, north) in `to` of the box `bbox` in `from`: of its
+/// boundary, 8 points to a side. A transformation maps the boundary of a box onto the
+/// boundary of its image, so the points' box is the image's but for the curves between
+/// them. `None` when a point does not transform.
+fn box_into(bbox: [f64; 4], from: &Crs, to: &Crs) -> Option<[f64; 4]> {
+    const STEPS: usize = 8;
+    let [mut x0, mut y0, mut x1, mut y1] = bbox;
+    if from.is_geographic() {
+        (x0, x1) = (x0.max(-180.0), x1.min(180.0));
+        (y0, y1) = (y0.max(-90.0), y1.min(90.0));
+    }
+    let mut points = Vec::with_capacity(4 * (STEPS + 1));
+    for i in 0..=STEPS {
+        let t = i as f64 / STEPS as f64;
+        let (x, y) = (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
+        points.extend([(x, y0), (x, y1), (x0, y), (x1, y)].map(geo::Point::from));
+    }
+    let moved = tripletrail_geo::transform(&geo::MultiPoint(points).into(), from, to)?;
+    let r = moved.bounding_rect()?;
+    // An edge bends between its points (a parallel is an arc in Lambert 72), its lowest point
+    // below them all: widened by a hundredth of the box so that a feature on the edge is not
+    // lost (#521). Between two projected CRSs the edges bend too, so for every pair; a few
+    // more candidates only, as each is tested exactly.
+    let (dx, dy) = (r.width() / 100.0, r.height() / 100.0);
+    Some([
+        r.min().x - dx,
+        r.min().y - dy,
+        r.max().x + dx,
+        r.max().y + dy,
+    ])
 }
 
 #[derive(Clone, Copy)]
@@ -458,6 +526,9 @@ struct Plan {
     extra: Vec<Term>,
     margin: Margin,
     cmp: Cmp,
+    /// A `geof:` function, which takes geometries in another CRS than the first's (#525);
+    /// `st:` functions refuse them.
+    geof: bool,
     /// The FILTER conjunct this plan tests, dropped from the FILTER when the candidates the
     /// plan puts in a `VALUES` block were all tested exactly.
     conjunct: Expression,
@@ -509,6 +580,64 @@ impl Plan {
     /// [`Plan::accepts`] with every variable bound to `g` (a test against a constant).
     fn accepts_one(&self, g: &Geom) -> bool {
         self.accepts(&|_| g)
+    }
+
+    /// The value of the tested function with every variable bound to `g`; `None` for an
+    /// error.
+    fn value_one(&self, g: &Geom) -> Option<f64> {
+        fn geometry<'g>(s: &'g Slot, g: &'g Geom) -> Option<&'g Geom> {
+            match s {
+                Slot::Var(_) => Some(g),
+                Slot::Const(_, c) => c.as_deref(),
+            }
+        }
+        let (a, b) = (geometry(&self.args[0], g)?, geometry(&self.args[1], g)?);
+        (self.pred)(a, b, &self.extra)
+    }
+
+    /// Whether the test can hold between geometries in different coordinate spaces: a
+    /// `geof:` function, unless the server refuses mixed CRSs (`--strict-crs`).
+    fn crosses_crs(&self) -> bool {
+        self.geof && !strict_crs()
+    }
+
+    /// The box to search in the coordinate space of `to` for geometries that may pass the
+    /// test with one whose box is `bbox` in `from`. `None` when none can (the same space is
+    /// [`Margin::around`]).
+    fn reach_in(&self, from: &Crs, bbox: [f64; 4], to: &Crs) -> Option<AABB<[f64; 2]>> {
+        if same_space(from, to) {
+            return Some(self.margin.around(from, bbox));
+        }
+        if !self.crosses_crs() {
+            return None;
+        }
+        self.margin.around_in(from, bbox, to)
+    }
+}
+
+/// The boxes to search, in each coordinate space of `index` (the constant's own and, for a
+/// `geof:` test, the others it transforms to), for the geometries that may pass `plan`
+/// against the constant `geom`. `None` for an empty geometry.
+fn reach(index: &SpatialIndex, plan: &Plan, geom: &Geom) -> Option<Vec<(Crs, AABB<[f64; 2]>)>> {
+    let r = geom.geometry.bounding_rect()?;
+    let bbox = [r.min().x, r.min().y, r.max().x, r.max().y];
+    let mut boxes = vec![(geom.crs.clone(), plan.margin.around(&geom.crs, bbox))];
+    for (crs, _) in index.spaces() {
+        if !same_space(&crs, &geom.crs)
+            && let Some(envelope) = plan.reach_in(&geom.crs, bbox, &crs)
+        {
+            boxes.push((crs, envelope));
+        }
+    }
+    Some(boxes)
+}
+
+/// Whether two CRSs share a coordinate space (one tree of the index).
+fn same_space(a: &Crs, b: &Crs) -> bool {
+    match (a, b) {
+        (Crs::Other(a), Crs::Other(b)) => a == b,
+        (Crs::Other(_), _) | (_, Crs::Other(_)) => false,
+        _ => true,
     }
 }
 
@@ -576,6 +705,7 @@ fn plans(expr: &Expression, out: &mut Vec<Plan>) {
                         extra,
                         margin: Margin::None,
                         cmp: Cmp::True,
+                        geof: iri.starts_with(GEOF),
                         conjunct: expr.clone(),
                     });
                 }
@@ -598,6 +728,7 @@ fn plans(expr: &Expression, out: &mut Vec<Plan>) {
                     extra,
                     margin: within(d),
                     cmp: Cmp::True,
+                    geof: false,
                     conjunct: expr.clone(),
                 });
             }
@@ -670,6 +801,7 @@ fn distance_plan(call: &Expression, bound: &Expression, cmp: fn(f64) -> Cmp) -> 
         extra,
         margin,
         cmp: cmp(d),
+        geof: iri.starts_with(GEOF),
         // Set by `plans` to the comparison; a nearest-neighbour plan has none.
         conjunct: call.clone(),
     })
@@ -677,7 +809,7 @@ fn distance_plan(call: &Expression, bound: &Expression, cmp: fn(f64) -> Cmp) -> 
 
 /// Whether every value of `var` in `pattern` is the object of a `geo:asWKT` triple, so the
 /// index holds all of them (the nearest-neighbour rewrite needs every value, see
-/// [`SpatialIndex::outside`]).
+/// [`Knn::bounded`]).
 /// Whether every value of `var` in `pattern` is the object of a triple whose predicate the
 /// index covers, so every geometry literal among them is in the index. The values that are
 /// not geometry literals are an error for every spatial function, so a test of `var` rejects
@@ -1224,8 +1356,10 @@ const MAX_CANDIDATES: usize = 64 << 20;
 /// once, in about the order the store keeps them, and not kept (#2). Reading them as the
 /// sweep met them read the landuse polygons of OSM Europe at random and kept every one of
 /// them in memory, which left too little for the page cache.
+#[allow(clippy::too_many_arguments)]
 fn sweep_lazy(
     margin: Margin,
+    crosses_crs: bool,
     probe: &[Lazy<'_>],
     other: &[Lazy<'_>],
     threads: usize,
@@ -1245,11 +1379,26 @@ fn sweep_lazy(
         side.0.push(l);
         side.1.push(corners(margin.around(&g.crs, g.bbox)));
     }
+    // In id order in every space, as `Join::test_grouped` needs. A geometry in another space
+    // than the probes' is swept with its box as their space sees it, when the test can hold
+    // between them (#525).
     for l in other {
         let g = l.geometry;
-        if let Some((_, side)) = spaces.get_mut(&space(&g.crs)) {
-            side.0.push(l);
-            side.1.push(corners(Margin::None.around(&g.crs, g.bbox)));
+        for (key, (_, side)) in spaces.iter_mut() {
+            let to = key
+                .as_ref()
+                .map_or(Crs::Crs84, |iri| Crs::Other(iri.clone()));
+            let bbox = if same_space(&g.crs, &to) {
+                Some(Margin::None.around(&g.crs, g.bbox))
+            } else if crosses_crs {
+                margin.around_in(&g.crs, g.bbox, &to)
+            } else {
+                None
+            };
+            if let Some(bbox) = bbox {
+                side.0.push(l);
+                side.1.push(corners(bbox));
+            }
         }
     }
     let join = Join {
@@ -1466,7 +1615,7 @@ fn reaches(margin: Margin, crs: &Crs, g: &geo::Geometry<f64>, other: &sweep::Bbo
 
 fn sweep_pairs<'a, K: IndexKey + Sync>(
     index: &'a SpatialIndex,
-    margin: Margin,
+    plan: &Plan,
     probe: &'a [(K, Arc<Geom>)],
     other: Option<&'a [(K, Arc<Geom>)]>,
     limit: usize,
@@ -1482,6 +1631,7 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
         let envelope = margin.envelope(g)?;
         Some((envelope.lower(), envelope.upper()))
     };
+    let margin = plan.margin;
     let mut spaces: BTreeMap<Option<String>, (Crs, Side<'a, K>, Side<'a, K>)> = BTreeMap::new();
     let probe_boxes = sweep::par_map(probe, threads, 1024, |(_, g)| boxed(g, margin));
     for ((l, g), b) in probe.iter().zip(probe_boxes) {
@@ -1492,26 +1642,51 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
         side.0.push((l, g));
         side.1.push(bbox);
     }
+    // A geometry of the other side in another space than the probes' is swept with its box
+    // as the probes' space sees it, if the test can hold between them (#525).
+    let across = |from: &Crs, (lo, hi): sweep::Bbox, to: &Crs| {
+        let envelope = plan.reach_in(from, [lo[0], lo[1], hi[0], hi[1]], to)?;
+        Some((envelope.lower(), envelope.upper()))
+    };
     match other {
         Some(items) => {
             for (l, g) in items {
                 let Some(bbox) = boxed(g, Margin::None) else {
                     continue;
                 };
-                if let Some((_, _, side)) = spaces.get_mut(&space(&g.crs)) {
-                    side.0.push((l, g));
-                    side.1.push(bbox);
+                for (crs, _, side) in spaces.values_mut() {
+                    let bbox = if same_space(&g.crs, crs) {
+                        Some(bbox)
+                    } else {
+                        across(&g.crs, bbox, crs)
+                    };
+                    if let Some(bbox) = bbox {
+                        side.0.push((l, g));
+                        side.1.push(bbox);
+                    }
                 }
             }
         }
         None => {
+            let others = index.spaces();
             for (crs, _, side) in spaces.values_mut() {
-                for e in index.entries_in(crs) {
-                    let Some(key) = K::of_entry(index, e) else {
+                for (space, _) in &others {
+                    let same = same_space(space, crs);
+                    if !same && !plan.crosses_crs() {
                         continue;
-                    };
-                    side.0.push((key, index.geom(e)));
-                    side.1.push(e.bbox());
+                    }
+                    for e in index.entries_in(space) {
+                        let bbox = if same {
+                            Some(e.bbox())
+                        } else {
+                            across(space, e.bbox(), crs)
+                        };
+                        let (Some(bbox), Some(key)) = (bbox, K::of_entry(index, e)) else {
+                            continue;
+                        };
+                        side.0.push((key, index.geom(e)));
+                        side.1.push(bbox);
+                    }
                 }
             }
         }
@@ -1681,14 +1856,17 @@ impl<'a> Rewriter<'a> {
         let Some(geom) = parse_wkt_literal(constant) else {
             return true;
         };
-        let Some(envelope) = plan.margin.envelope(&geom) else {
-            return true;
-        };
         let Some(index) = self.index() else {
             return true;
         };
+        let Some(boxes) = reach(&index, plan, &geom) else {
+            return true;
+        };
         let start = Instant::now();
-        let candidates = index.estimate_candidates(&geom.crs, envelope);
+        let candidates = boxes
+            .iter()
+            .map(|(crs, envelope)| index.estimate_candidates(crs, *envelope))
+            .sum();
         self.stats.lookup += start.elapsed();
         let inject =
             candidates <= cost::ALWAYS_INJECT || candidates as f64 <= cost::INJECT_RATIO * rows;
@@ -1705,15 +1883,18 @@ impl<'a> Rewriter<'a> {
     /// The indexed geometries passing a constant test.
     fn constant_candidates(&mut self, plan: &Plan, constant: &Term) -> Option<Vec<Literal>> {
         let geom = parse_wkt_literal(constant)?;
-        let envelope = plan.margin.envelope(&geom)?;
         let index = self.index()?;
+        let boxes = reach(&index, plan, &geom)?;
         let start = Instant::now();
         let ctx = self.ctx;
-        // The test as the FILTER has it (its function, argument order and extras), and the
-        // constant: the same key, the same geometries.
-        let key = format!("{}\n{}", plan.conjunct, constant);
+        // The test as the FILTER has it (its function, argument order and extras), the
+        // constant and whether other CRSs are refused: the same key, the same geometries.
+        let key = format!("{}\n{}\n{}", plan.conjunct, constant, strict_crs());
         let found = index.tested(key, || {
-            let candidates: Vec<_> = index.candidates(&geom.crs, envelope).collect();
+            let candidates: Vec<_> = boxes
+                .iter()
+                .flat_map(|(crs, envelope)| index.candidates(crs, *envelope))
+                .collect();
             let threads = tripletrail_store::par::cores();
             let found: Vec<_> = sweep::par_map(&candidates, threads, 256, |e| {
                 (!ctx.cancelled() && plan.accepts_one(index.geom(e))).then_some(*e)
@@ -2042,6 +2223,7 @@ impl<'a> Rewriter<'a> {
         };
         let found = sweep_lazy(
             plan.margin,
+            plan.crosses_crs(),
             probe,
             other,
             threads,
@@ -2285,7 +2467,7 @@ impl<'a> Rewriter<'a> {
             let limit = if global { MAX_SWEEP_PAIRS } else { usize::MAX };
             let Some(found) = sweep_pairs(
                 &index,
-                plan.margin,
+                plan,
                 &probe,
                 other_items.as_deref(),
                 limit,
@@ -2305,10 +2487,13 @@ impl<'a> Rewriter<'a> {
                 if i % 1024 == 0 && ctx.cancelled() {
                     break;
                 }
-                let Some(envelope) = plan.margin.envelope(geom) else {
+                let Some(boxes) = reach(&index, plan, geom) else {
                     continue;
                 };
-                for e in index.candidates(&geom.crs, envelope) {
+                let found = boxes
+                    .iter()
+                    .flat_map(|(crs, envelope)| index.candidates(crs, *envelope));
+                for e in found {
                     if other_set
                         .as_ref()
                         .is_some_and(|o| !o.contains(index.literal(e)))
@@ -3243,11 +3428,16 @@ pub fn rewrite_update(
 /// variable bound to one of those). PostGIS answers this shape with its `<->` index scan.
 ///
 /// The evaluator would compute the distance to every geometry and sort. Instead,
-/// [`Knn::bounded`] restricts `?w` to the geometries within `r` (found through the index),
-/// plus every geometry whose distance is an error (another CRS, invalid), because SPARQL sorts
-/// errors first. Once the bounded query returns `k` rows they are exactly the first `k` rows of
-/// the original query, since every row it left out has a distance above `r` and sorts after
-/// them. Otherwise the caller retries with a larger `r`.
+/// [`Knn::bounded`] restricts `?w` to the geometries within `r` (found through the index, in
+/// every coordinate space whose geometries a `geof:` distance transforms to, #525), plus every
+/// geometry whose distance is an error (invalid, or in a CRS that does not transform), because
+/// SPARQL sorts errors first. Once the bounded query returns `k` rows they are exactly the
+/// first `k` rows of the original query, since every row it left out has a distance above `r`
+/// and sorts after them. Otherwise the caller retries with a larger `r`.
+///
+/// An `st:` distance refuses geometries in another CRS than the constant, as PostGIS does.
+/// Those are left out rather than sorted first, where they would push the nearest geometries
+/// out of every answer on a dataset that mixes CRSs (#520); the server logs how many.
 #[derive(Debug, Clone)]
 pub struct Knn {
     limit: usize,
@@ -3284,11 +3474,27 @@ impl Knn {
         let geom = parse_wkt_literal(&self.constant)?;
         let rect = geom.geometry.bounding_rect()?;
         let index = ctx.index()?;
-        let d = index.nth_nearest_distance(
-            &geom.crs,
-            [rect.center().x, rect.center().y],
-            4 * self.limit,
-        )?;
+        let centre = [rect.center().x, rect.center().y];
+        let Some(d) = index.nth_nearest_distance(&geom.crs, centre, 4 * self.limit) else {
+            // None in the constant's own space: a distance to the geometries of a projected
+            // space it transforms to (#525), in metres from that CRS's unit.
+            if !matches!(plan.margin, Margin::Metres(_)) || !plan.crosses_crs() {
+                return None;
+            }
+            return index.spaces().into_iter().find_map(|(crs, _)| {
+                if crs.is_geographic() {
+                    return None;
+                }
+                let point = geo::Geometry::Point(geo::Point::new(centre[0], centre[1]));
+                let geo::Geometry::Point(p) = tripletrail_geo::transform(&point, &geom.crs, &crs)?
+                else {
+                    return None;
+                };
+                let d = index.nth_nearest_distance(&crs, [p.x(), p.y()], 4 * self.limit)?;
+                let metres = tripletrail_geo::metres_per_unit(&crs).unwrap_or(1.0);
+                Some((d * metres).max(1e-9))
+            });
+        };
         // From the centre: add the constant's own half diagonal so its far edge is covered.
         let d = d + (rect.width().hypot(rect.height())) / 2.0;
         // Degrees to metres at the scale of a degree of latitude: never less than the true
@@ -3332,18 +3538,49 @@ impl Knn {
         if !binds_through(&self.pattern, &self.var, &bound_by_indexed, false) {
             return None;
         }
-        let mut values: Vec<Literal> = index.outside(&geom.crs);
-        let mut in_space = 0usize;
-        for e in index.candidates(&geom.crs, envelope) {
-            if plan.accepts_one(index.geom(e)) {
-                values.push(index.literal(e).clone());
-                in_space += 1;
+        let rect = geom.geometry.bounding_rect()?;
+        let bbox = [rect.min().x, rect.min().y, rect.max().x, rect.max().y];
+        // The literals the index could not read (invalid, empty): their distance is an error.
+        let mut values: Vec<Literal> = index.unreadable().to_vec();
+        let (mut found, mut searched, mut other_crs) = (0usize, 0usize, 0usize);
+        for (crs, n) in index.spaces() {
+            let envelope = if same_space(&crs, &geom.crs) {
+                Some(envelope)
+            } else {
+                plan.reach_in(&geom.crs, bbox, &crs)
+            };
+            // The distances to a space's geometries are all numbers or all errors (they
+            // depend on the two CRSs and the unit), so one geometry tells which.
+            let computes = envelope.filter(|_| {
+                index
+                    .entries_in(&crs)
+                    .next()
+                    .is_some_and(|e| plan.value_one(index.geom(e)).is_some())
+            });
+            match computes {
+                Some(envelope) => {
+                    searched += n;
+                    for e in index.candidates(&crs, envelope) {
+                        if plan.accepts_one(index.geom(e)) {
+                            values.push(index.literal(e).clone());
+                            found += 1;
+                        }
+                    }
+                }
+                // As the evaluator has them: errors sort first.
+                None if plan.geof => {
+                    values.extend(index.entries_in(&crs).map(|e| index.literal(e).clone()));
+                }
+                // `st:` distances refuse other CRSs, as PostGIS does; sorted first, those
+                // errors would push the nearest geometries out of every answer (#520).
+                None => other_crs += n,
             }
         }
         let stats = RewriteStats {
             filters: 1,
-            candidates: in_space,
+            candidates: found,
             lookup: start.elapsed(),
+            other_crs,
             ..RewriteStats::default()
         };
         let block = GraphPattern::Values {
@@ -3403,7 +3640,7 @@ impl Knn {
                 pattern: add(pattern, &block, &keep),
                 base_iri: base_iri.clone(),
             },
-            complete: in_space >= index.len_in(&geom.crs),
+            complete: found >= searched,
             stats,
         })
     }
@@ -3580,6 +3817,7 @@ mod tests {
                 let (probe, other) = (lazy(0..40), lazy(40..geoms.len()));
                 let found = sweep_lazy(
                     Margin::None,
+                    false,
                     &probe,
                     &other,
                     threads,

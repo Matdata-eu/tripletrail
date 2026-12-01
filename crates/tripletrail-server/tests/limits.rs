@@ -879,3 +879,196 @@ fn indexes_are_dropped_to_bring_a_dataset_under_its_memory_quota() {
     assert!(search().contains("2000"));
     assert!(stats()["memory"]["textIndex"].as_u64().unwrap() > 0);
 }
+
+/// Over its memory quota with warm map caches, a dataset drops the map's caches first (#583),
+/// which are made again on request, and keeps the indexes its queries run on when that is
+/// enough.
+#[test]
+fn map_caches_go_before_the_query_indexes_under_a_memory_quota() {
+    const TOKEN: &str = "admin-secret";
+    let engine = Engine::new().unwrap();
+    if !matches!(engine.store(), tripletrail::store::Dataset::TripleTrail(_)) {
+        return; // Memory is only measured for TripleTrail's own store.
+    }
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
+    );
+    for i in 0..500 {
+        let (x, y) = (4.0 + (i % 25) as f64 * 0.01, 50.0 + (i / 25) as f64 * 0.01);
+        ttl.push_str(&format!(
+            "ex:s{i} a ex:Station ; rdfs:label \"station number {i} of the network\" ; ex:kind \"k{}\" ; \
+             geo:hasGeometry [ geo:asWKT \"LINESTRING({x} {y}, {} {})\"^^geo:wktLiteral ] .\n",
+            i % 7,
+            x + 0.005,
+            y + 0.005
+        ));
+    }
+    engine
+        .load(tripletrail::oxigraph::io::RdfFormat::Turtle, ttl.as_bytes())
+        .unwrap();
+    let dir = tripletrail_testdir::tempdir("quota-map");
+    let limits = dir.join("limits.json");
+    std::fs::write(&limits, "{}").unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            admin_token: Some(TOKEN.to_owned()),
+            limits: Some(limits.clone()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let stats = || -> serde_json::Value {
+        let v: serde_json::Value = serde_json::from_str(
+            &ureq::get(&format!("{base}/$/stats/kg"))
+                .set("Authorization", &format!("Bearer {TOKEN}"))
+                .call()
+                .unwrap()
+                .into_string()
+                .unwrap(),
+        )
+        .unwrap();
+        v["datasets"]["/kg"].clone()
+    };
+    // The full-text index a query built, and map tiles kept.
+    let r = ureq::get(&format!("{base}/kg/query"))
+        .query(
+            "query",
+            "PREFIX tt: <http://w3id.org/tripletrail/fn#> SELECT (COUNT(*) AS ?n) { ?s tt:search (\"number\" ?score ?l 5000) }",
+        )
+        .call()
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    for (z, x, y) in [
+        (6, 32, 21),
+        (7, 65, 43),
+        (8, 130, 86),
+        (9, 261, 172),
+        (10, 523, 345),
+    ] {
+        let r = ureq::get(&format!("{base}/kg/tiles/all/{z}/{x}/{y}.mvt"))
+            .call()
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    }
+    let s = stats();
+    let text = s["memory"]["textIndex"].as_u64().unwrap();
+    let map = s["memory"]["mapCaches"].as_u64().unwrap();
+    assert!(text > 0 && map > 0, "{s}");
+    // A quota the data and its indexes fit in, but not with all of the map's caches.
+    let quota = s["memoryBytes"].as_u64().unwrap() - map / 2;
+    thread::sleep(Duration::from_millis(1100));
+    std::fs::write(
+        &limits,
+        format!(r#"{{"datasets": {{"kg": {{"maxMemory": {quota}}}}}}}"#),
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(1100));
+    assert_eq!(stats()["limits"]["maxMemory"], quota);
+    let r = ureq::post(&format!("{base}/kg/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string("INSERT DATA { <http://example.com/x> <http://example.com/p> 1 }");
+    assert!(r.is_ok(), "{r:?}");
+    let s = stats();
+    assert_eq!(s["quotaEvictions"], 1, "{s}");
+    assert_eq!(s["rejectedQuota"], 0, "{s}");
+    assert_eq!(s["memory"]["textIndex"], text, "{s}");
+    assert!(s["memory"]["mapCaches"].as_u64().unwrap() < map, "{s}");
+    assert!(s["memoryBytes"].as_u64().unwrap() < quota, "{s}");
+    // The map draws again, and keeps its tile again.
+    let r = ureq::get(&format!("{base}/kg/tiles/all/6/32/21.mvt"))
+        .call()
+        .unwrap();
+    assert_eq!(r.status(), 200);
+}
+
+/// A tile build holds at most its dataset's budget (#633): a quarter of the memory quota.
+/// Under it a tile is the same, byte for byte, as without one; past it the build is refused
+/// with 413 and the reason, and the server goes on.
+#[test]
+fn a_tile_build_past_its_budget_is_refused() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..300 {
+        let (x, y) = (4.0 + (i % 20) as f64 * 0.01, 50.0 + (i / 20) as f64 * 0.01);
+        ttl.push_str(&format!(
+            "ex:l{i} a ex:Line ; geo:hasGeometry [ geo:asWKT \"LINESTRING({x} {y}, {} {}, {} {})\"^^geo:wktLiteral ] .\n",
+            x + 0.004,
+            y + 0.002,
+            x + 0.008,
+            y + 0.006
+        ));
+    }
+    let engine = || {
+        let engine = Engine::new().unwrap();
+        engine
+            .load(tripletrail::oxigraph::io::RdfFormat::Turtle, ttl.as_bytes())
+            .unwrap();
+        engine
+    };
+    let dir = tripletrail_testdir::tempdir("tile-budget");
+    let limits = dir.join("limits.json");
+    // A quota the data is over (writes would be refused), whose quarter still holds a tile.
+    let quota = |bytes: u64| {
+        std::fs::write(
+            &limits,
+            format!(r#"{{"datasets": {{"limited": {{"maxMemory": {bytes}}}}}}}"#),
+        )
+        .unwrap();
+    };
+    quota(64 << 20);
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [
+            ("free".to_owned(), engine()),
+            ("limited".to_owned(), engine()),
+        ],
+        Options {
+            threads: 2,
+            limits: Some(limits.clone()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let tile = |ds: &str, z: u32, x: u32, y: u32| match ureq::get(&format!(
+        "{base}/{ds}/tiles/all/{z}/{x}/{y}.mvt"
+    ))
+    .call()
+    {
+        Ok(r) => {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut r.into_reader(), &mut bytes).unwrap();
+            (200, bytes)
+        }
+        Err(ureq::Error::Status(code, r)) => (code, r.into_string().unwrap().into_bytes()),
+        Err(e) => panic!("{e}"),
+    };
+    let (code, free) = tile("free", 9, 261, 173);
+    assert_eq!(code, 200);
+    assert!(free.len() > 100, "{}", free.len());
+    let (code, limited) = tile("limited", 9, 261, 173);
+    assert_eq!(code, 200);
+    assert_eq!(limited, free, "the same tile under the budget");
+    // A budget of 256 bytes: no layer of these lines fits.
+    thread::sleep(Duration::from_millis(1100));
+    quota(1024);
+    thread::sleep(Duration::from_millis(1100));
+    let (code, body) = tile("limited", 10, 523, 347);
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert_eq!(code, 413, "{body}");
+    assert!(body.contains("tile builds may hold"), "{body}");
+    // The dataset without the quota is drawn as before. (The limited dataset's cached tiles
+    // may be gone: over its memory quota, the map caches go first, #583.)
+    assert_eq!(tile("free", 10, 523, 347).0, 200);
+    assert_eq!(tile("free", 9, 261, 173), (200, free));
+}

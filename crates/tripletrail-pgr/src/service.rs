@@ -39,6 +39,12 @@ pub enum PgrError {
     Cancelled,
 }
 
+/// A part of the request that `Request::parse` checks is there: an error, not a panic, if a
+/// caller got here without it.
+pub(crate) fn required<T>(value: Option<T>, what: &str) -> Result<T, PgrError> {
+    value.ok_or_else(|| PgrError::Request(format!("{what} is missing")))
+}
+
 /// Timings of the last routing call, for benchmarks and EXPLAIN-style diagnostics.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct QueryStats {
@@ -601,11 +607,10 @@ impl PgrService {
                 table
             }
             f if f.is_vrp() => {
-                let (orders, vehicles) = request
-                    .orders
-                    .as_ref()
-                    .zip(request.vehicles.as_ref())
-                    .expect("checked by Request::parse");
+                let (orders, vehicles) = required(
+                    request.orders.as_ref().zip(request.vehicles.as_ref()),
+                    "pgr:orders and pgr:vehicles",
+                )?;
                 let orders = self.select(orders)?;
                 let vehicles = self.select(vehicles)?;
                 let matrix = request
@@ -824,8 +829,8 @@ impl PgrService {
                     }
                 }
                 PgrFunction::RouteAt => {
-                    let table = periods.as_ref().expect("built above");
-                    let departure = request.departure.as_ref().expect("checked by Request");
+                    let table = required(periods.as_ref(), "the timetable periods")?;
+                    let departure = required(request.departure.as_ref(), "pgr:departure")?;
                     let (start, date_time) = time::seconds(departure).ok_or_else(|| {
                         PgrError::Request(
                             "pgr:departure must be a number or an xsd:dateTime".into(),
@@ -1395,7 +1400,7 @@ impl PgrService {
         let (vars, values) = self.select(pattern)?;
         let at = |n: &str| vars.iter().position(|v| v.as_str() == n);
         let (edge, from, to, cost, reverse) = (
-            at("edge").expect("checked by Request::parse"),
+            required(at("edge"), "?edge")?,
             at("t_from"),
             at("t_to"),
             at("t_cost"),
@@ -1434,7 +1439,7 @@ impl PgrService {
 
     /// The fine network of rail:routeHierarchical.
     fn fine_network(&self, request: &Request) -> Result<Arc<Network>, PgrError> {
-        let fine = request.fine.as_ref().expect("checked by Request::parse");
+        let fine = required(request.fine.as_ref(), "pgr:fine")?;
         let (network, _) = match fine {
             EdgeSource::Query(pattern) => self.cache.get_or_build(
                 self.key(pattern.to_string()),
@@ -1500,10 +1505,10 @@ impl PgrService {
                 let (fine, hit) = self.network(request)?;
                 stats.cache_hit = hit;
                 stats.build = fine.stats;
-                let pattern = request.coarse_route.as_ref().expect("checked");
+                let pattern = required(request.coarse_route.as_ref(), "pgr:coarseRoute")?;
                 let (vars, rows) = self.select(pattern)?;
                 let at = |n: &str| vars.iter().position(|v| v.as_str() == n);
-                let edge = at("coarse_edge").expect("checked by Request::parse");
+                let edge = required(at("coarse_edge"), "?coarse_edge")?;
                 // In the order of ?seq or ?path_seq when given, else as the rows come.
                 let mut list: Vec<(f64, Term)> = rows
                     .iter()
@@ -1527,11 +1532,11 @@ impl PgrService {
             ));
         }
         // Fine edges by coarse edge.
-        let (vars, rows) = self.select(request.mapping.as_ref().expect("checked"))?;
+        let (vars, rows) = self.select(required(request.mapping.as_ref(), "pgr:mapping")?)?;
         let at = |n: &str| vars.iter().position(|v| v.as_str() == n);
         let (ce, fe) = (
-            at("coarse_edge").expect("checked"),
-            at("fine_edge").expect("checked"),
+            required(at("coarse_edge"), "?coarse_edge")?,
+            required(at("fine_edge"), "?fine_edge")?,
         );
         let route: HashMap<&Term, usize> = coarse_edges
             .iter()

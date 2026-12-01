@@ -64,6 +64,8 @@ spare bytes of an old version.
 | `checkpoint-n/` | the checkpoint, below | | new files | as below |
 | `runs/` | scratch segments of a bulk load, emptied when a load starts (`Spill`) | | | not a format |
 | `stale-…` | an old checkpoint being deleted | `remove_stale` | | not a format |
+| `pre-upgrade-<version>/` | the restore point of the last upgrade (#517): `checkpoint-n/` and `wal-n.log` hard-linked, copies of `CURRENT` and `FORMAT`, and `UPGRADE` with lines `upgraded-by <version>`, `generation <n>`, `time <millis>` and, once done, `upgraded <n>`; `.pre-upgrade-<version>/` while it is being made | `restore::take`, `restore_point`, `rollback` | unknown `UPGRADE` lines are ignored | final |
+| `ROLLBACK` | the generation a `store rollback` goes back to, while it runs: a store with it is refused at open | `restore::rollback`, `check_no_rollback` | none needed | final |
 | `BASE` (in a base backup) | lines `timeline …`, `generation …`, `transactions …`, `time …` | `write_base`, `read_base` | unknown lines are ignored | final |
 | `HISTORY` (followers and promoted leaders) | JSON array of promotions | `crates/tripletrail-server/src/replication.rs` | unknown fields are ignored | final |
 | `shapes/v1/`, `v2/`, … | the dataset's own shape set: Turtle files with JSON beside them | `crates/tripletrail-server/src/shapes.rs` | unknown JSON fields are ignored | final (part of the [configuration files](compatibility.md#what-counts-as-public-api)) |
@@ -105,10 +107,10 @@ The files above hold two encodings, and these are fixed with the files that hold
   | Tag | CRS | Bytes |
   |---|---|---|
   | `0` | CRS84 | 1 |
-  | `1` | EPSG:4326 (and EPSG:4258, read as it) | 1 |
+  | `1` | EPSG:4326 | 1 |
   | `2` | any other IRI, in full after a `u32` length | 5 + the IRI |
   | `3` | `http://www.opengis.net/def/crs/EPSG/0/<n>` outside the table, `n` as a `u32` | 5 |
-  | `4` to `99` | the fixed table `CRS_TABLE`: now `4` to `36`, Belgian Lambert 72 and 2008, the ETRS89 and WGS 84 UTM zones 28N to 38N, Web Mercator, ETRS89-LAEA, RD New, British National Grid, Lambert-93, LV95, Austria Lambert, Poland CS92 and SWEREF99 TM | 1 |
+  | `4` to `99` | the fixed table `CRS_TABLE`: now `4` to `38`, Belgian Lambert 72 and 2008, the ETRS89 and WGS 84 UTM zones 28N to 38N, Web Mercator, ETRS89-LAEA, RD New, British National Grid, Lambert-93, LV95, Austria Lambert, Poland CS92, SWEREF99 TM, and ETRS89 (EPSG:4258, tag `37`) and ETRS89 with heights (EPSG:4937, tag `38`), appended by #524 | 1 |
   | `100` to `127` | kept for CRSs a store would name itself (not built: refused) | |
   | `0x80` | marks a packed record; the CRS tag follows its decimals | |
 
@@ -128,6 +130,17 @@ The files above hold two encodings, and these are fixed with the files that hold
   anew, in this build's version, and a record of a table CRS gets its short tag whenever its key
   is written again; the pieces it links keep theirs. An unknown geometry type reads as an
   invalid geometry.
+
+  Before #524, an ETRS89 literal (EPSG:4258) was read as EPSG:4326 and got tag `1`, so its
+  `geof:getSRID`, function results and exports said WGS 84. Its text was kept. ETRS89 now has
+  its own tags (`37`, and `38` for EPSG:4937), appended to the table under the same
+  `OXGSGEO4`. A geometry file of format 1 to 3 may hold such literals under tag `1`, so
+  TripleTrail ignores the EPSG:4326 records and boxes of those files and parses those literals
+  again from their keys each time it opens; the records of the other CRSs are used as before.
+  A checkpoint links such a file unchanged, so this lasts until `tripletrail store upgrade`
+  writes it anew in format 4. Dictionary keys
+  were never written with tag `1` for an ETRS89 literal (its text differs from the tag's
+  spelling, so it stayed tag `2`), and need nothing.
 
 ## Outside the store directory
 
