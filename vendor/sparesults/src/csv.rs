@@ -142,21 +142,35 @@ impl InnerCsvSolutionsSerializer {
     }
 }
 
+// tripletrail: every term is quoted when it needs to be (#714), not literals only.
+/// Writes a term as one CSV field: quoted when it holds a comma, a double quote or a line
+/// break, whatever the term (an IRI may hold a comma, a triple term's literals anything).
 pub fn write_csv_term<'a>(output: &mut String, term: impl Into<TermRef<'a>>) {
-    match term.into() {
+    let term = term.into();
+    if let TermRef::Literal(literal) = term {
+        return write_escaped_csv_string(output, literal.value());
+    }
+    let mut text = String::new();
+    write_csv_term_text(&mut text, term);
+    write_escaped_csv_string(output, &text)
+}
+
+/// The text of a term in a CSV field, before it is quoted.
+fn write_csv_term_text(output: &mut String, term: TermRef<'_>) {
+    match term {
         TermRef::NamedNode(uri) => output.push_str(uri.as_str()),
         TermRef::BlankNode(bnode) => {
             output.push_str("_:");
             output.push_str(bnode.as_str())
         }
-        TermRef::Literal(literal) => write_escaped_csv_string(output, literal.value()),
+        TermRef::Literal(literal) => output.push_str(literal.value()),
         #[cfg(feature = "sparql-12")]
         TermRef::Triple(triple) => {
-            write_csv_term(output, &triple.subject);
+            write_csv_term_text(output, triple.subject.as_ref().into());
             output.push(' ');
-            write_csv_term(output, &triple.predicate);
+            write_csv_term_text(output, triple.predicate.as_ref().into());
             output.push(' ');
-            write_csv_term(output, &triple.object)
+            write_csv_term_text(output, triple.object.as_ref())
         }
     }
 }
@@ -903,6 +917,20 @@ mod tests {
             expected.push_str(",String-with-dir\r\n")
         }
         assert_eq!(buffer, expected);
+    }
+
+    #[test]
+    fn test_csv_quotes_an_iri_with_a_comma() {
+        let variables = vec![Variable::new_unchecked("s"), Variable::new_unchecked("o")];
+        let mut buffer = String::new();
+        let serializer = InnerCsvSolutionsSerializer::start(&mut buffer, variables.clone());
+        let s: Term = NamedNode::new_unchecked("http://example/track/5M,").into();
+        let o: Term = NamedNode::new_unchecked("http://example/im").into();
+        serializer.write(
+            &mut buffer,
+            [(variables[0].as_ref(), s.as_ref()), (variables[1].as_ref(), o.as_ref())],
+        );
+        assert_eq!(buffer, "s,o\r\n\"http://example/track/5M,\",http://example/im\r\n");
     }
 
     #[test]
