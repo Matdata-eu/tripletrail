@@ -1067,7 +1067,8 @@ fn a_tile_build_past_its_budget_is_refused() {
     let body = String::from_utf8_lossy(&body).into_owned();
     assert_eq!(code, 413, "{body}");
     assert!(body.contains("tile builds may hold"), "{body}");
-    // The dataset without the quota, and the cached tile, are drawn as before.
+    // The dataset without the quota is drawn as before. (The limited dataset's cached tiles
+    // may be gone: over its memory quota, the map caches go first, #583.)
     assert_eq!(tile("free", 10, 523, 347).0, 200);
-    assert_eq!(tile("limited", 9, 261, 173), (200, free));
+    assert_eq!(tile("free", 9, 261, 173), (200, free));
 }
