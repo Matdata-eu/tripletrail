@@ -704,6 +704,9 @@ pub(crate) fn make(
     })
 }
 
+/// The boxes (CRS84) of the features a write changed, before and after it (#596).
+pub(crate) type Changed = Vec<Rect<f64>>;
+
 /// Makes the index of `collection` for the data version `now` from `before`, the one made for
 /// `from` with the same shapes, re-reading only the features the commits between could have
 /// changed (#508): those whose facet or geometry paths reach a subject or object of a quad
@@ -714,6 +717,11 @@ pub(crate) fn make(
 /// commits since), one of them changed a blank node or the schema, a path repeats (`*`,
 /// `+`), many of the features changed, or a query ran out of time. [`make`] then reads it
 /// whole. A facet whose query failed when `before` was made stays out.
+///
+/// With the index, the boxes (CRS84) of what the commits changed (#596): the box before and
+/// after of each feature read again, so that a kept tile that meets none of them draws the
+/// same now. `None` when that is not known: a facet or the boxes were read again whole, or
+/// `before` has no boxes.
 pub(crate) fn update(
     entry: &Entry,
     collection: &Collection,
@@ -722,7 +730,7 @@ pub(crate) fn update(
     now: DataVersion,
     timeout: impl Fn() -> Option<Duration>,
     view: &View,
-) -> Result<Option<Index>, HttpError> {
+) -> Result<Option<(Index, Option<Changed>)>, HttpError> {
     let tripletrail::store::Dataset::TripleTrail(store) = entry.engine.store() else {
         return Ok(None);
     };
@@ -971,6 +979,8 @@ pub(crate) fn update(
             }
         }
     }
+    // Whether every facet was read for the changed features alone (#596).
+    let only_changed = whole.is_empty();
     let mut whole_read: Vec<(String, Read)> = Vec::new();
     for facet in whole {
         let Some(t) = timeout() else {
@@ -1035,6 +1045,21 @@ pub(crate) fn update(
     for (key, (pairs, values, numeric)) in whole_read {
         columns.insert(key, Column::of(pairs, values, numeric, n));
     }
+    // What changed, where (#596): the boxes before and after of the features read again,
+    // when every facet and the boxes were read for those alone.
+    let changed = (only_changed
+        && boxes_partial
+        && boxes_usable
+        && !before.boxes_cut
+        && before.boxes.is_some())
+    .then(|| {
+        let old = before.boxes.as_deref().unwrap_or_default();
+        replaced
+            .iter()
+            .filter_map(|&f| old.get(f as usize).copied().flatten())
+            .chain(new_boxes.iter().map(|(_, b)| *b))
+            .collect::<Vec<Rect<f64>>>()
+    });
     let (boxes, shapes, drawn, ties) = if !boxes_partial {
         (whole_boxes, whole_shapes, whole_drawn, whole_ties)
     } else if !boxes_usable {
@@ -1063,18 +1088,21 @@ pub(crate) fn update(
         (Some(boxes), shapes, drawn, ties)
     };
     let Features { ids, names } = features;
-    Ok(Some(Index {
-        features: ids,
-        names,
-        columns,
-        boxes,
-        shapes,
-        lengths: lengths_of(&drawn),
-        drawn,
-        ties,
-        grid: Default::default(),
-        boxes_cut: before.boxes_cut,
-    }))
+    Ok(Some((
+        Index {
+            features: ids,
+            names,
+            columns,
+            boxes,
+            shapes,
+            lengths: lengths_of(&drawn),
+            drawn,
+            ties,
+            grid: Default::default(),
+            boxes_cut: before.boxes_cut,
+        },
+        changed,
+    )))
 }
 
 /// The predicates the pattern `pattern` (SPARQL, in a `WHERE`) reads, its `EXISTS` included;

@@ -3833,7 +3833,16 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   kept the same way, so a cached tile is a lookup; after a write, the collections made
   before it are used while new ones are made in the background (making them profiles the
   data), so a class a write adds shows up a moment later. Tiles made meanwhile are not kept,
-  and the extents follow the collections they were made for. A layer with more than 200,000 features
+  and the extents follow the collections they were made for. A write leaves the tiles it
+  did not change (#596): once the warm-up has brought a collection's facet index up to date
+  from it, the collection's unfiltered tiles whose box meets none of the features the write
+  changed (their boxes before and after it) are carried over to the new data, with the
+  gzipped answer of that layer alone, and answer while the collections are made again and
+  after. A write that makes the index whole instead (a bulk load, a blank node,
+  `rdfs:subClassOf` and the like) or a change of the shapes still gives new tiles, as do
+  filtered tiles, a limited caller's tiles and the `all` answers (made again from the layer
+  tiles carried). With 130,000 stations, the 64 z12 tiles over a dense area load in 0.15 s
+  after a write elsewhere, instead of 1.5 to 1.6 s (debug build). A layer with more than 200,000 features
   in one tile is refused with `413`: zoom in, or set an `tts:minZoom`. The tile builds of a
   dataset hold at most a budget at once (#633): 1 GiB, or a quarter of its `maxMemory` when
   that is less. A build takes its part as it goes, and gives it back when done: the WKT it
