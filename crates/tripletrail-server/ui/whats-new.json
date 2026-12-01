@@ -1,5 +1,30 @@
 [
   {
+    "version": "0.3.3",
+    "date": "2026-12-01",
+    "new": [],
+    "improved": [],
+    "fixed": [
+      "Graph grants are tightened for queries with GRAPH patterns.",
+      "SHACL rules whose FILTER NOT EXISTS holds a BIND no longer make infer look stuck.",
+      "SHACL-SPARQL constraints that use $this only inside a nested group report their focus nodes.",
+      "A missing lift input inside an allowed directory is reported as missing.",
+      "CSV results quote an IRI that holds a comma."
+    ]
+  },
+  {
+    "version": "0.3.2",
+    "date": "2026-12-01",
+    "new": [],
+    "improved": [
+      "Each dataset keeps its own map caches, dropped with the dataset."
+    ],
+    "fixed": [
+      "A map layer the warm-up had no time to index is indexed right after, in the background, so its tiles are fast again.",
+      "A facet index is built once when several requests ask for it at the same time."
+    ]
+  },
+  {
     "version": "0.3.1",
     "date": "2026-11-30",
     "new": [
