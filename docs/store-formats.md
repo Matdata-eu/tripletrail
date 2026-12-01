@@ -171,10 +171,11 @@ The files above hold two encodings, and these are fixed with the files that hold
   as a file of level 3 (decision record 0009 decision 3): one that is missing, of another
   version or stamp, or that fails its sum (checked when it is first used, never by the check
   of the store's files) is built again from the quads without a word, and written anew by
-  the next checkpoint. The write-ahead log replayed at open patches it, as do later commits:
-  the rows of each feature a change touched, directly or through its geometry, are found
-  again; a gap in what the store knows of its commits (a bulk load, a commit of more than
-  65,536 quads) builds it again. Older builds leave the file alone and do not carry it over.
+  the next checkpoint. Each commit patches it, the write-ahead log's replay at open too: the
+  rows of each feature the commit touched, directly or through its geometry, are found again,
+  and a commit that touches no `geo:hasGeometry`, `geo:hasDefaultGeometry` or `geo:asWKT`
+  triple leaves it as it is. A change that is not a commit (a bulk load) builds it again on
+  its next use. Older builds leave the file alone and do not carry it over.
   `Snapshot::class_features` reads a class's rows by merging the class's `?f a C` range with
   it. On 500,000 features (half Lambert 72 points, half CRS84 squares) it takes 20 MB, builds
   in 0.47 s (a bulk load of them takes 7.5 s), and gives a class's rows in 0.1 s against 0.8 s

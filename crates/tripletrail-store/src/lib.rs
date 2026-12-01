@@ -871,26 +871,46 @@ impl Store {
                 }
             }
             let pending: Vec<([u64; 4], bool)> = txn.finish().into_iter().collect();
-            let applied = store.commit(&pending, false, &mut writer)?;
-            // The saved feature table is brought up to date with the log however long it is
-            // (the commits kept for later patches stop at large ones).
-            if let Some(generation) = applied.generation {
-                let mut kept = store.inner.features.lock_unpoisoned();
-                if let Some(t) = kept.take()
-                    && t.generation + 1 == generation
-                {
-                    let mut changed: Vec<[u64; 3]> =
-                        pending.iter().map(|(q, _)| [q[0], q[1], q[2]]).collect();
-                    changed.sort_unstable();
-                    changed.dedup();
-                    *kept = store
-                        .snapshot()
-                        .features_patched(&t, &changed)
-                        .map(Arc::new);
-                }
-            }
+            // The commit patches the saved feature table, however long the log is.
+            store.commit(&pending, false, &mut writer)?;
         }
         Ok(())
+    }
+
+    /// Brings the kept feature table (#678) from the generation before `generation` to it,
+    /// with the quads the commit that made it changed (`pending`), so that it stays current
+    /// however many commits go by: a commit that touches no `geo:hasGeometry`,
+    /// `geo:hasDefaultGeometry` or `geo:asWKT` triple only moves it on, any other patches
+    /// the features it touched. A table further behind is dropped (built again when read);
+    /// one a reader already brought to `generation` is kept.
+    fn follow_features(&self, generation: u64, pending: &[([u64; 4], bool)]) {
+        let mut kept = self.inner.features.lock_unpoisoned();
+        let Some(t) = kept.as_ref() else { return };
+        if t.generation >= generation {
+            return;
+        }
+        if t.generation + 1 != generation {
+            *kept = None;
+            return;
+        }
+        let snapshot = self.snapshot();
+        let ids = snapshot.feature_ids();
+        let followed = [ids.links[0], ids.links[1], ids.as_wkt];
+        let mut changed: Vec<[u64; 3]> = pending
+            .iter()
+            .filter(|(q, _)| followed.contains(&Some(TermId(q[1]))))
+            .map(|(q, _)| [q[0], q[1], q[2]])
+            .collect();
+        if changed.is_empty() {
+            *kept = Some(Arc::new(t.at(generation)));
+            return;
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        *kept = (snapshot.generation == Some(generation))
+            .then(|| snapshot.features_patched(t, &changed))
+            .flatten()
+            .map(Arc::new);
     }
 
     /// Takes the feature table saved in the checkpoint in `dir`, if it has one this build
@@ -1343,6 +1363,9 @@ impl Store {
             drop(quads);
             self.note_touched(generation, pending);
             applied.generation = Some(generation);
+        }
+        if let Some(generation) = applied.generation {
+            self.follow_features(generation, pending);
         }
         // The transaction is durable once it is in the log: a checkpoint that fails now is
         // not its failure. The log stays as it is and the next commit tries again.
@@ -4601,9 +4624,10 @@ impl Snapshot {
         table.patched(generation, changes)
     }
 
-    /// The feature table as of this view (#678): the one kept, patched from the commits since
-    /// when they are known, or built again (and kept, unless this view is older than the one
-    /// kept). `None` for a view that hides rows or holds a transaction's writes.
+    /// The feature table as of this view (#678): the one kept, which every commit brings up to
+    /// date ([`Store::follow_features`]), patched from the commits since when it is behind and
+    /// they are known, or built again and kept. `None` for a view that hides rows, holds a
+    /// transaction's writes, or is older than the table kept.
     fn feature_table(&self) -> Option<Arc<features::Table>> {
         let generation = self.generation?;
         if self.rows.is_some() {
@@ -4611,11 +4635,10 @@ impl Snapshot {
         }
         let mut kept = self.inner.features.lock_unpoisoned();
         if let Some(t) = kept.as_ref() {
+            // An older view reads through the quad indexes rather than build a table for one
+            // call.
             if t.generation > generation {
-                return Some(Arc::new(features::Table::built(
-                    generation,
-                    self.build_features(),
-                )));
+                return None;
             }
             if t.generation == generation && t.verified() {
                 return Some(Arc::clone(t));

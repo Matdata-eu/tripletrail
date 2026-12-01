@@ -339,3 +339,64 @@ fn a_view_that_hides_rows_or_holds_a_transaction_reads_the_quads() {
         .unwrap();
     assert_eq!(stations(&store, GraphSelector::Default).len(), 3);
 }
+
+#[test]
+fn commits_that_touch_no_geometry_keep_the_table_current() {
+    let dir = tripletrail_testdir::tempdir("features-unrelated");
+    let store = Store::open(&dir).unwrap();
+    load(&store);
+    assert_eq!(stations(&store, GraphSelector::Default).len(), 4);
+    let built = store.features_built();
+    let unrelated = |i: usize| {
+        Quad::new(
+            ex("http://example.com/s"),
+            ex("http://example.com/p"),
+            Literal::from(i as i64),
+            GraphNameRef::DefaultGraph,
+        )
+    };
+    // More small commits than the store keeps a record of.
+    for i in 0..70 {
+        store.insert(&unrelated(i)).unwrap();
+    }
+    store.checkpoint().unwrap();
+    assert_eq!(store.features_built(), built, "after 70 commits");
+    // One commit too large to keep a record of, with and without a new feature.
+    store
+        .extend((100..70_100).map(unrelated).collect::<Vec<_>>())
+        .unwrap();
+    store.checkpoint().unwrap();
+    assert_eq!(store.features_built(), built, "after 70,000 quads");
+    let mut quads: Vec<Quad> = (100_000..170_000).map(unrelated).collect();
+    let geo = |s: &str| oxigraph::model::NamedNode::new_unchecked(format!("{GEO}{s}"));
+    quads.push(Quad::new(
+        ex("http://example.com/namur"),
+        oxigraph::model::vocab::rdf::TYPE,
+        ex("http://example.com/Station"),
+        GraphNameRef::DefaultGraph,
+    ));
+    quads.push(Quad::new(
+        ex("http://example.com/namur"),
+        geo("hasGeometry"),
+        ex("http://example.com/g9"),
+        GraphNameRef::DefaultGraph,
+    ));
+    quads.push(Quad::new(
+        ex("http://example.com/g9"),
+        geo("asWKT"),
+        Literal::new_typed_literal("POINT(4.86 50.47)", geo("wktLiteral")),
+        GraphNameRef::DefaultGraph,
+    ));
+    store.extend(quads).unwrap();
+    store.checkpoint().unwrap();
+    assert_eq!(
+        store.features_built(),
+        built,
+        "after a large commit with a feature"
+    );
+    assert_eq!(stations(&store, GraphSelector::Default).len(), 5);
+    drop(store);
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(stations(&store, GraphSelector::Default).len(), 5);
+    assert_eq!(store.features_built(), 0);
+}

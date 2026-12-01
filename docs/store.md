@@ -73,10 +73,10 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   geometry literal of `geo:hasGeometry` or `geo:hasDefaultGeometry` with `geo:asWKT`, in any
   graph, with the literal's lon/lat frame box (#522) and CRS tag, sorted by feature.
   `Snapshot::class_features(class, graph)` gives a class's rows by merging its `?f a C` range
-  with the table, so no class list is configured. The table read at open is patched by the
-  log's replay and by later commits (the features they touched are looked up again), and
-  built again from the quads when its file is missing, stale or damaged, or after a bulk
-  load. A view that hides rows, or a transaction's view, finds the rows through the quad
+  with the table, so no class list is configured. The table read at open is patched by each
+  commit, and by the log's replay (the features they touched are looked up again; a commit
+  without geometry triples costs nothing), and built again from the quads when its file is
+  missing, stale or damaged, or after a bulk load. A view that hides rows, or a transaction's view, finds the rows through the quad
   indexes instead (`Snapshot::class_features_by_lookup`). Joins, the map warm-up and the
   index build read it next (#679 to #681). See [store-formats.md](store-formats.md).
 - **Counts on term ids.** Counts the stored counts can't answer are computed on term ids
