@@ -392,7 +392,8 @@ tripletrail_commits_total{dataset="rail_v1"} 0
 - `tripletrail_dataset_memory_bytes` is the heap a dataset holds, by part: what a `maxMemory`
   quota counts. An index counts once a query has built it, so a search or a spatial query
   can take a dataset over its quota and stop its writes: give `maxMemory` room for about
-  twice the data when the spatial, full-text, vector and range indexes are all in use:
+  twice the data when the spatial, full-text, vector and range indexes are all in use. Over
+  the quota, the map's caches go first, then those indexes, each built again when needed:
 
 <!-- test: run -->
 ```sh
