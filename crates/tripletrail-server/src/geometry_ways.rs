@@ -21,7 +21,7 @@ use oxigraph::sparql::QueryResults;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tripletrail::geo::{Crs, parse_wkt_literal_uncached, transform};
+use tripletrail::geo::parse_wkt_literal_uncached;
 
 const TTS: &str = tripletrail::shapes::TTS;
 const SH: &str = "http://www.w3.org/ns/shacl#";
@@ -215,7 +215,7 @@ impl Ways {
         let Some(area) = parse_wkt_literal_uncached(
             &Literal::new_typed_literal(window, NamedNode::new_unchecked(WKT)).into(),
         )
-        .and_then(|g| transform(&g.geometry, &g.crs, &Crs::Crs84)) else {
+        .and_then(|g| crate::lon_lat::lon_lat(&g)) else {
             return self.clone();
         };
         // The window's boxes (two across the antimeridian), compared box to box: cheap for
@@ -733,12 +733,8 @@ fn read_boxes(engine: &tripletrail::Engine, view: &View, query: &str) -> Option<
         return None;
     };
     let rect = |t: Option<&Term>| -> Option<Rect<f64>> {
-        let g = parse_wkt_literal_uncached(t?)?;
-        let r = transform(&g.geometry, &g.crs, &Crs::Crs84)?.bounding_rect()?;
-        [r.min().x, r.min().y, r.max().x, r.max().y]
-            .iter()
-            .all(|v| v.is_finite())
-            .then_some(r)
+        let [x1, y1, x2, y2] = crate::lon_lat::lon_lat_box(&engine, t?)?;
+        Some(Rect::new((x1, y1), (x2, y2)))
     };
     let mut out = Vec::new();
     for row in rows {

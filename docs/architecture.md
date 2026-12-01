@@ -413,6 +413,13 @@ once a build ends. A store-level table of
 features, geometries and boxes saved with the checkpoint (#493) is the planned source the
 warm-up reads instead of querying.
 
+The boxes of features in longitude/latitude (extents, search results, `/tiles/features` and
+the boxes of line ways) come from `lon_lat.rs` (#670, DR 0011 decision 9): read from the store
+with no parse or transform, a geographic geometry's own box and a projected one's frame box
+(#522), which holds its edges and is padded; a literal outside the store is parsed for it. The
+map page and the area filter, which need the geometry itself in longitude/latitude, transform it
+through the same module.
+
 ### 9.2 Python ✅
 tripletrail wraps `Engine` and has pyoxigraph's term, I/O and result classes itself (vendored
 in `python/src/ox`), so it needs no pyoxigraph. Target (✅ #55): `bulk_load`,

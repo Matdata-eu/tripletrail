@@ -2700,9 +2700,7 @@ fn search(
     timeout: Option<Duration>,
     view: &View,
 ) -> Result<serde_json::Value, HttpError> {
-    use geo::BoundingRect;
     use serde_json::json;
-    use tripletrail::geo::{Crs, transform};
     if collections.is_empty() {
         return Ok(json!({ "results": [] }));
     }
@@ -2750,21 +2748,15 @@ fn search(
             )?;
             let mut bbox: Option<[f64; 4]> = None;
             for g in geometries {
-                let Some(geom) = g[0].as_ref().and_then(parse_wkt_literal) else {
-                    continue;
-                };
-                let Some(rect) = transform(&geom.geometry, &geom.crs, &Crs::Crs84)
-                    .and_then(|g| g.bounding_rect())
+                let Some([x1, y1, x2, y2]) = g[0]
+                    .as_ref()
+                    .and_then(|w| crate::lon_lat::lon_lat_box(&entry.engine, w))
                 else {
                     continue;
                 };
-                let (lo, hi) = (rect.min(), rect.max());
-                if ![lo.x, lo.y, hi.x, hi.y].iter().all(|v| v.is_finite()) {
-                    continue;
-                }
                 bbox = Some(match bbox {
-                    None => [lo.x, lo.y, hi.x, hi.y],
-                    Some([a, b, c, d]) => [a.min(lo.x), b.min(lo.y), c.max(hi.x), d.max(hi.y)],
+                    None => [x1, y1, x2, y2],
+                    Some([a, b, c, d]) => [a.min(x1), b.min(y1), c.max(x2), d.max(y2)],
                 });
             }
             if let Some(bbox) = bbox {
