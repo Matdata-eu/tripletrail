@@ -28,9 +28,11 @@ fn collection(parts: Vec<Geometry<f64>>) -> Geometry<f64> {
     Geometry::GeometryCollection(GeometryCollection(parts))
 }
 
-fn polys(p: Vec<Polygon<f64>>) -> Geometry<f64> {
-    if p.len() == 1 {
-        Geometry::Polygon(p.into_iter().next().unwrap())
+fn polys(mut p: Vec<Polygon<f64>>) -> Geometry<f64> {
+    if p.len() == 1
+        && let Some(one) = p.pop()
+    {
+        Geometry::Polygon(one)
     } else {
         Geometry::MultiPolygon(MultiPolygon(p))
     }
@@ -685,7 +687,7 @@ pub fn coverage_simplify(parts: &[Geometry<f64>], tolerance: f64) -> Vec<Geometr
                     rings.push(LineString::new(simplified));
                 }
                 let mut it = rings.into_iter();
-                let shell = it.next().unwrap();
+                let Some(shell) = it.next() else { continue };
                 out_polys.push(Polygon::new(shell, it.collect()));
             }
             let _ = i;

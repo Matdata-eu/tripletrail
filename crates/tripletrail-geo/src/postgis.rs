@@ -160,15 +160,14 @@ fn line_merge(lines: Vec<LineString<f64>>) -> Vec<LineString<f64>> {
         let mut coords = lines[start].0.clone();
         // Extend forward, then backward, through nodes where exactly two lines meet.
         for _ in 0..2 {
-            loop {
-                let end = *coords.last().unwrap();
+            while let Some(&end) = coords.last() {
                 if degree.get(&key(end)) != Some(&2) {
                     break;
                 }
                 let next = (0..lines.len()).find(|&i| {
                     !used[i]
                         && lines[i].0.len() >= 2
-                        && (lines[i].0[0] == end || *lines[i].0.last().unwrap() == end)
+                        && (lines[i].0[0] == end || lines[i].0.last() == Some(&end))
                 });
                 let Some(i) = next else { break };
                 used[i] = true;
@@ -314,7 +313,8 @@ pub(crate) fn add_aliases(table: &mut FunctionTable) {
         ("ST_GMLToSQL", format!("{ST}ST_GeomFromGML")),
     ] {
         let found = table.iter().find(|(n, _)| n.as_str() == existing);
-        let f = Arc::clone(&found.unwrap_or_else(|| panic!("no function {existing}")).1);
+        let Some((_, f)) = found else { continue };
+        let f = Arc::clone(f);
         table.push((NamedNode::new_unchecked(format!("{ST}{st}")), f));
     }
 }

@@ -251,7 +251,10 @@ pub(crate) fn build_area(g: &Geometry<f64>) -> Geometry<f64> {
     let merged: MultiPolygon<f64> = geo::algorithm::unary_union(&kept);
     match merged.0.len() {
         0 => Geometry::GeometryCollection(GeometryCollection(Vec::new())),
-        1 => Geometry::Polygon(merged.0.into_iter().next().unwrap()),
+        1 => merged.0.into_iter().next().map_or_else(
+            || Geometry::GeometryCollection(GeometryCollection(Vec::new())),
+            Geometry::Polygon,
+        ),
         _ => Geometry::MultiPolygon(merged),
     }
 }
@@ -663,7 +666,10 @@ fn polygon_hull(g: &Geometry<f64>, fraction: f64, outer: bool) -> Geometry<f64> 
             out.push(hull_ring(r, &others, target, outer));
         }
         let mut it = out.into_iter();
-        Polygon::new(it.next().unwrap(), it.collect())
+        Polygon::new(
+            it.next().unwrap_or_else(|| LineString::new(Vec::new())),
+            it.collect(),
+        )
     };
     polygons(polygons_of(g).iter().map(one).collect())
 }
@@ -977,19 +983,15 @@ pub(crate) fn clusters(
 ) -> Vec<Vec<usize>> {
     let n = geoms.len();
     let boxes: Vec<Option<Rect<f64>>> = geoms.iter().map(|g| g.bounding_rect()).collect();
-    let mut order: Vec<usize> = (0..n).filter(|&i| boxes[i].is_some()).collect();
-    order.sort_by(|&a, &b| {
-        boxes[a]
-            .unwrap()
-            .min()
-            .x
-            .total_cmp(&boxes[b].unwrap().min().x)
-    });
+    let mut order: Vec<(usize, Rect<f64>)> = boxes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| b.map(|b| (i, b)))
+        .collect();
+    order.sort_by(|(_, a), (_, b)| a.min().x.total_cmp(&b.min().x));
     let mut parent: Vec<usize> = (0..n).collect();
-    for (k, &i) in order.iter().enumerate() {
-        let bi = boxes[i].unwrap();
-        for &j in &order[k + 1..] {
-            let bj = boxes[j].unwrap();
+    for (k, &(i, bi)) in order.iter().enumerate() {
+        for &(j, bj) in &order[k + 1..] {
             if bj.min().x > bi.max().x + reach {
                 break;
             }
