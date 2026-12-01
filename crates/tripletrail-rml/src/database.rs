@@ -22,7 +22,7 @@ use postgres::{Client, SimpleQueryMessage};
 use std::collections::HashMap;
 use std::io::BufRead;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use tripletrail_fx::{Condition, DatabaseQuery, Databases, FxError, Op, Rows, Select};
 
 /// A [`Loader`] that reads files with `files` and tables and queries from PostgreSQL. It
@@ -154,7 +154,7 @@ impl<L> DatabaseLoader<L> {
     ) -> Result<Vec<crate::direct::DirectTable>, RmlError> {
         use crate::direct::{DirectTable, ForeignKey};
         let client = self.client(None)?;
-        let mut client = client.lock().expect("not poisoned");
+        let mut client = client.lock().unwrap_or_else(PoisonError::into_inner);
         let error = |e: postgres::Error| RmlError::Source {
             location: format!("schema {schema}"),
             message: error_message(&e),
@@ -262,7 +262,7 @@ impl<L> DatabaseLoader<L> {
         use crate::db_schema::{Check, SchemaColumn, SchemaTable};
         let direct = self.direct_tables(schema, only)?;
         let client = self.client(None)?;
-        let mut client = client.lock().expect("not poisoned");
+        let mut client = client.lock().unwrap_or_else(PoisonError::into_inner);
         let error = |e: postgres::Error| RmlError::Source {
             location: format!("schema {schema}"),
             message: error_message(&e),
@@ -449,7 +449,7 @@ impl<L> DatabaseLoader<L> {
             key.iter().map(|k| q(k)).collect::<Vec<_>>().join(", ")
         );
         let client = self.client(None)?;
-        let mut client = client.lock().expect("not poisoned");
+        let mut client = client.lock().unwrap_or_else(PoisonError::into_inner);
         let rows = client
             .query(sql.as_str(), &[])
             .map_err(|e| RmlError::Source {
@@ -471,7 +471,7 @@ impl<L> DatabaseLoader<L> {
     }
 
     fn connect(&self, config: Target, key: String) -> Result<Arc<Mutex<Client>>, RmlError> {
-        let mut clients = self.clients.lock().expect("not poisoned");
+        let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
         // A connection the database closed (a restart, an idle timeout) is opened again; one
         // in use is not checked, so a long query does not hold up the others.
         if let Some(c) = clients.get(&key)
@@ -490,7 +490,11 @@ impl<L> DatabaseLoader<L> {
         let until = self
             .statement_timeout
             .map(|t| std::time::Instant::now() + t);
-        let mut pools = self.pools.pools.lock().expect("not poisoned");
+        let mut pools = self
+            .pools
+            .pools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         loop {
             let pool = pools.entry(url.to_owned()).or_default();
             while let Some(client) = pool.idle.pop() {
@@ -510,7 +514,11 @@ impl<L> DatabaseLoader<L> {
                 return opened;
             }
             pools = match until {
-                None => self.pools.freed.wait(pools).expect("not poisoned"),
+                None => self
+                    .pools
+                    .freed
+                    .wait(pools)
+                    .unwrap_or_else(PoisonError::into_inner),
                 Some(until) => {
                     let left = until.saturating_duration_since(std::time::Instant::now());
                     if left.is_zero() {
@@ -528,7 +536,7 @@ impl<L> DatabaseLoader<L> {
                     self.pools
                         .freed
                         .wait_timeout(pools, left)
-                        .expect("not poisoned")
+                        .unwrap_or_else(PoisonError::into_inner)
                         .0
                 }
             };
@@ -537,7 +545,11 @@ impl<L> DatabaseLoader<L> {
 
     /// Gives a session back for the next call.
     fn give_back(&self, url: &str, client: Client) {
-        let mut pools = self.pools.pools.lock().expect("not poisoned");
+        let mut pools = self
+            .pools
+            .pools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         pools.entry(url.to_owned()).or_default().idle.push(client);
         self.pools.freed.notify_one();
     }
@@ -545,7 +557,11 @@ impl<L> DatabaseLoader<L> {
     /// Counts a session of `url` as closed (it was dropped, or never opened). With `idle`,
     /// the idle ones are closed too: the database closed one, so likely all (a restart).
     fn retire(&self, url: &str, idle: bool) {
-        let mut pools = self.pools.pools.lock().expect("not poisoned");
+        let mut pools = self
+            .pools
+            .pools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(pool) = pools.get_mut(url) {
             pool.open = pool.open.saturating_sub(1);
             if idle {
@@ -569,7 +585,7 @@ impl<L: Loader> Loader for DatabaseLoader<L> {
             _ => return self.files.table(source),
         };
         let client = self.client(source.database.as_ref())?;
-        let mut client = client.lock().expect("not poisoned");
+        let mut client = client.lock().unwrap_or_else(PoisonError::into_inner);
         let error = |e: postgres::Error| RmlError::Source {
             location: sql.clone(),
             message: match e.as_db_error() {
@@ -1206,9 +1222,12 @@ impl<L> DatabaseLoader<L> {
         );
         // The same statement on the same connection within the TTL: the rows read then.
         let key = (url.to_owned(), copy.clone(), max_rows);
-        let hit = self
-            .cache_ttl
-            .and_then(|ttl| self.results.lock().expect("not poisoned").get(&key, ttl));
+        let hit = self.cache_ttl.and_then(|ttl| {
+            self.results
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&key, ttl)
+        });
         if let Some(rows) = hit {
             tx.rollback().map_err(error)?;
             // Copied outside the cache's lock.
@@ -1292,7 +1311,7 @@ impl<L> DatabaseLoader<L> {
             let size = footprint(&kept);
             self.results
                 .lock()
-                .expect("not poisoned")
+                .unwrap_or_else(PoisonError::into_inner)
                 .put(key, kept, size, ttl);
         }
         Ok(rows)
@@ -1399,7 +1418,15 @@ fn placeholders(text: &str, with: impl Fn(usize) -> String) -> String {
     let mut parts = text.split(PARAM);
     out.push_str(parts.next().unwrap_or_default());
     while let (Some(index), Some(rest)) = (parts.next(), parts.next()) {
-        out.push_str(&with(index.parse().expect("a marker holds its index")));
+        // `sql_condition` writes each marker with its index; a text without one keeps it as is.
+        match index.parse() {
+            Ok(index) => out.push_str(&with(index)),
+            Err(_) => {
+                out.push(PARAM);
+                out.push_str(index);
+                out.push(PARAM);
+            }
+        }
         out.push_str(rest);
     }
     out
