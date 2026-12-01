@@ -19,6 +19,10 @@ remote endpoints in `SERVICE`.
    `write_tsv_term`, hidden from the docs), so that TripleTrail's server writes each distinct
    term of an answer kept as term ids once, byte for byte as the serializer would (#11).
 
+3. **A CSV field is quoted whatever its term** (`src/csv.rs`, `write_csv_term`, #714): an IRI
+   holding a comma, and a triple term with one in any part, is written as one quoted field,
+   as literals were; upstream wrote IRIs as they are.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer sparesults: as for oxrdfxml, and run the SPARQL query suites
