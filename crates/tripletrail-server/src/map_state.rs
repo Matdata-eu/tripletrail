@@ -1,9 +1,8 @@
 //! What the map, its vector tiles and the OGC API keep of one dataset (#584): one
 //! [`MapState`] per dataset entry, made with it and dropped with it, so that deleting a
 //! dataset frees its map caches with no call per cache. It holds the caches of `tiles.rs`, of
-//! the OGC API (`ogc.rs`), the facet indexes (`facet_index.rs`) and the feature lists
-//! (`tiles/features.rs`); the geometry boxes (`geometry_ways.rs`) are still a process-wide
-//! static keyed by dataset id, and move here next.
+//! the OGC API (`ogc.rs`), the facet indexes (`facet_index.rs`), the feature lists
+//! (`tiles/features.rs`) and the boxes of line ways (`geometry_ways.rs`).
 
 use crate::ogc::DataVersion;
 
@@ -17,6 +16,9 @@ pub(crate) struct MapState {
     pub(crate) facets: crate::facet_index::FacetIndexes,
     /// The feature lists of `/tiles/features`, by view, data version and filters.
     pub(crate) features: crate::tiles::features::FeatureLists,
+    /// The boxes of the collections' line ways (`geometry_ways.rs`), by view, store
+    /// generation and way.
+    pub(crate) boxes: crate::geometry_ways::SharedBoxes,
 }
 
 impl MapState {

@@ -400,10 +400,11 @@ once its warm-up is over (#511). The caches of `tiles.rs` are its fields (tiles,
 warm-up flag, labels, unfiltered and measured counts, failures, class sizes), and those of
 `ogc.rs` too (`OgcCaches`: the extents, the collection lists of each reader and view, the
 rebuild flags and the items pages' counts), the facet indexes (`FacetIndexes`, by view and
-data version) and the feature lists of `/tiles/features` (`FeatureLists`). The geometry boxes
-of `geometry_ways.rs` are still a process-wide static keyed by dataset id, and move into it
-next; so is the record of which facet index builds are running (`facet_index::making`), which
-holds nothing once a build ends. A store-level table of
+data version), the feature lists of `/tiles/features` (`FeatureLists`) and the boxes of line
+ways (`geometry_ways.rs`, shared with the background read that fills them, which holds the
+boxes and not the dataset). Only the record of which facet index builds are running
+(`facet_index::making`) is still a process-wide static keyed by dataset id; it holds nothing
+once a build ends. A store-level table of
 features, geometries and boxes saved with the checkpoint (#493) is the planned source the
 warm-up reads instead of querying.
 
