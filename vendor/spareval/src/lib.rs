@@ -927,6 +927,9 @@ pub trait AggregateFunctionAccumulator {
 pub struct QueryDatasetSpecification {
     default: Option<Vec<GraphName>>,
     named: Option<Vec<NamedOrBlankNode>>,
+    /// tripletrail: graphs a `GRAPH` with that name reads although `named` leaves them out,
+    /// and that `GRAPH ?g` does not list (see [`Self::set_unlisted_named_graphs`]).
+    unlisted: Vec<NamedOrBlankNode>,
 }
 
 impl QueryDatasetSpecification {
@@ -934,6 +937,7 @@ impl QueryDatasetSpecification {
         Self {
             default: Some(vec![GraphName::DefaultGraph]),
             named: None,
+            unlisted: Vec::new(),
         }
     }
 
@@ -1051,6 +1055,18 @@ impl QueryDatasetSpecification {
     pub fn set_available_named_graphs(&mut self, named_graphs: Vec<NamedOrBlankNode>) {
         self.named = Some(named_graphs);
     }
+
+    /// tripletrail: graphs that a `GRAPH` naming them reads even when the list of available
+    /// named graphs leaves them out, and that `GRAPH ?g` does not list. For a name that stands
+    /// for another graph, as `<urn:x-arq:DefaultGraph>` for the stored default graph.
+    pub fn set_unlisted_named_graphs(&mut self, graphs: Vec<NamedOrBlankNode>) {
+        self.unlisted = graphs;
+    }
+
+    /// tripletrail: the graphs of [`Self::set_unlisted_named_graphs`].
+    pub fn unlisted_named_graphs(&self) -> &[NamedOrBlankNode] {
+        &self.unlisted
+    }
 }
 
 impl Default for QueryDatasetSpecification {
@@ -1066,6 +1082,7 @@ impl From<QueryDataset> for QueryDatasetSpecification {
             named: dataset
                 .named
                 .map(|named| named.into_iter().map(Into::into).collect()),
+            unlisted: Vec::new(),
         }
     }
 }
