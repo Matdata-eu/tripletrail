@@ -267,6 +267,9 @@ pub(crate) struct Cache {
     /// `true` once asked for again while being computed.
     queue: VecDeque<RowRules>,
     queued: HashMap<CacheKey, bool>,
+    /// The rules whose compute a read started and that is running (at most one per rules):
+    /// `true` once a read asked again meanwhile.
+    reading: HashMap<CacheKey, bool>,
     /// A background compute runs.
     worker: bool,
 }
@@ -427,29 +430,25 @@ impl Engine {
                     return Ok(out);
                 }
                 // The compute of this caller's rules for the data as it is now starts at once,
-                // on a thread of its own: its staleness is one compute of its own rules, however
-                // many other rules wait for theirs (enterprise #110).
-                let base = earlier_filter(&cache, &key, generation);
-                if let std::collections::hash_map::Entry::Vacant(entry) =
-                    cache.flights.entry((generation, key.clone()))
-                {
-                    let flight = Arc::clone(entry.insert(Arc::new(Flight::default())));
-                    let engine = Self {
-                        cancellation: None,
-                        ..self.clone()
-                    };
-                    let (view, rules, mine) = (snapshot.clone(), rules.clone(), key.clone());
-                    let spawned = std::thread::Builder::new()
-                        .name("row-rules".to_owned())
-                        .spawn(move || {
-                            if let Err(e) =
-                                engine.lead(&view, &rules, generation, mine, base, flight)
-                            {
-                                eprintln!("tripletrail: the row rules could not be computed: {e}");
-                            }
-                        });
-                    if spawned.is_err() {
-                        cache.flights.remove(&(generation, key.clone()));
+                // on a thread of its own: its staleness is about one compute of its own rules,
+                // however many other rules wait for theirs, and two while writes keep coming:
+                // one such compute per rules at a time, and one more after it when a read asked
+                // meanwhile and the store moved on (enterprise #110).
+                match cache.reading.get_mut(&key) {
+                    Some(again) => *again = true,
+                    None => {
+                        cache.reading.insert(key.clone(), false);
+                        let engine = Self {
+                            cancellation: None,
+                            ..self.clone()
+                        };
+                        let rules = rules.clone();
+                        let spawned = std::thread::Builder::new()
+                            .name("row-rules".to_owned())
+                            .spawn(move || engine.compute_read(&rules));
+                        if spawned.is_err() {
+                            cache.reading.remove(&key);
+                        }
                     }
                 }
                 drop(cache);
@@ -557,6 +556,34 @@ impl Engine {
         if !cache.worker {
             cache.queue.clear();
             cache.queued.clear();
+        }
+    }
+
+    /// The compute a read under `rules` started: over the store as it is now, and again while a
+    /// read asked during it and the store moved on.
+    fn compute_read(&self, rules: &RowRules) {
+        let Dataset::TripleTrail(store) = self.store() else {
+            return;
+        };
+        let key = rules.key();
+        loop {
+            let snapshot = store.snapshot();
+            let computed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.row_filter_for(&snapshot, rules)
+            }));
+            if let Ok(Err(e)) | Err(e) = computed.map_err(|_| Error::Request("panicked".into())) {
+                eprintln!("tripletrail: the row rules could not be computed: {e}");
+            }
+            let mut cache = self.spatial.row_filters.lock_unpoisoned();
+            match cache.reading.get_mut(&key) {
+                Some(again) if *again && snapshot.generation() < Some(store.generation()) => {
+                    *again = false;
+                }
+                _ => {
+                    cache.reading.remove(&key);
+                    return;
+                }
+            }
         }
     }
 

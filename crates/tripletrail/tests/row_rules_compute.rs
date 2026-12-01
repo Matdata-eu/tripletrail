@@ -321,3 +321,46 @@ fn each_reader_sees_a_write_within_one_compute_of_its_own_rules() {
         assert!(took < COMPUTE * 2, "a reader saw the write after {took:?}");
     }
 }
+
+#[test]
+fn steady_writes_keep_the_computes_of_one_reader_bounded() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_dir, engine) = engine("rows-steady-writes");
+    let rules = rules("http://example.com/steady");
+    assert_eq!(names(&engine, &rules), ["a"]);
+    let before = COMPUTES.load(Ordering::SeqCst);
+    let run = COMPUTE * 5;
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let (engine, stop) = (engine.clone(), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            let mut i = 0;
+            while !stop.load(Ordering::SeqCst) {
+                engine
+                    .update(&format!(
+                        "INSERT DATA {{ <http://example.com/w{i}> <http://example.com/n> {i} }}"
+                    ))
+                    .unwrap();
+                i += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        })
+    };
+    let start = Instant::now();
+    let mut reads = 0;
+    while start.elapsed() < run {
+        assert_eq!(names(&engine, &rules), ["a"]);
+        reads += 1;
+    }
+    stop.store(true, Ordering::SeqCst);
+    writer.join().unwrap();
+    // At most one compute a read started and one of the refresh after writes run at a time:
+    // about two per compute's length, not one per read.
+    let computes = COMPUTES.load(Ordering::SeqCst) - before;
+    assert!(computes <= 12, "{computes} computes for {reads} reads");
+    assert!(reads > 20, "{reads}");
+    // Let the last computes land before the next test counts.
+    std::thread::sleep(COMPUTE * 2);
+}
