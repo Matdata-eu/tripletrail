@@ -436,6 +436,126 @@ Two places in the web UI draw geometries:
 - The **Map** page (<http://localhost:7878/$/ui/map/ds>) shows the whole dataset: a layer per
   class with a geometry, filters for their values, and a panel describing what you click.
 
+## A feature in several coordinate systems
+
+A feature can have more than one geometry, each in its own coordinate system: the surveyed
+original, and copies made from it for maps and the web. GeoSPARQL 1.1 models each as a
+`geo:Geometry` of its own, with its accuracy, and marks the one to use by default with
+`geo:hasDefaultGeometry`. Here a signal surveyed to 2 cm in Belgian Lambert 2008
+(EPSG:3812):
+
+<!-- test: update -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX xsd:  <http://www.w3.org/2001/XMLSchema#>
+INSERT DATA {
+  ex:SIG1 a ex:Signal ; rdfs:label "Signal BXC-1" ;
+    geo:hasGeometry ex:SIG1-survey ;
+    geo:hasDefaultGeometry ex:SIG1-survey .
+  ex:SIG1-survey a geo:Geometry ;
+    geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/3812> POINT(649180.00 670580.00)"^^geo:wktLiteral ;
+    geo:hasMetricSpatialAccuracy "0.02"^^xsd:double .
+}
+```
+
+A copy in longitude and latitude (CRS84) is made from it with `geof:transform`, and
+`prov:wasDerivedFrom` says where it came from, so it can be made again when the survey changes:
+
+<!-- test: update -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX xsd:  <http://www.w3.org/2001/XMLSchema#>
+INSERT {
+  ex:SIG1 geo:hasGeometry ex:SIG1-map .
+  ex:SIG1-map a geo:Geometry ;
+    geo:asWKT ?map ;
+    geo:hasMetricSpatialAccuracy "0.5"^^xsd:double ;
+    prov:wasDerivedFrom ex:SIG1-survey .
+} WHERE {
+  ex:SIG1-survey geo:asWKT ?survey .
+  BIND(geof:transform(?survey, <http://www.opengis.net/def/crs/OGC/1.3/CRS84>) AS ?map)
+}
+```
+
+The signal's geometries, with their systems:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+SELECT ?geometry ?crs ?accuracy ?default ?from WHERE {
+  ex:SIG1 geo:hasGeometry ?geometry .
+  ?geometry geo:asWKT ?wkt ; geo:hasMetricSpatialAccuracy ?accuracy .
+  OPTIONAL { ?geometry prov:wasDerivedFrom ?from }
+  BIND(geof:getSRID(?wkt) AS ?crs)
+  BIND(EXISTS { ex:SIG1 geo:hasDefaultGeometry ?geometry } AS ?default)
+}
+ORDER BY ?accuracy
+```
+
+<!-- test: output -->
+```text
+geometry,crs,accuracy,default,from
+https://example.org/rail#SIG1-survey,http://www.opengis.net/def/crs/EPSG/0/3812,0.02,true,
+https://example.org/rail#SIG1-map,http://www.opengis.net/def/crs/OGC/1.3/CRS84,0.5,false,https://example.org/rail#SIG1-survey
+```
+
+`geo:hasGeometry/geo:asWKT` now finds the signal twice, once per geometry. Follow
+`geo:hasDefaultGeometry/geo:asWKT` when a query wants one answer per feature. The geometries do
+not need to be in the stations' system: the `geof:` functions transform the second geometry into
+the first's system (see [Distance](#distance)), so the surveyed point measures to the stations
+as it is:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX uom:  <http://www.opengis.net/def/uom/OGC/1.0/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?name ?metres WHERE {
+  ex:SIG1 geo:hasDefaultGeometry/geo:asWKT ?here .
+  ?station a ex:Station ; rdfs:label ?name ; geo:hasGeometry/geo:asWKT ?wkt .
+  BIND(ROUND(geof:distance(?here, ?wkt, uom:metre)) AS ?metres)
+}
+ORDER BY ?metres
+LIMIT 2
+```
+
+<!-- test: output -->
+```text
+name,metres
+Brussels-Central,3
+Brussels-North,1651
+```
+
+The `st:` functions refuse two systems in one call, as PostGIS does, and `tripletrail serve
+--strict-crs` makes the `geof:` ones refuse them too. A query that mixes systems then drops the
+rows that mix them, so transform one side first (`geof:transform`, `st:ST_Transform`).
+
+### Which system to keep
+
+Keep the surveyed original as the default geometry, in the system it was measured in: a
+national grid such as Lambert 2008 or Lambert 72, UTM on ETRS89 (EPSG:25831 and its
+neighbours), or ETRS89 itself (EPSG:4258). These are fixed to the European plate, so a
+coordinate stays on the same rail for decades. WGS 84 is fixed to the Earth as a whole, and
+Europe moves in it by about 2.5 cm a year, so the same rail has drifted by over 80 cm in WGS 84
+since 1989. A map does not see the difference; an archive of measurements does. Make the CRS84
+copies from the original, mark them `prov:wasDerivedFrom`, and make them again rather than editing
+them.
+
+TripleTrail keeps every geometry in the system it was written in. It does not shift ETRS89 to
+WGS 84 (see [How geometries are written](#how-geometries-are-written)), so a copy in CRS84 made
+from ETRS89 data is ETRS89 coordinates in longitude and latitude order, which is what web maps
+draw. Every supported system is in [spatial functions](../spatial.md).
+
 ## What you learnt
 
 - Geometries are WKT literals reached with `geo:hasGeometry/geo:asWKT`.
@@ -445,6 +565,9 @@ Two places in the web UI draw geometries:
   functions.
 - `rail:intrinsicAt`, `rail:kmAt`, `rail:intrinsicAtKm`, `rail:locate` and `rail:geomBetweenKm`
   go between points and kilometres along a line, with a kilometre table.
+- A feature can keep a geometry per coordinate system: the surveyed original as
+  `geo:hasDefaultGeometry`, and copies made with `geof:transform` and marked
+  `prov:wasDerivedFrom`.
 
 Every function, with what it supports, is in [spatial functions](../spatial.md) and the
 [function matrix](../function-matrix.md).
