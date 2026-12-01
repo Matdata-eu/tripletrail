@@ -76,6 +76,10 @@ impl Inferred {
         if found {
             return false;
         }
+        #[allow(
+            clippy::expect_used,
+            reason = "rule inference stays far below 2^32 triples in memory"
+        )]
         let i = u32::try_from(self.triples.len()).expect("fewer than 2^32 inferred triples");
         match self.first.entry(h) {
             std::collections::hash_map::Entry::Occupied(_) => {

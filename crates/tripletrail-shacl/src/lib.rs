@@ -37,6 +37,7 @@
 //!
 //! [`compat`] compiles vehicle compatibility rules (a small vocabulary, [`compat::NS`]) with
 //! one vehicle's values into plain SHACL shapes.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 pub mod compat;
 mod delta;
