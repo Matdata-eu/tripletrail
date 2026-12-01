@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.3.3",
+    "date": "2026-12-01",
+    "new": [],
+    "improved": [],
+    "fixed": [
+      "Graph grants are tightened for queries with GRAPH patterns.",
+      "SHACL rules whose FILTER NOT EXISTS holds a BIND no longer make infer look stuck.",
+      "SHACL-SPARQL constraints that use $this only inside a nested group report their focus nodes.",
+      "A missing lift input inside an allowed directory is reported as missing.",
+      "CSV results quote an IRI that holds a comma."
+    ]
+  },
+  {
     "version": "0.3.2",
     "date": "2026-12-01",
     "new": [],

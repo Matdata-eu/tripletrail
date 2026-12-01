@@ -7,6 +7,15 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+## 0.3.3 - 2026-12-01
+
+Fixes found by running 0.3.x in production ETL pipelines: a SHACL rule that made `tripletrail infer` look stuck, SHACL-SPARQL constraints that use `$this` only in a nested group, a missing lift input reported as outside the allowed directories, and CSV results with IRIs holding a comma. Graph grants are tightened for queries with `GRAPH` patterns. Users of graph grants should upgrade.
+
+### Upgrading from 0.3.2
+
+- **Store format.** Unchanged: 0.3.3 opens 0.3.2 datasets as they are, and 0.3.2 opens datasets 0.3.3 wrote.
+- **Graph grants.** Users of graph grants (`sg:readGraph`) should upgrade.
+
 ### Fixed
 
 - A query with a `GRAPH` pattern from a caller limited to some graphs (`sg:readGraph`) is answered by the general evaluator, which reads `GRAPH` within the caller's named graphs.
