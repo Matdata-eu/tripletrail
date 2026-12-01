@@ -20,9 +20,25 @@ storage engine and query planner.
 
 ## Install
 
-Releases publish binaries for Linux, macOS and Windows and a Docker image,
-`ghcr.io/matdata-eu/tripletrail`. Until the first release, build it from source with
-[Rust](https://rustup.rs) 1.95 or later:
+Download a binary for Linux, macOS or Windows from the
+[releases page](https://github.com/Matdata-eu/tripletrail/releases): unpack it and put
+`tripletrail` on your `PATH`. Each release has `SHA256SUMS` and signatures to check it with; see
+[Install](docs/guide/01-install.md#from-a-release).
+
+Or run the published Docker image, `ghcr.io/matdata-eu/tripletrail` (tags `latest`, a minor
+version such as `0.3` and a release such as `0.3.1`):
+
+```sh
+docker run -p 7878:7878 -v tripletrail-data:/data \
+  -e TRIPLETRAIL_UPDATE_TOKEN=change-me -e TRIPLETRAIL_ADMIN_TOKEN=change-me-too \
+  ghcr.io/matdata-eu/tripletrail
+```
+
+The image listens on every interface, so it starts only when changes need a token (or with
+`--auth-config`, or `-e TRIPLETRAIL_OPEN=true` to try it open); see
+[Install](docs/guide/01-install.md).
+
+To build it from source instead, with [Rust](https://rustup.rs) 1.95 or later:
 
 ```sh
 git clone https://github.com/Matdata-eu/tripletrail
@@ -30,17 +46,7 @@ cd tripletrail
 cargo install --locked --path crates/tripletrail-server   # installs the `tripletrail` command
 ```
 
-or build the Docker image yourself:
-
-```sh
-docker build -t tripletrail .
-docker run -p 7878:7878 -v tripletrail-data:/data \
-  -e TRIPLETRAIL_UPDATE_TOKEN=change-me -e TRIPLETRAIL_ADMIN_TOKEN=change-me-too tripletrail
-```
-
-The image listens on every interface, so it starts only when changes need a token (or with
-`--auth-config`, or `-e TRIPLETRAIL_OPEN=true` to try it open); see
-[Install](docs/guide/01-install.md).
+In the checkout, `docker build -t tripletrail .` builds the image.
 
 For Python, `pip install ./python` builds the `tripletrail` package from a checkout (it needs
 Rust). It is not on PyPI yet: v0.1.0 came out before releases published it there, and
