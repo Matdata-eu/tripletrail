@@ -151,7 +151,9 @@ test("Query: a SELECT answers a table of results", async (t) => {
   // The query editor's own tour, on a first visit.
   const skip = page.getByRole("button", { name: "Skip" });
   await page.locator(".yasgui-runButton").waitFor();
-  if (await skip.count()) await skip.first().click();
+  // The tour opens a moment after the editor: wait for it a little, else the run button's
+  // click lands on its overlay.
+  await skip.first().waitFor({ state: "visible", timeout: 3000 }).then(() => skip.first().click(), () => {});
   await page.click(".yasgui-runButton");
   // The table may be drawn more than once (the editor can also run the linked query on
   // opening): wait until it holds the ten stations, then read it in one go.
