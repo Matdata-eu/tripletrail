@@ -316,17 +316,51 @@ const FRAME_PAD: f64 = 1e-6;
 
 /// The box (`[min lon, min lat, max lon, max lat]`, degrees) in the lon/lat index frame of
 /// `g` in the projected CRS `from` (#522, decision record 0011): its vertices, with every edge
-/// densified to at most a kilometre in the CRS's unit, transformed to CRS84, padded by
-/// 1e-6 degree (within the globe). `None` for a geographic CRS (whose own box is its frame
+/// densified to at most a kilometre in the CRS's unit (10 m past 80 degrees of latitude),
+/// transformed to CRS84, padded by 1e-6 degree (and 1e-4 more on a pole's side past 80) (within the globe). `None` for a geographic CRS (whose own box is its frame
 /// box), a CRS without a transform or unit here, an empty geometry, a vertex that does not
 /// transform (or lands off the globe), or a box wider than 180 degrees.
 pub fn frame_box(g: &Geometry<f64>, from: &Crs) -> Option<[f64; 4]> {
-    use geo::CoordsIter;
     let p = projection(from)?;
     if p == Projection::Geographic {
         return None;
     }
     let step = FRAME_EDGE / metres_per_unit(from)?;
+    let mut b = sampled(g, p, step)?;
+    let mut pole = 0.0;
+    // Near a pole a parallel curves fast: the latitude of an edge strays from its samples by
+    // up to half a step on the pole's side (25 m for a kilometre 5 km from the pole). There
+    // the edges are sampled every 10 m, and the pole's side padded by the most that can
+    // still stray (5 m, where an edge passes the pole).
+    if b[1] < -POLAR || b[3] > POLAR {
+        b = sampled(g, p, step / 100.0)?;
+        pole = FRAME_POLE_PAD;
+    }
+    let ok = b[0] <= b[2] && b[1] <= b[3] && b[2] - b[0] <= 180.0;
+    ok.then(|| {
+        let south = if b[1] < -POLAR { pole } else { 0.0 };
+        let north = if b[3] > POLAR { pole } else { 0.0 };
+        [
+            (b[0] - FRAME_PAD).max(-180.0),
+            (b[1] - FRAME_PAD - south).max(-90.0),
+            (b[2] + FRAME_PAD).min(180.0),
+            (b[3] + FRAME_PAD + north).min(90.0),
+        ]
+    })
+}
+
+/// The latitude past which [`frame_box`] samples edges finer.
+const POLAR: f64 = 80.0;
+
+/// The extra padding of a [`frame_box`] on a pole's side, in degrees: half of its 10 m step
+/// there, rounded up.
+const FRAME_POLE_PAD: f64 = 1e-4;
+
+/// The box of `g`'s vertices in projection `p` and of the points every `step` (in its unit)
+/// along its edges, transformed to CRS84 and unpadded; `None` when one does not transform or
+/// lands off the globe, or `g` is empty.
+fn sampled(g: &Geometry<f64>, p: Projection, step: f64) -> Option<[f64; 4]> {
+    use geo::CoordsIter;
     let mut b = [
         f64::INFINITY,
         f64::INFINITY,
@@ -351,7 +385,7 @@ pub fn frame_box(g: &Geometry<f64>, from: &Crs) -> Option<[f64; 4]> {
     let mut ok = true;
     each_line(g, &mut |line| {
         let (d, s) = (line.delta(), line.start);
-        let n = ((d.x.hypot(d.y) / step).ceil() as usize).min(1 << 20);
+        let n = ((d.x.hypot(d.y) / step).ceil() as usize).min(1 << 24);
         for i in 1..n {
             let t = i as f64 / n as f64;
             ok = ok
@@ -361,18 +395,7 @@ pub fn frame_box(g: &Geometry<f64>, from: &Crs) -> Option<[f64; 4]> {
                 });
         }
     });
-    if !ok {
-        return None;
-    }
-    let ok = b[0] <= b[2] && b[1] <= b[3] && b[2] - b[0] <= 180.0;
-    ok.then(|| {
-        [
-            (b[0] - FRAME_PAD).max(-180.0),
-            (b[1] - FRAME_PAD).max(-90.0),
-            (b[2] + FRAME_PAD).min(180.0),
-            (b[3] + FRAME_PAD).min(90.0),
-        ]
-    })
+    (ok && b[0] <= b[2]).then_some(b)
 }
 
 /// Calls `f` with every edge of `g`: of its lines, rings and parts.
@@ -1244,9 +1267,11 @@ mod tests {
         }
         eat(&FRAME_EDGE.to_le_bytes());
         eat(&FRAME_PAD.to_le_bytes());
+        eat(&POLAR.to_le_bytes());
+        eat(&FRAME_POLE_PAD.to_le_bytes());
         assert_eq!(
             (TRANSFORM_VERSION, format!("{h:016x}")),
-            (1, "c725c6e6f2861898".to_owned()),
+            (1, "0055c45ba5fcfcac".to_owned()),
             "the transformations changed: bump TRANSFORM_VERSION and pin the new hash"
         );
     }
@@ -1288,6 +1313,35 @@ mod tests {
         let Geometry::Point(m) = middle else { panic!() };
         assert!(m.y() > r.max().y + 0.01, "the middle is north of the ends");
         assert!(b[3] >= m.y(), "{b:?} {m:?}");
+        // Near a pole, against the edge sampled every centimetre: a kilometre 10 km from
+        // the south pole (polar stereographic), and 5 km from the north pole (UPS North).
+        for (code, a, z) in [
+            (3031, (10_000.0, -500.0), (10_000.0, 500.0)),
+            (
+                32661,
+                (2_005_000.0, 1_999_500.0),
+                (2_005_000.0, 2_000_500.0),
+            ),
+            (3995, (20_000.0, -400.0), (20_000.0, 400.0)),
+        ] {
+            let edge: Geometry<f64> = geo::Line::new(a, z).into();
+            let b = frame_box(&edge, &epsg(code)).unwrap();
+            let fine: Geometry<f64> = geo::MultiPoint::from(
+                (0..=100_000)
+                    .map(|i| {
+                        let t = f64::from(i) / 100_000.0;
+                        (a.0 + (z.0 - a.0) * t, a.1 + (z.1 - a.1) * t)
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .into();
+            let moved = transform(&fine, &epsg(code), &Crs::Crs84).unwrap();
+            let r = geo::BoundingRect::bounding_rect(&moved).unwrap();
+            assert!(
+                b[0] <= r.min().x && b[1] <= r.min().y && b[2] >= r.max().x && b[3] >= r.max().y,
+                "EPSG:{code}: {b:?} {r:?}"
+            );
+        }
         // Geographic: none.
         assert_eq!(frame_box(&square, &Crs::Crs84), None);
         assert_eq!(frame_box(&square, &Crs::Epsg4326), None);

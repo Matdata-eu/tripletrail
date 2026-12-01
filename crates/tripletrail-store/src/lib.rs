@@ -259,9 +259,6 @@ impl Inner {
         })
     }
 
-    /// The parsed geometry of a stored geometry literal, without keeping it: the one already
-    /// parsed if there is one, else decoded or parsed for this caller only. A join that reads
-    /// millions of polygons once each (#2) would otherwise keep them all in memory.
     /// See [`Snapshot::geometry_frame_box`].
     fn geometry_frame_box(&self, id: TermId) -> Option<[f32; 4]> {
         use geo::BoundingRect;
@@ -291,6 +288,9 @@ impl Inner {
         tripletrail_geo::frame_box(&g.geometry, &g.crs).map(geobin::outward)
     }
 
+    /// The parsed geometry of a stored geometry literal, without keeping it: the one already
+    /// parsed if there is one, else decoded or parsed for this caller only. A join that reads
+    /// millions of polygons once each (#2) would otherwise keep them all in memory.
     fn geometry_transient(&self, id: TermId) -> Option<Arc<Geom>> {
         if id.kind() != Kind::Geometry {
             return None;
@@ -4303,9 +4303,11 @@ impl Snapshot {
     /// the lon/lat index frame (#522, decision record 0011), as `f32` rounded outward: a lens
     /// for finding candidates, never an answer. For a projected geometry, the frame box the
     /// checkpoint saved (with this build's transform stamp), else computed from the geometry
-    /// ([`tripletrail_geo::frame_box`]); for a geographic one, its own box. `None` for an empty
-    /// geometry, one that is not valid, or one whose CRS has no transform to CRS84 here (or
-    /// that leaves the globe or spans more than 180 degrees).
+    /// ([`tripletrail_geo::frame_box`]); for a geographic one, its own box as it is, which is
+    /// not bounded like a projected one's (it may be wider than 180 degrees or reach off the
+    /// globe). `None` for an empty geometry, one that is not valid, or a projected one whose
+    /// CRS has no transform to CRS84 here (or that leaves the globe or spans more than 180
+    /// degrees).
     pub fn geometry_frame_box(&self, id: TermId) -> Option<[f32; 4]> {
         self.inner.geometry_frame_box(id)
     }

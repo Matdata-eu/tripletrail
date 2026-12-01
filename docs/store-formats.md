@@ -146,7 +146,8 @@ The files above hold two encodings, and these are fixed with the files that hold
   the box in the lon/lat index frame (CRS84) of every geometry in a projected CRS with a
   transform to CRS84 here (tags `4` to `99`, and tags `2` and `3` that transform), short ones
   too: four `f32` rounded outward, from the vertices with every edge densified to at most a
-  kilometre in the CRS's unit, padded by 1e-6 degree. A geometry whose transform fails at a
+  kilometre in the CRS's unit (10 m past 80 degrees of latitude, where a parallel curves fast),
+  padded by 1e-6 degree (and 1e-4 more on a pole's side past 80 degrees). A geometry whose transform fails at a
   vertex (or lands off the globe), or whose box is wider than 180 degrees, gets none. The
   file ends with the frame boxes after the CRS tags (their ordinals, padded, then their
   corners), and a trailer of six `u64`: count, records' length, boxes' count, highest CRS
