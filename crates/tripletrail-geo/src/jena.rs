@@ -170,6 +170,10 @@ fn lat_lon(t: &Term) -> Option<(f64, f64)> {
 }
 
 pub(crate) fn add_functions(table: &mut FunctionTable) {
+    #[allow(
+        clippy::panic,
+        reason = "names only functions registered before this one"
+    )]
     let get = |table: &FunctionTable, iri: &str| -> Func {
         Arc::clone(
             &table

@@ -256,3 +256,51 @@ fn folders_list_symbolic_links_as_themselves() {
     assert!(missing.contains("outside the directories"), "{missing}");
     assert!(existing.contains("outside the directories"), "{existing}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_missing_file_inside_the_allowed_directories_is_missing_not_outside() {
+    // The base is reached through a link, as a resolved path differs from the one given
+    // (#645): in/ is allowed, outside/ is not, and in/away.csv links out of it.
+    let root = tripletrail_testdir::tempdir("fx-missing");
+    let real = root.join("real");
+    std::fs::create_dir_all(real.join("in")).unwrap();
+    std::fs::create_dir_all(real.join("outside")).unwrap();
+    std::fs::write(real.join("outside/secret.csv"), "a\n1\n").unwrap();
+    std::fs::write(real.join("in/x.csv"), "a\n1\n").unwrap();
+    std::os::unix::fs::symlink(real.join("outside/secret.csv"), real.join("in/away.csv")).unwrap();
+    let base = root.join("link");
+    std::os::unix::fs::symlink(&real, &base).unwrap();
+    let config = || FxConfig {
+        fixed_limits: false,
+        databases: None,
+        base: base.clone(),
+        allowed: Some(vec![base.join("in")]),
+        remote: Default::default(),
+    };
+    let read = |location: &str| {
+        select_in(
+            config(),
+            &format!(
+                "SERVICE <x-sparql-anything:location={location},csv.headers=true> {{ ?r ?p ?v }}"
+            ),
+            "",
+        )
+    };
+    let found = read("in/x.csv").unwrap();
+    let missing = read("in/missing.csv").unwrap_err();
+    let missing_deeper = read("in/none/missing.csv").unwrap_err();
+    let missing_outside = read("outside/none.csv").unwrap_err();
+    let existing_outside = read("outside/secret.csv").unwrap_err();
+    let climbing = read("in/none/../../outside/none.csv").unwrap_err();
+    let away = read("in/away.csv").unwrap_err();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(found.contains(&"1".to_owned()), "{found:?}");
+    for e in [&missing, &missing_deeper] {
+        assert!(e.contains("cannot read"), "{e}");
+        assert!(!e.contains("outside the directories"), "{e}");
+    }
+    for e in [&missing_outside, &existing_outside, &climbing, &away] {
+        assert!(e.contains("outside the directories"), "{e}");
+    }
+}

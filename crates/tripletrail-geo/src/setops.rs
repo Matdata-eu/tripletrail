@@ -183,24 +183,30 @@ fn tidy_areas(
         }
     }
     m.0.retain(|p| p.exterior().0.len() >= 4);
-    if m.0.len() == 1 {
-        Geometry::Polygon(m.0.pop().expect("one polygon"))
+    if m.0.len() == 1
+        && let Some(one) = m.0.pop()
+    {
+        Geometry::Polygon(one)
     } else {
         Geometry::MultiPolygon(m)
     }
 }
 
 fn lines_geometry(mut lines: Vec<LineString<f64>>) -> Geometry<f64> {
-    if lines.len() == 1 {
-        Geometry::LineString(lines.pop().unwrap())
+    if lines.len() == 1
+        && let Some(one) = lines.pop()
+    {
+        Geometry::LineString(one)
     } else {
         Geometry::MultiLineString(MultiLineString(lines))
     }
 }
 
 fn points_geometry(mut points: Vec<Point<f64>>) -> Geometry<f64> {
-    if points.len() == 1 {
-        Geometry::Point(points.pop().unwrap())
+    if points.len() == 1
+        && let Some(one) = points.pop()
+    {
+        Geometry::Point(one)
     } else {
         Geometry::MultiPoint(MultiPoint(points))
     }

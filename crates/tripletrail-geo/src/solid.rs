@@ -103,23 +103,30 @@ impl Surface {
                 }
             }
             SurfaceKind::LineString | SurfaceKind::MultiLineString => {
-                let lines: Vec<LineString<f64>> = self.patches.iter().flatten().map(xy).collect();
-                if self.kind == SurfaceKind::LineString && lines.len() == 1 {
-                    Geometry::LineString(lines.into_iter().next().unwrap())
+                let mut lines: Vec<LineString<f64>> =
+                    self.patches.iter().flatten().map(xy).collect();
+                if self.kind == SurfaceKind::LineString
+                    && lines.len() == 1
+                    && let Some(one) = lines.pop()
+                {
+                    Geometry::LineString(one)
                 } else {
                     Geometry::MultiLineString(MultiLineString(lines))
                 }
             }
             SurfaceKind::Polygon | SurfaceKind::MultiPolygon => {
                 // Exactly the projected polygons, as for a polygon in the (x, y)-keyed model.
-                let polys: Vec<geo::Polygon<f64>> = self
+                let mut polys: Vec<geo::Polygon<f64>> = self
                     .patches
                     .iter()
                     .filter(|p| !p.is_empty())
                     .map(|p| geo::Polygon::new(xy(&p[0]), p[1..].iter().map(xy).collect()))
                     .collect();
-                if self.kind == SurfaceKind::Polygon && polys.len() == 1 {
-                    Geometry::Polygon(polys.into_iter().next().unwrap())
+                if self.kind == SurfaceKind::Polygon
+                    && polys.len() == 1
+                    && let Some(one) = polys.pop()
+                {
+                    Geometry::Polygon(one)
                 } else {
                     Geometry::MultiPolygon(MultiPolygon(polys))
                 }
@@ -147,7 +154,10 @@ impl Surface {
                 match polys.len() {
                     0 => Geometry::MultiPolygon(MultiPolygon(Vec::new())),
                     1 if self.kind == SurfaceKind::Triangle => {
-                        Geometry::Polygon(polys.into_iter().next().unwrap())
+                        polys.into_iter().next().map_or_else(
+                            || Geometry::MultiPolygon(MultiPolygon(Vec::new())),
+                            Geometry::Polygon,
+                        )
                     }
                     1 => Geometry::MultiPolygon(MultiPolygon(polys)),
                     _ => Geometry::MultiPolygon(geo::algorithm::unary_union(&polys)),

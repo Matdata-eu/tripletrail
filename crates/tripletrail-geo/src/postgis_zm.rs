@@ -1033,7 +1033,7 @@ fn irrelevant_for_view(g: &Geometry<f64>, r: Rect<f64>) -> Geometry<f64> {
         }
         let mut out = vec![pts[0]];
         for i in 1..n - 1 {
-            let s = side(pts[i]) & side(*out.last().unwrap()) & side(pts[i + 1]);
+            let s = side(pts[i]) & side(out.last().copied().unwrap_or(pts[0])) & side(pts[i + 1]);
             if s == 0 {
                 out.push(pts[i]);
             }
@@ -1154,10 +1154,12 @@ fn effective_areas(pts: &[Coord<f64>]) -> Vec<f64> {
         .collect();
     let mut floor = 0.0f64;
     for _ in 0..n - 2 {
-        let i = (1..n - 1)
+        let Some(i) = (1..n - 1)
             .filter(|&i| alive[i])
             .min_by(|&a, &b| current[a].total_cmp(&current[b]))
-            .unwrap();
+        else {
+            break;
+        };
         // An area never drops below that of a vertex removed before it.
         floor = floor.max(current[i]);
         area[i] = floor;

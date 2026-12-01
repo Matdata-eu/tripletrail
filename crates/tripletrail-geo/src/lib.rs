@@ -5,6 +5,8 @@
 //! literal is parsed once per process rather than once per function call; this stands in for
 //! the pre-parsed geometry store of the architecture until the own storage layer exists.
 
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 mod crs;
 mod csg;
 mod dggs;
