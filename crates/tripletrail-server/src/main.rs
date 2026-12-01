@@ -2815,7 +2815,6 @@ fn serve(args: ServeArgs) -> Result<()> {
         fx_cache_seconds,
         &fx_graphs,
     )?;
-    tripletrail::set_strict_crs(strict_crs);
     // `--cors` alone (or TRIPLETRAIL_CORS=true, as before origins could be listed) is every origin.
     let cors = cors.unwrap_or_default();
     let cors_all = cors
@@ -3061,6 +3060,7 @@ fn serve(args: ServeArgs) -> Result<()> {
             wal_archive,
             keep_logs,
             vector_graph_min,
+            strict_crs,
             sync_replicas,
             sync_timeout,
             functions: read_functions(&functions)?,

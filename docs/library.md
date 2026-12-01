@@ -50,6 +50,12 @@ as with the value written in the query, and the result cache keys on the values.
 instead, and `Engine::from_store` takes an Oxigraph `Store`, for example one on RocksDB.
 `engine.store()` is a `Dataset`, which wraps either store with the same methods.
 
+`engine.with_strict_crs(true)` gives the same engine (the same store) with `geof:` tests and
+distances between geometries in different CRSs an error, as before 0.4.0, instead of
+computed in the first geometry's CRS (see [spatial.md](spatial.md)). It is the engine's own
+setting: two engines in one process, one strict and one not, answer the same query each in
+its own way at the same time. `tripletrail serve --strict-crs` sets it on every dataset.
+
 The engine keeps the spatial index and routing graphs in step with its own writes (`load`,
 `load_into`, `load_quads`, `insert`, `remove`, `update`). When it knows which quads a write
 changed (`load_quads`, `insert` and `remove` on either store, `update` on the TripleTrail store), it

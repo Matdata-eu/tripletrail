@@ -97,12 +97,15 @@ pub fn chunks_sized<T: Send>(
             *done[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
         }
     };
-    // The helpers keep the caller's query memory limit (#189).
+    // The helpers keep the caller's query memory limit (#189) and CRS setting (#564).
     let ids = crate::bgp::query_ids();
+    let strict = tripletrail_geo::strict_crs();
     let work = &work;
     pool.in_place_scope(|scope| {
         for _ in 0..helpers.min(parts - 1) {
-            scope.spawn(move |_| crate::bgp::with_query_ids(ids, work));
+            scope.spawn(move |_| {
+                tripletrail_geo::with_strict_crs(strict, || crate::bgp::with_query_ids(ids, work))
+            });
         }
         work();
     });

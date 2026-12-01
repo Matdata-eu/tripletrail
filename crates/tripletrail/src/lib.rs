@@ -18,8 +18,6 @@ pub use direct::IdSolutions;
 #[doc(hidden)]
 pub use direct::with_answer_cells;
 pub use hints::{Hints, without_defines};
-/// Whether `geof:` tests and distances refuse geometries in different CRSs (#525).
-pub use tripletrail_geo::{set_strict_crs, strict_crs};
 pub mod bind_join;
 mod count;
 mod equality;
@@ -934,6 +932,8 @@ pub struct Engine {
     view_filters: Arc<Mutex<Vec<(ViewKey, ViewFilter, ViewFilter)>>>,
     /// User-defined functions (`sh:SPARQLFunction`, #235).
     udf: Arc<udf::Functions>,
+    /// `geof:` tests and distances refuse geometries in different CRSs ([`Engine::with_strict_crs`]).
+    strict_crs: bool,
     /// The dataset the sub-selects of the `st:` and window services read, for a caller who
     /// reads only some graphs (#203): the calling query's, narrowed to those graphs.
     service_dataset: Option<QueryDataset>,
@@ -1240,6 +1240,7 @@ impl Engine {
             view_shortcuts: Arc::new(AtomicU64::new(0)),
             view_filters: Arc::new(Mutex::new(Vec::new())),
             udf: Arc::default(),
+            strict_crs: false,
         }
     }
 
@@ -1363,14 +1364,34 @@ impl Engine {
         }
     }
 
-    /// Runs `f` with `hints` in force and the id joins limited to this engine's query memory
-    /// ([`Engine::with_query_memory`]), on this thread.
+    /// The same engine with `geof:` tests and distances between geometries in different
+    /// CRSs an error (`strict`), as the PostGIS-style `st:` functions always are and as
+    /// before 0.4.0, or computed in the first geometry's CRS (the default, #525). The
+    /// setting is this engine's (and its clones'): another engine in the process keeps its
+    /// own (#564). `tripletrail serve --strict-crs` sets it on every dataset.
+    pub fn with_strict_crs(&self, strict: bool) -> Self {
+        Self {
+            strict_crs: strict,
+            ..self.clone()
+        }
+    }
+
+    /// Whether this engine refuses geometries in different CRSs ([`Engine::with_strict_crs`]).
+    pub fn strict_crs(&self) -> bool {
+        self.strict_crs
+    }
+
+    /// Runs `f` with `hints` in force, the id joins limited to this engine's query memory
+    /// ([`Engine::with_query_memory`]) and its CRS setting ([`Engine::with_strict_crs`]), on
+    /// this thread.
     fn scope<R>(&self, hints: Hints, f: impl FnOnce() -> R) -> R {
         let memory = self
             .cancellation
             .as_ref()
             .map_or(0, CancellationToken::memory_limit);
-        hints::scope(hints, || tripletrail_store::with_join_memory(memory, f))
+        tripletrail_geo::with_strict_crs(self.strict_crs, || {
+            hints::scope(hints, || tripletrail_store::with_join_memory(memory, f))
+        })
     }
 
     /// The store the data lives in.
@@ -1706,6 +1727,7 @@ impl Engine {
     ) -> Result<(QueryResults<'static>, CacheStatus), Error> {
         let hints = Hints::parse(query).map_err(Error::Request)?;
         self.scope(hints, || self.query_hinted(query, options))
+            .map(|(r, status)| (self.in_crs_setting(r), status))
     }
 
     /// Parses `query` once, to run it many times with new values for its variables
@@ -1733,6 +1755,38 @@ impl Engine {
             self.query_parsed(prepared.query.clone(), options)
                 .map(|(r, _)| r)
         })
+        .map(|r| self.in_crs_setting(r))
+    }
+
+    /// `results`, read in this engine's CRS setting ([`Engine::with_strict_crs`]): solutions
+    /// and triples are evaluated as they are read, after [`Engine::scope`] has ended, so each
+    /// read is put back in the setting. The default setting needs nothing.
+    fn in_crs_setting(&self, results: QueryResults<'static>) -> QueryResults<'static> {
+        if !self.strict_crs {
+            return results;
+        }
+        match results {
+            QueryResults::Solutions(mut solutions) => {
+                let variables: Arc<[Variable]> = solutions.variables().into();
+                let attachment = solutions.attachment().cloned();
+                let read = QuerySolutionIter::new(
+                    variables,
+                    std::iter::from_fn(move || {
+                        tripletrail_geo::with_strict_crs(true, || solutions.next())
+                    }),
+                );
+                QueryResults::Solutions(match attachment {
+                    Some(a) => read.with_attachment(a),
+                    None => read,
+                })
+            }
+            QueryResults::Graph(mut triples) => {
+                QueryResults::Graph(oxigraph::sparql::QueryTripleIter::new(std::iter::from_fn(
+                    move || tripletrail_geo::with_strict_crs(true, || triples.next()),
+                )))
+            }
+            boolean => boolean,
+        }
     }
 
     fn query_hinted(
@@ -1849,11 +1903,12 @@ impl Engine {
         }
         let flag = |b: &AtomicBool| if b.load(Ordering::Relaxed) { '1' } else { '0' };
         let mut key = format!(
-            "{}{}{}{}\n{:?}\n{:?}\n",
+            "{}{}{}{}{}\n{:?}\n{:?}\n",
             flag(&self.spatial.enabled),
             flag(&self.spatial.costed),
             flag(&self.spatial.sweep),
             flag(&self.spatial.union_default_graph),
+            if self.strict_crs { '1' } else { '0' },
             options.dataset,
             options.base_iri,
         );
@@ -4756,23 +4811,27 @@ impl SpatialContext for Engine {
         // geometries it tests (#754). Empty and invalid geometries meet nothing.
         let threads = tripletrail_store::par::cores();
         let chunk = distinct.len().div_ceil(threads).max(4096);
+        // Helpers keep the query's CRS setting (#564).
+        let strict = tripletrail_geo::strict_crs();
         let geometries: Vec<_> = std::thread::scope(|scope| {
             let workers: Vec<_> = distinct
                 .chunks(chunk)
                 .map(|part| {
                     scope.spawn(move || {
-                        let mut out = Vec::with_capacity(part.len());
-                        for (i, &id) in part.iter().enumerate() {
-                            // Each box is a read of the geometry's record, which on a large
-                            // side that is not in memory takes minutes in all (#338).
-                            if i % 4096 == 0 && self.is_cancelled() {
-                                return None;
+                        tripletrail_geo::with_strict_crs(strict, || {
+                            let mut out = Vec::with_capacity(part.len());
+                            for (i, &id) in part.iter().enumerate() {
+                                // Each box is a read of the geometry's record, which on a large
+                                // side that is not in memory takes minutes in all (#338).
+                                if i % 4096 == 0 && self.is_cancelled() {
+                                    return None;
+                                }
+                                if let Some((crs, Some(bbox))) = store.geometry_bbox(id) {
+                                    out.push(tripletrail_spatial::SideGeometry { id, crs, bbox });
+                                }
                             }
-                            if let Some((crs, Some(bbox))) = store.geometry_bbox(id) {
-                                out.push(tripletrail_spatial::SideGeometry { id, crs, bbox });
-                            }
-                        }
-                        Some(out)
+                            Some(out)
+                        })
                     })
                 })
                 .collect();

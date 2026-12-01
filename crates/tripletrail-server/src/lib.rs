@@ -228,6 +228,9 @@ pub struct Options {
     /// How many vectors of one length `tt:nearest` compares one by one before it builds a
     /// graph of them and searches that, approximately (#236); 0 keeps every search exact.
     pub vector_graph_min: usize,
+    /// `geof:` tests and distances between geometries in different CRSs are an error on
+    /// every dataset (`--strict-crs`, [`tripletrail::Engine::with_strict_crs`]).
+    pub strict_crs: bool,
     /// How many read replicas must hold a write before it answers (#217): 0 (the default)
     /// answers once the write is on the leader's disk.
     pub sync_replicas: usize,
@@ -405,6 +408,7 @@ impl Default for Options {
             wal_archive: None,
             keep_logs: 1,
             vector_graph_min: tripletrail::vector::GRAPH_MIN,
+            strict_crs: false,
             sync_replicas: 0,
             sync_timeout: std::time::Duration::from_secs(10),
             functions: Default::default(),
@@ -557,6 +561,7 @@ impl State {
         {
             eprintln!("archiving the write-ahead log of {name}: {e}");
         }
+        let engine = engine.with_strict_crs(self.options.strict_crs);
         let engine = if self.options.functions.is_empty() {
             engine
         } else {
