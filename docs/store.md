@@ -805,6 +805,58 @@ At 2560M the peak is 1.13x the limit, at 256M 3.4x: there the fixed part above i
 Smaller blocks under a small limit took that part down further (769 MB with a 32nd of the
 limit a block), but cost 10 to 15% of the load time, so the blocks stay 64 MB.
 
+#### Where a bulk load spends its time (#730)
+
+A bulk load records the wall time of each of its steps and the process's peak memory
+(`VmHWM`) at the end of each, and the time a thread was busy with each part of a step.
+`tripletrail load` writes them as `load step` lines when a file is loaded, and
+`Store::load_steps()` gives them to code. The parts:
+
+| Part | What a thread does in it |
+|---|---|
+| `read/input` | reads the file's next 64 MB block (N-Triples and N-Quads; other formats read as they parse) |
+| `read/parse` | the rest of the parsing thread's time: it parses each block on every core and hashes each term's key (it waits for the parsing of the block's parts) |
+| `read/look up` | looks the keys of a block up in the dictionary's mapped files, on the lookup threads (only once the dictionary is past an eighth of `--memory-limit`) |
+| `read/add terms` | the one thread that numbers the terms: finds or adds each key in the dictionary's table |
+| `read/ids and sorted runs` | writes each triple's ids to the sorter; past half of `--memory-limit`, sorts each full chunk and writes it out as a run |
+| `read/dictionary to disk` | moves the dictionary's newest keys to mapped files, past an eighth of `--memory-limit` |
+| `sort` (no parts) | sorts every permutation in memory, one after another |
+| `sort/spog`, `sort/posg`... | past `--memory-limit`: merges the runs into SPOG, then sorts each other permutation from it, four at a time |
+| `write/dict-0.bin`, `write/spog.seg`... | writes one file of the checkpoint (each on its own thread), and syncs it |
+| `entail` | brings a kept RDFS entailment up to date |
+
+The peak memory is the process's resident set, which counts the pages of mapped store files
+too, so past `--memory-limit` it is above the limit.
+
+Synthetic data shaped like osm2rdf's OpenStreetMap output (a type, one to five tags from small
+vocabularies, a unique name on a fifth of the features, a geometry node with a unique WKT point
+or line of 2 to 40 points, a timestamp and a version: 170 bytes a triple), loaded from a local
+file with `tripletrail load`, 4 cores, 15 GB of memory, one run each (seconds; the parts are busy
+times):
+
+| | 12.5M | 25M | 50M | 25M, `--memory-limit 1G` | 50M, `--memory-limit 1G` |
+|---|---:|---:|---:|---:|---:|
+| load | 11.7 | 23.7 | 51.6 | 30.7 | 55.5 |
+| read | 6.9 | 13.7 | 31.2 | 16.2 | 31.1 |
+| read/parse | 5.7 | 11.1 | 25.7 | 13.7 | 26.1 |
+| read/add terms | 3.1 | 6.2 | 13.7 | 5.9 | 10.6 |
+| read/look up | 0 | 0 | 0 | 4.5 | 10.7 |
+| read/ids and sorted runs | 0.5 | 1.2 | 2.6 | 2.1 | 4.1 |
+| sort | 2.4 | 4.8 | 10.0 | 8.8 | 14.6 |
+| write | 2.4 | 5.3 | 10.4 | 5.7 | 9.9 |
+| write/dict.bin | 2.4 | 5.3 | 10.4 | 5.0 | 9.1 |
+| peak RSS | 1.8 GB | 3.6 GB | 7.0 GB | 3.1 GB | 5.4 GB |
+
+Up to 50M the load grows about linearly. Reading is 56 to 60% of it, mostly parsing on the 4
+cores, while the one thread that adds the terms is busy for 40 to 45% of the step. Writing is
+the dictionary's keys (`dict.bin`) alone, on one thread, while the other files take under
+3 s together. Past the memory limit, the lookups of keys already in mapped files grow faster than
+the data: 4.5 s at 25M, 10.7 s at 50M (#730).
+
+Loading from a pipe (`mkfifo`, `head -n` into it) took about 4.5 times as long, with the parsing
+thread waiting for its input: 25M triples in 103.6 s instead of 23.7 s, 83 s of it in
+`read/input`.
+
 ### Streaming bulk load on all of RINF
 
 All of RINF (61 files, 6.9 GB of N-Triples, 41,145,174 triples), TripleTrail store, 4 cores, one run

@@ -52,6 +52,53 @@ RDFS entailment). The triples are those read so far, duplicates included; they a
 each block of the file is taken in, so the count trails the bytes read a little. When the size
 of the input is not known (a pipe), the line gives only the gigabytes read.
 
+When the load ends, it writes where the time went: one line for each step, with the process's
+peak memory so far, and below each step its parts, with the time a thread was busy with each.
+Load the same file into a second dataset to see them:
+
+<!-- test: run -->
+```sh
+tripletrail load --location db --dataset steps network.ttl
+```
+
+<!-- test: output contains -->
+```text
+load step read:
+load step   read/parse:
+load step sort:
+load step write:
+load step   write/spog.seg:
+```
+
+On a bigger file the lines look like this (50M triples, `--memory-limit 1G`, 4 cores; some
+`write/` lines left out):
+
+```text
+loaded s50m.nt in 55.5 s
+load step read: 31.1 s, peak RSS 4.0 GB
+load step   read/look up: 10.7 s busy, peak RSS 4.0 GB
+load step   read/add terms: 10.6 s busy, peak RSS 4.0 GB
+load step   read/ids and sorted runs: 4.1 s busy, peak RSS 4.0 GB
+load step   read/dictionary to disk: 1.0 s busy, peak RSS 4.0 GB
+load step   read/input: 3.9 s busy, peak RSS 4.0 GB
+load step   read/parse: 26.1 s busy, peak RSS 4.0 GB
+load step sort: 14.6 s, peak RSS 5.4 GB
+load step   sort/spog: 4.1 s busy, peak RSS 4.0 GB
+load step   sort/posg: 9.0 s busy, peak RSS 5.4 GB
+load step   sort/ospg: 9.2 s busy, peak RSS 5.4 GB
+load step   sort/psog: 9.2 s busy, peak RSS 5.4 GB
+load step write: 9.9 s, peak RSS 5.4 GB
+load step   write/spog.seg: 0.4 s busy, peak RSS 5.4 GB
+load step   write/dict.idx: 2.5 s busy, peak RSS 5.4 GB
+load step   write/dict.bin: 9.1 s busy, peak RSS 5.4 GB
+```
+
+The parts of a step run side by side (parsing on every core while one thread adds the terms
+to the dictionary, the files of the checkpoint each on its own thread), so their times add up
+to more than the step's. The part that is busy for about as long as its step is the one that
+holds the step up. A step that raised the peak memory shows a larger peak than the step before
+it. [store.md](../store.md#where-a-bulk-load-spends-its-time-730) says what each part does.
+
 ## Add data while the server runs
 
 The Graph Store Protocol reads and writes whole files of triples at `/rail/data`. Save two more
