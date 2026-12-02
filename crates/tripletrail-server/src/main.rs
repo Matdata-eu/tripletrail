@@ -2173,6 +2173,12 @@ fn load_file_with(
         path.display(),
         started.elapsed().as_secs_f64()
     );
+    // Where the time went, step by step (#730).
+    if let tripletrail::store::Dataset::TripleTrail(s) = engine.store() {
+        for step in s.load_steps() {
+            eprintln!("load step {step}");
+        }
+    }
     Ok(())
 }
 
