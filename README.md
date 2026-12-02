@@ -48,10 +48,10 @@ cargo install --locked --path crates/tripletrail-server   # installs the `triple
 
 In the checkout, `docker build -t tripletrail .` builds the image.
 
-For Python, `pip install ./python` builds the `tripletrail` package from a checkout (it needs
-Rust). It is not on PyPI yet: v0.1.0 came out before releases published it there, and
-`pip install tripletrail` with ready-made wheels for Linux, macOS and Windows comes with a later
-release. See [python/README.md](python/README.md). The JavaScript client is on npm:
+For Python, `pip install tripletrail` installs the `tripletrail` package from PyPI, with
+ready-made wheels for Linux, macOS and Windows (Python 3.9 and later; `pip install
+"tripletrail[rdflib]"` adds the rdflib store plugin). `pip install ./python` builds it from a
+checkout instead (it needs Rust). See [python/README.md](python/README.md). The JavaScript client is on npm:
 `npm install @matdata/tripletrail-client`.
 
 ## Quick start

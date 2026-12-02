@@ -229,13 +229,18 @@ The GIL is released during updates, loads and `explain`.
 
 ## Install
 
-`pip install ./python`, from a checkout of the repository, builds and installs the package
-(Python 3.9 and later; it needs Rust), with on-disk stores and GeoParquet. The `rdflib` extra
-adds the rdflib store plugin: `pip install "./python[rdflib]"`.
+```sh
+pip install tripletrail
+```
 
-It is not on PyPI yet: v0.1.0 came out before releases published it there. A later release puts
-ready-made wheels on PyPI (Linux x86_64 and aarch64, macOS, Windows x86_64), and
-`pip install tripletrail` (or `pip install "tripletrail[rdflib]"`) then needs no Rust.
+installs the package from PyPI (Python 3.9 and later), with on-disk stores and GeoParquet. Its
+wheels are ready-made for Linux (x86_64, aarch64), macOS (Intel and Apple silicon) and Windows
+(x86_64), so it needs no Rust. The `rdflib` extra adds the rdflib store plugin:
+`pip install "tripletrail[rdflib]"`.
+
+On another platform, or to try a change, `pip install ./python` builds and installs the package
+from a checkout of the repository (it needs Rust), and `pip install "./python[rdflib]"` with the
+extra.
 
 ## Build
 

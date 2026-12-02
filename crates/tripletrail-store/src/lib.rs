@@ -32,6 +32,7 @@ mod restore;
 mod rows;
 mod segment;
 mod stats;
+mod steps;
 mod table;
 mod update;
 mod upgrade;
@@ -89,6 +90,7 @@ pub fn scan_log(bytes: &[u8], f: impl FnMut(LogEntry) -> bool) -> Result<u64, St
 pub use id::{DateTimeValue, Kind, Numeric, TermId};
 pub use ranks::StringRanks;
 pub use rows::{RowFilter, SharedHidden};
+pub use steps::LoadStep;
 pub use table::{is_table_column, register_table, table_scope};
 pub use update::{
     PrepareWhere, RowGuard, RowsOn, RunWhere, STORED_DEFAULT_GRAPH, UpdateError, WhereRead,
@@ -1448,10 +1450,12 @@ impl Store {
     fn entail_after_load(&self) -> Result<(), StoreError> {
         if let Some((into, regime)) = self.kept_entailment() {
             self.inner.load.set(LoadPhase::Entailing);
+            let started = std::time::Instant::now();
             self.transaction(|t| {
                 t.entail(into.as_ref(), regime);
                 Ok::<_, StoreError>(())
             })?;
+            self.inner.load.steps.since("entail", started);
         }
         Ok(())
     }
@@ -1501,6 +1505,13 @@ impl Store {
         self.inner.load.progress()
     }
 
+    /// The steps of the last bulk load, or of the one under way so far, in the order they
+    /// ended: wall time and peak memory of each step, and the busy time of the parts that
+    /// run side by side within one (#730). The command line's `load` prints them.
+    pub fn load_steps(&self) -> Vec<LoadStep> {
+        self.inner.load.steps.all()
+    }
+
     /// Loads an RDF document. N-Triples and N-Quads are read in blocks of 64 MB, each parsed on
     /// every core. The data is
     /// added in bulk: one rebuild of the indexes, not one write per quad, and on disk a new
@@ -1540,6 +1551,10 @@ impl Store {
         let format = parser.format();
         let threads = rayon::current_num_threads();
         let sorter = Sorter::new(writer.as_ref().map(|d| Arc::clone(&d.spill)));
+        let started = std::time::Instant::now();
+        // The time the parsing thread spends reading the input and waiting for the
+        // dictionary to take its batches; the rest of its time is parsing.
+        let (mut input, mut handing) = (steps::Busy::default(), steps::Busy::default());
         let ids = if matches!(format, RdfFormat::NTriples | RdfFormat::NQuads) && threads > 1 {
             // Read a block at a time, so the text and the parsed terms of only a few blocks
             // are in memory at once. The parts of a block are parsed on every core, each into
@@ -1554,13 +1569,16 @@ impl Store {
                     let size = PARSE_BLOCK.max(start * 2);
                     // A first piece, then, if there is more, room for the whole block at once.
                     let first = (64 << 10).min(size - start);
-                    (&mut reader).take(first as u64).read_to_end(&mut block)?;
-                    if block.len() == start + first {
-                        block.reserve_exact(size - block.len());
-                        (&mut reader)
-                            .take((size - block.len()) as u64)
-                            .read_to_end(&mut block)?;
-                    }
+                    input.time(|| -> std::io::Result<()> {
+                        (&mut reader).take(first as u64).read_to_end(&mut block)?;
+                        if block.len() == start + first {
+                            block.reserve_exact(size - block.len());
+                            (&mut reader)
+                                .take((size - block.len()) as u64)
+                                .read_to_end(&mut block)?;
+                        }
+                        Ok(())
+                    })?;
                     let done = block.len() < size;
                     // Parse up to the last line end; the rest starts the next block.
                     let end = if done {
@@ -1584,7 +1602,7 @@ impl Store {
                             Ok(batch.complete())
                         })
                         .collect::<Result<Vec<KeyBatch>, RdfParseError>>()?;
-                    if tx.send(batches).is_err() {
+                    if handing.time(|| tx.send(batches)).is_err() {
                         return Ok(());
                     }
                     if done {
@@ -1604,19 +1622,25 @@ impl Store {
                 for q in parser.for_reader(reader) {
                     batch.push(q?.as_ref(), scope, &mut key);
                     if (batch.terms.len() >= 4 * PARSE_BATCH || batch.bytes.len() >= PARSE_BLOCK)
-                        && tx
-                            .send(vec![std::mem::take(&mut batch).complete()])
+                        && handing
+                            .time(|| tx.send(vec![std::mem::take(&mut batch).complete()]))
                             .is_err()
                     {
                         return Ok(());
                     }
                 }
                 if !batch.terms.is_empty() {
-                    let _ = tx.send(vec![batch.complete()]);
+                    let _ = handing.time(|| tx.send(vec![batch.complete()]));
                 }
                 Ok(())
             })?
         };
+        let read = started.elapsed();
+        let steps = &self.inner.load.steps;
+        steps.record("read", read);
+        steps.record("read/input", input.0);
+        // Reading the input in the N-Triples path, and the parser's own reads otherwise.
+        steps.record("read/parse", read.saturating_sub(input.0 + handing.0));
         let added = self.bulk_finish(ids, &mut writer)?;
         drop(writer);
         self.entail_after_load()?;
@@ -1634,8 +1658,10 @@ impl Store {
         let (produced, ids) = std::thread::scope(|scope| {
             let worker = scope.spawn(move || {
                 let mut ordinals = Vec::new();
+                let [mut lookup, mut add, mut sort, mut spill] = [steps::Busy::default(); 4];
                 for batch in rx.into_iter().flatten() {
-                    let found = self.find_keys(&batch);
+                    let found = steps::Busy::time(&mut lookup, || self.find_keys(&batch));
+                    let started = std::time::Instant::now();
                     let mut dict = self.inner.dict_write();
                     // In the order the batch first has them, so the ordinals are those of
                     // adding the terms one by one.
@@ -1652,11 +1678,24 @@ impl Store {
                             TermId::new(kind, u64::from(ordinals[k as usize])).0
                         }
                     };
+                    add.0 += started.elapsed();
                     self.inner.load.add(batch.terms.len() as u64 / 4);
-                    for q in batch.terms.chunks_exact(4) {
-                        ids.push([id(&q[0]), id(&q[1]), id(&q[2]), id(&q[3])]);
-                    }
-                    map_dict_tail(&mut dict, ids.spill());
+                    steps::Busy::time(&mut sort, || {
+                        for q in batch.terms.chunks_exact(4) {
+                            ids.push([id(&q[0]), id(&q[1]), id(&q[2]), id(&q[3])]);
+                        }
+                    });
+                    steps::Busy::time(&mut spill, || map_dict_tail(&mut dict, ids.spill()));
+                }
+                let steps = &self.inner.load.steps;
+                let parts: [(&str, steps::Busy); 4] = [
+                    ("read/look up", lookup),
+                    ("read/add terms", add),
+                    ("read/ids and sorted runs", sort),
+                    ("read/dictionary to disk", spill),
+                ];
+                for (name, busy) in parts {
+                    steps.record(name, busy.0);
                 }
                 ids
             });
@@ -1756,12 +1795,14 @@ impl Store {
         let mut writer = self.lock_writer()?;
         let _load = self.inner.load.start();
         let mut sorter = Sorter::new(writer.as_ref().map(|d| Arc::clone(&d.spill)));
+        let started = std::time::Instant::now();
         let mut interner = Interner::new(self);
         for q in quads {
             sorter.push(interner.quad(q.as_ref()));
             self.inner.load.add(1);
         }
         drop(interner);
+        self.inner.load.steps.since("read", started);
         self.bulk_finish(sorter, &mut writer)?;
         drop(writer);
         self.entail_after_load()?;
@@ -1777,7 +1818,9 @@ impl Store {
         let mut writer = self.lock_writer()?;
         let _load = self.inner.load.start();
         let sorter = Sorter::new(writer.as_ref().map(|d| Arc::clone(&d.spill)));
+        let started = std::time::Instant::now();
         let ids = self.intern_batches(batches, sorter);
+        self.inner.load.steps.since("read", started);
         let added = self.bulk_finish(ids, &mut writer)?;
         drop(writer);
         self.entail_after_load()?;
@@ -1796,6 +1839,8 @@ impl Store {
     ) -> Result<usize, StoreError> {
         let added = sorter.len();
         self.inner.load.set(LoadPhase::Sorting);
+        let steps = Arc::clone(&self.inner.load.steps);
+        let sorting = std::time::Instant::now();
         // A load that goes into a checkpoint rather than the log waits for the check of a
         // large store's files (#436) before it changes anything, so that a load refused for
         // damage leaves the store as it was.
@@ -1809,14 +1854,11 @@ impl Store {
             let mut current = self.inner.quads.read_unpoisoned().clone();
             current.spill = writer.as_ref().map(|d| Arc::clone(&d.spill));
             current.compact();
-            let index = QuadIndex::from_sorter(sorter, Some(&current));
+            let index = QuadIndex::from_sorter(sorter, Some(&current), Some(&steps));
             drop(current);
             self.set_quads(index);
-            if let Some(disk) = writer.as_mut() {
-                self.inner.load.set(LoadPhase::Writing);
-                disk.mark_load()?;
-                self.checkpoint_with(disk, true)?;
-            }
+            steps.since("sort", sorting);
+            self.write_load(writer, &steps)?;
             return Ok(added);
         }
         let mut ids = sorter.into_vec();
@@ -1827,7 +1869,9 @@ impl Store {
             ids.retain(|q| !snapshot.quads.contains(q));
             drop(snapshot);
             let pending: Vec<([u64; 4], bool)> = ids.into_iter().map(|q| (q, true)).collect();
+            steps.since("sort", sorting);
             self.inner.load.set(LoadPhase::Writing);
+            let writing = std::time::Instant::now();
             if let Some(disk) = writer.as_mut()
                 && !pending.is_empty()
             {
@@ -1835,6 +1879,7 @@ impl Store {
                 disk.append(&pending, |q| decode_quad(&dict, q))?;
             }
             self.commit(&pending, true, writer)?;
+            steps.since("write", writing);
             return Ok(added);
         }
         let mut current = self.inner.quads.read_unpoisoned().clone();
@@ -1847,11 +1892,8 @@ impl Store {
             ids.retain(|q| !current.contains(q));
             current.merge_in(&ids);
             self.set_quads(current);
-            if let Some(disk) = writer.as_mut() {
-                self.inner.load.set(LoadPhase::Writing);
-                disk.mark_load()?;
-                self.checkpoint_with(disk, true)?;
-            }
+            steps.since("sort", sorting);
+            self.write_load(writer, &steps)?;
             self.merge_in_background(writer);
             return Ok(added);
         }
@@ -1860,12 +1902,28 @@ impl Store {
         }
         let index = QuadIndex::from_quads(ids);
         self.set_quads(index);
+        steps.since("sort", sorting);
+        self.write_load(writer, &steps)?;
+        Ok(added)
+    }
+
+    /// Writes the checkpoint of a bulk load, if the store is on disk, timing its files.
+    fn write_load(
+        &self,
+        writer: &mut Option<persist::Disk>,
+        steps: &Arc<steps::Steps>,
+    ) -> Result<(), StoreError> {
         if let Some(disk) = writer.as_mut() {
             self.inner.load.set(LoadPhase::Writing);
+            let writing = std::time::Instant::now();
             disk.mark_load()?;
-            self.checkpoint_with(disk, true)?;
+            disk.steps = Some(Arc::clone(steps));
+            let written = self.checkpoint_with(disk, true);
+            disk.steps = None;
+            written?;
+            steps.since("write", writing);
         }
-        Ok(added)
+        Ok(())
     }
 
     /// The parsed geometry of a geometry literal in the store, parsed on first use.
@@ -5416,6 +5474,71 @@ mod tests {
     }
 
     #[test]
+    fn a_bulk_load_records_each_step_once_with_its_time() {
+        let dir = tripletrail_testdir::tempdir("load-steps");
+        let store = Store::open(dir.path()).unwrap();
+        let mut nt = String::new();
+        for i in 0..2000 {
+            nt += &format!(
+                "<http://e/s{i}> <http://www.opengis.net/ont/geosparql#asWKT> \"POINT({i} 1)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> .\n"
+            );
+        }
+        store.bulk_load(RdfFormat::NTriples, nt.as_bytes()).unwrap();
+        let steps = store.load_steps();
+        let names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
+        let mut expected = vec!["read", "sort", "write"];
+        if rayon::current_num_threads() > 1 {
+            expected.extend([
+                "read/input",
+                "read/parse",
+                "read/look up",
+                "read/add terms",
+                "read/ids and sorted runs",
+                "read/dictionary to disk",
+            ]);
+        }
+        for name in expected.into_iter().chain(["write/spog.seg"]) {
+            assert_eq!(
+                names.iter().filter(|&&n| n == name).count(),
+                1,
+                "{name} in {names:?}"
+            );
+        }
+        // The steps in order, each followed by its parts.
+        let order: Vec<&str> = steps
+            .iter()
+            .filter(|s| !s.part())
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(order, ["read", "sort", "write"]);
+        let mut step = "";
+        for s in &steps {
+            match s.name.split_once('/') {
+                Some((of, _)) => assert_eq!(of, step, "{names:?}"),
+                None => step = &s.name,
+            }
+        }
+        assert!(steps.iter().all(|s| s.seconds >= 0.0 && s.seconds < 600.0));
+        #[cfg(target_os = "linux")]
+        assert!(steps.iter().all(|s| s.peak_rss.is_some()));
+        // The next load starts a new list.
+        store
+            .bulk_load(
+                RdfFormat::NTriples,
+                "<http://e/a> <http://e/p> <http://e/b> .\n".as_bytes(),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .load_steps()
+                .iter()
+                .filter(|s| s.name == "read")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn bulk_load_reads_in_blocks() {
         let mut nt = String::new();
         for i in 0..500 {
@@ -5593,6 +5716,8 @@ pub struct LoadProgress {
 struct LoadState {
     phase: std::sync::atomic::AtomicU8,
     quads: std::sync::atomic::AtomicU64,
+    /// The steps of the load under way, or of the last one (#730).
+    steps: Arc<steps::Steps>,
 }
 
 impl LoadState {
@@ -5600,6 +5725,7 @@ impl LoadState {
     /// too.
     fn start(&self) -> LoadGuard<'_> {
         self.quads.store(0, Relaxed);
+        self.steps.clear();
         self.phase.store(LoadPhase::Reading as u8, Relaxed);
         LoadGuard(self)
     }
