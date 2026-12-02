@@ -7,6 +7,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Fixed
+
+- The `all` tiles take a bare facet filter (`country=…`) on each collection that has the facet, as `/{ds}/tiles/features` and `/{ds}/tiles/facets` do, instead of drawing the tile unfiltered; `{collection}.{key}=…` still filters one collection (#733). A filtered tile is kept apart from the unfiltered one.
+
 ## 0.3.3 - 2026-12-01
 
 Fixes found by running 0.3.x in production ETL pipelines: a SHACL rule that made `tripletrail infer` look stuck, SHACL-SPARQL constraints that use `$this` only in a nested group, a missing lift input reported as outside the allowed directories, and CSV results with IRIs holding a comma. Graph grants are tightened for queries with `GRAPH` patterns. Users of graph grants should upgrade.
