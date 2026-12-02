@@ -1745,6 +1745,13 @@ fn wrong_parameters_of_the_built_in_services_are_bad_requests() {
              { [] pgr:function pgr:nope ; pgr:node ?n } }",
             "pgr:",
         ),
+        // A cost that is not a number (#741).
+        (
+            "PREFIX pgr: <http://w3id.org/tripletrail/pgr#> SELECT * { SERVICE <http://w3id.org/tripletrail/pgr> \
+             { [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid <urn:a> ; pgr:end_vid <urn:b> ; pgr:agg_cost ?c . \
+               { SELECT ?id ?source ?target ?cost { VALUES (?id ?source ?target ?cost) { (<urn:e> <urn:a> <urn:b> \"far\") } } } } }",
+            "?cost of edge <urn:e> is not a number (\"far\")",
+        ),
     ] {
         let r = ureq::get(&format!("{base}/ds/query"))
             .query("query", query)

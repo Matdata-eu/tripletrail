@@ -27,6 +27,31 @@ two stations, and its cost is its length:
 
 Data in another model only needs another edge query; the routing itself stays the same.
 
+A row whose `?cost` is unbound is left out. A `?cost` that is bound but is not a number is an
+error that names the edge, so a cost taken from the wrong property does not look like "no
+route". Here the cost is whether a section is electrified, `true` or `false`:
+
+<!-- test: run fails -->
+```sh
+tripletrail query --data network.ttl --format csv \
+  --query 'PREFIX ex: <https://example.org/rail#>
+           PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+           SELECT ?seq ?km WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
+             [] pgr:function pgr:pgr_dijkstra ; pgr:start_vid ex:OTN ; pgr:end_vid ex:LG ;
+                pgr:directed false ; pgr:seq ?seq ; pgr:agg_cost ?km .
+             { SELECT ?id ?source ?target ?cost WHERE {
+                 ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:electrified ?cost } } } }'
+```
+
+<!-- test: output contains -->
+```text
+is not a number
+```
+
+The full message names the edge and its value, such as `pgr: ?cost of edge
+<https://example.org/rail#S01> is not a number ("true"^^<http://www.w3.org/2001/XMLSchema#boolean>)`.
+Over HTTP the query answers 400 with that message.
+
 ## The shortest route
 
 The functions run inside `SERVICE <http://w3id.org/tripletrail/pgr>`. A blank node `[]` holds the
