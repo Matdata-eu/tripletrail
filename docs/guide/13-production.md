@@ -236,9 +236,10 @@ See [read replicas](../server.md#read-replicas).
 - `--timeout 120` stops queries and updates after 120 seconds (a request may ask for less).
 - `--max-rows 100000` caps the rows of one answer.
 - `--query-memory 2G` bounds the memory of one query. `queryMemory` in the limits file sets
-  a lower limit for one dataset, and a request may ask for less with `query-memory`. A query
-  whose joins, sorts and groups together would hold more fails with 503 instead of taking
-  the server's memory:
+  a lower limit for one dataset, and a request may ask for less with `query-memory`. A map
+  tile, facet count or OGC API page holds that limit for all of its queries together (1 GiB
+  without either). A query whose joins, sorts and groups together would hold more fails
+  with 503 instead of taking the server's memory:
 
 <!-- test: run -->
 ```sh

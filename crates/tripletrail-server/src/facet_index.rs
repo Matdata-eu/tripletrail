@@ -646,6 +646,7 @@ pub(crate) fn make(
     timeout: impl Fn() -> Option<Duration>,
     view: &View,
 ) -> Result<Index, HttpError> {
+    let _building = one_build(entry, &collection.id, &timeout)?;
     #[cfg(test)]
     {
         *MADE.lock().unwrap().entry(entry.id).or_default() += 1;
@@ -654,6 +655,13 @@ pub(crate) fn make(
             std::thread::sleep(slow);
         }
     }
+    // Under the server's query memory alone, not a request's (#771): the index is kept for
+    // every request of the view, and a request's share of memory would fail it on a large
+    // collection and have every request make it again.
+    let view = &View {
+        query_memory: None,
+        ..view.clone()
+    };
     // The pattern of its features (#448).
     let members = collection.members("?f");
     let mut features = Features::default();
@@ -723,9 +731,15 @@ pub(crate) fn update(
     timeout: impl Fn() -> Option<Duration>,
     view: &View,
 ) -> Result<Option<Index>, HttpError> {
+    // Under the server's query memory alone, as [`make`] (#771).
+    let view = &View {
+        query_memory: None,
+        ..view.clone()
+    };
     let tripletrail::store::Dataset::TripleTrail(store) = entry.engine.store() else {
         return Ok(None);
     };
+    let _building = one_build(entry, &collection.id, &timeout)?;
     if from.1 != now.1 || from.0 >= now.0 {
         return Ok(None);
     }
@@ -1516,6 +1530,77 @@ type Key = (u64, Option<u64>, DataVersion, String);
 /// The indexes made, for the data version they were made on.
 static INDEXES: LazyLock<Mutex<HashMap<Key, Arc<Index>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The slot of a dataset's facet index builds ([`make`], [`update`]): whether one runs, and
+/// the signal when it is done (#771), so that they run one at a time. A field of its
+/// [`crate::map_state::MapState`].
+#[derive(Default)]
+pub(crate) struct BuildSlot {
+    building: (Mutex<bool>, std::sync::Condvar),
+    /// Builds running now, and the most that ever ran at once, for the tests.
+    #[cfg(test)]
+    pub(crate) builds: (
+        std::sync::atomic::AtomicUsize,
+        std::sync::atomic::AtomicUsize,
+    ),
+}
+
+/// The one build of a dataset's facet indexes that runs (#771), given back when dropped.
+struct Building<'a>(&'a BuildSlot);
+
+impl Drop for Building<'_> {
+    fn drop(&mut self) {
+        // Before the slot is given back, so that the next build never counts this one.
+        #[cfg(test)]
+        self.0
+            .builds
+            .0
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let (busy, signal) = &self.0.building;
+        *busy.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        signal.notify_one();
+    }
+}
+
+/// Waits until no other build of `entry`'s facet indexes runs, at most until `timeout` gives
+/// no more time, and makes the build the caller's (#771). Each build reads every feature of
+/// its collection, so 30 tiles over 31 collections on a cold server made 31 at once and
+/// took gigabytes; one after the other, they take what the largest takes. `503` when the
+/// time runs out first: the build is made by a later request or the background.
+fn one_build<'a>(
+    entry: &'a Entry,
+    collection: &str,
+    timeout: &impl Fn() -> Option<Duration>,
+) -> Result<Building<'a>, HttpError> {
+    let slot = &entry.map.facet_builds;
+    let (busy, signal) = &slot.building;
+    let mut guard = busy.lock().unwrap_or_else(|e| e.into_inner());
+    while *guard {
+        let Some(left) = timeout() else {
+            return Err(HttpError(
+                503,
+                format!(
+                    "The facet index of {collection} waits for another of the dataset's: \
+                     ask again shortly"
+                ),
+            ));
+        };
+        // A short step, so that a deadline that `timeout` moves is seen.
+        let step = left.min(Duration::from_millis(200));
+        guard = signal
+            .wait_timeout(guard, step)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+    *guard = true;
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = slot.builds.0.fetch_add(1, SeqCst) + 1;
+        slot.builds.1.fetch_max(now, SeqCst);
+    }
+    Ok(Building(slot))
+}
 
 /// The index of `collection` for the data version `version`, if the warm-up made it.
 pub(crate) fn of(

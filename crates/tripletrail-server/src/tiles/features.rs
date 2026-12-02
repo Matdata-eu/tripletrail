@@ -141,6 +141,8 @@ pub(super) fn list(
     };
     let next = std::sync::atomic::AtomicUsize::new(0);
     let slots: Vec<Mutex<Option<Read>>> = chosen.iter().map(|_| Mutex::new(None)).collect();
+    // The request's query memory, shared by the collections read at once (#771).
+    let view = &view.share(chosen.len().clamp(1, PARALLEL));
     std::thread::scope(|scope| {
         for _ in 0..chosen.len().clamp(1, PARALLEL) {
             scope.spawn(|| {

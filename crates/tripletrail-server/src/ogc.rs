@@ -1027,7 +1027,7 @@ fn extents(
         }
     };
     if started {
-        let engine = entry.engine.clone();
+        let engine = view.engine(&entry.engine);
         let collections = Arc::clone(collections);
         let filling = Arc::clone(&extents);
         let view = view.clone();
@@ -1285,7 +1285,8 @@ fn readable(entry: &Entry, view: &View, collections: Vec<Collection>) -> Vec<Col
             );
             // When it cannot tell, the collection is left out.
             matches!(
-                entry.engine.query_with_options(&query, options()),
+                view.engine(&entry.engine)
+                    .query_with_options(&query, options()),
                 Ok(QueryResults::Boolean(true))
             )
         })
@@ -2189,7 +2190,7 @@ pub(crate) fn run(
         .stats
         .own_queries
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
+    let (engine, _deadline) = crate::with_deadline(&view.engine(&entry.engine), timeout);
     rows_of(&engine, query, view)
 }
 
@@ -2206,7 +2207,7 @@ pub(crate) fn each_row(
         .stats
         .own_queries
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
+    let (engine, _deadline) = crate::with_deadline(&view.engine(&entry.engine), timeout);
     let QueryResults::Solutions(rows) = query_in(&engine, query, view)? else {
         return Err(HttpError(500, "Expected solutions".to_owned()));
     };
@@ -2440,6 +2441,8 @@ fn items(
     let known = (!more && (offset == 0 || !order.is_empty())).then(|| offset + order.len());
     let stop = CancellationToken::new();
     let (send, receive) = std::sync::mpsc::channel();
+    // The request's query memory, shared by the count and the page (#771).
+    let view = &view.share(if known.is_none() { 2 } else { 1 });
     std::thread::scope(|scope| {
         if known.is_none() {
             let (pattern, collection, stop) = (&pattern, &*collection, stop.clone());
@@ -2642,7 +2645,11 @@ fn number_matched(
     let query = format!("SELECT (COUNT(DISTINCT ?f) AS ?n) WHERE {{ {pattern} }}");
     let rows = match stop {
         // The page's own timeout stops it too: the page waits for it no longer.
-        Some(stop) => rows_of(&entry.engine.with_cancellation_token(stop), &query, view),
+        Some(stop) => rows_of(
+            &view.engine(&entry.engine).with_cancellation_token(stop),
+            &query,
+            view,
+        ),
         None => run(entry, &query, timeout, view),
     }
     .ok()?;
@@ -2926,7 +2933,7 @@ fn feature(
 ) -> Result<Reply, HttpError> {
     let chosen = Chosen::of(params, collection)?;
     let query = format!("ASK {{ {} }}", collection.members(&iri.to_string()));
-    let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
+    let (engine, _deadline) = crate::with_deadline(&view.engine(&entry.engine), timeout);
     if !matches!(
         query_in(&engine, &query, view)?,
         QueryResults::Boolean(true)
