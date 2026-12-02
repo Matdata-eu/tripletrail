@@ -305,7 +305,7 @@ fn counts(
         }
     };
     if started {
-        let engine = entry.engine.clone();
+        let engine = view.engine(&entry.engine);
         let filling = Arc::clone(&counting);
         let view = view.clone();
         let queries: Vec<(NamedNode, String)> = sets

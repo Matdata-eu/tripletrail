@@ -11,6 +11,8 @@ pub(crate) struct MapState {
     id: u64,
     /// The caches of `tiles.rs`.
     pub(crate) tiles: crate::tiles::TileCaches,
+    /// The slot of the dataset's facet index builds, one at a time (#771).
+    pub(crate) facet_builds: crate::facet_index::BuildSlot,
 }
 
 impl MapState {
@@ -18,6 +20,7 @@ impl MapState {
         Self {
             id,
             tiles: crate::tiles::TileCaches::default(),
+            facet_builds: crate::facet_index::BuildSlot::default(),
         }
     }
 
