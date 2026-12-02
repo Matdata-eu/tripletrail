@@ -593,7 +593,7 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
         // Only the branch taken is computed, as in the evaluator.
         Expression::If(c, a, b) => {
             let (c, a, b) = (
-                crate::idvalue::condition(c, t, snapshot)?,
+                crate::idvalue::condition(c, t, snapshot, crate::idvalue::Ahead::None)?,
                 compile(a, t, snapshot)?,
                 compile(b, t, snapshot)?,
             );
@@ -636,7 +636,7 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
         // A row whose values the value kernels give up on (a comparison of two date-times
         // with and without a zone, of strings) is computed with the evaluator's own code.
         e if crate::idvalue::is_condition(e, &crate::direct::number_computable) => {
-            let c = crate::idvalue::condition(e, t, snapshot)?;
+            let c = crate::idvalue::condition(e, t, snapshot, crate::idvalue::Ahead::None)?;
             let other = evaluator_kernel(e, t, snapshot);
             Box::new(move |row| match c(row) {
                 Some(Some(b)) => Some(Ok(Literal::from(b).into())),
@@ -646,7 +646,7 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
         }
         // A number the value kernels compute, as the literal the evaluator writes.
         e if crate::direct::number_computable(e) => {
-            let k = crate::idvalue::compile_output(e, t, snapshot)?;
+            let k = crate::idvalue::compile_output(e, t, snapshot, crate::idvalue::Ahead::None)?;
             let other = evaluator_kernel(e, t, snapshot);
             Box::new(move |row| match k(row) {
                 Some(Ok((v, form))) => crate::idvalue::literal(v, form).map(|l| Ok(l.into())),
