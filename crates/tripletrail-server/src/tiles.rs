@@ -981,6 +981,8 @@ pub(crate) fn route(
         let next = std::sync::atomic::AtomicUsize::new(0);
         let slots: Vec<Mutex<Option<Result<serde_json::Value, HttpError>>>> =
             chosen.iter().map(|_| Mutex::new(None)).collect();
+        // The request's query memory, shared by the collections counted at once (#771).
+        let view = &view.share(chosen.len().clamp(1, PARALLEL));
         std::thread::scope(|scope| {
             for _ in 0..chosen.len().clamp(1, PARALLEL) {
                 scope.spawn(|| {
@@ -1334,13 +1336,28 @@ pub(crate) fn route(
         .iter()
         .map(|c| (c.id.clone(), encode_tile(&c.id, EXTENT, &[])))
         .collect();
+    // The features of a text filter, found once for the layers it filters (#771): it finds
+    // those the text index matches, which a layer's facet index then tests as its facets.
+    let mut searched: HashMap<&str, HashSet<Arc<str>>> = HashMap::new();
+    for c in &from_index {
+        if let Some(pattern) = filters.get(c.id.as_str()).and_then(|f| f.search.as_deref())
+            && !searched.contains_key(pattern)
+        {
+            let found = text_matches(entry, pattern, timeout, view)?;
+            searched.insert(pattern, found);
+        }
+    }
     for c in &from_index {
         let (index, positions) = &found[c.id.as_str()];
         let filter = filters.get(c.id.as_str());
-        if let Some(tile) = index_tile(c, index, positions, filter, z, x, y)? {
+        let among = filter
+            .and_then(|f| f.search.as_deref())
+            .and_then(|p| searched.get(p));
+        if let Some(tile) = index_tile(c, index, positions, filter, among, z, x, y)? {
             made.push((c.id.clone(), tile));
         }
     }
+    drop(searched);
     // A layer whose window test could not be made is read with its query.
     let (from_index, read): (Vec<&Collection>, Vec<&Collection>) = from_index
         .into_iter()
@@ -1785,6 +1802,9 @@ struct Filter {
     /// tile then tests without a query: None when one cannot be (a text facet, a range of
     /// dates, a filter of the scope: graph, area, other layers).
     tests: Option<Vec<Test>>,
+    /// With `tests`, the pattern over `?f` of a text filter (`q`), whose features a tile
+    /// finds once and tests in the facet index too (#771).
+    search: Option<String>,
 }
 
 impl Filter {
@@ -1914,7 +1934,13 @@ fn facet_filter(
     };
     let mut sparql = scope.sparql.clone();
     let mut computed = false;
-    let mut tests: Option<Vec<Test>> = scope.sparql.is_empty().then(Vec::new);
+    // Tests in the facet index when the scope has no filter, or only a text filter, whose
+    // features are found once and tested there too (#771).
+    let text_only = scope
+        .search
+        .as_ref()
+        .is_some_and(|(_, part)| scope.sparql == *part);
+    let mut tests: Option<Vec<Test>> = (scope.sparql.is_empty() || text_only).then(Vec::new);
     for (i, facet) in collection.facets.iter().enumerate() {
         if except == Some(facet.key.as_str()) {
             continue;
@@ -2105,6 +2131,10 @@ fn facet_filter(
     }
     out.sparql = sparql;
     out.computed = computed;
+    out.search = tests
+        .is_some()
+        .then(|| scope.search.as_ref().map(|(pattern, _)| pattern.clone()))
+        .flatten();
     out.tests = tests;
     if except.is_none() {
         let dotted = format!("color.{}", collection.id);
@@ -2348,6 +2378,10 @@ struct Scope {
     /// [facet index](crate::facet_index) finds the features it meets (#483), and the other
     /// filters are tested on those only.
     window: Option<(String, String)>,
+    /// The `q` text filter: the pattern over `?f` that finds the features with every word,
+    /// and its part of `sparql`. A tile tests it in the facet index on the features the
+    /// pattern finds (#771), rather than read the whole collection with its query.
+    search: Option<(String, String)>,
 }
 
 /// The parameters of [`scope_filter`], which a facet of the same key takes only as
@@ -2383,6 +2417,7 @@ fn scope_filter(
 ) -> Result<Scope, HttpError> {
     let mut out = Scope::default();
     let mut out_located = false;
+    let mut out_search = None;
     // Any filter besides `graph`.
     let mut other = false;
     let mut bbox_window = None;
@@ -2471,10 +2506,10 @@ fn scope_filter(
                 .map(|w| format!("?f <{SEARCH}> \"{w}\" ."))
                 .chain([format!("?f <{SEARCH}> \"{last}*\" .")])
                 .collect();
-            sparql.push_str(&format!(
-                " {{ SELECT DISTINCT ?f WHERE {{ {} }} }}",
-                searches.join(" ")
-            ));
+            let pattern = searches.join(" ");
+            let part = format!(" {{ SELECT DISTINCT ?f WHERE {{ {pattern} }} }}");
+            sparql.push_str(&part);
+            out_search = Some((pattern, part));
             sign(format!("q={}", words.join(" ")));
             other = true;
         }
@@ -2483,6 +2518,7 @@ fn scope_filter(
     out.located = out_located;
     out.graphs_only = !other;
     out.window = bbox_window;
+    out.search = out_search;
     Ok(out)
 }
 
@@ -2643,7 +2679,8 @@ fn search(
         for c in collections.iter().filter(|c| &c.class == class) {
             // Not of a collection that leaves it out for a more specific one (#448).
             if !c.excludes.is_empty() {
-                let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
+                let (engine, _deadline) =
+                    crate::with_deadline(&view.engine(&entry.engine), timeout);
                 let query = format!("ASK {{ {} }}", c.members(&f.to_string()));
                 if !matches!(
                     engine.query_with_options(&query, view.options()),
@@ -3293,6 +3330,9 @@ fn counted_facets(
             return Ok(answer);
         }
     }
+    // The request's query memory, shared by the queries below, of which up to [`PARALLEL`]
+    // facets and the features without a geometry run at once (#771).
+    let view = &view.share(PARALLEL + 1);
     let number = |t: &Option<Term>| match t {
         Some(Term::Literal(l)) => l.value().parse::<u64>().unwrap_or(0),
         _ => 0,
@@ -4484,6 +4524,8 @@ fn make_tiles(
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results: Mutex<Vec<Result<Layers, HttpError>>> = Mutex::new(Vec::new());
     let workers = groups.len().clamp(1, PARALLEL);
+    // The request's query memory, shared by the queries that run at once (#771).
+    let view = &view.share(workers);
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
@@ -4561,6 +4603,34 @@ fn too_many(id: &str, z: u32, x: u32, y: u32) -> HttpError {
     )
 }
 
+/// The most a request of the map or the OGC API may hold when neither the dataset nor the
+/// server sets a query memory (#771): 1 GiB, or a quarter of the dataset's `maxMemory` when
+/// that is less.
+const MAP_REQUEST_BYTES: u64 = 1 << 30;
+
+/// `view` for a request of the map or the OGC API (#771): the queries it runs may hold the
+/// dataset's `queryMemory` together, or the server's `--query-memory` when the dataset sets
+/// none, or, with neither, [`MAP_REQUEST_BYTES`]. A query's joins on ids and its evaluator
+/// each have its limit to themselves (#189), so each query gets half, and the queries a
+/// request runs at once share the rest ([`View::share`]): with the whole limit per query, a
+/// tile of 31 collections read on 4 threads held up to eight times it (about 9 GB with
+/// `--query-memory 1G`). Past it a query fails with 503 instead of taking the server's
+/// memory.
+pub(crate) fn map_view(state: &State, entry: &Entry, mut view: View) -> View {
+    let process = || tripletrail::store::memory_limit().map(|b| b as u64);
+    let fallback = || {
+        let quota = crate::limits::Limits::of(state, &entry.name).max_memory;
+        quota.map_or(MAP_REQUEST_BYTES, |q| (q / 4).min(MAP_REQUEST_BYTES))
+    };
+    let whole = view
+        .query_memory
+        .filter(|&b| b > 0)
+        .or_else(process)
+        .unwrap_or_else(fallback);
+    view.query_memory = Some((whole / 2).max(1));
+    view
+}
+
 /// The layers of collections that share a geometry path, from one query.
 #[allow(clippy::too_many_arguments)]
 fn group_tiles(
@@ -4623,15 +4693,42 @@ fn group_tiles(
     Ok(out)
 }
 
+/// The features a text filter's `pattern` (over `?f`, [`Scope::search`]) finds, each once,
+/// for a tile to test in its layers' facet indexes (#771): as many as the text index matches,
+/// where the tile's query read every feature of the collection (400,000 tracks for a
+/// zoomed-out tile took about 9 GB). The query runs under the request's query memory.
+fn text_matches(
+    entry: &Entry,
+    pattern: &str,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<HashSet<Arc<str>>, HttpError> {
+    let mut found: HashSet<Arc<str>> = HashSet::new();
+    crate::ogc::each_row(
+        entry,
+        &format!("SELECT DISTINCT ?f WHERE {{ {pattern} }}"),
+        timeout,
+        view,
+        |row| {
+            if let Some(Some(Term::NamedNode(f))) = row.first() {
+                found.insert(f.as_str().into());
+            }
+        },
+    )?;
+    Ok(found)
+}
+
 /// The layer of `collection` drawn from its facet index (#599): the features at `positions`
 /// (those whose boxes meet the tile's window) with the geometry each draws there, as
 /// [`group_tiles`] encodes the rows of its query. None when a geometry's window test cannot
 /// be made: the layer is then read with the query.
+#[allow(clippy::too_many_arguments)]
 fn index_tile(
     collection: &Collection,
     index: &crate::facet_index::Index,
     positions: &[u32],
     filter: Option<&Filter>,
+    among: Option<&HashSet<Arc<str>>>,
     z: u32,
     x: u32,
     y: u32,
@@ -4653,6 +4750,9 @@ fn index_tile(
         }
     }
     'features: for &i in positions {
+        if among.is_some_and(|m| !m.contains(index.iri(i))) {
+            continue;
+        }
         for test in tests {
             let values = index.values_at(test.key(), i).unwrap_or_default();
             if !test.passes(&values) {
@@ -5073,10 +5173,7 @@ fn class_sizes(
             })
             .collect();
         let query = format!("SELECT ?c ?d ?n WHERE {{ {} }}", parts.join(" UNION "));
-        let everything = View {
-            graphs: None,
-            rows: None,
-        };
+        let everything = View::default();
         let count = |t: &Option<Term>| match t {
             Some(Term::Literal(n)) => n.value().parse().unwrap_or(u64::MAX),
             _ => 0,
@@ -5679,7 +5776,7 @@ mod tests {
         let mut sec1_only = false;
         for &(z, x, y) in &tiles {
             let positions = index.near(&tile_rect(z, x, y), MAX_FEATURES).unwrap();
-            let drawn = index_tile(track, &index, &positions, None, z, x, y)
+            let drawn = index_tile(track, &index, &positions, None, None, z, x, y)
                 .unwrap()
                 .expect("a window test");
             let queried = group_tiles(&entry, &[track], None, "", None, &[], z, x, y, None, &view)
@@ -5714,13 +5811,27 @@ mod tests {
         // A limited caller has no index of its own: the query (leaks.rs checks its tiles).
         let limited = View {
             graphs: Some(Default::default()),
-            rows: None,
+            ..View::default()
         };
         assert!(crate::facet_index::of(&entry, &limited, version, "track").is_none());
     }
 
+    /// The queries a map request runs at once share its query memory (#771).
+    #[test]
+    fn the_queries_of_a_request_share_its_query_memory() {
+        let view = View {
+            query_memory: Some(1000),
+            ..View::default()
+        };
+        assert_eq!(view.share(1).query_memory, Some(1000));
+        assert_eq!(view.share(4).query_memory, Some(250));
+        assert_eq!(view.share(5000).query_memory, Some(1));
+        assert_eq!(View::default().share(4).query_memory, None);
+    }
+
     /// A filtered, coloured or `prop.` tile of a warmed dataset is drawn from the facet index
-    /// with no query (#600), with the bytes its query gave; a text filter keeps the query.
+    /// with no query (#600), with the bytes its query gave; a text facet keeps the query, and
+    /// a text filter (`q`) runs one query, its search, before the index draws it (#771).
     #[test]
     fn a_filtered_or_coloured_tile_is_drawn_from_the_index_with_no_query() {
         use std::sync::atomic::Ordering;
@@ -5738,9 +5849,10 @@ mod tests {
         // that is no number and one its datatype does not parse, and the same speed twice in two
         // forms.
         let tracks = [
-            "ex:gauge ex:standard , ex:broad ; ex:speed 80 , 120 ; ex:note \"Old line\"",
+            "ex:gauge ex:standard , ex:broad ; ex:speed 80 , 120 ; ex:note \"Old line\" ; \
+             <http://www.w3.org/2000/01/rdf-schema#label> \"Old line\"",
             "ex:gauge ex:standard ; ex:speed 160",
-            "ex:note \"new\"",
+            "ex:note \"new\" ; <http://www.w3.org/2000/01/rdf-schema#label> \"New line\"",
             "ex:gauge ex:standard ; ex:speed 95.5",
             "ex:gauge \"metre\" ; ex:speed 100",
             "ex:gauge ex:broad ; ex:speed \"fast\" , \"2e2\"^^<http://www.w3.org/2001/XMLSchema#integer>",
@@ -5808,6 +5920,12 @@ mod tests {
             "Track.gauge.missing=true",
             "Track.speed.missing=true&prop.Track=gauge",
             "Track.gauge=nothing",
+            // A text filter (#771): alone, with a facet, coloured, and matching nothing.
+            "q=old",
+            "q=LINE",
+            "q=ne&Track.speed.missing=true",
+            "q=old&color.Track=speed&prop.Track=gauge",
+            "q=nothing",
         ];
         let params_of = |q: &str| {
             crate::Params(
@@ -5836,10 +5954,20 @@ mod tests {
                 .unwrap();
                 let filter = facet_filter(track, &params, false, None, &scope).unwrap();
                 assert!(filter.answered_by(&index), "{q}");
+                assert_eq!(filter.search.is_some(), q.starts_with("q="), "{q}");
+                let among = filter
+                    .search
+                    .as_deref()
+                    .map(|p| text_matches(&entry, p, None, &view).unwrap());
+                if q == "q=old" {
+                    // t0's note, "Old line".
+                    assert_eq!(among.as_ref().map(HashSet::len), Some(1), "{q}");
+                }
                 let positions = index.near(&tile_rect(z, x, y), MAX_FEATURES).unwrap();
-                let from_index = index_tile(track, &index, &positions, Some(&filter), z, x, y)
-                    .unwrap()
-                    .unwrap();
+                let from_index =
+                    index_tile(track, &index, &positions, Some(&filter), among.as_ref(), z, x, y)
+                        .unwrap()
+                        .unwrap();
                 let color = filter.color.as_ref().map(|(p, r)| (p.as_str(), *r));
                 let props: Vec<(&str, &str, bool)> = filter
                     .props
@@ -5867,7 +5995,8 @@ mod tests {
             }
         }
         assert!(drawn_any > 10, "the tiles draw features");
-        // Over HTTP: no query for any of them, and a text filter keeps its query.
+        // Over HTTP: no query for any of them but a text filter's search, and a text facet
+        // keeps its query.
         let get = |path: &str| {
             let r = ureq::get(&format!("{base}/kg/tiles/{path}"))
                 .call()
@@ -5878,10 +6007,16 @@ mod tests {
         };
         let queries = || entry.stats.own_queries.load(Ordering::Relaxed);
         let before = queries();
-        for q in cases {
+        for q in cases.iter().filter(|q| !q.starts_with("q=")) {
             get(&format!("all/10/524/343.mvt?{q}"));
         }
         assert_eq!(queries(), before, "a filtered tile ran a query");
+        for q in cases.iter().filter(|q| q.starts_with("q=")) {
+            let before = queries();
+            get(&format!("all/10/524/343.mvt?{q}"));
+            assert_eq!(queries(), before + 1, "{q}: its search alone");
+        }
+        let before = queries();
         let text = "Track.note.text=old";
         let params = params_of(text);
         let scope = scope_filter(&entry, &view, track, &collections, None, &params, false).unwrap();

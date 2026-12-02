@@ -7,6 +7,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Fixed
+
+- A map request can no longer take several times the query memory limit, and a tile with a text filter is drawn from the facet index (#771). A tile with `q=` read every feature of its collections with its query to draw one zoomed-out tile; it now runs one search for the words and tests the features it finds in each collection's facet index, as a tile without a filter is drawn, with the search held to the request's query memory. On a store of eight infrastructure managers' RINF data (31 collections), a z5 tile of every collection with `q=` takes 33 to 49 ms and under 5 MB instead of 4.4 to 5.3 s and 460 to 660 MB, with the same bytes. And the queries the server runs itself for a request (map tiles, facets, `/tiles/features`, the OGC API, REST and search) now hold the dataset's `queryMemory`, as SPARQL requests did; a map or OGC API request's queries share one limit, `queryMemory`, else `--query-memory`, else 1 GiB (a quarter of `maxMemory` when that is less), half for each query's id joins and half for its evaluator, divided among the queries it runs at once. Before, each of up to four queries of a tile had the whole limit for each kind of join, so a tile could hold up to eight times `--query-memory` (a production map server with `1G` reached about 9 GB). Past its share a request answers `503`. The facet indexes are made under `--query-memory` alone, as before. See [vector tiles](docs/server.md#vector-tiles) and [query memory](docs/server.md#main-options).
+
 ## 0.3.3 - 2026-12-01
 
 Fixes found by running 0.3.x in production ETL pipelines: a SHACL rule that made `tripletrail infer` look stuck, SHACL-SPARQL constraints that use `$this` only in a nested group, a missing lift input reported as outside the allowed directories, and CSV results with IRIs holding a comma. Graph grants are tightened for queries with `GRAPH` patterns. Users of graph grants should upgrade.
