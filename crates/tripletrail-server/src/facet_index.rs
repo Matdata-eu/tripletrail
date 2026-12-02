@@ -1531,34 +1531,33 @@ type Key = (u64, Option<u64>, DataVersion, String);
 static INDEXES: LazyLock<Mutex<HashMap<Key, Arc<Index>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The datasets whose facet index build ([`make`], [`update`]) runs now, and the signal when
-/// one is done (#771): one at a time per dataset.
-static BUILDING: LazyLock<(Mutex<HashSet<u64>>, std::sync::Condvar)> =
-    LazyLock::new(|| (Mutex::new(HashSet::new()), std::sync::Condvar::new()));
-
-/// Builds running now, and the most that ever ran at once, by dataset, for the tests.
-#[cfg(test)]
-pub(crate) static BUILDS: LazyLock<Mutex<HashMap<u64, (usize, usize)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// The slot of a dataset's facet index builds ([`make`], [`update`]): whether one runs, and
+/// the signal when it is done (#771), so that they run one at a time. A field of its
+/// [`crate::map_state::MapState`].
+#[derive(Default)]
+pub(crate) struct BuildSlot {
+    building: (Mutex<bool>, std::sync::Condvar),
+    /// Builds running now, and the most that ever ran at once, for the tests.
+    #[cfg(test)]
+    pub(crate) builds: (
+        std::sync::atomic::AtomicUsize,
+        std::sync::atomic::AtomicUsize,
+    ),
+}
 
 /// The one build of a dataset's facet indexes that runs (#771), given back when dropped.
-struct Building(u64);
+struct Building<'a>(&'a BuildSlot);
 
-impl Drop for Building {
+impl Drop for Building<'_> {
     fn drop(&mut self) {
-        let (busy, signal) = &*BUILDING;
-        busy.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.0);
-        signal.notify_all();
+        let (busy, signal) = &self.0.building;
+        *busy.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        signal.notify_one();
         #[cfg(test)]
-        if let Some(b) = BUILDS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_mut(&self.0)
-        {
-            b.0 -= 1;
-        }
+        self.0
+            .builds
+            .0
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -1567,14 +1566,15 @@ impl Drop for Building {
 /// its collection, so 30 tiles over 31 collections on a cold server made 31 at once and
 /// took gigabytes; one after the other, they take what the largest takes. `503` when the
 /// time runs out first: the build is made by a later request or the background.
-fn one_build(
-    entry: &Entry,
+fn one_build<'a>(
+    entry: &'a Entry,
     collection: &str,
     timeout: &impl Fn() -> Option<Duration>,
-) -> Result<Building, HttpError> {
-    let (busy, signal) = &*BUILDING;
+) -> Result<Building<'a>, HttpError> {
+    let slot = &entry.map.facet_builds;
+    let (busy, signal) = &slot.building;
     let mut guard = busy.lock().unwrap_or_else(|e| e.into_inner());
-    while guard.contains(&entry.id) {
+    while *guard {
         let Some(left) = timeout() else {
             return Err(HttpError(
                 503,
@@ -1591,15 +1591,14 @@ fn one_build(
             .unwrap_or_else(|e| e.into_inner())
             .0;
     }
-    guard.insert(entry.id);
+    *guard = true;
     #[cfg(test)]
     {
-        let mut builds = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
-        let b = builds.entry(entry.id).or_default();
-        b.0 += 1;
-        b.1 = b.1.max(b.0);
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = slot.builds.0.fetch_add(1, SeqCst) + 1;
+        slot.builds.1.fetch_max(now, SeqCst);
     }
-    Ok(Building(entry.id))
+    Ok(Building(slot))
 }
 
 /// The index of `collection` for the data version `version`, if the warm-up made it.

@@ -5482,9 +5482,17 @@ mod tests {
         crate::facet_index::SLOW.lock().unwrap().remove(&entry.id);
         let made = crate::facet_index::MADE.lock().unwrap()[&entry.id];
         assert_eq!(made, 3, "builds of the indexes");
-        let builds = crate::facet_index::BUILDS.lock().unwrap()[&entry.id];
-        assert_eq!(builds.1, 1, "at once");
-        assert_eq!(builds.0, 0, "running");
+        let builds = &entry.map.facet_builds.builds;
+        assert_eq!(
+            builds.1.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "at once"
+        );
+        assert_eq!(
+            builds.0.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "running"
+        );
     }
 
     /// The kept measured facet answers count in the map's bytes (#627), and a measured answer
