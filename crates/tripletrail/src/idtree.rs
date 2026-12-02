@@ -4026,6 +4026,24 @@ fn in_scope(p: &GraphPattern) -> Vec<Variable> {
     vars
 }
 
+/// Whether `p` joins a small `VALUES` block with a `UNION` or a `FILTER`, which
+/// [`Eval::right`] looks up from the block's rows.
+fn seeds_a_union_or_filter(p: &GraphPattern) -> bool {
+    let mut seeded = Vec::new();
+    crate::rows::small_values(p, &mut seeded);
+    if seeded.is_empty() {
+        return false;
+    }
+    let mut parts = Vec::new();
+    joined_parts(p, &mut parts);
+    parts.iter().any(|part| {
+        matches!(
+            part,
+            GraphPattern::Union { .. } | GraphPattern::Filter { .. }
+        )
+    })
+}
+
 /// Triples that read a result table of the spatial rewrite are answered by the snapshot during
 /// evaluation, not from the quads.
 fn reads_a_table(patterns: &[spargebra::term::TriplePattern]) -> bool {
@@ -4063,6 +4081,11 @@ impl Eval<'_> {
                 )
             }
             G::Union { left, right } => self.rows(left)?.checked_add(self.rows(right)?),
+            // A `UNION` or a `FILTER` joined with a small `VALUES` block is looked up from the
+            // block's rows (`Self::right`, #746): counted on its own, it was counted per value
+            // over the whole store first (#770). Basic graph patterns are counted from the
+            // store's indexes either way, without their rows.
+            G::Join { .. } if seeds_a_union_or_filter(p) => None,
             // Two basic graph patterns are one to the store's joins.
             G::Join { left, right }
                 if !matches!((&**left, &**right), (G::Bgp { .. }, G::Bgp { .. })) =>
