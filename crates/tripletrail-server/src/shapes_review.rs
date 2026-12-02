@@ -747,10 +747,7 @@ fn effects(
     entry: &Entry,
     files: &[SetFile],
 ) -> Result<(Value, Graph, Graph), HttpError> {
-    let view = crate::View {
-        graphs: None,
-        rows: None,
-    };
+    let view = crate::View::default();
     let mut readers = serde_json::Map::new();
     let mut before_all = None;
     let mut after_all = None;

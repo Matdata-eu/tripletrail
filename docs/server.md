@@ -2562,6 +2562,16 @@ version.
   form body, never for more; `query-memory=0` (or any size under one byte) answers 400. Each
   query keeps the lower of the server's and its own limit. On 200 subjects, a three-way id
   join with a filter took 412 MB without a limit and 104 MB at `64MiB`, 4 times slower.
+  The queries the server runs itself for a request hold the dataset's `queryMemory` too:
+  those of the map (tiles, facets, `/tiles/features`), the OGC API, REST and search (#771).
+  A map or OGC API request has a limit for all of its queries together: `queryMemory`, else
+  `--query-memory`, else 1 GiB, or a quarter of the dataset's `maxMemory` when that is less.
+  Each of its queries gets half of it, for its id joins and its evaluator, shared by the
+  queries the request runs at once (up to 4 collections of a tile, up to 5 facets of a
+  collection). Before, each of them had the whole limit: a tile of 31 collections with a
+  text filter read on 4 threads, id joins and evaluator apart, could hold eight times
+  `--query-memory`. Past its share a query fails, and the request answers `503`. The facet
+  indexes of the map, kept for every request, are made under `--query-memory` alone.
 - **Lookup joins**: `--lookup-joins` (`TRIPLETRAIL_LOOKUP_JOINS`, on by default; `--lookup-joins
   false` turns it off, and `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off` are accepted; an
   empty variable counts as not set, and the other commands such as `infer` and `lift` read the
@@ -2613,6 +2623,7 @@ version.
   - `maxRows` and `maxUpload`: as `--max-rows` and `--max-upload`, for this dataset; `maxUpload` also takes a size such as `"64MiB"`.
   - `queryMemory`: the memory one query of this dataset may hold in its joins, as a size such
     as `"256MiB"` (see **Query memory** above). A request's `query-memory=` may ask for less.
+    A map or OGC API request's queries hold it together (#771).
   - `maxDisk` and `maxMemory`: quotas, in bytes or as a size such as `"10GB"` or `"512MiB"`
     (KB, MB, GB and TB are powers of 1000; KiB, MiB, GiB and TiB of 1024). `maxDisk` is the
     size of the dataset's directory (on-disk datasets); `maxMemory` is the heap held by its
@@ -4147,6 +4158,10 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   graphs (under a union default graph, or a caller's graphs; the filter is a `UNION` of `GRAPH <iri>` patterns, which the id executor answers, #437); `q=words`, the features with a
   literal in the [full-text index](full-text-search.md) that holds every word (up to 8, the
   last as a prefix; case and Latin accents aside), as `/{ds}/tiles/search` matches them. A
+  tile with `q`, alone or beside facet filters the index answers, runs one query, the search,
+  and tests the features it finds in the facet index (#771): the search's matches are held
+  under the tile builds' budget (below), and the collection is not read whole. A zoomed-out
+  tile with `q` read every feature of the collection with its query before. A
   bad box or graph IRI is `400`. A facet named `bbox`, `graph` or `q` is no longer filtered by
   that bare name: use `{collection}.{key}`. The facet counts of one named graph that the
   warm-up made (above) are kept until the next write, as the unfiltered ones are, and after a
