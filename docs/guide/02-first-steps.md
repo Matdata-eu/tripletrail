@@ -50,7 +50,7 @@ last ones go into a **More** menu at the end of the row; when you are on one of 
 menu's button carries its name.
 
 - **Datasets** lists `ds` with its number of triples.
-- **Query** is where you write SPARQL. Results show as a table, and the **Map** tab of the
+- **Query** is where you write SPARQL. Results show as a table, and the **Geo** tab of the
   results draws the geometries they hold.
 - **Map** shows the whole dataset on OpenStreetMap: a layer for the stations and one for the
   sections. Click a station to read everything known about it.

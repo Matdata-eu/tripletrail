@@ -437,7 +437,7 @@ are in [linear referencing](../spatial.md#linear-referencing).
 
 Two places in the web UI draw geometries:
 
-- On the **Query** page, a query that returns WKT literals has a **Map** tab in its results.
+- On the **Query** page, a query that returns WKT literals has a **Geo** tab in its results.
   Run the distance query above with `?wkt` added to the `SELECT`.
 - The **Map** page (<http://localhost:7878/$/ui/map/ds>) shows the whole dataset: a layer per
   class with a geometry, filters for their values, and a panel describing what you click.
