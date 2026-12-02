@@ -99,21 +99,12 @@ pub(crate) fn join_until(
             }
         }
     };
-    let mut parts: Vec<(usize, Vec<(usize, usize)>)> = if threads == 1 || stripes == 1 {
-        work()
-    } else {
-        // Helpers keep the query's CRS setting (#564).
-        let strict = tripletrail_geo::strict_crs();
-        std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..threads.min(stripes))
-                .map(|_| scope.spawn(|| tripletrail_geo::with_strict_crs(strict, work)))
-                .collect();
-            workers
-                .into_iter()
-                .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-                .collect()
-        })
-    };
+    // On the query pool (#728), which keeps the query's CRS setting (#564).
+    let mut parts: Vec<(usize, Vec<(usize, usize)>)> =
+        tripletrail_store::par::workers(threads.min(stripes), work)
+            .into_iter()
+            .flatten()
+            .collect();
     if over.load(Ordering::Relaxed) {
         return None;
     }
@@ -122,8 +113,8 @@ pub(crate) fn join_until(
     Some(parts.into_iter().flat_map(|(_, p)| p).collect())
 }
 
-/// `f` of each item, computed in chunks of at least `min_chunk` items on `threads` threads
-/// (a smaller `min_chunk` for costlier `f`).
+/// `f` of each item, computed in chunks of at least `min_chunk` items on the query pool
+/// (#728), as many chunks as `threads` keeps busy (a smaller `min_chunk` for costlier `f`).
 pub(crate) fn par_map<T: Sync, U: Send>(
     items: &[T],
     threads: usize,
@@ -134,28 +125,10 @@ pub(crate) fn par_map<T: Sync, U: Send>(
         .len()
         .div_ceil(threads.max(1) * 4)
         .max(min_chunk.max(1));
-    if items.len() <= chunk {
+    if threads <= 1 || items.len() <= chunk {
         return items.iter().map(f).collect();
     }
-    let f = &f;
-    // Helpers keep the query's CRS setting (#564).
-    let strict = tripletrail_geo::strict_crs();
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = items
-            .chunks(chunk)
-            .map(|part| {
-                scope.spawn(move || {
-                    tripletrail_geo::with_strict_crs(strict, || {
-                        part.iter().map(f).collect::<Vec<U>>()
-                    })
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
-    })
+    tripletrail_store::par::map(items, 0, chunk, f)
 }
 
 /// Interior stripe boundaries: `minx` quantiles of both inputs, without repeats. Stripe `s`

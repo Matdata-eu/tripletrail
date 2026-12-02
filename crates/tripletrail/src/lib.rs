@@ -5121,53 +5121,42 @@ impl SpatialContext for Engine {
             .collect();
         distinct.sort_unstable_by_key(|id| id.0);
         distinct.dedup();
-        // Bounding boxes only, read from the saved records on every core; the join parses the
-        // geometries it tests (#754). Empty and invalid geometries meet nothing.
-        let threads = tripletrail_store::par::cores();
-        let chunk = distinct.len().div_ceil(threads).max(4096);
-        // Helpers keep the query's CRS setting (#564).
+        // Bounding boxes only, read from the saved records on the query pool (#728) in parts
+        // of at least 4096; the join parses the geometries it tests (#754). Empty and invalid
+        // geometries meet nothing.
         let strict = tripletrail_geo::strict_crs();
-        let geometries: Vec<_> = std::thread::scope(|scope| {
-            let workers: Vec<_> = distinct
-                .chunks(chunk)
-                .map(|part| {
-                    scope.spawn(move || {
-                        tripletrail_geo::with_strict_crs(strict, || {
-                            let mut out = Vec::with_capacity(part.len());
-                            for (i, &id) in part.iter().enumerate() {
-                                // Each box is a read of the geometry's record, which on a large
-                                // side that is not in memory takes minutes in all (#338).
-                                if i % 4096 == 0 && self.is_cancelled() {
-                                    return None;
-                                }
-                                if let Some((crs, Some(bbox))) = store.geometry_bbox(id) {
-                                    // A projected one's box in the lon/lat frame, as saved,
-                                    // for a join across CRSs (#669).
-                                    let frame = (!strict && !crs.is_geographic())
-                                        .then(|| store.geometry_saved_frame_box(id))
-                                        .flatten()
-                                        .map(|b| b.map(f64::from));
-                                    out.push(tripletrail_spatial::SideGeometry {
-                                        id,
-                                        crs,
-                                        bbox,
-                                        frame,
-                                    });
-                                }
-                            }
-                            Some(out)
-                        })
-                    })
-                })
-                .collect();
-            workers
-                .into_iter()
-                .map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-                .collect::<Option<Vec<_>>>()
-        })?
-        .into_iter()
-        .flatten()
-        .collect();
+        let geometries: Vec<_> =
+            tripletrail_store::par::chunks_sized(distinct.len(), 8192, 4096, |range| {
+                let part = &distinct[range];
+                let mut out = Vec::with_capacity(part.len());
+                for (i, &id) in part.iter().enumerate() {
+                    // Each box is a read of the geometry's record, which on a large
+                    // side that is not in memory takes minutes in all (#338).
+                    if i % 4096 == 0 && self.is_cancelled() {
+                        return None;
+                    }
+                    if let Some((crs, Some(bbox))) = store.geometry_bbox(id) {
+                        // A projected one's box in the lon/lat frame, as saved,
+                        // for a join across CRSs (#669).
+                        let frame = (!strict && !crs.is_geographic())
+                            .then(|| store.geometry_saved_frame_box(id))
+                            .flatten()
+                            .map(|b| b.map(f64::from));
+                        out.push(tripletrail_spatial::SideGeometry {
+                            id,
+                            crs,
+                            bbox,
+                            frame,
+                        });
+                    }
+                }
+                Some(out)
+            })
+            .into_iter()
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect();
         let parse = snapshot.clone();
         let read = snapshot.clone();
         Some(tripletrail_spatial::IdSide {
