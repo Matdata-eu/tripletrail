@@ -7,6 +7,11 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Fixed
+
+- An OGC API items page that isn't cached answers in milliseconds on a store with a geometry path through a parent, as the RINF pack's `(era:isPartOf|^era:hasPart)/geo:hasGeometry/geo:asWKT` (#732); it took seconds whatever its size or box. Two fixed costs made it. The planner sized a property path from fixed guesses (1,000 rows for `^:hasPart` from a bound end), so the page started from the path over every geometry of the store and checked the class last; a path's steps are now sized from the data, as triple patterns are, and the page starts from the class. And the page's geometries were found for every feature of the store with each way after the first (its `FILTER NOT EXISTS`), then joined with the page; the page's features are now given beside each way. On a synthetic store of 100 named graphs with a union default graph (516,000 geometries, 16,000 tunnels), `limit=10` pages take 2 to 7 ms instead of 0.8 to 1.5 s, and pages with a city's or a region's `bbox` 1 to 33 ms. Answers are unchanged.
+- The `all` tiles take a bare facet filter (`country=…`) on each collection that has the facet, as `/{ds}/tiles/features` and `/{ds}/tiles/facets` do, instead of drawing the tile unfiltered; `{collection}.{key}=…` still filters one collection (#733). A filtered tile is kept apart from the unfiltered one.
+
 ## 0.3.3 - 2026-12-01
 
 Fixes found by running 0.3.x in production ETL pipelines: a SHACL rule that made `tripletrail infer` look stuck, SHACL-SPARQL constraints that use `$this` only in a nested group, a missing lift input reported as outside the allowed directories, and CSV results with IRIs holding a comma. Graph grants are tightened for queries with `GRAPH` patterns. Users of graph grants should upgrade.
