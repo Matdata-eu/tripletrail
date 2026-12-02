@@ -1238,19 +1238,43 @@ impl Eval<'_> {
         // Half the lookups the closure from the starts may take each way, so that pairs too
         // far apart both ways cost what that closure's search did before giving up.
         let budget = self.edge_estimate(steps) / LEVEL_COST / 2.0;
+        // Starts too many for that from the first level (a join that binds both ends in
+        // many rows): the closure from them, as before.
+        let starts = if backwards {
+            distinct(|p| p.1)
+        } else {
+            distinct(|p| p.0)
+        };
+        if starts as f64 > budget {
+            return None;
+        }
+        // A constant start matches itself for `*`, a node of the graph or not.
+        let constant = from.is_ok();
         let flip = |p: &[(TermId, TermId)]| {
             let mut v: Vec<(TermId, TermId)> = p.iter().map(|&(a, b)| (b, a)).collect();
             v.sort_unstable();
             v
         };
-        let (mut found, rest) =
-            self.closure_to_ends(steps, forward != backwards, zero, &searched, budget)?;
+        let (mut found, rest) = self.closure_to_ends(
+            steps,
+            forward != backwards,
+            zero,
+            constant,
+            &searched,
+            budget,
+        )?;
         // The pairs a search from their start could not settle within the budget (a start
         // whose closure is large, and an end it may never reach): searched again from their
         // ends, which settles an end with a small closure the other way.
         if !rest.is_empty() {
-            let (other, rest) =
-                self.closure_to_ends(steps, forward == backwards, zero, &flip(&rest), budget)?;
+            let (other, rest) = self.closure_to_ends(
+                steps,
+                forward == backwards,
+                zero,
+                constant,
+                &flip(&rest),
+                budget,
+            )?;
             found.extend(flip(&other));
             // Too far apart both ways: the closure from their starts, over all the edges read
             // once, as a closure from that many starts is searched.
@@ -1307,6 +1331,7 @@ impl Eval<'_> {
         steps: &Steps<'_>,
         forward: bool,
         zero: bool,
+        constant: bool,
         pairs: &[(TermId, TermId)],
         budget: f64,
     ) -> Option<(Vec<(TermId, TermId)>, Vec<(TermId, TermId)>)> {
@@ -1331,10 +1356,11 @@ impl Eval<'_> {
             }
         };
         if zero {
-            // A start reaches itself, if it is a node of the graph read (as the evaluator
-            // matches a value another pattern gives).
+            // A start reaches itself: a constant always, a value another pattern gives if it
+            // is a node of the graph read (as the evaluator matches them).
             let is_node = |id: TermId| {
-                self.snapshot.estimate_ids(Some(id), None, None, self.graph) > 0
+                constant
+                    || self.snapshot.estimate_ids(Some(id), None, None, self.graph) > 0
                     || self.snapshot.estimate_ids(None, None, Some(id), self.graph) > 0
             };
             let starts: Vec<TermId> = ends.keys().copied().collect();

@@ -17,6 +17,8 @@ fn data() -> String {
     ttl.push_str("ex:c1 ex:next ex:c2 . ex:c2 ex:next ex:c3 . ex:c3 ex:next ex:c1 .\n");
     ttl.push_str("ex:self ex:next ex:self .\n");
     ttl.push_str("ex:alone ex:side ex:s0 .\n");
+    // A term the store knows only as a predicate.
+    ttl.push_str("ex:alone ex:tag ex:s0 .\n");
     ttl.push_str("GRAPH ex:g { ex:n3 ex:next ex:elsewhere . }\n");
     ttl
 }
@@ -100,6 +102,16 @@ fn both_ends_bound_give_the_evaluators_rows() {
         ),
         ("VALUES ?o { ex:n12 ex:n0 } ex:n3 ex:next+ ?o", true),
         ("VALUES ?o { ex:n3 ex:n0 } ex:n3 ex:next* ?o", true),
+        // A constant matches itself for `*`, though no node of the graph.
+        ("VALUES ?o { ex:tag } ex:tag ex:next* ?o", true),
+        ("VALUES ?o { ex:tag ex:n0 } ex:tag ex:next+ ?o", false),
+        ("VALUES ?s { ex:tag } ?s ex:next* ex:tag", true),
+        ("VALUES (?s ?o) { (ex:tag ex:tag) } ?s ex:next* ?o", false),
+        // Many rows: as before.
+        (
+            "?s ex:side ?x . ?s ex:next/ex:next ?o . ?s ex:next+ ?o",
+            true,
+        ),
         // A named graph's edges.
         (
             "GRAPH ex:g { VALUES (?s ?o) { (ex:n3 ex:elsewhere) } ?s ex:next+ ?o }",
@@ -157,4 +169,5 @@ fn both_ends_bound_on_a_long_chain_are_timed() {
     );
     time("SELECT * { VALUES (?s ?o) {(ex:n5 ex:n0)} ?s ex:next+ ?o }");
     time("SELECT * { VALUES (?s ?o) {(ex:n0 ex:n5000)} ?s ex:next+ ?o }");
+    time("SELECT * { ?s ex:side ?x . ?s ex:next/ex:next ?o . ?s ex:next+ ?o }");
 }
