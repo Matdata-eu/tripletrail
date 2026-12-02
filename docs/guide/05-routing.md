@@ -212,7 +212,7 @@ km,sections,geometry
 93,https://example.org/rail#S10 https://example.org/rail#S11,"LINESTRING(4.5694 50.6735,4.8622 50.4687,5.5667 50.6245)"
 ```
 
-Run it on the **Query** page and open the **Map** tab of the results to see it.
+Run it on the **Query** page and open the **Geo** tab of the results to see it.
 
 ## Hops over any links
 
