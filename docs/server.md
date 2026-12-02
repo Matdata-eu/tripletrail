@@ -1665,7 +1665,10 @@ leader with a lower one: its status gives the error `… is a leader of epoch 0,
 that this follower has seen: an old leader, not read from`, and it tries its other URLs. So once
 a replica has read from the promoted leader, an old leader that comes back cannot get a write
 held by it. Replicas that have not seen the new leader yet, and the old leader's own clients,
-still reach the old leader: stop it all the same.
+still reach the old leader: stop it all the same. A store backup does not hold the `EPOCH`
+file: a leader restored from one is at epoch 0, and replicas that have seen a higher epoch refuse
+it. Copy the `EPOCH` file into the restored directory, or start those replicas with a fresh
+`--location`.
 
 A leader can also hold a lease (`Handle::fence` in Rust; the backends that keep the lease in
 etcd or Kubernetes, and `--failover`, come with #14): it then takes writes only before its

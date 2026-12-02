@@ -136,12 +136,17 @@ impl Acks {
     /// When too few do in time, the dataset's writes stop waiting (#764): each answers at
     /// once with how many hold it, until enough followers hold the last write that answered
     /// so; then they wait again. Both changes are logged once.
+    ///
+    /// With the `lease` this server holds on the dataset (#778), the wait also ends once the
+    /// lease's deadline has passed, without that counting as a timeout: the deadline is read
+    /// again at each wake-up, so the renews made meanwhile extend it.
     pub(crate) fn wait(
         &self,
         dataset: &str,
         position: (&str, u64, u64),
         replicas: usize,
         timeout: Duration,
+        lease: Option<&Lease>,
     ) -> usize {
         let deadline = Instant::now() + timeout;
         let mut state = self.state.lock_unpoisoned();
@@ -162,6 +167,12 @@ impl Acks {
         loop {
             let held = state.holding(dataset, position);
             let now = Instant::now();
+            // Past the lease's deadline the write is not acknowledged anyway (#778): no
+            // longer waited for. The deadline moves on with each renew, so it is read anew.
+            let left = lease.map(Lease::remaining);
+            if held < replicas && now < deadline && left == Some(Duration::ZERO) {
+                return held;
+            }
             if held >= replicas || now >= deadline {
                 let sync = state.sync.entry(dataset.to_owned()).or_default();
                 sync.last = owned;
@@ -173,9 +184,10 @@ impl Acks {
                 }
                 return held;
             }
+            let step = left.map_or(deadline - now, |l| (deadline - now).min(l));
             state = self
                 .moved
-                .wait_timeout(state, deadline - now)
+                .wait_timeout(state, step)
                 .map_or_else(|e| e.into_inner().0, |(g, _)| g);
         }
     }
@@ -545,7 +557,10 @@ pub(crate) fn fence(
         format!("the lease for {name} is held by another server, or out of reach")
     })?;
     let epoch = lease.epoch();
-    failover::write_epoch(&dir, epoch).map_err(|e| format!("writing the epoch of {name}: {e}"))?;
+    if let Err(e) = failover::write_epoch(&dir, epoch) {
+        lease.release();
+        return Err(format!("writing the epoch of {name}: {e}"));
+    }
     let lease = Arc::new(lease);
     lease.keep_renewing();
     if let Some(old) = state

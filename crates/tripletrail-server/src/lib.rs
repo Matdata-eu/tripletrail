@@ -1804,15 +1804,14 @@ fn handle(state: &Arc<State>, mut request: Request) {
                 ..Reply::bytes(status, "", body)
             };
             let _running = InFlight::new(&waiting.in_flight);
-            // Not past the lease's deadline: a write is never acknowledged after it.
-            let timeout = lease.as_ref().map_or(waiting.options.sync_timeout, |l| {
-                waiting.options.sync_timeout.min(l.remaining())
-            });
+            // Until the replicas hold it, --sync-timeout passes, or the lease's deadline
+            // (renewed meanwhile) passes: a write is never acknowledged after it.
             let held = waiting.acks.wait(
                 &name,
                 (&timeline, generation, length),
                 waiting.options.sync_replicas,
-                timeout,
+                waiting.options.sync_timeout,
+                lease.as_deref(),
             );
             let mut headers = headers;
             headers.extend(header("TripleTrail-Replicas", &held.to_string()));

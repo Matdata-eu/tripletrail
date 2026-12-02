@@ -1368,3 +1368,44 @@ fn a_write_is_not_acknowledged_after_the_lease_deadline() {
     // It is on the leader's disk all the same.
     assert_eq!(count(&leader, "ds"), 1);
 }
+
+#[test]
+fn a_write_waits_for_its_replica_longer_than_the_lease_while_the_lease_is_renewed() {
+    use tripletrail_server::failover::TestLease;
+    let dir = temp_dir("lease-renewed");
+    let server = Server::bind(
+        "127.0.0.1:0",
+        Vec::new(),
+        Options {
+            threads: 4,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("leader")),
+            sync_replicas: 1,
+            sync_timeout: Duration::from_secs(20),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let leader = format!("http://{}", server.address());
+    let handle = Running::new(server);
+    create(&leader, "ds");
+    // A lease of 500 ms, renewed every 50 ms: the write's wait outlasts several of them.
+    handle
+        .fence(
+            "ds",
+            std::sync::Arc::new(TestLease::new("a")),
+            short_lease(Duration::from_millis(500)),
+        )
+        .unwrap();
+    let writing = {
+        let leader = leader.clone();
+        std::thread::spawn(move || sync_write(&leader, 0))
+    };
+    // The replica comes after more than two times to live, and holds the write.
+    std::thread::sleep(Duration::from_millis(1200));
+    let (_follower, _follower_handle) = sync_follower(&dir.join("follower"), &leader);
+    let (held, took) = writing.join().unwrap();
+    assert_eq!(held, "1", "{took:?}");
+    assert!(took >= Duration::from_millis(1200), "{took:?}");
+    assert!(took < Duration::from_secs(20), "{took:?}");
+}
