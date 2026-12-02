@@ -347,11 +347,13 @@ A join on term ids that has run for 5 s logs each of its steps to standard error
 ends (#340), so a join cut off by its timeout still shows where its time went:
 
 ```text
+tripletrail-spatial: slow join, at <seconds> s: side read: ?w1 <n> rows (<n> geometries)
 tripletrail-spatial: slow join, at <seconds> s: sides read: ?w1 <n> rows (<n> geometries), ?w2 <n> rows (<n> geometries)
 tripletrail-spatial: slow join, at <seconds> s: <n> probes swept against <n> geometries: more than 67108864 candidates
 ```
 
-The steps are reading the sides, the constant tests, each sweep (with its candidates, or
+A join cut off while it reads a side says which one (`cut off while reading side ?w2`). The
+steps are reading each side, the constant tests, each sweep (with its candidates, or
 "more than" the cap when the probes are split), the tests of the candidates and the table of
 rows.
 

@@ -2289,10 +2289,21 @@ impl<'a> Rewriter<'a> {
         // A side the context stopped reading because the query was cancelled (its timeout)
         // ends the rewrite here: the other ways of joining would evaluate the sides again,
         // which on large sides runs far past the timeout (#338).
+        // A slow join logs which side it was reading when it was cut off, and when the first
+        // side was read, so that a timeout says where its time went (#340).
         let Some(side_a) = self.ctx.side_ids(pa, a) else {
+            note_slow(start, || format!("cut off while reading side {a}"));
             return self.ctx.cancelled().then_some(None);
         };
+        note_slow(start, || {
+            format!(
+                "side read: {a} {} rows ({} geometries)",
+                side_a.rows.len(),
+                side_a.geometries.len()
+            )
+        });
         let Some(side_b) = self.ctx.side_ids(pb, b) else {
+            note_slow(start, || format!("cut off while reading side {b}"));
             return self.ctx.cancelled().then_some(None);
         };
         note_slow(start, || {
