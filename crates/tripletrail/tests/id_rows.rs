@@ -1804,6 +1804,71 @@ fn extremes_of_numbers_on_ids_are_the_evaluators() {
     }
 }
 
+/// `MIN` and `MAX` of language-tagged strings on ids (#719) are the evaluator's: one tag, tags
+/// that differ in case only, ties on the value with other tags, and mixes with plain strings
+/// and directional strings (left to the evaluator where Jena's order differs).
+#[test]
+fn extremes_of_language_strings_on_ids_are_the_evaluators() {
+    let engine = Engine::new_tripletrail();
+    let values = [
+        "\"b\"@en",
+        "\"a\"@en",
+        "\"a\"@fr",
+        "\"a\"@EN",
+        "\"c\"@en-GB",
+        "\"a\"",
+        "\"b\"",
+        "\"z\"@en--ltr",
+        "\"Ab\"@en",
+        "\"ab\"@en",
+    ];
+    let mut data = String::from("@prefix ex: <http://example.org/> .\n");
+    let mut g = 0;
+    for (i, a) in values.iter().enumerate() {
+        for b in &values[i..] {
+            data.push_str(&format!("ex:g{g} ex:v {a}, {b} .\n"));
+            data.push_str(&format!("ex:h{g} ex:v {a}, {b}, \"m\"@en .\n"));
+            g += 1;
+        }
+    }
+    // Labels as a dataset has them: many values, one tag.
+    for i in 0..3000 {
+        data.push_str(&format!(
+            "ex:l{} ex:label \"label {}\"@en .\n",
+            i % 700,
+            (i * 7919) % 5003
+        ));
+    }
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let prefix = "PREFIX ex: <http://example.org/>";
+    for (q, on_ids) in [
+        (
+            "SELECT ?s (MIN(?v) AS ?lo) (MAX(?v) AS ?hi) WHERE { ?s ex:v ?v } GROUP BY ?s",
+            false,
+        ),
+        ("SELECT (MIN(?o) AS ?min) WHERE { ?s ex:label ?o }", true),
+        ("SELECT (MAX(?o) AS ?max) WHERE { ?s ex:label ?o }", true),
+        (
+            "SELECT ?s (MIN(?o) AS ?lo) (MAX(?o) AS ?hi) WHERE { ?s ex:label ?o } GROUP BY ?s",
+            true,
+        ),
+    ] {
+        let run = |executor: &str| {
+            rows(
+                &engine,
+                &format!("#pragma tt.executor {executor}\n{prefix} {q}"),
+            )
+        };
+        assert_eq!(run("ids"), run("spareval"), "{q}");
+        if on_ids {
+            let plan = engine
+                .explain(&format!("#pragma tt.executor ids\n{prefix} {q}"))
+                .unwrap();
+            assert!(plan.contains(r#""executor":"ids""#), "not on ids: {q}");
+        }
+    }
+}
+
 /// Joins, `OPTIONAL` and `MINUS` on variables a side may leave unbound (`VALUES` with
 /// `UNDEF`, a value an `OPTIONAL` may not give): compatible rows pair up, an unbound value
 /// takes the other side's.
