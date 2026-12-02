@@ -3014,10 +3014,15 @@ fn geometries(
             values.join(" "),
             {
                 let ways = collection.geometry.only("?f", &values);
+                // The page's features beside each way too (#732): a way with `FILTER NOT
+                // EXISTS` (each alternative after the first) was otherwise found for every
+                // feature of the store, then joined with the page: 0.2 s for a page of 10 on
+                // 516,000 geometries, whatever the page's size.
+                let page = format!("VALUES ?f {{ {} }}", values.join(" "));
                 if all {
-                    ways.pattern("?f", "?w")
+                    ways.filtered("?f", "?w", &page)
                 } else {
-                    ways.chosen("?f", "?w", "")
+                    ways.chosen("?f", "?w", &page)
                 }
             },
         );

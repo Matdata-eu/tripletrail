@@ -1994,8 +1994,19 @@ fn estimate_triple_pattern_size(
 
 fn estimate_path_size(start_bound: bool, path: &PropertyPathExpression, end_bound: bool) -> usize {
     match path {
-        PropertyPathExpression::NamedNode(_) => {
-            estimate_triple_pattern_size(start_bound, true, end_bound)
+        PropertyPathExpression::NamedNode(p) => {
+            // tripletrail: a step is sized from the data, as a triple pattern is (#732). The
+            // fixed guesses made `^:hasPart` from a bound end 1,000 rows, so a path over every
+            // geometry looked a smaller start than a class of 16,000 members.
+            let slot = |bound| {
+                if bound {
+                    crate::estimate::Slot::Bound
+                } else {
+                    crate::estimate::Slot::Free
+                }
+            };
+            crate::estimate::triples(slot(start_bound), p, slot(end_bound))
+                .unwrap_or_else(|| estimate_triple_pattern_size(start_bound, true, end_bound))
         }
         PropertyPathExpression::Reverse(p) => estimate_path_size(end_bound, p, start_bound),
         PropertyPathExpression::Sequence(a, b) => {
@@ -2009,6 +2020,18 @@ fn estimate_path_size(start_bound: bool, path: &PropertyPathExpression, end_boun
         }
         PropertyPathExpression::Alternative(a, b) => estimate_path_size(start_bound, a, end_bound)
             .saturating_add(estimate_path_size(start_bound, b, end_bound)),
+        // tripletrail: a closure keeps the fixed guesses (#732): its factor of 1,000 is for
+        // them, and a step from a bound end sized from the data (a hub with 4,000 edges, on
+        // average over the rows) made `?s ex:e+ ?o` from every node look a smaller start than
+        // from 50 bound ones.
+        PropertyPathExpression::ZeroOrMore(_)
+        | PropertyPathExpression::OneOrMore(_)
+        | PropertyPathExpression::ZeroOrOne(_)
+        | PropertyPathExpression::Bounded { .. }
+            if crate::estimate::active() =>
+        {
+            crate::estimate::without(|| estimate_path_size(start_bound, path, end_bound))
+        }
         PropertyPathExpression::ZeroOrMore(p) => {
             if start_bound && end_bound {
                 1
@@ -2125,6 +2148,36 @@ mod tripletrail_tests {
         );
         let estimated = crate::estimate::with_estimator(std::rc::Rc::new(Counts), || plan(q));
         assert!(first(&estimated).unwrap().contains("type"), "{estimated:?}");
+    }
+
+    /// A property path is sized from the data too (#732): `?f a :Tunnel . ?f
+    /// ((:isPartOf|^:hasPart)/:hasGeometry/:asWKT | :hasGeometry/:asWKT) ?w` starts from the
+    /// 16,000 tunnels, not from the path over all 516,000 geometries, which the fixed guesses
+    /// (1,000 rows for `^:hasPart` from a bound end) made look the smaller start.
+    #[test]
+    fn with_estimates_a_path_is_sized_from_the_data() {
+        struct Counts;
+        impl crate::estimate::Estimator for Counts {
+            fn triples(
+                &self,
+                subject: crate::estimate::Slot<'_>,
+                predicate: &oxrdf::NamedNode,
+                object: crate::estimate::Slot<'_>,
+            ) -> Option<usize> {
+                use crate::estimate::Slot;
+                Some(match (predicate.as_str(), subject, object) {
+                    ("http://e/type", Slot::Free, Slot::Constant(_)) => 16_000,
+                    (_, Slot::Free, Slot::Free) => 516_000,
+                    _ => 1,
+                })
+            }
+        }
+        let q = "SELECT ?f WHERE { ?f <http://e/type> <http://e/Tunnel> .
+            ?f ((<http://e/isPartOf>|^<http://e/hasPart>)/<http://e/hasGeometry>/<http://e/asWKT>
+                | <http://e/hasGeometry>/<http://e/asWKT>) ?w }";
+        let p = crate::estimate::with_estimator(std::rc::Rc::new(Counts), || plan(q));
+        let first = first_quad(&p).map(|q| format!("{q:?}")).unwrap_or_default();
+        assert!(first.contains("Tunnel"), "{p:?}");
     }
 
     /// A MINUS whose sides share no variable is dropped, also in `GRAPH ?g`, where both

@@ -240,7 +240,8 @@ Exact triple-pattern counts from the TripleTrail store's block index (Oxigraph's
 inject a constant test or leave it to the FILTER; which side of a join probes; whether to pin a
 candidate block with `LATERAL`; nested loop or sweep. `RewriteStats` and `/explain` record each
 decision. Target-state additions: the narrow side of a join is evaluated too (✅ #73), and the
-numeric range index gets estimates from the store's counts (✅ #71).
+numeric range index gets estimates from the store's counts (✅ #71). The steps of a property path
+are sized from the same counts as triple patterns (✅ #732).
 
 ### 5.3 Function dispatch
 - ✅ Functions are `with_custom_function` closures over `Term`s; aggregates are custom aggregates.
