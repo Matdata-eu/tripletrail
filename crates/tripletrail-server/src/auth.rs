@@ -205,6 +205,8 @@ pub(crate) struct Auth {
     passwords: Mutex<HashMap<[u8; 32], Instant>>,
     /// A random key for those hashes, new with every start.
     password_key: [u8; 32],
+    /// How many times the configuration was read, for what is derived from it.
+    loads: std::sync::atomic::AtomicU64,
 }
 
 impl Auth {
@@ -242,6 +244,7 @@ impl Auth {
             failures: Mutex::default(),
             last_used: Mutex::default(),
             passwords: Mutex::default(),
+            loads: std::sync::atomic::AtomicU64::new(1),
             password_key: {
                 let mut key = [0u8; 32];
                 getrandom::fill(&mut key).map_err(|e| e.to_string())?;
@@ -278,6 +281,8 @@ impl Auth {
                     config
                 };
                 loaded.config = config;
+                self.loads
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 eprintln!("tripletrail: reloaded {}", self.path.display());
             }
             Err(e) => {
@@ -301,7 +306,57 @@ impl Auth {
         loaded.modified = modified_all(&self.path, &config.files);
         loaded.config = config;
         loaded.checked = Instant::now();
+        self.loads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
+    }
+
+    /// A number that changes whenever the configuration is read again.
+    pub(crate) fn loads(&self) -> u64 {
+        self.loads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The callers whose row rules (#202) many requests share, for a server to compute them
+    /// before they are asked for (enterprise #110): the anonymous caller and, where the shapes
+    /// do not depend on the agent, a caller in no group and one in each group of a policy
+    /// with row rules.
+    pub(crate) fn shared_callers(&self, names: &[&str]) -> Vec<Caller> {
+        let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
+        let config = &loaded.config;
+        let policies = names
+            .iter()
+            .find_map(|n| config.datasets.get(*n)?.policies.as_ref())
+            .unwrap_or(&config.default_policies);
+        let caller = |agent: Option<&str>, groups: Vec<String>, method| Caller {
+            agent: agent.map(str::to_owned),
+            groups,
+            method,
+            datasets: None,
+        };
+        let mut callers = vec![caller(None, Vec::new(), Method::Anonymous)];
+        let by_agent = policies.iter().any(|p| {
+            p.shapes
+                .as_ref()
+                .is_some_and(|s| tripletrail::depends_on_agent(s.graph()))
+        });
+        if by_agent {
+            return callers;
+        }
+        const SOME_AGENT: &str = "urn:tripletrail:any-agent";
+        callers.push(caller(Some(SOME_AGENT), Vec::new(), Method::ApiKey));
+        let mut groups: Vec<&String> = policies
+            .iter()
+            .filter(|p| !p.rows.is_empty())
+            .flat_map(|p| p.groups())
+            .collect();
+        groups.sort();
+        groups.dedup();
+        callers.extend(
+            groups
+                .into_iter()
+                .map(|g| caller(Some(SOME_AGENT), vec![g.clone()], Method::ApiKey)),
+        );
+        callers
     }
 
     /// What the access pages show (#205): who may read and write each of `datasets` (and of

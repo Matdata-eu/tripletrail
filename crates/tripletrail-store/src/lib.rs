@@ -4132,6 +4132,24 @@ impl Snapshot {
         self
     }
 
+    /// A new view of the same quads, as [`Store::snapshot`] gave it: it hides nothing, reads
+    /// the store's own default graph, and shares none of the terms and tables this one's
+    /// queries made up. For a view kept to be read again by other queries.
+    pub fn again(&self) -> Snapshot {
+        Snapshot {
+            inner: Arc::clone(&self.inner),
+            quads: self.quads.clone(),
+            ephemeral: Arc::default(),
+            all_graphs: false,
+            merged_default: MergedDefault::Plain,
+            tables: table::pending(),
+            rows: None,
+            generation: self.generation,
+            stored: self.stored,
+            stored_default: Arc::default(),
+        }
+    }
+
     /// The [`Store::generation`] of the quads this view reads; `None` for a transaction's view.
     pub fn generation(&self) -> Option<u64> {
         self.generation
