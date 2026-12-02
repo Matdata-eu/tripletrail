@@ -3763,3 +3763,76 @@ fn large_answers_under_union_bind_and_filter_stream_from_the_evaluator() {
         assert_eq!(got, expected, "{body}");
     }
 }
+
+/// `STRLEN` and the casts of text tests in `BIND`, in sums and in filters, over more rows
+/// than one core takes (#720): each chunk reads its strings ahead. Plain, language and
+/// directional strings, characters past ASCII, and values that are not strings (an error,
+/// left to the evaluator) answer as the evaluator does.
+#[test]
+fn string_functions_of_many_rows_are_the_evaluators() {
+    let engine = Engine::new_tripletrail();
+    let mut data = String::from("@prefix ex: <http://example.org/> .\n");
+    for i in 0..70_000 {
+        let text = format!("label {} é{}", (i * 7919) % 50_021, "a".repeat(i % 4));
+        let object = match i % 5 {
+            0 | 1 => format!("\"{text}\""),
+            2 => format!("\"{text}\"@en"),
+            3 => format!("\"{text}\"@ar--rtl"),
+            _ => format!("\"{text}\"^^<http://www.w3.org/2001/XMLSchema#string>"),
+        };
+        data.push_str(&format!("ex:s{i} ex:label {object} .\n"));
+    }
+    data.push_str("ex:n ex:other 42, \"x\", <http://example.org/iri> .\n");
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let prefix = "PREFIX ex: <http://example.org/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>";
+    for (q, on_ids) in [
+        (
+            "SELECT (COUNT(?l) AS ?n) (SUM(?l) AS ?t) WHERE { ?s ex:label ?o BIND(STRLEN(?o) AS ?l) }",
+            true,
+        ),
+        (
+            "SELECT ?s ?l WHERE { ?s ex:label ?o BIND(STRLEN(?o) AS ?l) }",
+            true,
+        ),
+        (
+            "SELECT (SUM(STRLEN(?o)) AS ?t) WHERE { ?s ex:label ?o }",
+            true,
+        ),
+        (
+            "SELECT (AVG(STRLEN(STRAFTER(?o, \" \"))) AS ?t) WHERE { ?s ex:label ?o }",
+            true,
+        ),
+        (
+            "SELECT (SUM(xsd:integer(STRENDS(?o, \"aa\"))) AS ?t) WHERE { ?s ex:label ?o }",
+            true,
+        ),
+        (
+            "SELECT ?s ?b WHERE { ?s ex:label ?o BIND(xsd:integer(CONTAINS(?o, \"é\")) AS ?b) }",
+            true,
+        ),
+        (
+            "SELECT (COUNT(*) AS ?n) WHERE { ?s ex:label ?o FILTER(STRLEN(?o) > 12) }",
+            true,
+        ),
+        // Not strings: STRLEN is an error, a BIND leaves the cell unbound, a sum is an error.
+        (
+            "SELECT ?o ?l WHERE { ex:n ex:other ?o BIND(STRLEN(?o) AS ?l) }",
+            false,
+        ),
+        ("SELECT (SUM(STRLEN(?o)) AS ?t) WHERE { ?s ?p ?o }", false),
+    ] {
+        let run = |executor: &str| {
+            rows(
+                &engine,
+                &format!("#pragma tt.executor {executor}\n{prefix} {q}"),
+            )
+        };
+        assert_eq!(run("ids"), run("spareval"), "{q}");
+        if on_ids {
+            let plan = engine
+                .explain(&format!("#pragma tt.executor ids\n{prefix} {q}"))
+                .unwrap();
+            assert!(plan.contains(r#""executor":"ids""#), "not on ids: {q}");
+        }
+    }
+}
