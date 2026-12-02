@@ -104,7 +104,52 @@ fn the_geometries_of_a_page_start_from_its_features() {
     };
     let beside = widest(ways(page));
     assert!(beside <= 100, "a step gave {beside} rows");
-    // Joined with the page alone, a way is found for every feature first.
+    // Joined with the page alone, the ways are looked up from the page's features too: the
+    // id rewrite leaves a way with `FILTER NOT EXISTS` to the planner (#746), which found it
+    // for every feature of the store first.
     let joined = widest(ways(""));
-    assert!(joined >= 10_000, "a step gave {joined} rows");
+    assert!(joined <= 100, "a step gave {joined} rows");
+}
+
+/// A `UNION` joined with a small `VALUES` is looked up from the block's rows, with the same
+/// answers as without the id rewrite (#746); a larger block is joined by hash, and the id
+/// rewrite still takes a part of the union there.
+#[test]
+fn a_union_joined_with_a_small_values_block_starts_from_it() {
+    let e = engine();
+    let query = |features: &[usize]| {
+        let page: Vec<String> = features.iter().map(|n| format!("ex:n{n}")).collect();
+        format!(
+            "PREFIX ex: <http://example.org/> PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+            SELECT DISTINCT ?f ?w WHERE {{ VALUES ?f {{ {} }}
+              {{ ?f ex:netReference/geo:hasGeometry/geo:asWKT ?w }}
+              UNION {{ ?f geo:hasGeometry/geo:asWKT ?w
+                FILTER NOT EXISTS {{ ?f ex:netReference/geo:hasGeometry/geo:asWKT ?w1 }} }} }}",
+            page.join(" ")
+        )
+    };
+    let rows = |q: &str| {
+        let oxigraph::sparql::QueryResults::Solutions(s) = e.query(q).unwrap() else {
+            panic!("not a SELECT")
+        };
+        let mut rows: Vec<String> = s.map(|s| format!("{:?}", s.unwrap())).collect();
+        rows.sort();
+        rows
+    };
+    for features in [(0..10).collect::<Vec<_>>(), (0..200).collect()] {
+        let q = query(&features);
+        let explained = e.explain(&q).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&explained).unwrap();
+        let widest = widest_step(json.pointer("/plan/plan").unwrap());
+        if features.len() <= 64 {
+            assert!(widest <= 100, "a step gave {widest} rows: {explained}");
+            assert!(explained.contains("Lateral"), "{explained}");
+        } else {
+            assert!(explained.contains("urn:tripletrail:table"), "{explained}");
+        }
+        let off = format!("#pragma tt.id-rewrites off\n{q}");
+        // The tunnels with a geometry of their own: every other one.
+        assert_eq!(rows(&q).len(), features.len().div_ceil(2), "{q}");
+        assert_eq!(rows(&q), rows(&off), "{q}");
+    }
 }

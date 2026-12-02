@@ -1756,6 +1756,24 @@ impl Eval<'_> {
                 let r = self.path(subject, path, object, Some(t))?;
                 (r.ids.len() <= max_ids()).then_some(r)
             }
+            // Each branch of a union, and the rows a filter tests, from `t`'s rows too: a few
+            // rows of `VALUES` look a way up for their features instead of finding it, with
+            // its `FILTER NOT EXISTS`, for every feature of the store (#746). A filter keeps
+            // or drops each row on that row's values alone, so it is tested on fewer
+            // rows, and the rows it keeps of `t`'s are those it keeps of all.
+            GraphPattern::Union { left, right } => {
+                union(self.right(t, left)?, self.right(t, right)?)
+            }
+            GraphPattern::Filter { expr, inner }
+                if matches!(
+                    &**inner,
+                    GraphPattern::Bgp { .. } | GraphPattern::Path { .. }
+                ) && pushed_filter(expr, inner).is_none()
+                    && !matches!(&**inner, GraphPattern::Bgp { patterns } if equal_vars(expr, patterns).is_some()) =>
+            {
+                let r = self.right(t, inner)?;
+                self.filter(expr, r)
+            }
             _ => self.eval(p),
         }
     }

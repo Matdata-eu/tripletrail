@@ -55,6 +55,7 @@ pub(crate) fn rewrite(
             named: None,
         },
         done: 0,
+        seeded: Vec::new(),
     };
     let query = match query {
         Query::Select {
@@ -85,6 +86,27 @@ pub(crate) fn rewrite(
 struct Pass<'a> {
     eval: Eval<'a>,
     done: usize,
+    /// The variables a small `VALUES` joined with the part being walked binds (#746).
+    seeded: Vec<Variable>,
+}
+
+/// The most rows of a `VALUES` block the planner joins one row at a time: above it, sparopt
+/// joins the block by hash anyway (TRIPLETRAIL.md change 11).
+const SMALL_VALUES: usize = 64;
+
+/// The variables of the small `VALUES` blocks among the parts `p` joins.
+fn small_values(p: &GraphPattern, out: &mut Vec<Variable>) {
+    match p {
+        GraphPattern::Values {
+            variables,
+            bindings,
+        } if bindings.len() <= SMALL_VALUES => out.extend(variables.iter().cloned()),
+        GraphPattern::Join { left, right } => {
+            small_values(left, out);
+            small_values(right, out);
+        }
+        _ => {}
+    }
 }
 
 impl Pass<'_> {
@@ -96,6 +118,7 @@ impl Pass<'_> {
         use GraphPattern as G;
         if !limited
             && (alone || !crate::idtree::has_path(&p))
+            && !self.binds_seeded(&p)
             && covered(&p)
             && worth(&p)
             && let Some(t) = self.eval.eval(&p)
@@ -111,12 +134,23 @@ impl Pass<'_> {
             self.done += 1;
             return replaced;
         }
+        // A part joined with a small `VALUES` that binds its variables is left to the planner,
+        // which looks it up from each of the block's rows (`Lateral`): taken alone, it was
+        // found over the whole store first (#746).
+        if let G::Join { left, right } = p {
+            let before = self.seeded.len();
+            small_values(&left, &mut self.seeded);
+            small_values(&right, &mut self.seeded);
+            let joined = G::Join {
+                left: Box::new(self.walk(*left, limited, false)),
+                right: Box::new(self.walk(*right, limited, false)),
+            };
+            self.seeded.truncate(before);
+            return joined;
+        }
         let mut w = |p: Box<G>, limited: bool, alone: bool| Box::new(self.walk(*p, limited, alone));
         match p {
-            G::Join { left, right } => G::Join {
-                left: w(left, limited, false),
-                right: w(right, limited, false),
-            },
+            G::Join { .. } => unreachable!("walked above"),
             G::LeftJoin {
                 left,
                 right,
@@ -192,6 +226,16 @@ impl Pass<'_> {
 }
 
 impl Pass<'_> {
+    /// Whether `p` has a variable a small `VALUES` joined with it binds.
+    fn binds_seeded(&self, p: &GraphPattern) -> bool {
+        if self.seeded.is_empty() {
+            return false;
+        }
+        let mut found = false;
+        p.on_in_scope_variable(|v| found |= self.seeded.contains(v));
+        found
+    }
+
     /// `ORDER BY ?a ?b ... LIMIT n` (with `OFFSET`, `DISTINCT` or `REDUCED`) over a covered
     /// pattern: its rows are found on ids, ordered on ids (the string ranks for IRIs and
     /// strings), and only the first `OFFSET + LIMIT` rows (distinct ones under `DISTINCT`)
