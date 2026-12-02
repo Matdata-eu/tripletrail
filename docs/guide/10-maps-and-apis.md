@@ -26,7 +26,9 @@ a geometry: here Station and Section.
   speed), and a range for numbers (length).
 - **Colour by** draws a layer in a colour per value of a facet, with a key. A facet's
   `tts:colorBy` (a number, lowest first) puts it at the top of that list.
-- **Click** a feature to open its describe page beside the map.
+- **Click** a feature to open its describe page beside the map. The page's small map uses the
+  base map you picked (none fetches no tiles from elsewhere) and draws the feature in its
+  layer's colour.
 - **Search** finds features by the words of their names.
 - **Labels** are in your browser's language when the data has one in it, else in English,
   else without a language. A pack can take text out of every label the map shows with

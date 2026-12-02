@@ -73,6 +73,11 @@ window.TripleTrailMap = (function () {
   let drawn = [];
   /** Whether the map has loaded, so layers can be added to it. */
   let loaded = false;
+  /** The base map under the layers (one of `basemapChoices`), which the detail panel's map
+   *  uses too (#742). */
+  let basemapNow = null;
+  /** The detail panel's frame, while it shows a feature. */
+  let detailFrame = null;
 
   function loadLibrary() {
     if (lib) return Promise.resolve(lib);
@@ -173,7 +178,8 @@ window.TripleTrailMap = (function () {
     const first = basemaps.some((b) => b.key === "map") ? "map" : "none";
     state.basemap = [state.basemap, stored].find((k) => k && basemaps.some((b) => b.key === k)) || first;
     state.defaultBasemap = first;
-    useBasemap(style, basemaps.find((b) => b.key === state.basemap));
+    basemapNow = basemaps.find((b) => b.key === state.basemap);
+    useBasemap(style, basemapNow);
     const tiles = style.sources.tripletrail.tiles[0];
     const q = filterQuery(state.chosen, state.colors, state.area);
     if (q) style.sources.tripletrail.tiles = [tiles + "?" + q];
@@ -302,8 +308,28 @@ window.TripleTrailMap = (function () {
       map.addLayer(basemapLayer(b), below && below.id);
     }
     state.basemap = b.key;
+    basemapNow = b;
+    // The detail panel's map follows (describe-map.js).
+    try { detailFrame?.contentWindow?.ttDescribeMap?.basemap(panelBasemap(b)); } catch (e) { /* not loaded yet */ }
     try { localStorage.setItem(BASEMAP_KEY, b.key); } catch (e) { /* the link still has it */ }
     writeState(state);
+  }
+
+  /** Base map `b` as the describe page's map takes it: its tiles (none: no base map), credit and
+   *  whether in grey. */
+  const panelBasemap = (b) => ({ tiles: (b && b.tiles) || "", attribution: (b && b.tiles && b.attribution) || "", grey: !!(b && b.grey) });
+
+  /** The describe page `html` with its map (`#mg-live-map`) set to the Map page's base map and
+   *  drawing in `colour`, before it runs: so it fetches no other base map's tiles (#742). */
+  function withPanelMap(html, colour) {
+    const b = panelBasemap(basemapNow);
+    const attr = (v) => String(v).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+    return html.replace(/<div class="live-map" id="mg-live-map"[^>]*>/, (tag) => {
+      let out = tag.replace(/ data-(tiles|attribution|grey|colour)="[^"]*"/g, "");
+      const add = (b.tiles ? ` data-tiles="${attr(b.tiles)}" data-attribution="${attr(b.attribution)}"` : "") +
+        (b.grey ? ' data-grey=""' : "") + (colour ? ` data-colour="${attr(colour)}"` : "");
+      return out.replace(/ id="mg-live-map"/, (id) => id + add);
+    });
   }
 
   /** The map's own buttons, under its zoom: the full extent of the data, and the base map menu. */
@@ -1039,11 +1065,13 @@ window.TripleTrailMap = (function () {
     const close = el("button", { class: "icon-btn close", type: "button", title: "Close", "aria-label": "Close", onclick: () => {
       highlight(null);
       setFeature(null);
+      detailFrame = null;
       panel.hidden = true;
       wrap.classList.remove("with-detail");
       if (map) map.resize();
     } }, "✕");
     const frame = el("iframe", { class: "map-frame", title: "Description of " + title });
+    detailFrame = frame;
     panel.replaceChildren(
       el("div", { class: "map-detail-head" },
         el("strong", { class: "map-name", title: iri }, title),
@@ -1072,6 +1100,10 @@ window.TripleTrailMap = (function () {
     }
     // Root-relative links and scripts resolve against the server.
     const base = '<base href="' + location.origin + '/" target="_blank">';
+    if (detailFrame !== frame) return;
+    // The panel's map over the Map page's base map, the feature in its layer's colour.
+    const layer = drawn.find((c) => c.id === collection);
+    html = withPanelMap(html, layer && layer.color);
     frame.srcdoc = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (h) => h + base) : base + html;
     frame.addEventListener("load", () => {
       const doc = frame.contentDocument;

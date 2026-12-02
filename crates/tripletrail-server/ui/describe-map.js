@@ -4,6 +4,57 @@
 const element = document.getElementById("mg-live-map");
 const source = document.getElementById("mg-map-data");
 const vendor = new URL("vendor/maplibre/", import.meta.url);
+let map = null;
+/** Whether the map's style is in place, so that layers can be added to it and removed. */
+let ready = false;
+
+/** The raster source and layer of a base map, `{tiles, attribution, grey}`. */
+const baseSource = (b) => ({ type: "raster", tiles: [b.tiles], tileSize: 256, maxzoom: 19, attribution: b.attribution || "" });
+const baseLayer = (b) => ({
+  id: "base",
+  type: "raster",
+  source: "base",
+  paint: b.grey ? { "raster-saturation": -1, "raster-contrast": -0.1 } : {},
+});
+
+/** The base map named on the element: the server's (--map-tiles), or the one the Map page gives
+ *  when the page is its detail panel (#742). */
+const named = () =>
+  element && {
+    tiles: element.dataset.tiles || "",
+    attribution: element.dataset.attribution || "",
+    grey: "grey" in element.dataset,
+  };
+
+/** Swaps the base map, from the Map page beside this page: `tiles` empty is none. */
+function basemap(b) {
+  if (!element) return;
+  if (b.tiles) {
+    element.dataset.tiles = b.tiles;
+    element.dataset.attribution = b.attribution || "";
+  } else {
+    delete element.dataset.tiles;
+    delete element.dataset.attribution;
+  }
+  if (b.grey) element.dataset.grey = "";
+  else delete element.dataset.grey;
+  // Before the map is made, it reads the element; until its style is loaded, it waits.
+  if (!map) return;
+  // The latest choice when it runs, should several come before the style loads.
+  const swap = () => {
+    const now = named();
+    if (map.getLayer("base")) map.removeLayer("base");
+    if (map.getSource("base")) map.removeSource("base");
+    if (!now.tiles) return;
+    map.addSource("base", baseSource(now));
+    const above = map.getStyle().layers.find((l) => l.type !== "background");
+    map.addLayer(baseLayer(now), above && above.id);
+  };
+  // Not isStyleLoaded(): that is false whenever tiles are on their way, and "load" comes once.
+  if (ready) swap();
+  else map.once("style.load", swap);
+}
+window.ttDescribeMap = { basemap };
 
 async function show() {
   if (!element || !source) return;
@@ -15,41 +66,33 @@ async function show() {
   const lib = await import(new URL("maplibre-gl.mjs", vendor).href);
   if (!lib.Map) return;
   element.hidden = false;
-  const accent = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#1f5fbf";
-  // The base map the server names (--map-tiles), or none: then nothing comes from elsewhere.
-  const tiles = element.dataset.tiles;
-  const style = tiles
-    ? {
-        version: 8,
-        sources: {
-          base: {
-            type: "raster",
-            tiles: [tiles],
-            tileSize: 256,
-            maxzoom: 19,
-            attribution: element.dataset.attribution || "",
-          },
-        },
-        layers: [{ id: "base", type: "raster", source: "base" }],
-      }
-    : {
-        version: 8,
-        sources: {},
-        layers: [
-          {
-            id: "background",
-            type: "background",
-            paint: { "background-color": getComputedStyle(document.body).backgroundColor || "#fff" },
-          },
-        ],
-      };
-  const map = new lib.Map({
+  // The feature's layer colour on the Map page, else the page's accent.
+  const accent =
+    element.dataset.colour ||
+    getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() ||
+    "#1f5fbf";
+  // The base map named on the element, or none: then nothing comes from elsewhere.
+  const b = named();
+  const style = {
+    version: 8,
+    sources: b.tiles ? { base: baseSource(b) } : {},
+    layers: [
+      {
+        id: "background",
+        type: "background",
+        paint: { "background-color": getComputedStyle(document.body).backgroundColor || "#fff" },
+      },
+      ...(b.tiles ? [baseLayer(b)] : []),
+    ],
+  };
+  map = new lib.Map({
     container: element,
     style,
     bounds: data.bbox,
     fitBoundsOptions: { padding: 40, maxZoom: 17 },
     cooperativeGestures: true,
   });
+  map.once("style.load", () => { ready = true; });
   map.addControl(new lib.NavigationControl(), "top-right");
   map.addControl(new lib.ScaleControl(), "bottom-left");
   const muted = getComputedStyle(document.documentElement).getPropertyValue("--muted").trim() || "#5b6475";
