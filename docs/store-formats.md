@@ -6,7 +6,7 @@ tag, the code that writes and reads it, and a verdict:
 - **final**: the format stays as it is for 1.x;
 - **cache**: built again whenever it is missing, damaged or of another version, so it may change
   in any release;
-- **changes before 1.0 in #n**: a planned change of that format lands before 1.0.
+- **changes before 1.0 in #n**: a planned change of that format lands before 1.0 (no structure has one left).
 
 It also says whether a later 1.x can add to the format in a way older 1.x builds skip safely.
 Once 1.0 is out, the store formats are final (#506). A 1.x release then only adds what older
@@ -79,12 +79,12 @@ spare bytes of an old version.
 |---|---|---|---|---|
 | `checksums` | text lines `name length crc32-hex`, written last | `write_checkpoint_files`, `read_sums` | new file names (level 3); a fourth field on a line reads as damage | final |
 | `compact-keys` | empty marker: the dictionary may hold compact keys (#370) | `write_checkpoint_files`, `has_compact_keys` | none needed | final |
-| `dict.bin`, `dict-1.bin`, … | `OXGSDIC3`, `OXGSDIC6`, `OXGSDIC8` or `OXGSDIC9`, by what the piece may hold (`dict_magic`); `8` and `9` (#456) hold the highest CRS tag of their compact WKT keys as a third header field; also reads `OXGSDIC1`, `2`, `4`, `5` and `7` | `write_dict`, `write_dict_compact`; `read_parts` | a new version, refused by older builds (level 2); a CRS tag past the build's table is refused the same way | **changes before 1.0 in #514** (term id kinds) |
+| `dict.bin`, `dict-1.bin`, … | `OXGSDIC3`, `OXGSDIC6`, `OXGSDIC8` or `OXGSDIC9`, by what the piece may hold (`dict_magic`); `8` and `9` (#456) hold the highest CRS tag of their compact WKT keys as a third header field; also reads `OXGSDIC1`, `2`, `4`, `5` and `7` | `write_dict`, `write_dict_compact`; `read_parts` | a new version, refused by older builds (level 2); a CRS tag past the build's table is refused the same way | **final** (the term id kinds changed in #514, done; see below) |
 | `namespaces.bin` | `OXGSNSP1` | `write_namespaces`, `read_namespaces` | a new version (level 2) | final |
 | `dict.idx`, `dict-1.idx`, … | `OXGSDIX1`, with the hash function's check in its header | `write_index`, `read_index` | a cache: built again on the heap when it is missing, damaged or for another hash | cache |
-| `geoms.bin`, `geoms-1.bin`, … | `OXGSGEO4` (boxes of geometries over 64 bytes, in CRS84, EPSG:4326 and the CRS table's CRSs, and the highest CRS tag, #456; then the lon/lat frame boxes of the projected geometries and the transform stamp, #522); also reads `OXGSGEO1`, `2` and `3` | `write_geoms`, `read_geometries` | an older build ignores a newer version, or a CRS tag past its table, and parses the geometries from the keys again; a file of another transform stamp is read without its frame boxes (level 2) | possibly **#494** (diagonal boxes) |
-| `spog.seg`, `posg.seg`, `ospg.seg`, `psog.seg` | `OXGSSEG4`; also reads `OXGSSEG1` to `3` | `write_segment`, `read_segment_v4` | a new version (level 2) | final, unless **#6** lands |
-| `gspo.seg`, `gpos.seg`, `gosp.seg`, `gpso.seg` | `OXGSSEG5`, a view that reads the blocks of the graph-last segment; `OXGSSEG4` when the blocks are its own | `write_graph_first`, `read_view` | a new version (level 2) | final, unless **#6** lands |
+| `geoms.bin`, `geoms-1.bin`, … | `OXGSGEO4` (boxes of geometries over 64 bytes, in CRS84, EPSG:4326 and the CRS table's CRSs, and the highest CRS tag, #456; then the lon/lat frame boxes of the projected geometries and the transform stamp, #522); also reads `OXGSGEO1`, `2` and `3` | `write_geoms`, `read_geometries` | an older build ignores a newer version, or a CRS tag past its table, and parses the geometries from the keys again; a file of another transform stamp is read without its frame boxes (level 2) | **final** (#494, diagonal boxes, dropped) |
+| `spog.seg`, `posg.seg`, `ospg.seg`, `psog.seg` | `OXGSSEG4`; also reads `OXGSSEG1` to `3` | `write_segment`, `read_segment_v4` | a new version (level 2) | **final** (#6, a default-graph-only layout, dropped) |
+| `gspo.seg`, `gpos.seg`, `gosp.seg`, `gpso.seg` | `OXGSSEG5`, a view that reads the blocks of the graph-last segment; `OXGSSEG4` when the blocks are its own | `write_graph_first`, `read_view` | a new version (level 2) | **final** (#6, a default-graph-only layout, dropped) |
 | `{perm}.{i}a.seg`, `{perm}.{i}r.seg` | `OXGSSEG4`: the runs of quads added and removed since the segment was written | `write_segment`, `read_parts` | a new version (level 2) | final |
 | `stats.bin` | `OXGSSTA2`: the counts of each permutation, six or eight | `write_stats`, `read_stats` | a cache: counted again when it is missing, damaged or does not match | cache |
 | `spatial.key` | `OXGSSPK2`, then five `u64`: the origin of the index file that holds this checkpoint's spatial index, the checkpoint's key (generation, timeline) and the number of its delta (0 for none, #702), and their CRC-32 (#491); a build that reads only `OXGSSPK1` builds the index; written after `checksums` and not listed there | `SpatialIndex::save`, `link_saved`, `open_saved` (`crates/tripletrail-spatial/src/index/saved.rs`) | a cache: the index is built again when it is missing, damaged or for another checkpoint | cache |
@@ -191,14 +191,14 @@ checkpoint file (level 3), so it needs no break and can land in any 1.x.
 | Issue | What changes on disk | Benefit | Cost | Before 1.0? |
 |---|---|---|---|---|
 | user CRS tags (100 to 127) | a table of the store's own CRS IRIs, kept with the checkpoint and logged before its first use | 4 B less per geometry in a CRS outside the EPSG registry | a new log line (#513) and checkpoint file | not required: only when a user needs it (decision record 0007) |
-| #6 default-graph-only layout | the graph-first segments left out at creation | up to a third less index memory and build time for data in the default graph only | slower `GRAPH ?g` patterns, and a second layout to test. An older build would take the missing files for damage, so a left-out permutation needs a file of a new segment version that it refuses | decide before the release candidate: after 1.0 it fits only as an opt-in that older 1.x refuse |
+| #6 default-graph-only layout | the graph-first segments left out at creation | up to a third less index memory and build time for data in the default graph only | slower `GRAPH ?g` patterns, and a second layout to test. An older build would take the missing files for damage, so a left-out permutation needs a file of a new segment version that it refuses | dropped ([#6](https://github.com/Matdata-eu/tripletrail/issues/6), decision record 0009): the graph-first views of `OXGSSEG5` already cost under 10 % of load time, disk and memory (#630) |
 | #491 saved R-tree | done: `spatial-*.idx`, its deltas `spatial-*.dlt` (#702) and the checkpoint's `spatial.key` | start-up without the rebuild: 11.3 GB of the 13.7 GB heap after an OSM Europe start was the index built at start | the file's size, about that of the boxes | not required: a new file (level 3) |
-| #492 grid-cell coverings | a new checkpoint file | 1.26x to 5.8x on spatial self-joins in libspatialjoin (SIGSPATIAL 2025), from fewer exact tests | covering size per large polygon; build time at checkpoint | not required: a new file (level 3) |
+| #492 grid-cell coverings | dropped | 1.26x to 5.8x on spatial self-joins in libspatialjoin (SIGSPATIAL 2025), from fewer exact tests | covering size per large polygon; build time at checkpoint | no: measured under 10 % on TripleTrail's joins ([#492](https://github.com/Matdata-eu/tripletrail/issues/492)) |
 | #493 feature, geometry and box table | dropped (#693) | joins read their sides 2 to 5 times slower from it than from the boxes in memory (#679) | 258 MB and checkpoint time on 32.9M triples | no |
-| #494 diagonal boxes | 8 more bytes per saved box: a new `geoms.bin` version, or a file of its own | 1.11x to 1.15x on self-joins in libspatialjoin, from fewer false candidates | if `geoms.bin` changes, an older build parses every geometry again at open; a file of its own avoids that | not required if it is a file of its own (level 3) |
+| #494 diagonal boxes | dropped | 1.11x to 1.15x on self-joins in libspatialjoin, from fewer false candidates | 8 more bytes per saved box | no: measured well under 10 % on TripleTrail's joins ([#494](https://github.com/Matdata-eu/tripletrail/issues/494)) |
 
-#492 and, as a file of its own, #494 can land after 1.0 without a break, as #491 did. They stay in
-v0.4.0 for their own reasons: the speed of v1.0.
+Were they wanted later, #492 and #494 could still come after 1.0 as files of their own (level 3),
+as #491 did, without a break.
 
 ## Checking this page
 
