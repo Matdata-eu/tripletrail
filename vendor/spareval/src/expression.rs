@@ -833,7 +833,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                             return None;
                         };
                         Some(build_plain_literal(
-                            match regex.replace_all(&text, &replacement) {
+                            match regex_replace(&regex, &text, &replacement)? {
                                 Cow::Owned(replaced) => replaced,
                                 Cow::Borrowed(_) => text,
                             },
@@ -864,7 +864,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                             return None;
                         };
                         Some(build_plain_literal(
-                            match regex.replace_all(&text, &replacement) {
+                            match regex_replace(&regex, &text, &replacement)? {
                                 Cow::Owned(replaced) => replaced,
                                 Cow::Borrowed(_) => text,
                             },
@@ -1824,6 +1824,99 @@ fn to_argument_compatible_strings(
     let (value1, language1) = to_string_and_language(arg1)?;
     let (value2, language2) = to_string_and_language(arg2)?;
     (language2.is_none() || language1 == language2).then_some((value1, value2, language1))
+}
+
+/// `REPLACE(text, pattern, replacement)` with `regex` (#726): the replacement string as Jena and
+/// Fuseki read it (Java's `Matcher.appendReplacement`, the syntax of XPath `fn:replace` and a
+/// little more): `$N` is group N, where N is the first digit and each next digit that still
+/// names a group of the pattern (`$1x` is group 1 then `x`, `$11` group 11 only if there are
+/// eleven groups); `${name}` is a named group; `\` followed by any character is that character
+/// (`\$` a dollar, `\\` a backslash); a group that did not take part is empty. A `$` without a
+/// group number or name, a group the pattern does not have, or a `\` at the end is an error
+/// (`None`), but only when the pattern matches, as in Jena.
+pub fn regex_replace<'t>(regex: &Regex, text: &'t str, replacement: &str) -> Option<Cow<'t, str>> {
+    let mut matches = regex.captures_iter(text).peekable();
+    if matches.peek().is_none() {
+        return Some(Cow::Borrowed(text));
+    }
+    let pieces = parse_replacement(regex, replacement)?;
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for captures in matches {
+        let whole = captures.get(0)?;
+        out.push_str(&text[last..whole.start()]);
+        for piece in &pieces {
+            match piece {
+                ReplacementPiece::Text(t) => out.push_str(t),
+                ReplacementPiece::Group(g) => {
+                    if let Some(m) = captures.get(*g) {
+                        out.push_str(m.as_str());
+                    }
+                }
+            }
+        }
+        last = whole.end();
+    }
+    out.push_str(&text[last..]);
+    Some(Cow::Owned(out))
+}
+
+enum ReplacementPiece {
+    Text(String),
+    Group(usize),
+}
+
+/// The pieces of a replacement string, read as Java's `Matcher.appendReplacement` reads it.
+fn parse_replacement(regex: &Regex, replacement: &str) -> Option<Vec<ReplacementPiece>> {
+    let groups = regex.captures_len() - 1;
+    let mut pieces = Vec::new();
+    let mut text = String::new();
+    let mut chars = replacement.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => text.push(chars.next()?),
+            '$' => {
+                let group = if chars.peek() == Some(&'{') {
+                    chars.next();
+                    let mut name = String::new();
+                    loop {
+                        match chars.next()? {
+                            '}' => break,
+                            c if c.is_ascii_alphanumeric() => name.push(c),
+                            _ => return None,
+                        }
+                    }
+                    if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                        return None;
+                    }
+                    regex.capture_names().position(|n| n == Some(name.as_str()))?
+                } else {
+                    let mut group = usize::try_from(chars.next()?.to_digit(10)?).ok()?;
+                    while let Some(digit) = chars.peek().and_then(|c| c.to_digit(10)) {
+                        let longer = group * 10 + usize::try_from(digit).ok()?;
+                        if longer > groups {
+                            break;
+                        }
+                        group = longer;
+                        chars.next();
+                    }
+                    if group > groups {
+                        return None;
+                    }
+                    group
+                };
+                if !text.is_empty() {
+                    pieces.push(ReplacementPiece::Text(std::mem::take(&mut text)));
+                }
+                pieces.push(ReplacementPiece::Group(group));
+            }
+            c => text.push(c),
+        }
+    }
+    if !text.is_empty() {
+        pieces.push(ReplacementPiece::Text(text));
+    }
+    Some(pieces)
 }
 
 fn compile_static_pattern_if_exists(

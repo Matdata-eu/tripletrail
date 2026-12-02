@@ -95,6 +95,10 @@ version the rest of the workspace uses).
    `QuerySolutionIter::with_attachment` and `attachment`): the id executor attaches its table
    of term ids, from which the server writes SPARQL JSON, CSV and TSV without a `Term` per
    cell. The iterator still gives every solution, so any other reader is unaffected.
+13. **`REPLACE` reads its replacement string as Jena does** (#726, `src/expression.rs`,
+   `regex_replace`): Java's `Matcher.appendReplacement` rules (`$1x` is group 1 then `x`, `\$` a
+   dollar, `\\` a backslash, an invalid replacement an error) instead of the regex crate's. The id
+   kernel (`crates/tripletrail/src/idstring.rs`) calls the same function.
 
 To move to a newer spareval: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test derived_datatypes`.
