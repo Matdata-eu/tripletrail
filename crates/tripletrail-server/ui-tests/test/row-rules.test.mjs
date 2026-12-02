@@ -1,0 +1,137 @@
+// The row rule builder's "any of" groups (enterprise#119), in Chromium: a saved shape with
+// `sh:or`, sparql-guard's NorthStaffOrMyself example, opens in the builder with its group, and
+// the builder writes it back as it was. Row rules need TripleTrail Enterprise, whose server says
+// so in `/$/license`; this open build only reads and writes the shape, so the test says the
+// rules are enforced in that answer, and saves no rule. `TRIPLETRAIL_BIN` names the
+// `tripletrail` binary (`target/debug/tripletrail` of the workspace by default).
+
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
+
+const here = dirname(fileURLToPath(import.meta.url));
+const workspace = join(here, "..", "..", "..", "..");
+const bin =
+  process.env.TRIPLETRAIL_BIN ??
+  join(resolve(workspace, process.env.CARGO_TARGET_DIR ?? "target"), "debug", "tripletrail");
+const network = join(workspace, "docs", "guide", "data", "network.ttl");
+const ui = join(workspace, "crates", "tripletrail-server", "ui");
+const { examples } = JSON.parse(readFileSync(join(ui, "test", "policy-examples.json"), "utf8"));
+const { describe } = require(join(ui, "test", "turtle-graph.js"));
+const north = examples.find((e) => e.name === "NorthStaffOrMyself");
+
+const dir = mkdtempSync(join(tmpdir(), "tt-row-rules-"));
+const policies = join(dir, "policies.ttl");
+let server;
+let browser;
+let base;
+
+before(async () => {
+  assert.ok(existsSync(bin), `no tripletrail binary at ${bin}: cargo build -p tripletrail-server`);
+  // A policy, and the example's shape, which no rule uses yet.
+  writeFileSync(policies, `${north.turtle}
+pol:Planners a sg:Policy ; sg:group "planners" ; sg:readAllGraphs true .
+`);
+  writeFileSync(join(dir, "auth.json"), JSON.stringify({
+    auth: { anonymous: true, apiKeys: [{ sha256: "16175223c8ddce5ace0493c948569c211b03c4c6bb3d3e484434999448cffe01", agent: "https://example.org/people/admin", groups: ["tripletrail:admin"] }] },
+    datasets: { ds: { policies: ["policies.ttl"] } },
+  }));
+  server = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", network, "--auth-config", join(dir, "auth.json")], { stdio: ["ignore", "pipe", "pipe"] });
+  base = await new Promise((resolve, reject) => {
+    let seen = "";
+    const look = (chunk) => {
+      seen += chunk;
+      const m = seen.match(/listening on (https?:\/\/[^/\s]+)\//);
+      if (m) resolve(m[1]);
+    };
+    server.stdout.on("data", look);
+    server.stderr.on("data", look);
+    server.on("exit", (code) => reject(new Error(`tripletrail exited (${code}): ${seen}`)));
+  });
+  for (let i = 0; i < 200; i++) {
+    const r = await fetch(base + "/$/ready").catch(() => null);
+    if (r && r.ok && (await r.json()).ready) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  await browser?.close();
+  server?.kill();
+});
+
+async function open(t) {
+  const context = await browser.newContext({ viewport: { width: 1300, height: 1000 } });
+  await context.addInitScript(() => {
+    localStorage.setItem("tripletrail-tour", "9999");
+    localStorage.setItem("tripletrail-admin-token", "admin-secret");
+  });
+  await context.route("**/*", async (route) => {
+    const url = route.request().url();
+    if (!url.startsWith(base)) return route.abort();
+    if (new URL(url).pathname !== "/$/license") return route.continue();
+    // As an enterprise server with a licence that covers row-policies answers (the open
+    // build has no /$/license).
+    return route.fulfill({ json: { rowPolicies: { inUse: false, enforced: true, editable: true, reason: null } } });
+  });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  return page;
+}
+
+test("a saved shape with sh:or opens in the builder with its \"any of\" group", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/access/ds");
+  const rows = page.locator(".access-rows");
+  await rows.getByText("Add or change a row rule").click();
+  await rows.getByLabel("Shape", { exact: true }).selectOption(north.id);
+  await rows.getByRole("button", { name: "Open in the builder" }).click();
+
+  // The class, no "all of" condition, and one group of two conditions.
+  assert.equal(await rows.getByLabel("Class").inputValue(), "https://example.org/rail/vocab#Staff");
+  const group = rows.getByRole("group", { name: "Any of these (group 1)" });
+  assert.equal(await group.getByLabel("group 1 condition 1: property").inputValue(), "https://example.org/rail/vocab#team");
+  assert.equal(await group.getByLabel("group 1 condition 1: test").inputValue(), "equals");
+  assert.equal(await group.getByLabel("group 1 condition 1: value").inputValue(), "https://example.org/rail/data/region-north");
+  assert.equal(await group.getByLabel("group 1 condition 2: property").inputValue(), "https://example.org/rail/vocab#account");
+  assert.equal(await group.getByLabel("group 1 condition 2: test").inputValue(), "agent");
+  assert.equal(await rows.getByRole("group", { name: "All of these" }).getByRole("textbox").count(), 0);
+  await rows.getByText("Saving rewrites the shape NorthStaffOrMyself for every rule that uses it (0).").waitFor();
+
+  // The Turtle it would save is the example's graph.
+  await rows.locator("summary", { hasText: "Turtle" }).click();
+  const turtle = await rows.getByLabel("The shape's Turtle").inputValue();
+  assert.equal(describe(turtle, north.id), describe(north.turtle, north.id), turtle);
+
+  // A group with no condition cannot be saved.
+  await group.getByRole("button", { name: "Remove group 1 condition 2" }).click();
+  await group.getByRole("button", { name: "Remove group 1 condition 1" }).click();
+  await group.getByText('An "any of" group needs a condition.').first().waitFor();
+  assert.equal(await rows.getByRole("button", { name: "Save rule" }).isDisabled(), true);
+  // Another condition, in an "all of" place this time, and the group removed: savable again.
+  await rows.getByRole("button", { name: "Remove group" }).click();
+  await rows.getByRole("button", { name: "Add condition", exact: true }).click();
+  await rows.getByLabel("condition 1: property", { exact: true }).fill("https://example.org/rail/vocab#account");
+  await rows.getByLabel("condition 1: property", { exact: true }).press("Tab");
+  assert.match(await rows.getByLabel("The shape's Turtle").inputValue(), /sh:property \[ sh:path <https:\/\/example\.org\/rail\/vocab#account> ; sh:hasValue sg:requestingAgent \]/);
+  assert.doesNotMatch(await rows.getByLabel("The shape's Turtle").inputValue(), /sh:or/);
+  assert.equal(await rows.getByRole("button", { name: "Save rule" }).isDisabled(), false);
+
+  // And a new group from the button.
+  await rows.getByRole("button", { name: 'Add an "any of" group' }).click();
+  await rows.getByRole("group", { name: "Any of these (group 1)" }).waitFor();
+});

@@ -91,6 +91,7 @@ mod reason;
 mod replication;
 mod rest;
 pub mod routes;
+mod row_form;
 mod row_policies;
 pub mod schema_lift;
 pub mod schema_tools;

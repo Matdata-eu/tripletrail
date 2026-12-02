@@ -776,7 +776,7 @@ fn shapes(
         if *format != tripletrail::oxigraph::io::RdfFormat::Turtle {
             continue;
         }
-        for (id, turtle) in policy_edit::shapes(text).map_err(|e| HttpError(422, e))? {
+        for (id, turtle, form) in policy_edit::shapes(text).map_err(|e| HttpError(422, e))? {
             let used: Vec<Value> = policies
                 .iter()
                 .filter_map(|p| p.spec())
@@ -789,7 +789,9 @@ fn shapes(
                         .map(move |r| json!({ "policy": p.id, "rule": format!("sg:{}", r.rule) }))
                 })
                 .collect();
-            shapes.push(json!({ "id": id, "turtle": turtle, "usedBy": used }));
+            // `form`: the builder's fields for it (enterprise#119), or null when the
+            // builder could not write it back as it is.
+            shapes.push(json!({ "id": id, "turtle": turtle, "form": form, "usedBy": used }));
         }
     }
     let mut out = json!({

@@ -404,20 +404,53 @@ could change (`sampledEditable`). Nothing is written: the rules in force stay un
 policy is saved. `shapes` in the body adds or
 replaces shapes the same way, as `[{"id", "turtle"}]`.
 
+A rule may also ask for one condition out of several. Should Bob see line 25, and also the
+sections without overhead wires, whatever their line? The conditions to choose from go in an
+`sh:or` list, each as a shape of its own with one property:
+
+<!-- test: enterprise run -->
+```sh
+curl -s -H 'Authorization: Bearer admin-secret-3' -H 'Content-Type: application/json' \
+  'http://localhost:7878/$/access/datasets/ds/preview' --data '{
+    "agent": "https://example.org/people/bob",
+    "shapes": [ { "id": "https://example.org/rail#Line25OrDiesel", "turtle":
+      "ex:Line25OrDiesel a sh:NodeShape ; sh:targetClass ex:Section ; sh:or ( [ sh:property [ sh:path ex:line ; sh:hasValue \"25\" ] ] [ sh:property [ sh:path ex:electrified ; sh:hasValue false ] ] ) ." } ],
+    "policy": { "id": "https://example.org/policies/Contractor",
+      "agents": ["https://example.org/people/bob"], "writeAllGraphs": true,
+      "rowRules": [ { "rule": "sg:visibleIf", "shape": "https://example.org/rail#Line25OrDiesel" },
+                    { "rule": "sg:editableIf", "shape": "https://example.org/rail#Line25" } ] } }'
+```
+
+<!-- test: enterprise output contains -->
+```text
+"visible":["https://example.org/rail#S03","https://example.org/rail#S04","https://example.org/rail#S12"],"visibleAfter":3
+```
+
+He would see S03 and S04 of line 25, and S12, the one section of the network that is not
+electrified. Conditions outside the `sh:or` list must all hold as well, so a rule can ask for
+"every one of these, and one of those".
+
 On the **Access** page, the **Row rules** section of a dataset does the same without Turtle.
-It lists the rules of each policy with their shapes. **Add a row rule** builds a new one:
+It lists the rules of each policy with their shapes. **Add or change a row rule** builds a new
+one:
 
 1. Choose the policy and the kind of rule: *Show only when* (`sg:visibleIf`), *Edit only
    when* (`sg:editableIf`) or *Hide these properties* (`sg:hideProperties`).
 2. Choose the class from the data, then add conditions on its properties: *is the requesting
    user*, *is*, *is one of*, *has a value* or *has no value*. A path of several properties is
-   written with ` / ` between them.
+   written with ` / ` between them. The conditions under **All of these** must all hold;
+   **Add an "any of" group** adds a group of which one condition or more must hold, as the
+   `sh:or` above. A group with no condition cannot be saved.
 3. Check the shape's Turtle, which you may also edit, or pick a shape the policy file already
    has.
 4. **Preview** for a caller, then **Save rule**: the shape and the rule go into the policy
    file, as `PUT /$/access/datasets/{ds}/shapes` and `…/policies` write them.
 
-The builder writes only the SHACL that row rules accept, so a saved rule always loads.
+The builder writes only the SHACL that row rules accept, so a saved rule always loads. To
+change a rule, **Edit** beside it in the list (or **Open in the builder** after picking its
+shape) fills the builder with the shape's class, conditions and groups; saving rewrites that
+shape, for every rule that uses it. A shape written by hand with more than the builder knows,
+such as a label or `sh:minCount 2`, is shown as Turtle only.
 
 The files are reloaded when they change, without a restart. The **Access** page of the web UI
 (`/$/ui/access`) edits the same files: a matrix of graphs and groups, API keys created and
