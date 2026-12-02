@@ -407,6 +407,12 @@ window.TripleTrailAccess = (function () {
   const RULES = () => window.TripleTrailRowRules;
   const short = (iri) => String(iri || "").replace(/^<|>$/g, "").replace(/^.*[/#:]/, "") || iri;
   const ruleLabel = (rule) => (RULES().KINDS.find((k) => "sg:" + k.kind === rule) || { label: rule }).label;
+  /** The mark of a term only TripleTrail enforces (enterprise#120): a short label, and the
+   *  reason a keyboard or a click opens. Text, not only colour. */
+  const nativeMark = (t) => el("details", { class: "access-native" },
+    el("summary", { title: t.reason }, "TripleTrail only: ", el("code", {}, t.label)),
+    el("p", { class: "small" }, t.reason));
+  const nativeMarks = (terms) => (terms && terms.length ? el("div", { class: "access-native-list" }, terms.map(nativeMark)) : null);
 
   /**
    * The row rules of a dataset's policies, and a builder for new ones: the class, the
@@ -436,8 +442,9 @@ window.TripleTrailAccess = (function () {
           const shape = shapeOf(r.shape);
           rows.push(el("tr", {},
             el("th", { scope: "row" }, who(p)),
-            el("td", {}, ruleLabel(r.rule)),
-            el("td", {}, shape ? el("details", {}, el("summary", { title: r.shape }, short(r.shape)), el("pre", { class: "access-turtle" }, shape.turtle)) : el("span", { title: r.shape }, short(r.shape))),
+            el("td", {}, ruleLabel(r.rule), nativeMarks([RULES().nativeRule(r.rule.replace(/^sg:/, ""), offered.nativeTerms)].filter(Boolean))),
+            el("td", {}, shape ? el("details", {}, el("summary", { title: r.shape }, short(r.shape)), el("pre", { class: "access-turtle" }, shape.turtle)) : el("span", { title: r.shape }, short(r.shape)),
+              shape ? nativeMarks(shape.nativeOnly) : null),
             el("td", {}, editable && shape && shape.form ? el("button", { type: "button", class: "btn small", title: "Open this rule's shape in the builder",
               onclick: () => openInBuilder(shape, r.rule.replace(/^sg:/, ""), p.id) }, "Edit") : null,
             editable ? el("button", { type: "button", class: "btn small", onclick: async () => {
@@ -500,6 +507,9 @@ window.TripleTrailAccess = (function () {
       builder.scrollIntoView({ block: "nearest" });
     };
     const builder = el("div", { class: "access-builder" });
+    // The native-only terms of the shape's Turtle, kept up to date as it is edited.
+    const turtleMarks = el("div", { "aria-live": "polite" });
+    const markTurtle = () => fill(turtleMarks, nativeMarks(RULES().nativeTerms(state.turtle, offered.nativeTerms)));
     const result = el("div", { class: "access-preview", "aria-live": "polite" });
     const datalist = el("datalist", { id: "access-row-props" });
     const policyOf = () => policies.find((p) => p.id === state.policy);
@@ -591,18 +601,20 @@ window.TripleTrailAccess = (function () {
       const classes = offered.classes.map((c) => [c.class, `${short(c.class)} (${ui.fmtNum(c.instances)})`]);
       // A saved shape's class may have no instances yet.
       if (state.target && !classes.some(([c]) => c === state.target)) classes.push([state.target, short(state.target)]);
+      markTurtle();
       fill(builder,
         el("div", { class: "access-row" },
           el("label", {}, "Policy ", select("Policy", state.policy, policies.filter((p) => p.id).map((p) => [p.id, who(p)]), (v) => { state.policy = v; callerFromPolicy(); })),
-          el("label", {}, " Rule ", select("Rule", state.kind, RULES().KINDS.map((k) => [k.kind, k.label]), (v) => { state.kind = v; if (!state.editing) state.id = ""; drawBuilder(); }))),
+          el("label", {}, " Rule ", select("Rule", state.kind, RULES().KINDS.map((k) => [k.kind, RULES().nativeRule(k.kind, offered.nativeTerms) ? `${k.label} (TripleTrail only)` : k.label]), (v) => { state.kind = v; if (!state.editing) state.id = ""; drawBuilder(); }))),
         el("p", { class: "muted small" }, kind.help),
+        nativeMarks([RULES().nativeRule(state.kind, offered.nativeTerms)].filter(Boolean)),
         offered.shapes.length ? el("div", { class: "access-row" }, el("label", {}, "Shape ", select("Shape", state.existing,
           [["", state.editing ? `${short(state.editing)}, changed here` : "a new shape, built here"], ...offered.shapes.map((x) => [x.id, short(x.id)])], (v) => { state.existing = v; drawBuilder(); })),
           state.existing && (shapeOf(state.existing) || {}).form && editable ? el("button", { type: "button", class: "btn small", onclick: () => openInBuilder(shapeOf(state.existing), state.kind) }, "Open in the builder") : null,
           state.editing && !state.existing ? el("button", { type: "button", class: "btn small", onclick: () => { Object.assign(state, { id: "", editing: "", from: null }); drawBuilder(); } }, "Save as a new shape instead") : null) : null,
         state.editing && !state.existing ? el("p", { class: "muted small", role: "note" },
           `Saving rewrites the shape ${short(state.editing)} for every rule that uses it (${((shapeOf(state.editing) || {}).usedBy || []).length}).`) : null,
-        state.existing ? el("pre", { class: "access-turtle" }, (shapeOf(state.existing) || {}).turtle || "") : [
+        state.existing ? [el("pre", { class: "access-turtle" }, (shapeOf(state.existing) || {}).turtle || ""), nativeMarks((shapeOf(state.existing) || {}).nativeOnly)] : [
           el("div", { class: "access-row" }, el("label", {}, state.kind === "hideProperties" ? "On resources of " : "Resources of ",
             select("Class", state.target, [["", state.kind === "hideProperties" ? "every class" : "choose a class"], ...classes],
               async (v) => { state.target = v; if (!state.editing) state.id = ""; await loadProps(); drawBuilder(); }))),
@@ -615,7 +627,8 @@ window.TripleTrailAccess = (function () {
           el("details", { open: state.edited }, el("summary", {}, "Turtle"),
             el("p", { class: "muted small" }, "The shape as it will be saved. Editing it here stops the builder from writing it."),
             el("textarea", { class: "access-turtle", rows: 8, spellcheck: "false", "aria-label": "The shape's Turtle",
-              oninput: (e) => { state.turtle = e.target.value; state.edited = true; } }, state.turtle),
+              oninput: (e) => { state.turtle = e.target.value; state.edited = true; markTurtle(); } }, state.turtle),
+            turtleMarks,
             state.edited ? el("button", { type: "button", class: "btn small", onclick: () => { state.edited = false; drawBuilder(); } }, "Go back to the builder") : null),
           state.error ? el("p", { class: "muted small", role: "status" }, state.error) : null,
         ],

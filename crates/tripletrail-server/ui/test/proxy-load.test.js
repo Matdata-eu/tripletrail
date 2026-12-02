@@ -1,0 +1,69 @@
+// enterprise#120: a read-only policy the builder writes loads in the sparql-guard proxy
+// unchanged. Each read-only rule of sparql-guard's examples (policy-examples.json) is built
+// with `turtle()`, put in a policy, and given to the proxy's command line, as
+// tripletrail-enterprise's bench/access-cost runs it (`serve --config`); the test passes when
+// the proxy loads it and answers /healthz. It needs the proxy, so it is skipped unless
+// SPARQL_GUARD_CLI names its dist/cli.js (the npm package @matdata/sparql-guard, 1.0.0 as the
+// bench pins it):
+//
+//   SPARQL_GUARD_CLI=…/node_modules/@matdata/sparql-guard/dist/cli.js \
+//     node --test crates/tripletrail-server/ui/test/proxy-load.test.js
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const net = require("node:net");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const rows = require("../row-rules.js");
+const { examples } = require("./policy-examples.json");
+const NATIVE = require("../native-terms.json").terms;
+
+const cli = process.env.SPARQL_GUARD_CLI;
+const SG = "https://matdata.eu/ns/sparql-guard#";
+
+const freePort = () => new Promise((resolve, reject) => {
+  const s = net.createServer().listen(0, "127.0.0.1", () => {
+    const { port } = s.address();
+    s.close(() => resolve(port));
+  }).on("error", reject);
+});
+
+/** A policy file with one read-only policy whose rule uses the builder's shape. */
+function policyFile(example) {
+  const shape = rows.turtle({ ...example.form, kind: example.kind, id: example.id });
+  assert.deepStrictEqual(rows.nativeTerms(shape, NATIVE), [], example.name);
+  return `${shape}
+@prefix sg: <${SG}> .
+<urn:test:policy:${example.name}> a sg:Policy ; sg:agent sg:Anyone ; sg:readAllGraphs true ;
+  sg:${example.kind} <${example.id}> .
+`;
+}
+
+for (const example of examples.filter((e) => e.kind !== "editableIf")) {
+  test(`sparql-guard loads the builder's ${example.name} unchanged`, { skip: !cli && "SPARQL_GUARD_CLI is not set" }, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-proxy-load-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const port = await freePort();
+    const policies = path.join(dir, "policies.ttl");
+    fs.writeFileSync(policies, policyFile(example));
+    const config = path.join(dir, "config.json");
+    fs.writeFileSync(config, JSON.stringify({ upstream: "http://127.0.0.1:9/sparql", port, path: "/sparql",
+      policies: [policies], auth: { anonymous: true }, watchPolicies: false }));
+    const proxy = spawn(process.execPath, [cli, "serve", "--config", config], { stdio: ["ignore", "pipe", "pipe"] });
+    let log = "";
+    proxy.stdout.on("data", (c) => { log += c; });
+    proxy.stderr.on("data", (c) => { log += c; });
+    t.after(() => proxy.kill());
+    let exited = null;
+    proxy.on("exit", (code) => { exited = code; });
+    for (let i = 0; i < 120; i++) {
+      assert.strictEqual(exited, null, `sparql-guard stopped (${exited}):\n${log}`);
+      const r = await fetch(`http://127.0.0.1:${port}/healthz`).catch(() => null);
+      if (r && r.ok) return;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.fail(`sparql-guard did not answer in 30 s:\n${log}`);
+  });
+}

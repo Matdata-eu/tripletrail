@@ -776,7 +776,13 @@ fn shapes(
         if *format != tripletrail::oxigraph::io::RdfFormat::Turtle {
             continue;
         }
-        for (id, turtle, form) in policy_edit::shapes(text).map_err(|e| HttpError(422, e))? {
+        for shape in policy_edit::shapes(text).map_err(|e| HttpError(422, e))? {
+            let policy_edit::Shape {
+                id,
+                turtle,
+                form,
+                native,
+            } = shape;
             let used: Vec<Value> = policies
                 .iter()
                 .filter_map(|p| p.spec())
@@ -791,12 +797,15 @@ fn shapes(
                 .collect();
             // `form`: the builder's fields for it (enterprise#119), or null when the
             // builder could not write it back as it is.
-            shapes.push(json!({ "id": id, "turtle": turtle, "form": form, "usedBy": used }));
+            // `nativeOnly`: the terms of it only TripleTrail enforces (enterprise#120).
+            shapes.push(json!({ "id": id, "turtle": turtle, "form": form, "nativeOnly": native, "usedBy": used }));
         }
     }
     let mut out = json!({
         "dataset": name,
         "shapes": shapes,
+        // The terms only TripleTrail enforces, for the page to mark (enterprise#120).
+        "nativeTerms": crate::native_terms::all(),
         "classes": classes(&engine, None)?
             .into_iter()
             .map(|(c, n)| json!({ "class": c, "instances": n }))

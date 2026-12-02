@@ -66,6 +66,7 @@ mod map_state;
 mod mcp;
 mod memory;
 mod metrics;
+mod native_terms;
 mod ogc;
 #[cfg(feature = "otel")]
 pub mod otel;
