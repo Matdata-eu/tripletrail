@@ -353,9 +353,11 @@ fn compile_own<'k>(e: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<
                 let Some(replacement) = simple(replacement(row)?) else {
                     return Some(Err(()));
                 };
-                let text = match regex.replace_all(&text, replacement.as_str()) {
-                    std::borrow::Cow::Owned(replaced) => replaced,
-                    std::borrow::Cow::Borrowed(_) => text,
+                // The replacement string as Jena reads it (#726); an invalid one is an error.
+                let text = match spareval::regex_replace(&regex, &text, &replacement) {
+                    Some(std::borrow::Cow::Owned(replaced)) => replaced,
+                    Some(std::borrow::Cow::Borrowed(_)) => text,
+                    None => return Some(Err(())),
                 };
                 Some(Ok(match tag {
                     Some(tag) => Literal::new_language_tagged_literal_unchecked(text, tag).into(),

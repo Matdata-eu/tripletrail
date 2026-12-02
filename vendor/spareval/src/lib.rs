@@ -23,7 +23,7 @@ pub use crate::eval::{
     set_build_memory, set_lookup_joins,
 };
 use crate::eval::{EvalNodeWithStats, SimpleEvaluator, Timer};
-pub use crate::expression::cast;
+pub use crate::expression::{cast, regex_replace};
 use crate::expression::{
     CustomFunctionRegistry, ExpressionEvaluatorContext, build_expression_evaluator,
 };

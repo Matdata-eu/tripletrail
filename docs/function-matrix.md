@@ -232,7 +232,11 @@ network built from one. That contract is unchanged in the target state.
 (the old `http://jena.hpl.hp.com/ARQ/function#` works too). The set follows Jena's
 `StandardFunctions`. Calls a SPARQL built-in already computes are rewritten to it before
 evaluation, so they behave exactly as the built-in (a constant pattern of `fn:matches` is
-compiled once, like `REGEX`). Functions on sequences (`fn:tokenize`, `fn:string-to-codepoints`)
+compiled once, like `REGEX`). `REPLACE` and `fn:replace` read the replacement string as Jena does
+(Java's `replaceAll`, #726): `$1x` is group 1 then `x`, `$11` is group 11 only when the pattern
+has eleven groups, `${name}` a named group, `\$` a dollar, `\\` a backslash and `\` before any
+other character that character; a `$` without a group, a group the pattern lacks or a `\` at the
+end is an error (unbound) when the pattern matches. Functions on sequences (`fn:tokenize`, `fn:string-to-codepoints`)
 need rows: use the property function `apf:strSplit` (D.3).
 
 | Functions | Status | Notes |
