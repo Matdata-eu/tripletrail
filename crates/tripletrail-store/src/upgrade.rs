@@ -740,6 +740,31 @@ mod tests {
         fs::read(stats).unwrap()[..8].to_vec()
     }
 
+    /// A closed store leaves its directory still (#755): the old checkpoints a checkpoint
+    /// retired are deleted before the store lets go of it, so a listing right after the close
+    /// meets no `stale-…` directory on its way out.
+    #[test]
+    fn a_closed_store_leaves_no_checkpoint_being_deleted() {
+        let dir = tripletrail_testdir::tempdir("upgrade-closed-still");
+        for round in 0..20 {
+            let store = Store::open(&dir).unwrap();
+            store
+                .bulk_load_quads((round * 200..round * 200 + 200).map(quad))
+                .unwrap();
+            store.checkpoint().unwrap();
+            store.insert(quad(100_000 + round).as_ref()).unwrap();
+            store.checkpoint().unwrap();
+            drop(store);
+            let stale: Vec<String> = fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with(crate::persist::STALE))
+                .collect();
+            assert!(stale.is_empty(), "round {round}: {stale:?}");
+        }
+    }
+
     /// Every file under `dir` with its bytes, for "changed nothing".
     fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         let mut out = Vec::new();

@@ -627,6 +627,14 @@ pub(crate) struct Disk {
     pub(crate) timeline: String,
 }
 
+impl Drop for Disk {
+    /// The store is closing: its old checkpoints still being deleted go first, before the
+    /// directory's lock, so that nothing changes in the directory once it is closed (#755).
+    fn drop(&mut self) {
+        wait_for_removals(&self.dir);
+    }
+}
+
 /// Group commit (#709): transactions append to the log under the writer lock but sync it
 /// after letting go of the lock, so that the transactions that queued meanwhile append too
 /// and one `fdatasync` covers them all. The first to wait syncs for everyone appended so
@@ -1292,17 +1300,27 @@ fn remove_stale(dir: &Path, keep: u64, archive: Option<&Path>, keep_from: u64) {
     }
 }
 
+/// The old checkpoints queued for deletion or being deleted, and the signal that one is gone.
+static PENDING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static REMOVED: std::sync::Condvar = std::sync::Condvar::new();
+
+fn pending() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    PENDING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// `dir` is no longer queued for deletion.
+fn removed(dir: &Path) {
+    pending().retain(|d| d != dir);
+    REMOVED.notify_all();
+}
+
 /// Deletes the directory `dir` on the one thread that deletes old checkpoints, unless it is
 /// being deleted already (checkpoints can follow each other faster than a deletion).
 fn remove_later(dir: PathBuf) {
-    use std::sync::{Mutex, OnceLock, mpsc};
-    static PENDING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    use std::sync::{OnceLock, mpsc};
     static REMOVER: OnceLock<Option<mpsc::Sender<PathBuf>>> = OnceLock::new();
-    let pending = || {
-        PENDING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
     let remover = REMOVER.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<PathBuf>();
         let spawned = std::thread::Builder::new()
@@ -1310,7 +1328,7 @@ fn remove_later(dir: PathBuf) {
             .spawn(move || {
                 for dir in rx {
                     let _ = fs::remove_dir_all(&dir);
-                    pending().retain(|d| *d != dir);
+                    removed(&dir);
                 }
             });
         match spawned {
@@ -1335,8 +1353,25 @@ fn remove_later(dir: PathBuf) {
         pending.push(dir.to_path_buf());
     }
     if remover.send(dir.to_path_buf()).is_err() {
-        pending().retain(|d| *d != dir);
-        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(&dir);
+        removed(&dir);
+    }
+}
+
+/// Waits until the old checkpoints of the store in `dir` that are queued for deletion are
+/// gone (#755), for at most a minute: a closed store leaves its directory still.
+fn wait_for_removals(dir: &Path) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut pending = pending();
+    while pending.iter().any(|d| d.starts_with(dir)) {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        pending = REMOVED
+            .wait_timeout(pending, left)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
     }
 }
 
