@@ -212,6 +212,12 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   then the collection's tiles are read with a query each: on all of RINF (101 graphs), the
   tunnels' tiles, whose geometry is up to three links away, took 2 to 8 s each, empty or not,
   and several GB of memory when asked for together.
+  A dataset makes one facet index at a time (#771), whoever makes it: the warm-up, the
+  background, or a facet request that found none. Each build reads every feature of its
+  collection, so a cold server asked for the facets of 31 collections at once made 31 at
+  once and grew by gigabytes; now the others wait, each until its own timeout (a request
+  that runs out of time is counted without the index, a background build waits up to its
+  ten minutes). The builds' queries are under `--query-memory`, as before.
   A collection whose facets or boxes run out of time, or whose geometries are in another
   CRS, keeps being counted with queries. After a load, an update or a change of the shapes, it makes the map again
   once the dataset has kept still for 30 s (#258), and logs `{ds}: after a change, map ready:

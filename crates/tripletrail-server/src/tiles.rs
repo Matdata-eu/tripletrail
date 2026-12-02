@@ -5430,6 +5430,63 @@ mod tests {
         assert!(!first.contains("\"km\":null"), "{first}");
     }
 
+    /// The facet indexes of a dataset are made one at a time (#771): measured facet requests
+    /// for three collections at once, on a cold dataset, each wait for the build before.
+    #[test]
+    fn the_facet_indexes_of_a_dataset_are_made_one_at_a_time() {
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:a a ex:Line ; ex:kind \"x\" ; geo:hasGeometry [ geo:asWKT \"LINESTRING(4.4 50.8, 4.5 50.9)\"^^geo:wktLiteral ] .\n\
+                 ex:s a ex:Station ; ex:kind \"y\" ; geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.9)\"^^geo:wktLiteral ] .\n\
+                 ex:d a ex:Depot ; ex:kind \"z\" ; geo:hasGeometry [ geo:asWKT \"POINT(4.6 50.9)\"^^geo:wktLiteral ] .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 6,
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let (collections, _) = crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        assert_eq!(collections.len(), 3);
+        // Each build long enough for the others to come while it runs.
+        crate::facet_index::SLOW
+            .lock()
+            .unwrap()
+            .insert(entry.id, Duration::from_millis(400));
+        let asked: Vec<_> = collections
+            .iter()
+            .map(|c| {
+                let url = format!("{base}/kg/tiles/facets/{}?measure=length", c.id);
+                std::thread::spawn(move || ureq::get(&url).call().unwrap().into_string().unwrap())
+            })
+            .collect();
+        for answer in asked {
+            let answer = answer.join().unwrap();
+            assert!(answer.contains("\"km\":"), "{answer}");
+        }
+        crate::facet_index::SLOW.lock().unwrap().remove(&entry.id);
+        let made = crate::facet_index::MADE.lock().unwrap()[&entry.id];
+        assert_eq!(made, 3, "builds of the indexes");
+        let builds = crate::facet_index::BUILDS.lock().unwrap()[&entry.id];
+        assert_eq!(builds.1, 1, "at once");
+        assert_eq!(builds.0, 0, "running");
+    }
+
     /// The kept measured facet answers count in the map's bytes (#627), and a measured answer
     /// of a newer data version takes the place of the older one's.
     #[test]
@@ -5964,10 +6021,18 @@ mod tests {
                     assert_eq!(among.as_ref().map(HashSet::len), Some(1), "{q}");
                 }
                 let positions = index.near(&tile_rect(z, x, y), MAX_FEATURES).unwrap();
-                let from_index =
-                    index_tile(track, &index, &positions, Some(&filter), among.as_ref(), z, x, y)
-                        .unwrap()
-                        .unwrap();
+                let from_index = index_tile(
+                    track,
+                    &index,
+                    &positions,
+                    Some(&filter),
+                    among.as_ref(),
+                    z,
+                    x,
+                    y,
+                )
+                .unwrap()
+                .unwrap();
                 let color = filter.color.as_ref().map(|(p, r)| (p.as_str(), *r));
                 let props: Vec<(&str, &str, bool)> = filter
                     .props

@@ -646,6 +646,7 @@ pub(crate) fn make(
     timeout: impl Fn() -> Option<Duration>,
     view: &View,
 ) -> Result<Index, HttpError> {
+    let _building = one_build(entry, &collection.id, &timeout)?;
     #[cfg(test)]
     {
         *MADE.lock().unwrap().entry(entry.id).or_default() += 1;
@@ -738,6 +739,7 @@ pub(crate) fn update(
     let tripletrail::store::Dataset::TripleTrail(store) = entry.engine.store() else {
         return Ok(None);
     };
+    let _building = one_build(entry, &collection.id, &timeout)?;
     if from.1 != now.1 || from.0 >= now.0 {
         return Ok(None);
     }
@@ -1528,6 +1530,77 @@ type Key = (u64, Option<u64>, DataVersion, String);
 /// The indexes made, for the data version they were made on.
 static INDEXES: LazyLock<Mutex<HashMap<Key, Arc<Index>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The datasets whose facet index build ([`make`], [`update`]) runs now, and the signal when
+/// one is done (#771): one at a time per dataset.
+static BUILDING: LazyLock<(Mutex<HashSet<u64>>, std::sync::Condvar)> =
+    LazyLock::new(|| (Mutex::new(HashSet::new()), std::sync::Condvar::new()));
+
+/// Builds running now, and the most that ever ran at once, by dataset, for the tests.
+#[cfg(test)]
+pub(crate) static BUILDS: LazyLock<Mutex<HashMap<u64, (usize, usize)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The one build of a dataset's facet indexes that runs (#771), given back when dropped.
+struct Building(u64);
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        let (busy, signal) = &*BUILDING;
+        busy.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+        signal.notify_all();
+        #[cfg(test)]
+        if let Some(b) = BUILDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&self.0)
+        {
+            b.0 -= 1;
+        }
+    }
+}
+
+/// Waits until no other build of `entry`'s facet indexes runs, at most until `timeout` gives
+/// no more time, and makes the build the caller's (#771). Each build reads every feature of
+/// its collection, so 30 tiles over 31 collections on a cold server made 31 at once and
+/// took gigabytes; one after the other, they take what the largest takes. `503` when the
+/// time runs out first: the build is made by a later request or the background.
+fn one_build(
+    entry: &Entry,
+    collection: &str,
+    timeout: &impl Fn() -> Option<Duration>,
+) -> Result<Building, HttpError> {
+    let (busy, signal) = &*BUILDING;
+    let mut guard = busy.lock().unwrap_or_else(|e| e.into_inner());
+    while guard.contains(&entry.id) {
+        let Some(left) = timeout() else {
+            return Err(HttpError(
+                503,
+                format!(
+                    "The facet index of {collection} waits for another of the dataset's: \
+                     ask again shortly"
+                ),
+            ));
+        };
+        // A short step, so that a deadline that `timeout` moves is seen.
+        let step = left.min(Duration::from_millis(200));
+        guard = signal
+            .wait_timeout(guard, step)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+    guard.insert(entry.id);
+    #[cfg(test)]
+    {
+        let mut builds = BUILDS.lock().unwrap_or_else(|e| e.into_inner());
+        let b = builds.entry(entry.id).or_default();
+        b.0 += 1;
+        b.1 = b.1.max(b.0);
+    }
+    Ok(Building(entry.id))
+}
 
 /// The index of `collection` for the data version `version`, if the warm-up made it.
 pub(crate) fn of(
