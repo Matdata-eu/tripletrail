@@ -4026,22 +4026,23 @@ fn in_scope(p: &GraphPattern) -> Vec<Variable> {
     vars
 }
 
-/// Whether `p` joins a small `VALUES` block with a `UNION` or a `FILTER`, which
-/// [`Eval::right`] looks up from the block's rows.
-fn seeds_a_union_or_filter(p: &GraphPattern) -> bool {
+/// Whether `p` joins a small `VALUES` block with a part that has a `FILTER (NOT) EXISTS`
+/// (in a `UNION`'s branch, too), which [`Eval::right`] looks up from the block's rows. Counted
+/// per value of the block's variable, such a part is counted over the whole store (#770);
+/// other parts are counted from the store's indexes per value at no cost worth the rows.
+fn seeds_an_exists(p: &GraphPattern) -> bool {
+    fn exists_in(p: &GraphPattern) -> bool {
+        match p {
+            GraphPattern::Filter { expr, inner } => has_exists(expr) || exists_in(inner),
+            GraphPattern::Union { left, right } | GraphPattern::Join { left, right } => {
+                exists_in(left) || exists_in(right)
+            }
+            _ => false,
+        }
+    }
     let mut seeded = Vec::new();
     crate::rows::small_values(p, &mut seeded);
-    if seeded.is_empty() {
-        return false;
-    }
-    let mut parts = Vec::new();
-    joined_parts(p, &mut parts);
-    parts.iter().any(|part| {
-        matches!(
-            part,
-            GraphPattern::Union { .. } | GraphPattern::Filter { .. }
-        )
-    })
+    !seeded.is_empty() && exists_in(p)
 }
 
 /// Triples that read a result table of the spatial rewrite are answered by the snapshot during
@@ -4081,11 +4082,11 @@ impl Eval<'_> {
                 )
             }
             G::Union { left, right } => self.rows(left)?.checked_add(self.rows(right)?),
-            // A `UNION` or a `FILTER` joined with a small `VALUES` block is looked up from the
-            // block's rows (`Self::right`, #746): counted on its own, it was counted per value
-            // over the whole store first (#770). Basic graph patterns are counted from the
-            // store's indexes either way, without their rows.
-            G::Join { .. } if seeds_a_union_or_filter(p) => None,
+            // A part with a `FILTER (NOT) EXISTS` joined with a small `VALUES` block is looked
+            // up from the block's rows (`Self::right`, #746): counted per value, it was counted
+            // over the whole store first (#770). Other parts keep their counts per value from
+            // the store's indexes, which cost less than the rows (a `UNION` of classes).
+            G::Join { .. } if seeds_an_exists(p) => None,
             // Two basic graph patterns are one to the store's joins.
             G::Join { left, right }
                 if !matches!((&**left, &**right), (G::Bgp { .. }, G::Bgp { .. })) =>

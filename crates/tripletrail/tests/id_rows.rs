@@ -3917,6 +3917,10 @@ fn counts_of_unions_joined_with_small_values_are_the_evaluators() {
             data.push_str(&format!("ex:f{i} ex:label \"f{i}\", \"g{i}\" .\n"));
         }
     }
+    for i in 0..3000 {
+        let kind = if i % 4 == 0 { "ex:Way" } else { "ex:Feature" };
+        data.push_str(&format!("ex:f{i} a ex:Feature ; ex:kind {kind} .\n"));
+    }
     engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
     let few = "VALUES ?f { ex:f0 ex:f1 ex:f3 ex:f5 ex:f5 ex:nothing }";
     let undef = "VALUES (?f ?w) { (ex:f0 UNDEF) (ex:f1 \"w1\") (UNDEF \"r3\") (ex:f6 \"w6\") }";
@@ -3937,6 +3941,17 @@ fn counts_of_unions_joined_with_small_values_are_the_evaluators() {
             ),
             ("*", format!("{seed} ?f ex:label ?l")),
             ("*", format!("{seed} OPTIONAL {{ {ways} }}")),
+            // Counts per class, from the indexes.
+            (
+                "*",
+                "VALUES ?c { ex:Feature ex:Way } { { ?s a ?c } UNION { ?s ex:kind ?c } }".into(),
+            ),
+            ("*", "VALUES ?c { ex:Feature } { ?s a ?c FILTER(isIRI(?s)) }".into()),
+            (
+                "*",
+                "VALUES ?c { ex:Way ex:Feature } { ?s ex:kind ?c FILTER NOT EXISTS { ?s ex:ref ?r } }"
+                    .into(),
+            ),
         ] {
             let q = format!("{prefix} SELECT (COUNT({counted}) AS ?n) WHERE {{ {body} }}");
             let run =
