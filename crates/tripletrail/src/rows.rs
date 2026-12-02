@@ -95,7 +95,7 @@ struct Pass<'a> {
 const SMALL_VALUES: usize = 64;
 
 /// The variables of the small `VALUES` blocks among the parts `p` joins.
-fn small_values(p: &GraphPattern, out: &mut Vec<Variable>) {
+pub(crate) fn small_values(p: &GraphPattern, out: &mut Vec<Variable>) {
     match p {
         GraphPattern::Values {
             variables,

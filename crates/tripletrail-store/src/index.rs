@@ -957,7 +957,17 @@ impl QuadIndex {
     /// allowed) and the quads of `current`, if any. When the sorter wrote its quads out,
     /// each permutation is built by an external sort, so no more than [`sort_chunk`] quads
     /// are in memory at a time and the segments are written straight to files (#218).
-    pub(crate) fn from_sorter(sorter: Sorter, current: Option<&QuadIndex>) -> Self {
+    /// With `steps`, the time of each permutation is recorded as a part of the sort (#730).
+    pub(crate) fn from_sorter(
+        sorter: Sorter,
+        current: Option<&QuadIndex>,
+        steps: Option<&crate::steps::Steps>,
+    ) -> Self {
+        let record = |perm: usize, started: std::time::Instant| {
+            if let Some(steps) = steps {
+                steps.since(format!("sort/{}", PERM_NAMES[perm]), started);
+            }
+        };
         let spill = sorter.spill.clone();
         if !sorter.spilled() {
             let mut quads = sorter.into_vec();
@@ -967,6 +977,7 @@ impl QuadIndex {
             return Self::from_quads(quads);
         }
         // The current quads, in order, as one more sorted input.
+        let started = std::time::Instant::now();
         let extra = current
             .filter(|c| c.len() > 0)
             .map(|c| Arc::new(Segment::from_sorted_in(c.iter(), spill.as_deref())));
@@ -974,6 +985,7 @@ impl QuadIndex {
             sorter.sorted(extra),
             spill.as_deref(),
         ));
+        record(SPOG, started);
         let len = spog.len;
         // Without named graphs, those with the graph first read the blocks of their source.
         let named = !spog.only_default_graph();
@@ -990,6 +1002,7 @@ impl QuadIndex {
                 orders
                     .par_iter()
                     .map(|&(perm, _)| {
+                        let started = std::time::Instant::now();
                         let order = &ORDERS[perm];
                         let mut sorter = Sorter::with_share(spill.clone(), orders.len());
                         for k in spog.iter() {
@@ -997,6 +1010,7 @@ impl QuadIndex {
                         }
                         let segment =
                             Segment::from_sorted_in(sorter.sorted(None), spill.as_deref());
+                        record(perm, started);
                         (perm, Arc::new(segment))
                     })
                     .collect::<Vec<_>>()

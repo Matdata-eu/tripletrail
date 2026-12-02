@@ -3896,3 +3896,73 @@ fn unions_and_filters_from_the_rows_before_them_are_the_evaluators() {
         }
     }
 }
+
+/// `COUNT` of a `UNION` or a `FILTER` joined with a small `VALUES` block counts the rows
+/// looked up from the block (#770), as the evaluator counts them; a join of basic graph
+/// patterns with a block keeps its counts from the store's indexes.
+#[test]
+fn counts_of_unions_joined_with_small_values_are_the_evaluators() {
+    let engine = Engine::new_tripletrail();
+    let mut data = String::from("@prefix ex: <http://example.org/> .\n");
+    for i in 0..2000 {
+        data.push_str(&format!(
+            "ex:f{i} ex:geom ex:g{i} . ex:g{i} ex:wkt \"w{i}\" .\n"
+        ));
+        if i % 3 == 0 {
+            data.push_str(&format!(
+                "ex:f{i} ex:ref ex:r{i} . ex:r{i} ex:wkt \"r{i}\" .\n"
+            ));
+        }
+        if i % 5 == 0 {
+            data.push_str(&format!("ex:f{i} ex:label \"f{i}\", \"g{i}\" .\n"));
+        }
+    }
+    for i in 0..3000 {
+        let kind = if i % 4 == 0 { "ex:Way" } else { "ex:Feature" };
+        data.push_str(&format!("ex:f{i} a ex:Feature ; ex:kind {kind} .\n"));
+    }
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let few = "VALUES ?f { ex:f0 ex:f1 ex:f3 ex:f5 ex:f5 ex:nothing }";
+    let undef = "VALUES (?f ?w) { (ex:f0 UNDEF) (ex:f1 \"w1\") (UNDEF \"r3\") (ex:f6 \"w6\") }";
+    let ways = "{ ?f ex:ref/ex:wkt ?w } UNION { ?f ex:geom ?g . ?g ex:wkt ?w \
+                FILTER NOT EXISTS { ?f ex:ref ?r } }";
+    let prefix = "PREFIX ex: <http://example.org/>";
+    for seed in [few, undef] {
+        for (counted, body) in [
+            ("*", format!("{seed} {ways}")),
+            ("DISTINCT ?f", format!("{seed} {ways}")),
+            (
+                "?w",
+                format!("{seed} {{ ?f ex:geom ?g }} UNION {{ ?f ex:label ?l }}"),
+            ),
+            (
+                "*",
+                format!("{seed} {{ ?f ex:label ?l FILTER(?l != \"f0\") }}"),
+            ),
+            ("*", format!("{seed} ?f ex:label ?l")),
+            ("*", format!("{seed} OPTIONAL {{ {ways} }}")),
+            // Counts per class, from the indexes.
+            (
+                "*",
+                "VALUES ?c { ex:Feature ex:Way } { { ?s a ?c } UNION { ?s ex:kind ?c } }".into(),
+            ),
+            ("*", "VALUES ?c { ex:Feature } { ?s a ?c FILTER(isIRI(?s)) }".into()),
+            (
+                "*",
+                "VALUES ?c { ex:Way ex:Feature } { ?s ex:kind ?c FILTER NOT EXISTS { ?s ex:ref ?r } }"
+                    .into(),
+            ),
+        ] {
+            let q = format!("{prefix} SELECT (COUNT({counted}) AS ?n) WHERE {{ {body} }}");
+            let run =
+                |executor: &str| rows(&engine, &format!("#pragma tt.executor {executor}\n{q}"));
+            let ids = run("ids");
+            assert_eq!(ids, run("spareval"), "{q}");
+            let off = rows(
+                &engine,
+                &format!("#pragma tt.executor ids\n#pragma tt.id-rewrites off\n{q}"),
+            );
+            assert_eq!(ids, off, "{q}");
+        }
+    }
+}

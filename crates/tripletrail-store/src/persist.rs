@@ -625,6 +625,8 @@ pub(crate) struct Disk {
     /// restore starts its own), so that the logs of different incarnations of a dataset
     /// never mix in an archive.
     pub(crate) timeline: String,
+    /// Where a bulk load's checkpoint records the time of each file it writes (#730).
+    pub(crate) steps: Option<Arc<crate::steps::Steps>>,
 }
 
 impl Drop for Disk {
@@ -1201,6 +1203,7 @@ pub(crate) fn open(
         transactions,
         keep_logs: 0,
         timeline,
+        steps: None,
     };
     io::Seek::seek(&mut disk.wal, io::SeekFrom::End(0))?;
     Ok((dict, quads, saved, disk, log))
@@ -1817,6 +1820,7 @@ impl Disk {
                 Reuse::Link(&previous, &self.dict_pieces)
             },
             render_wkt,
+            self.steps.as_deref(),
         )?;
         File::create(wal_path(&self.dir, next))?.sync_all()?;
         // For followers that read the old log to its end before it is deleted (#217).
@@ -1875,10 +1879,11 @@ fn write_checkpoint(
     geometries: EncodeGeometry<'_>,
     reuse: Reuse<'_>,
     render_wkt: bool,
+    steps: Option<&crate::steps::Steps>,
 ) -> io::Result<Vec<DictPiece>> {
     // The keys, their index and geometries are read in order.
     dict.reading_in_order(|| {
-        write_checkpoint_files(target, dict, quads, geometries, reuse, render_wkt)
+        write_checkpoint_files(target, dict, quads, geometries, reuse, render_wkt, steps)
     })
 }
 
@@ -1890,6 +1895,7 @@ fn write_checkpoint_files(
     geometries: EncodeGeometry<'_>,
     reuse: Reuse<'_>,
     render_wkt: bool,
+    steps: Option<&crate::steps::Steps>,
 ) -> io::Result<Vec<DictPiece>> {
     fs::create_dir_all(target)?;
     let mut pieces = match reuse {
@@ -1998,7 +2004,14 @@ fn write_checkpoint_files(
         .collect();
     let mut sums = jobs
         .par_iter()
-        .map(|(name, job)| Ok((name, job()?)))
+        .map(|(name, job)| {
+            let started = std::time::Instant::now();
+            let sum = job()?;
+            if let Some(steps) = steps {
+                steps.since(format!("write/{name}"), started);
+            }
+            Ok((name, sum))
+        })
         .collect::<io::Result<Vec<_>>>()?;
     let new_geoms_name = new_piece.as_ref().map(|(file, ..)| geoms_name(file));
     if let (Some(name), Some(&sum)) = (&new_geoms_name, new_geoms.get()) {
@@ -2146,6 +2159,7 @@ pub(crate) fn save(
             geometries,
             Reuse::Copy,
             render_wkt,
+            None,
         )?;
         if render_wkt {
             mark_render_wkt(&tmp, true)?;
