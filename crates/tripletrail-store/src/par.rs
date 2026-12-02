@@ -75,19 +75,16 @@ pub fn chunks_sized<T: Send>(
     least: usize,
     f: impl Fn(Range<usize>) -> T + Sync,
 ) -> Vec<T> {
-    let threads = query_threads();
-    let pool = match pool() {
-        Some(pool) if n >= parallel && threads > 1 => pool,
-        _ => return vec![f(0..n)],
-    };
-    let helpers = pool.current_num_threads();
-    let parts = ((helpers + 1) * 4).min(n / least.max(1)).max(1);
+    if n < parallel || query_threads() == 1 {
+        return vec![f(0..n)];
+    }
+    let parts = ((helpers() + 1) * 4).min(n / least.max(1)).max(1);
     let size = n.div_ceil(parts);
     // Fewer parts when the last ones would be empty (50 rows in 16 parts of 4: 13 parts).
     let parts = n.div_ceil(size);
     let next = AtomicUsize::new(0);
     let done: Vec<Mutex<Option<T>>> = (0..parts).map(|_| Mutex::new(None)).collect();
-    let work = || {
+    workers(parts, || {
         loop {
             let i = next.fetch_add(1, Ordering::Relaxed);
             if i >= parts {
@@ -96,18 +93,6 @@ pub fn chunks_sized<T: Send>(
             let out = f(i * size..((i + 1) * size).min(n));
             *done[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
         }
-    };
-    // The helpers keep the caller's query memory limit (#189) and CRS setting (#564).
-    let ids = crate::bgp::query_ids();
-    let strict = tripletrail_geo::strict_crs();
-    let work = &work;
-    pool.in_place_scope(|scope| {
-        for _ in 0..helpers.min(parts - 1) {
-            scope.spawn(move |_| {
-                tripletrail_geo::with_strict_crs(strict, || crate::bgp::with_query_ids(ids, work))
-            });
-        }
-        work();
     });
     #[allow(
         clippy::expect_used,
@@ -122,16 +107,82 @@ pub fn chunks_sized<T: Send>(
         .collect()
 }
 
+/// The query pool's threads, 0 when a query keeps to its own thread (`--query-threads 1`,
+/// or no pool).
+fn helpers() -> usize {
+    if query_threads() == 1 {
+        return 0;
+    }
+    pool().map_or(0, rayon::ThreadPool::current_num_threads)
+}
+
+/// `work` on the calling thread and on up to `most - 1` of the query pool's threads (#728),
+/// each call's result, the caller's first. For work that takes its share itself (the next
+/// stripe, chunk or row not yet taken) until none is left: a pool thread busy with another
+/// query starts late and finds less, or nothing, to do, so concurrent queries share the pool
+/// and start no threads of their own. With `--query-threads 1`, `work` runs once, here.
+///
+/// The helpers keep the caller's query memory limit (#189) and CRS setting (#564).
+pub fn workers<T: Send>(most: usize, work: impl Fn() -> T + Sync) -> Vec<T> {
+    let helpers = helpers().min(most.saturating_sub(1));
+    if helpers == 0 {
+        return vec![work()];
+    }
+    #[allow(clippy::expect_used, reason = "helpers() is 0 without a pool")]
+    let pool = pool().expect("a pool");
+    let ids = crate::bgp::query_ids();
+    let strict = tripletrail_geo::strict_crs();
+    let done: Vec<Mutex<Option<T>>> = (0..helpers).map(|_| Mutex::new(None)).collect();
+    let (work, done_ref) = (&work, &done);
+    let mine = pool.in_place_scope(|scope| {
+        for slot in done_ref {
+            scope.spawn(move |_| {
+                let out = tripletrail_geo::with_strict_crs(strict, || {
+                    crate::bgp::with_query_ids(ids, work)
+                });
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
+            });
+        }
+        work()
+    });
+    let mut all = Vec::with_capacity(helpers + 1);
+    all.push(mine);
+    all.extend(
+        done.into_iter()
+            .filter_map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner())),
+    );
+    all
+}
+
+/// `f` of each item, in order: on the query pool (see [`chunks_sized`]) in chunks of at least
+/// `least` items from `parallel` items, else here. A smaller `least` for a costlier `f`.
+pub fn map<T: Sync, U: Send>(
+    items: &[T],
+    parallel: usize,
+    least: usize,
+    f: impl Fn(&T) -> U + Sync,
+) -> Vec<U> {
+    chunks_sized(items.len(), parallel, least, |r| {
+        items[r].iter().map(&f).collect::<Vec<U>>()
+    })
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// `v` sorted, on the query pool from [`PARALLEL_ROWS`] items, else here. Unstable, so
 /// for items whose equal ones can't be told apart (as `(key, row)` pairs): then the order is
 /// the same with any number of threads.
 pub fn sort_unstable<T: Ord + Send>(v: &mut [T]) {
     use rayon::slice::ParallelSliceMut;
-    match pool() {
-        Some(pool) if v.len() >= PARALLEL_ROWS && query_threads() > 1 => {
-            pool.install(|| v.par_sort_unstable());
-        }
-        _ => v.sort_unstable(),
+    // The pool only when it is used: with one thread, none is made.
+    if v.len() >= PARALLEL_ROWS
+        && query_threads() > 1
+        && let Some(pool) = pool()
+    {
+        pool.install(|| v.par_sort_unstable());
+    } else {
+        v.sort_unstable();
     }
 }
 

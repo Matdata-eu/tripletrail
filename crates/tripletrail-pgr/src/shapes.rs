@@ -19,7 +19,7 @@ use tripletrail_shacl::{
 };
 use tripletrail_store::Dataset;
 
-/// From this many focus nodes on, validation runs on several threads.
+/// From this many focus nodes on, validation runs on the query pool.
 const PARALLEL_FROM: usize = 2048;
 /// Focus nodes validated per lock of the store's dictionary.
 const BATCH: usize = 4096;
@@ -283,25 +283,14 @@ fn validate(
         }
         Ok(out)
     };
-    let threads = tripletrail_store::par::cores().min(16);
-    if foci.len() < PARALLEL_FROM || threads < 2 {
-        return run(foci);
+    // On the query pool (#728), in parts of at least 1024 foci.
+    let mut out = Vec::with_capacity(foci.len());
+    for part in tripletrail_store::par::chunks_sized(foci.len(), PARALLEL_FROM, 1024, |range| {
+        run(&foci[range])
+    }) {
+        out.extend(part?);
     }
-    let chunk = foci.len().div_ceil(threads);
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = foci
-            .chunks(chunk)
-            .map(|part| scope.spawn(move || run(part)))
-            .collect();
-        let mut out = Vec::with_capacity(foci.len());
-        for h in handles {
-            let part = h.join().unwrap_or_else(|_| {
-                Err(PgrError::Request("a validation thread panicked".into()))
-            })?;
-            out.extend(part);
-        }
-        Ok(out)
-    })
+    Ok(out)
 }
 
 /// `rail:compatibilityShapes`: the shapes a vehicle's rules compile to, one row per triple
