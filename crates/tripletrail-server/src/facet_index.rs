@@ -655,6 +655,13 @@ pub(crate) fn make(
             std::thread::sleep(slow);
         }
     }
+    // Under the server's query memory alone, not a request's (#771): the index is kept for
+    // every request of the view, and a request's share of memory would fail it on a large
+    // collection and have every request make it again.
+    let view = &View {
+        query_memory: None,
+        ..view.clone()
+    };
     // The pattern of its features (#448).
     let members = collection.members("?f");
     let mut features = Features::default();
@@ -732,6 +739,11 @@ pub(crate) fn update(
     timeout: impl Fn() -> Option<Duration>,
     view: &View,
 ) -> Result<Option<(Index, Option<Changed>)>, HttpError> {
+    // Under the server's query memory alone, as [`make`] (#771).
+    let view = &View {
+        query_memory: None,
+        ..view.clone()
+    };
     let tripletrail::store::Dataset::TripleTrail(store) = entry.engine.store() else {
         return Ok(None);
     };
@@ -1820,6 +1832,7 @@ mod tests {
                 )],
             }),
             rows: None,
+            query_memory: None,
         };
         let version = (1, None);
         keep(&entry, &View::default(), version, "c", empty());

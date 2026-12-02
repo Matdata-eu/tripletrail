@@ -3069,7 +3069,7 @@ fn route(
             let json = content_type(request).as_deref() == Some("application/json");
             let body = read_body(request, state.options.max_body)?;
             let base = format!("{}/{}/tiles", public_origin(state, request), segments[0]);
-            let view = View::of(context);
+            let view = tiles::map_view(state, &entry, View::of(context));
             return tiles::make_preview(state, &entry, &body, json, &base, &view);
         }
         "ogc" | "tiles" => {
@@ -3088,7 +3088,7 @@ fn route(
                 tripletrail::shapes::Reader::OgcFeatures
             };
             ogc::refresh_collections(state, &entry, reader);
-            let view = View::of(context);
+            let view = tiles::map_view(state, &entry, View::of(context));
             if service == "tiles" {
                 let base = format!("{}/{}/tiles", public_origin(state, request), segments[0]);
                 // The language of the map's labels (#260): `lang`, else the browser's first.
@@ -3822,14 +3822,42 @@ pub(crate) fn warm_row_rules(state: &State, entry: &admin::Entry) {
 pub(crate) struct View {
     pub(crate) graphs: Option<ReadableGraphs>,
     pub(crate) rows: Option<tripletrail::RowRules>,
+    /// The memory one query the server runs for the request may hold (#771): the dataset's
+    /// `queryMemory`, as a SPARQL request's query has it, for the queries of the map, the OGC
+    /// API, REST and search, which read through this view. `None`: the server's
+    /// `--query-memory` alone. Not part of [`View::fingerprint`]: it changes no answer.
+    pub(crate) query_memory: Option<u64>,
 }
 
 impl View {
-    /// What `context`'s caller sees.
+    /// What `context`'s caller sees, with the dataset's query memory.
     pub(crate) fn of(context: &Context) -> Self {
         Self {
             graphs: context.readable.clone(),
             rows: context.row_rules.clone(),
+            query_memory: context.limits.query_memory(None),
+        }
+    }
+
+    /// This view for one of `n` queries run at once (#771): each may hold an `n`th of its
+    /// query memory, so that together they hold no more than one would.
+    pub(crate) fn share(&self, n: usize) -> Self {
+        let mut part = self.clone();
+        if n > 1 {
+            part.query_memory = self
+                .query_memory
+                .filter(|&b| b > 0)
+                .map(|b| (b / n as u64).max(1));
+        }
+        part
+    }
+
+    /// `engine` with this view's query memory (#771), for a query run under it: past it, the
+    /// query fails with 503 as a SPARQL query does, rather than grow the server's memory.
+    pub(crate) fn engine(&self, engine: &Engine) -> Engine {
+        match self.query_memory.filter(|&b| b > 0) {
+            Some(bytes) => engine.with_query_memory(usize::try_from(bytes).unwrap_or(usize::MAX)),
+            None => engine.clone(),
         }
     }
 
