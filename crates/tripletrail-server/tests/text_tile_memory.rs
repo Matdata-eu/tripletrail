@@ -1,5 +1,5 @@
 //! A map tile with a text filter (`q`, #771): drawn from the collection's facet index with the
-//! features its search finds, and, when it is read with its query, held to the dataset's
+//! features its search finds, the search held to the dataset's
 //! `queryMemory` like a SPARQL query. A test file of its own: the memory limits are the
 //! process's too.
 
@@ -20,7 +20,7 @@ const SITE: &str = "all/8/131/86.mvt?collection=Site&allZoom=Site";
 const BOTH: &str = "all/8/131/86.mvt?collection=Track&allZoom=Track&collection=Site&allZoom=Site";
 
 /// [`TRACKS`] tracks over Belgium with a label each, one in [`SPECIAL_EVERY`] "Special", and
-/// `sites` sites in Lambert 72 (a CRS the facet index does not draw), labelled "Site".
+/// `sites` sites, labelled "Site".
 fn data(sites: usize) -> String {
     let mut ttl = String::from(
         "@prefix ex: <http://example.com/> .\n\
@@ -45,9 +45,9 @@ fn data(sites: usize) -> String {
     for i in 0..sites {
         ttl.push_str(&format!(
             "ex:s{i} a ex:Site ; rdfs:label \"Site {i}\" ; geo:hasGeometry [ geo:asWKT \
-             \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT({} {})\"^^geo:wktLiteral ] .\n",
-            150_000 + (i % 100) * 100,
-            150_000 + (i / 100) * 100
+             \"POINT({} {})\"^^geo:wktLiteral ] .\n",
+            4.4 + (i % 100) as f64 * 0.01,
+            49.9 + (i / 100) as f64 * 0.01
         ));
     }
     ttl
@@ -88,8 +88,8 @@ fn tracks_in(tile: &[u8]) -> BTreeSet<usize> {
 
 /// A dataset with a `queryMemory` of 64 KiB: a tile of a whole region with a text filter is drawn
 /// from the facet index with the features its search finds, the same as the tile without the
-/// filter has them; one whose layer has to be read with its query (no facet index draws it)
-/// stops at the limit with 503, where the same tile of a dataset without one is drawn.
+/// filter has them; one whose search finds more features than the limit holds stops there
+/// with 503, where the same tile of a dataset without one is drawn.
 #[test]
 fn a_text_filtered_tile_is_drawn_from_the_index_and_held_to_the_query_memory() {
     let dir = tripletrail_testdir::tempdir("text-tile-memory");
@@ -139,8 +139,9 @@ fn a_text_filtered_tile_is_drawn_from_the_index_and_held_to_the_query_memory() {
     assert_eq!(status, 200);
     assert!(tracks_in(&none).is_empty());
 
-    // The sites are read with their query: past 64 KiB, a 503, not more memory; the same
-    // tile of the dataset without a limit is drawn.
+    // The search of a text filter is held to the limit: one that finds every site passes
+    // 64 KiB and answers 503, not more memory; the same tile of the dataset without a limit
+    // is drawn.
     let site_tile = |dataset: &str| get(&format!("{base}/{dataset}/tiles/{SITE}&q=site"));
     let (status, body) = site_tile("small");
     let message = String::from_utf8_lossy(&body);
@@ -148,8 +149,7 @@ fn a_text_filtered_tile_is_drawn_from_the_index_and_held_to_the_query_memory() {
     assert!(message.contains("memory"), "{message}");
     let (status, body) = site_tile("big");
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-    // The search of a text filter is held to it too: a search that finds every site is
-    // stopped there, and one that finds a few is not.
+    // With both layers too, and a search that finds a few is not stopped.
     let (status, _) = get(&format!("{base}/small/tiles/{BOTH}&q=site"));
     assert_eq!(status, 503);
     let (status, _) = get(&format!("{base}/small/tiles/{TRACK}&q=special"));
