@@ -226,7 +226,13 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   joined table can hold is left to the evaluator early (#11; 200,000 random nodes and
   300,000 edges: `(ex:a|^ex:b)*` from a constant 192 → 83 ms, `(ex:p|ex:q)+` between two
   variables 6.3 → 0.4 s, from 29 labelled starts with `FILTER(?l = "l3")` 5.4 → 1.7 s). A
-  path with the same variable at both ends, `*` between two free variables, or other path
+  `*` or `?` between two free variables matches every node of the graph to itself as well
+  (#721): the nodes, the subjects and objects of the graph's quads, are read from the
+  subject- and object-sorted indexes side by side (a few quads of each value, then a seek
+  past it) and are the starts, instead of the evaluator's read of every quad (3 million
+  triples on 470,000 nodes and an 800-edge chain: `COUNT(*)` over `?a ex:next* ?b`
+  3.2 s → 79 ms, `MIN(?b)` 3.3 s → 88 ms, `?a ex:next? ?b` 0.55 s → 70 ms). A path with the
+  same variable at both ends, a zero-length path under a caller's row filter, or other path
   expressions are left to the evaluator.
   An alternative of predicates and their inverses, `?s ex:a|^ex:b ?o`, is the union of the
   predicates' pairs without duplicates, as the evaluator gives it; when every column's ids

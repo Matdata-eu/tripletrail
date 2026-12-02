@@ -194,3 +194,42 @@ fn triples_apart_are_joined_through_the_path_between_them() {
     assert!(apart < bound, "{apart:?} against {triples:?}");
     assert!(through < bound, "{through:?} against {triples:?}");
 }
+
+/// A zero-length path between two variables matches every node of the graph read, its
+/// subjects and objects (#721): on ids from the sorted indexes, the evaluator's rows, under
+/// the store's default graph and under the union of all graphs, in memory and on disk.
+#[test]
+fn zero_length_paths_between_variables_give_the_evaluators_rows() {
+    for (on_disk, union) in [(false, false), (false, true), (true, false), (true, true)] {
+        let dir = on_disk.then(|| tripletrail_testdir::tempdir("zero-length-free"));
+        let e = match &dir {
+            Some(dir) => Engine::open_tripletrail(&**dir).unwrap(),
+            None => Engine::new_tripletrail(),
+        };
+        e.load(RdfFormat::TriG, data().as_bytes()).unwrap();
+        e.set_union_default_graph(union);
+        for body in [
+            "?s ex:up* ?o",
+            "?s ^ex:up* ?o",
+            "?s (^ex:up)* ?o",
+            "?s (ex:up|^ex:id)* ?o",
+            "?s ex:up? ?o",
+            "?s ^ex:up? ?o",
+            "?s ex:nothing* ?o",
+            "?s ex:nothing? ?o",
+            "?s ex:id \"top\" . ?x ex:up? ?s",
+        ] {
+            let q = format!("PREFIX ex: <http://example.org/> SELECT * WHERE {{ {body} }}");
+            let off = format!("#pragma tt.id-rewrites off\n{q}");
+            let (got, want) = (rows(&e, &q), rows(&e, &off));
+            assert!(!want.is_empty(), "{body}");
+            assert_eq!(got.len(), want.len(), "union {union}: {body}");
+            assert_eq!(got, want, "union {union}: {body}");
+            let counted = format!(
+                "PREFIX ex: <http://example.org/> SELECT (COUNT(*) AS ?n) WHERE {{ {body} }}"
+            );
+            let off = format!("#pragma tt.id-rewrites off\n{counted}");
+            assert_eq!(rows(&e, &counted), rows(&e, &off), "union {union}: {body}");
+        }
+    }
+}
