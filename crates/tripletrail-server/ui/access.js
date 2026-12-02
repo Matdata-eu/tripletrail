@@ -407,6 +407,12 @@ window.TripleTrailAccess = (function () {
   const RULES = () => window.TripleTrailRowRules;
   const short = (iri) => String(iri || "").replace(/^<|>$/g, "").replace(/^.*[/#:]/, "") || iri;
   const ruleLabel = (rule) => (RULES().KINDS.find((k) => "sg:" + k.kind === rule) || { label: rule }).label;
+  /** The mark of a term only TripleTrail enforces (enterprise#120): a short label, and the
+   *  reason a keyboard or a click opens. Text, not only colour. */
+  const nativeMark = (t) => el("details", { class: "access-native" },
+    el("summary", { title: t.reason }, "TripleTrail only: ", el("code", {}, t.label)),
+    el("p", { class: "small" }, t.reason));
+  const nativeMarks = (terms) => (terms && terms.length ? el("div", { class: "access-native-list" }, terms.map(nativeMark)) : null);
 
   /**
    * The row rules of a dataset's policies, and a builder for new ones: the class, the
@@ -436,7 +442,7 @@ window.TripleTrailAccess = (function () {
           const shape = shapeOf(r.shape);
           rows.push(el("tr", {},
             el("th", { scope: "row" }, who(p)),
-            el("td", {}, ruleLabel(r.rule)),
+            el("td", {}, ruleLabel(r.rule), nativeMarks([RULES().nativeRule(r.rule.replace(/^sg:/, ""), offered.nativeTerms)].filter(Boolean))),
             el("td", {}, shape ? el("details", {}, el("summary", { title: r.shape }, short(r.shape)), el("pre", { class: "access-turtle" }, shape.turtle)) : el("span", { title: r.shape }, short(r.shape))),
             el("td", {}, editable && shape && shape.form ? el("button", { type: "button", class: "btn small", title: "Open this rule's shape in the builder",
               onclick: () => openInBuilder(shape, r.rule.replace(/^sg:/, ""), p.id) }, "Edit") : null,
@@ -594,8 +600,9 @@ window.TripleTrailAccess = (function () {
       fill(builder,
         el("div", { class: "access-row" },
           el("label", {}, "Policy ", select("Policy", state.policy, policies.filter((p) => p.id).map((p) => [p.id, who(p)]), (v) => { state.policy = v; callerFromPolicy(); })),
-          el("label", {}, " Rule ", select("Rule", state.kind, RULES().KINDS.map((k) => [k.kind, k.label]), (v) => { state.kind = v; if (!state.editing) state.id = ""; drawBuilder(); }))),
+          el("label", {}, " Rule ", select("Rule", state.kind, RULES().KINDS.map((k) => [k.kind, RULES().nativeRule(k.kind, offered.nativeTerms) ? `${k.label} (TripleTrail only)` : k.label]), (v) => { state.kind = v; if (!state.editing) state.id = ""; drawBuilder(); }))),
         el("p", { class: "muted small" }, kind.help),
+        nativeMarks([RULES().nativeRule(state.kind, offered.nativeTerms)].filter(Boolean)),
         offered.shapes.length ? el("div", { class: "access-row" }, el("label", {}, "Shape ", select("Shape", state.existing,
           [["", state.editing ? `${short(state.editing)}, changed here` : "a new shape, built here"], ...offered.shapes.map((x) => [x.id, short(x.id)])], (v) => { state.existing = v; drawBuilder(); })),
           state.existing && (shapeOf(state.existing) || {}).form && editable ? el("button", { type: "button", class: "btn small", onclick: () => openInBuilder(shapeOf(state.existing), state.kind) }, "Open in the builder") : null,

@@ -36,9 +36,12 @@ let base;
 
 before(async () => {
   assert.ok(existsSync(bin), `no tripletrail binary at ${bin}: cargo build -p tripletrail-server`);
-  // A policy, and the example's shape, which no rule uses yet.
+  // A policy, the example's shape, which no rule uses yet, and a shape with a transitive path
+  // (which the proxy supports too).
   writeFileSync(policies, `${north.turtle}
 pol:Planners a sg:Policy ; sg:group "planners" ; sg:readAllGraphs true .
+pol:InNorth a sh:NodeShape ; sh:targetClass rv:Asset ;
+  sh:property [ sh:path [ sh:zeroOrMorePath rv:partOf ] ; sh:hasValue rd:region-north ] .
 `);
   writeFileSync(join(dir, "auth.json"), JSON.stringify({
     auth: { anonymous: true, apiKeys: [{ sha256: "16175223c8ddce5ace0493c948569c211b03c4c6bb3d3e484434999448cffe01", agent: "https://example.org/people/admin", groups: ["tripletrail:admin"] }] },
@@ -134,4 +137,38 @@ test("a saved shape with sh:or opens in the builder with its \"any of\" group", 
   // And a new group from the button.
   await rows.getByRole("button", { name: 'Add an "any of" group' }).click();
   await rows.getByRole("group", { name: "Any of these (group 1)" }).waitFor();
+});
+
+test("terms only TripleTrail enforces are marked, and read-only rules are not", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/access/ds");
+  const rows = page.locator(".access-rows");
+  await rows.getByText("Add or change a row rule").click();
+  const marks = rows.locator(".access-native");
+
+  // A read-only rule built from sparql-guard's example: no mark.
+  await rows.getByLabel("Shape", { exact: true }).selectOption(north.id);
+  await rows.getByRole("button", { name: "Open in the builder" }).click();
+  await rows.getByRole("group", { name: "Any of these (group 1)" }).waitFor();
+  assert.equal(await marks.count(), 0);
+
+  // An edit rule: marked in the list of kinds and beside the builder, with its reason.
+  const kinds = await rows.getByLabel("Rule", { exact: true }).locator("option").allTextContents();
+  assert.ok(kinds.includes("Edit only when (TripleTrail only)"), kinds.join(", "));
+  assert.ok(kinds.includes("Show only when"), kinds.join(", "));
+  await rows.getByLabel("Rule", { exact: true }).selectOption("editableIf");
+  assert.equal(await marks.count(), 1);
+  const mark = marks.first();
+  assert.equal((await mark.locator("summary").innerText()).trim(), "TripleTrail only: sg:editableIf");
+  // The reason opens from the keyboard.
+  await mark.locator("summary").focus();
+  await page.keyboard.press("Enter");
+  assert.match(await mark.locator("p").innerText(), /proxy only reads/);
+  await rows.getByLabel("Rule", { exact: true }).selectOption("visibleIf");
+  assert.equal(await marks.count(), 0);
+
+  // A saved shape with a transitive path is plain sparql-guard too: no mark.
+  await rows.getByLabel("Shape", { exact: true }).selectOption("https://example.org/rail/policy/InNorth");
+  await rows.locator("pre", { hasText: "sh:zeroOrMorePath" }).waitFor();
+  assert.equal(await marks.count(), 0);
 });

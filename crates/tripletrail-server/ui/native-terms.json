@@ -1,0 +1,20 @@
+{
+  "about": "Policy terms that only TripleTrail's engine enforces, not the sparql-guard proxy, which loads them and ignores them (enterprise#120): the write terms. One list for the Access page, which marks them \"TripleTrail only\", and the server, which gives it to the page (src/native_terms.rs). A policy without them is plain sparql-guard. Shapes have none: the proxy supports every SHACL path, transitive ones included.",
+  "terms": [
+    {
+      "term": "https://matdata.eu/ns/sparql-guard#editableIf",
+      "label": "sg:editableIf",
+      "reason": "A write rule proposed for the sparql-guard spec. TripleTrail checks every write against it; the sparql-guard proxy only reads, and loads the policy with the rule ignored."
+    },
+    {
+      "term": "https://matdata.eu/ns/sparql-guard#writeAllGraphs",
+      "label": "sg:writeAllGraphs",
+      "reason": "A write term proposed for the sparql-guard spec. TripleTrail lets the caller update the dataset; the sparql-guard proxy only reads, and loads the policy with the term ignored."
+    },
+    {
+      "term": "https://matdata.eu/ns/sparql-guard#writeGraph",
+      "label": "sg:writeGraph",
+      "reason": "A write term proposed for the sparql-guard spec. TripleTrail lets the caller update the graph; the sparql-guard proxy only reads, and loads the policy with the term ignored."
+    }
+  ]
+}

@@ -452,6 +452,34 @@ shape) fills the builder with the shape's class, conditions and groups; saving r
 shape, for every rule that uses it. A shape written by hand with more than the builder knows,
 such as a label or `sh:minCount 2`, is shown as Turtle only.
 
+### Policies the sparql-guard proxy also enforces
+
+These files are sparql-guard policies, so the same file can also guard a store through the
+[sparql-guard](https://matdata-eu.github.io/sparql-guard/) proxy. The write terms are enforced
+only by TripleTrail's engine. The proxy only reads: it loads a policy that has them and ignores
+them.
+
+| Term | What TripleTrail does with it |
+| --- | --- |
+| `sg:editableIf` | A write rule, proposed for the sparql-guard spec: every write must keep to its shape. |
+| `sg:writeAllGraphs`, `sg:writeGraph` | Write terms, proposed for the spec: the caller may update the dataset or the graph. |
+
+The **Row rules** section marks *Edit only when* and the rules in force that use it
+**TripleTrail only**. Open a mark (click it, or Enter on it) to read why. The shapes themselves
+are plain SHACL that both read, transitive paths (`sh:zeroOrMorePath`, `sh:oneOrMorePath`)
+included, so a read-only policy built with *Show only when* and *Hide these properties* is plain
+sparql-guard. The shapes listing gives the list with each term's reason:
+
+<!-- test: enterprise run -->
+```sh
+curl -s -H 'Authorization: Bearer admin-secret-3' 'http://localhost:7878/$/access/datasets/ds/shapes'
+```
+
+<!-- test: enterprise output contains -->
+```text
+"label":"sg:editableIf"
+```
+
 The files are reloaded when they change, without a restart. The **Access** page of the web UI
 (`/$/ui/access`) edits the same files: a matrix of graphs and groups, API keys created and
 revoked, **View as** someone else to check what they see, and a history of every change that

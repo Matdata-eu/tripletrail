@@ -107,3 +107,14 @@ test("a value read from a saved shape keeps its kind", () => {
     conditions: [{ path: [EX + "code"], op: "equals", value: "12", valueKind: "literal" }, { path: [EX + "zone"], op: "equals", value: "x:y", valueKind: "iri" }] }, () => "iri");
   assert.ok(t.includes("sh:hasValue 12 ]") && t.includes("sh:hasValue <x:y> ]"), t);
 });
+
+// enterprise#120: the policy terms only TripleTrail enforces, from the list the server shares.
+const NATIVE = require("../native-terms.json").terms;
+
+test("the edit rule is marked, and the read-only rules of the examples are not", () => {
+  assert.deepStrictEqual(NATIVE.map((t) => t.label), ["sg:editableIf", "sg:writeAllGraphs", "sg:writeGraph"]);
+  assert.strictEqual(rows.nativeRule("editableIf", NATIVE).label, "sg:editableIf");
+  assert.strictEqual(rows.nativeRule("visibleIf", NATIVE), undefined);
+  assert.strictEqual(rows.nativeRule("hideProperties", NATIVE), undefined);
+  for (const example of EXAMPLES) assert.strictEqual(rows.nativeRule(example.kind, NATIVE), undefined, example.name);
+});
