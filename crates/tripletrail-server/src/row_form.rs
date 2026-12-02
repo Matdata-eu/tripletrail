@@ -159,8 +159,10 @@ fn value(term: &Term) -> Option<(String, &'static str)> {
                 "decimal" => number(v, true),
                 _ => false,
             };
-            // The page trims a value, and writes no empty one.
-            (fits && !v.is_empty() && v.trim() == v).then(|| (v.to_owned(), "literal"))
+            // The page trims a value, and writes no empty one. Its trim (JavaScript's) also
+            // takes a byte order mark, which Rust's leaves.
+            let trimmed = v.trim().trim_matches('\u{feff}');
+            (fits && !v.is_empty() && trimmed == v).then(|| (v.to_owned(), "literal"))
         }
         _ => None,
     }
@@ -267,6 +269,8 @@ mod tests {
             "sh:property [ sh:path ex:a ; sh:hasValue \"3\" ]",
             "sh:property [ sh:path ex:a ; sh:hasValue \"x\"@en ]",
             "sh:property [ sh:path ex:a ; sh:hasValue \" x\" ]",
+            "sh:property [ sh:path ex:a ; sh:hasValue \"\\uFEFFx\" ]",
+            "sh:property [ sh:path ex:a ; sh:in ( \"x\\uFEFF\" \"y\" ) ]",
             "sh:property [ sh:path ex:a ; sh:hasValue 1e3 ]",
             "sh:property [ sh:path ex:a ; sh:in ( \"a,b\" ) ]",
             "sh:property [ sh:path ex:a ; sh:in ( ex:x \"y\" ) ]",
