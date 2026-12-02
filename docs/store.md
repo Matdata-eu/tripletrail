@@ -532,6 +532,10 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   version of the transformations that made it; a build with another version computes them
   again. See [store formats](store-formats.md). `Store::dictionary_usage()` reads every
   key and counts keys and bytes by kind of term (`tripletrail disk-usage`, #152).
+  `Store::dead_terms()` reads every quad once, with a bit per dictionary term, and then every
+  key: the terms no quad uses any more, their key bytes and their saved geometries' bytes
+  (`tripletrail disk-usage`'s last line, `deadTerms` in its JSON, #758). The dictionary only
+  grows: a delete leaves the terms of the quads it removes.
 - **Upgrades in place.** A dataset written by a release opens with every later release as it
   is. Its checkpoints carry its files over: a checkpoint links the dictionary pieces and
   segments it did not change, and adds the new terms of a write as a new dictionary piece
