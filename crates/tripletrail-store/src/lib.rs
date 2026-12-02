@@ -3627,6 +3627,22 @@ impl SnapshotReader<'_> {
         Some(language == tag.as_bytes())
     }
 
+    /// The language tag of a language string of the dictionary as stored (with `--direction`
+    /// when it has one), read from its key: the term is not decoded. `None` for any other id.
+    pub fn language_tag(&self, id: TermId) -> Option<&str> {
+        if id.kind() != Kind::LangString || !id.is_dictionary() {
+            return None;
+        }
+        let o = id.payload();
+        if o == 0 || o as usize > self.dict.len() {
+            return None;
+        }
+        // The kind byte, the tag (with `--direction`), a 0, the value.
+        let key = &self.dict.raw_key(o as u32)[1..];
+        let zero = key.iter().position(|&b| b == 0)?;
+        std::str::from_utf8(&key[..zero]).ok()
+    }
+
     /// The value of a string or language string of the dictionary, read from its key: the
     /// term is not decoded. `None` for any other id (an inline string included).
     pub fn string_value(&self, id: TermId) -> Option<&str> {
