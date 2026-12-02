@@ -553,19 +553,32 @@ impl Eval<'_> {
                 column.resize(rows, id);
                 false
             }
-            // Strings and IRIs (`STR`, `CONCAT`, `IRI`, `STRLANG`, `STRDT`, `REPLACE`), and what
-            // the evaluator's own code computes (`idstring::evaluated`): a term a row.
-            e if crate::idstring::computable(e) => self.term_column(&t, e, false, &mut column)?,
-            // A number; a value the number kernels give up on (date-time arithmetic) is
-            // computed with the evaluator's own code.
-            e => match self.number_column(&t, e, &mut column) {
-                Some(unbound) => unbound,
-                None if crate::idstring::evaluated(e) => {
-                    column.clear();
-                    self.term_column(&t, e, true, &mut column)?
+            // A number, first with the value kernels, which read the ids and the dictionary's
+            // keys: `STRLEN(?o)` and `xsd:integer(STRENDS(?o, "a"))` too, with no term a row
+            // (#720). Strings and IRIs (`STR`, `CONCAT`, `IRI`, `STRLANG`, `STRDT`, `REPLACE`),
+            // a value the value kernels give up on (`STRLEN` of a term that is not a string),
+            // and what the evaluator's own code computes (`idstring::evaluated`, date-time
+            // arithmetic): a term a row.
+            e => {
+                let terms = crate::idstring::computable(e);
+                let numbers = if crate::direct::number_computable(e) || !terms {
+                    self.number_column(&t, e, &mut column)
+                } else {
+                    None
+                };
+                match numbers {
+                    Some(unbound) => unbound,
+                    None if terms => {
+                        column.clear();
+                        self.term_column(&t, e, false, &mut column)?
+                    }
+                    None if crate::idstring::evaluated(e) => {
+                        column.clear();
+                        self.term_column(&t, e, true, &mut column)?
+                    }
+                    None => return None,
                 }
-                None => return None,
-            },
+            }
         };
         let mut vars = t.vars;
         vars.push(variable.clone());
@@ -710,49 +723,61 @@ impl Eval<'_> {
     }
 
     /// The numbers of `e` for the rows of `t` in `column`, as inline ids or literals; whether
-    /// a cell is unbound. `None` when the kernels give up.
+    /// a cell is unbound. `None` when the kernels give up. From 65,536 rows on several cores,
+    /// each chunk with its own kernel, which reads the strings of its rows ahead (#720).
     fn number_column(
         &self,
         t: &Table,
         expression: &Expression,
         column: &mut Vec<TermId>,
     ) -> Option<bool> {
+        use crate::idvalue::Ahead;
         let rows = t.len();
-        let kernel = crate::idvalue::compile_output(expression, t, self.snapshot)?;
-        // Each value once: the same value (in the same form) gives the same id.
-        let mut ids: HashMap<((u8, i128), crate::idvalue::Form), TermId> = HashMap::new();
-        let mut unbound = false;
-        for r in 0..rows {
-            if r % 4096 == 0 && (self.cancelled)() {
-                return None;
-            }
-            match kernel(t.row(r))? {
-                Ok((v, form)) => {
-                    // An inline number is its id: no lookup, no literal.
-                    if let Some(id) = crate::idvalue::inline_id(v, form) {
-                        column.push(id);
-                        continue;
-                    }
-                    let key = (value_key(v)?, form);
-                    let id = match ids.get(&key) {
-                        Some(&id) => id,
-                        None => {
-                            let id = self
-                                .snapshot
-                                .id_of(crate::idvalue::literal(v, form)?.into());
-                            ids.insert(key, id);
-                            id
+        // Gives up here, before any chunk, when the kernels can't compute it.
+        let _ = crate::idvalue::compile_output(expression, t, self.snapshot, Ahead::None)?;
+        let parts = tripletrail_store::par::chunks(rows, |range| {
+            let kernel = crate::idvalue::compile_output(
+                expression,
+                t,
+                self.snapshot,
+                Ahead::Span(range.start, range.end),
+            )?;
+            // Each value once: the same value (in the same form) gives the same id.
+            let mut ids: HashMap<((u8, i128), crate::idvalue::Form), TermId> = HashMap::new();
+            let mut part = Vec::with_capacity(range.len());
+            for (n, r) in range.enumerate() {
+                if n % 4096 == 0 && (self.cancelled)() {
+                    return None;
+                }
+                match kernel(t.row(r))? {
+                    Ok((v, form)) => {
+                        // An inline number is its id: no lookup, no literal.
+                        if let Some(id) = crate::idvalue::inline_id(v, form) {
+                            part.push(id);
+                            continue;
                         }
-                    };
-                    column.push(id);
-                }
-                Err(()) => {
-                    unbound = true;
-                    column.push(TermId(0));
+                        let key = (value_key(v)?, form);
+                        let id = match ids.get(&key) {
+                            Some(&id) => id,
+                            None => {
+                                let id = self
+                                    .snapshot
+                                    .id_of(crate::idvalue::literal(v, form)?.into());
+                                ids.insert(key, id);
+                                id
+                            }
+                        };
+                        part.push(id);
+                    }
+                    Err(()) => part.push(TermId(0)),
                 }
             }
+            Some(part)
+        });
+        for part in parts {
+            column.extend(part?);
         }
-        Some(unbound)
+        Some(column.contains(&TermId(0)))
     }
 
     /// `subject !(p|q|…) object`: the triples whose predicate is none of `left_out`, one row
@@ -1815,12 +1840,22 @@ impl Eval<'_> {
                 })
             }
             E::Greater(..) | E::GreaterOrEqual(..) | E::Less(..) | E::LessOrEqual(..) => {
-                crate::idvalue::comparison(expr, t, self.snapshot)?
+                crate::idvalue::comparison(
+                    expr,
+                    t,
+                    self.snapshot,
+                    crate::idvalue::Ahead::Span(rows.start, rows.end),
+                )?
             }
             E::Equal(a, b)
                 if value_expression(a) && value_expression(b) && (computed(a) || computed(b)) =>
             {
-                crate::idvalue::comparison(expr, t, self.snapshot)?
+                crate::idvalue::comparison(
+                    expr,
+                    t,
+                    self.snapshot,
+                    crate::idvalue::Ahead::Span(rows.start, rows.end),
+                )?
             }
             E::Equal(a, b) => {
                 if let Some(k) = self
@@ -2099,7 +2134,12 @@ impl Eval<'_> {
                 && crate::direct::number_computable(e) =>
             {
                 use crate::idvalue::Value;
-                let k = crate::idvalue::compile(e, t, self.snapshot)?;
+                let k = crate::idvalue::compile(
+                    e,
+                    t,
+                    self.snapshot,
+                    crate::idvalue::Ahead::Span(rows.start, rows.end),
+                )?;
                 Box::new(move |row| {
                     Some(match k(row)? {
                         Ok(Value::Integer(i)) => Some(i != 0),
@@ -3305,7 +3345,7 @@ fn hash_ids(ids: impl Iterator<Item = TermId>) -> u64 {
 
 /// A hasher for keys that are hashes already.
 #[derive(Default)]
-struct Prehashed(u64);
+pub(crate) struct Prehashed(u64);
 
 impl std::hash::Hasher for Prehashed {
     fn finish(&self) -> u64 {
@@ -3321,7 +3361,12 @@ impl std::hash::Hasher for Prehashed {
     }
 }
 
-type PreMap<V> = HashMap<u64, V, std::hash::BuildHasherDefault<Prehashed>>;
+pub(crate) type PreMap<V> = HashMap<u64, V, std::hash::BuildHasherDefault<Prehashed>>;
+
+/// An id spread over the bits of a [`PreMap`] key.
+pub(crate) fn mix(id: TermId) -> u64 {
+    id.0.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
 
 const END: u32 = u32::MAX;
 

@@ -101,11 +101,12 @@ pub(crate) fn compile_output<'k>(
     e: &Expression,
     t: &Table,
     snapshot: &'k Snapshot,
+    ahead: Ahead<'_>,
 ) -> Option<OutputKernel<'k>> {
     match e {
         Expression::FunctionCall(Function::Custom(f), args) if f.as_ref() == xsd::DECIMAL => {
             let [a] = args.as_slice() else { return None };
-            let a = cast_argument(a, t, snapshot)?;
+            let a = cast_argument(a, t, snapshot, ahead)?;
             Some(Box::new(move |row| match a(row)? {
                 Ok(x) => {
                     let form = match x {
@@ -121,9 +122,9 @@ pub(crate) fn compile_output<'k>(
         // A branch is the term it gives: a cast keeps its form through `IF` and `COALESCE`.
         Expression::If(c, a, b) => {
             let (c, a, b) = (
-                condition(c, t, snapshot)?,
-                compile_output(a, t, snapshot)?,
-                compile_output(b, t, snapshot)?,
+                condition(c, t, snapshot, ahead)?,
+                compile_output(a, t, snapshot, ahead)?,
+                compile_output(b, t, snapshot, ahead)?,
             );
             Some(Box::new(move |row| match c(row)? {
                 Some(true) => a(row),
@@ -134,7 +135,7 @@ pub(crate) fn compile_output<'k>(
         Expression::Coalesce(list) => {
             let list = list
                 .iter()
-                .map(|e| compile_output(e, t, snapshot))
+                .map(|e| compile_output(e, t, snapshot, ahead))
                 .collect::<Option<Vec<_>>>()?;
             Some(Box::new(move |row| {
                 for k in &list {
@@ -146,7 +147,7 @@ pub(crate) fn compile_output<'k>(
             }))
         }
         _ => {
-            let k = compile(e, t, snapshot)?;
+            let k = compile(e, t, snapshot, ahead)?;
             Some(Box::new(move |row| {
                 Some(k(row)?.map(|v| (v, Form::Computed)))
             }))
@@ -185,11 +186,63 @@ pub(crate) fn inline_id(v: Value, form: Form) -> Option<TermId> {
     }
 }
 
+/// The rows of `t` a kernel is compiled for: the stored strings `STRLEN` and the text tests
+/// read there are read ahead under one lock of the dictionary, released before any row is
+/// computed, as the filters' text tests do (#654). Taken for each row, the lock's counter
+/// went back and forth between the cores of a parallel sum, which took longer on four cores
+/// than on one (#720). Rows outside it, and every row with [`Ahead::None`], read their
+/// string when computed.
+#[derive(Clone, Copy)]
+pub(crate) enum Ahead<'a> {
+    None,
+    /// The rows `start..end`.
+    Span(usize, usize),
+    /// These rows.
+    Rows(&'a [u32]),
+}
+
+impl Ahead<'_> {
+    fn each(self, mut f: impl FnMut(usize)) {
+        match self {
+            Self::None => {}
+            Self::Span(start, end) => (start..end).for_each(f),
+            Self::Rows(rows) => rows.iter().for_each(|&r| f(r as usize)),
+        }
+    }
+}
+
+/// `f` of the stored string of column `c` in the rows `ahead` names, by id, read under one
+/// lock of the dictionary.
+fn read_ahead<T>(
+    snapshot: &Snapshot,
+    t: &Table,
+    c: Option<usize>,
+    ahead: Ahead<'_>,
+    f: impl Fn(&str) -> T,
+) -> crate::idtree::PreMap<T> {
+    let mut known = crate::idtree::PreMap::default();
+    let Some(c) = c else { return known };
+    if matches!(ahead, Ahead::None) {
+        return known;
+    }
+    let reader = snapshot.reader();
+    ahead.each(|r| {
+        let id = t.row(r)[c];
+        if !known.contains_key(&crate::idtree::mix(id))
+            && let Some(s) = reader.string_value(id)
+        {
+            known.insert(crate::idtree::mix(id), f(s));
+        }
+    });
+    known
+}
+
 /// Compiles `e` to a kernel over the rows of `t`, if every part of it is decided on ids.
 pub(crate) fn compile<'k>(
     e: &Expression,
     t: &Table,
     snapshot: &'k Snapshot,
+    ahead: Ahead<'_>,
 ) -> Option<ValueKernel<'k>> {
     use Expression as E;
     Some(match e {
@@ -205,7 +258,10 @@ pub(crate) fn compile<'k>(
                 E::Multiply(..) => Op::Multiply,
                 _ => Op::Divide,
             };
-            let (a, b) = (compile(a, t, snapshot)?, compile(b, t, snapshot)?);
+            let (a, b) = (
+                compile(a, t, snapshot, ahead)?,
+                compile(b, t, snapshot, ahead)?,
+            );
             Box::new(move |row| {
                 let (x, y) = match (a(row)?, b(row)?) {
                     (Ok(x), Ok(y)) => (x, y),
@@ -222,7 +278,7 @@ pub(crate) fn compile<'k>(
             })
         }
         E::UnaryMinus(a) => {
-            let a = compile(a, t, snapshot)?;
+            let a = compile(a, t, snapshot, ahead)?;
             Box::new(move |row| {
                 Some(Ok(match a(row)? {
                     Ok(Value::Integer(i)) => Value::Integer(i.checked_neg()?),
@@ -241,12 +297,16 @@ pub(crate) fn compile<'k>(
             };
             let (v, part) = text_part(a)?;
             let c = t.col(v);
+            let known = read_ahead(snapshot, t, c, ahead, |s| part.length(s));
             Box::new(move |row| {
                 let id = row[c?];
                 if id == TermId(0) {
                     return Some(Err(()));
                 }
-                let n = string_of(snapshot, id, |s| part.length(s))?;
+                let n = match known.get(&crate::idtree::mix(id)) {
+                    Some(&n) => n,
+                    None => string_of(snapshot, id, |s| part.length(s))?,
+                };
                 Some(Ok(Value::Integer(i64::try_from(n).ok()?)))
             })
         }
@@ -259,12 +319,16 @@ pub(crate) fn compile<'k>(
             let [a] = args.as_slice() else { return None };
             let (v, test) = crate::idtree::text_test(a)?;
             let c = t.col(v);
+            let known = read_ahead(snapshot, t, c, ahead, |s| test.matches(s));
             Box::new(move |row| {
                 let id = row[c?];
                 if id == TermId(0) {
                     return Some(Err(()));
                 }
-                let is = string_of(snapshot, id, |s| test.matches(s))?;
+                let is = match known.get(&crate::idtree::mix(id)) {
+                    Some(&is) => is,
+                    None => string_of(snapshot, id, |s| test.matches(s))?,
+                };
                 Some(Ok(Value::Integer(i64::from(is))))
             })
         }
@@ -275,7 +339,7 @@ pub(crate) fn compile<'k>(
         {
             let [a] = args.as_slice() else { return None };
             let to_integer = f.as_ref() == xsd::INTEGER;
-            let a = cast_argument(a, t, snapshot)?;
+            let a = cast_argument(a, t, snapshot, ahead)?;
             Box::new(move |row| match a(row)? {
                 Ok(x) => cast(to_integer, x).map(Ok),
                 Err(()) => Some(Err(())),
@@ -296,7 +360,7 @@ pub(crate) fn compile<'k>(
                 Function::Seconds => Unary::Seconds,
                 _ => return None,
             };
-            let a = compile(a, t, snapshot)?;
+            let a = compile(a, t, snapshot, ahead)?;
             Box::new(move |row| match a(row)? {
                 Ok(x) => unary(f, x).map(Ok),
                 Err(()) => Some(Err(())),
@@ -306,9 +370,9 @@ pub(crate) fn compile<'k>(
         // a branch that gives up only gives up on the rows that take it.
         E::If(c, a, b) => {
             let (c, a, b) = (
-                condition(c, t, snapshot)?,
-                compile(a, t, snapshot)?,
-                compile(b, t, snapshot)?,
+                condition(c, t, snapshot, ahead)?,
+                compile(a, t, snapshot, ahead)?,
+                compile(b, t, snapshot, ahead)?,
             );
             Box::new(move |row| match c(row)? {
                 Some(true) => a(row),
@@ -319,7 +383,7 @@ pub(crate) fn compile<'k>(
         E::Coalesce(list) => {
             let list = list
                 .iter()
-                .map(|e| compile(e, t, snapshot))
+                .map(|e| compile(e, t, snapshot, ahead))
                 .collect::<Option<Vec<_>>>()?;
             Box::new(move |row| {
                 for k in &list {
@@ -361,6 +425,7 @@ pub(crate) fn condition<'k>(
     e: &Expression,
     t: &Table,
     snapshot: &'k Snapshot,
+    ahead: Ahead<'_>,
 ) -> Option<Condition<'k>> {
     use Expression as E;
     Some(match e {
@@ -376,7 +441,10 @@ pub(crate) fn condition<'k>(
                 E::Less(..) => Ordering::is_lt,
                 _ => Ordering::is_le,
             };
-            let (a, b) = (compile(a, t, snapshot)?, compile(b, t, snapshot)?);
+            let (a, b) = (
+                compile(a, t, snapshot, ahead)?,
+                compile(b, t, snapshot, ahead)?,
+            );
             Box::new(move |row| {
                 let (x, y) = match (a(row)?, b(row)?) {
                     (Ok(x), Ok(y)) => (x, y),
@@ -386,13 +454,16 @@ pub(crate) fn condition<'k>(
             })
         }
         E::Not(a) => {
-            let a = condition(a, t, snapshot)?;
+            let a = condition(a, t, snapshot, ahead)?;
             Box::new(move |row| Some(a(row)?.map(|b| !b)))
         }
         // An error and false is false, an error or true is true; otherwise an error stays one.
         E::And(a, b) | E::Or(a, b) => {
             let and = matches!(e, E::And(..));
-            let (a, b) = (condition(a, t, snapshot)?, condition(b, t, snapshot)?);
+            let (a, b) = (
+                condition(a, t, snapshot, ahead)?,
+                condition(b, t, snapshot, ahead)?,
+            );
             Box::new(move |row| {
                 let x = a(row)?;
                 if x == Some(!and) {
@@ -518,9 +589,14 @@ pub(crate) fn of_stored(snapshot: &Snapshot, id: TermId) -> Option<Value> {
 /// The argument of a cast. A cast of a stored term reads its text (`xsd:decimal("+7")` is
 /// `"+7"^^xsd:decimal`, a cast of an `xsd:int` is an error), so a variable is read from the
 /// ids alone: a number of the dictionary gives up.
-fn cast_argument<'k>(a: &Expression, t: &Table, snapshot: &'k Snapshot) -> Option<ValueKernel<'k>> {
+fn cast_argument<'k>(
+    a: &Expression,
+    t: &Table,
+    snapshot: &'k Snapshot,
+    ahead: Ahead<'_>,
+) -> Option<ValueKernel<'k>> {
     let Expression::Variable(v) = a else {
-        return compile(a, t, snapshot);
+        return compile(a, t, snapshot, ahead);
     };
     Some(match t.col(v) {
         Some(c) => Box::new(move |row| {
@@ -1060,6 +1136,7 @@ pub(crate) fn comparison<'k>(
     e: &Expression,
     t: &Table,
     snapshot: &'k Snapshot,
+    ahead: Ahead<'_>,
 ) -> Option<crate::idtree::Kernel<'k>> {
     use Expression as E;
     let (a, b, test): (_, _, fn(Ordering) -> bool) = match e {
@@ -1070,7 +1147,10 @@ pub(crate) fn comparison<'k>(
         E::LessOrEqual(a, b) => (a, b, Ordering::is_le),
         _ => return None,
     };
-    let (a, b) = (compile(a, t, snapshot)?, compile(b, t, snapshot)?);
+    let (a, b) = (
+        compile(a, t, snapshot, ahead)?,
+        compile(b, t, snapshot, ahead)?,
+    );
     Some(Box::new(move |row| {
         let (x, y) = match (a(row)?, b(row)?) {
             (Ok(x), Ok(y)) => (x, y),

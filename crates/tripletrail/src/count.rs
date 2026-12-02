@@ -1696,9 +1696,12 @@ impl Pass<'_> {
         let mut kernels = Vec::with_capacity(n);
         for a in &aggs {
             kernels.push(match (a, &table) {
-                (Agg::Sum(e, _) | Agg::Avg(e, _), Some(t)) => {
-                    Some(crate::idvalue::compile(e, t, self.snapshot)?)
-                }
+                (Agg::Sum(e, _) | Agg::Avg(e, _), Some(t)) => Some(crate::idvalue::compile(
+                    e,
+                    t,
+                    self.snapshot,
+                    crate::idvalue::Ahead::None,
+                )?),
                 _ => None,
             });
         }
@@ -1728,7 +1731,18 @@ impl Pass<'_> {
                         let one_group = order.len() == 1;
                         let (sum, added) = if !*distinct && one_group && rows.len() >= SUM_PARALLEL
                         {
+                            // Each part with its own kernel, which reads the strings of its
+                            // rows ahead (#720).
+                            let (Agg::Sum(e, _) | Agg::Avg(e, _)) = a else {
+                                return None;
+                            };
                             let parts = tripletrail_store::par::chunks(rows.len(), |range| {
+                                let kernel = crate::idvalue::compile(
+                                    e,
+                                    t,
+                                    self.snapshot,
+                                    crate::idvalue::Ahead::Rows(&rows[range.clone()]),
+                                )?;
                                 let mut sum = crate::idvalue::Sum::default();
                                 for &r in &rows[range] {
                                     sum.add(kernel(t.row(r as usize))?.ok()?)?;
