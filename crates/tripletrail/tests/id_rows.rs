@@ -3836,3 +3836,63 @@ fn string_functions_of_many_rows_are_the_evaluators() {
         }
     }
 }
+
+/// A `UNION` or a `FILTER` joined after other parts, or on the right of `OPTIONAL` and
+/// `MINUS`, is looked up from the rows before it (#746): the same rows as the evaluator's,
+/// with branches that bind other variables, filters with `NOT EXISTS`, `UNDEF` in `VALUES`,
+/// and a `VALUES` of more than 64 rows.
+#[test]
+fn unions_and_filters_from_the_rows_before_them_are_the_evaluators() {
+    let engine = Engine::new_tripletrail();
+    let mut data = String::from("@prefix ex: <http://example.org/> .\n");
+    for i in 0..2000 {
+        data.push_str(&format!(
+            "ex:f{i} ex:geom ex:g{i} . ex:g{i} ex:wkt \"w{i}\" .\n"
+        ));
+        if i % 3 == 0 {
+            data.push_str(&format!(
+                "ex:f{i} ex:ref ex:r{i} . ex:r{i} ex:wkt \"r{i}\" .\n"
+            ));
+        }
+        if i % 5 == 0 {
+            data.push_str(&format!("ex:f{i} ex:label \"f{i}\" .\n"));
+        }
+    }
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let few = "VALUES ?f { ex:f0 ex:f1 ex:f3 ex:f5 ex:f7 ex:nothing }";
+    let undef = "VALUES (?f ?w) { (ex:f0 UNDEF) (ex:f1 \"w1\") (UNDEF \"r3\") (ex:f6 \"w6\") }";
+    let many = format!(
+        "VALUES ?f {{ {} }}",
+        (0..100)
+            .map(|i| format!("ex:f{}", i * 7))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let ways = "{ ?f ex:ref/ex:wkt ?w } UNION { ?f ex:geom ?g . ?g ex:wkt ?w \
+                FILTER NOT EXISTS { ?f ex:ref ?r } }";
+    let prefix = "PREFIX ex: <http://example.org/>";
+    for seed in [few, undef, many.as_str()] {
+        for body in [
+            format!("{seed} {ways}"),
+            format!("{seed} {{ ?f ex:geom ?g }} UNION {{ ?f ex:label ?l }}"),
+            format!("{seed} ?f ex:geom ?g . ?g ex:wkt ?w FILTER(?w != \"w1\")"),
+            format!("{seed} {{ ?f ex:geom ?g FILTER NOT EXISTS {{ ?f ex:label ?l }} }}"),
+            format!("{seed} OPTIONAL {{ {ways} }}"),
+            format!(
+                "{seed} ?f ex:geom ?g MINUS {{ {{ ?f ex:ref ?r }} UNION {{ ?f ex:label ?l }} }}"
+            ),
+            format!("?f ex:label ?l {{ {ways} }}"),
+        ] {
+            let q = format!("{prefix} SELECT * WHERE {{ {body} }}");
+            let run =
+                |executor: &str| rows(&engine, &format!("#pragma tt.executor {executor}\n{q}"));
+            let ids = run("ids");
+            assert_eq!(ids, run("spareval"), "{q}");
+            let off = rows(
+                &engine,
+                &format!("#pragma tt.executor ids\n#pragma tt.id-rewrites off\n{q}"),
+            );
+            assert_eq!(ids, off, "{q}");
+        }
+    }
+}
