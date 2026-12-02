@@ -169,6 +169,14 @@ fn select(pattern: &GraphPattern, eval: &Eval, top: bool) -> Option<Selected> {
     }
     if let Some((patterns, n)) = first {
         let t = eval.scan_first(patterns, n)?;
+        // Writing from the ids pays by writing each term once: rows whose terms hardly repeat
+        // (a long text per row) stream faster from the evaluator.
+        let mut seen: std::collections::HashSet<TermId, std::hash::BuildHasherDefault<IdHasher>> =
+            std::collections::HashSet::default();
+        seen.extend(t.ids.iter().copied());
+        if seen.len() * 10 > t.ids.len() * 9 {
+            return None;
+        }
         let columns: Vec<Option<usize>> = variables.iter().map(|v| t.col(v)).collect();
         let rows = (start.min(t.len())..t.len()).collect();
         return Some(Selected {

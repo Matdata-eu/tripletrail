@@ -23,6 +23,10 @@ remote endpoints in `SERVICE`.
    holding a comma, and a triple term with one in any part, is written as one quoted field,
    as literals were; upstream wrote IRIs as they are.
 
+4. **Escaping copies the text between escapes** (`src/csv.rs`, `write_escaped_csv_string`,
+   `write_tsv_quoted_str`, #722): the runs between the characters escaped are copied whole
+   rather than a character at a time. The output is the same.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer sparesults: as for oxrdfxml, and run the SPARQL query suites

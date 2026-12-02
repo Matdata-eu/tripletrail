@@ -4619,17 +4619,59 @@ fn run_query(
     })
 }
 
-/// Bytes a serializer writes, for [`Pulled`] to hand out.
+/// Bytes a serializer writes, for [`Pulled`] to hand out: in parts, so that a part written
+/// whole elsewhere (the chunks of [`id_results`]) is handed on without a copy (#722).
 #[derive(Clone, Default)]
-struct Sink(Rc<RefCell<Vec<u8>>>);
+struct Sink(Rc<RefCell<SinkParts>>);
+
+#[derive(Default)]
+struct SinkParts {
+    parts: std::collections::VecDeque<Vec<u8>>,
+    /// The bytes of `parts`.
+    len: usize,
+}
+
+/// A part of a [`Sink`] small writes go on adding to.
+const SINK_PART: usize = 64 * 1024;
+
+impl Sink {
+    fn len(&self) -> usize {
+        self.0.borrow().len
+    }
+
+    /// Every byte, in one buffer.
+    fn take(&self) -> Vec<u8> {
+        let mut p = self.0.borrow_mut();
+        p.len = 0;
+        let mut parts = std::mem::take(&mut p.parts);
+        if parts.len() == 1 {
+            return parts.pop_front().unwrap_or_default();
+        }
+        parts.into_iter().flatten().collect()
+    }
+}
 
 impl Write for Sink {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        self.0.borrow_mut().extend_from_slice(data);
+        let mut p = self.0.borrow_mut();
+        p.len += data.len();
+        match p.parts.back_mut() {
+            Some(last) if last.len() < SINK_PART => last.extend_from_slice(data),
+            _ => p.parts.push_back(data.to_vec()),
+        }
         Ok(data.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl id_results::Parts for Sink {
+    fn put(&mut self, part: Vec<u8>) -> std::io::Result<()> {
+        let mut p = self.0.borrow_mut();
+        p.len += part.len();
+        p.parts.push_back(part);
         Ok(())
     }
 }
@@ -4667,7 +4709,7 @@ impl Pulled {
             let Some((rows, serializer, _)) = &mut state else {
                 return Ok(false);
             };
-            while chunk.0.borrow().len() < PULLED_CHUNK {
+            while chunk.len() < PULLED_CHUNK {
                 match rows.next() {
                     Some(row) => write(serializer, &row?)?,
                     None => {
@@ -4682,7 +4724,7 @@ impl Pulled {
             Ok(true)
         };
         if !next().map_err(io_to_http)? {
-            let data = sink.0.take();
+            let data = sink.take();
             let length = data.len();
             return Ok((Box::new(std::io::Cursor::new(data)), Some(length)));
         }
@@ -4700,15 +4742,20 @@ impl Read for Pulled {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         loop {
             {
-                let data = self.sink.0.borrow();
-                if self.read < data.len() {
-                    let n = out.len().min(data.len() - self.read);
-                    out[..n].copy_from_slice(&data[self.read..self.read + n]);
-                    self.read += n;
-                    return Ok(n);
+                let mut p = self.sink.0.borrow_mut();
+                if let Some(data) = p.parts.front() {
+                    if self.read < data.len() {
+                        let n = out.len().min(data.len() - self.read);
+                        out[..n].copy_from_slice(&data[self.read..self.read + n]);
+                        self.read += n;
+                        p.len -= n;
+                        return Ok(n);
+                    }
+                    p.parts.pop_front();
+                    self.read = 0;
+                    continue;
                 }
             }
-            self.sink.0.borrow_mut().clear();
             self.read = 0;
             let Some(next) = &mut self.next else {
                 return Ok(0);

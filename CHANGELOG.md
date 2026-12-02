@@ -7,6 +7,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Performance
+
+- Large SELECT answers are written faster (#722): a `LIMIT` (and `OFFSET`) without an `ORDER BY`
+  over one triple pattern, the shape of an export read page by page, is answered from the ids,
+  and answers on ids are written in parallel batches. 500,000 rows of `?s ?p ?o` take 2.3 times
+  less time in TSV, 2.8 in CSV and 1.9 in SPARQL JSON, with the same bytes.
+
 ### Added
 
 - The row rule builder of the Access page has "any of" groups (enterprise#119): next to the conditions that must all hold, **Add an "any of" group** adds conditions of which one or more must hold, written as `sh:or ( [ sh:property … ] … )` as sparql-guard's examples write them. A rule already saved opens in the builder (**Edit** beside it, or **Open in the builder** after picking its shape) with its class, conditions and groups, and saving rewrites that shape; a shape with more than the builder knows (a label, `sh:minCount 2`, a language-tagged value) stays Turtle only. `GET /$/access/datasets/{ds}/shapes` gives each shape's builder fields as `form` (`null` for those). Every row rule of sparql-guard's examples can be built, and the builder's Turtle is checked to be the same graph as each. TripleTrail Enterprise. See [rows hidden from some callers](docs/guide/12-access-control.md#rows-hidden-from-some-callers) and [docs/server.md](docs/server.md).
