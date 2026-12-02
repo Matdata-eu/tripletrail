@@ -2415,8 +2415,9 @@ fn negated_property_sets_on_ids_are_the_evaluators() {
     }
 }
 
-/// `<p>?` on ids from a constant end, or from the values a joined pattern gives an end: each
-/// start itself and the nodes one edge away, once each, as the evaluator gives them.
+/// `<p>?` on ids from a constant end, from the values a joined pattern gives an end, or between
+/// two free variables from every node of the graph (#721): each start itself and the nodes one
+/// edge away, once each, as the evaluator gives them.
 #[test]
 fn optional_paths_on_ids_are_the_evaluators() {
     let engine = Engine::new_tripletrail();
@@ -2460,7 +2461,8 @@ fn optional_paths_on_ids_are_the_evaluators() {
         ("SELECT * WHERE { ex:n3 ex:a? ex:n21 }", false),
         ("SELECT * WHERE { ex:n3 ex:a? ex:n3 }", false),
         ("SELECT * WHERE { ex:nowhere ex:a? ?o }", false),
-        ("SELECT * WHERE { ?s ex:a? ?o }", false),
+        // Every node of the graph to itself, and the edges (#721).
+        ("SELECT * WHERE { ?s ex:a? ?o }", true),
     ] {
         let run = |executor: &str| {
             rows(

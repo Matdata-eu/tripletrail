@@ -4539,6 +4539,98 @@ impl Snapshot {
         Some(out)
     }
 
+    /// The nodes of a graph: every term that is the subject or object of one of its quads, in
+    /// id order, each once (#721: what a zero-length path between two variables matches).
+    /// Read from the subject- and object-sorted permutations side by side, a few quads of each
+    /// value and then a seek past it, so a node with many quads costs about one seek. `None` for
+    /// [`GraphSelector::AnyNamed`], under a row filter or a merged default graph, past `max`
+    /// nodes, or once `cancelled`.
+    pub fn node_ids(
+        &self,
+        graph: GraphSelector,
+        max: usize,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Vec<TermId>> {
+        /// Quads of one value read before seeking past it.
+        const RUN: u32 = 4;
+        if matches!(graph, GraphSelector::AnyNamed)
+            || self.rows.is_some()
+            || !matches!(self.merged_default, MergedDefault::Plain)
+        {
+            return None;
+        }
+        let each = |by: usize| -> Option<Vec<TermId>> {
+            let mut scan = self
+                .quads
+                .scan_sorted(Pattern::of_ids(None, None, None, graph), Some(by));
+            if scan.sorted_by() != Some(by) {
+                return None;
+            }
+            let mut out: Vec<TermId> = Vec::new();
+            let mut run = 0u32;
+            let mut read = 0u64;
+            while let Some(q) = scan.next() {
+                read += 1;
+                if read.is_multiple_of(65_536) && cancelled() {
+                    return None;
+                }
+                let v = q[by];
+                match out.last() {
+                    Some(last) if last.0 == v => {
+                        run += 1;
+                        if run == RUN {
+                            match v.checked_add(1) {
+                                Some(next) => scan.seek(next),
+                                None => break,
+                            }
+                        }
+                    }
+                    Some(last) if last.0 > v => return None,
+                    _ if out.len() >= max => return None,
+                    _ => {
+                        out.push(TermId(v));
+                        run = 0;
+                    }
+                }
+            }
+            Some(out)
+        };
+        // The subjects and the objects side by side.
+        let (subjects, objects) = std::thread::scope(|scope| {
+            let objects = scope.spawn(|| each(2));
+            let subjects = each(0);
+            (subjects, objects.join().ok().flatten())
+        });
+        let (subjects, objects) = (subjects?, objects?);
+        let mut nodes = Vec::with_capacity(subjects.len() + objects.len());
+        let (mut i, mut j) = (0, 0);
+        while i < subjects.len() || j < objects.len() {
+            let next = match (subjects.get(i), objects.get(j)) {
+                (Some(a), Some(b)) if a <= b => {
+                    i += 1;
+                    if a == b {
+                        j += 1;
+                    }
+                    *a
+                }
+                (_, Some(b)) => {
+                    j += 1;
+                    *b
+                }
+                (Some(a), None) => {
+                    i += 1;
+                    *a
+                }
+                (None, None) => unreachable!(),
+            };
+            if nodes.len() >= max {
+                return None;
+            }
+            nodes.push(next);
+        }
+        Some(nodes)
+    }
+
     /// [`Snapshot::quad_ids_sorted`] with `by: None`: any order.
     pub(crate) fn quad_ids_by(
         &self,

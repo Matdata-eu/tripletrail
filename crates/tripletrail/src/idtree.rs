@@ -984,11 +984,11 @@ impl Eval<'_> {
         all
     }
 
-    /// `?s <p>+ ?o`, `?s ^<p>+ ?o`, and with a constant end `<p>*` and `<p>?` too (#11): the pairs of
-    /// the transitive closure of the predicate's edges, each end once per start (as SPARQL's
+    /// `?s <p>+ ?o`, `?s ^<p>+ ?o`, and `<p>*` and `<p>?` too (#11): the pairs of the
+    /// transitive closure of the predicate's edges, each end once per start (as SPARQL's
     /// paths give them). The starts are a constant end, else the values `seed` (the rows the
     /// path is joined with) gives one end, searched from that end, else every node with an
-    /// edge. A few starts are searched by looking their edges up level by level; many, by
+    /// edge, or for `*` and `?` every node of the graph (#721). A few starts are searched by looking their edges up level by level; many, by
     /// reading all the predicate's edges once.
     fn path(
         &self,
@@ -1034,7 +1034,7 @@ impl Eval<'_> {
             values.dedup();
             Some(values)
         };
-        let starts: Option<Vec<TermId>> = match &mut from {
+        let mut starts: Option<Vec<TermId>> = match &mut from {
             Ok(id) => Some(vec![*id]),
             Err(u) => match bound(u) {
                 Some(values) => Some(values),
@@ -1052,9 +1052,12 @@ impl Eval<'_> {
         if zero && matches!(self.graph, GraphSelector::Graph(_)) {
             return None;
         }
-        if zero && starts.is_none() {
-            // A zero-length path between two free variables: every term of the graph.
-            return None;
+        // A zero-length path between two free variables matches every node of the graph
+        // (#721): its subjects and objects, read from the sorted indexes, are the starts.
+        let every_node = zero && starts.is_none();
+        if every_node {
+            let max = max_ids() / (seed.map_or(1, |t| t.vars.len()) + 1);
+            starts = Some(self.snapshot.node_ids(self.graph, max, self.cancelled)?);
         }
         // A start only this query knows (a `VALUES` term the store doesn't hold) is no node
         // of the graph; whether a zero-length path matches it is the evaluator's to say.
@@ -1069,8 +1072,13 @@ impl Eval<'_> {
         // gives at least one joined row, with the seed's columns and the path's new end).
         let max_rows = max_ids() / (seed.map_or(1, |t| t.vars.len()) + 1);
         let mut ids = match &starts {
-            Some(starts) if one => self.one_step(&steps, forward, starts, from.is_err())?,
-            Some(starts) if (starts.len() as f64) * LEVEL_COST < self.edge_estimate(&steps) => {
+            Some(starts) if one => {
+                self.one_step(&steps, forward, starts, every_node, from.is_err())?
+            }
+            Some(starts)
+                if !every_node
+                    && (starts.len() as f64) * LEVEL_COST < self.edge_estimate(&steps) =>
+            {
                 let budget = self.edge_estimate(&steps) / LEVEL_COST;
                 match self.closure_by_levels(
                     &steps,
@@ -1100,7 +1108,8 @@ impl Eval<'_> {
                 max_rows,
             )?,
         };
-        let seeded = starts.filter(|_| zero && from.is_err());
+        // The nodes of the graph are its nodes already.
+        let seeded = starts.filter(|_| zero && from.is_err() && !every_node);
         // A value another pattern gives an end matches itself only if it is a node of the
         // graph read (a subject or object there), as in the evaluator; a constant end always
         // does. A start with another end is one; the others are looked up.
@@ -1229,16 +1238,18 @@ impl Eval<'_> {
         (t, a, b)
     }
 
-    /// `<p>?` from `starts`: each start, and the nodes one edge away.
+    /// `<p>?` from `starts`: each start, and the nodes one edge away. With `every_node` (the
+    /// starts are all the graph's nodes), the edges are read whole rather than looked up.
     /// Rows are (start, end), or the ends alone without `pairs`.
     fn one_step(
         &self,
         steps: &Steps<'_>,
         forward: bool,
         starts: &[TermId],
+        every_node: bool,
         pairs: bool,
     ) -> Option<Vec<TermId>> {
-        let edges = self.step_edges(steps, forward, Some(starts))?;
+        let edges = self.step_edges(steps, forward, (!every_node).then_some(starts))?;
         let width = usize::from(pairs) + 1;
         if (starts.len() + edges.len()).saturating_mul(width + 2) > max_ids() {
             return None;
@@ -1388,6 +1399,12 @@ impl Eval<'_> {
                 ids.push(end);
             };
             if zero {
+                // A node without an edge of the path (most of them, from every node of the
+                // graph, #721): itself only.
+                if next(start).next().is_none() {
+                    emit(start, &mut ids);
+                    continue;
+                }
                 seen.insert(start, i);
                 emit(start, &mut ids);
             }
