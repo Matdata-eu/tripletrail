@@ -181,11 +181,16 @@ fn bytes_alone(_: &Path) -> Option<u64> {
 }
 
 /// Links the files under `from` into the new directory `to` (copies them where a link
-/// fails, as on a file system without hard links).
+/// fails, as on a file system without hard links), but the saved spatial index's key and
+/// files being written (#748, [`persist::derived`]): a save of the index writes them in the
+/// checkpoint while it is copied, and they are a cache a rolled-back store builds again.
 fn link_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
+        if persist::derived(&entry.file_name().to_string_lossy()) {
+            continue;
+        }
         let target = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
             link_tree(&entry.path(), &target)?;
