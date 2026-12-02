@@ -1332,14 +1332,15 @@ pub(crate) fn route(
         }
         None => None,
     };
-    // Facet filters of the collections, and with them the cache key's layer name.
-    let single = *layer != "all";
+    // Facet filters of the collections, and with them the cache key's layer name: a bare
+    // `{key}=value` on each collection with the facet, `all` tiles too, as `/tiles/features`
+    // and the facets take it (#733).
     let mut filters: HashMap<&str, Filter> = HashMap::new();
     // An area of another layer is joined only within the tile.
     let window = tile_window(z, x, y);
     for c in &shown {
         let scope = scope_filter(entry, view, c, &collections, Some(&window), params, false)?;
-        let filter = facet_filter(c, params, single, None, &scope)?;
+        let filter = facet_filter(c, params, true, None, &scope)?;
         if !filter.sparql.is_empty() || filter.color.is_some() || !filter.props.is_empty() {
             filters.insert(&c.id, filter);
         }
@@ -1999,8 +2000,8 @@ fn number(t: &Term) -> Option<f64> {
 }
 
 /// The facet filters of `collection` in `params`: `{id}.{key}=value`, and `{key}=value` too
-/// when `bare` (a tile of the collection alone, or its facets). Several values of one key are
-/// alternatives; keys must all hold. Values are compared with the property's values as text,
+/// when `bare` (its tiles, facets and features; not an `area=layer:{id}`). Several values of
+/// one key are alternatives; keys must all hold. Values are compared with the property's values as text,
 /// as the OGC API's property filters. `tts:Facet-Text` facets take `{key}.text=…`, text a value
 /// contains whatever its case. `except` leaves out one key (the facet being counted).
 fn facet_filter(
