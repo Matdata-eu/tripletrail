@@ -1550,14 +1550,15 @@ struct Building<'a>(&'a BuildSlot);
 
 impl Drop for Building<'_> {
     fn drop(&mut self) {
-        let (busy, signal) = &self.0.building;
-        *busy.lock().unwrap_or_else(|e| e.into_inner()) = false;
-        signal.notify_one();
+        // Before the slot is given back, so that the next build never counts this one.
         #[cfg(test)]
         self.0
             .builds
             .0
             .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let (busy, signal) = &self.0.building;
+        *busy.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        signal.notify_one();
     }
 }
 
