@@ -2991,6 +2991,25 @@ fn all_geometries(params: &Params) -> Result<bool, HttpError> {
     }
 }
 
+/// The query of the geometries of a page's features (`values`, SPARQL terms): all of them, or
+/// the one each feature's first way gives.
+fn geometries_query(ways: &crate::geometry_ways::Ways, values: &[String], all: bool) -> String {
+    let ways = ways.only("?f", values);
+    // The page's features beside each way too (#732): a way with `FILTER NOT EXISTS` (each
+    // alternative after the first) was otherwise found for every feature of the store, then
+    // joined with the page: 0.2 s for a page of 10 on 516,000 geometries, whatever the page's
+    // size.
+    let page = format!("VALUES ?f {{ {} }}", values.join(" "));
+    format!(
+        "SELECT DISTINCT ?f ?w WHERE {{ {page} {} }}",
+        if all {
+            ways.filtered("?f", "?w", &page)
+        } else {
+            ways.chosen("?f", "?w", &page)
+        }
+    )
+}
+
 /// The geometry of each feature of `order`: its value on the geometry path as GeoJSON. Of
 /// several distinct values, those of the first alternative of the path that has one (#316),
 /// and of those the most detailed one (most coordinates, then most digits, then the first by
@@ -3009,23 +3028,7 @@ fn geometries(
     let mut found: HashMap<NamedNode, Vec<Term>> = HashMap::new();
     if !order.is_empty() {
         let values: Vec<String> = order.iter().map(|f| f.to_string()).collect();
-        let query = format!(
-            "SELECT DISTINCT ?f ?w WHERE {{ VALUES ?f {{ {} }} {} }}",
-            values.join(" "),
-            {
-                let ways = collection.geometry.only("?f", &values);
-                // The page's features beside each way too (#732): a way with `FILTER NOT
-                // EXISTS` (each alternative after the first) was otherwise found for every
-                // feature of the store, then joined with the page: 0.2 s for a page of 10 on
-                // 516,000 geometries, whatever the page's size.
-                let page = format!("VALUES ?f {{ {} }}", values.join(" "));
-                if all {
-                    ways.filtered("?f", "?w", &page)
-                } else {
-                    ways.chosen("?f", "?w", &page)
-                }
-            },
-        );
+        let query = geometries_query(&collection.geometry, &values, all);
         for row in run(entry, &query, timeout, view)? {
             if let (Some(Term::NamedNode(f)), Some(w @ Term::Literal(_))) = (&row[0], &row[1]) {
                 found.entry(f.clone()).or_default().push(w.clone());
@@ -3512,6 +3515,53 @@ fn openapi(entry: &Entry, base: &str, collections: &[Collection]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The geometries of a page start from its features in each way, every alternative of a
+    /// path too (#732), and an alternative after the first is for the features the ones
+    /// before it give no geometry.
+    #[test]
+    fn a_page_s_geometries_start_from_its_features_in_each_way() {
+        use tripletrail::oxigraph;
+        let shapes = {
+            let ttl = "@prefix sh: <http://www.w3.org/ns/shacl#> . \
+                @prefix tts: <http://w3id.org/tripletrail/shapes#> . \
+                <s> tts:geometry [ sh:order 0 ; \
+                  sh:path [ sh:alternativePath ( ( <g> <w> ) ( <p> <g> <w> ) ) ] ] .";
+            let mut g = oxigraph::model::Graph::new();
+            for q in oxigraph::io::RdfParser::from_format(oxigraph::io::RdfFormat::Turtle)
+                .with_base_iri("http://x/")
+                .unwrap()
+                .for_slice(ttl.as_bytes())
+            {
+                g.insert(&oxigraph::model::Triple::from(q.unwrap()));
+            }
+            g
+        };
+        let ways = crate::geometry_ways::Ways::of(
+            &shapes,
+            oxigraph::model::NamedNodeRef::new_unchecked("http://x/s").into(),
+        )
+        .unwrap();
+        let values = ["<http://x/a>".to_owned(), "<http://x/b>".to_owned()];
+        let query = geometries_query(&ways, &values, false);
+        assert_eq!(
+            query,
+            "SELECT DISTINCT ?f ?w WHERE { VALUES ?f { <http://x/a> <http://x/b> } \
+             { ?f <http://x/g>/<http://x/w> ?w . VALUES ?f { <http://x/a> <http://x/b> } } UNION \
+             { ?f <http://x/p>/<http://x/g>/<http://x/w> ?w . FILTER NOT EXISTS { ?f <http://x/g>/<http://x/w> ?w_alt_1_0 . } VALUES ?f { <http://x/a> <http://x/b> } } }"
+        );
+        assert!(
+            spargebra::SparqlParser::new().parse_query(&query).is_ok(),
+            "{query}"
+        );
+        let all = geometries_query(&ways, &values, true);
+        assert_eq!(
+            all.matches("VALUES ?f { <http://x/a> <http://x/b> }")
+                .count(),
+            3,
+            "{all}"
+        );
+    }
 
     /// The OGC API's collections, counts and extents are their dataset's (#584): another
     /// dataset's requests leave them alone, and deleting the dataset frees them with it.
