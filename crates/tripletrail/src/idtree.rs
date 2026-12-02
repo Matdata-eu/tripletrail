@@ -1034,6 +1034,10 @@ impl Eval<'_> {
             values.dedup();
             Some(values)
         };
+        // Both ends bound by the rows (#729): each row's search stops at the row's end.
+        if !one && let Some(t) = self.path_to_ends(&steps, forward, zero, &from, &to, seed) {
+            return t;
+        }
         let mut starts: Option<Vec<TermId>> = match &mut from {
             Ok(id) => Some(vec![*id]),
             Err(u) => match bound(u) {
@@ -1174,6 +1178,236 @@ impl Eval<'_> {
             vars,
             ids,
         })
+    }
+
+    /// A closure whose two ends the seed binds in every row (or a constant start and an end
+    /// the seed binds), #729: the (start, end) pairs of the rows, searched level by level
+    /// from the side with fewer distinct values, each start dropped once all its ends are
+    /// reached, so the cost follows the distance between the ends rather than the size of
+    /// the closure. `None` when that does not apply, or when the searches would look up more
+    /// nodes than reading all the edges costs: the closure as before, joined on the end.
+    /// `Some(None)` for the evaluator's.
+    fn path_to_ends(
+        &self,
+        steps: &Steps<'_>,
+        forward: bool,
+        zero: bool,
+        from: &Result<TermId, Variable>,
+        to: &Variable,
+        seed: Option<&Table>,
+    ) -> Option<Option<Table>> {
+        let t = seed?;
+        let bound = |v: &Variable| t.col(v).filter(|&c| !t.maybe[c]);
+        let ct = bound(to)?;
+        // The rows' (start, end) pairs, each once.
+        let mut pairs: Vec<(TermId, TermId)> = match from {
+            Ok(id) => (0..t.len()).map(|r| (*id, t.row(r)[ct])).collect(),
+            Err(u) => {
+                let cu = bound(u)?;
+                (0..t.len()).map(|r| (t.row(r)[cu], t.row(r)[ct])).collect()
+            }
+        };
+        pairs.sort_unstable();
+        pairs.dedup();
+        if zero && matches!(self.graph, GraphSelector::Graph(_)) {
+            return Some(None);
+        }
+        // A term only this query knows: whether a zero-length path matches it is the
+        // evaluator's to say; for `+` it has no edge.
+        if zero
+            && pairs
+                .iter()
+                .any(|&(a, b)| a.kind() == Kind::Ephemeral || b.kind() == Kind::Ephemeral)
+        {
+            return Some(None);
+        }
+        // Searched from the side with fewer distinct values.
+        let distinct = |f: fn(&(TermId, TermId)) -> TermId| {
+            let mut v: Vec<TermId> = pairs.iter().map(f).collect();
+            v.sort_unstable();
+            v.dedup();
+            v.len()
+        };
+        let backwards = from.is_err() && distinct(|p| p.1) < distinct(|p| p.0);
+        let mut searched: Vec<(TermId, TermId)> = if backwards {
+            pairs.iter().map(|&(a, b)| (b, a)).collect()
+        } else {
+            pairs.clone()
+        };
+        searched.sort_unstable();
+        // Half the lookups the closure from the starts may take each way, so that pairs too
+        // far apart both ways cost what that closure's search did before giving up.
+        let budget = self.edge_estimate(steps) / LEVEL_COST / 2.0;
+        let flip = |p: &[(TermId, TermId)]| {
+            let mut v: Vec<(TermId, TermId)> = p.iter().map(|&(a, b)| (b, a)).collect();
+            v.sort_unstable();
+            v
+        };
+        let (mut found, rest) =
+            self.closure_to_ends(steps, forward != backwards, zero, &searched, budget)?;
+        // The pairs a search from their start could not settle within the budget (a start
+        // whose closure is large, and an end it may never reach): searched again from their
+        // ends, which settles an end with a small closure the other way.
+        if !rest.is_empty() {
+            let (other, rest) =
+                self.closure_to_ends(steps, forward == backwards, zero, &flip(&rest), budget)?;
+            found.extend(flip(&other));
+            // Too far apart both ways: the closure from their starts, over all the edges read
+            // once, as a closure from that many starts is searched.
+            let rest: Vec<(TermId, TermId)> = flip(&rest)
+                .into_iter()
+                .filter(|&(a, b)| !(zero && a == b))
+                .collect();
+            if !rest.is_empty() {
+                let mut starts: Vec<TermId> = rest.iter().map(|&(a, _)| a).collect();
+                starts.dedup();
+                let max_rows = max_ids() / (t.vars.len() + 1);
+                let ids = self.closure_of_all(
+                    steps,
+                    forward != backwards,
+                    zero,
+                    Some(starts),
+                    true,
+                    max_rows,
+                )?;
+                found.extend(
+                    ids.chunks_exact(2)
+                        .map(|p| (p[0], p[1]))
+                        .filter(|p| rest.binary_search(p).is_ok()),
+                );
+            }
+        }
+        let mut ids = Vec::with_capacity(found.len() * 2);
+        for (a, b) in found {
+            let (start, end) = if backwards { (b, a) } else { (a, b) };
+            if from.is_err() {
+                ids.push(start);
+            }
+            ids.push(end);
+        }
+        let vars = match from {
+            Ok(_) => vec![to.clone()],
+            Err(u) => vec![u.clone(), to.clone()],
+        };
+        Some(Some(Table {
+            ones: ids.len() / vars.len(),
+            maybe: vec![false; vars.len()],
+            vars,
+            ids,
+        }))
+    }
+
+    /// Which of `pairs` (sorted (start, end)) the closure links, start to end: the starts'
+    /// levels looked up together, a start dropped once all its ends are found. Gives the pairs
+    /// linked and, once more than `budget` nodes would have been looked up, the pairs not
+    /// settled yet (empty when every pair is). `None` past the memory limit or when cancelled.
+    #[allow(clippy::type_complexity)]
+    fn closure_to_ends(
+        &self,
+        steps: &Steps<'_>,
+        forward: bool,
+        zero: bool,
+        pairs: &[(TermId, TermId)],
+        budget: f64,
+    ) -> Option<(Vec<(TermId, TermId)>, Vec<(TermId, TermId)>)> {
+        let mut found = Vec::new();
+        // Each start's ends, and how many are still to find.
+        let mut ends: HashMap<TermId, (Vec<TermId>, usize)> = HashMap::new();
+        for &(a, b) in pairs {
+            let e = ends.entry(a).or_default();
+            e.0.push(b);
+            e.1 += 1;
+        }
+        let mut seen: std::collections::HashSet<(TermId, TermId)> = Default::default();
+        let reach = |start: TermId,
+                     node: TermId,
+                     ends: &mut HashMap<TermId, (Vec<TermId>, usize)>,
+                     found: &mut Vec<(TermId, TermId)>| {
+            if let Some(e) = ends.get_mut(&start)
+                && e.0.binary_search(&node).is_ok()
+            {
+                found.push((start, node));
+                e.1 -= 1;
+            }
+        };
+        if zero {
+            // A start reaches itself, if it is a node of the graph read (as the evaluator
+            // matches a value another pattern gives).
+            let is_node = |id: TermId| {
+                self.snapshot.estimate_ids(Some(id), None, None, self.graph) > 0
+                    || self.snapshot.estimate_ids(None, None, Some(id), self.graph) > 0
+            };
+            let starts: Vec<TermId> = ends.keys().copied().collect();
+            for s in starts {
+                if ends[&s].0.binary_search(&s).is_ok() && is_node(s) {
+                    reach(s, s, &mut ends, &mut found);
+                }
+            }
+        }
+        let mut frontier: Vec<(TermId, TermId)> = ends
+            .iter()
+            .filter(|(_, (_, left))| *left > 0)
+            .map(|(&s, _)| (s, s))
+            .collect();
+        // For `*` a start is reached already; for `+` only a cycle reaches it.
+        if zero {
+            seen.extend(frontier.iter().copied());
+        }
+        let mut looked_up = 0usize;
+        let limit = max_ids();
+        while !frontier.is_empty() {
+            if (self.cancelled)() {
+                return None;
+            }
+            let mut nodes: Vec<TermId> = frontier.iter().map(|&(_, n)| n).collect();
+            nodes.sort_unstable();
+            nodes.dedup();
+            looked_up += nodes.len();
+            if looked_up as f64 > budget {
+                found.sort_unstable();
+                found.dedup();
+                let rest = pairs
+                    .iter()
+                    .filter(|&&(a, b)| {
+                        ends.get(&a).is_some_and(|e| e.1 > 0)
+                            && found.binary_search(&(a, b)).is_err()
+                    })
+                    .copied()
+                    .collect();
+                return Some((found, rest));
+            }
+            let edges = self.step_edges(steps, forward, Some(&nodes))?;
+            let mut next_of: HashMap<TermId, Vec<TermId>> = HashMap::new();
+            for &(x, y) in &edges {
+                next_of.entry(x).or_default().push(y);
+            }
+            drop(edges);
+            let mut next = Vec::new();
+            for (i, (start, n)) in frontier.into_iter().enumerate() {
+                if i % 4096 == 4095 && (self.cancelled)() {
+                    return None;
+                }
+                for &m in next_of.get(&n).into_iter().flatten() {
+                    if ends.get(&start).is_none_or(|e| e.1 == 0) {
+                        break;
+                    }
+                    if seen.insert((start, m)) {
+                        // `+`: a start reached again by a cycle is an end too.
+                        reach(start, m, &mut ends, &mut found);
+                        next.push((start, m));
+                    }
+                }
+            }
+            // A start whose ends are all found goes no further.
+            next.retain(|(s, _)| ends.get(s).is_some_and(|e| e.1 > 0));
+            if (seen.len() * 2 + next.len() * 2).saturating_mul(2) > limit {
+                return None;
+            }
+            frontier = next;
+        }
+        found.sort_unstable();
+        found.dedup();
+        Some((found, Vec::new()))
     }
 
     fn edge_estimate(&self, steps: &Steps<'_>) -> f64 {
