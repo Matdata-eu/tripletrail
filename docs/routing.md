@@ -25,7 +25,11 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
 - Triples with a constant object are parameters (`pgr:start_vid` and `pgr:end_vid` may repeat for
   many-to-many); triples with a variable object bind result columns.
 - A negative `cost`/`reverse_cost` means no arc in that direction; `pgr:directed false` makes every
-  arc usable both ways. Rows with an unbound id, source, target or cost are skipped.
+  arc usable both ways. Rows with an unbound id, source, target or cost are skipped, and an
+  unbound `reverse_cost` leaves out the reverse arc. A bound `cost` or `reverse_cost` that is not
+  a number is refused, as pgRouting refuses a cost column that is not numeric: the query answers
+  400 `pgr: ?cost of edge <iri> is not a number ("…")` for the first such row (#741). A literal
+  of any XSD numeric type is a number, and so is a string that reads as one (`"12.5"`).
 - Results are ordinary bindings, so they join back to the data (edge geometries, attributes, ...).
   The join starts from the routing rows and looks their triples up. A row whose joining variable
   is unbound, such as the last row of a path (a node, no `?edge`), joins with nothing rather

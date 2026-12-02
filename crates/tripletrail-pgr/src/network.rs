@@ -400,7 +400,8 @@ fn edge_rows(
     let cost = position("cost");
     let capacity = position("capacity");
     let reverse_capacity = position("reverse_capacity");
-    let reverse_cost = position("reverse_cost").or(reverse_capacity.filter(|_| cost.is_none()));
+    let reverse_cost_column = position("reverse_cost");
+    let reverse_cost = reverse_cost_column.or(reverse_capacity.filter(|_| cost.is_none()));
     let columns = Columns {
         cost: cost.is_some(),
         capacity: capacity.is_some(),
@@ -425,6 +426,19 @@ fn edge_rows(
             continue;
         };
         let get = |p: usize| values[p].as_ref().and_then(number);
+        // A bound cost that is not a number is refused, as pgRouting refuses a cost column
+        // that is not numeric (#741): skipped, a cost from the wrong property dropped every
+        // row, and the route came back empty with no hint. An unbound one skips the row (or
+        // the reverse arc), as before.
+        for (column, p) in [("cost", cost), ("reverse_cost", reverse_cost_column)] {
+            if let Some(Some(value)) = p.map(|p| &values[p])
+                && number(value).is_none()
+            {
+                return Err(PgrError::Request(format!(
+                    "?{prefix}{column} of edge {i} is not a number ({value})"
+                )));
+            }
+        }
         let capacity = match capacity {
             Some(p) => match get(p) {
                 Some(c) => Some((c, reverse_capacity.and_then(get).unwrap_or(-1.0))),
