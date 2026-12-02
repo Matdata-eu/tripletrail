@@ -27,9 +27,11 @@
 # Field and option names are those of the board; a value that is not an option
 # is refused with the valid options. -h or --help prints this text. Arguments
 # that are not one of the forms above are refused here, without starting a run.
-# Exits 0 when every change was made, 1 when the run failed or did not end in
-# time, 2 on input that was refused (here or by the workflow), 3 when the API
-# limit is too low to start a run.
+# Exits 0 when every change was made, 1 when the run failed (or could not be
+# started), 2 on input that was refused (here or by the workflow), 3 when the API
+# limit is too low to start a run, 4 when the run was started but its end was not
+# seen: it may still make the change, so read the item again later instead of
+# starting the same change again. One call starts at most one run.
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/{/^set -euo/d; s/^# \{0,1\}//; p}' "$0"; }
@@ -82,24 +84,44 @@ fi
 
 # BOARD_REF runs the workflow of another branch, to try a change to it.
 branch=${BOARD_REF:-$(gh api "repos/$repo" --jq .default_branch)}
-gh api -X POST "repos/$repo/actions/workflows/board.yml/dispatches" \
+unconfirmed() {
+  echo "board.sh: dispatched, not confirmed: $1." \
+    "The run may still make the change: read the item again later instead of starting it again." >&2
+  exit 4
+}
+# The dispatch answers with the run it started (return_run_details), so the run need not be
+# found in the list of runs, which lagged by minutes while GitHub Actions was degraded
+# (Matdata-eu/tripletrail-enterprise#123). It is never sent twice.
+errors=$(mktemp)
+trap 'rm -f "$errors"' EXIT
+if ! dispatched=$(gh api -X POST "repos/$repo/actions/workflows/board.yml/dispatches" \
   -f ref="$branch" -f "inputs[item]=$item" -f "inputs[set]=$set_fields" \
-  -f "inputs[request]=$request" >/dev/null
+  -f "inputs[request]=$request" -F return_run_details=true 2>"$errors"); then
+  cat "$errors" >&2
+  # A server error can come after the run was made; anything else started nothing.
+  grep -q 'HTTP 5[0-9][0-9]' "$errors" && unconfirmed "GitHub answered the dispatch with an error"
+  echo "board.sh: the run was not started" >&2
+  exit 1
+fi
+# {"workflow_run_id":123,...}, or nothing where GitHub does not name the run (204).
+run=$(sed -nE 's/.*"workflow_run_id": *([0-9]+).*/\1/p' <<<"$dispatched")
 
 # Waits with few requests: a run can sit in the runner's queue for many minutes, and a poll
 # every 2 s used up the hour's requests of every agent at once (#89).
 until=$((SECONDS + ${BOARD_WAIT:-2700}))
-run=
-for wait in 3 5 10 10 15 15 20 30 30 30; do
+# Only when the dispatch did not name its run: look for it by the request in its name, until
+# BOARD_WAIT. A failed poll is only a poll that saw nothing.
+wait=3
+while [[ -z $run ]]; do
+  if ((SECONDS >= until)); then
+    unconfirmed "the run did not show up in $repo within ${BOARD_WAIT:-2700} s"
+  fi
   sleep "$wait"
   run=$(gh api "repos/$repo/actions/workflows/board.yml/runs?event=workflow_dispatch&per_page=30" \
-    --jq ".workflow_runs[] | select(.display_title | endswith(\"[$request]\")) | .id" | head -n1)
-  [[ -n $run ]] && break
+    --jq ".workflow_runs[] | select(.display_title | endswith(\"[$request]\")) | .id" 2>/dev/null |
+    head -n1) || run=
+  wait=$((wait < 60 ? wait * 2 : 60))
 done
-if [[ -z $run ]]; then
-  echo "board.sh: the run did not show up in $repo" >&2
-  exit 1
-fi
 
 # The run can show completed a moment before its conclusion is filled in. Its first check
 # comes soon, as most runs start at once and end in seconds; then less and less often.
@@ -107,12 +129,11 @@ conclusion=
 wait=10
 while :; do
   sleep "$wait"
-  conclusion=$(gh api "repos/$repo/actions/runs/$run" --jq 'if .status == "completed" then .conclusion // "" else "" end')
+  conclusion=$(gh api "repos/$repo/actions/runs/$run" \
+    --jq 'if .status == "completed" then .conclusion // "" else "" end' 2>/dev/null) || conclusion=
   [[ -n $conclusion ]] && break
   if ((SECONDS >= until)); then
-    echo "board.sh: run still waiting after ${BOARD_WAIT:-2700} s: https://github.com/$repo/actions/runs/$run" \
-      "(it goes on; read the item again later instead of starting another run)" >&2
-    exit 1
+    unconfirmed "run still waiting after ${BOARD_WAIT:-2700} s: https://github.com/$repo/actions/runs/$run"
   fi
   wait=$((wait < 60 ? wait + 10 : 60))
 done

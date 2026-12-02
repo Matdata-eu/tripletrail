@@ -122,7 +122,11 @@
   /** A policy's rules without `rule`. */
   const withoutRule = (rules, rule) => (rules || []).filter((r) => !(r.rule === rule.rule && r.shape === rule.shape));
 
-  const api = { KINDS, OPS, turtle, shapeId, withRule, withoutRule, isIri };
+  /** The native-only entry (enterprise#120) of a rule kind ("editableIf"), if it is one, from
+   *  `list`: the server's `nativeTerms` (ui/native-terms.json), `{term, label, reason}`. */
+  const nativeRule = (kind, list) => (list || []).find((t) => t.term === SG + kind);
+
+  const api = { KINDS, OPS, turtle, shapeId, withRule, withoutRule, isIri, nativeRule };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRowRules = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -553,19 +553,32 @@ impl Eval<'_> {
                 column.resize(rows, id);
                 false
             }
-            // Strings and IRIs (`STR`, `CONCAT`, `IRI`, `STRLANG`, `STRDT`, `REPLACE`), and what
-            // the evaluator's own code computes (`idstring::evaluated`): a term a row.
-            e if crate::idstring::computable(e) => self.term_column(&t, e, false, &mut column)?,
-            // A number; a value the number kernels give up on (date-time arithmetic) is
-            // computed with the evaluator's own code.
-            e => match self.number_column(&t, e, &mut column) {
-                Some(unbound) => unbound,
-                None if crate::idstring::evaluated(e) => {
-                    column.clear();
-                    self.term_column(&t, e, true, &mut column)?
+            // A number, first with the value kernels, which read the ids and the dictionary's
+            // keys: `STRLEN(?o)` and `xsd:integer(STRENDS(?o, "a"))` too, with no term a row
+            // (#720). Strings and IRIs (`STR`, `CONCAT`, `IRI`, `STRLANG`, `STRDT`, `REPLACE`),
+            // a value the value kernels give up on (`STRLEN` of a term that is not a string),
+            // and what the evaluator's own code computes (`idstring::evaluated`, date-time
+            // arithmetic): a term a row.
+            e => {
+                let terms = crate::idstring::computable(e);
+                let numbers = if crate::direct::number_computable(e) || !terms {
+                    self.number_column(&t, e, &mut column)
+                } else {
+                    None
+                };
+                match numbers {
+                    Some(unbound) => unbound,
+                    None if terms => {
+                        column.clear();
+                        self.term_column(&t, e, false, &mut column)?
+                    }
+                    None if crate::idstring::evaluated(e) => {
+                        column.clear();
+                        self.term_column(&t, e, true, &mut column)?
+                    }
+                    None => return None,
                 }
-                None => return None,
-            },
+            }
         };
         let mut vars = t.vars;
         vars.push(variable.clone());
@@ -710,49 +723,61 @@ impl Eval<'_> {
     }
 
     /// The numbers of `e` for the rows of `t` in `column`, as inline ids or literals; whether
-    /// a cell is unbound. `None` when the kernels give up.
+    /// a cell is unbound. `None` when the kernels give up. From 65,536 rows on several cores,
+    /// each chunk with its own kernel, which reads the strings of its rows ahead (#720).
     fn number_column(
         &self,
         t: &Table,
         expression: &Expression,
         column: &mut Vec<TermId>,
     ) -> Option<bool> {
+        use crate::idvalue::Ahead;
         let rows = t.len();
-        let kernel = crate::idvalue::compile_output(expression, t, self.snapshot)?;
-        // Each value once: the same value (in the same form) gives the same id.
-        let mut ids: HashMap<((u8, i128), crate::idvalue::Form), TermId> = HashMap::new();
-        let mut unbound = false;
-        for r in 0..rows {
-            if r % 4096 == 0 && (self.cancelled)() {
-                return None;
-            }
-            match kernel(t.row(r))? {
-                Ok((v, form)) => {
-                    // An inline number is its id: no lookup, no literal.
-                    if let Some(id) = crate::idvalue::inline_id(v, form) {
-                        column.push(id);
-                        continue;
-                    }
-                    let key = (value_key(v)?, form);
-                    let id = match ids.get(&key) {
-                        Some(&id) => id,
-                        None => {
-                            let id = self
-                                .snapshot
-                                .id_of(crate::idvalue::literal(v, form)?.into());
-                            ids.insert(key, id);
-                            id
+        // Gives up here, before any chunk, when the kernels can't compute it.
+        let _ = crate::idvalue::compile_output(expression, t, self.snapshot, Ahead::None)?;
+        let parts = tripletrail_store::par::chunks(rows, |range| {
+            let kernel = crate::idvalue::compile_output(
+                expression,
+                t,
+                self.snapshot,
+                Ahead::Span(range.start, range.end),
+            )?;
+            // Each value once: the same value (in the same form) gives the same id.
+            let mut ids: HashMap<((u8, i128), crate::idvalue::Form), TermId> = HashMap::new();
+            let mut part = Vec::with_capacity(range.len());
+            for (n, r) in range.enumerate() {
+                if n % 4096 == 0 && (self.cancelled)() {
+                    return None;
+                }
+                match kernel(t.row(r))? {
+                    Ok((v, form)) => {
+                        // An inline number is its id: no lookup, no literal.
+                        if let Some(id) = crate::idvalue::inline_id(v, form) {
+                            part.push(id);
+                            continue;
                         }
-                    };
-                    column.push(id);
-                }
-                Err(()) => {
-                    unbound = true;
-                    column.push(TermId(0));
+                        let key = (value_key(v)?, form);
+                        let id = match ids.get(&key) {
+                            Some(&id) => id,
+                            None => {
+                                let id = self
+                                    .snapshot
+                                    .id_of(crate::idvalue::literal(v, form)?.into());
+                                ids.insert(key, id);
+                                id
+                            }
+                        };
+                        part.push(id);
+                    }
+                    Err(()) => part.push(TermId(0)),
                 }
             }
+            Some(part)
+        });
+        for part in parts {
+            column.extend(part?);
         }
-        Some(unbound)
+        Some(column.contains(&TermId(0)))
     }
 
     /// `subject !(p|q|…) object`: the triples whose predicate is none of `left_out`, one row
@@ -1034,6 +1059,10 @@ impl Eval<'_> {
             values.dedup();
             Some(values)
         };
+        // Both ends bound by the rows (#729): each row's search stops at the row's end.
+        if !one && let Some(t) = self.path_to_ends(&steps, forward, zero, &from, &to, seed) {
+            return t;
+        }
         let mut starts: Option<Vec<TermId>> = match &mut from {
             Ok(id) => Some(vec![*id]),
             Err(u) => match bound(u) {
@@ -1174,6 +1203,262 @@ impl Eval<'_> {
             vars,
             ids,
         })
+    }
+
+    /// A closure whose two ends the seed binds in every row (or a constant start and an end
+    /// the seed binds), #729: the (start, end) pairs of the rows, searched level by level
+    /// from the side with fewer distinct values, each start dropped once all its ends are
+    /// reached, so the cost follows the distance between the ends rather than the size of
+    /// the closure. `None` when that does not apply, or when the searches would look up more
+    /// nodes than reading all the edges costs: the closure as before, joined on the end.
+    /// `Some(None)` for the evaluator's.
+    fn path_to_ends(
+        &self,
+        steps: &Steps<'_>,
+        forward: bool,
+        zero: bool,
+        from: &Result<TermId, Variable>,
+        to: &Variable,
+        seed: Option<&Table>,
+    ) -> Option<Option<Table>> {
+        let t = seed?;
+        let bound = |v: &Variable| t.col(v).filter(|&c| !t.maybe[c]);
+        let ct = bound(to)?;
+        // The rows' (start, end) pairs, each once.
+        let mut pairs: Vec<(TermId, TermId)> = match from {
+            Ok(id) => (0..t.len()).map(|r| (*id, t.row(r)[ct])).collect(),
+            Err(u) => {
+                let cu = bound(u)?;
+                (0..t.len()).map(|r| (t.row(r)[cu], t.row(r)[ct])).collect()
+            }
+        };
+        pairs.sort_unstable();
+        pairs.dedup();
+        if zero && matches!(self.graph, GraphSelector::Graph(_)) {
+            return Some(None);
+        }
+        // A term only this query knows: whether a zero-length path matches it is the
+        // evaluator's to say; for `+` it has no edge.
+        if zero
+            && pairs
+                .iter()
+                .any(|&(a, b)| a.kind() == Kind::Ephemeral || b.kind() == Kind::Ephemeral)
+        {
+            return Some(None);
+        }
+        // Searched from the side with fewer distinct values.
+        let distinct = |f: fn(&(TermId, TermId)) -> TermId| {
+            let mut v: Vec<TermId> = pairs.iter().map(f).collect();
+            v.sort_unstable();
+            v.dedup();
+            v.len()
+        };
+        let backwards = from.is_err() && distinct(|p| p.1) < distinct(|p| p.0);
+        let mut searched: Vec<(TermId, TermId)> = if backwards {
+            pairs.iter().map(|&(a, b)| (b, a)).collect()
+        } else {
+            pairs.clone()
+        };
+        searched.sort_unstable();
+        // Half the lookups the closure from the starts may take each way, so that pairs too
+        // far apart both ways cost what that closure's search did before giving up.
+        let budget = self.edge_estimate(steps) / LEVEL_COST / 2.0;
+        // Starts too many for that from the first level (a join that binds both ends in
+        // many rows): the closure from them, as before.
+        let starts = if backwards {
+            distinct(|p| p.1)
+        } else {
+            distinct(|p| p.0)
+        };
+        if starts as f64 > budget {
+            return None;
+        }
+        // A constant start matches itself for `*`, a node of the graph or not.
+        let constant = from.is_ok();
+        let flip = |p: &[(TermId, TermId)]| {
+            let mut v: Vec<(TermId, TermId)> = p.iter().map(|&(a, b)| (b, a)).collect();
+            v.sort_unstable();
+            v
+        };
+        let (mut found, rest) = self.closure_to_ends(
+            steps,
+            forward != backwards,
+            zero,
+            constant,
+            &searched,
+            budget,
+        )?;
+        // The pairs a search from their start could not settle within the budget (a start
+        // whose closure is large, and an end it may never reach): searched again from their
+        // ends, which settles an end with a small closure the other way.
+        if !rest.is_empty() {
+            let (other, rest) = self.closure_to_ends(
+                steps,
+                forward == backwards,
+                zero,
+                constant,
+                &flip(&rest),
+                budget,
+            )?;
+            found.extend(flip(&other));
+            // Too far apart both ways: the closure from their starts, over all the edges read
+            // once, as a closure from that many starts is searched.
+            let rest: Vec<(TermId, TermId)> = flip(&rest)
+                .into_iter()
+                .filter(|&(a, b)| !(zero && a == b))
+                .collect();
+            if !rest.is_empty() {
+                let mut starts: Vec<TermId> = rest.iter().map(|&(a, _)| a).collect();
+                starts.dedup();
+                let max_rows = max_ids() / (t.vars.len() + 1);
+                let ids = self.closure_of_all(
+                    steps,
+                    forward != backwards,
+                    zero,
+                    Some(starts),
+                    true,
+                    max_rows,
+                )?;
+                found.extend(
+                    ids.chunks_exact(2)
+                        .map(|p| (p[0], p[1]))
+                        .filter(|p| rest.binary_search(p).is_ok()),
+                );
+            }
+        }
+        let mut ids = Vec::with_capacity(found.len() * 2);
+        for (a, b) in found {
+            let (start, end) = if backwards { (b, a) } else { (a, b) };
+            if from.is_err() {
+                ids.push(start);
+            }
+            ids.push(end);
+        }
+        let vars = match from {
+            Ok(_) => vec![to.clone()],
+            Err(u) => vec![u.clone(), to.clone()],
+        };
+        Some(Some(Table {
+            ones: ids.len() / vars.len(),
+            maybe: vec![false; vars.len()],
+            vars,
+            ids,
+        }))
+    }
+
+    /// Which of `pairs` (sorted (start, end)) the closure links, start to end: the starts'
+    /// levels looked up together, a start dropped once all its ends are found. Gives the pairs
+    /// linked and, once more than `budget` nodes would have been looked up, the pairs not
+    /// settled yet (empty when every pair is). `None` past the memory limit or when cancelled.
+    #[allow(clippy::type_complexity)]
+    fn closure_to_ends(
+        &self,
+        steps: &Steps<'_>,
+        forward: bool,
+        zero: bool,
+        constant: bool,
+        pairs: &[(TermId, TermId)],
+        budget: f64,
+    ) -> Option<(Vec<(TermId, TermId)>, Vec<(TermId, TermId)>)> {
+        let mut found = Vec::new();
+        // Each start's ends, and how many are still to find.
+        let mut ends: HashMap<TermId, (Vec<TermId>, usize)> = HashMap::new();
+        for &(a, b) in pairs {
+            let e = ends.entry(a).or_default();
+            e.0.push(b);
+            e.1 += 1;
+        }
+        let mut seen: std::collections::HashSet<(TermId, TermId)> = Default::default();
+        let reach = |start: TermId,
+                     node: TermId,
+                     ends: &mut HashMap<TermId, (Vec<TermId>, usize)>,
+                     found: &mut Vec<(TermId, TermId)>| {
+            if let Some(e) = ends.get_mut(&start)
+                && e.0.binary_search(&node).is_ok()
+            {
+                found.push((start, node));
+                e.1 -= 1;
+            }
+        };
+        if zero {
+            // A start reaches itself: a constant always, a value another pattern gives if it
+            // is a node of the graph read (as the evaluator matches them).
+            let is_node = |id: TermId| {
+                constant
+                    || self.snapshot.estimate_ids(Some(id), None, None, self.graph) > 0
+                    || self.snapshot.estimate_ids(None, None, Some(id), self.graph) > 0
+            };
+            let starts: Vec<TermId> = ends.keys().copied().collect();
+            for s in starts {
+                if ends[&s].0.binary_search(&s).is_ok() && is_node(s) {
+                    reach(s, s, &mut ends, &mut found);
+                }
+            }
+        }
+        let mut frontier: Vec<(TermId, TermId)> = ends
+            .iter()
+            .filter(|(_, (_, left))| *left > 0)
+            .map(|(&s, _)| (s, s))
+            .collect();
+        // For `*` a start is reached already; for `+` only a cycle reaches it.
+        if zero {
+            seen.extend(frontier.iter().copied());
+        }
+        let mut looked_up = 0usize;
+        let limit = max_ids();
+        while !frontier.is_empty() {
+            if (self.cancelled)() {
+                return None;
+            }
+            let mut nodes: Vec<TermId> = frontier.iter().map(|&(_, n)| n).collect();
+            nodes.sort_unstable();
+            nodes.dedup();
+            looked_up += nodes.len();
+            if looked_up as f64 > budget {
+                found.sort_unstable();
+                found.dedup();
+                let rest = pairs
+                    .iter()
+                    .filter(|&&(a, b)| {
+                        ends.get(&a).is_some_and(|e| e.1 > 0)
+                            && found.binary_search(&(a, b)).is_err()
+                    })
+                    .copied()
+                    .collect();
+                return Some((found, rest));
+            }
+            let edges = self.step_edges(steps, forward, Some(&nodes))?;
+            let mut next_of: HashMap<TermId, Vec<TermId>> = HashMap::new();
+            for &(x, y) in &edges {
+                next_of.entry(x).or_default().push(y);
+            }
+            drop(edges);
+            let mut next = Vec::new();
+            for (i, (start, n)) in frontier.into_iter().enumerate() {
+                if i % 4096 == 4095 && (self.cancelled)() {
+                    return None;
+                }
+                for &m in next_of.get(&n).into_iter().flatten() {
+                    if ends.get(&start).is_none_or(|e| e.1 == 0) {
+                        break;
+                    }
+                    if seen.insert((start, m)) {
+                        // `+`: a start reached again by a cycle is an end too.
+                        reach(start, m, &mut ends, &mut found);
+                        next.push((start, m));
+                    }
+                }
+            }
+            // A start whose ends are all found goes no further.
+            next.retain(|(s, _)| ends.get(s).is_some_and(|e| e.1 > 0));
+            if (seen.len() * 2 + next.len() * 2).saturating_mul(2) > limit {
+                return None;
+            }
+            frontier = next;
+        }
+        found.sort_unstable();
+        found.dedup();
+        Some((found, Vec::new()))
     }
 
     fn edge_estimate(&self, steps: &Steps<'_>) -> f64 {
@@ -1869,12 +2154,22 @@ impl Eval<'_> {
                 })
             }
             E::Greater(..) | E::GreaterOrEqual(..) | E::Less(..) | E::LessOrEqual(..) => {
-                crate::idvalue::comparison(expr, t, self.snapshot)?
+                crate::idvalue::comparison(
+                    expr,
+                    t,
+                    self.snapshot,
+                    crate::idvalue::Ahead::Span(rows.start, rows.end),
+                )?
             }
             E::Equal(a, b)
                 if value_expression(a) && value_expression(b) && (computed(a) || computed(b)) =>
             {
-                crate::idvalue::comparison(expr, t, self.snapshot)?
+                crate::idvalue::comparison(
+                    expr,
+                    t,
+                    self.snapshot,
+                    crate::idvalue::Ahead::Span(rows.start, rows.end),
+                )?
             }
             E::Equal(a, b) => {
                 if let Some(k) = self
@@ -2153,7 +2448,12 @@ impl Eval<'_> {
                 && crate::direct::number_computable(e) =>
             {
                 use crate::idvalue::Value;
-                let k = crate::idvalue::compile(e, t, self.snapshot)?;
+                let k = crate::idvalue::compile(
+                    e,
+                    t,
+                    self.snapshot,
+                    crate::idvalue::Ahead::Span(rows.start, rows.end),
+                )?;
                 Box::new(move |row| {
                     Some(match k(row)? {
                         Ok(Value::Integer(i)) => Some(i != 0),
@@ -3359,7 +3659,7 @@ fn hash_ids(ids: impl Iterator<Item = TermId>) -> u64 {
 
 /// A hasher for keys that are hashes already.
 #[derive(Default)]
-struct Prehashed(u64);
+pub(crate) struct Prehashed(u64);
 
 impl std::hash::Hasher for Prehashed {
     fn finish(&self) -> u64 {
@@ -3375,7 +3675,12 @@ impl std::hash::Hasher for Prehashed {
     }
 }
 
-type PreMap<V> = HashMap<u64, V, std::hash::BuildHasherDefault<Prehashed>>;
+pub(crate) type PreMap<V> = HashMap<u64, V, std::hash::BuildHasherDefault<Prehashed>>;
+
+/// An id spread over the bits of a [`PreMap`] key.
+pub(crate) fn mix(id: TermId) -> u64 {
+    id.0.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
 
 const END: u32 = u32::MAX;
 

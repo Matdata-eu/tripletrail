@@ -555,6 +555,10 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .access-preview tr.changed th, .access-preview tr.changed td { background: var(--brand-soft); }
 .access-list { list-style: none; margin: 0; padding: 0; }
 .access-scroll { overflow-x: auto; }
+.access-native-list { display: flex; flex-wrap: wrap; gap: 4px 8px; margin: 4px 0; }
+.access-native summary { display: inline-block; cursor: pointer; font-size: 12px; padding: 1px 8px; border: 1px solid var(--warn); border-radius: 10px; background: color-mix(in srgb, var(--warn) 12%, var(--surface)); }
+.access-native[open] { flex-basis: 100%; }
+.access-native p { margin: 4px 0 0; max-width: 70ch; }
 .access-group { border: 1px solid var(--border); border-radius: 6px; margin: 8px 0; padding: 4px 10px; }
 .access-group legend { font-weight: 600; font-size: 13px; }
 .access-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }

@@ -787,10 +787,19 @@ pub fn remove_shape(text: &str, id: &str) -> Result<String, String> {
     Ok(splice(text, &spans, None))
 }
 
+/// A node shape of a policy file, as [`shapes`] lists it.
+#[derive(Debug, PartialEq)]
+pub struct Shape {
+    pub id: String,
+    pub turtle: String,
+    /// The row rule builder's fields, or `None` when it could not write the shape back.
+    pub form: Option<serde_json::Value>,
+}
+
 /// The node shapes of a policy file's text, each as Turtle written from its triples (see
 /// [`write_shape`]), with its IRI and the row rule builder's form of it, when it has one
 /// ([`crate::row_form::form`]).
-pub fn shapes(text: &str) -> Result<Vec<(String, String, Option<serde_json::Value>)>, String> {
+pub fn shapes(text: &str) -> Result<Vec<Shape>, String> {
     let all: Vec<Triple> = RdfParser::from_format(RdfFormat::Turtle)
         .for_slice(text.as_bytes())
         .map(|t| t.map(Triple::from).map_err(|e| e.to_string()))
@@ -821,12 +830,15 @@ pub fn shapes(text: &str) -> Result<Vec<(String, String, Option<serde_json::Valu
                 }
             }
             if let Ok(block) = shape_block(id.as_str(), &keep, &prefixes) {
-                let form = crate::row_form::form(id.as_str(), &keep);
-                out.push((id.as_str().to_owned(), block, form));
+                out.push(Shape {
+                    form: crate::row_form::form(id.as_str(), &keep),
+                    id: id.as_str().to_owned(),
+                    turtle: block,
+                });
             }
         }
     }
-    out.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    out.sort_by(|a, b| (&a.id, &a.turtle).cmp(&(&b.id, &b.turtle)));
     out.dedup();
     Ok(out)
 }
@@ -1017,15 +1029,15 @@ ex:OwnArea a sh:NodeShape ; sh:targetClass ex:Project ;
         );
         let listed = shapes(&written).unwrap();
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].0, "http://example.org/OwnArea");
+        assert_eq!(listed[0].id, "http://example.org/OwnArea");
         assert_eq!(
-            listed[0].2.as_ref().unwrap()["conditions"][0]["value"],
+            listed[0].form.as_ref().unwrap()["conditions"][0]["value"],
             "http://example.org/north\nhttp://example.org/east"
         );
         assert!(
-            listed[0].1.contains("sh:in ( ex:north ex:east )"),
+            listed[0].turtle.contains("sh:in ( ex:north ex:east )"),
             "{}",
-            listed[0].1
+            listed[0].turtle
         );
         // A new shape is appended, with sh: added to a file without it.
         let fresh = write_shape(

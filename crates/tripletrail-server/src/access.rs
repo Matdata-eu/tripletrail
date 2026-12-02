@@ -776,7 +776,8 @@ fn shapes(
         if *format != tripletrail::oxigraph::io::RdfFormat::Turtle {
             continue;
         }
-        for (id, turtle, form) in policy_edit::shapes(text).map_err(|e| HttpError(422, e))? {
+        for shape in policy_edit::shapes(text).map_err(|e| HttpError(422, e))? {
+            let policy_edit::Shape { id, turtle, form } = shape;
             let used: Vec<Value> = policies
                 .iter()
                 .filter_map(|p| p.spec())
@@ -797,6 +798,8 @@ fn shapes(
     let mut out = json!({
         "dataset": name,
         "shapes": shapes,
+        // The policy terms only TripleTrail enforces, for the page to mark (enterprise#120).
+        "nativeTerms": crate::native_terms::all(),
         "classes": classes(&engine, None)?
             .into_iter()
             .map(|(c, n)| json!({ "class": c, "instances": n }))
