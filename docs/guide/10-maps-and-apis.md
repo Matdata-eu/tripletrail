@@ -831,6 +831,25 @@ curl -s 'http://localhost:7878/ds/tiles/facets?collection=Station&collection=Sec
 "features":22
 ```
 
+The `all` tiles take bare filters the same way, so one `country=…` narrows every layer that
+has the facet without naming each collection. Here the bare `electrified=false` draws the
+same tile as `Section.electrified=false`, and fewer features than no filter:
+
+<!-- test: run -->
+```sh
+curl -s -o bare.mvt 'http://localhost:7878/ds/tiles/all/8/131/86.mvt?electrified=false'
+curl -s -o one.mvt 'http://localhost:7878/ds/tiles/all/8/131/86.mvt?Section.electrified=false'
+curl -s -o every.mvt http://localhost:7878/ds/tiles/all/8/131/86.mvt
+cmp -s bare.mvt one.mvt && echo same
+cmp -s bare.mvt every.mvt || echo narrower
+```
+
+<!-- test: output -->
+```text
+same
+narrower
+```
+
 Features without a geometry are not on the map, so `features` leaves them out, but each
 answer counts them apart as `unlocated`, under the same filters, for a list that shows them
 too. A filter on the geometry (`bbox`, `area`) keeps none of them, and `unlocated` is then
