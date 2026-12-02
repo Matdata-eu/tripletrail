@@ -1,0 +1,278 @@
+{
+  "about": "The row rule shapes of sparql-guard's examples (Apache-2.0), as copied to tripletrail-enterprise's tests/conformance (example/ and railway/, from sparql-guard commit 6b68d76), each with the builder's form of it (enterprise#119). The UI's tests build each form and compare the Turtle; the server's tests read each Turtle and compare the form.",
+  "examples": [
+    {
+      "name": "AcmeTrainPathsOnly",
+      "from": "tests/conformance/railway/policies.ttl",
+      "id": "https://example.org/rail/policy/AcmeTrainPathsOnly",
+      "kind": "visibleIf",
+      "turtle": "@prefix sg:  <https://matdata.eu/ns/sparql-guard#> .\n@prefix sh:  <http://www.w3.org/ns/shacl#> .\n@prefix rv:  <https://example.org/rail/vocab#> .\n@prefix rd:  <https://example.org/rail/data/> .\n@prefix pol: <https://example.org/rail/policy/> .\n\npol:AcmeTrainPathsOnly a sh:NodeShape ;\n  sh:targetClass rv:TrainPath ;\n  sh:property [ sh:path rv:operatedBy ; sh:hasValue rd:acme-rail ] .\n",
+      "form": {
+        "target": "https://example.org/rail/vocab#TrainPath",
+        "conditions": [
+          {
+            "path": [
+              "https://example.org/rail/vocab#operatedBy"
+            ],
+            "op": "equals",
+            "value": "https://example.org/rail/data/acme-rail",
+            "valueKind": "iri"
+          }
+        ],
+        "anyOf": [],
+        "properties": []
+      }
+    },
+    {
+      "name": "NorthAssets",
+      "from": "tests/conformance/railway/policies.ttl",
+      "id": "https://example.org/rail/policy/NorthAssets",
+      "kind": "visibleIf",
+      "turtle": "@prefix sg:  <https://matdata.eu/ns/sparql-guard#> .\n@prefix sh:  <http://www.w3.org/ns/shacl#> .\n@prefix rv:  <https://example.org/rail/vocab#> .\n@prefix rd:  <https://example.org/rail/data/> .\n@prefix pol: <https://example.org/rail/policy/> .\n\npol:NorthAssets a sh:NodeShape ;\n  sh:targetClass rv:Asset ;\n  sh:property [ sh:path rv:region ; sh:hasValue rd:region-north ] .\n",
+      "form": {
+        "target": "https://example.org/rail/vocab#Asset",
+        "conditions": [
+          {
+            "path": [
+              "https://example.org/rail/vocab#region"
+            ],
+            "op": "equals",
+            "value": "https://example.org/rail/data/region-north",
+            "valueKind": "iri"
+          }
+        ],
+        "anyOf": [],
+        "properties": []
+      }
+    },
+    {
+      "name": "NorthWorkOrders",
+      "from": "tests/conformance/railway/policies.ttl",
+      "id": "https://example.org/rail/policy/NorthWorkOrders",
+      "kind": "visibleIf",
+      "turtle": "@prefix sg:  <https://matdata.eu/ns/sparql-guard#> .\n@prefix sh:  <http://www.w3.org/ns/shacl#> .\n@prefix rv:  <https://example.org/rail/vocab#> .\n@prefix rd:  <https://example.org/rail/data/> .\n@prefix pol: <https://example.org/rail/policy/> .\n\npol:NorthWorkOrders a sh:NodeShape ;\n  sh:targetClass rv:WorkOrder ;\n  sh:property [ sh:path rv:region ; sh:hasValue rd:region-north ] .\n",
+      "form": {
+        "target": "https://example.org/rail/vocab#WorkOrder",
+        "conditions": [
+          {
+            "path": [
+              "https://example.org/rail/vocab#region"
+            ],
+            "op": "equals",
+            "value": "https://example.org/rail/data/region-north",
+            "valueKind": "iri"
+          }
+        ],
+        "anyOf": [],
+        "properties": []
+      }
+    },
+    {
+      "name": "NorthStaffOrMyself",
+      "from": "tests/conformance/railway/policies.ttl",
+      "id": "https://example.org/rail/policy/NorthStaffOrMyself",
+      "kind": "visibleIf",
+      "turtle": "@prefix sg:  <https://matdata.eu/ns/sparql-guard#> .\n@prefix sh:  <http://www.w3.org/ns/shacl#> .\n@prefix rv:  <https://example.org/rail/vocab#> .\n@prefix rd:  <https://example.org/rail/data/> .\n@prefix pol: <https://example.org/rail/policy/> .\n\npol:NorthStaffOrMyself a sh:NodeShape ;\n  sh:targetClass rv:Staff ;\n  sh:or (\n    [ sh:property [ sh:path rv:team ; sh:hasValue rd:region-north ] ]\n    [ sh:property [ sh:path rv:account ; sh:hasValue sg:requestingAgent ] ]\n  ) .\n",
+      "form": {
+        "target": "https://example.org/rail/vocab#Staff",
+        "conditions": [],
+        "anyOf": [
+          [
+            {
+              "path": [
+                "https://example.org/rail/vocab#team"
+              ],
+              "op": "equals",
+              "value": "https://example.org/rail/data/region-north",
+              "valueKind": "iri"
+            },
+            {
+              "path": [
+                "https://example.org/rail/vocab#account"
+              ],
+              "op": "agent"
+            }
+          ]
+        ],
+        "properties": []
+      }
+    },
+    {
+      "name": "SouthAssets",
+      "from": "tests/conformance/railway/policies.ttl",
+      "id": "https://example.org/rail/policy/SouthAssets",
+      "kind": "visibleIf",
+      "turtle": "@prefix sg:  <https://matdata.eu/ns/sparql-guard#> .\n@prefix sh:  <http://www.w3.org/ns/shacl#> .\n@prefix rv:  <https://example.org/rail/vocab#> .\n@prefix rd:  <https://example.org/rail/data/> .\n@prefix pol: <https://example.org/rail/policy/> .\n\npol:SouthAssets a sh:NodeShape ;\n  sh:targetClass rv:Asset ;\n  sh:property [ sh:path rv:region ; sh:hasValue rd:region-south ] .\n",
+      "form": {
+        "target": "https://example.org/rail/vocab#Asset",
+        "conditions": [
+          {
+            "path": [
+              "https://example.org/rail/vocab#region"
+            ],
+            "op": "equals",
+            "value": "https://example.org/rail/data/region-south",
+            "valueKind": "iri"
+          }
+        ],
+        "anyOf": [],
+        "properties": []
+      }
+    },
+    {
+      "name": "SouthWorkOrders",
+      "from": "tests/conformance/railway/policies.ttl",
+      "id": "https://example.org/rail/policy/SouthWorkOrders",
+      "kind": "visibleIf",
+      "turtle": "@prefix sg:  <https://matdata.eu/ns/sparql-guard#> .\n@prefix sh:  <http://www.w3.org/ns/shacl#> .\n@prefix rv:  <https://example.org/rail/vocab#> .\n@prefix rd:  <https://example.org/rail/data/> .\n@prefix pol: <https://example.org/rail/policy/> .\n\npol:SouthWorkOrders a sh:NodeShape ;\n  sh:targetClass rv:WorkOrder ;\n  sh:property [ sh:path rv:region ; sh:hasValue rd:region-south ] .\n",
+      "form": {
+        "target": "https://example.org/rail/vocab#WorkOrder",
+        "conditions": [
+          {
+            "path": [
+              "https://example.org/rail/vocab#region"
+            ],
+            "op": "equals",
+            "value": "https://example.org/rail/data/region-south",
+            "valueKind": "iri"
+          }
+        ],
+        "anyOf": [],
+        "properties": []
+      }
+    },
+    {
+      "name": "SouthStaffOrMyself",
+      "from": "tests/conformance/railway/policies.ttl",
+      "id": "https://example.org/rail/policy/SouthStaffOrMyself",
+      "kind": "visibleIf",
+      "turtle": "@prefix sg:  <https://matdata.eu/ns/sparql-guard#> .\n@prefix sh:  <http://www.w3.org/ns/shacl#> .\n@prefix rv:  <https://example.org/rail/vocab#> .\n@prefix rd:  <https://example.org/rail/data/> .\n@prefix pol: <https://example.org/rail/policy/> .\n\npol:SouthStaffOrMyself a sh:NodeShape ;\n  sh:targetClass rv:Staff ;\n  sh:or (\n    [ sh:property [ sh:path rv:team ; sh:hasValue rd:region-south ] ]\n    [ sh:property [ sh:path rv:account ; sh:hasValue sg:requestingAgent ] ]\n  ) .\n",
+      "form": {
+        "target": "https://example.org/rail/vocab#Staff",
+        "conditions": [],
+        "anyOf": [
+          [
+            {
+              "path": [
+                "https://example.org/rail/vocab#team"
+              ],
+              "op": "equals",
+              "value": "https://example.org/rail/data/region-south",
+              "valueKind": "iri"
+            },
+            {
+              "path": [
+                "https://example.org/rail/vocab#account"
+              ],
+              "op": "agent"
+            }
+          ]
+        ],
+        "properties": []
+      }
+    },
+    {
+      "name": "NoSalaryScales",
+      "from": "tests/conformance/railway/policies.ttl",
+      "id": "https://example.org/rail/policy/NoSalaryScales",
+      "kind": "hideProperties",
+      "turtle": "@prefix sg:  <https://matdata.eu/ns/sparql-guard#> .\n@prefix sh:  <http://www.w3.org/ns/shacl#> .\n@prefix rv:  <https://example.org/rail/vocab#> .\n@prefix rd:  <https://example.org/rail/data/> .\n@prefix pol: <https://example.org/rail/policy/> .\n\npol:NoSalaryScales a sh:NodeShape ;\n  sh:targetClass rv:Staff ;\n  sh:property [ sh:path rv:salaryScale ] .\n",
+      "form": {
+        "target": "https://example.org/rail/vocab#Staff",
+        "conditions": [],
+        "anyOf": [],
+        "properties": [
+          "https://example.org/rail/vocab#salaryScale"
+        ]
+      }
+    },
+    {
+      "name": "NoDriverData",
+      "from": "tests/conformance/railway/policies.ttl",
+      "id": "https://example.org/rail/policy/NoDriverData",
+      "kind": "hideProperties",
+      "turtle": "@prefix sg:  <https://matdata.eu/ns/sparql-guard#> .\n@prefix sh:  <http://www.w3.org/ns/shacl#> .\n@prefix rv:  <https://example.org/rail/vocab#> .\n@prefix rd:  <https://example.org/rail/data/> .\n@prefix pol: <https://example.org/rail/policy/> .\n\npol:NoDriverData a sh:NodeShape ;\n  sh:targetClass rv:Incident ;\n  sh:property [ sh:path rv:involvedDriver ], [ sh:path rv:driverStatement ] .\n",
+      "form": {
+        "target": "https://example.org/rail/vocab#Incident",
+        "conditions": [],
+        "anyOf": [],
+        "properties": [
+          "https://example.org/rail/vocab#involvedDriver",
+          "https://example.org/rail/vocab#driverStatement"
+        ]
+      }
+    },
+    {
+      "name": "NoAccessCodes",
+      "from": "tests/conformance/railway/policies.ttl",
+      "id": "https://example.org/rail/policy/NoAccessCodes",
+      "kind": "hideProperties",
+      "turtle": "@prefix sg:  <https://matdata.eu/ns/sparql-guard#> .\n@prefix sh:  <http://www.w3.org/ns/shacl#> .\n@prefix rv:  <https://example.org/rail/vocab#> .\n@prefix rd:  <https://example.org/rail/data/> .\n@prefix pol: <https://example.org/rail/policy/> .\n\npol:NoAccessCodes a sh:NodeShape ;\n  sh:targetClass rv:LevelCrossing ;\n  sh:property [ sh:path rv:cabinetAccessCode ] .\n",
+      "form": {
+        "target": "https://example.org/rail/vocab#LevelCrossing",
+        "conditions": [],
+        "anyOf": [],
+        "properties": [
+          "https://example.org/rail/vocab#cabinetAccessCode"
+        ]
+      }
+    },
+    {
+      "name": "SalesEmployeesOnly",
+      "from": "tests/conformance/example/policies.ttl",
+      "id": "https://example.org/policy/SalesEmployeesOnly",
+      "kind": "visibleIf",
+      "turtle": "@prefix sg:  <https://matdata.eu/ns/sparql-guard#> .\n@prefix sh:  <http://www.w3.org/ns/shacl#> .\n@prefix ex:  <https://example.org/> .\n@prefix pol: <https://example.org/policy/> .\n\npol:SalesEmployeesOnly a sh:NodeShape ;\n  sh:targetClass ex:Employee ;\n  sh:property [\n    sh:path ex:department ;\n    sh:hasValue ex:Sales ;\n  ] .\n",
+      "form": {
+        "target": "https://example.org/Employee",
+        "conditions": [
+          {
+            "path": [
+              "https://example.org/department"
+            ],
+            "op": "equals",
+            "value": "https://example.org/Sales",
+            "valueKind": "iri"
+          }
+        ],
+        "anyOf": [],
+        "properties": []
+      }
+    },
+    {
+      "name": "OwnDocumentsOnly",
+      "from": "tests/conformance/example/policies.ttl",
+      "id": "https://example.org/policy/OwnDocumentsOnly",
+      "kind": "visibleIf",
+      "turtle": "@prefix sg:  <https://matdata.eu/ns/sparql-guard#> .\n@prefix sh:  <http://www.w3.org/ns/shacl#> .\n@prefix ex:  <https://example.org/> .\n@prefix pol: <https://example.org/policy/> .\n\npol:OwnDocumentsOnly a sh:NodeShape ;\n  sh:targetClass ex:Document ;\n  sh:property [\n    sh:path ex:owner ;\n    sh:hasValue sg:requestingAgent ;\n  ] .\n",
+      "form": {
+        "target": "https://example.org/Document",
+        "conditions": [
+          {
+            "path": [
+              "https://example.org/owner"
+            ],
+            "op": "agent"
+          }
+        ],
+        "anyOf": [],
+        "properties": []
+      }
+    },
+    {
+      "name": "NoSalaries",
+      "from": "tests/conformance/example/policies.ttl",
+      "id": "https://example.org/policy/NoSalaries",
+      "kind": "hideProperties",
+      "turtle": "@prefix sg:  <https://matdata.eu/ns/sparql-guard#> .\n@prefix sh:  <http://www.w3.org/ns/shacl#> .\n@prefix ex:  <https://example.org/> .\n@prefix pol: <https://example.org/policy/> .\n\npol:NoSalaries a sh:NodeShape ;\n  sh:targetClass ex:Employee ;\n  sh:property [ sh:path ex:salary ] .\n",
+      "form": {
+        "target": "https://example.org/Employee",
+        "conditions": [],
+        "anyOf": [],
+        "properties": [
+          "https://example.org/salary"
+        ]
+      }
+    }
+  ]
+}

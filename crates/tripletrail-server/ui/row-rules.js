@@ -5,10 +5,14 @@
 //
 // A rule: { kind: "visibleIf" | "editableIf" | "hideProperties", id (the shape's IRI), target
 // (a class IRI, or "" for every resource, hideProperties only), conditions: [{ path: [IRI…]
-// (a sequence path when longer than one), op, value }], properties: [IRI…] (hideProperties) }.
+// (a sequence path when longer than one), op, value, valueKind? }], anyOf: [[condition…]…],
+// properties: [IRI…] (hideProperties) }. A resource meets the rule when it meets every
+// condition and, in each "any of" group (sh:or, enterprise#119), one condition or more.
 //
 // Operators: "agent" (the value is the requesting user: sg:requestingAgent), "equals" (one
-// value), "in" (values separated by commas or new lines), "exists", "absent".
+// value), "in" (values separated by commas or new lines), "exists", "absent". `valueKind`
+// ("iri" or "literal") says how to write the value, as the server reads it from a saved shape;
+// without it the data's word (`kinds`) or the value's look decides.
 "use strict";
 
 (function (root) {
@@ -54,7 +58,7 @@
   }
 
   function condition(c, kinds) {
-    const kind = kinds ? kinds(c.path) : undefined;
+    const kind = c.valueKind || (kinds ? kinds(c.path) : undefined);
     const p = `sh:path ${path(c.path)}`;
     switch (c.op) {
       case "agent": return `[ ${p} ; sh:hasValue sg:requestingAgent ]`;
@@ -87,8 +91,15 @@
       for (const p of props) lines.push(`sh:property [ sh:path ${iri(p)} ]`);
     } else {
       const conditions = rule.conditions || [];
-      if (!conditions.length) throw new Error("Add a condition");
+      const groups = rule.anyOf || [];
+      if (!conditions.length && !groups.length) throw new Error("Add a condition");
       for (const c of conditions) lines.push(`sh:property ${condition(c, kinds)}`);
+      // An "any of" group: each condition a node shape of the sh:or list, as sparql-guard
+      // writes them (`sh:or ( [ sh:property … ] [ sh:property … ] )`).
+      for (const group of groups) {
+        if (!group.length) throw new Error('An "any of" group needs a condition');
+        lines.push(`sh:or ( ${group.map((c) => `[ sh:property ${condition(c, kinds)} ]`).join(" ")} )`);
+      }
     }
     const head = `@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix sg: <${SG}> .\n\n${iri(rule.id)} a sh:NodeShape`;
     return `${head} ;\n    ${lines.join(" ;\n    ")} .\n`;

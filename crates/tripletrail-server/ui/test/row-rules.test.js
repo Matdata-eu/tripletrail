@@ -65,3 +65,45 @@ test("shape IRIs are new, and a policy's rules change one at a time", () => {
   assert.deepStrictEqual(rules, [rule]);
   assert.deepStrictEqual(rows.withoutRule(rules, rule), []);
 });
+
+// enterprise#119: every row rule of sparql-guard's examples can be built, and gives the same
+// graph as the example. The server's tests read each example back into the same form.
+const { describe: described } = require("./turtle-graph.js");
+const EXAMPLES = require("./policy-examples.json").examples;
+
+test("the test reader compares Turtle as graphs", () => {
+  const a = '@prefix ex: <http://e/> .\nex:s ex:p [ ex:q 1 ; ex:r "x" ], ex:o ; ex:l ( ex:a [ ex:b true ] ) .';
+  const b = "<http://e/s> <http://e/l> ( <http://e/a> [ <http://e/b> true ] ) ;\n  <http://e/p> <http://e/o>, [ <http://e/r> \"x\" ; <http://e/q> 1 ] .";
+  assert.strictEqual(described(a, "http://e/s"), described(b, "http://e/s"));
+  assert.notStrictEqual(described(a, "http://e/s"), described(b.replace("true", "false"), "http://e/s"));
+  assert.notStrictEqual(described(a, "http://e/s"), described(b.replace("1 ]", '"1" ]'), "http://e/s"));
+});
+
+for (const example of EXAMPLES) {
+  test(`the builder writes ${example.name} as sparql-guard's example does`, () => {
+    const built = rows.turtle({ ...example.form, kind: example.kind, id: example.id });
+    const want = described(example.turtle, example.id);
+    assert.ok(want.includes("NodeShape"), want);
+    assert.strictEqual(described(built, example.id), want);
+  });
+}
+
+test('an "any of" group needs a condition, and is a sh:or next to the other conditions', () => {
+  const rule = { kind: "visibleIf", id: EX + "S", target: EX + "C", conditions: [], anyOf: [[]] };
+  assert.throws(() => rows.turtle(rule), /"any of" group needs a condition/);
+  const t = rows.turtle({ ...rule,
+    conditions: [{ path: [EX + "open"], op: "exists" }],
+    anyOf: [[{ path: [EX + "team"], op: "equals", value: EX + "north" }, { path: [EX + "account"], op: "agent" }]] });
+  assert.strictEqual(described(t, EX + "S"), described(`@prefix sh: <http://www.w3.org/ns/shacl#> .
+    @prefix sg: <https://matdata.eu/ns/sparql-guard#> .
+    <${EX}S> a sh:NodeShape ; sh:targetClass <${EX}C> ;
+      sh:property [ sh:path <${EX}open> ; sh:minCount 1 ] ;
+      sh:or ( [ sh:property [ sh:path <${EX}team> ; sh:hasValue <${EX}north> ] ]
+              [ sh:property [ sh:path <${EX}account> ; sh:hasValue sg:requestingAgent ] ] ) .`, EX + "S"));
+});
+
+test("a value read from a saved shape keeps its kind", () => {
+  const t = rows.turtle({ kind: "visibleIf", id: EX + "S", target: EX + "C",
+    conditions: [{ path: [EX + "code"], op: "equals", value: "12", valueKind: "literal" }, { path: [EX + "zone"], op: "equals", value: "x:y", valueKind: "iri" }] }, () => "iri");
+  assert.ok(t.includes("sh:hasValue 12 ]") && t.includes("sh:hasValue <x:y> ]"), t);
+});

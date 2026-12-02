@@ -555,6 +555,8 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .access-preview tr.changed th, .access-preview tr.changed td { background: var(--brand-soft); }
 .access-list { list-style: none; margin: 0; padding: 0; }
 .access-scroll { overflow-x: auto; }
+.access-group { border: 1px solid var(--border); border-radius: 6px; margin: 8px 0; padding: 4px 10px; }
+.access-group legend { font-weight: 600; font-size: 13px; }
 .access-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
 .access-num { text-align: right; font-variant-numeric: tabular-nums; }
 #page-access table.grid { margin: 16px 0; }
