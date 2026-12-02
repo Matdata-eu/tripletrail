@@ -1,0 +1,173 @@
+// The Query page as a user works it (QA journeys 2 and 4): a query runs into a table, a syntax
+// error shows the server's message, the results download as CSV, the share link opens the same
+// query, and a route from the guide (chapter 5, "The route on a map") draws on the results'
+// Geo tab. In Chromium, on the guide's sample network. `TRIPLETRAIL_BIN` names the `tripletrail`
+// binary (`target/debug/tripletrail` by default).
+
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+// require() also finds a Playwright installed globally (NODE_PATH), which import does not.
+const { chromium } = createRequire(import.meta.url)("playwright");
+
+const here = dirname(fileURLToPath(import.meta.url));
+const workspace = join(here, "..", "..", "..", "..");
+const bin =
+  process.env.TRIPLETRAIL_BIN ??
+  join(resolve(workspace, process.env.CARGO_TARGET_DIR ?? "target"), "debug", "tripletrail");
+const network = join(workspace, "docs", "guide", "data", "network.ttl");
+const EX = "https://example.org/rail#";
+
+let server;
+let browser;
+let base;
+
+/** Starts `tripletrail serve` with the sample network on a free port, and waits until it is ready. */
+async function start() {
+  const child = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", network], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const address = await new Promise((resolve, reject) => {
+    let seen = "";
+    const look = (chunk) => {
+      seen += chunk;
+      const m = seen.match(/listening on (https?:\/\/[^/\s]+)\//);
+      if (m) resolve(m[1]);
+    };
+    child.stdout.on("data", look);
+    child.stderr.on("data", look);
+    child.on("exit", (code) => reject(new Error(`tripletrail exited (${code}): ${seen}`)));
+  });
+  for (let i = 0; i < 200; i++) {
+    const r = await fetch(address + "/$/ready").catch(() => null);
+    if (r && r.ok && (await r.json()).ready) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return { child, address };
+}
+
+before(async () => {
+  assert.ok(existsSync(bin), `no tripletrail binary at ${bin}: cargo build -p tripletrail-server`);
+  ({ child: server, address: base } = await start());
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  await browser?.close();
+  server?.kill();
+});
+
+/**
+ * A page of a fresh browser context without the first-visit tour, reaching only the test's
+ * server (the map's base tiles are refused, so the tests need no network). Errors thrown on the
+ * page fail the test.
+ */
+async function open(t) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
+  await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
+  await context.route("**/*", (route) =>
+    route.request().url().startsWith(base) ? route.continue() : route.abort());
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  return page;
+}
+
+/** The Query page with `query` in its editor, past the editor's own first-visit tour. */
+async function openQuery(t, query) {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/query/ds?query=" + encodeURIComponent(query));
+  // The tour can show a moment after the Run button, and then covers it: wait for it a little.
+  const skip = page.getByRole("button", { name: "Skip" });
+  await page.locator(".yasgui-runButton").waitFor();
+  await skip.first().waitFor({ timeout: 2000 }).then(() => skip.first().click(), () => {});
+  return page;
+}
+
+/** Runs the editor's query and waits until the results table holds `rows` rows. */
+async function run(page, rows) {
+  await page.click(".yasgui-runButton");
+  await page.waitForFunction((n) => document.querySelectorAll(".yasr .tabulator-row").length === n, rows);
+}
+
+const STATIONS = `PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX ex: <${EX}>
+SELECT ?s ?label WHERE { ?s a ex:Station ; rdfs:label ?label } ORDER BY ?label`;
+
+test("Query: the results download as CSV, and the share link opens the same query", async (t) => {
+  const page = await openQuery(t, STATIONS);
+  await run(page, 10);
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.locator(".yasr a", { hasText: "Download" }).first().click(),
+  ]);
+  assert.match(download.suggestedFilename(), /\.csv$/);
+  const csv = await readFile(await download.path(), "utf8");
+  const lines = csv.trim().split(/\r?\n/);
+  assert.equal(lines[0], "s,label");
+  assert.equal(lines.length, 11, csv);
+  assert.equal(lines[1], `${EX}ANT,Antwerp-Central`);
+
+  await page.getByTitle("Share query").click();
+  const link = await page.waitForFunction(() =>
+    [...document.querySelectorAll("input")].map((i) => i.value).find((v) => v.includes("/$/ui/query/ds#query=")));
+  const shared = await link.jsonValue();
+  assert.ok(shared.startsWith(base), shared);
+
+  // A new viewer opens the link: the same query is in the editor and runs to the same rows.
+  const other = await open(t);
+  await other.goto(shared);
+  await other.locator(".yasgui-runButton").waitFor();
+  const skip = other.getByRole("button", { name: "Skip" });
+  await skip.first().waitFor({ timeout: 2000 }).then(() => skip.first().click(), () => {});
+  assert.match(await other.locator(".CodeMirror").innerText(), /ex:Station/);
+  await run(other, 10);
+  assert.match(await other.locator(".yasr .tabulator-row").first().innerText(), /Antwerp-Central/);
+});
+
+test("Query: a syntax error shows the server's message, not a table", async (t) => {
+  const page = await openQuery(t, "SELECT ?s WHERE { ?s ?p }");
+  await page.click(".yasgui-runButton");
+  const yasr = page.locator(".yasr");
+  await yasr.getByText("400").first().waitFor();
+  assert.match(await yasr.innerText(), /error at \d+:\d+/);
+  assert.equal(await page.locator(".yasr .tabulator-row").count(), 0);
+});
+
+test("Query: the guide's route draws as one line on the Geo tab of the results", async (t) => {
+  const route = `PREFIX ex:   <${EX}>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX rail: <http://w3id.org/tripletrail/rail#>
+SELECT ?km ?sections ?geometry WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] pgr:function pgr:pgr_dijkstra ;
+       pgr:start_vid ex:OTN ; pgr:end_vid ex:LG ; pgr:directed false ;
+       pgr:agg_cost ?km ; rail:routeAsList ?sections ; rail:routeGeometry ?geometry .
+    { SELECT ?id ?source ?target ?cost ?geom WHERE {
+        ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost ;
+            geo:hasGeometry/geo:asWKT ?geom .
+    } }
+  }
+}`;
+  const page = await openQuery(t, route);
+  await run(page, 1);
+  const row = await page.locator(".yasr .tabulator-row").first().innerText();
+  assert.match(row, /93/);
+  assert.match(row, /LINESTRING\(4\.5694 50\.6735/);
+  await page.locator(".yasr button", { hasText: "Geo" }).first().click();
+  // One route, so one line on the results map.
+  const lines = page.locator(".yasr .leaflet-overlay-pane path");
+  await lines.first().waitFor();
+  assert.equal(await lines.count(), 1);
+});
