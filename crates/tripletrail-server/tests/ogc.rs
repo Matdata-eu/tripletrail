@@ -1109,6 +1109,14 @@ fn facets_count_and_filter_the_map() {
     let (_, every) = tile(&format!("{base}/kg/tiles/all/0/0/0.mvt"));
     assert!(holds(&every, "http://example.com/s0") && holds(&every, "http://example.com/s4"));
     assert!(!holds(&every, "http://example.com/open"));
+    // A bare key on `all` filters each collection with the facet, as `/tiles/features` does
+    // (#733), and its tile is kept apart from the unfiltered one cached above.
+    let (_, bare) = tile(&format!(
+        "{base}/kg/tiles/all/0/0/0.mvt?status=http%3A%2F%2Fexample.com%2Fclosed"
+    ));
+    assert!(holds(&bare, "http://example.com/s4") && !holds(&bare, "http://example.com/s0"));
+    let (_, every) = tile(&format!("{base}/kg/tiles/all/0/0/0.mvt"));
+    assert!(holds(&every, "http://example.com/s0"));
     // Coloured by a values facet, each feature carries its value as `value`; on `all` with
     // `color.{collection}`, on the collection's own tile with `color`.
     let (_, coloured) = tile(&format!(
