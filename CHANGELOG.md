@@ -59,6 +59,9 @@ versions may change the store format and the API; the release notes say how to u
 - Routing and the `pgr:` functions answer an error instead of panicking where an internal step finds something it does not expect, such as a damaged saved contraction hierarchy or a part of a request missing past its checks (#400, part 2). `tripletrail-routing` and `tripletrail-pgr` now deny `unwrap`, `expect` and `panic!` outside tests. Answers do not change.
 - A server reachable from other machines with both `--update-token` and `--admin-token` warned "no authentication" about DNS rebinding, right after noting that only reads are public (#579). It now says "reads need no authentication". With `--open` and no token the warning is as before.
 - `REPLACE` (and `fn:replace`) reads its replacement string as Jena and Fuseki do (#726). It used to follow the Rust regex crate's syntax, which silently changed data in lifting and ETL updates: `$1x` was read as a group named `1x` (now group 1 then `x`), `\$` and `\\` were kept as written (now a dollar and a backslash), and a lone `$` or a `\` at the end was kept (now an error, so the variable stays unbound). Both executors and updates.
+- The map beside the Map page's feature panel uses the base map the page has (grey, or none,
+  which then fetches no OpenStreetMap tiles) and follows a change of it, and draws the feature in
+  its layer's colour (#742).
 
 ## 0.3.3 - 2026-12-01
 
