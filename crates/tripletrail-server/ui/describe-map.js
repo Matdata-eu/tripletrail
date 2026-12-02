@@ -5,6 +5,8 @@ const element = document.getElementById("mg-live-map");
 const source = document.getElementById("mg-map-data");
 const vendor = new URL("vendor/maplibre/", import.meta.url);
 let map = null;
+/** Whether the map's style is in place, so that layers can be added to it and removed. */
+let ready = false;
 
 /** The raster source and layer of a base map, `{tiles, attribution, grey}`. */
 const baseSource = (b) => ({ type: "raster", tiles: [b.tiles], tileSize: 256, maxzoom: 19, attribution: b.attribution || "" });
@@ -48,8 +50,9 @@ function basemap(b) {
     const above = map.getStyle().layers.find((l) => l.type !== "background");
     map.addLayer(baseLayer(now), above && above.id);
   };
-  if (map.isStyleLoaded()) swap();
-  else map.once("load", swap);
+  // Not isStyleLoaded(): that is false whenever tiles are on their way, and "load" comes once.
+  if (ready) swap();
+  else map.once("style.load", swap);
 }
 window.ttDescribeMap = { basemap };
 
@@ -89,6 +92,7 @@ async function show() {
     fitBoundsOptions: { padding: 40, maxZoom: 17 },
     cooperativeGestures: true,
   });
+  map.once("style.load", () => { ready = true; });
   map.addControl(new lib.NavigationControl(), "top-right");
   map.addControl(new lib.ScaleControl(), "bottom-left");
   const muted = getComputedStyle(document.documentElement).getPropertyValue("--muted").trim() || "#5b6475";

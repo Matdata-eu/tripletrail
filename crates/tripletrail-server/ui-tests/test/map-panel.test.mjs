@@ -85,11 +85,12 @@ const OSM = "tile.openstreetmap.org";
 
 /** The Map page with `query`, its first tiles drawn, and the requests made to the OSM tile host
  *  (from the page and from the panel's frame) counted from the start. */
-async function openMap(t, query) {
+async function openMap(t, query, prepare) {
   const page = await open(t);
+  if (prepare) await prepare(page);
   const osm = [];
   page.on("request", (r) => {
-    if (new URL(r.url()).host === OSM) osm.push(r.url());
+    if (new URL(r.url()).host === OSM) osm.push({ url: r.url(), panel: r.frame() !== page.mainFrame() });
   });
   const tile = page.waitForResponse((r) => /\/ds\/tiles\/[^/]+\/\d+\/\d+\/\d+\.mvt/.test(r.url()) && r.status() === 200);
   await page.goto(base + "/$/ui/map/ds" + query);
@@ -122,7 +123,7 @@ test("Map panel: with no base map, the feature's map asks the OSM tile host for 
   assert.equal(await live.getAttribute("data-tiles"), null, "no base map on the panel's map");
   // Time for its tiles, had it asked for any.
   await page.waitForTimeout(1500);
-  assert.deepEqual(osm, [], "requests to the OSM tile host");
+  assert.deepEqual(osm.map((r) => r.url), [], "requests to the OSM tile host");
 });
 
 test("Map panel: the feature's map is grey with a grey Map page, in the layer's colour, and follows a switch", async (t) => {
@@ -148,4 +149,43 @@ test("Map panel: the feature's map is grey with a grey Map page, in the layer's 
   await live.dblclick();
   await page.waitForTimeout(1500);
   assert.deepEqual(osm.slice(before), [], "requests to the OSM tile host after the switch");
+});
+
+/** A blank 1×1 PNG, as a tile. */
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+
+test("Map panel: a switch to no base map applies while the panel's map still waits for tiles", async (t) => {
+  // The tile host answers until `hold`, then never: the panel's map is left loading.
+  let hold = false;
+  const { page, osm } = await openMap(t, "?basemap=grey", (page) =>
+    page.route((url) => url.host === OSM, (route) => {
+      if (!hold) route.fulfill({ status: 200, contentType: "image/png", body: PNG }).catch(() => {});
+    }));
+  const live = await openLeuven(page);
+  await page.waitForFunction(() => {
+    const frame = document.querySelector("#map-detail iframe");
+    return frame && frame.contentWindow.ttDescribeMap;
+  });
+  await page.waitForTimeout(1000);
+  assert.match(await live.locator(".maplibregl-ctrl-attrib").innerText(), /OpenStreetMap/, "the base map's credit");
+  // A zoom asks for tiles that do not come.
+  hold = true;
+  const asked = osm.filter((r) => r.panel).length;
+  await live.locator("canvas").scrollIntoViewIfNeeded();
+  await live.dblclick();
+  await page.waitForTimeout(500);
+  assert.ok(osm.filter((r) => r.panel).length > asked, "the zoom asked for tiles");
+
+  await page.getByRole("button", { name: "Base map" }).click();
+  await page.getByRole("menuitemradio", { name: "No base map" }).click();
+  // The base layer is gone, and its credit with it. (Counting requests would not show it: the
+  // map's few request slots are taken by the tiles that never come.)
+  const credit = live.locator(".maplibregl-ctrl-attrib");
+  let text = "";
+  for (let i = 0; i < 30; i++) {
+    text = await credit.innerText();
+    if (!/OpenStreetMap/.test(text)) break;
+    await page.waitForTimeout(100);
+  }
+  assert.doesNotMatch(text, /OpenStreetMap/, "the panel's map still has the OSM base layer");
 });
