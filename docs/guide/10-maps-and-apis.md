@@ -782,7 +782,17 @@ curl -s 'http://localhost:7878/ds/tiles/facets/Station?q=brussels%20no' | grep -
 ```
 
 They combine with each other and with facet filters, and a tile asked with them
-(`/ds/tiles/all/8/131/86.mvt?q=brussels`) draws only those features.
+(`/ds/tiles/all/8/131/86.mvt?q=brussels`) draws only those features. A tile with `q` alone,
+or with facet filters too, runs one search for the words and draws the features it finds
+from the collection's facet index, as a tile without a filter is drawn: a zoomed-out tile
+then reads the matches, not every feature of the collection.
+
+A map request (a tile, facets, `/tiles/features`) or an OGC API request reads a whole
+collection when no facet index answers it, for example while the warm-up still makes the
+indexes. Its queries together may hold the dataset's `queryMemory`, or `--query-memory`
+without one, or 1 GiB (a quarter of `maxMemory` when that is less) without either; past it
+the request answers `503` instead of growing the server's memory. See the
+[production chapter](13-production.md#limits).
 
 ### Filter by a spatial relation to an area
 
