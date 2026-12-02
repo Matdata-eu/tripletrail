@@ -1538,6 +1538,60 @@ impl Eval<'_> {
         self.bgp_from(patterns, None)
     }
 
+    /// The first `n` solutions of the one triple pattern `patterns`, in the order the
+    /// evaluator reads them: only those are read (#722). `None` for more patterns, or a
+    /// pattern the ids answer otherwise.
+    pub(crate) fn scan_first(
+        &self,
+        patterns: &[spargebra::term::TriplePattern],
+        n: usize,
+    ) -> Option<Table> {
+        if patterns.len() != 1 || reads_a_table(patterns) {
+            return None;
+        }
+        let compiled = self.snapshot.compile_bgp(patterns, &[])?;
+        if compiled.triples.len() != 1 || compiled.columns.is_empty() {
+            return None;
+        }
+        let keep: Vec<usize> = (0..compiled.columns.len())
+            .filter(|&c| compiled.columns[c].is_some())
+            .collect();
+        let vars: Vec<Variable> = keep
+            .iter()
+            .filter_map(|&c| compiled.columns[c].clone())
+            .collect();
+        let maybe = vec![false; vars.len()];
+        if compiled.empty {
+            return Some(Table {
+                vars,
+                ids: Vec::new(),
+                maybe,
+                ones: 0,
+            });
+        }
+        let rows = self.snapshot.scan_first(
+            &compiled.triples[0],
+            compiled.columns.len(),
+            self.graph,
+            self.cancelled,
+            n,
+        )?;
+        let ones = rows.len();
+        let ids = if keep.len() == compiled.columns.len() {
+            rows.ids
+        } else {
+            rows.rows()
+                .flat_map(|row| keep.iter().map(|&c| row[c]).collect::<Vec<_>>())
+                .collect()
+        };
+        Some(Table {
+            vars,
+            ids,
+            maybe,
+            ones,
+        })
+    }
+
     fn bgp_from(
         &self,
         patterns: &[spargebra::term::TriplePattern],

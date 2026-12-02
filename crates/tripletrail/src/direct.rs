@@ -117,9 +117,19 @@ fn select(pattern: &GraphPattern, eval: &Eval, top: bool) -> Option<Selected> {
     if !top && !distinct && order.is_none() && length.is_none() && start == 0 {
         return None;
     }
-    // Under a limit without an order the evaluator stops after the first rows (faster); in a
-    // sub-select, the rows any slice without an order keeps are the evaluator's to choose.
-    if (length.is_some() || (!top && start > 0)) && order.is_none() {
+    // A limit without an order over one triple pattern, the shape of an export read page by
+    // page: its first rows read off the index, as the evaluator would (#722).
+    let first = match (body, length) {
+        (G::Bgp { patterns }, Some(l)) if top && order.is_none() && !distinct => {
+            let n = start.saturating_add(l);
+            (n.saturating_mul(variables.len().max(1)) <= answer_cells()).then_some((patterns, n))
+        }
+        _ => None,
+    };
+    // Otherwise, under a limit without an order the evaluator stops after the first rows
+    // (faster); in a sub-select, the rows any slice without an order keeps are the
+    // evaluator's to choose.
+    if first.is_none() && (length.is_some() || (!top && start > 0)) && order.is_none() {
         return None;
     }
     // The order's keys as variables: an expression the kernels compute (`DESC(?a * ?q)`)
@@ -156,6 +166,17 @@ fn select(pattern: &GraphPattern, eval: &Eval, top: bool) -> Option<Selected> {
     }
     if !covered(&body) {
         return None;
+    }
+    if let Some((patterns, n)) = first {
+        let t = eval.scan_first(patterns, n)?;
+        let columns: Vec<Option<usize>> = variables.iter().map(|v| t.col(v)).collect();
+        let rows = (start.min(t.len())..t.len()).collect();
+        return Some(Selected {
+            variables: variables.clone(),
+            table: t,
+            columns,
+            rows,
+        });
     }
     // A large answer with no order is the evaluator's: it streams its rows, while the answer
     // here is held whole until it is written, by every query that runs at once (#11). The

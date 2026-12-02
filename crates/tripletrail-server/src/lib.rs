@@ -4483,11 +4483,17 @@ fn run_query(
                         Arc::clone(&answer),
                         format,
                     )? {
+                        // Rows in batches, each written in parallel chunks (#722).
+                        let n = answer.len();
+                        let batch = writer.batch();
+                        let batches = (0..n)
+                            .step_by(batch)
+                            .map(move |s| Ok(s..(s + batch).min(n)));
                         let (body, length) = Pulled::start(
                             sink,
-                            (0..answer.len()).map(Ok),
+                            batches,
                             writer,
-                            |w, &i| w.row(i),
+                            |w, r: &std::ops::Range<usize>| w.rows(r.clone()),
                             |w| w.finish(),
                             deadline,
                         )?;
