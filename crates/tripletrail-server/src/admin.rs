@@ -2169,6 +2169,9 @@ fn upgrade(state: &State, name: &str, params: &Params) -> Result<Reply, HttpErro
             let Dataset::TripleTrail(store) = entry.engine.store() else {
                 return Err("not in TripleTrail's store".into());
             };
+            // A spatial index save still running writes and removes files in the checkpoint the
+            // restore point copies (#491, #702): it ends first.
+            entry.engine.wait_for_saved_index();
             let mut lines = Vec::new();
             let after = store.upgrade_open(&mut |l| lines.push(l.trim().to_owned()))?;
             Ok((store_info_json(&entry.name, &after), lines))

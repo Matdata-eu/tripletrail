@@ -365,8 +365,12 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
   `MINUS`, `EXISTS`, `FILTER`, `GROUP BY` and the aggregates of its groups run on, for one
-  query; the queries share it, and 1 keeps each query on its own thread. The answers, and
-  their order, are the same with any number. The SHACL rules of an `infer`
+  query, and so do spatial joins, the passes that parse or test geometries, the geometry
+  measures and the aggregates of them (#728); the queries share it, and 1 keeps each query on
+  its own thread. A query starts no threads of its own: its thread works, and the pool's
+  threads help when they are free, so queries at once share the cores instead of each taking
+  them all. The answers, and their order, are the same with any number. Building the
+  spatial index (at start, or after a bulk load) is the store's work and uses every core. The SHACL rules of an `infer`
   step run on as many threads at once (#891); 1 runs them one at a time.
 - `--functions functions.ttl` (repeatable; `TRIPLETRAIL_FUNCTIONS`, comma-separated) loads
   SHACL-AF `sh:SPARQLFunction`s that the queries and updates of every dataset can call by their
