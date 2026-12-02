@@ -122,29 +122,11 @@
   /** A policy's rules without `rule`. */
   const withoutRule = (rules, rule) => (rules || []).filter((r) => !(r.rule === rule.rule && r.shape === rule.shape));
 
-  /**
-   * The native-only terms (enterprise#120) a Turtle text uses: the entries of `list` (the
-   * server's `nativeTerms`, from ui/native-terms.json, `{term, label, reason}`) whose IRI the
-   * text names, in full or with one of its prefixes, outside strings and comments.
-   */
-  function nativeTerms(text, list) {
-    const named = new Set();
-    const prefixes = {};
-    const names = [];
-    const re = /#[^\n]*|"""(?:[^"\\]|\\.|"(?!""))*"""|'''(?:[^'\\]|\\.|'(?!''))*'''|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|(?:@prefix|PREFIX)\s+([A-Za-z][\w.-]*)?:\s*<([^>]*)>|<([^>\s]*)>|([A-Za-z][\w.-]*)?:([\w-]+(?:\.[\w-]+)*)/gi;
-    let m;
-    while ((m = re.exec(String(text)))) {
-      if (m[2] !== undefined) prefixes[m[1] || ""] = m[2];
-      else if (m[3] !== undefined) named.add(m[3]);
-      else if (m[5] !== undefined) names.push([m[4] || "", m[5]]);
-    }
-    for (const [p, local] of names) if (p in prefixes) named.add(prefixes[p] + local);
-    return (list || []).filter((t) => named.has(t.term));
-  }
-  /** The native-only entry of a rule kind ("editableIf"), if it is one. */
+  /** The native-only entry (enterprise#120) of a rule kind ("editableIf"), if it is one, from
+   *  `list`: the server's `nativeTerms` (ui/native-terms.json), `{term, label, reason}`. */
   const nativeRule = (kind, list) => (list || []).find((t) => t.term === SG + kind);
 
-  const api = { KINDS, OPS, turtle, shapeId, withRule, withoutRule, isIri, nativeTerms, nativeRule };
+  const api = { KINDS, OPS, turtle, shapeId, withRule, withoutRule, isIri, nativeRule };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRowRules = api;
 })(typeof window !== "undefined" ? window : globalThis);

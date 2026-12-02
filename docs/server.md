@@ -2288,10 +2288,9 @@ the API the access pages use:
   `{target, conditions, anyOf, properties}`, the conditions as `{path, op, value, valueKind}`
   and `anyOf` as one list of conditions per `sh:or`; `null` for a shape the builder could not
   write back as it is, such as one with a label, `sh:minCount 2` or a language-tagged value),
-  the terms of it that only TripleTrail enforces (`nativeOnly`, enterprise#120: `[{term, label,
-  reason}]`, such as a transitive path), the list of all such terms (`nativeTerms`: the write
-  terms `sg:editableIf`, `sg:writeAllGraphs` and `sg:writeGraph`, and `sh:zeroOrMorePath` and
-  `sh:oneOrMorePath`, kept in `crates/tripletrail-server/ui/native-terms.json`, which the Access
+  the policy terms only TripleTrail enforces, not the sparql-guard proxy (`nativeTerms`,
+  enterprise#120: `[{term, label, reason}]`, the write terms `sg:editableIf`, `sg:writeAllGraphs`
+  and `sg:writeGraph`, kept in `crates/tripletrail-server/ui/native-terms.json`, which the Access
   page marks "TripleTrail only"), and the classes of the data with their instances (at most 200); with
   `?class=IRI` also that class's properties, most used first, with a sample value and whether
   values are IRIs or literals. `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the

@@ -36,7 +36,8 @@ let base;
 
 before(async () => {
   assert.ok(existsSync(bin), `no tripletrail binary at ${bin}: cargo build -p tripletrail-server`);
-  // A policy, the example's shape, which no rule uses yet, and a shape with a transitive path.
+  // A policy, the example's shape, which no rule uses yet, and a shape with a transitive path
+  // (which the proxy supports too).
   writeFileSync(policies, `${north.turtle}
 pol:Planners a sg:Policy ; sg:group "planners" ; sg:readAllGraphs true .
 pol:InNorth a sh:NodeShape ; sh:targetClass rv:Asset ;
@@ -166,15 +167,8 @@ test("terms only TripleTrail enforces are marked, and read-only rules are not", 
   await rows.getByLabel("Rule", { exact: true }).selectOption("visibleIf");
   assert.equal(await marks.count(), 0);
 
-  // A transitive path typed into the Turtle view is marked as it is typed.
-  await rows.locator("summary", { hasText: "Turtle" }).click();
-  const turtle = rows.getByLabel("The shape's Turtle");
-  await turtle.fill((await turtle.inputValue()).replace("sh:path <https://example.org/rail/vocab#team>",
-    "sh:path [ sh:zeroOrMorePath <https://example.org/rail/vocab#team> ]"));
-  await rows.getByText("TripleTrail only: sh:zeroOrMorePath").waitFor();
-
-  // A saved shape with one is marked where the page shows its Turtle.
+  // A saved shape with a transitive path is plain sparql-guard too: no mark.
   await rows.getByLabel("Shape", { exact: true }).selectOption("https://example.org/rail/policy/InNorth");
   await rows.locator("pre", { hasText: "sh:zeroOrMorePath" }).waitFor();
-  assert.deepEqual(await marks.locator("summary").allInnerTexts(), ["TripleTrail only: sh:zeroOrMorePath"]);
+  assert.equal(await marks.count(), 0);
 });

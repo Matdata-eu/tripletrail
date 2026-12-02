@@ -455,22 +455,20 @@ such as a label or `sh:minCount 2`, is shown as Turtle only.
 ### Policies the sparql-guard proxy also enforces
 
 These files are sparql-guard policies, so the same file can also guard a store through the
-[sparql-guard](https://matdata-eu.github.io/sparql-guard/) proxy. Some terms are enforced
-only by TripleTrail's engine, and the proxy would not enforce them:
+[sparql-guard](https://matdata-eu.github.io/sparql-guard/) proxy. The write terms are enforced
+only by TripleTrail's engine. The proxy only reads: it loads a policy that has them and ignores
+them.
 
-| Term | Why only TripleTrail enforces it |
+| Term | What TripleTrail does with it |
 | --- | --- |
-| `sg:editableIf` | A write rule, proposed for the sparql-guard spec. The proxy only reads. |
-| `sg:writeAllGraphs`, `sg:writeGraph` | Write terms, proposed for the spec. The proxy only reads. |
-| `sh:zeroOrMorePath`, `sh:oneOrMorePath` in a shape | Transitive paths, of the spec's native level. TripleTrail follows them in the store, judging every node on the way. |
+| `sg:editableIf` | A write rule, proposed for the sparql-guard spec: every write must keep to its shape. |
+| `sg:writeAllGraphs`, `sg:writeGraph` | Write terms, proposed for the spec: the caller may update the dataset or the graph. |
 
-The **Row rules** section marks each of them **TripleTrail only**: *Edit only when* in the list
-of rules, a rule in force that uses one, a saved shape whose Turtle has one, and the Turtle
-view as you type. Open a mark (click it, or Enter on it) to read why. A read-only policy
-without marks, such as the ones built above with *Show only when* and *Hide these properties*,
-is plain sparql-guard.
-
-The shapes listing names the terms each shape uses, and the whole list:
+The **Row rules** section marks *Edit only when* and the rules in force that use it
+**TripleTrail only**. Open a mark (click it, or Enter on it) to read why. The shapes themselves
+are plain SHACL that both read, transitive paths (`sh:zeroOrMorePath`, `sh:oneOrMorePath`)
+included, so a read-only policy built with *Show only when* and *Hide these properties* is plain
+sparql-guard. The shapes listing gives the list with each term's reason:
 
 <!-- test: enterprise run -->
 ```sh
@@ -479,13 +477,8 @@ curl -s -H 'Authorization: Bearer admin-secret-3' 'http://localhost:7878/$/acces
 
 <!-- test: enterprise output contains -->
 ```text
-"id":"https://example.org/rail#Line25","nativeOnly":[]
 "label":"sg:editableIf"
 ```
-
-`nativeOnly` is empty for `ex:Line25`: the shape is plain SHACL. It is the policy's
-`sg:editableIf` that only TripleTrail enforces. `nativeTerms` holds every such term with its
-reason.
 
 The files are reloaded when they change, without a restart. The **Access** page of the web UI
 (`/$/ui/access`) edits the same files: a matrix of graphs and groups, API keys created and

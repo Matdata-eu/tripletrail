@@ -108,33 +108,13 @@ test("a value read from a saved shape keeps its kind", () => {
   assert.ok(t.includes("sh:hasValue 12 ]") && t.includes("sh:hasValue <x:y> ]"), t);
 });
 
-// enterprise#120: the terms only TripleTrail enforces, from the list the server shares.
+// enterprise#120: the policy terms only TripleTrail enforces, from the list the server shares.
 const NATIVE = require("../native-terms.json").terms;
-const labels = (text) => rows.nativeTerms(text, NATIVE).map((t) => t.label);
 
-test("write terms and transitive paths are marked, wherever the Turtle names them", () => {
-  assert.deepStrictEqual(labels(`@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <${EX}> .
-    ex:S a sh:NodeShape ; sh:targetClass ex:C ;
-      sh:property [ sh:path [ sh:zeroOrMorePath ex:partOf ] ; sh:hasValue ex:a ] ,
-        [ sh:path ( ex:a [ <http://www.w3.org/ns/shacl#oneOrMorePath> ex:b ] ) ; sh:minCount 1 ] .`),
-  ["sh:zeroOrMorePath", "sh:oneOrMorePath"]);
-  assert.deepStrictEqual(labels(`PREFIX g: <https://matdata.eu/ns/sparql-guard#>
-    <${EX}P> a g:Policy ; g:agent g:Anyone ; g:writeGraph <${EX}g> ; g:editableIf <${EX}S> .`),
-  ["sg:editableIf", "sg:writeGraph"]);
-  // Not in a string or a comment, nor under a prefix that names another namespace.
-  assert.deepStrictEqual(labels(`@prefix sh: <http://example.org/not-shacl#> .
-    # sh:zeroOrMorePath
-    <${EX}S> <${EX}note> "sh:oneOrMorePath sg:editableIf" ; sh:zeroOrMorePath <${EX}x> .`), []);
+test("the edit rule is marked, and the read-only rules of the examples are not", () => {
+  assert.deepStrictEqual(NATIVE.map((t) => t.label), ["sg:editableIf", "sg:writeAllGraphs", "sg:writeGraph"]);
   assert.strictEqual(rows.nativeRule("editableIf", NATIVE).label, "sg:editableIf");
   assert.strictEqual(rows.nativeRule("visibleIf", NATIVE), undefined);
   assert.strictEqual(rows.nativeRule("hideProperties", NATIVE), undefined);
-});
-
-test("the read-only examples, as the builder writes them, have no mark", () => {
-  for (const example of EXAMPLES) {
-    assert.notStrictEqual(example.kind, "editableIf");
-    assert.strictEqual(rows.nativeRule(example.kind, NATIVE), undefined, example.name);
-    assert.deepStrictEqual(labels(example.turtle), [], example.name);
-    assert.deepStrictEqual(labels(rows.turtle({ ...example.form, kind: example.kind, id: example.id })), [], example.name);
-  }
+  for (const example of EXAMPLES) assert.strictEqual(rows.nativeRule(example.kind, NATIVE), undefined, example.name);
 });

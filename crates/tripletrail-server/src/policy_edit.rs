@@ -794,14 +794,11 @@ pub struct Shape {
     pub turtle: String,
     /// The row rule builder's fields, or `None` when it could not write the shape back.
     pub form: Option<serde_json::Value>,
-    /// The native-only terms it uses (enterprise#120).
-    pub native: Vec<serde_json::Value>,
 }
 
 /// The node shapes of a policy file's text, each as Turtle written from its triples (see
 /// [`write_shape`]), with its IRI and the row rule builder's form of it, when it has one
-/// ([`crate::row_form::form`]), and the native-only terms it uses
-/// ([`crate::native_terms::used`]).
+/// ([`crate::row_form::form`]).
 pub fn shapes(text: &str) -> Result<Vec<Shape>, String> {
     let all: Vec<Triple> = RdfParser::from_format(RdfFormat::Turtle)
         .for_slice(text.as_bytes())
@@ -835,7 +832,6 @@ pub fn shapes(text: &str) -> Result<Vec<Shape>, String> {
             if let Ok(block) = shape_block(id.as_str(), &keep, &prefixes) {
                 out.push(Shape {
                     form: crate::row_form::form(id.as_str(), &keep),
-                    native: crate::native_terms::used(&keep),
                     id: id.as_str().to_owned(),
                     turtle: block,
                 });

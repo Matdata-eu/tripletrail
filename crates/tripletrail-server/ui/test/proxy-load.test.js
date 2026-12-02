@@ -33,7 +33,7 @@ const freePort = () => new Promise((resolve, reject) => {
 /** A policy file with one read-only policy whose rule uses the builder's shape. */
 function policyFile(example) {
   const shape = rows.turtle({ ...example.form, kind: example.kind, id: example.id });
-  assert.deepStrictEqual(rows.nativeTerms(shape, NATIVE), [], example.name);
+  assert.strictEqual(rows.nativeRule(example.kind, NATIVE), undefined, example.name);
   return `${shape}
 @prefix sg: <${SG}> .
 <urn:test:policy:${example.name}> a sg:Policy ; sg:agent sg:Anyone ; sg:readAllGraphs true ;

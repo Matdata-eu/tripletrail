@@ -1,30 +1,20 @@
 {
-  "about": "Policy terms that only TripleTrail's engine enforces, not the sparql-guard proxy (enterprise#120). One list for the Access page, which marks them \"TripleTrail only\", and the server, which reports them for each shape (src/native_terms.rs). A policy without them is plain sparql-guard.",
+  "about": "Policy terms that only TripleTrail's engine enforces, not the sparql-guard proxy, which loads them and ignores them (enterprise#120): the write terms. One list for the Access page, which marks them \"TripleTrail only\", and the server, which gives it to the page (src/native_terms.rs). A policy without them is plain sparql-guard. Shapes have none: the proxy supports every SHACL path, transitive ones included.",
   "terms": [
     {
       "term": "https://matdata.eu/ns/sparql-guard#editableIf",
       "label": "sg:editableIf",
-      "reason": "A write rule proposed for the sparql-guard spec. TripleTrail checks every write against it; the sparql-guard proxy only reads, so behind the proxy the rule does nothing."
+      "reason": "A write rule proposed for the sparql-guard spec. TripleTrail checks every write against it; the sparql-guard proxy only reads, and loads the policy with the rule ignored."
     },
     {
       "term": "https://matdata.eu/ns/sparql-guard#writeAllGraphs",
       "label": "sg:writeAllGraphs",
-      "reason": "A write term proposed for the sparql-guard spec. TripleTrail lets the caller update the dataset; the sparql-guard proxy only reads."
+      "reason": "A write term proposed for the sparql-guard spec. TripleTrail lets the caller update the dataset; the sparql-guard proxy only reads, and loads the policy with the term ignored."
     },
     {
       "term": "https://matdata.eu/ns/sparql-guard#writeGraph",
       "label": "sg:writeGraph",
-      "reason": "A write term proposed for the sparql-guard spec. TripleTrail lets the caller update the graph; the sparql-guard proxy only reads."
-    },
-    {
-      "term": "http://www.w3.org/ns/shacl#zeroOrMorePath",
-      "label": "sh:zeroOrMorePath",
-      "reason": "A transitive path (*), of the spec's native level: TripleTrail follows it inside the store, judging every node on the way; the sparql-guard proxy does not enforce it."
-    },
-    {
-      "term": "http://www.w3.org/ns/shacl#oneOrMorePath",
-      "label": "sh:oneOrMorePath",
-      "reason": "A transitive path (+), of the spec's native level: TripleTrail follows it inside the store, judging every node on the way; the sparql-guard proxy does not enforce it."
+      "reason": "A write term proposed for the sparql-guard spec. TripleTrail lets the caller update the graph; the sparql-guard proxy only reads, and loads the policy with the term ignored."
     }
   ]
 }
