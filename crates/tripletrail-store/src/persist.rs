@@ -845,6 +845,20 @@ impl Shipping {
 /// The file listing the lengths of the last logs retired, by generation (#217).
 pub(crate) const RETIRED_FILE: &str = "RETIRED";
 
+/// The file in a checkpoint's directory that names the saved spatial index of that
+/// checkpoint (#491, written by `tripletrail-spatial`): a derived file, which an opening
+/// store without it builds again (level 3 of `docs/store-formats.md`).
+pub const SPATIAL_KEY: &str = "spatial.key";
+
+/// Whether the file `name` in a checkpoint's directory is no part of the checkpoint (#748):
+/// the saved spatial index's key, which a save writes there on a thread of its own while the
+/// store is open, and any file still being written (`.tmp`), which goes when it is renamed
+/// into place. A copy or listing of an open store's checkpoint leaves them out: they can
+/// change or go at any time, and an opening store builds the index again without them.
+pub(crate) fn derived(name: &str) -> bool {
+    name == SPATIAL_KEY || name.ends_with(".tmp")
+}
+
 /// How many retired logs [`RETIRED_FILE`] lists.
 const RETIRED_KEPT: usize = 64;
 

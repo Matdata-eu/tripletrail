@@ -110,10 +110,12 @@ pub(crate) fn info_with(
     if generation > 0 {
         for entry in fs::read_dir(&checkpoint)? {
             let entry = entry?;
-            if !entry.file_type()?.is_file() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            // The saved spatial index's key and files being written are no part of the
+            // checkpoint, and can go while it is listed (#748).
+            if persist::derived(&name) || !entry.file_type()?.is_file() {
                 continue;
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
             let mut head = [0u8; 8];
             let read = {
                 use std::io::Read;
@@ -659,6 +661,62 @@ mod tests {
         // An in-memory store has nothing to upgrade.
         assert!(Store::new().upgrade_info().unwrap().is_none());
         assert!(Store::new().upgrade_open(&mut |_| {}).is_err());
+    }
+
+    /// The upgrade of an open store while the spatial index is saved beside its checkpoints
+    /// (#748): the save writes `spatial.key` in the checkpoint's directory through a `.tmp`
+    /// file it renames, on a thread of its own, while the restore point is taken. Every
+    /// upgrade succeeds, and the restore point holds no index file: the index is a cache a
+    /// rolled-back store builds again.
+    #[test]
+    fn an_open_store_is_upgraded_while_its_index_is_saved() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tripletrail_testdir::tempdir("upgrade-while-saved");
+        store(&dir, 20);
+        let open = Store::open(&dir).unwrap();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            // As the spatial index save writes its key: a temporary file, renamed into place.
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    let Ok(g) = persist::current_generation(&dir) else {
+                        continue;
+                    };
+                    let cp = persist::generation_paths(&dir, g).0;
+                    let tmp = cp.join(format!("{}.tmp", persist::SPATIAL_KEY));
+                    if fs::write(&tmp, [0u8; 48]).is_ok() {
+                        let _ = fs::rename(&tmp, cp.join(persist::SPATIAL_KEY));
+                    }
+                }
+            });
+            // The saver stops however the rounds end, a failed one included.
+            struct Stop<'a>(&'a AtomicBool);
+            impl Drop for Stop<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Relaxed);
+                }
+            }
+            let _stop = Stop(&stop);
+            for round in 0..60 {
+                // Each round has a rewrite to run (nothing else writes to the store).
+                age_stats(&dir);
+                let info = open.upgrade_info().unwrap().unwrap();
+                assert_eq!(info.steps.len(), 1, "round {round}: {info:?}");
+                let after = open
+                    .upgrade_open(&mut |_| {})
+                    .unwrap_or_else(|e| panic!("round {round}: {e}"));
+                assert!(after.up_to_date(), "round {round}: {after:?}");
+                let point = Store::restore_point(&dir).unwrap().unwrap();
+                let held = snapshot(&point.path);
+                assert!(
+                    !held.iter().any(|(p, _)| p
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with(persist::SPATIAL_KEY))),
+                    "round {round}: an index file in the restore point"
+                );
+            }
+        });
+        assert_eq!(open.len(), 21);
     }
 
     /// Marks the stats file of the current checkpoint of `dir` as of version 1, which an
