@@ -791,15 +791,18 @@ impl Handle {
     /// [`Handle::attach`], served as `mode`: [`Mode::ReadOnly`] refuses writes from clients
     /// even if the engine takes them (a read replica's, which only its leader's log writes).
     pub fn attach_as(&self, name: &str, engine: Engine, location: Option<PathBuf>, mode: Mode) {
-        self.state.registry.write_unpoisoned().datasets.insert(
+        let entry = Arc::new(Entry::new(
             name.to_owned(),
-            Arc::new(Entry::new(
-                name.to_owned(),
-                self.state.prepare(name, engine),
-                location,
-                mode,
-            )),
-        );
+            self.state.prepare(name, engine),
+            location,
+            mode,
+        ));
+        warm_row_rules(&self.state, &entry);
+        self.state
+            .registry
+            .write_unpoisoned()
+            .datasets
+            .insert(name.to_owned(), entry);
     }
 
     /// Points the alias `alias` at the dataset `target`.
@@ -2695,6 +2698,7 @@ fn route(
             service,
             "describe" | "get" | "ogc" | "tiles" | "api" | "search"
         ) && reads);
+    warm_row_rules(state, &entry);
     check_access(
         state,
         context,
@@ -3518,6 +3522,7 @@ fn dereference(
         .read_unpoisoned()
         .resolve(dataset)
         .ok_or_else(|| HttpError(404, format!("No dataset {dataset}")))?;
+    warm_row_rules(state, &entry);
     check_access(
         state,
         context,
@@ -3739,7 +3744,7 @@ fn check_access(
     if access.partial_write && partial_ok {
         context.writable = Some(auth.writable_graphs(caller, names));
     }
-    if let Some((shapes, rules)) = auth.row_rules(caller, names) {
+    if let Some(rules) = row_rules_of(auth, caller, names, context.readable.as_ref()) {
         if !rows_ok {
             return Err(auth::refuse(
                 caller,
@@ -3749,22 +3754,64 @@ fn check_access(
                 ),
             ));
         }
-        let graphs: Option<Vec<GraphName>> = context.readable.as_ref().map(|r| {
-            r.default_graph
-                .then_some(GraphName::DefaultGraph)
-                .into_iter()
-                .chain(r.named.iter().cloned().map(GraphName::NamedNode))
-                .collect()
-        });
-        context.row_rules = Some(tripletrail::RowRules {
-            shapes,
-            rules,
-            agent: caller.agent.clone(),
-            graphs,
-        });
+        context.row_rules = Some(rules);
     }
     context.access = Some(access);
     Ok(())
+}
+
+/// The row rules (#202) of `caller` on the dataset, judged over the graphs it may read
+/// (`readable`; `None`: every graph).
+fn row_rules_of(
+    auth: &auth::Auth,
+    caller: &auth::Caller,
+    names: &[&str],
+    readable: Option<&ReadableGraphs>,
+) -> Option<tripletrail::RowRules> {
+    let (shapes, rules) = auth.row_rules(caller, names)?;
+    let graphs: Option<Vec<GraphName>> = readable.map(|r| {
+        r.default_graph
+            .then_some(GraphName::DefaultGraph)
+            .into_iter()
+            .chain(r.named.iter().cloned().map(GraphName::NamedNode))
+            .collect()
+    });
+    Some(tripletrail::RowRules {
+        shapes,
+        rules,
+        agent: caller.agent.clone(),
+        graphs,
+    })
+}
+
+/// Once per read of the access configuration, starts the compute of the row rules many callers
+/// of the dataset share, in the background (enterprise #110), so that the first reads under
+/// them do not wait for it: the anonymous caller's, and those of every group of a policy with
+/// row rules.
+pub(crate) fn warm_row_rules(state: &State, entry: &admin::Entry) {
+    let Some(auth) = &state.auth else {
+        return;
+    };
+    let loads = auth.loads();
+    if entry.rules_warmed.swap(loads, Ordering::Relaxed) == loads
+        || !tripletrail::row_policies_available()
+        || !auth.has_row_rules()
+    {
+        return;
+    }
+    let names = [entry.name.as_str()];
+    for caller in auth.shared_callers(&names) {
+        let access = auth.access(&caller, &names);
+        if !(access.read || access.partial) {
+            continue;
+        }
+        let readable = access
+            .partial
+            .then(|| auth.readable_graphs(&caller, &names));
+        if let Some(rules) = row_rules_of(auth, &caller, &names, readable.as_ref()) {
+            entry.engine.warm_row_rules(rules);
+        }
+    }
 }
 
 /// What a caller sees of a dataset: the graphs it may read (#203; all without) and the row

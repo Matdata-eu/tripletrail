@@ -2172,7 +2172,21 @@ ex:NetworkWriters a sg:Policy ; sg:group "network-assets" ; sg:writeAllGraphs tr
   its targets, and those that fail the rest of the shape, are worked out once per store version
   and shared, as a bitmap, by every agent's filter, which only lists the agent's own records
   (enterprise #7: with 1,000 agents on 200,000 offers, a first query as a new agent went from
-  200 to 250 ms to 3 to 6 ms, and the server from 1.5 GB to 160 MB). Full-text search (`tt:search`, `text:query`, the map search) reads
+  200 to 250 ms to 3 to 6 ms, and the server from 1.5 GB to 160 MB). A hidden set is
+  computed once however many requests need it at the same time: the others wait for it
+  (enterprise #110). After a write, a read under row rules waits up to 25 ms for the hidden set
+  of the new version; when its compute takes longer, the read is answered from the previous
+  version of the data, with that version's hidden set, while the new one is computed once in
+  the background: the read starts the compute of its own rules at once, so a caller sees the
+  write after about one compute of its own rules, however many other rule sets are computed
+  after the same write, and after about two while writes keep coming (one such compute per
+  rule set runs at a time, and one more follows when the data moved on meanwhile). Such a read does not see the write yet, and never sees what its rules
+  hide.
+  A caller writing under row rules reads its own write: its hidden set is ready when the write
+  returns. When the server attaches a dataset or reads its access configuration again, it
+  starts computing the hidden sets of the anonymous caller and of each group of a policy with
+  row rules (for shapes that do not use `sg:requestingAgent`), so that their first reads do not
+  wait for it. Full-text search (`tt:search`, `text:query`, the map search) reads
   an index of the visible labels alone, ranked as on a store holding only them (#203; see
   [full-text search](full-text-search.md#access-control)). The built-in services (`st:`, the window service, path search and `pgr`)
   read the same view: their sub-selects, the edges path search follows and the networks routing
