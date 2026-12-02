@@ -45,6 +45,13 @@ Others use the data (issue #153):
 10. **With estimates, the start counts its first lookup**: the plan starts from the operand
    whose first step times its cheapest second step is smallest, so a one-row `VALUES`
    (`?ps` = `ex:lps02`) whose lookup gives half of the coordinates is no longer the start.
+10a. **Property paths are sized from the data too** (issue #732): each named-node step of a
+   path is estimated by the `Estimator`, as a triple pattern is, and the fixed guesses are
+   kept only without one. `^:hasPart` from a bound end was guessed at 1,000 rows, so an OGC
+   page's `?f a :Tunnel . ?f ((:isPartOf|^:hasPart)/:hasGeometry/:asWKT | ...) ?w` started
+   from the path over all 516,000 geometries, not from the 16,000 tunnels. A closure (`+`, `*`,
+   `?`, bounded) keeps the guesses: its factor of 1,000 is for them, and a step sized from the
+   data, on average over the rows, counts a hub's edges for every start.
 
 And one about large `VALUES` blocks (issue #110):
 

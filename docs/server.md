@@ -3997,8 +3997,9 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   `value` (#589), so a map can colour by one facet and draw another, such as a quality halo.
   Unknown keys are left out as for `color`. The facets' `values` count a `__mixed__` feature
   under each of its values.
-- Filters are query parameters, `{key}=value` on the facets and on a collection's own tiles,
-  and `{collection}.{key}=value` on the `all` tiles. Values of one key are alternatives (up to
+- Filters are query parameters: a bare `{key}=value` on each collection that has the facet,
+  on the facets and on the tiles, `all` tiles too (#733), and `{collection}.{key}=value` on
+  that collection only. Values of one key are alternatives (up to
   1,000), keys must all hold, and values compare with the property's values as text, as the OGC
   API's property filters. A range takes `{key}.min` and `{key}.max` (either may be left out),
   read as the facet's `sh:datatype` (numbers, or dates and times), and keeps the features with

@@ -1993,59 +1993,118 @@ fn estimate_triple_pattern_size(
 }
 
 fn estimate_path_size(start_bound: bool, path: &PropertyPathExpression, end_bound: bool) -> usize {
+    path_sizes(path)[bounds(start_bound, end_bound)]
+}
+
+/// tripletrail: the place of a pair of bound ends in [`path_sizes`].
+fn bounds(start_bound: bool, end_bound: bool) -> usize {
+    usize::from(start_bound) * 2 + usize::from(end_bound)
+}
+
+/// tripletrail: the size of `path` for each pair of bound ends, by [`bounds`], each sub-path
+/// sized once (#732). Sized end by end, a sequence sized each side four times, 2^n leaves for
+/// n steps, and each leaf is an estimate from the store: planning 14 steps took 36 ms.
+fn path_sizes(path: &PropertyPathExpression) -> [usize; 4] {
+    let each = |f: &dyn Fn(bool, bool) -> usize| {
+        [f(false, false), f(false, true), f(true, false), f(true, true)]
+    };
     match path {
-        PropertyPathExpression::NamedNode(_) => {
-            estimate_triple_pattern_size(start_bound, true, end_bound)
+        PropertyPathExpression::NamedNode(p) => each(&|start_bound, end_bound| {
+            // tripletrail: a step is sized from the data, as a triple pattern is (#732). The
+            // fixed guesses made `^:hasPart` from a bound end 1,000 rows, so a path over every
+            // geometry looked a smaller start than a class of 16,000 members.
+            let slot = |bound| {
+                if bound {
+                    crate::estimate::Slot::Bound
+                } else {
+                    crate::estimate::Slot::Free
+                }
+            };
+            crate::estimate::triples(slot(start_bound), p, slot(end_bound))
+                .unwrap_or_else(|| estimate_triple_pattern_size(start_bound, true, end_bound))
+        }),
+        PropertyPathExpression::Reverse(p) => {
+            let p = path_sizes(p);
+            each(&|start_bound, end_bound| p[bounds(end_bound, start_bound)])
         }
-        PropertyPathExpression::Reverse(p) => estimate_path_size(end_bound, p, start_bound),
         PropertyPathExpression::Sequence(a, b) => {
+            let (a, b) = (path_sizes(a), path_sizes(b));
             // We do a for loop join in the best direction
-            min(
-                estimate_path_size(start_bound, a, false)
-                    .saturating_mul(estimate_path_size(true, b, end_bound)),
-                estimate_path_size(start_bound, a, true)
-                    .saturating_mul(estimate_path_size(false, b, end_bound)),
-            )
+            each(&|start_bound, end_bound| {
+                min(
+                    a[bounds(start_bound, false)].saturating_mul(b[bounds(true, end_bound)]),
+                    a[bounds(start_bound, true)].saturating_mul(b[bounds(false, end_bound)]),
+                )
+            })
         }
-        PropertyPathExpression::Alternative(a, b) => estimate_path_size(start_bound, a, end_bound)
-            .saturating_add(estimate_path_size(start_bound, b, end_bound)),
+        PropertyPathExpression::Alternative(a, b) => {
+            let (a, b) = (path_sizes(a), path_sizes(b));
+            each(&|start_bound, end_bound| {
+                let i = bounds(start_bound, end_bound);
+                a[i].saturating_add(b[i])
+            })
+        }
+        // tripletrail: a closure keeps the fixed guesses (#732): its factor of 1,000 is for
+        // them, and a step from a bound end sized from the data (a hub with 4,000 edges, on
+        // average over the rows) made `?s ex:e+ ?o` from every node look a smaller start than
+        // from 50 bound ones.
+        PropertyPathExpression::ZeroOrMore(_)
+        | PropertyPathExpression::OneOrMore(_)
+        | PropertyPathExpression::ZeroOrOne(_)
+        | PropertyPathExpression::Bounded { .. }
+            if crate::estimate::active() =>
+        {
+            crate::estimate::without(|| path_sizes(path))
+        }
         PropertyPathExpression::ZeroOrMore(p) => {
-            if start_bound && end_bound {
-                1
-            } else if start_bound || end_bound {
-                estimate_path_size(start_bound, p, end_bound).saturating_mul(1000)
-            } else {
-                1_000_000_000
-            }
+            let p = path_sizes(p);
+            each(&|start_bound, end_bound| {
+                if start_bound && end_bound {
+                    1
+                } else if start_bound || end_bound {
+                    p[bounds(start_bound, end_bound)].saturating_mul(1000)
+                } else {
+                    1_000_000_000
+                }
+            })
         }
         PropertyPathExpression::OneOrMore(p) => {
-            if start_bound && end_bound {
-                1
-            } else {
-                estimate_path_size(start_bound, p, end_bound).saturating_mul(1000)
-            }
+            let p = path_sizes(p);
+            each(&|start_bound, end_bound| {
+                if start_bound && end_bound {
+                    1
+                } else {
+                    p[bounds(start_bound, end_bound)].saturating_mul(1000)
+                }
+            })
         }
         PropertyPathExpression::ZeroOrOne(p) => {
-            if start_bound && end_bound {
-                1
-            } else if start_bound || end_bound {
-                estimate_path_size(start_bound, p, end_bound)
-            } else {
-                1_000_000_000
-            }
+            let p = path_sizes(p);
+            each(&|start_bound, end_bound| {
+                if start_bound && end_bound {
+                    1
+                } else if start_bound || end_bound {
+                    p[bounds(start_bound, end_bound)]
+                } else {
+                    1_000_000_000
+                }
+            })
         }
         PropertyPathExpression::NegatedPropertySet(_) => {
-            estimate_triple_pattern_size(start_bound, false, end_bound)
+            each(&|start_bound, end_bound| estimate_triple_pattern_size(start_bound, false, end_bound))
         }
         // tripletrail: bounded paths, as their unbounded forms.
         PropertyPathExpression::Bounded { path, min, .. } => {
-            if start_bound && end_bound {
-                1
-            } else if *min > 0 || start_bound || end_bound {
-                estimate_path_size(start_bound, path, end_bound).saturating_mul(1000)
-            } else {
-                1_000_000_000
-            }
+            let p = path_sizes(path);
+            each(&|start_bound, end_bound| {
+                if start_bound && end_bound {
+                    1
+                } else if *min > 0 || start_bound || end_bound {
+                    p[bounds(start_bound, end_bound)].saturating_mul(1000)
+                } else {
+                    1_000_000_000
+                }
+            })
         }
     }
 }
@@ -2125,6 +2184,72 @@ mod tripletrail_tests {
         );
         let estimated = crate::estimate::with_estimator(std::rc::Rc::new(Counts), || plan(q));
         assert!(first(&estimated).unwrap().contains("type"), "{estimated:?}");
+    }
+
+    /// A property path is sized from the data too (#732): `?f a :Tunnel . ?f
+    /// ((:isPartOf|^:hasPart)/:hasGeometry/:asWKT | :hasGeometry/:asWKT) ?w` starts from the
+    /// 16,000 tunnels, not from the path over all 516,000 geometries, which the fixed guesses
+    /// (1,000 rows for `^:hasPart` from a bound end) made look the smaller start.
+    #[test]
+    fn with_estimates_a_path_is_sized_from_the_data() {
+        struct Counts;
+        impl crate::estimate::Estimator for Counts {
+            fn triples(
+                &self,
+                subject: crate::estimate::Slot<'_>,
+                predicate: &oxrdf::NamedNode,
+                object: crate::estimate::Slot<'_>,
+            ) -> Option<usize> {
+                use crate::estimate::Slot;
+                Some(match (predicate.as_str(), subject, object) {
+                    ("http://e/type", Slot::Free, Slot::Constant(_)) => 16_000,
+                    (_, Slot::Free, Slot::Free) => 516_000,
+                    _ => 1,
+                })
+            }
+        }
+        let q = "SELECT ?f WHERE { ?f <http://e/type> <http://e/Tunnel> .
+            ?f ((<http://e/isPartOf>|^<http://e/hasPart>)/<http://e/hasGeometry>/<http://e/asWKT>
+                | <http://e/hasGeometry>/<http://e/asWKT>) ?w }";
+        let p = crate::estimate::with_estimator(std::rc::Rc::new(Counts), || plan(q));
+        let first = first_quad(&p).map(|q| format!("{q:?}")).unwrap_or_default();
+        assert!(first.contains("Tunnel"), "{p:?}");
+    }
+
+    /// Each step of a path is estimated a fixed number of times (#732): sized end by end, a
+    /// sequence of n steps made 2^n estimates, and planning 14 steps took 36 ms.
+    #[test]
+    fn a_long_path_is_sized_in_linear_time() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        struct Counting(Rc<Cell<usize>>);
+        impl crate::estimate::Estimator for Counting {
+            fn triples(
+                &self,
+                _: crate::estimate::Slot<'_>,
+                _: &oxrdf::NamedNode,
+                _: crate::estimate::Slot<'_>,
+            ) -> Option<usize> {
+                self.0.set(self.0.get() + 1);
+                Some(10)
+            }
+        }
+        let steps = 20;
+        let mut path = PropertyPathExpression::NamedNode(oxrdf::NamedNode::new_unchecked("http://e/p0"));
+        for i in 1..steps {
+            path = PropertyPathExpression::Sequence(
+                Box::new(path),
+                Box::new(PropertyPathExpression::NamedNode(oxrdf::NamedNode::new_unchecked(
+                    format!("http://e/p{i}"),
+                ))),
+            );
+        }
+        let calls = Rc::new(Cell::new(0));
+        let size = crate::estimate::with_estimator(Rc::new(Counting(calls.clone())), || {
+            estimate_path_size(true, &path, false)
+        });
+        assert!(size > 0);
+        assert!(calls.get() <= 4 * steps, "{} estimates for {steps} steps", calls.get());
     }
 
     /// A MINUS whose sides share no variable is dropped, also in `GRAPH ?g`, where both
