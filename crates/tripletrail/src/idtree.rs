@@ -4723,8 +4723,16 @@ impl<'a> Pick<'a> {
         }
     }
 
-    /// Whether two language strings have tags that differ (case aside).
+    /// Whether two language strings have tags that differ (case aside). Tags of the
+    /// dictionary are read from its keys (#719): decoding every label cost a `MIN` of
+    /// language strings six times what one of plain strings costs.
     fn tags_differ(&mut self, a: TermId, b: TermId) -> Option<bool> {
+        {
+            let reader = self.snapshot.reader();
+            if let (Some(x), Some(y)) = (reader.language_tag(a), reader.language_tag(b)) {
+                return Some(!x.eq_ignore_ascii_case(y));
+            }
+        }
         let tag = |t: &oxigraph::model::Term| match t {
             oxigraph::model::Term::Literal(l) => l.language().map(str::to_ascii_lowercase),
             _ => None,
