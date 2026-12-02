@@ -1283,7 +1283,7 @@ fn parsed<'a>(
     literals: impl Iterator<Item = &'a Literal>,
 ) -> Vec<(Literal, Arc<Geom>)> {
     let literals: Vec<&Literal> = literals.collect();
-    let threads = tripletrail_store::par::cores();
+    let threads = tripletrail_store::par::query_threads();
     sweep::par_map(&literals, threads, 1024, |l| {
         let g = ctx.geometry(l)?;
         g.geometry.bounding_rect()?;
@@ -1687,20 +1687,11 @@ impl Join<'_> {
                 }
             }
         };
+        // On the query pool (#728), which keeps the query's CRS setting (#564).
         let parts: Vec<Vec<(u32, u32)>> = if threads <= 1 || cuts.len() <= 2 {
             vec![work()]
         } else {
-            // Helpers keep the query's CRS setting (#564).
-            let strict = tripletrail_geo::strict_crs();
-            std::thread::scope(|scope| {
-                let workers: Vec<_> = (0..threads.min(cuts.len() - 1))
-                    .map(|_| scope.spawn(|| tripletrail_geo::with_strict_crs(strict, work)))
-                    .collect();
-                workers
-                    .into_iter()
-                    .map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-                    .collect()
-            })
+            tripletrail_store::par::workers(threads.min(cuts.len() - 1), work)
         };
         parts.into_iter().flatten().collect()
     }
@@ -1759,7 +1750,7 @@ fn sweep_pairs<'a, K: IndexKey + Sync>(
     accepts: &(dyn Fn(&Geom, &Geom) -> bool + Sync),
 ) -> Option<Vec<(&'a K, &'a K)>> {
     type Side<'a, K> = (Vec<(&'a K, &'a Arc<Geom>)>, Vec<sweep::Bbox>);
-    let threads = tripletrail_store::par::cores();
+    let threads = tripletrail_store::par::query_threads();
     let space = |crs: &Crs| match crs {
         Crs::Other(iri) => Some(iri.clone()),
         _ => None,
@@ -2093,7 +2084,7 @@ impl<'a> Rewriter<'a> {
                 .iter()
                 .flat_map(|search| index.candidates(search))
                 .collect();
-            let threads = tripletrail_store::par::cores();
+            let threads = tripletrail_store::par::query_threads();
             let found: Vec<_> = sweep::par_map(&candidates, threads, 256, |e| {
                 (!ctx.cancelled() && plan.accepts_one(index.geom(e))).then_some(*e)
             })
@@ -2326,7 +2317,7 @@ impl<'a> Rewriter<'a> {
                 .all(|s| s.geometries.is_sorted_by_key(|g| g.id))
         );
         self.stats.sides_evaluated += 2;
-        let threads = tripletrail_store::par::cores();
+        let threads = tripletrail_store::par::query_threads();
         // The constant tests left to the FILTER hold in every row too.
         // Geometries are keyed by their place in the side's `geometries`.
         // Geometries are parsed only for a test: a constant one here, the join's below.
@@ -2603,7 +2594,7 @@ impl<'a> Rewriter<'a> {
                 .filter(|(_, v)| v == var)
                 .all(|(p, _)| p.accepts_one(g))
         };
-        let threads = tripletrail_store::par::cores();
+        let threads = tripletrail_store::par::query_threads();
         if left.iter().any(|(_, v)| v == probe_var) {
             let keep = sweep::par_map(&probe, threads, 256, |(_, g)| passes(probe_var, g));
             if let Some(entries) = probe_entries.as_mut() {
