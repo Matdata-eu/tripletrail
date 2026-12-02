@@ -1186,3 +1186,185 @@ fn a_follower_upgraded_as_it_opens_keeps_following() {
     insert(&leader, "ds", 8, 10);
     wait_for(&replica, "rep", 10);
 }
+
+/// `GET /$/replication/{name}`: the epoch in its `X-TripleTrail-Epoch` header and in its body.
+fn epoch(base: &str, name: &str) -> (Option<u64>, Option<u64>) {
+    let r = admin("GET", &format!("{base}/$/replication/{name}"))
+        .call()
+        .unwrap();
+    let header = r.header("X-TripleTrail-Epoch").and_then(|v| v.parse().ok());
+    let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+    (header, v["epoch"].as_u64())
+}
+
+#[test]
+fn promote_raises_the_epoch_and_followers_keep_it() {
+    let dir = temp_dir("epoch");
+    let (leader, leader_handle) = stoppable(&dir.join("leader"));
+    create(&leader, "ds");
+    assert_eq!(epoch(&leader, "ds"), (Some(0), Some(0)));
+    let wait = Duration::from_millis(200);
+    let (standby, standby_handle) = start(&dir.join("standby"));
+    let follow = Follow::parse(&format!("rep={leader}/ds"), Some(TOKEN.to_owned()), wait).unwrap();
+    tripletrail_server::follow(&standby_handle, &dir.join("standby"), follow).unwrap();
+    let (replica, replica_handle) = start(&dir.join("replica"));
+    let mut follow =
+        Follow::parse(&format!("rep={leader}/ds"), Some(TOKEN.to_owned()), wait).unwrap();
+    follow.add_url(&format!("{standby}/rep")).unwrap();
+    tripletrail_server::follow(&replica_handle, &dir.join("replica"), follow).unwrap();
+    insert(&leader, "ds", 0, 5);
+    wait_for(&standby, "rep", 5);
+    wait_for(&replica, "rep", 5);
+
+    leader_handle.stop();
+    std::thread::sleep(Duration::from_millis(500));
+    let r = admin("POST", &format!("{standby}/$/replication/rep/promote"))
+        .call()
+        .unwrap();
+    let promoted: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+    assert_eq!(promoted["epoch"], 1, "{promoted}");
+    assert_eq!(promoted["promotion"]["epoch"], 1, "{promoted}");
+    assert_eq!(epoch(&standby, "rep"), (Some(1), Some(1)));
+    let copy = store_dir_in(&dir.join("standby"));
+    assert_eq!(
+        std::fs::read_to_string(copy.join("EPOCH")).unwrap().trim(),
+        "1"
+    );
+
+    // The replica goes on from the promoted leader and keeps its epoch, on disk too.
+    insert(&standby, "rep", 5, 8);
+    wait_for(&replica, "rep", 8);
+    let s = status(&replica);
+    assert_eq!(s["datasets"]["rep"]["replica"]["epoch"], 1, "{s}");
+    let kept: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("replica").join("rep.replica")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(kept["epoch"], 1, "{kept}");
+}
+
+#[test]
+fn a_follower_refuses_a_leader_of_a_lower_epoch() {
+    let dir = temp_dir("lower-epoch");
+    let (leader, _leader) = start(&dir.join("leader"));
+    create(&leader, "ds");
+    insert(&leader, "ds", 0, 3);
+    let wait = Duration::from_millis(200);
+    let follower_dir = dir.join("follower");
+    {
+        let (follower, handle) = start(&follower_dir);
+        let follow =
+            Follow::parse(&format!("rep={leader}/ds"), Some(TOKEN.to_owned()), wait).unwrap();
+        tripletrail_server::follow(&handle, &follower_dir, follow).unwrap();
+        wait_for(&follower, "rep", 3);
+    }
+    // The follower has seen a leader of epoch 5 since: the leader, at 0, is an old one.
+    let file = follower_dir.join("rep.replica");
+    let mut position: Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    position["epoch"] = 5.into();
+    std::fs::write(&file, position.to_string()).unwrap();
+    let (follower, handle) = start(&follower_dir);
+    let follow = Follow::parse(&format!("rep={leader}/ds"), Some(TOKEN.to_owned()), wait).unwrap();
+    tripletrail_server::follow(&handle, &follower_dir, follow).unwrap();
+    insert(&leader, "ds", 3, 6);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let s = status(&follower);
+        let r = &s["datasets"]["rep"]["replica"];
+        if r["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("lower than epoch 5"))
+        {
+            assert_eq!(r["epoch"], 5, "{s}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "{s}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Nothing of the old leader is applied.
+    assert_eq!(count(&follower, "rep"), 3);
+}
+
+/// A lease that is out of date in `ttl` (renewed every tenth of it, with a margin of a tenth).
+fn short_lease(ttl: Duration) -> tripletrail_server::failover::Timing {
+    tripletrail_server::failover::Timing {
+        ttl,
+        renew_every: ttl / 10,
+        margin: ttl / 10,
+    }
+}
+
+#[test]
+fn a_leader_past_its_lease_deadline_takes_no_writes() {
+    use tripletrail_server::failover::TestLease;
+    let dir = temp_dir("lease");
+    let (leader, handle) = start(&dir.join("leader"));
+    create(&leader, "ds");
+    let backend = TestLease::new("a");
+    let timing = short_lease(Duration::from_millis(600));
+    assert_eq!(
+        handle.fence("ds", std::sync::Arc::new(backend.clone()), timing),
+        Ok(1)
+    );
+    assert_eq!(epoch(&leader, "ds"), (Some(1), Some(1)));
+    insert(&leader, "ds", 0, 3);
+    assert_eq!(role(&leader, "ds"), (200, "leader\n".to_owned()));
+
+    // Cut off from the backend, it cannot renew: past the deadline, no writes.
+    backend.cut_off(true);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(role(&leader, "ds"), (503, "lease-expired\n".to_owned()));
+    assert_eq!(update(&leader, "ds", "INSERT DATA { <x:a> <x:b> 1 }"), 503);
+    // Reads go on.
+    assert_eq!(count(&leader, "ds"), 3);
+
+    // Back, and with the lease taken again (at a higher epoch), it takes writes.
+    backend.cut_off(false);
+    assert_eq!(
+        handle.fence("ds", std::sync::Arc::new(backend.clone()), timing),
+        Ok(2)
+    );
+    insert(&leader, "ds", 3, 4);
+    assert_eq!(role(&leader, "ds"), (200, "leader\n".to_owned()));
+    handle.unfence("ds");
+}
+
+#[test]
+fn a_write_is_not_acknowledged_after_the_lease_deadline() {
+    use tripletrail_server::failover::TestLease;
+    let dir = temp_dir("lease-ack");
+    let server = Server::bind(
+        "127.0.0.1:0",
+        Vec::new(),
+        Options {
+            threads: 4,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("leader")),
+            sync_replicas: 1,
+            sync_timeout: Duration::from_secs(20),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let leader = format!("http://{}", server.address());
+    let handle = Running::new(server);
+    create(&leader, "ds");
+    let backend = TestLease::new("a");
+    handle
+        .fence(
+            "ds",
+            std::sync::Arc::new(backend.clone()),
+            short_lease(Duration::from_secs(2)),
+        )
+        .unwrap();
+    // No replica holds the write, and the lease runs out while the write waits for one: it
+    // answers 503 at the deadline, not at the end of --sync-timeout.
+    backend.cut_off(true);
+    let started = Instant::now();
+    assert_eq!(update(&leader, "ds", "INSERT DATA { <x:a> <x:b> 1 }"), 503);
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    // It is on the leader's disk all the same.
+    assert_eq!(count(&leader, "ds"), 1);
+}

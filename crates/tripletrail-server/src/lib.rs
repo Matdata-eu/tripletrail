@@ -47,6 +47,8 @@ mod describe_view;
 pub mod examples;
 mod facet_index;
 mod facet_reach;
+#[cfg(feature = "replication")]
+pub mod failover;
 pub mod fuseki_config;
 mod geometry_ways;
 mod id_results;
@@ -545,6 +547,10 @@ pub(crate) struct State {
     /// Writes waiting for --sync-replicas on threads of their own.
     #[cfg(feature = "replication")]
     pub(crate) sync_waiters: AtomicUsize,
+    /// The leases this server holds, by dataset (#778): a dataset with one takes writes only
+    /// before its deadline (see [`failover`]).
+    #[cfg(feature = "replication")]
+    pub(crate) leases: std::sync::Mutex<std::collections::BTreeMap<String, Arc<failover::Lease>>>,
 }
 
 impl State {
@@ -829,6 +835,31 @@ impl Handle {
     pub fn stop(&self) {
         self.state.stop_requested.store(true, Ordering::Relaxed);
     }
+
+    /// Takes the lease of `backend` for the dataset `name`, which this server serves writable
+    /// from a directory, and from then on takes its writes only while it holds the lease
+    /// (#778, see [`failover`]). The epoch is above the one in the dataset's `EPOCH` file and
+    /// written there. Answers the epoch.
+    #[cfg(feature = "replication")]
+    pub fn fence(
+        &self,
+        name: &str,
+        backend: Arc<dyn failover::LeaseBackend>,
+        timing: failover::Timing,
+    ) -> Result<failover::Epoch, String> {
+        replication::fence(&self.state, name, backend, timing)
+    }
+
+    /// Gives up the lease [`Handle::fence`] took for the dataset `name`: its writes are taken
+    /// as before.
+    #[cfg(feature = "replication")]
+    pub fn unfence(&self, name: &str) {
+        if let Some(lease) =
+            tripletrail::geo::sync::LockUnpoisoned::lock_unpoisoned(&self.state.leases).remove(name)
+        {
+            lease.release();
+        }
+    }
 }
 
 impl Server {
@@ -956,6 +987,8 @@ impl Server {
                 acks: replication::Acks::default(),
                 #[cfg(feature = "replication")]
                 sync_waiters: AtomicUsize::new(0),
+                #[cfg(feature = "replication")]
+                leases: std::sync::Mutex::default(),
             }),
             threads,
         };
@@ -1719,6 +1752,10 @@ fn handle(state: &Arc<State>, mut request: Request) {
     let mut headers = Vec::new();
     #[cfg(feature = "replication")]
     let mut sync = None;
+    // The lease this server holds on the dataset written, if any (#778): the write is
+    // acknowledged only before its deadline.
+    #[cfg(feature = "replication")]
+    let mut lease = None;
     // After a write, where the dataset's log stands: a client reading from a replica next
     // sends it back as `TripleTrail-Min-Version` to see its own write (#217).
     if status < 300
@@ -1737,6 +1774,10 @@ fn handle(state: &Arc<State>, mut request: Request) {
         // Followers waiting for a commit read the log again at once.
         #[cfg(feature = "replication")]
         state.acks.note_commit();
+        #[cfg(feature = "replication")]
+        {
+            lease = replication::lease(state, &entry.name);
+        }
         // With --sync-replicas, the write answers once that many replicas hold it (below).
         #[cfg(feature = "replication")]
         if state.options.sync_replicas > 0 {
@@ -1763,14 +1804,19 @@ fn handle(state: &Arc<State>, mut request: Request) {
                 ..Reply::bytes(status, "", body)
             };
             let _running = InFlight::new(&waiting.in_flight);
+            // Not past the lease's deadline: a write is never acknowledged after it.
+            let timeout = lease.as_ref().map_or(waiting.options.sync_timeout, |l| {
+                waiting.options.sync_timeout.min(l.remaining())
+            });
             let held = waiting.acks.wait(
                 &name,
                 (&timeline, generation, length),
                 waiting.options.sync_replicas,
-                waiting.options.sync_timeout,
+                timeout,
             );
             let mut headers = headers;
             headers.extend(header("TripleTrail-Replicas", &held.to_string()));
+            let reply = replication::unless_lease_lost(lease.as_deref(), &name, reply);
             send_reply(&waiting, request, reply, headers, context, started);
         };
         if state.sync_waiters.fetch_add(1, Ordering::SeqCst) < MAX_SYNC_WAITERS {
@@ -1791,6 +1837,11 @@ fn handle(state: &Arc<State>, mut request: Request) {
         }
         return;
     }
+    #[cfg(feature = "replication")]
+    let reply = match (&lease, &context.dataset) {
+        (Some(l), Some(entry)) => replication::unless_lease_lost(Some(l), &entry.name, reply),
+        _ => reply,
+    };
     send_reply(state, request, reply, headers, context, started);
 }
 
@@ -3933,8 +3984,22 @@ pub(crate) fn update_within_quota(
 
 /// Refuses a write unless the caller is in a writer or admin group (with authentication
 /// configured) or, without it, no update token is set or the request carries the update or
-/// the admin token.
+/// the admin token; and, while this server holds a lease on the dataset, past its deadline.
 pub(crate) fn may_write_as(
+    state: &State,
+    request: &Request,
+    context: &Context,
+) -> Result<(), HttpError> {
+    may_write_by_rights(state, request, context)?;
+    // A leader whose lease ran out takes no write (#778).
+    #[cfg(feature = "replication")]
+    if let Some(entry) = &context.dataset {
+        replication::check_lease(state, &entry.name)?;
+    }
+    Ok(())
+}
+
+fn may_write_by_rights(
     state: &State,
     request: &Request,
     context: &Context,

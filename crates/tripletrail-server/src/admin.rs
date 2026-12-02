@@ -1041,8 +1041,9 @@ fn damaged_file(entry: &Entry) -> Option<String> {
 /// not hold readiness back either.
 /// `GET /$/role/{name}` (#217), open like `/$/ready`, for a load balancer to send writes to
 /// the server that takes them: 200 `leader` when this server takes writes to the dataset
-/// (and serves its log to replicas, when on disk), 503 `follower` for a read replica and
-/// `read-only` for a dataset served read-only, 404 for no such dataset.
+/// (and serves its log to replicas, when on disk), 503 `follower` for a read replica,
+/// `read-only` for a dataset served read-only and `lease-expired` for a leader past its
+/// lease's deadline (#778), 404 for no such dataset.
 fn role(state: &State, name: &str) -> Reply {
     let Some(entry) = state.registry.read_unpoisoned().resolve(name) else {
         return Reply::bytes(404, "text/plain", b"no such dataset\n".to_vec());
@@ -1051,8 +1052,15 @@ fn role(state: &State, name: &str) -> Reply {
     let follower = state.replicas.lock_unpoisoned().contains_key(&entry.name);
     #[cfg(not(feature = "replication"))]
     let follower = false;
+    // A leader whose lease ran out takes no writes (#778).
+    #[cfg(feature = "replication")]
+    let fenced = crate::replication::check_lease(state, &entry.name).is_err();
+    #[cfg(not(feature = "replication"))]
+    let fenced = false;
     let (status, role): (u16, &[u8]) = if follower {
         (503, b"follower\n")
+    } else if fenced {
+        (503, b"lease-expired\n")
     } else if entry.mode == Mode::ReadOnly {
         (503, b"read-only\n")
     } else {

@@ -550,7 +550,7 @@ admin token is accepted there too. Queries need no token.
 | Request | Does |
 |---|---|
 | `GET /$/ping` | `ok`: the process answers |
-| `GET /$/role/{name}` | 200 `leader` when the server takes writes to the dataset; 503 `follower` (a read replica) or `read-only`; open without a token, for load balancers ([promotion](#read-replicas)) |
+| `GET /$/role/{name}` | 200 `leader` when the server takes writes to the dataset; 503 `follower` (a read replica), `read-only` or `lease-expired` (a leader past its lease's deadline); open without a token, for load balancers ([promotion](#read-replicas)) |
 | `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged`. `?report` answers 200 either way with the same body, for pages that show the state (the web UI's status dot) |
 | `GET /$/status` | readiness per dataset |
 | `GET /$/server` | version, uptime, settings, datasets |
@@ -1653,8 +1653,29 @@ promotion down fails (`500`), the replica goes on following. Promote the replica
 furthest along (`generation` and `offset` in its status): with `--sync-replicas 1` and two
 replicas, only one may hold the last answered write. The old leader must not take writes
 again: stop it before promoting, and start it as a replica of the new leader with a fresh
-`--location` (the same goes for turning a promoted server back into a replica). Nothing
-fences it yet (#217 step C).
+`--location` (the same goes for turning a promoted server back into a replica).
+
+**Fencing after promotion (#778).** Every leader has an epoch, a number that never goes back:
+0 for a dataset never promoted. A promotion raises it above every epoch the copy has seen, and
+keeps it in an `EPOCH` file in the copy's directory and in the `HISTORY` entry (`epoch`); the
+answer of the promote gives it too. `/$/replication/{name}`, its `/log` and its `/base` say the
+epoch in `X-TripleTrail-Epoch` (and the first in its body, `epoch`). A replica keeps the highest
+epoch it has seen in its `NAME.replica` (and its status, `epoch`), and does not read from a
+leader with a lower one: its status gives the error `… is a leader of epoch 0, lower than epoch 1
+that this follower has seen: an old leader, not read from`, and it tries its other URLs. So once
+a replica has read from the promoted leader, an old leader that comes back cannot get a write
+held by it. Replicas that have not seen the new leader yet, and the old leader's own clients,
+still reach the old leader: stop it all the same.
+
+A leader can also hold a lease (`Handle::fence` in Rust; the backends that keep the lease in
+etcd or Kubernetes, and `--failover`, come with #14): it then takes writes only before its
+deadline, the time it sent its last renew that the backend took, plus the lease's time to live,
+minus a margin (by default 6 s, renewed every 2 s, with a margin of 1 s). Past the deadline its
+writes answer `503`, `/$/role/{name}` answers `503 lease-expired`, and reads go on (they may be
+stale: another server may take writes by then). A write is acknowledged only if the deadline has
+not passed when it would answer: its wait for `--sync-replicas` ends at the deadline, and a write
+answered after it gets `503` (it is on the leader's disk, but not acknowledged). Without a lease,
+nothing of this applies.
 
 A replica may be given several URLs: `--follow rail=http://leader:7878/rail,http://standby:7878/rail`
 (a bare URL after `NAME=URL` adds to it, as does the same NAME again). It reads from the first;
@@ -1670,7 +1691,7 @@ connection refused) costs that long. With several URLs, a base is copied only fr
 
 `GET /$/role/{name}`, open like `/$/ready`, is for load balancers: `200 leader` when this
 server takes writes to the dataset, `503 follower` for a replica, `503 read-only` for a dataset
-served read-only, `404` for none.
+served read-only, `503 lease-expired` for a leader past its lease's deadline, `404` for none.
 
 A replica does not keep RDFS or OWL 2 RL entailment of its own: the leader's entailed
 triples come with its transactions.
