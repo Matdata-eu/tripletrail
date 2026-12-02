@@ -203,6 +203,11 @@ Stop the old leader first, if it still runs, so that only one server takes write
 curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" 'http://standby:7878/$/replication/rail/promote'
 ```
 
+A promotion raises the dataset's epoch (`epoch` in the answer), a number that never goes back.
+A replica that has read from the new leader refuses a leader with a lower epoch: if the old
+leader comes back, the replica does not copy the writes it took, and its `/$/status` says why.
+The old leader's own clients still reach it, so stop it all the same.
+
 Give the other replicas every server that may become the leader. A replica reads from the
 first that answers. When that one is down, or on another timeline, it moves to the server
 that took over at the replica's position, and goes on from there without copying the data

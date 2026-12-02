@@ -69,7 +69,8 @@ spare bytes of an old version.
 | `spatial-<generation>-<timeline>.<n>.dlt` | `OXGSSPD1`: every change to the spatial index since the full file of that origin (#702): slots added, each tree's removed slots and added entries, and the literals left out and CRS counts in full. Cumulative: one per full file is used, number `n` from 1; written to a `.tmp`, synced and renamed before the key that names it, and the older deltas of the same full file are removed after that key | `SpatialIndex::save`, `SpatialIndex::open_saved` | a cache: the index is built again when it is missing, damaged (its own CRC-32), or not of the full file the key names | cache |
 | `ROLLBACK` | the generation a `store rollback` goes back to, while it runs: a store with it is refused at open | `restore::rollback`, `check_no_rollback` | none needed | final |
 | `BASE` (in a base backup) | lines `timeline …`, `generation …`, `transactions …`, `time …` | `write_base`, `read_base` | unknown lines are ignored | final |
-| `HISTORY` (followers and promoted leaders) | JSON array of promotions | `crates/tripletrail-server/src/replication.rs` | unknown fields are ignored | final |
+| `HISTORY` (followers and promoted leaders) | JSON array of promotions, each with the `epoch` it raised (#778) | `crates/tripletrail-server/src/replication.rs` | unknown fields are ignored | final |
+| `EPOCH` (promoted or fenced leaders, #778) | a decimal number, the leader's epoch; none is 0 | `read_epoch`, `write_epoch` in `crates/tripletrail-server/src/failover.rs` | none needed; a new file (level 3) that older releases ignore | final |
 | `shapes/v1/`, `v2/`, … | the dataset's own shape set: Turtle files with JSON beside them | `crates/tripletrail-server/src/shapes.rs` | unknown JSON fields are ignored | final (part of the [configuration files](compatibility.md#what-counts-as-public-api)) |
 | `namespaces.json` | RDF4J prefixes, a JSON object | `crates/tripletrail-server/src/rdf4j.rs` | as above | final |
 

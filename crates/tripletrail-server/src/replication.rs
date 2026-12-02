@@ -14,6 +14,9 @@
 //! - `POST /$/replication/{name}/promote`, on a follower: makes it the leader (see
 //!   [`promote`]).
 //!
+//! Every answer of these carries the dataset's epoch (`X-TripleTrail-Epoch`, see
+//! [`crate::failover`]): a follower refuses a leader of a lower epoch than it has seen.
+//!
 //! A follower's read of the log names the follower (`follower=…`) and the position it has
 //! applied, so the leader knows how far each follower is. With `--sync-replicas N`, a write
 //! answers once N followers have read past it (see [`Acks`]).
@@ -24,6 +27,7 @@
 //! behind it is.
 
 use crate::admin::{Entry, Mode};
+use crate::failover::{self, Epoch, Lease, LeaseBackend, Timing};
 use crate::{Handle, HttpError, Params, Reply, State, json_reply};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -132,12 +136,17 @@ impl Acks {
     /// When too few do in time, the dataset's writes stop waiting (#764): each answers at
     /// once with how many hold it, until enough followers hold the last write that answered
     /// so; then they wait again. Both changes are logged once.
+    ///
+    /// With the `lease` this server holds on the dataset (#778), the wait also ends once the
+    /// lease's deadline has passed, without that counting as a timeout: the deadline is read
+    /// again at each wake-up, so the renews made meanwhile extend it.
     pub(crate) fn wait(
         &self,
         dataset: &str,
         position: (&str, u64, u64),
         replicas: usize,
         timeout: Duration,
+        lease: Option<&Lease>,
     ) -> usize {
         let deadline = Instant::now() + timeout;
         let mut state = self.state.lock_unpoisoned();
@@ -158,6 +167,12 @@ impl Acks {
         loop {
             let held = state.holding(dataset, position);
             let now = Instant::now();
+            // Past the lease's deadline the write is not acknowledged anyway (#778): no
+            // longer waited for. The deadline moves on with each renew, so it is read anew.
+            let left = lease.map(Lease::remaining);
+            if held < replicas && now < deadline && left == Some(Duration::ZERO) {
+                return held;
+            }
             if held >= replicas || now >= deadline {
                 let sync = state.sync.entry(dataset.to_owned()).or_default();
                 sync.last = owned;
@@ -169,9 +184,10 @@ impl Acks {
                 }
                 return held;
             }
+            let step = left.map_or(deadline - now, |l| (deadline - now).min(l));
             state = self
                 .moved
-                .wait_timeout(state, deadline - now)
+                .wait_timeout(state, step)
                 .map_or_else(|e| e.into_inner().0, |(g, _)| g);
         }
     }
@@ -256,7 +272,8 @@ pub(crate) fn route(
             ),
         ));
     };
-    match rest {
+    let epoch = epoch_of(state, &entry);
+    let reply = match rest {
         [] => Ok(json_reply(
             200,
             &json!({
@@ -271,6 +288,7 @@ pub(crate) fn route(
                 },
                 "history": entry.location.as_deref().map(history).unwrap_or_default(),
                 "sync": state.acks.json(&entry.name, state.options.sync_replicas),
+                "epoch": epoch,
             }),
         )),
         ["log"] => {
@@ -291,7 +309,20 @@ pub(crate) fn route(
         }
         ["base"] => base(state, &entry),
         _ => Err(HttpError(404, "Not found".to_owned())),
-    }
+    };
+    // Every answer says the epoch of this server's dataset: a follower refuses a leader with a
+    // lower one than it has seen (#778). So do the 409 and 410 that send a follower to copy a
+    // new base.
+    let mut reply = match reply {
+        Err(HttpError(status @ (409 | 410), message)) => Reply::bytes(
+            status,
+            "text/plain; charset=utf-8",
+            format!("{message}\n").into_bytes(),
+        ),
+        other => other?,
+    };
+    reply.headers.push((EPOCH_HEADER, epoch.to_string()));
+    Ok(reply)
 }
 
 /// The file of a store directory that lists the timelines it was promoted from (#217): a
@@ -351,7 +382,10 @@ fn continued(history: &[Value], p: &Position, target: &str) -> Option<(String, u
 /// writes, and the copy's history notes the promotion: the leader's timeline and the
 /// position on it that the copy holds, and where the copy's own log stands. Followers of the
 /// old leader that hold exactly that position go on from there (see [`Follower::find_leader`]);
-/// the others copy a new base. The old leader must not take writes again: stop it first.
+/// the others copy a new base. The copy's epoch is raised above every epoch it has seen
+/// (#778), so a follower that has read from it no longer reads from the old leader. The old
+/// leader must not take writes again all the same (its clients and the followers that have
+/// not seen the new one still reach it): stop it first.
 fn promote(state: &Arc<State>, name: &str) -> Result<Reply, HttpError> {
     let not_replica = || {
         HttpError(
@@ -402,6 +436,12 @@ fn promote(state: &Arc<State>, name: &str) -> Result<Reply, HttpError> {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
+    // Above every epoch this copy has seen (#778): followers that see the promoted leader
+    // refuse the old one from then on. Raised first: an epoch raised by a promotion that then
+    // fails fences nothing that was a leader.
+    let epoch = failover::next_epoch(failover::read_epoch(&dir).max(position.epoch), None);
+    let failed = |e: std::io::Error| HttpError(500, format!("promoting {name}: {e}"));
+    failover::write_epoch(&dir, epoch).map_err(failed)?;
     let mut promotions = history(&dir);
     let promotion = json!({
         "parent": position.timeline,
@@ -412,11 +452,12 @@ fn promote(state: &Arc<State>, name: &str) -> Result<Reply, HttpError> {
         "fromGeneration": own.generation,
         "fromLength": own.length,
         "promoted": millis,
+        "epoch": epoch,
     });
     promotions.push(promotion.clone());
-    let failed = |e: std::io::Error| HttpError(500, format!("promoting {name}: {e}"));
     write_history(&dir, &promotions).map_err(failed)?;
     position.promoted = true;
+    position.epoch = epoch;
     if let Err(e) = position.write(&status.location, name) {
         promotions.pop();
         let _ = write_history(&dir, &promotions);
@@ -444,10 +485,106 @@ fn promote(state: &Arc<State>, name: &str) -> Result<Reply, HttpError> {
             "timeline": own.timeline,
             "generation": own.generation,
             "length": own.length,
+            "epoch": epoch,
             "promotion": promotion,
         }),
     ))
 }
+
+/// The lease this server holds on the dataset `name` ([`crate::Handle::fence`]), if any.
+pub(crate) fn lease(state: &State, name: &str) -> Option<Arc<Lease>> {
+    state.leases.lock_unpoisoned().get(name).cloned()
+}
+
+/// Refuses a write (503) to the dataset `name` when this server holds a lease on it whose
+/// deadline has passed (#778).
+pub(crate) fn check_lease(state: &State, name: &str) -> Result<(), HttpError> {
+    match lease(state, name) {
+        Some(l) if !l.valid() => Err(lease_lost(name)),
+        _ => Ok(()),
+    }
+}
+
+fn lease_lost(name: &str) -> HttpError {
+    HttpError(
+        503,
+        format!(
+            "This server's lease on {name} has run out: it takes no writes until it holds the lease again (another server may be the leader now)"
+        ),
+    )
+}
+
+/// `reply`, the answer to a write that is on this server's disk, unless the lease's deadline
+/// has passed by now: then a 503, for the write is not acknowledged (#778).
+pub(crate) fn unless_lease_lost(lease: Option<&Lease>, name: &str, reply: Reply) -> Reply {
+    match lease {
+        Some(l) if !l.valid() => {
+            let message = format!(
+                "The write is on this server's disk, but this server's lease on {name} ran out before it was acknowledged: it is not acknowledged (another server may be the leader now)\n"
+            );
+            Reply::bytes(503, "text/plain; charset=utf-8", message.into_bytes())
+        }
+        _ => reply,
+    }
+}
+
+/// [`crate::Handle::fence`]: takes the lease for the dataset `name`, served writable from a
+/// directory, with an epoch above the one in its `EPOCH` file, and writes the epoch there.
+pub(crate) fn fence(
+    state: &Arc<State>,
+    name: &str,
+    backend: Arc<dyn LeaseBackend>,
+    timing: Timing,
+) -> Result<Epoch, String> {
+    let entry = state
+        .registry
+        .read_unpoisoned()
+        .datasets
+        .get(name)
+        .cloned()
+        .ok_or_else(|| format!("no dataset {name}"))?;
+    if entry.mode != Mode::ReadWrite || state.replicas.lock_unpoisoned().contains_key(name) {
+        return Err(format!(
+            "{name} is not served writable: there are no writes to fence"
+        ));
+    }
+    let dir = entry
+        .location
+        .clone()
+        .ok_or_else(|| format!("{name} is not on disk: it has no epoch to keep"))?;
+    let own = failover::read_epoch(&dir);
+    let lease = Lease::acquire(backend, own, timing).ok_or_else(|| {
+        format!("the lease for {name} is held by another server, or out of reach")
+    })?;
+    let epoch = lease.epoch();
+    if let Err(e) = failover::write_epoch(&dir, epoch) {
+        lease.release();
+        return Err(format!("writing the epoch of {name}: {e}"));
+    }
+    let lease = Arc::new(lease);
+    lease.keep_renewing();
+    if let Some(old) = state
+        .leases
+        .lock_unpoisoned()
+        .insert(name.to_owned(), Arc::clone(&lease))
+    {
+        old.release();
+    }
+    Ok(epoch)
+}
+
+/// The epoch of the dataset `entry` on this server (#778): a follower's is the highest it has
+/// seen; a leader's is in its directory (0 without one).
+fn epoch_of(state: &State, entry: &Entry) -> Epoch {
+    let status = state.replicas.lock_unpoisoned().get(&entry.name).cloned();
+    if let Some(status) = status {
+        return status.inner.lock_unpoisoned().epoch;
+    }
+    entry.location.as_deref().map_or(0, failover::read_epoch)
+}
+
+/// The header that carries a leader's epoch.
+const EPOCH_HEADER: &str = "X-TripleTrail-Epoch";
 
 fn number(params: &Params, name: &str) -> Result<Option<u64>, HttpError> {
     params
@@ -756,6 +893,8 @@ struct StatusInner {
     error: Option<String>,
     /// Whether a copy is served (none until the first base is in place).
     serving: bool,
+    /// The highest epoch of a leader seen (#778).
+    epoch: Epoch,
 }
 
 impl Status {
@@ -792,6 +931,7 @@ impl Status {
             "bases": s.bases,
             "lastCommit": s.last_commit,
             "lastContact": millis(s.last_contact),
+            "epoch": s.epoch,
             "error": s.error,
         })
     }
@@ -810,6 +950,8 @@ struct Position {
     skip: u64,
     /// Promoted to a leader ([`promote`]): served writable, no longer following.
     promoted: bool,
+    /// The highest epoch of a leader seen (#778): a leader with a lower one is not read from.
+    epoch: Epoch,
 }
 
 impl Position {
@@ -827,6 +969,7 @@ impl Position {
             offset: v["offset"].as_u64()?,
             skip: v["skip"].as_u64()?,
             promoted: v["promoted"].as_bool().unwrap_or(false),
+            epoch: v["epoch"].as_u64().unwrap_or(0),
         })
     }
 
@@ -845,6 +988,7 @@ impl Position {
                 "offset": self.offset,
                 "skip": self.skip,
                 "promoted": self.promoted,
+                "epoch": self.epoch,
             })
             .to_string()
             .as_bytes(),
@@ -855,6 +999,29 @@ impl Position {
 }
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// The epoch a leader's answer gives (`X-TripleTrail-Epoch`); 0 from a leader that gives none
+/// (an older build, or a dataset never promoted).
+fn leader_epoch<B>(response: &ureq::http::Response<B>) -> Epoch {
+    response
+        .headers()
+        .get(EPOCH_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Refuses the leader at `url`, of epoch `leader`, when this follower has seen a higher
+/// epoch (`seen`): it is an old leader, which a newer one has replaced (#778).
+fn refuse_lower(url: &str, leader: Epoch, seen: Epoch) -> Result<(), BoxError> {
+    if leader < seen {
+        return Err(format!(
+            "{url} is a leader of epoch {leader}, lower than epoch {seen} that this follower has seen: an old leader, not read from"
+        )
+        .into());
+    }
+    Ok(())
+}
 
 /// A follower: opened or copied, then kept up to date on a thread of its own.
 struct Follower {
@@ -958,6 +1125,7 @@ pub fn follow(handle: &Handle, location: &Path, follow: Follow) -> Result<(), Bo
                 s.state = "following";
                 s.error = None;
                 s.serving = true;
+                s.epoch = position.epoch;
                 s.timeline = position.timeline.clone();
                 s.generation = position.generation;
                 s.offset = position.offset;
@@ -1061,7 +1229,11 @@ fn open_or_copy(
     });
     match opened {
         Some(opened) => Ok(opened),
-        None => copy_base(follow, location, agent, status, None),
+        None => {
+            // The epoch seen is kept through a new base.
+            let seen = Position::read(location, &follow.name).map_or(0, |p| p.epoch);
+            copy_base(follow, location, agent, status, None, seen)
+        }
     }
 }
 
@@ -1083,6 +1255,7 @@ fn copy_base(
     agent: &ureq::Agent,
     status: &Status,
     previous: Option<&str>,
+    seen: Epoch,
 ) -> Result<(Position, Engine), BoxError> {
     status.set(|s| s.state = "copying");
     let started = Instant::now();
@@ -1116,6 +1289,8 @@ fn copy_base(
             }
         }
         let response = follow.get(agent, "/base").call()?;
+        let epoch = leader_epoch(&response);
+        refuse_lower(follow.url(), epoch, seen)?;
         tar::Archive::new(response.into_body().into_reader()).unpack(&dir)?;
         let (timeline, generation, skip) =
             Store::base_position(&dir)?.ok_or("the leader sent a base without a BASE file")?;
@@ -1128,6 +1303,7 @@ fn copy_base(
                 offset: 0,
                 skip,
                 promoted: false,
+                epoch: epoch.max(seen),
             },
             engine,
         ))
@@ -1257,6 +1433,10 @@ impl Follower {
             if v["role"] != "leader" {
                 continue;
             }
+            // An old leader, replaced by a newer one this follower has seen.
+            if v["epoch"].as_u64().unwrap_or(0) < self.position.epoch {
+                continue;
+            }
             let Some(timeline) = v["timeline"].as_str() else {
                 continue;
             };
@@ -1356,6 +1536,19 @@ impl Follower {
             .http_status_as_error(false)
             .build();
         let mut response = request.call()?;
+        // An old leader is not read from at all; a newer one's epoch is kept. An answer
+        // without an epoch is from an older build when it is a success, and says nothing
+        // otherwise.
+        let epoch = leader_epoch(&response);
+        if response.status().is_success() || response.headers().contains_key(EPOCH_HEADER) {
+            refuse_lower(self.follow.url(), epoch, self.position.epoch)?;
+        }
+        if epoch > self.position.epoch {
+            let _applying = self.status.applying.lock_unpoisoned();
+            self.position.epoch = epoch;
+            self.position.write(&self.location, &self.follow.name)?;
+            self.status.set(|s| s.epoch = epoch);
+        }
         match response.status().as_u16() {
             code @ (409 | 410) => {
                 let why = response.body_mut().read_to_string().unwrap_or_default();
@@ -1492,6 +1685,7 @@ impl Follower {
             &self.agent,
             &self.status,
             Some(&self.position.dir),
+            self.position.epoch,
         )?;
         let old = std::mem::replace(&mut self.position, position);
         self.engine = engine.clone();
