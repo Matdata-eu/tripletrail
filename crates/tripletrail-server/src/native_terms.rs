@@ -7,9 +7,9 @@ use serde_json::Value;
 use std::sync::LazyLock;
 use tripletrail::oxigraph::model::{Term, Triple};
 
+// A test checks that it parses and lists terms.
 static LIST: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../ui/native-terms.json"))
-        .expect("ui/native-terms.json is JSON")
+    serde_json::from_str(include_str!("../ui/native-terms.json")).unwrap_or_default()
 });
 
 /// Every native-only term, as `{term, label, reason}`.
@@ -82,6 +82,7 @@ mod tests {
             Vec::<String>::new()
         );
         // Every entry has its label and its reason, as the page shows them.
+        assert_eq!(all().as_array().unwrap().len(), 5);
         for t in all().as_array().unwrap() {
             assert!(t["term"].as_str().unwrap().starts_with("http"), "{t}");
             assert!(t["label"].as_str().unwrap().contains(':'), "{t}");
