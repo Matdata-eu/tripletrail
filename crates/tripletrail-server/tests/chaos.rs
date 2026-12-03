@@ -460,7 +460,7 @@ fn kill_9_of_the_leader_loses_no_acknowledged_write() {
     let resumed = writer
         .acknowledged()
         .iter()
-        .find(|(_, at, _)| *at > killed)
+        .find(|(_, at, port)| *at > killed && *port != members[0].port)
         .map(|(_, at, _)| at.duration_since(killed))
         .unwrap();
     let more = writer.acknowledged().len() + 100;
@@ -510,11 +510,24 @@ fn kill_9_of_the_leader_loses_no_acknowledged_write() {
 
 #[test]
 fn a_partitioned_leader_stops_taking_writes_before_another_starts() {
+    leader_cut_off("partition", Member::partition);
+}
+
+/// Cut off from etcd only, the leader still reaches its replicas, so they would acknowledge its
+/// writes: only its lease's deadline stops it before another member takes the lease.
+#[test]
+fn a_leader_cut_off_from_etcd_stops_taking_writes_before_another_starts() {
+    leader_cut_off("etcd", |m: &Member, cut| m.to_etcd.cut(cut));
+}
+
+/// Cuts the leader `a` off with `cut`, while a client of `a` keeps writing to it: `a`'s last
+/// `200` must come before the first `200` of another member. Healed, `a` follows the new leader.
+fn leader_cut_off(test: &str, cut: impl Fn(&Member, bool)) {
     if etcd().is_none() {
         return;
     }
-    let dir = tripletrail_testdir::tempdir("chaos-partition");
-    let members = cluster("partition", &dir, None);
+    let dir = tripletrail_testdir::tempdir(&format!("chaos-{test}"));
+    let members = cluster(test, &dir, None);
     let bases: Vec<String> = members.iter().map(Member::base).collect();
     for n in 0..50 {
         assert_eq!(write(&bases[0], n), 200, "write {n}");
@@ -537,7 +550,7 @@ fn a_partitioned_leader_stops_taking_writes_before_another_starts() {
         })
     };
     let partitioned = Instant::now();
-    members[0].partition(true);
+    cut(&members[0], true);
     // Another member takes over; it answers writes from then on.
     let mut first_elsewhere = None;
     let mut n = 2_000_000;
@@ -566,7 +579,7 @@ fn a_partitioned_leader_stops_taking_writes_before_another_starts() {
     assert_eq!(role(&bases[0]), 503);
 
     // Healed, a follows the new leader, without the writes it took but never acknowledged.
-    members[0].partition(false);
+    cut(&members[0], false);
     let leader = leaders(&members)[0];
     assert_ne!(leader, 0);
     until(
