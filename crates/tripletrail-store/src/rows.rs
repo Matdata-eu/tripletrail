@@ -484,24 +484,47 @@ impl RowFilter {
 struct IdSet {
     /// By the high bits of their ids (`id >> 16`), in order.
     chunks: Vec<(u64, Chunk)>,
+    /// The position in `chunks` of each high from `first` on (`u32::MAX`: none), when they
+    /// are close enough together: a chunk is then found without a search.
+    dir: Vec<u32>,
+    first: u64,
     len: usize,
 }
 
 #[derive(Clone, Debug)]
 enum Chunk {
-    /// The low 16 bits of its ids, sorted.
-    Array(Vec<u16>),
+    /// The low 16 bits of its ids, sorted, and where each value of their top 4 bits starts
+    /// in them: a lookup searches a sixteenth of the list, found from the chunk itself.
+    Array {
+        lows: Vec<u16>,
+        starts: [u16; BUCKETS + 1],
+    },
     Bits(Box<[u64; 1024]>),
 }
 
 /// Ids a chunk holds as a list at most: 8 kB as a list, the size of a bitmap.
 const ARRAY_MAX: usize = 4096;
+/// A list's index: where each value of its ids' top bits starts.
+const BUCKET_SHIFT: u16 = 10;
+const BUCKETS: usize = 1 << (16 - BUCKET_SHIFT);
 
 impl Chunk {
+    fn empty() -> Self {
+        Chunk::Array {
+            lows: Vec::new(),
+            starts: [0; BUCKETS + 1],
+        }
+    }
+
     #[inline]
     fn contains(&self, low: u16) -> bool {
         match self {
-            Chunk::Array(a) => a.binary_search(&low).is_ok(),
+            Chunk::Array { lows, starts } => {
+                let b = usize::from(low >> BUCKET_SHIFT);
+                lows[usize::from(starts[b])..usize::from(starts[b + 1])]
+                    .binary_search(&low)
+                    .is_ok()
+            }
             Chunk::Bits(b) => b[usize::from(low / 64)] >> (low % 64) & 1 == 1,
         }
     }
@@ -509,20 +532,23 @@ impl Chunk {
     /// Adds `low`: whether it was not there.
     fn insert(&mut self, low: u16) -> bool {
         match self {
-            Chunk::Array(a) => {
-                let Err(at) = a.binary_search(&low) else {
+            Chunk::Array { lows, starts } => {
+                let Err(at) = lows.binary_search(&low) else {
                     return false;
                 };
-                if a.len() < ARRAY_MAX {
-                    if a.len() == a.capacity() {
+                if lows.len() < ARRAY_MAX {
+                    if lows.len() == lows.capacity() {
                         // A quarter more, not twice: these lists stay as built.
-                        a.reserve_exact((a.len() / 4).max(4));
+                        lows.reserve_exact((lows.len() / 4).max(4));
                     }
-                    a.insert(at, low);
+                    lows.insert(at, low);
+                    for s in &mut starts[usize::from(low >> BUCKET_SHIFT) + 1..] {
+                        *s += 1;
+                    }
                     return true;
                 }
                 let mut bits = Box::new([0u64; 1024]);
-                for &l in a.iter().chain([&low]) {
+                for &l in lows.iter().chain([&low]) {
                     bits[usize::from(l / 64)] |= 1 << (l % 64);
                 }
                 *self = Chunk::Bits(bits);
@@ -537,9 +563,13 @@ impl Chunk {
         }
     }
 
+    fn is_empty(&self) -> bool {
+        matches!(self, Chunk::Array { lows, .. } if lows.is_empty())
+    }
+
     fn lows(&self) -> Box<dyn Iterator<Item = u16> + '_> {
         match self {
-            Chunk::Array(a) => Box::new(a.iter().copied()),
+            Chunk::Array { lows, .. } => Box::new(lows.iter().copied()),
             Chunk::Bits(b) => Box::new(b.iter().enumerate().flat_map(|(w, &word)| {
                 (0..64u16)
                     .filter(move |i| word >> i & 1 == 1)
@@ -550,7 +580,7 @@ impl Chunk {
 
     fn heap_size(&self) -> usize {
         match self {
-            Chunk::Array(a) => a.capacity() * 2,
+            Chunk::Array { lows, .. } => lows.capacity() * 2,
             Chunk::Bits(_) => 8192,
         }
     }
@@ -559,10 +589,34 @@ impl Chunk {
 impl IdSet {
     #[inline]
     fn chunk(&self, high: u64) -> Option<&Chunk> {
+        if !self.dir.is_empty() {
+            let at = *self
+                .dir
+                .get(usize::try_from(high.wrapping_sub(self.first)).ok()?)?;
+            return (at != u32::MAX).then(|| &self.chunks[at as usize].1);
+        }
         self.chunks
             .binary_search_by_key(&high, |(h, _)| *h)
             .ok()
             .map(|i| &self.chunks[i].1)
+    }
+
+    /// Makes `dir` again after the chunks changed: a slot for each high between the first and
+    /// the last when there are at most 8 for each chunk (and 64 more).
+    fn index(&mut self) {
+        self.dir.clear();
+        let (Some((lo, _)), Some((hi, _))) = (self.chunks.first(), self.chunks.last()) else {
+            return;
+        };
+        let span = hi - lo + 1;
+        if span > 8 * self.chunks.len() as u64 + 64 || self.chunks.len() >= u32::MAX as usize {
+            return;
+        }
+        self.first = *lo;
+        self.dir = vec![u32::MAX; span as usize];
+        for (i, (h, _)) in self.chunks.iter().enumerate() {
+            self.dir[(h - lo) as usize] = i as u32;
+        }
     }
 
     #[inline]
@@ -579,7 +633,8 @@ impl IdSet {
         let i = match self.chunks.binary_search_by_key(&high, |(h, _)| *h) {
             Ok(i) => i,
             Err(i) => {
-                self.chunks.insert(i, (high, Chunk::Array(Vec::new())));
+                self.chunks.insert(i, (high, Chunk::empty()));
+                self.index();
                 i
             }
         };
@@ -595,14 +650,14 @@ impl IdSet {
                 .lows()
                 .filter(|&l| keep(base | u64::from(l)))
                 .collect();
-            let mut c = Chunk::Array(Vec::new());
+            let mut c = Chunk::empty();
             for l in kept {
                 c.insert(l);
             }
             *chunk = c;
         }
-        self.chunks
-            .retain(|(_, c)| !matches!(c, Chunk::Array(a) if a.is_empty()));
+        self.chunks.retain(|(_, c)| !c.is_empty());
+        self.index();
         self.len = self.chunks.iter().map(|(_, c)| c.lows().count()).sum();
     }
 
@@ -622,6 +677,7 @@ impl IdSet {
     /// Roughly its heap bytes.
     fn heap_size(&self) -> usize {
         self.chunks.capacity() * std::mem::size_of::<(u64, Chunk)>()
+            + self.dir.capacity() * 4
             + self
                 .chunks
                 .iter()
@@ -772,7 +828,8 @@ mod tests {
         for &id in &up[..500] {
             few.hide_resource(TermId(id), true);
         }
-        assert!(few.heap_size() < 2 * 500 + 200, "{}", few.heap_size());
+        // 2 bytes an id, and the chunk with its index.
+        assert!(few.heap_size() < 2 * 500 + 1024, "{}", few.heap_size());
         for f in &filters[1..] {
             assert_eq!(f, &filters[0]);
             assert_eq!(f.fingerprint(), filters[0].fingerprint());
@@ -800,13 +857,13 @@ mod tests {
         assert!(!f.hides(&[1_000, 1, 2, 0]) && !f.hides(&[1_005, 1, 2, 0]));
         assert_eq!(f.subjects.len, 9_998);
         // Spread out ids (one in 40, as resources between their literals): 2 bytes each, and
-        // a quarter more at most for the lists' room to grow.
+        // a quarter more at most for the lists' room to grow, and the chunks with their index.
         let mut spread = RowFilter::new();
         for i in 0..100_000u64 {
             spread.hide_resource(TermId(5 + 40 * i), true);
         }
         assert!(
-            spread.heap_size() < 250_000 + 4_096,
+            spread.heap_size() < 250_000 + 16_384,
             "{}",
             spread.heap_size()
         );
