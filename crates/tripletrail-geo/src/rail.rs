@@ -56,6 +56,15 @@ struct Measured {
 
 impl Measured {
     fn new(g: &Geom) -> Option<Self> {
+        Self::measure(g, g.crs.is_geographic())
+    }
+
+    /// Measures in the plane, in the units of the CRS, whatever the CRS (the `st:` functions).
+    fn planar(g: &Geom) -> Option<Self> {
+        Self::measure(g, false)
+    }
+
+    fn measure(g: &Geom, geographic: bool) -> Option<Self> {
         let parts: Vec<Vec<Coord<f64>>> = lines_of(&g.geometry)
             .into_iter()
             .map(|l| l.0)
@@ -69,7 +78,6 @@ impl Measured {
         {
             return None;
         }
-        let geographic = g.crs.is_geographic();
         let mut segs = Vec::new();
         let mut vertex_at = Vec::new();
         let mut walked = 0.0;
@@ -712,6 +720,39 @@ pub fn conflate(
 }
 
 // --- Functions -----------------------------------------------------------------------------
+
+// --- A multi-line as one line, for the `st:` linear referencing functions -----------------
+
+/// The parts of a `MULTILINESTRING` measured in the plane as one line, in order; a gap between
+/// two parts adds no length. `None` for any other geometry and for an empty one.
+fn planar_multi_line(g: &Geom) -> Option<Measured> {
+    matches!(g.geometry, Geometry::MultiLineString(_))
+        .then(|| Measured::planar(g))
+        .flatten()
+}
+
+/// `ST_LineLocatePoint` on a `MULTILINESTRING`: the fraction of its length nearest to `c`.
+pub(crate) fn multi_line_locate(g: &Geom, c: Coord<f64>) -> Option<f64> {
+    let m = planar_multi_line(g)?;
+    Some(if m.total > 0.0 {
+        m.locate(c) / m.total
+    } else {
+        0.0
+    })
+}
+
+/// `ST_LineInterpolatePoint` on a `MULTILINESTRING`: the point at fraction `f` of its length.
+pub(crate) fn multi_line_point(g: &Geom, f: f64) -> Option<Coord<f64>> {
+    let m = planar_multi_line(g)?;
+    Some(m.point_at(f * m.total).0)
+}
+
+/// `ST_LineSubstring` on a `MULTILINESTRING`: the line between fractions `f1 <= f2` of its
+/// length, one line per run of touching parts (a `MULTILINESTRING` when it spans a gap).
+pub(crate) fn multi_line_substring(g: &Geom, f1: f64, f2: f64) -> Option<Geometry<f64>> {
+    let m = planar_multi_line(g)?;
+    lines_result(m.substring(f1 * m.total, f2 * m.total))
+}
 
 /// The line and, for a second geometry, that geometry in the line's CRS.
 fn line_arg(t: &Term) -> Option<(Arc<Geom>, Measured)> {

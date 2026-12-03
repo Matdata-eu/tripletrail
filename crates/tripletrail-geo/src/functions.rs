@@ -1305,7 +1305,11 @@ pub fn function_table() -> FunctionTable {
             let Geometry::Point(p) = p.geometry else {
                 return None;
             };
-            double(as_linestring(&l.geometry)?.line_locate_point(&p)?)
+            match &l.geometry {
+                // Measured as one line, as the `rail:` functions measure it (#787).
+                Geometry::MultiLineString(_) => double(crate::rail::multi_line_locate(&l, p.0)?),
+                g => double(as_linestring(g)?.line_locate_point(&p)?),
+            }
         }),
     );
     add(
@@ -1318,7 +1322,10 @@ pub fn function_table() -> FunctionTable {
             if !(0.0..=1.0).contains(&f) {
                 return None;
             }
-            let p = Euclidean.point_at_ratio_from_start(as_linestring(&g.geometry)?, f)?;
+            let p = match &g.geometry {
+                Geometry::MultiLineString(_) => Point(crate::rail::multi_line_point(&g, f)?),
+                l => Euclidean.point_at_ratio_from_start(as_linestring(l)?, f)?,
+            };
             Some(wkt_literal(&Geometry::Point(p), &g.crs))
         }),
     );
@@ -1328,10 +1335,17 @@ pub fn function_table() -> FunctionTable {
         func(|args| {
             let [l, a, b] = args else { return None };
             let g = geom(l)?;
-            Some(wkt_literal(
-                &line_substring(as_linestring(&g.geometry)?, num(a)?, num(b)?)?,
-                &g.crs,
-            ))
+            let (a, b) = (num(a)?, num(b)?);
+            let piece = match &g.geometry {
+                Geometry::MultiLineString(_) => {
+                    if !(0.0..=1.0).contains(&a) || !(0.0..=1.0).contains(&b) || a > b {
+                        return None;
+                    }
+                    crate::rail::multi_line_substring(&g, a, b)?
+                }
+                l => line_substring(as_linestring(l)?, a, b)?,
+            };
+            Some(wkt_literal(&piece, &g.crs))
         }),
     );
     crate::geosparql11::add_functions(&mut add);
