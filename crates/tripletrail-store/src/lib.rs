@@ -3986,6 +3986,12 @@ impl Snapshot {
         self.generation
     }
 
+    /// What a count through a row filter is kept for ([`RowFilter::kept_count`]): the store
+    /// and the generation of the quads this view reads; `None` for a transaction's view.
+    pub(crate) fn count_version(&self) -> Option<rows::CountVersion> {
+        Some((self.inner.id, self.generation?, 0))
+    }
+
     /// A number unique to the store this view reads, among the stores of this process: with
     /// [`Snapshot::generation`], a key for what is derived from these quads.
     pub fn store_id(&self) -> u64 {
@@ -4666,7 +4672,7 @@ pub enum TripleCount {
 }
 
 /// Which graphs a pattern matches.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum GraphSelector {
     Default,
     Graph(TermId),

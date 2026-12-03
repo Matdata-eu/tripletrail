@@ -241,3 +241,52 @@ fn kept_view_filters_follow_writes() {
     // Offer 0 is still in graph 2.
     assert_eq!(count(), n(1_001));
 }
+
+/// A count through a row filter is kept on the filter for the store version it was read at
+/// (enterprise #140): asked again it answers the same, and after a write it follows the
+/// write, with the same filter.
+#[test]
+fn kept_counts_through_a_row_filter_follow_writes() {
+    let e = engine();
+    e.set_union_default_graph(true);
+    let rows = hiding(&e);
+    let options = QueryOptions {
+        rows: Some(Arc::clone(&rows)),
+        ..Default::default()
+    };
+    let count = |q: &str| rows_of(&e, q, &options);
+    let offers = "SELECT (COUNT(*) AS ?n) WHERE { ?o a ex:Offer }";
+    let refs = "SELECT (COUNT(*) AS ?n) WHERE { ?o ex:vendor ?v }";
+    let (first, first_refs) = (count(offers), count(refs));
+    assert_eq!(count(offers), first, "the kept count");
+    assert_eq!(count(refs), first_refs, "the kept count");
+    // Vendor 0 is hidden, and with it the references to it; vendor 2 is shown.
+    e.update(&format!(
+        "PREFIX ex: <{EX}> INSERT DATA {{ GRAPH ex:graph1 {{ ex:new a ex:Offer ; \
+         ex:vendor ex:vendor0 . ex:new2 ex:vendor ex:vendor2 }} }}"
+    ))
+    .unwrap();
+    assert_eq!(count(offers), bumped(&first, 1));
+    assert_eq!(count(refs), bumped(&first_refs, 1));
+    for q in [offers, refs] {
+        let without = rows_of(&e, &format!("#pragma tt.id-rewrites off\n{q}"), &options);
+        assert_eq!(count(q), without, "{q}");
+    }
+}
+
+fn rows_of(e: &Engine, query: &str, options: &QueryOptions) -> Vec<String> {
+    rows(e, query, options.clone())
+}
+
+/// `rows`, a single count, with `by` added to it.
+fn bumped(rows: &[String], by: u64) -> Vec<String> {
+    let n: u64 = rows[0]
+        .split('"')
+        .nth(1)
+        .and_then(|n| n.parse().ok())
+        .expect("a count");
+    vec![format!(
+        "?n=\"{}\"^^<http://www.w3.org/2001/XMLSchema#integer>",
+        n + by
+    )]
+}
