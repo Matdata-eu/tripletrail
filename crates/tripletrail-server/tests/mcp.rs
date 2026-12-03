@@ -103,6 +103,13 @@ fn agents_query_describe_and_search_a_dataset() {
     assert_eq!(answer["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(answer["result"]["serverInfo"]["name"], "TripleTrail");
     assert!(answer["result"]["capabilities"]["tools"].is_object());
+    // The instructions give the order to find one's way in the dataset (#495).
+    let instructions = answer["result"]["instructions"].as_str().unwrap();
+    assert!(
+        instructions.find("dataset_summary") < instructions.find("example_queries")
+            && instructions.find("example_queries") < instructions.find("4. sparql_query"),
+        "{instructions}"
+    );
     // A notification is accepted without an answer.
     let (status, answer) = post(
         &url,
@@ -126,7 +133,9 @@ fn agents_query_describe_and_search_a_dataset() {
     assert_eq!(
         names,
         [
+            "dataset_summary",
             "describe",
+            "example_queries",
             "list_datasets",
             "list_shapes",
             "search",
@@ -311,6 +320,105 @@ fn tools_keep_to_the_callers_graphs() {
     let (text, error) = tool(&url, key, "search", json!({ "text": "bridge" }));
     assert!(!error, "{text}");
     assert_eq!(values(&text, "resource"), ["urn:a"]);
+    // The summary counts what the caller reads: not the other graph's.
+    let (text, error) = tool(&url, key, "dataset_summary", json!({}));
+    assert!(!error, "{text}");
+    let summary: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        summary["properties"],
+        json!([{ "iri": "http://www.w3.org/2000/01/rdf-schema#label", "subjects": 1 }])
+    );
+    assert!(summary.get("triples").is_none(), "{summary}");
+}
+
+/// An agent on an unknown dataset learns what it holds and how to query it (#495): the
+/// summary with the catalog's title and licence, and the operator's example queries.
+#[test]
+fn agents_find_their_way_in_a_dataset() {
+    let dir = tripletrail_testdir::tempdir("mcp-discovery");
+    std::fs::write(
+        dir.join("catalog.ttl"),
+        "@prefix dct: <http://purl.org/dc/terms/> .\n\
+         <kg/void#dataset> dct:title \"Stations\" ; dct:description \"Belgian stations\" .\n\
+         <kg/void#dump> dct:license <http://creativecommons.org/publicdomain/zero/1.0/> .\n",
+    )
+    .unwrap();
+    let examples = dir.join("examples");
+    std::fs::create_dir(&examples).unwrap();
+    std::fs::write(
+        examples.join("busy.rq"),
+        "# Stations with more than 10 tracks\nPREFIX ex: <http://example.com/>\n\
+         SELECT ?s WHERE { ?s ex:tracks ?t FILTER(?t > 10) }\n",
+    )
+    .unwrap();
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+    let base = serve(
+        vec![
+            ("kg".to_owned(), engine),
+            ("other".to_owned(), Engine::new_tripletrail()),
+        ],
+        Options {
+            threads: 2,
+            mcp: true,
+            catalog: Some(std::fs::read_to_string(dir.join("catalog.ttl")).unwrap()),
+            examples: tripletrail_server::examples::Examples::read(
+                &[format!("kg={}", examples.display())],
+                &[],
+            )
+            .unwrap(),
+            ..Options::default()
+        },
+    );
+    let url = format!("{base}/kg/mcp");
+    let (text, error) = tool(&url, None, "dataset_summary", json!({}));
+    assert!(!error, "{text}");
+    let summary: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(summary["title"], "Stations");
+    assert_eq!(summary["description"], "Belgian stations");
+    assert_eq!(
+        summary["license"],
+        "http://creativecommons.org/publicdomain/zero/1.0/"
+    );
+    assert_eq!(summary["triples"], 9);
+    assert_eq!(
+        summary["classes"],
+        json!([{ "iri": "http://example.com/Station", "instances": 3 }])
+    );
+    assert_eq!(summary["propertyCount"], 3);
+    assert_eq!(
+        summary["vocabularies"],
+        json!([
+            "http://example.com/",
+            "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+            "http://www.w3.org/2000/01/rdf-schema#"
+        ])
+    );
+
+    let (text, error) = tool(&url, None, "example_queries", json!({}));
+    assert!(!error, "{text}");
+    let examples: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(examples[0]["title"], "Stations with more than 10 tracks");
+    // The example runs as it is.
+    let (text, error) = tool(
+        &url,
+        None,
+        "sparql_query",
+        json!({ "query": examples[0]["query"] }),
+    );
+    assert!(!error, "{text}");
+    assert_eq!(
+        values(&text, "s"),
+        ["http://example.com/ant", "http://example.com/bxn"]
+    );
+    // A dataset without examples says where else to look.
+    let (text, error) = tool(
+        &format!("{base}/other/mcp"),
+        None,
+        "example_queries",
+        json!({}),
+    );
+    assert!(!error && text.contains("dataset_summary"), "{text}");
 }
 
 /// A query a tool runs is recorded as a query to `/{ds}/sparql` is: in the slow-query log
