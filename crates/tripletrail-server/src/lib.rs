@@ -29,6 +29,7 @@ mod access;
 mod access_history;
 mod access_review;
 mod admin;
+pub mod auto_compact;
 #[doc(hidden)]
 pub use admin::store_info_json;
 mod archive;
@@ -285,6 +286,8 @@ pub struct Options {
     /// On SIGTERM or Ctrl-C, how long running requests may take before the server exits
     /// (see [`Server::run_until_signal`]).
     pub shutdown_grace: Duration,
+    /// Compacting the dictionaries of datasets on disk by themselves (#760).
+    pub auto_compact: auto_compact::Options,
     /// Linked Data: `(prefix, dataset)` pairs. A request whose URL starts with `prefix` and
     /// is none of the server's own paths is answered with the description of the resource
     /// with that IRI, from `dataset`.
@@ -434,6 +437,7 @@ impl Default for Options {
             hide_version: false,
             base_path: String::new(),
             shutdown_grace: Duration::from_secs(30),
+            auto_compact: auto_compact::Options::default(),
             base_iris: Vec::new(),
             see_other: false,
             catalog: None,
@@ -515,6 +519,8 @@ pub(crate) struct State {
     pub(crate) registry: RwLock<Registry>,
     pub(crate) options: Options,
     pub(crate) tasks: Tasks,
+    /// The one online compaction of the server at a time (#760).
+    pub(crate) compaction: auto_compact::Running,
     /// Datasets are still being opened (see [`Handle::set_starting`]).
     pub(crate) starting: AtomicBool,
     /// A shutdown has begun: no new requests are taken.
@@ -984,6 +990,7 @@ impl Server {
                 registry: RwLock::default(),
                 options,
                 tasks: Tasks::default(),
+                compaction: auto_compact::Running::default(),
                 starting: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),
                 stop_requested: AtomicBool::new(false),
@@ -1018,6 +1025,9 @@ impl Server {
         };
         #[cfg(feature = "git")]
         shapes_git::watch(Arc::downgrade(&server.state));
+        if server.state.options.auto_compact.enabled {
+            auto_compact::watch(Arc::downgrade(&server.state));
+        }
         let handle = server.handle();
         for (name, engine) in datasets {
             handle.attach(&name, engine, None);

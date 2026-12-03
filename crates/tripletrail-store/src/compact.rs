@@ -40,6 +40,9 @@ pub struct Compacted {
     pub bytes_before: u64,
     /// Bytes of the new checkpoint.
     pub bytes_after: u64,
+    /// How long an online compaction held the writer lock at its cutover, in milliseconds:
+    /// how long writes waited for it at most.
+    pub cutover_millis: u64,
 }
 
 impl Compacted {
@@ -253,6 +256,7 @@ fn counted(dict: &Dictionary, quads: &QuadIndex, bytes: u64) -> Compacted {
         quads: quads.len() as u64,
         bytes_before: bytes,
         bytes_after: bytes,
+        cutover_millis: 0,
     }
 }
 
@@ -313,6 +317,7 @@ fn renumber(
             quads: count,
             bytes_before,
             bytes_after: bytes_before,
+            cutover_millis: 0,
         },
     }))
 }
@@ -519,6 +524,44 @@ impl Store {
         self.inner.epoch.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// How long since the quads last changed (or the process began): for work that waits for
+    /// an idle moment, as the automatic compaction of a server does (#760).
+    pub fn idle_for(&self) -> Duration {
+        Duration::from_millis(
+            crate::now_ms().saturating_sub(
+                self.inner
+                    .last_write
+                    .load(std::sync::atomic::Ordering::SeqCst),
+            ),
+        )
+    }
+
+    /// Quads removed by the transactions committed since the store opened: whether deletes
+    /// may have left dead terms since a count of them ([`Store::dead_terms`]).
+    pub fn removed_quads(&self) -> u64 {
+        self.inner
+            .write_counts
+            .removed
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Terms in the dictionary now.
+    pub fn dictionary_len(&self) -> usize {
+        self.inner
+            .d()
+            .dict_len
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The directory of an on-disk store and the bytes of its current checkpoint's files
+    /// (the log not included): what an online compaction rewrites. Waits for the writer lock.
+    pub fn checkpoint_size(&self) -> Option<(std::path::PathBuf, u64)> {
+        let writer = self.inner.writer.lock_unpoisoned();
+        let disk = writer.as_ref()?;
+        let (checkpoint, _) = persist::generation_paths(disk.dir(), disk.generation());
+        Some((disk.dir().to_path_buf(), dir_bytes(&checkpoint)))
+    }
+
     /// Whether an online compaction is running.
     pub fn is_compacting(&self) -> bool {
         self.inner
@@ -680,7 +723,7 @@ impl Store {
         progress("replacing the data");
         let deadline = Instant::now() + options.drain;
         let mut tries = 0;
-        let (_gate, mut writer) = loop {
+        let (_gate, mut writer, locked) = loop {
             if !inner.gate.wait_for_running(deadline) {
                 return Err(Ok(GiveUp(format!(
                     "reads still ran after {} s",
@@ -694,7 +737,7 @@ impl Store {
                 ))));
             };
             if inner.gate.close(options.hold) {
-                break (Reopen(&inner.gate), writer);
+                break (Reopen(&inner.gate), writer, Instant::now());
             }
             drop(writer);
             tries += 1;
@@ -768,6 +811,7 @@ impl Store {
             }
         }
         drop(writer);
+        report.cutover_millis = u64::try_from(locked.elapsed().as_millis()).unwrap_or(u64::MAX);
         Ok(OnlineOutcome::Compacted(report))
     }
 }

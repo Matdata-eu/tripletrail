@@ -606,7 +606,7 @@ admin token is accepted there too. Queries need no token.
 | `GET /$/datasets/{name}/upgrade` | the versions of the dataset's store files against those this build writes, the steps an upgrade would run, and the restore point of the last upgrade (`restorePoint`, #517): what `tripletrail store info --json` prints (#516). `409` for a dataset in memory or in Oxigraph's store. Needs the admin token, or the dataset's admins |
 | `POST /$/datasets/{name}/upgrade[?dry=true]` | rewrite the files of older versions of the dataset's store in a new checkpoint, in the background, while the dataset keeps answering and taking writes, keeping a restore point first: 202 with a task id, whose `store` is what `store info` says afterwards (#516). `dry=true` answers the plan and changes nothing. A plan with a store format step, or a read-only dataset, answers `409`: run `tripletrail store upgrade` with the server stopped. Needs the admin token, or the dataset's admins |
 | `GET /$/tasks`, `GET /$/tasks/{id}` | background tasks and how they ended |
-| `GET /$/stats`, `GET /$/stats/{name}` | requests (Fuseki's keys), queries, updates, uploads, failures, triples, graphs, size on disk, memory-mapped bytes, last write, last swap |
+| `GET /$/stats`, `GET /$/stats/{name}` | requests (Fuseki's keys), queries, updates, uploads, failures, triples, graphs, size on disk, memory-mapped bytes, last write, last swap, the last count of dead terms (`deadTerms`) and the dictionary's compactions (`compactions`, see [Operations](#operations)) |
 
 ### Dataset profile
 
@@ -2546,6 +2546,22 @@ version.
   description and `/$/stats` (`fileCheck`, `damagedFile`) show the check. If a file is damaged,
   the dataset still answers queries, but updates and uploads answer 503 and name the file.
   Restore the dataset from a backup.
+- **Compacting the dictionary by itself** (#760): deletes leave terms in a dataset's
+  dictionary that no quad uses any more. For a read-write dataset on disk, the server counts
+  them at an idle moment (no write for a minute), at first and then again once a delete
+  happened and the dictionary grew by 5 % or 5 % of the quads were removed; a write stops the
+  count. When at least `--auto-compact-share` percent of the terms are dead (25 by default)
+  and they take at least `--auto-compact-bytes` (64M by default), it compacts the dataset
+  online, as `POST /$/compact/{ds}` does: a `Compact` task in `/$/tasks`, and a line in the
+  log. `--auto-compact-window 01:00-05:00` lets it start only inside that window of the day,
+  in the server's local time. One compaction runs on the server at a time. It is skipped,
+  and logged, when the disk has less free space than 1.2 times the compacted checkpoint
+  (the current one less what the dead terms take); it is tried again ten minutes later, as
+  after a compaction that gave up. `--auto-compact false` turns it off. `/$/stats/{name}`
+  shows the last count (`deadTerms`: `terms`, `dead`, `share`, `bytes`, `counted`) and the
+  compactions (`compactions`: `runs`, `gaveUp`, `skipped`, `bytesFreed`). Read replicas and
+  in-memory datasets are never compacted. In the configuration file the options are
+  `auto-compact`, `auto-compact-share`, `auto-compact-bytes` and `auto-compact-window`.
 - **Request log**: `--log-requests` (on in the Docker image) writes one JSON line per request
   to standard output: time, method, path, dataset, status, milliseconds and a hash of the query
   text (not the text itself).
@@ -2564,7 +2580,12 @@ version.
   `tripletrail_commit_seconds_total` (until durable) and `tripletrail_slow_commits_total` (a
   second or more, each also logged), `tripletrail_checkpoints_total`,
   `tripletrail_checkpoint_seconds_total` and `tripletrail_last_checkpoint_seconds`, `tripletrail_runs`
-  (sorted runs not merged yet) and `tripletrail_merge_running`, and `tripletrail_file_check` (1 on
+  (sorted runs not merged yet) and `tripletrail_merge_running`, the dictionary's compactions
+  (#760): `tripletrail_compactions_total`, `tripletrail_compactions_given_up_total`,
+  `tripletrail_compactions_skipped_total` (for want of free disk),
+  `tripletrail_compaction_freed_bytes_total`, `tripletrail_compaction_seconds_total`,
+  `tripletrail_compaction_last_cutover_seconds` (how long writes waited at the last one) and
+  `tripletrail_dead_terms_ratio` (at the last count), and `tripletrail_file_check` (1 on
   the `state` label of the check of its files: `checking`, `verified`, `damaged` or
   `stopped`). The counts start when the server opens the store. For [read
   replicas](#read-replicas): `tripletrail_replica_following` (0 while copying a base or failing),
@@ -4827,7 +4848,7 @@ node already stored, give it an IRI, or load its triples in one file.
 | `riot` (`--output`, `--validate`, `--count`) | `tripletrail convert files... [--to FORMAT \| --output file] [--validate] [--count]` |
 | assembler file (`fuseki-server --config`) | `tripletrail serve --config tripletrail.yaml` ([configuration file](#configuration-file)), `TRIPLETRAIL_*` variables and the admin API |
 | `/$/datasets`, `/$/backup`, `/$/backups-list`, `/$/tasks`, `/$/stats`, `/$/server`, `/$/ping` | same paths and keys |
-| `POST /$/compact/{ds}` (TDB2 compaction) | the same path: a `Compact` task (`202`, `taskId`) that folds the write-ahead log now and then, for a dataset on disk, compacts its dictionary online (#760): the terms no quad uses any more are dropped while the dataset serves. The task's `message` says what it did (`dataset kg compacted: D of T terms dropped, checkpoint A instead of B`, `dataset kg has no dead terms`, or why it gave up: writes outran it, a bulk load came in between, reads still ran after 10 s). Queries go on while the compacted data is built and caught up. At the cutover, writes wait for it; queries and other requests to the dataset wait for it too, which takes at most 250 ms for the last running queries plus the time to apply the last writes and switch to the new checkpoint; a slow query is waited for without holding other queries back. `/$/ping`, `/$/ready`, `/$/metrics` and the web UI never wait. The spatial index, routing graphs and cached results are built again afterwards, so the first queries that use them are slower `deleteOld` has nothing to do (#831) |
+| `POST /$/compact/{ds}` (TDB2 compaction) | the same path: a `Compact` task (`202`, `taskId`) that folds the write-ahead log now and then, for a dataset on disk, compacts its dictionary online (#760): the terms no quad uses any more are dropped while the dataset serves. The task's `message` says what it did (`dataset kg compacted: D of T terms dropped, checkpoint A instead of B`, `dataset kg has no dead terms`, or why it gave up: writes outran it, a bulk load came in between, reads still ran after 10 s). Queries go on while the compacted data is built and caught up. At the cutover, writes wait for it; queries and other requests to the dataset wait for it too, which takes at most 250 ms for the last running queries plus the time to apply the last writes and switch to the new checkpoint; a slow query is waited for without holding other queries back. `/$/ping`, `/$/ready`, `/$/metrics` and the web UI never wait. The spatial index, routing graphs and cached results are built again afterwards, so the first queries that use them are slower The server also compacts a dataset by itself once enough of its terms are dead (`--auto-compact`, see [Operations](#operations)); one compaction runs at a time, so a request during another answers that it gave up. `deleteOld` has nothing to do (#831) |
 | `/$/validate/query`, `update`, `data`, `iri`, `langtag` | the same paths, GET or POST, parameters `query`, `update`, `data` (with `languageSyntax`, Turtle by default), `iri` (one or more) and `langtag`; JSON with `input`, `errors` (`parse-error`, `parse-error-line`, `parse-error-column`) and `warnings`, or for IRIs `iris` with each `iri`'s `error` list, and for a language tag `valid` (#831) |
 | RDF Patch service `POST /{ds}/patch` (`application/rdf-patch`) | the same path: `A` and `D` rows (triples or quads), `PA`/`PD` prefixes, `TX`/`TC`/`TA` (an aborted transaction's rows are left out) and `H` headers, applied as one SPARQL update with the update service's access checks, `200` as Fuseki answers; a `D` row with a blank node is refused (400), since an update can't name one (#831) |
 | `POST /$/sleep?interval=ms`, `GET /$/logs` | a `Sleep` task (10 minutes at most); a plain-text note on where the log goes (stderr, `--request-log`) (#831) |
