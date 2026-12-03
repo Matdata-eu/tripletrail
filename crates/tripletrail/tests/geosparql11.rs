@@ -385,3 +385,27 @@ fn dggs_cells() {
         None
     );
 }
+
+/// `geof:length` and the other measures with a unit answer on a projected CRS (#786), as
+/// `geof:metricLength` and `st:ST_Length` do.
+#[test]
+fn measures_with_a_unit_on_a_projected_crs() {
+    let e = Engine::new().unwrap();
+    let line = wkt(
+        "<http://www.opengis.net/def/crs/EPSG/0/25832> LINESTRING(597000 6643000, 597100 6643000, 597100 6643100)",
+    );
+    let uom = "<http://www.opengis.net/def/uom/OGC/1.0/";
+    let num = |expr: &str| -> f64 {
+        value(&e, expr)
+            .unwrap_or_else(|| panic!("{expr} is unbound"))
+            .parse()
+            .unwrap()
+    };
+    assert_eq!(num(&format!("geof:length({line}, {uom}metre>)")), 200.0);
+    assert_eq!(num(&format!("geof:length({line}, {uom}kilometre>)")), 0.2);
+    assert_eq!(num(&format!("geof:metricLength({line})")), 200.0);
+    assert_eq!(
+        value(&e, &format!("geof:length({line}, {uom}radian>)")),
+        None
+    );
+}
