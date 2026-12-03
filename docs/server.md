@@ -1752,6 +1752,8 @@ tripletrail serve --location /data --node-url http://b:7878 \
   the same on every member. `/$/replication/{name}` gives it under `failover` (`members`, and
   `membersHash`). A member that finds a member with another list refuses to start, or, when it
   finds it later, stops running for leader and says why in `failover.error`.
+- **Starting.** A member takes no writes to a `--follow` dataset (`503`) until it is in that
+  dataset's cluster: a write taken with no lease would be one the other members do not know of.
 - **The first leader.** A new cluster starts with the dataset on one member: `--dataset rail`
   beside its `--follow rail=…` (only under `--failover`). The others copy it once that member
   holds the lease. A leader takes no writes (`503`, and `/$/role` answers `503 lease-expired`)
@@ -1773,6 +1775,24 @@ tripletrail serve --location /data --node-url http://b:7878 \
   leader (reads only) until enough are back, rather than lose a write only an unreachable
   member holds. Example: with three members and `--sync-replicas 1`, a replica takes over when
   it reaches one other member.
+- **An old leader comes back as a follower (#781).** A member that serves the dataset without
+  the lease (an old leader, started again with the same command, or one that was cut off) and
+  finds another member holding it at a higher epoch takes no writes and follows that member,
+  the holder's URL first. The dataset is served read-only first, and its store then refuses
+  every write but the new leader's log (after a write still running has committed), so no
+  write lands past the position it follows from. It goes on from its own data: from the end of its log, on its own
+  timeline. When the holder was promoted from that very position (its `HISTORY` says so), it
+  reads the holder's log from there, without a new base. When it holds writes past the point
+  the holder was promoted from (taken, but held by no replica, so never acknowledged), it
+  copies a new base into a directory of its own (`NAME.r1`), and its old directory is deleted
+  a minute later: nothing of its timeline past the promotion is kept. Its `NAME.replica` file
+  under `--location` then says where it follows from, and a start with the same command line
+  follows the dataset rather than serving its `--dataset` (it logs `rejoined the cluster as a
+  follower earlier, so followed rather than served as a --dataset`). Its log says
+  `another member holds the lease at epoch 2, above this server's 1: rejoining as a follower
+  of …`, and `/$/replication/{name}` gives `role` `follower` and `failover.state`
+  `following`. A member serving its dataset from a directory outside `--location` (attached
+  through the admin API) cannot follow from its own data: it stays fenced and logs why.
 - **No acknowledged write lost.** `--failover` needs `--sync-replicas 1` or more, and a write
   never stops waiting for its replicas: one that fewer than `--sync-replicas` replicas hold
   within `--sync-timeout` answers `503` (it is on the leader's disk, but not acknowledged),
@@ -1786,9 +1806,8 @@ tripletrail serve --location /data --node-url http://b:7878 \
 TripleTrail reaches etcd without authentication or client certificates for now (`--failover`
 takes URLs only): keep etcd on a private network that only the members reach.
 
-Not yet: an old leader that comes back serves its dataset fenced (writes `503`) rather than
-following the new leader; start it with a fresh `--location` to make it a replica (#781). The
-Kubernetes `Lease` backend comes in 1.1 (#780).
+The guide's [high availability](guide/14-high-availability.md) chapter sets up a cluster of three
+with Docker Compose. The Kubernetes `Lease` backend comes in 1.1 (#780).
 
 ## Running it in production
 

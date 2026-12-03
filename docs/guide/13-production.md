@@ -217,8 +217,7 @@ leader comes back, the replica does not copy the writes it took, and its `/$/sta
 The old leader's own clients still reach it, so stop it all the same.
 
 To have the servers elect a new leader themselves, without a promotion by hand, run them with
-`--failover` and an etcd: see [automatic failover](../server.md#automatic-failover). This guide
-gets a chapter on it once an old leader can rejoin as a replica.
+`--failover` and an etcd: see [chapter 14](14-high-availability.md).
 
 Give the other replicas every server that may become the leader. A replica reads from the
 first that answers. When that one is down, or on another timeline, it moves to the server
@@ -1469,7 +1468,4 @@ protect a machine that is running and unlocked, so access control
 - Encryption at rest comes from the volume: the datasets, backups, write-ahead log archive,
   temporary files and query logs all on an encrypted disk, at almost no cost to queries.
 
-That is the end of the guide. For everything else, the [reference
-documentation](../../README.md#documentation) has every option, and the
-[benchmarks](https://github.com/Matdata-eu/tripletrail-bench) show how TripleTrail compares with PostGIS, QLever, Jena and
-others.
+Next: [high availability](14-high-availability.md), a cluster that elects its own leader.
