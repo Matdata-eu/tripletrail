@@ -561,6 +561,8 @@ pub(crate) struct State {
     #[cfg(feature = "replication")]
     pub(crate) failover:
         std::sync::Mutex<std::collections::BTreeMap<String, Arc<failover::election::Member>>>,
+    /// The rest of the large answers of MCP tools, for `result_rows` (#495).
+    pub(crate) mcp_pages: mcp::Pages,
 }
 
 impl State {
@@ -984,6 +986,7 @@ impl Server {
                 registry: RwLock::default(),
                 options,
                 tasks: Tasks::default(),
+                mcp_pages: mcp::Pages::default(),
                 starting: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),
                 stop_requested: AtomicBool::new(false),

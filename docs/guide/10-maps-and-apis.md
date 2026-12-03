@@ -1383,6 +1383,7 @@ curl -s http://localhost:7878/ds/mcp -H 'Content-Type: application/json' \
 "name":"shape"
 "name":"dataset_summary"
 "name":"example_queries"
+"name":"result_rows"
 "name":"list_datasets"
 ```
 
@@ -1426,8 +1427,9 @@ curl -s http://localhost:7878/ds/mcp -H 'Content-Type: application/json' -d '{
 
 The tools only read: an update is refused. They keep to what the caller may read, as a query
 does (the [graphs and rows](12-access-control.md) of their key or token), with the server's
-query timeout. An answer holds at most 1,000 rows, and says so when there were more. The
-endpoint is off unless you ask for it. See [MCP](../server.md#mcp).
+query timeout. An answer holds at most 1,000 rows. A larger SELECT answer ends with a handle,
+and `result_rows` reads the next rows with it, a page at a time, so the agent's context stays
+small. The endpoint is off unless you ask for it. See [MCP](../server.md#mcp).
 
 ## Make it yours: shapes
 

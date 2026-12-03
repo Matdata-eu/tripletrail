@@ -107,7 +107,8 @@ fn initialize(call: &Call<'_>, params: &Value) -> Value {
              SHACL shapes. 3. example_queries: queries that work on it, to start from. \
              4. sparql_query: your own query, with the prefixes and properties found above. \
              search finds resources by their labels and describe shows one resource. \
-             Answers hold at most {MAX_ROWS} rows: add a LIMIT, or aggregate.",
+             An answer holds at most {MAX_ROWS} rows; a larger SELECT answer ends with a \
+             handle that result_rows reads the next rows with.",
             name = call.entry.name
         ),
     })
@@ -186,6 +187,24 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true },
         },
         {
+            "name": "result_rows",
+            "description": "More rows of a large sparql_query answer: when an answer has more \
+                rows than it shows, it ends with a handle. Rows from offset (counted from the \
+                first row of the answer), at most limit, as SPARQL JSON results.",
+            "inputSchema": object(json!({
+                "handle": { "type": "string", "description": "The handle the answer gave" },
+                "offset": {
+                    "type": "integer", "minimum": 0,
+                    "description": "The first row to read, from 0",
+                },
+                "limit": {
+                    "type": "integer", "minimum": 1, "maximum": MAX_ROWS,
+                    "description": format!("The most rows to answer ({MAX_ROWS} by default)"),
+                },
+            }), &["handle", "offset"]),
+            "annotations": { "readOnlyHint": true },
+        },
+        {
             "name": "list_datasets",
             "description": "The datasets of this server the caller may read, with the URL of \
                 each one's MCP endpoint.",
@@ -246,6 +265,17 @@ fn tool_call(call: &Call<'_>, params: &Value) -> Result<Value, (i64, String)> {
         "list_datasets" => Ok(list_datasets(call).to_string()),
         "dataset_summary" => summary(call).map(|v| v.to_string()),
         "example_queries" => Ok(examples(call)),
+        "result_rows" => text("handle").and_then(|h| {
+            let offset = match args.get("offset") {
+                None | Some(Value::Null) => 0,
+                Some(v) => v
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or("offset is a number from 0")?,
+            };
+            let limit = count("limit", MAX_ROWS)?;
+            call.state.mcp_pages.read(&owner(call), &h, offset, limit)
+        }),
         _ => return Err((-32602, format!("Unknown tool {name}"))),
     };
     Ok(match outcome {
@@ -275,6 +305,7 @@ fn query(call: &Call<'_>, text: &str, max: usize) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     let mut cut = false;
+    let mut note = None;
     match results {
         QueryResults::Boolean(value) => {
             QueryResultsSerializer::from_format(QueryResultsFormat::Json)
@@ -284,17 +315,54 @@ fn query(call: &Call<'_>, text: &str, max: usize) -> Result<String, String> {
         QueryResults::Solutions(solutions) => {
             let variables = solutions.variables().to_vec();
             let mut writer = QueryResultsSerializer::from_format(QueryResultsFormat::Json)
-                .serialize_solutions_to_writer(&mut out, variables)
+                .serialize_solutions_to_writer(&mut out, variables.clone())
                 .map_err(|e| e.to_string())?;
-            for (i, row) in solutions.enumerate() {
-                if i == max {
-                    cut = true;
-                    break;
-                }
+            let mut solutions = solutions.into_iter();
+            for row in solutions.by_ref().take(max) {
                 let row = row.map_err(|e| e.to_string())?;
                 writer.serialize(&row).map_err(|e| e.to_string())?;
             }
             writer.finish().map_err(|e| e.to_string())?;
+            // The rows after the first `max`, kept for `result_rows`: as many as the server's
+            // `--max-rows` lets the caller read, up to [`KEPT_ROWS`] and [`KEPT_BYTES`].
+            let cap = call
+                .context
+                .limits
+                .max_rows
+                .map_or(KEPT_ROWS, |m| m.min(KEPT_ROWS));
+            let mut rest = Vec::new();
+            let mut bytes = 0;
+            let mut whole = true;
+            for row in solutions.by_ref() {
+                // A timeout or an error after the first rows: the rows read so far.
+                let Ok(row) = row else {
+                    whole = false;
+                    break;
+                };
+                if max + rest.len() >= cap || bytes >= KEPT_BYTES {
+                    whole = false;
+                    break;
+                }
+                let binding = binding_json(&row);
+                bytes += binding.to_string().len();
+                rest.push(binding);
+            }
+            if !rest.is_empty() {
+                let kept = max + rest.len();
+                let vars = variables.iter().map(|v| v.as_str().to_owned()).collect();
+                let handle =
+                    call.state
+                        .mcp_pages
+                        .keep(owner(call), vars, rest, bytes, whole, max)?;
+                note = Some(format!(
+                    "\n(The first {max} rows of {kept}{}: call result_rows with handle \"{handle}\" \
+                     and offset {max} for the next ones. The handle lasts {} minutes.)",
+                    if whole { "" } else { " kept, of more" },
+                    PAGE_TTL.as_secs() / 60,
+                ));
+            } else if !whole {
+                cut = true;
+            }
         }
         QueryResults::Graph(triples) => {
             let mut writer = RdfSerializer::from_format(RdfFormat::Turtle).for_writer(&mut out);
@@ -317,6 +385,7 @@ fn query(call: &Call<'_>, text: &str, max: usize) -> Result<String, String> {
             "\n(Only the first {max} rows: add a LIMIT, or narrow the query.)"
         ));
     }
+    text.extend(note);
     Ok(text)
 }
 
@@ -651,4 +720,167 @@ fn rows(call: &Call<'_>, text: &str) -> Result<Vec<Vec<Option<Term>>>, String> {
             Ok(row.values().to_vec())
         })
         .collect()
+}
+
+/// How long `result_rows` may read a kept answer.
+const PAGE_TTL: Duration = Duration::from_secs(10 * 60);
+/// The most rows of one answer, and the most bytes of its rows, kept for `result_rows`.
+const KEPT_ROWS: usize = 100_000;
+const KEPT_BYTES: usize = 16 << 20;
+/// The most bytes and answers kept for all callers: the oldest go first.
+const ALL_BYTES: usize = 64 << 20;
+const ALL_PAGES: usize = 64;
+
+/// The rest of the large answers of `sparql_query` (#495), each for its caller only: the
+/// rows after the first page, as SPARQL JSON bindings, read as they were when the query ran.
+#[derive(Default)]
+pub(crate) struct Pages(std::sync::Mutex<Vec<Page>>);
+
+struct Page {
+    handle: String,
+    /// The dataset and the caller: only they read it.
+    owner: String,
+    made: std::time::Instant,
+    vars: Vec<String>,
+    /// The rows from the answer's row `first` on.
+    first: usize,
+    rows: Vec<Value>,
+    bytes: usize,
+    /// Whether the rows are the answer's last ones.
+    whole: bool,
+}
+
+impl Pages {
+    /// Keeps the rows after the first `first` of an answer; their handle.
+    fn keep(
+        &self,
+        owner: String,
+        vars: Vec<String>,
+        rows: Vec<Value>,
+        bytes: usize,
+        whole: bool,
+        first: usize,
+    ) -> Result<String, String> {
+        let mut id = [0u8; 16];
+        getrandom::fill(&mut id).map_err(|e| e.to_string())?;
+        let handle: String = id.iter().map(|b| format!("{b:02x}")).collect();
+        let mut pages = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pages.retain(|p| p.made.elapsed() < PAGE_TTL);
+        while !pages.is_empty()
+            && (pages.len() >= ALL_PAGES
+                || pages.iter().map(|p| p.bytes).sum::<usize>() + bytes > ALL_BYTES)
+        {
+            pages.remove(0);
+        }
+        pages.push(Page {
+            handle: handle.clone(),
+            owner,
+            made: std::time::Instant::now(),
+            vars,
+            first,
+            rows,
+            bytes,
+            whole,
+        });
+        Ok(handle)
+    }
+
+    /// `result_rows`: rows `offset..offset + limit` of the answer `handle`, as SPARQL JSON
+    /// results, with a note when more follow.
+    fn read(
+        &self,
+        owner: &str,
+        handle: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<String, String> {
+        let pages = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let page = pages
+            .iter()
+            .find(|p| p.handle == handle && p.owner == owner && p.made.elapsed() < PAGE_TTL)
+            .ok_or_else(|| {
+                format!("No answer {handle}: it is over {} minutes old, or not yours. Run the query again.", PAGE_TTL.as_secs() / 60)
+            })?;
+        let end = page.first + page.rows.len();
+        if offset < page.first || offset > end {
+            return Err(format!(
+                "offset is from {} to {end}: the first {} rows were in the answer itself",
+                page.first, page.first
+            ));
+        }
+        let to = end.min(offset + limit);
+        let rows = &page.rows[offset - page.first..to - page.first];
+        let mut text = json!({
+            "head": { "vars": page.vars },
+            "results": { "bindings": rows },
+        })
+        .to_string();
+        if to < end {
+            text.push_str(&format!(
+                "\n(Rows {offset} to {} of {end}: offset {to} for the next ones.)",
+                to - 1
+            ));
+        } else if !page.whole {
+            text.push_str(&format!(
+                "\n(The last of the {end} rows kept: add a LIMIT or narrow the query for the others.)"
+            ));
+        }
+        Ok(text)
+    }
+}
+
+/// Who may read an answer kept for `result_rows`: the dataset and the caller's agent and
+/// groups, which give what it may read.
+fn owner(call: &Call<'_>) -> String {
+    let caller = call
+        .context
+        .caller
+        .as_ref()
+        .map(|c| format!("{:?} {:?}", c.agent, c.groups));
+    format!("{}\n{caller:?}", call.entry.name)
+}
+
+/// A row as a SPARQL JSON results binding.
+fn binding_json(row: &tripletrail::oxigraph::sparql::QuerySolution) -> Value {
+    let mut binding = serde_json::Map::new();
+    for (variable, term) in row.iter() {
+        binding.insert(variable.as_str().to_owned(), term_json(term));
+    }
+    Value::Object(binding)
+}
+
+fn term_json(term: &Term) -> Value {
+    match term {
+        Term::NamedNode(n) => json!({ "type": "uri", "value": n.as_str() }),
+        Term::BlankNode(b) => json!({ "type": "bnode", "value": b.as_str() }),
+        Term::Literal(l) => {
+            let mut value = json!({ "type": "literal", "value": l.value() });
+            if let Some(language) = l.language() {
+                value["xml:lang"] = json!(language);
+                if let Some(direction) = l.direction() {
+                    value["its:dir"] = json!(match direction {
+                        tripletrail::oxigraph::model::BaseDirection::Ltr => "ltr",
+                        tripletrail::oxigraph::model::BaseDirection::Rtl => "rtl",
+                    });
+                }
+            } else if l.datatype() != tripletrail::oxigraph::model::vocab::xsd::STRING {
+                value["datatype"] = json!(l.datatype().as_str());
+            }
+            value
+        }
+        Term::Triple(t) => json!({
+            "type": "triple",
+            "value": {
+                "subject": term_json(&t.subject.clone().into()),
+                "predicate": term_json(&t.predicate.clone().into()),
+                "object": term_json(&t.object),
+            },
+        }),
+    }
 }
