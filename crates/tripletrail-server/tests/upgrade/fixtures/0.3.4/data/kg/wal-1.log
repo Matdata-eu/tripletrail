@@ -1,0 +1,175 @@
++ <http://example.org/up/area> <http://www.opengis.net/ont/geosparql#hasGeometry> <http://example.org/up/areag> .
++ <http://example.org/up/note27> <http://example.org/up/seq> "27"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note44> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note44> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 44" .
+- <http://example.org/up/s19_3> <http://example.org/up/row> "3"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note45> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note13> <http://example.org/up/seq> "13"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note45> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 45" .
++ <http://example.org/up/note49> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note3> <http://example.org/up/seq> "3"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note12> <http://example.org/up/seq> "12"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note11> <http://example.org/up/seq> "11"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note12> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 12" .
++ <http://example.org/up/note24> <http://example.org/up/seq> "24"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note26> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 26" .
++ <http://example.org/up/note36> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 36" .
++ <http://example.org/up/note37> <http://example.org/up/seq> "37"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note36> <http://example.org/up/seq> "36"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note40> <http://example.org/up/seq> "40"^^<http://www.w3.org/2001/XMLSchema#integer> .
+- <http://example.org/up/s19_17> <http://example.org/up/row> "17"^^<http://www.w3.org/2001/XMLSchema#integer> .
+- <http://example.org/up/s19_19> <http://example.org/up/row> "19"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note36> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note49> <http://example.org/up/seq> "49"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note10> <http://example.org/up/seq> "10"^^<http://www.w3.org/2001/XMLSchema#integer> .
+- <http://example.org/up/s19_14> <http://example.org/up/row> "14"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note28> <http://example.org/up/seq> "28"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note39> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
+- <http://example.org/up/s19_18> <http://example.org/up/row> "18"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note48> <http://example.org/up/seq> "48"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note47> <http://example.org/up/seq> "47"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/area> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Area> .
++ <http://example.org/up/note26> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note34> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note33> <http://example.org/up/seq> "33"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note6> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 6" .
++ <http://example.org/up/note30> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 30" .
++ <http://example.org/up/note32> <http://example.org/up/seq> "32"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note9> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note18> <http://example.org/up/seq> "18"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note24> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note10> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 10" .
++ <http://example.org/up/note7> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 7" .
++ <http://example.org/up/note18> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 18" .
++ <http://example.org/up/note21> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
+- <http://example.org/up/s19_2> <http://example.org/up/row> "2"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note34> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 34" .
++ <http://example.org/up/note5> <http://example.org/up/seq> "5"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note38> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 38" .
+- <http://example.org/up/s19_5> <http://example.org/up/row> "5"^^<http://www.w3.org/2001/XMLSchema#integer> .
+- <http://example.org/up/s19_1> <http://example.org/up/row> "1"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note22> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 22" .
++ <http://example.org/up/note9> <http://example.org/up/seq> "9"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note5> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 5" .
++ <http://example.org/up/note14> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note2> <http://example.org/up/seq> "2"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note15> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note17> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note19> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 19" .
++ <http://example.org/up/note25> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 25" .
++ <http://example.org/up/note31> <http://example.org/up/seq> "31"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note35> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 35" .
++ <http://example.org/up/note41> <http://example.org/up/seq> "41"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note43> <http://example.org/up/seq> "43"^^<http://www.w3.org/2001/XMLSchema#integer> .
+- <http://example.org/up/s19_0> <http://example.org/up/row> "0"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note20> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
+- <http://example.org/up/s19_8> <http://example.org/up/row> "8"^^<http://www.w3.org/2001/XMLSchema#integer> .
+- <http://example.org/up/s19_11> <http://example.org/up/row> "11"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note14> <http://example.org/up/seq> "14"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note13> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 13" .
++ <http://example.org/up/note17> <http://example.org/up/seq> "17"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note45> <http://example.org/up/seq> "45"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note16> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note18> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note22> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note24> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 24" .
++ <http://example.org/up/note46> <http://example.org/up/seq> "46"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note20> <http://example.org/up/seq> "20"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note42> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note44> <http://example.org/up/seq> "44"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note21> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 21" .
++ <http://example.org/up/note26> <http://example.org/up/seq> "26"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note35> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note27> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 27" .
++ <http://example.org/up/note2> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 2" .
++ <http://example.org/up/note3> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 3" .
++ <http://example.org/up/note8> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note40> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 40" .
++ <http://example.org/up/note0> <http://example.org/up/seq> "0"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note41> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 41" .
++ <http://example.org/up/note46> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 46" .
++ <http://example.org/up/note32> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 32" .
++ <http://example.org/up/note11> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 11" .
+- <http://example.org/up/s19_4> <http://example.org/up/row> "4"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note28> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note30> <http://example.org/up/seq> "30"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note23> <http://example.org/up/seq> "23"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note25> <http://example.org/up/seq> "25"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note4> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 4" .
++ <http://example.org/up/note29> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 29" .
++ <http://example.org/up/note37> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 37" .
++ <http://example.org/up/note0> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 0" .
++ <http://example.org/up/note9> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 9" .
++ <http://example.org/up/note47> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
+- <http://example.org/up/s19_6> <http://example.org/up/row> "6"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note11> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note39> <http://example.org/up/seq> "39"^^<http://www.w3.org/2001/XMLSchema#integer> .
+- <http://example.org/up/s19_7> <http://example.org/up/row> "7"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note8> <http://example.org/up/seq> "8"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note29> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note37> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note28> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 28" .
++ <http://example.org/up/note33> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note48> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note34> <http://example.org/up/seq> "34"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note41> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note1> <http://example.org/up/seq> "1"^^<http://www.w3.org/2001/XMLSchema#integer> .
+- <http://example.org/up/s19_9> <http://example.org/up/row> "9"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note4> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note6> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
+- <http://example.org/up/s19_12> <http://example.org/up/row> "12"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note49> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 49" .
++ <http://example.org/up/note7> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note15> <http://example.org/up/seq> "15"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note2> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note5> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note19> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note38> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note8> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 8" .
++ <http://example.org/up/note43> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 43" .
++ <http://example.org/up/note47> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 47" .
++ <http://example.org/up/note33> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 33" .
+- <http://example.org/up/s19_10> <http://example.org/up/row> "10"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note4> <http://example.org/up/seq> "4"^^<http://www.w3.org/2001/XMLSchema#integer> .
+- <http://example.org/up/s19_15> <http://example.org/up/row> "15"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note16> <http://example.org/up/seq> "16"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note20> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 20" .
++ <http://example.org/up/note22> <http://example.org/up/seq> "22"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/area> <http://www.w3.org/2000/01/rdf-schema#label> "Service area" .
++ <http://example.org/up/note17> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 17" .
++ <http://example.org/up/note10> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note23> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note1> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note29> <http://example.org/up/seq> "29"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note39> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 39" .
++ <http://example.org/up/note16> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 16" .
++ <http://example.org/up/note42> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 42" .
++ <http://example.org/up/note38> <http://example.org/up/seq> "38"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note6> <http://example.org/up/seq> "6"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note31> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 31" .
++ <http://example.org/up/note0> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note21> <http://example.org/up/seq> "21"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note43> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note48> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 48" .
++ <http://example.org/up/note31> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
+- <http://example.org/up/s19_13> <http://example.org/up/row> "13"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note30> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note25> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
+- <http://example.org/up/s19_16> <http://example.org/up/row> "16"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note42> <http://example.org/up/seq> "42"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note1> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 1" .
++ <http://example.org/up/note12> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note14> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 14" .
++ <http://example.org/up/note35> <http://example.org/up/seq> "35"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note7> <http://example.org/up/seq> "7"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note27> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note3> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note32> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note40> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note13> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/note15> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 15" .
++ <http://example.org/up/note19> <http://example.org/up/seq> "19"^^<http://www.w3.org/2001/XMLSchema#integer> .
++ <http://example.org/up/note23> <http://www.w3.org/2000/01/rdf-schema#comment> "Maintenance note 23" .
++ <http://example.org/up/note46> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://example.org/up/Note> .
++ <http://example.org/up/areag> <http://www.opengis.net/ont/geosparql#asWKT> "POLYGON((4.2150 50.0950, 4.2135 50.1138, 4.2091 50.1321, 4.2019 50.1495, 4.1921 50.1655, 4.1799 50.1799, 4.1655 50.1921, 4.1495 50.2019, 4.1321 50.2091, 4.1138 50.2135, 4.0950 50.2150, 4.0762 50.2135, 4.0579 50.2091, 4.0405 50.2019, 4.0245 50.1921, 4.0101 50.1799, 3.9979 50.1655, 3.9881 50.1495, 3.9809 50.1321, 3.9765 50.1138, 3.9750 50.0950, 3.9765 50.0762, 3.9809 50.0579, 3.9881 50.0405, 3.9979 50.0245, 4.0101 50.0101, 4.0245 49.9979, 4.0405 49.9881, 4.0579 49.9809, 4.0762 49.9765, 4.0950 49.9750, 4.1138 49.9765, 4.1321 49.9809, 4.1495 49.9881, 4.1655 49.9979, 4.1799 50.0101, 4.1921 50.0245, 4.2019 50.0405, 4.2091 50.0579, 4.2135 50.0762, 4.2150 50.0950))"^^<http://www.opengis.net/ont/geosparql#wktLiteral> .
+C 1796259142861
