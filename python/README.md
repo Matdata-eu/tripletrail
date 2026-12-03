@@ -209,7 +209,7 @@ functions](../docs/validation-and-reasoning.md#user-defined-functions).
 
 ### rdflib
 
-Install with the `rdflib` extra (`pip install "./python[rdflib]"`, see [Install](#install)) and
+Install with the `rdflib` extra (`pip install "tripletrail[rdflib]"`, see [Install](#install)) and
 use the engine as an rdflib store (adapted from
 [oxrdflib](https://github.com/oxigraph/oxrdflib), which is not needed):
 
