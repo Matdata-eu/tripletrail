@@ -1366,6 +1366,12 @@ impl Store {
         index::set_memory_limit(bytes);
     }
 
+    /// The limit [`Store::set_memory_limit`] set, if any (`--memory-limit`): the server also
+    /// sizes the map's facet indexes from it (#809).
+    pub fn memory_limit() -> Option<usize> {
+        index::memory_limit()
+    }
+
     /// Sets, for the whole process, the number of quads from which a compaction writes runs
     /// rather than rewriting the permutations. For tests of runs on small stores.
     #[doc(hidden)]

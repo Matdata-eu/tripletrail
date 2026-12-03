@@ -218,6 +218,20 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   once and grew by gigabytes; now the others wait, each until its own timeout (a request
   that runs out of time is counted without the index, a background build waits up to its
   ten minutes). The builds' queries are under `--query-memory`, as before.
+  The facet indexes of a dataset, with the build running, hold at most a quarter of its
+  `maxMemory` or of `--memory-limit`, the lower (#809, #796); with neither, as much as they
+  need. A build counts what it holds as it reads (each feature's IRI and values, each
+  geometry and its WKT, roughly) and stops once the indexes kept and it would pass that,
+  with the log line `{ds}: The facet index of C needs more than N MB the map's facet indexes
+  have left (…)`; the warm-up's line lists it under `facets that failed`. That collection is
+  then counted and drawn with queries, as one the warm-up had no time for, and its index is
+  not tried again until the budget grows. The estimate leaves out the queries' own working
+  memory, so the process's heap can pass it for the time of a build. On OSM Europe (1B
+  triples, `--memory-limit 32G`, a 64 GB machine) the indexes of the buildings, roads and
+  land use held about 40 GB of heap, which took the page cache the store's files need, and the
+  short queries became 2 to 5 times slower (#809); on 11.7M triples of OSM Norway (2.3M
+  features), the warm-up's peak heap is 5.5 GB without a limit and 1.5 GB with
+  `--memory-limit 2G`, where the land use's index (3.7 GB counted) is left out.
   A collection whose facets or boxes run out of time, or whose geometries are in another
   CRS, keeps being counted with queries. After a load, an update or a change of the shapes, it makes the map again
   once the dataset has kept still for 30 s (#258), and logs `{ds}: after a change, map ready:
@@ -345,7 +359,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   files, so a dataset larger than memory can be loaded. Without it everything is sorted in
   memory. A load needs about 650 MB on top of the limit (the blocks of text in flight, the
   allocator's caches): size a machine or a cgroup at the limit plus 1 GB (#241, see
-  [store.md](store.md#what---memory-limit-bounds-during-a-load-241)).
+  [store.md](store.md#what---memory-limit-bounds-during-a-load-241)). `serve` also keeps the
+  map's facet indexes of each dataset within a quarter of it (#809, see the map's warm-up
+  above).
 - `tripletrail load` writes a progress line to standard error every minute while a file loads
   (#232): the store's step (`reading`, `sorting`, `writing`, `entailing`), the triples read so
   far, and how much of the file has been read. `Store::load_progress()` gives the same step
@@ -2742,7 +2758,9 @@ version.
     dataset over its memory quota first drops the map's caches of it (#583), which the map
     makes again on request, in this order until it is under: the kept tiles, facet counts
     and labels, the kept feature lists, the facet indexes of callers who see some graphs or
-    rows, then the facet index of the full view. Only then go the indexes and caches
+    rows, then the facet index of the full view. The facet indexes never hold more than a
+    quarter of `maxMemory` (#796): a collection whose index would pass it is counted and drawn
+    with queries. Only then go the indexes and caches
     queries built (#18), largest first: the full-text, spatial, vector and range indexes
     and the result cache, with their views for callers who see some graphs. The next query
     or map request that needs one builds it again, slower that once. The OGC API's
