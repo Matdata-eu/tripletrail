@@ -45,6 +45,20 @@ from both), `sh:targetSubjectsOf` and `sh:targetObjectsOf` the data's triples, S
 the nodes the data has triples about, and `sh:targetNode` stays as written. In Rust,
 `Engine::validate_report_with` and `Engine::validate_counted_with` take the lookup graphs;
 lookups need a named data graph when the default graph is the union of the graphs.
+
+On the tripletrail store, validation reads the data by term ids (#711): focus nodes, paths,
+`sh:class` (with its subclasses), `sh:hasValue`, `sh:in`, `sh:nodeKind`, `sh:minCount` and
+`sh:maxCount`, `sh:equals`, `sh:disjoint`, `sh:closed`, `sh:node`, `sh:property`, `sh:not`,
+`sh:and`, `sh:or`, `sh:xone` and qualified shapes compare ids, and `sh:datatype` does for
+IRIs, blank nodes, strings and the numbers and booleans stored in their id. A value is decoded
+only for the constraints that read its text or value (ranges, lengths, patterns, languages,
+other datatypes, SPARQL) and for the results of a failing focus node. Ids are the same term
+when equal, so the report is the same as read by terms. The ERA's RINF shapes without their
+SPARQL constraints on the RINF data of Norway (1.7 million triples with the ERA vocabulary
+and code lists, 408 shapes, 3 million focus node checks) validate in 1.3 s instead of 3.0 s
+(the median of five runs, the same report); with their SPARQL constraints, which run as
+queries, in 10.4 s instead of 11.8 s.
+Data read with Oxigraph's store, or with rules' inferred triples, is read by terms as before.
 From Python, `Engine.validate(shapes_graph, *, data_graph=None, report_graph=None)` returns a
 report with `conforms`, `results` (dicts, ready for `pandas.DataFrame`) and `serialize()`.
 
