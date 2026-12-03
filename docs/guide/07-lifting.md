@@ -60,7 +60,7 @@ grep Kortrijk new-stations.nt
 
 <!-- test: output contains -->
 ```text
-1 queries, 18 triples
+1 query, 18 triples
 <https://example.org/rail#KOR> <http://www.w3.org/2000/01/rdf-schema#label> "Kortrijk" .
 ```
 
@@ -253,7 +253,7 @@ grep -c serves lifted.nt
 
 <!-- test: output contains -->
 ```text
-2 queries, 28 triples
+1 query and 1 mapping, 28 triples
 6
 ```
 

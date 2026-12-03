@@ -3998,7 +3998,10 @@ fn run() -> Result<()> {
             if as_sparql {
                 let n = lift::as_sparql(&queries, output.as_deref(), output_dir.as_deref())?;
                 if output.is_some() || output_dir.is_some() {
-                    eprintln!("{n} mappings written as SPARQL");
+                    eprintln!(
+                        "{} written as SPARQL",
+                        lift::counted(n, "mapping", "mappings")
+                    );
                 }
                 return Ok(());
             }
