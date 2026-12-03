@@ -636,7 +636,8 @@ pub(crate) fn store_rollback(location: &Path, dataset: &str, force: bool) -> Res
 
 /// `tripletrail disk-usage` (#152): what a dataset on disk takes, by kind of file (numbered
 /// pieces and runs counted under their kind, as `dict.bin`) and, read from every key, what
-/// the dictionary's keys take by kind of term. Text, or JSON with `json`.
+/// the dictionary's keys take by kind of term, and its dead terms, which no quad uses any more
+/// (#758). Text, or JSON with `json`.
 pub(crate) fn disk_usage(location: &Path, dataset: &str, json: bool) -> Result<()> {
     let dir = location.join(dataset);
     if !dir.is_dir() {
@@ -677,6 +678,10 @@ pub(crate) fn disk_usage(location: &Path, dataset: &str, json: bool) -> Result<(
         Err(e) => return Err(e.into()),
     };
     let usage = store.dictionary_usage();
+    // Terms no quad uses any more: the dictionary only grows (#758).
+    let dead = store
+        .dead_terms(&|| false)
+        .ok_or("reading the dead terms was stopped")?;
     // Keys written since the last checkpoint are in the log, not yet in dict.bin.
     let in_log = files
         .iter()
@@ -694,6 +699,12 @@ pub(crate) fn disk_usage(location: &Path, dataset: &str, json: bool) -> Result<(
                 "prefixBytes": u.prefix_bytes,
                 "namespaceBytes": u.namespace_bytes,
             })).collect::<Vec<_>>(),
+            "deadTerms": {
+                "terms": dead.terms,
+                "dead": dead.dead,
+                "keyBytes": dead.key_bytes,
+                "geometryBytes": dead.geometry_bytes,
+            },
         });
         println!("{}", serde_json::to_string_pretty(&out)?);
         return Ok(());
@@ -737,6 +748,14 @@ pub(crate) fn disk_usage(location: &Path, dataset: &str, json: bool) -> Result<(
             size(u.namespace_bytes)
         );
     }
+    println!(
+        "dead terms (no quad uses them; the dictionary only grows): {} of {} ({:.1}%), keys {}, geometries {}",
+        dead.dead,
+        dead.terms,
+        share(dead.dead, dead.terms),
+        size(dead.key_bytes),
+        size(dead.geometry_bytes)
+    );
     Ok(())
 }
 
