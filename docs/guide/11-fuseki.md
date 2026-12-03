@@ -635,7 +635,10 @@ settings, is listed at its end. The data itself moves with `tdb2.tdbdump` and `t
 ### Compaction and syntax checks
 
 Scripts that compact a TDB2 database from cron keep working: `POST /$/compact/kg` answers
-with a task, as Fuseki does. TripleTrail folds its log by itself, and the task folds it now. The
+with a task, as Fuseki does. TripleTrail folds its log by itself, and the task folds it now.
+For a dataset on disk, it then drops the terms that deletes left in the dictionary, while the
+dataset goes on answering. Unlike `tdb2.tdbcompact`, you don't need to stop the server. The
+task's `message` in `/$/tasks` says how many terms it dropped. The
 syntax checks the Fuseki UI calls are there too, under `/$/validate/` (`query`, `update`,
 `data`, `iri` and `langtag`):
 

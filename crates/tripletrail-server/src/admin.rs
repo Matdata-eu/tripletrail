@@ -2039,17 +2039,29 @@ fn backup(state: &State, name: &str, params: &Params) -> Result<Reply, HttpError
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-/// `POST /$/compact/{name}` (#831), Fuseki's TDB2 compaction: TripleTrail folds its write-ahead
-/// log by itself, and this folds it now, in a task, so that scripts written for Fuseki keep
-/// working. Fuseki's `deleteOld` has nothing to do: a fold leaves no old generation behind.
+/// `POST /$/compact/{name}` (#831, #760), Fuseki's TDB2 compaction, in a task: the
+/// write-ahead log is folded now, and a dataset on disk then has its dictionary compacted
+/// online (`Engine::compact`): the terms no quad uses any more are dropped while it serves.
+/// The task's message says what it did. Fuseki's `deleteOld` has nothing to do: neither
+/// leaves an old generation behind.
 fn compact(state: &State, name: &str) -> Result<Reply, HttpError> {
     let entry = resolve(state, name)?;
     let task = state.tasks.start("Compact", &entry.name);
     let worker = Arc::clone(&task);
     thread::spawn(move || {
+        let mut message = None;
         let done: Result<u64, BoxError> = (|| {
             if let Dataset::TripleTrail(store) = entry.engine.store() {
                 store.checkpoint_if_changed()?;
+                if store.is_persistent() && !store.is_read_only() {
+                    message = Some(compact_message(
+                        &entry.name,
+                        entry.engine.compact(
+                            &tripletrail::store::OnlineCompaction::default(),
+                            &mut |line| eprintln!("compact {}: {line}", entry.name),
+                        )?,
+                    ));
+                }
             }
             Ok(entry.engine.store().len()? as u64)
         })();
@@ -2058,6 +2070,7 @@ fn compact(state: &State, name: &str) -> Result<Reply, HttpError> {
             Ok(n) => {
                 s.quads = n;
                 s.success = Some(true);
+                s.message = message;
             }
             Err(e) => {
                 s.success = Some(false);
@@ -2070,6 +2083,22 @@ fn compact(state: &State, name: &str) -> Result<Reply, HttpError> {
         202,
         &json!({"taskId": task.id.to_string(), "requestId": task.id}),
     ))
+}
+
+/// What an online compaction of dataset `name` did, in a line.
+pub(crate) fn compact_message(name: &str, outcome: tripletrail::store::OnlineOutcome) -> String {
+    use tripletrail::store::OnlineOutcome;
+    match outcome {
+        OnlineOutcome::Compacted(c) => format!(
+            "dataset {name} compacted: {} of {} terms dropped, checkpoint {} instead of {}",
+            c.dropped(),
+            c.terms_before,
+            tripletrail::store::bytes_text(c.bytes_after),
+            tripletrail::store::bytes_text(c.bytes_before),
+        ),
+        OnlineOutcome::NothingToDo(_) => format!("dataset {name} has no dead terms"),
+        OnlineOutcome::GaveUp(why) => format!("compaction of dataset {name} gave up: {why}"),
+    }
 }
 
 /// What `tripletrail store info --json` and `GET /$/datasets/{name}/upgrade` answer (#516).

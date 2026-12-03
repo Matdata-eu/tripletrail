@@ -1672,6 +1672,20 @@ pub(crate) fn problem_reply(status: u16, detail: &str) -> Reply {
     )
 }
 
+/// The read of the dataset a request names (its first path segment, or the only dataset),
+/// that an online compaction waits for (see [`tripletrail::store::Store::reading`]).
+fn request_reading(state: &State, url: &str) -> Option<tripletrail::store::Reading> {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let first = path.trim_start_matches('/').split('/').next().unwrap_or("");
+    let registry = state.registry.read_unpoisoned();
+    let entry = registry.resolve(first).or_else(|| registry.single())?;
+    drop(registry);
+    match entry.engine.store() {
+        tripletrail::store::Dataset::TripleTrail(store) => Some(store.reading()),
+        tripletrail::store::Dataset::Oxigraph(_) => None,
+    }
+}
+
 fn handle(state: &Arc<State>, mut request: Request) {
     // With TLS, the HTTP server listens on loopback for the relay only. A connection the relay
     // has not registered (opened from this machine directly, or one whose client is no longer
@@ -1708,6 +1722,9 @@ fn handle(state: &Arc<State>, mut request: Request) {
     }
     // OGC API and REST errors are JSON for the clients of those APIs (#659).
     let problem_json = answers_problems(request.url());
+    // Held until the answer is written: a compaction does not replace the data of the
+    // dataset this request reads while it reads ids of it (#760).
+    let _reading = request_reading(state, request.url());
     // A panic while answering (a bug, e.g. in a geometry function) becomes a 500 for this
     // request instead of taking the worker thread down with it.
     let mut answer = || {

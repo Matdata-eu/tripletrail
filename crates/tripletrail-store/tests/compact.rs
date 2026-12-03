@@ -595,3 +595,150 @@ fn an_online_compaction_gives_up_while_reads_run() {
     );
     assert_eq!(answers(&store), expected);
 }
+
+#[test]
+#[ignore = "run by a_kill_during_an_online_compaction_loses_no_write as a child process"]
+fn compact_online_child() {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let Ok(dir) = std::env::var("TRIPLETRAIL_COMPACT_DIR") else {
+        return;
+    };
+    let store = Store::open(&dir).unwrap();
+    let out = std::sync::Mutex::new(std::io::stdout());
+    let say = |line: &str| {
+        let mut out = out.lock().unwrap();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    };
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut k = 0;
+            while !done.load(Ordering::SeqCst) {
+                store
+                    .transaction(|txn| {
+                        txn.insert(quad(200_000 + k, 0).as_ref());
+                        Ok::<_, StoreError>(())
+                    })
+                    .unwrap();
+                say(&format!("committed {k}"));
+                k += 1;
+            }
+        });
+        let outcome = store
+            .compact_online(
+                &tripletrail_store::OnlineCompaction::default(),
+                &mut |line| say(line),
+                &mut || {},
+            )
+            .unwrap();
+        say(&format!("outcome {outcome:?}"));
+        done.store(true, Ordering::SeqCst);
+    });
+    say("done");
+}
+
+/// An online compaction killed (SIGKILL) in each of its steps, with writes going on, leaves a
+/// store that opens with every write that was committed and nothing of the compaction's
+/// scratch directory; a later compaction finishes.
+#[cfg(unix)]
+#[test]
+fn a_kill_during_an_online_compaction_loses_no_write() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let template = tripletrail_testdir::tempdir("compact-online-kill-template");
+    churned(&template, 60_000, 10);
+    let base = answers(&Store::open(&template).unwrap());
+    let steps = ["reading", "keeping", "writing the compacted", "replacing"];
+    let mut rng = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut killed = 0;
+    for round in 0..8 {
+        let dir = tripletrail_testdir::tempdir(&format!("compact-online-kill-{round}"));
+        copy_dir(&template, &dir);
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "compact_online_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("TRIPLETRAIL_COMPACT_DIR", &dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let step = steps[round % steps.len()];
+        let mut committed = None;
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut started = false;
+        for line in lines.by_ref().map_while(Result::ok) {
+            if let Some(k) = line
+                .rsplit("committed ")
+                .next()
+                .filter(|_| line.contains("committed "))
+            {
+                committed = k.trim().parse::<usize>().ok().or(committed);
+            }
+            if line.contains(step) {
+                started = true;
+                break;
+            }
+        }
+        assert!(started, "round {round}: the child did not reach {step}");
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        std::thread::sleep(std::time::Duration::from_millis(rng % 30));
+        let _ = child.kill();
+        child.wait().unwrap();
+        let mut finished = false;
+        for line in lines.map_while(Result::ok) {
+            if let Some(k) = line
+                .rsplit("committed ")
+                .next()
+                .filter(|_| line.contains("committed "))
+            {
+                committed = k.trim().parse::<usize>().ok().or(committed);
+            }
+            finished |= line.ends_with("done");
+        }
+        if !finished {
+            killed += 1;
+        }
+        let store = Store::open(&dir).unwrap();
+        let now = answers(&store);
+        assert!(now.is_superset(&base), "round {round}");
+        if let Some(k) = committed {
+            for j in 0..=k {
+                assert!(
+                    store.contains(quad(200_000 + j, 0).as_ref()),
+                    "round {round}: committed write {j} of {k} lost"
+                );
+            }
+        }
+        drop(store);
+        assert!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with("compact-")),
+            "round {round}"
+        );
+        let store = Store::open(&dir).unwrap();
+        let outcome = store
+            .compact_online(
+                &tripletrail_store::OnlineCompaction::default(),
+                &mut |_| {},
+                &mut || {},
+            )
+            .unwrap();
+        assert!(
+            !matches!(outcome, tripletrail_store::OnlineOutcome::GaveUp(_)),
+            "{outcome:?}"
+        );
+        assert_eq!(answers(&store), now, "round {round}");
+    }
+    assert!(killed > 0, "every compaction finished before its kill");
+}
