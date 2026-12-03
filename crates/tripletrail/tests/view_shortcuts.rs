@@ -321,3 +321,40 @@ fn a_repeated_variable_keeps_its_own_count_through_a_row_filter() {
         }
     }
 }
+
+/// A pattern the row filter hides nothing of is read without testing each quad (enterprise
+/// #144), learned per store version: once a write gives it a quad the filter hides, that quad
+/// stays hidden.
+#[test]
+fn a_pattern_without_hidden_quads_follows_writes_that_add_some() {
+    let e = engine();
+    e.set_union_default_graph(true);
+    let options = QueryOptions {
+        rows: Some(hiding(&e)),
+        ..Default::default()
+    };
+    let cheap = "SELECT ?s WHERE { ?s ex:price ?p FILTER(?p < 1) } ORDER BY ?s";
+    let all = QueryOptions::default();
+    // Offers with a price of 0: none of them hidden (the filter hides vendors).
+    let before = rows(&e, cheap, options.clone());
+    assert_eq!(before, rows(&e, cheap, all.clone()));
+    assert_eq!(rows(&e, cheap, options.clone()), before, "asked again");
+    // Vendor 0 is hidden; vendor 2 is not.
+    e.update(&format!(
+        "PREFIX ex: <{EX}> INSERT DATA {{ GRAPH ex:graph1 {{ ex:vendor0 ex:price -1 . \
+         ex:vendor2 ex:price -1 }} }}"
+    ))
+    .unwrap();
+    let after = rows(&e, cheap, options.clone());
+    let seen = |r: &[String], who: &str| r.iter().any(|row| row.contains(&format!("{EX}{who}>")));
+    assert!(
+        !seen(&after, "vendor0"),
+        "the hidden vendor's price: {after:?}"
+    );
+    assert!(
+        seen(&after, "vendor2"),
+        "the shown vendor's price: {after:?}"
+    );
+    assert!(seen(&rows(&e, cheap, all), "vendor0"));
+    assert_eq!(after.len(), before.len() + 1);
+}
