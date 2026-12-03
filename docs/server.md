@@ -2638,8 +2638,13 @@ version.
   memory of one query's intermediate rows. Joins on term ids that would pass it are
   evaluated row by row instead: slower, but in little memory and cancelled at the timeout.
   A side of a spatial join on term ids is the exception: it is joined in parts of its
-  features instead (#340), as the join keeps its rows and boxes anyway and row by row it
-  would run far past the timeout.
+  features instead (#340), as row by row it would run far past the timeout. Such a join
+  holds the rows and boxes of the side estimated smaller, which must fit in half of the
+  limit, reads the other side in parts of a quarter of it, sweeps each part against the
+  first, and keeps the pairs' rows: when the three would pass the limit, the query fails
+  with 503 like a hash join (#811). Beyond the limit it holds, while it reads a part, the
+  values of the part's key (8 bytes each), and the geometries of the candidates it tests,
+  parsed (#811).
   A hash join of the evaluator whose held rows would pass it fails the query with 503
   ("needs more memory than its limit"), and so do the rows `ORDER BY` sorts, the rows
   `DISTINCT` has seen, the groups of `GROUP BY` in the evaluator and the nodes a property
