@@ -539,9 +539,14 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
 - **Compaction.** `Store::compact(dir)` (`tripletrail store compact`, #759, decision record 0013)
   rewrites a closed store with only the terms its quads still use. Each live term gets as its new
   ordinal its **rank**: the number of live terms up to and including it. The rank is read from a
-  bit per term and a count every 512 terms, so no map of every term is built. The keys keep
-  their order and are copied, skipping the dead ones, as one dictionary piece with its index. The
-  saved geometries are read by their old ordinals and copied. The quads are renumbered and every
+  bit per term and a count every 512 terms, so no map of every term is built, and the old
+  ordinal of a new one is found from them again by a search. The keys keep their order and are
+  streamed, skipping the dead ones, to a file in `runs/` that is mapped, not to the heap; the
+  checkpoint writes them from there as one dictionary piece with its index. So besides the sort
+  of the quads (bounded by the memory limit) the heap holds a bit per term. The saved
+  geometries are read by their old ordinals and copied. A store whose files are of an older
+  version is refused: the new checkpoint is in this build's formats, so compacting it would
+  upgrade it with no restore point; `Store::upgrade` (`store upgrade`) first keeps one. The quads are renumbered and every
   permutation is sorted again by the bulk load's sorter, under the memory limit, because an
   id's kind is in its low bits and a smaller payload can change the order of two ids. The result
   is the next checkpoint, in the current format, written next to the current one; `CURRENT`

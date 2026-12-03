@@ -90,6 +90,29 @@ impl Ranks {
         n + u64::from((self.bits[word] & mask).count_ones())
     }
 
+    /// The live ordinal whose new ordinal is `n` (1 for the first live one): the inverse of
+    /// [`Ranks::rank`], found by a binary search over the blocks and a scan of one.
+    fn select(&self, n: u64) -> usize {
+        let n = n as u32;
+        // The last block with fewer live ordinals before it than `n`.
+        let block = self.before.partition_point(|&b| b < n) - 1;
+        let mut left = n - self.before[block];
+        let mut word = block * BLOCK_WORDS;
+        loop {
+            let ones = self.bits[word].count_ones();
+            if left <= ones {
+                break;
+            }
+            left -= ones;
+            word += 1;
+        }
+        let mut w = self.bits[word];
+        for _ in 1..left {
+            w &= w - 1;
+        }
+        word * 64 + w.trailing_zeros() as usize
+    }
+
     /// `id` renumbered: a dictionary id by the rank of its ordinal, any other as it is.
     fn id(&self, id: u64) -> u64 {
         let t = TermId(id);
@@ -118,8 +141,9 @@ impl Store {
     /// Rewrites the closed store in `dir` with only the terms its quads still use (#759): the
     /// next checkpoint holds the live terms, renumbered, and the space of the dead ones is
     /// given back. The store's answers are the same. Refused while another process has the
-    /// store open, and while an upgrade waits for `store rollback` or `store finish-upgrade`.
-    /// A store without dead terms is left as it is.
+    /// store open, while an upgrade waits for `store rollback` or `store upgrade --finish`,
+    /// and for a store whose files are of an older version (`store upgrade` first). The keys
+    /// kept are written to a file as they are read, not held on the heap. A store without dead terms is left as it is.
     pub fn compact(
         dir: impl AsRef<Path>,
         progress: &mut dyn FnMut(&str),
@@ -132,6 +156,14 @@ impl Store {
             )));
         }
         restore::check_no_rollback(dir)?;
+        // Its checkpoint is written in the formats of this build: an older store would be
+        // upgraded with no restore point, which `store upgrade` keeps.
+        if !Store::store_info(dir)?.up_to_date() {
+            return Err(StoreError::Unsupported(format!(
+                "{} is not up to date with this TripleTrail: run tripletrail store upgrade first (it keeps a restore point), then store compact",
+                dir.display()
+            )));
+        }
         let store = Store::open(dir)?;
         store.compact_closed(progress)
     }
@@ -183,28 +215,27 @@ impl Store {
             }
         }
         let ranks = Ranks::new(bits);
-        let live: Vec<u32> = (1..=terms)
-            .filter(|&o| ranks.is_live(o))
-            .map(|o| o as u32)
-            .collect();
+        let live = if terms == 0 { 0 } else { ranks.rank(terms) };
         let mut report = Compacted {
             terms_before: terms as u64,
-            terms_after: live.len() as u64,
+            terms_after: live,
             quads: count,
             bytes_before,
             bytes_after: bytes_before,
         };
-        if live.len() == terms {
+        if live == terms as u64 {
             progress("no dead terms: the store is left as it is");
             drop(dict);
             writer.take();
             return Ok(report);
         }
         progress(&format!(
-            "keeping {} of {terms} terms, renumbering {count} quads",
-            live.len()
+            "keeping {live} of {terms} terms, renumbering {count} quads"
         ));
-        let kept: Dictionary = dict.keep(&live);
+        let kept: Dictionary = dict.keep(
+            (1..=terms).filter(|&o| ranks.is_live(o)).map(|o| o as u32),
+            &disk.spill,
+        )?;
         let mut sorter = Sorter::new(Some(Arc::clone(&disk.spill)));
         for q in quads.iter() {
             let k: Key = q.map(|id| ranks.id(id));
@@ -217,8 +248,9 @@ impl Store {
         progress("writing the new checkpoint");
         {
             // The geometries of the kept terms, read by their old ordinals.
-            let encode =
-                |o: u32, out: &mut Vec<u8>| inner.encode_geometry(&dict, live[o as usize - 1], out);
+            let encode = |o: u32, out: &mut Vec<u8>| {
+                inner.encode_geometry(&dict, ranks.select(u64::from(o)) as u32, out)
+            };
             disk.checkpoint(&kept, &index, &encode, self.render_wkt(), true)?;
         }
         let (new_dir, _) = persist::generation_paths(disk.dir(), disk.generation());
@@ -250,6 +282,7 @@ mod tests {
         for (i, &o) in live.iter().enumerate() {
             assert!(ranks.is_live(o));
             assert_eq!(ranks.rank(o), i as u64 + 1, "{o}");
+            assert_eq!(ranks.select(i as u64 + 1), o, "{o}");
         }
         assert!(!ranks.is_live(3));
     }

@@ -3241,6 +3241,50 @@ impl Spill {
         ))
     }
 
+    /// [`Spill::map_keys`] of keys given one at a time (#759): the keys and their ends go to
+    /// two files as they come, so neither is held on the heap.
+    pub(crate) fn map_keys_from<'k>(
+        &self,
+        keys: impl Iterator<Item = &'k [u8]>,
+    ) -> io::Result<(Buf<u8>, Buf<u64>)> {
+        let (n, keys_path, keys_file) = loop {
+            let n = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = self.dir.join(format!("{n}.keys"));
+            match File::options().write(true).create_new(true).open(&path) {
+                Ok(f) => break (n, path, f),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        };
+        let ends_path = self.dir.join(format!("{n}.ends"));
+        let ends_file = File::options()
+            .write(true)
+            .create_new(true)
+            .open(&ends_path)?;
+        let (mut kw, mut ew) = (BufWriter::new(keys_file), BufWriter::new(ends_file));
+        let (mut at, mut count) = (0u64, 1usize);
+        ew.write_all(&0u64.to_le_bytes())?;
+        for key in keys {
+            kw.write_all(key)?;
+            at += key.len() as u64;
+            ew.write_all(&at.to_le_bytes())?;
+            count += 1;
+        }
+        // An empty file cannot be mapped everywhere: a byte past the keys.
+        kw.write_all(&[0])?;
+        kw.into_inner().map_err(io::IntoInnerError::into_error)?;
+        ew.into_inner().map_err(io::IntoInnerError::into_error)?;
+        let keys_map = Mapped::open(keys_path.clone()).map_err(io::Error::other)?;
+        let ends_map = Mapped::open(ends_path.clone()).map_err(io::Error::other)?;
+        let _ = fs::remove_file(&keys_path);
+        let _ = fs::remove_file(&ends_path);
+        let bad = || io::Error::other("dictionary keys written short");
+        Ok((
+            Buf::mapped(&keys_map.map, 0, at as usize).ok_or_else(bad)?,
+            Buf::mapped(&ends_map.map, 0, count).ok_or_else(bad)?,
+        ))
+    }
+
     /// A new segment file.
     pub(crate) fn writer(&self) -> io::Result<RunWriter> {
         // A new name: a merge still running for an earlier opening of the store may hold

@@ -856,8 +856,10 @@ enum StoreCommand {
     /// Rewrites a dataset on disk with only the terms its quads still use (#759), offline,
     /// giving back the space of the terms deletes left behind. The next checkpoint holds the
     /// live terms and every index sorted again; the answers are the same. A crash leaves the
-    /// dataset as it was. Needs room for one more checkpoint of the live data; a dataset a
-    /// server has open is refused.
+    /// dataset as it was. Needs room for one more checkpoint of the live data and, besides
+    /// the sort, a bit per term of memory (the kept keys are streamed to disk). A dataset a
+    /// server has open is refused, and so is one whose files an older release wrote (run
+    /// `store upgrade` first, which keeps a restore point).
     Compact {
         /// Directory of the on-disk datasets.
         #[arg(long)]

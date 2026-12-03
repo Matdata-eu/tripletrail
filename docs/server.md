@@ -4722,8 +4722,12 @@ node already stored, give it an IRI, or load its triples in one file.
   the same. A crash leaves the dataset as it was, and running the command again starts over.
   It needs room for one more checkpoint of the live data, prints `compact:` lines on standard
   error as it goes and a line with the terms dropped and the checkpoint's size before and after,
-  and leaves a dataset without dead terms as it is. A dataset a server has open is refused
-  (stop the server, or run it on a copy of the folder). See [compaction](store.md).
+  and leaves a dataset without dead terms as it is. Besides the sort, it holds a bit per term
+  on the heap: the kept keys are written to a file as they are read, not held in memory. A
+  dataset a server has open is refused (stop the server, or run it on a copy of the folder), and
+  so is one whose files an older release wrote, which compaction would upgrade with no way
+  back: run `tripletrail store upgrade` first, which keeps a restore point (`store info` says
+  whether a dataset is up to date). See [compaction](store.md).
 - `tripletrail disk-usage --location DIR [--dataset ds] [--json]` shows what a dataset
   folder takes (#152): its files by kind, numbered pieces and runs counted under their kind
   (`dict.bin`, `geoms.bin`, `spog.seg`, …), and, read from every key, the dictionary's keys by

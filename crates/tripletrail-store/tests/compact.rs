@@ -236,10 +236,11 @@ fn compaction_refuses_a_store_open_elsewhere() {
     assert!(Store::compact(&dir, &mut |_| {}).is_err());
 }
 
-/// The fixture of an older release (CRS tags, #456): compacted, it answers the same and is a
-/// store of this build's formats.
+/// The fixture of an older release (CRS tags, #456): refused while its files are of an older
+/// version (compaction would upgrade it with no restore point), compacted after
+/// `Store::upgrade`, with the same answers and the upgrade's restore point kept.
 #[test]
-fn an_older_store_is_compacted_into_this_builds_formats() {
+fn an_older_store_is_compacted_after_its_upgrade() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crs-tags-0.3.0");
     let dir = tripletrail_testdir::tempdir("compact-fixture");
     copy_dir(&fixture, &dir);
@@ -258,6 +259,16 @@ fn an_older_store_is_compacted_into_this_builds_formats() {
         after.remove(&q.to_string());
         after
     };
+    let info = Store::store_info(&dir).unwrap();
+    assert!(!info.up_to_date(), "{info:?}");
+    let before_files = files(&dir);
+    let refused = Store::compact(&dir, &mut |_| {}).unwrap_err().to_string();
+    assert!(
+        refused.contains("not up to date") && refused.contains("store upgrade first"),
+        "{refused}"
+    );
+    assert_eq!(files(&dir), before_files, "a refusal changes nothing");
+    Store::upgrade(&dir, &mut |_| {}).unwrap();
     let report = Store::compact(&dir, &mut |_| {}).unwrap();
     assert!(report.dropped() > 0, "{report:?}");
     let store = Store::open(&dir).unwrap();
@@ -265,6 +276,24 @@ fn an_older_store_is_compacted_into_this_builds_formats() {
     drop(store);
     let info = Store::store_info(&dir).unwrap();
     assert!(info.up_to_date(), "{info:?}");
+    assert!(info.restore_point.is_some(), "{info:?}");
+}
+
+/// Every file under `dir` with its bytes, the lock file aside.
+fn files(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            if e.file_type().unwrap().is_dir() {
+                stack.push(e.path());
+            } else if e.file_name() != "LOCK" {
+                out.push((e.path(), std::fs::read(e.path()).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 fn copy_dir(from: &Path, to: &Path) {

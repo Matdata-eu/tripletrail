@@ -673,7 +673,9 @@ tripletrail store compact --location offline --dataset kg | grep -o '[0-9]* of [
 11 of 108 terms dropped
 ```
 
-`tripletrail disk-usage` shows how many terms are dead before you run it.
+`tripletrail disk-usage` shows how many terms are dead before you run it. A dataset whose files
+an older release wrote is refused: run `tripletrail store upgrade` first, which keeps a restore
+point for `store rollback`, then compact it.
 
 ### RDF Patch
 

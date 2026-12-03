@@ -559,7 +559,6 @@ pub(crate) fn store_info(location: &Path, dataset: &str, json: bool) -> Result<(
     Ok(())
 }
 
-/// `tripletrail store upgrade` (#516).
 /// `tripletrail store compact` (#759): the dataset rewritten without its dead terms.
 pub(crate) fn store_compact(location: &Path, dataset: &str) -> Result<()> {
     let dir = store_dir(location, dataset)?;
@@ -582,6 +581,7 @@ pub(crate) fn store_compact(location: &Path, dataset: &str) -> Result<()> {
     Ok(())
 }
 
+/// `tripletrail store upgrade` (#516).
 pub(crate) fn store_upgrade(
     location: &Path,
     dataset: &str,
