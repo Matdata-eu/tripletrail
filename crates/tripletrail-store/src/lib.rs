@@ -1620,22 +1620,15 @@ impl Store {
                 let mut spare = Vec::new();
                 std::thread::scope(|threads_scope| -> Result<(), StoreError> {
                     let mut parsing: Option<std::thread::ScopedJoinHandle<'_, _>> = None;
-                    // Waits for the block before; false if the dictionary's thread stopped.
-                    let mut finish = |parsing: Option<std::thread::ScopedJoinHandle<'_, _>>,
-                                      spare: &mut Vec<u8>|
-                     -> Result<bool, StoreError> {
-                        let Some(parsing) = parsing else {
-                            return Ok(true);
+                    // Takes a parsed block's times, and its text back to read into again, and
+                    // whether the dictionary's thread took its batches.
+                    let mut finish_parsed =
+                        |parsed: Parsed| -> Result<(Vec<u8>, bool), StoreError> {
+                            parse.0 += parsed.parse;
+                            handing.0 += parsed.handing;
+                            parsed.result?;
+                            Ok((parsed.text, parsed.sent))
                         };
-                        let parsed: Parsed = parsing
-                            .join()
-                            .unwrap_or_else(|e| std::panic::resume_unwind(e));
-                        *spare = parsed.text;
-                        parse.0 += parsed.parse;
-                        handing.0 += parsed.handing;
-                        parsed.result?;
-                        Ok(parsed.sent)
-                    };
                     loop {
                         let size = PARSE_BLOCK.max(filled * 2);
                         input.time(|| fill_block(&mut reader, &mut block, &mut filled, size))?;
@@ -1649,8 +1642,16 @@ impl Store {
                                 None => continue, // one line longer than the block: read more
                             }
                         };
-                        if !finish(parsing.take(), &mut spare)? {
-                            return Ok(());
+                        // Waits for the block before, so the batches stay in order.
+                        if let Some(before) = parsing.take() {
+                            let parsed = before
+                                .join()
+                                .unwrap_or_else(|e| std::panic::resume_unwind(e));
+                            let sent;
+                            (spare, sent) = finish_parsed(parsed)?;
+                            if !sent {
+                                return Ok(());
+                            }
                         }
                         // The rest moves to the start of the other block, which is read next.
                         let rest = filled - end;
@@ -1660,39 +1661,18 @@ impl Store {
                         spare[..rest].copy_from_slice(&block[end..filled]);
                         let text = std::mem::replace(&mut block, std::mem::take(&mut spare));
                         filled = rest;
-                        let parser = parser.clone();
-                        parsing = Some(threads_scope.spawn(move || {
-                            let started = std::time::Instant::now();
-                            let batches = parser
-                                .split_slice_for_parallel_parsing(&text[..end], threads * 4)
-                                .into_par_iter()
-                                .map(|p| {
-                                    let mut batch = KeyBatch::default();
-                                    let mut key = Vec::new();
-                                    for q in p {
-                                        batch.push(q?.as_ref(), scope, &mut key);
-                                    }
-                                    Ok(batch.complete())
-                                })
-                                .collect::<Result<Vec<KeyBatch>, RdfParseError>>();
-                            let parse = started.elapsed();
-                            let started = std::time::Instant::now();
-                            let (result, sent) = match batches {
-                                Ok(batches) => (Ok(()), tx.send(batches).is_ok()),
-                                Err(e) => (Err(e), false),
-                            };
-                            Parsed {
-                                text,
-                                result,
-                                sent,
-                                parse,
-                                handing: started.elapsed(),
-                            }
-                        }));
                         if done {
-                            finish(parsing.take(), &mut spare)?;
+                            // The last block (and a small body's only one, #702) is parsed on
+                            // this thread: there is nothing left to read meanwhile.
+                            let parsed = parse_block(parser.clone(), text, end, threads, scope, tx);
+                            finish_parsed(parsed)?;
                             return Ok(());
                         }
+                        let parser = parser.clone();
+                        parsing = Some(
+                            threads_scope
+                                .spawn(move || parse_block(parser, text, end, threads, scope, tx)),
+                        );
                     }
                 })
             })?
@@ -2570,7 +2550,6 @@ impl Store {
     }
 }
 
-/// See [`Store::clean_checkpoint`].
 /// A block of N-Triples or N-Quads parsed on its own thread, with its text to read into again.
 struct Parsed {
     text: Vec<u8>,
@@ -2579,6 +2558,44 @@ struct Parsed {
     sent: bool,
     parse: std::time::Duration,
     handing: std::time::Duration,
+}
+
+/// Parses `text[..end]` on every core into batches of dictionary keys, and hands them to the
+/// dictionary's thread.
+fn parse_block(
+    parser: RdfParser,
+    text: Vec<u8>,
+    end: usize,
+    threads: usize,
+    scope: Option<&labels::Scope>,
+    tx: &std::sync::mpsc::SyncSender<Vec<KeyBatch>>,
+) -> Parsed {
+    let started = std::time::Instant::now();
+    let batches = parser
+        .split_slice_for_parallel_parsing(&text[..end], threads * 4)
+        .into_par_iter()
+        .map(|p| {
+            let mut batch = KeyBatch::default();
+            let mut key = Vec::new();
+            for q in p {
+                batch.push(q?.as_ref(), scope, &mut key);
+            }
+            Ok(batch.complete())
+        })
+        .collect::<Result<Vec<KeyBatch>, RdfParseError>>();
+    let parse = started.elapsed();
+    let started = std::time::Instant::now();
+    let (result, sent) = match batches {
+        Ok(batches) => (Ok(()), tx.send(batches).is_ok()),
+        Err(e) => (Err(e), false),
+    };
+    Parsed {
+        text,
+        result,
+        sent,
+        parse,
+        handing: started.elapsed(),
+    }
 }
 
 /// Reads into `block` until `block[..filled]` holds `size` bytes or the input ends. A pipe
@@ -2607,6 +2624,7 @@ fn fill_block(
     Ok(())
 }
 
+/// See [`Store::clean_checkpoint`].
 fn clean_checkpoint(disk: &persist::Disk) -> Option<(PathBuf, [u64; 2])> {
     if disk.log_size() != 0 {
         return None;
@@ -5409,6 +5427,8 @@ impl<'a> QueryableDataset<'a> for Snapshot {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// A reader like a pipe: at most 64 KB per read.
     struct Piped<'a> {
         text: &'a [u8],
@@ -5453,8 +5473,6 @@ mod tests {
         super::fill_block(&mut pipe, &mut block, &mut filled, 64 << 20).unwrap();
         assert_eq!((filled, block.len()), (14, 64 << 10));
     }
-
-    use super::*;
 
     /// A subject, predicate or object the rows hide everywhere matches nothing in a view,
     /// and its estimates and compiled patterns say so, so join orders start there (#204).
