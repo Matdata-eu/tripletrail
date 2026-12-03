@@ -21,9 +21,12 @@ name: Project
 on:
   issues:
     types: [opened, reopened]
-  # pull_request_target so that pull requests from forks get the secret too.
-  # The job checks out no code, so nothing from the pull request runs.
-  pull_request_target: # zizmor: ignore[dangerous-triggers] checks out and runs no pull request code
+  # pull_request, not pull_request_target: GitHub now refuses to start
+  # pull_request_target runs on public repositories by default ("startup
+  # failure", and a "No jobs were run" email for every pull request). A pull
+  # request from a fork gets no secret, so it is not added here; add it on the
+  # board or with a manual run.
+  pull_request:
     types: [opened, reopened]
   workflow_dispatch:
 
@@ -43,7 +46,8 @@ jobs:
     env:
       PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
     steps:
-      # Without the secret (not set yet, or a pull request from a fork) the job
+      # Without the secret (not set yet, a pull request from a fork, or one
+      # Dependabot opened) the job
       # passes without doing anything rather than failing every pull request.
       - if: env.PROJECT_TOKEN == ''
         run: echo "::notice::PROJECT_TOKEN is not set; nothing added"
