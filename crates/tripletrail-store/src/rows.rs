@@ -5,7 +5,7 @@
 //! touched. A view without a filter reads the store as before: the scans test one flag they
 //! already tested.
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use std::sync::{Arc, OnceLock};
 
 /// A set of resources that many filters hide, shared rather than copied: the targets of an
@@ -99,10 +99,70 @@ struct Shared {
     shown: Vec<u64>,
     /// `shown` as bits aligned with the hidden bitmap, when there are more than a few: almost
     /// every quad of the targets asks, and a search of a list for each was half the scan.
-    /// Only the words that hold a shown id, by their index (enterprise #139): a mask as wide
-    /// as the bitmap took as much memory as the shared set itself, in every agent's filter.
-    mask: Option<FxHashMap<u64, u64>>,
+    /// Only the words that hold a shown id are kept (enterprise #139): a mask as wide as the
+    /// bitmap took as much memory as the shared set itself, in every agent's filter.
+    mask: Option<Mask>,
     references: bool,
+}
+
+/// Bits of the shown resources, kept only in the 64-bit words that hold one: a bit per word
+/// says whether the word is kept, and the kept words are found by rank. A lookup is two reads
+/// and a population count, and an agent's mask takes 1/64 of the hidden bitmap's width plus its
+/// own words.
+#[derive(Clone, Debug)]
+struct Mask {
+    /// Bit `w` is set when word `w` holds a shown resource.
+    kept: Vec<u64>,
+    /// The kept words before each word of `kept`.
+    ranks: Vec<u32>,
+    /// The kept words, in order.
+    words: Vec<u64>,
+}
+
+impl Mask {
+    /// `d` are offsets from the bitmap's base, sorted, all below `width` words.
+    fn new(offsets: impl Iterator<Item = u64>, width: usize) -> Self {
+        let mut kept = vec![0u64; width.div_ceil(64)];
+        let mut words: Vec<u64> = Vec::new();
+        let mut last = u64::MAX;
+        for d in offsets {
+            let w = d / 64;
+            if w != last {
+                kept[(w / 64) as usize] |= 1 << (w % 64);
+                words.push(0);
+                last = w;
+            }
+            if let Some(word) = words.last_mut() {
+                *word |= 1 << (d % 64);
+            }
+        }
+        let mut ranks = Vec::with_capacity(kept.len());
+        let mut n = 0u32;
+        for k in &kept {
+            ranks.push(n);
+            n += k.count_ones();
+        }
+        words.shrink_to_fit();
+        Self { kept, ranks, words }
+    }
+
+    #[inline]
+    fn contains(&self, d: u64) -> bool {
+        let w = d / 64;
+        let (i, bit) = ((w / 64) as usize, w % 64);
+        let Some(&k) = self.kept.get(i) else {
+            return false;
+        };
+        if k >> bit & 1 == 0 {
+            return false;
+        }
+        let rank = self.ranks[i] as usize + (k & ((1u64 << bit) - 1)).count_ones() as usize;
+        self.words[rank] >> (d % 64) & 1 == 1
+    }
+
+    fn heap_size(&self) -> usize {
+        self.kept.capacity() * 8 + self.ranks.capacity() * 4 + self.words.capacity() * 8
+    }
 }
 
 /// Shown resources up to this many are looked for in their list; more get a bitmap.
@@ -126,14 +186,13 @@ impl Shared {
     fn index(&mut self) {
         self.mask = None;
         if self.shown.len() > FEW_SHOWN
-            && let Ids::Bits { base, .. } = &self.hidden.ids
+            && let Ids::Bits { base, words } = &self.hidden.ids
         {
-            let mut mask = FxHashMap::default();
-            for &id in &self.shown {
-                let d = id - base;
-                *mask.entry(d / 64).or_insert(0) |= 1 << (d % 64);
-            }
-            self.mask = Some(mask);
+            let base = *base;
+            self.mask = Some(Mask::new(
+                self.shown.iter().map(|&id| id - base),
+                words.len(),
+            ));
         }
     }
 
@@ -147,8 +206,7 @@ impl Shared {
                 let Ids::Bits { base, .. } = &self.hidden.ids else {
                     unreachable!("a mask is made for a bitmap only")
                 };
-                let d = id - base;
-                mask.get(&(d / 64)).is_none_or(|w| w >> (d % 64) & 1 == 0)
+                !mask.contains(id - base)
             }
             None if self.shown.len() <= FEW_SHOWN => !self.shown.contains(&id),
             None => self.shown.binary_search(&id).is_err(),
@@ -277,7 +335,7 @@ impl RowFilter {
             + self
                 .shared
                 .iter()
-                .map(|s| s.shown.capacity() * 8 + s.mask.as_ref().map_or(0, |m| m.capacity() * 16))
+                .map(|s| s.shown.capacity() * 8 + s.mask.as_ref().map_or(0, Mask::heap_size))
                 .sum::<usize>()
     }
 
@@ -549,7 +607,8 @@ mod tests {
         let shown: Vec<u64> = (0..200u64).map(|i| 100 + i * 7 * 4_999).collect();
         let mut f = RowFilter::new();
         f.hide_shared(Arc::clone(&hidden), shown.iter().copied(), true);
-        assert!(f.heap_size() < 16 * 1024, "{}", f.heap_size());
+        // A bit per word of the hidden bitmap and its ranks (20 kB here), and the 200 words.
+        assert!(f.heap_size() < hidden.heap_size() / 32, "{}", f.heap_size());
         for i in 0..1_000_000u64 {
             let id = 100 + i * 7;
             let visible = i % 4_999 == 0 && i / 4_999 < 200;
