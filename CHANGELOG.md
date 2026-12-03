@@ -7,6 +7,18 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+## 0.3.5 - unreleased
+
+### Security
+
+- Updates the spreadsheet reader to fix RUSTSEC-2026-0628 (#828).
+
+### Fixed
+
+- `st:ST_SnapToGrid` and `st:ST_ReducePrecision` keep Z and M (#783). They dropped Z from a line as soon as a coordinate moved, so rounding a transformed 3D track lost its heights. In a `GEOMETRYCOLLECTION`, `ST_SnapToGrid` left a point unsnapped and `ST_ReducePrecision` gave it a wrong Z taken from the line next to it. Now every member of a collection is snapped alike and each moved coordinate keeps its own Z and M, as in PostGIS. Where snapping merges points, the first one's are kept. When `ST_ReducePrecision` has to add a vertex to keep the result valid, the result has no Z or M rather than an invented one.
+- `geof:length(?g, uom:metre)` answers on a projected CRS (#786): GeoSPARQL 1.1's form with a unit was unbound for `geof:length`, `geof:perimeter`, `geof:area` and `geof:size` on every CRS, while `geof:metricLength` and `st:ST_Length` gave the length. They now give the `metric*` value in metres or kilometres (square metres or kilometres for an area); another unit is still unbound. `geof:distance` and `geof:buffer` took a unit already. See [docs/spatial.md](docs/spatial.md).
+- `st:ST_LineSubstring`, `st:ST_LineInterpolatePoint` and `st:ST_LineLocatePoint` measure a `MULTILINESTRING` as one line, as the `rail:` functions do (#787): the parts in order, with a gap adding no length. Before, they answered unbound without a message, so a rule silently dropped net elements whose geometry came as touching parts. A substring across a gap is a `MULTILINESTRING`. An empty or non-line input still gives no value. See [the spatial functions](docs/spatial.md).
+
 ## 0.3.4 - 2026-12-03
 
 Fixes for map servers under load: a map tile could take several times the query memory limit, tiles with a text filter read whole collections, and a cold server built all its facet indexes at once. Uncached OGC API items pages are fast again on stores with a geometry path through a parent, and the all-collections tiles take a plain facet filter. Map servers should upgrade.
