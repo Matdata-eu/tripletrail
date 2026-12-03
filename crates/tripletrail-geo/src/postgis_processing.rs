@@ -117,6 +117,29 @@ pub(crate) fn remove_repeated(c: &[Coord<f64>], tol: f64, ring: bool) -> Vec<Coo
     out
 }
 
+/// `g` with every coordinate moved by `f`, the points of a collection too, and consecutive
+/// repeated points removed. Each moved coordinate keeps the Z and M of the coordinate it came
+/// from (the first one, where several land on one position), as PostGIS keeps them when it
+/// snaps X and Y.
+pub(crate) fn move_keeping_zm(
+    g: &Geom,
+    f: impl Fn(Coord<f64>) -> Coord<f64>,
+) -> (Geometry<f64>, Option<Zm>) {
+    let moved = map_lines(&geo::MapCoords::map_coords(&g.geometry, &f), &|c, ring| {
+        remove_repeated(c, 0.0, ring)
+    });
+    let zm = g.zm.as_deref().filter(|z| z.has_z || z.has_m).map(|zm| {
+        Zm::from_pairs(
+            zm.has_z,
+            zm.has_m,
+            g.geometry
+                .coords_iter()
+                .filter_map(|c| Some((f(c), zm.at(c)?))),
+        )
+    });
+    (moved, zm)
+}
+
 fn snap_coord(c: Coord<f64>, origin: Coord<f64>, size: Coord<f64>) -> Coord<f64> {
     let snap = |v: f64, o: f64, s: f64| {
         if s > 0.0 {
@@ -1694,14 +1717,8 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
                 _ => return None,
             };
             let g = geom(a)?;
-            let snapped = match &g.geometry {
-                Geometry::Point(p) => Geometry::Point(Point(snap_coord(p.0, origin, size))),
-                other => map_lines(other, &|c, ring| {
-                    let c: Vec<_> = c.iter().map(|&c| snap_coord(c, origin, size)).collect();
-                    remove_repeated(&c, 0.0, ring)
-                }),
-            };
-            out(snapped, &g.crs)
+            let (snapped, zm) = move_keeping_zm(&g, |c| snap_coord(c, origin, size));
+            out_zm(snapped, g.crs.clone(), zm)
         }),
     );
     add(

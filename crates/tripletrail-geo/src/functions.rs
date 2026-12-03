@@ -185,6 +185,36 @@ pub(crate) fn same_space(a: &Geom, b: &Geom) -> bool {
     a.crs == b.crs || (a.crs.is_geographic() && b.crs.is_geographic())
 }
 
+/// The geometry and the unit of a measure that takes one (GeoSPARQL 1.1's `geof:length`,
+/// `geof:area`, `geof:perimeter`, `geof:size`): `(geometry)` or `(geometry, unit)` (#786).
+fn measured(args: &[Term]) -> Option<(&Term, Option<&Term>)> {
+    match args {
+        [a] => Some((a, None)),
+        [a, u] => Some((a, Some(u))),
+        _ => None,
+    }
+}
+
+/// Metres in one of a length unit the measures take (metres when none is given), or `None` for
+/// a unit they cannot convert to.
+fn metres_in(unit: Option<&Term>) -> Option<f64> {
+    match unit_iri(unit)? {
+        "metre" => Some(1.0),
+        "kilometre" => Some(1000.0),
+        _ => None,
+    }
+}
+
+/// Square metres in one of an area unit: square metres or kilometres, or the metre or
+/// kilometre the area is squared from (square metres when no unit is given).
+fn square_metres_in(unit: Option<&Term>) -> Option<f64> {
+    match unit_iri(unit)? {
+        "metre" | "squareMetre" => Some(1.0),
+        "kilometre" | "squareKilometre" => Some(1e6),
+        _ => None,
+    }
+}
+
 fn unit_iri(t: Option<&Term>) -> Option<&str> {
     match t {
         None => Some("metre"),
@@ -847,7 +877,16 @@ pub fn function_table() -> FunctionTable {
         double(metric_length(&*geom(a)?))
     });
     add(GEOF, "metricLength", Arc::clone(&metric_len));
-    add(GEOF, "length", Arc::clone(&metric_len));
+    // GeoSPARQL 1.1's form with a unit (#786), in metres or kilometres on any CRS whose
+    // length `geof:metricLength` gives.
+    add(
+        GEOF,
+        "length",
+        func(|args| {
+            let (a, unit) = measured(args)?;
+            double(metric_length(&*geom(a)?) / metres_in(unit)?)
+        }),
+    );
     add(ST, "ST_LengthSpheroid", metric_len);
     add(
         ST,
@@ -865,10 +904,17 @@ pub fn function_table() -> FunctionTable {
         let [a] = args else { return None };
         double(geom(a)?.metric_area())
     });
-    add(GEOF, "metricArea", Arc::clone(&metric_area));
-    add(GEOF, "area", metric_area);
+    add(GEOF, "metricArea", metric_area);
+    add(
+        GEOF,
+        "area",
+        func(|args| {
+            let (a, unit) = measured(args)?;
+            double(geom(a)?.metric_area() / square_metres_in(unit)?)
+        }),
+    );
     // Perimeter: the length of every ring (GeoSPARQL 1.1 geof:perimeter, metricPerimeter).
-    let perimeter: Func = func(|args| {
+    let perimeter = |args: &[Term]| -> Option<f64> {
         let [a] = args else { return None };
         let g = geom(a)?;
         let mut rings = Vec::new();
@@ -888,22 +934,40 @@ pub fn function_table() -> FunctionTable {
         }
         walk(&g.geometry, &mut push);
         let rings = Geometry::MultiLineString(geo::MultiLineString(rings));
-        double(metric_length(&Geom::new(rings, g.crs.clone())))
-    });
-    add(GEOF, "metricPerimeter", Arc::clone(&perimeter));
-    add(GEOF, "perimeter", perimeter);
+        Some(metric_length(&Geom::new(rings, g.crs.clone())))
+    };
+    add(
+        GEOF,
+        "metricPerimeter",
+        func(move |args| double(perimeter(args)?)),
+    );
+    add(
+        GEOF,
+        "perimeter",
+        func(move |args| {
+            let (a, unit) = measured(args)?;
+            double(perimeter(std::slice::from_ref(a))? / metres_in(unit)?)
+        }),
+    );
     // Size: length of curves, area of surfaces, 0 for points (GeoSPARQL 1.1 geof:size).
-    let size: Func = func(|args| {
-        let [a] = args else { return None };
+    let size = |args: &[Term]| -> Option<f64> {
+        let (a, unit) = measured(args)?;
         let g = geom(a)?;
-        double(match g.geometry.dimensions() {
-            Dimensions::TwoDimensional => g.metric_area(),
-            Dimensions::OneDimensional => metric_length(&g),
+        Some(match g.geometry.dimensions() {
+            Dimensions::TwoDimensional => g.metric_area() / square_metres_in(unit)?,
+            Dimensions::OneDimensional => metric_length(&g) / metres_in(unit)?,
             _ => 0.0,
         })
-    });
-    add(GEOF, "metricSize", Arc::clone(&size));
-    add(GEOF, "size", size);
+    };
+    add(
+        GEOF,
+        "metricSize",
+        func(move |args| {
+            let [_] = args else { return None };
+            double(size(args)?)
+        }),
+    );
+    add(GEOF, "size", func(move |args| double(size(args)?)));
     add(
         ST,
         "ST_Area",
@@ -1241,7 +1305,11 @@ pub fn function_table() -> FunctionTable {
             let Geometry::Point(p) = p.geometry else {
                 return None;
             };
-            double(as_linestring(&l.geometry)?.line_locate_point(&p)?)
+            match &l.geometry {
+                // Measured as one line, as the `rail:` functions measure it (#787).
+                Geometry::MultiLineString(_) => double(crate::rail::multi_line_locate(&l, p.0)?),
+                g => double(as_linestring(g)?.line_locate_point(&p)?),
+            }
         }),
     );
     add(
@@ -1254,7 +1322,10 @@ pub fn function_table() -> FunctionTable {
             if !(0.0..=1.0).contains(&f) {
                 return None;
             }
-            let p = Euclidean.point_at_ratio_from_start(as_linestring(&g.geometry)?, f)?;
+            let p = match &g.geometry {
+                Geometry::MultiLineString(_) => Point(crate::rail::multi_line_point(&g, f)?),
+                l => Euclidean.point_at_ratio_from_start(as_linestring(l)?, f)?,
+            };
             Some(wkt_literal(&Geometry::Point(p), &g.crs))
         }),
     );
@@ -1264,10 +1335,17 @@ pub fn function_table() -> FunctionTable {
         func(|args| {
             let [l, a, b] = args else { return None };
             let g = geom(l)?;
-            Some(wkt_literal(
-                &line_substring(as_linestring(&g.geometry)?, num(a)?, num(b)?)?,
-                &g.crs,
-            ))
+            let (a, b) = (num(a)?, num(b)?);
+            let piece = match &g.geometry {
+                Geometry::MultiLineString(_) => {
+                    if !(0.0..=1.0).contains(&a) || !(0.0..=1.0).contains(&b) || a > b {
+                        return None;
+                    }
+                    crate::rail::multi_line_substring(&g, a, b)?
+                }
+                l => line_substring(as_linestring(l)?, a, b)?,
+            };
+            Some(wkt_literal(&piece, &g.crs))
         }),
     );
     crate::geosparql11::add_functions(&mut add);
@@ -1646,6 +1724,133 @@ mod tests {
             &[wkt("POINT(10.01 59.5)"), wkt("LINESTRING(10 59, 10 60)")],
         ));
         assert!((pl - 566.0).abs() < 10.0, "{pl}");
+    }
+
+    /// GeoSPARQL 1.1's measures with a unit (#786) answer on a projected CRS and on CRS84 as
+    /// their `metric*` forms do, in kilometres too; a unit they cannot convert to is unbound.
+    #[test]
+    fn measures_with_a_unit_answer_on_projected_and_geographic_crss() {
+        let unit = |u: &str| Term::from(NamedNode::new_unchecked(format!("{UOM}{u}")));
+        let g = |name: &str| format!("{GEOF}{name}");
+        let utm = "<http://www.opengis.net/def/crs/EPSG/0/25832> ";
+        let crs84 = "<http://www.opengis.net/def/crs/OGC/1.3/CRS84> ";
+        for crs in [utm, crs84] {
+            let (line, square, point) = if crs == utm {
+                (
+                    wkt(&format!(
+                        "{crs}LINESTRING(597000 6643000, 597100 6643000, 597100 6643100)"
+                    )),
+                    wkt(&format!(
+                        "{crs}POLYGON((597000 6643000, 597100 6643000, 597100 6643100, 597000 6643100, 597000 6643000))"
+                    )),
+                    wkt(&format!("{crs}POINT(597000 6643000)")),
+                )
+            } else {
+                (
+                    wkt(&format!(
+                        "{crs}LINESTRING(10.7 59.9, 10.702 59.9, 10.702 59.901)"
+                    )),
+                    wkt(&format!(
+                        "{crs}POLYGON((10.7 59.9, 10.702 59.9, 10.702 59.901, 10.7 59.901, 10.7 59.9))"
+                    )),
+                    wkt(&format!("{crs}POINT(10.7 59.9)")),
+                )
+            };
+            let close = |a: f64, b: f64| (a - b).abs() <= b.abs() * 1e-9 + 1e-9;
+            let cases = [
+                (
+                    "length",
+                    "metricLength",
+                    &line,
+                    ["metre", "kilometre"],
+                    1000.0,
+                ),
+                (
+                    "perimeter",
+                    "metricPerimeter",
+                    &square,
+                    ["metre", "kilometre"],
+                    1000.0,
+                ),
+                (
+                    "area",
+                    "metricArea",
+                    &square,
+                    ["squareMetre", "squareKilometre"],
+                    1e6,
+                ),
+                ("area", "metricArea", &square, ["metre", "kilometre"], 1e6),
+                ("size", "metricSize", &line, ["metre", "kilometre"], 1000.0),
+                (
+                    "size",
+                    "metricSize",
+                    &square,
+                    ["squareMetre", "squareKilometre"],
+                    1e6,
+                ),
+            ];
+            for (name, metric, geometry, [base, large], factor) in cases {
+                let want = f(call(&g(metric), std::slice::from_ref(geometry)));
+                assert!(want > 0.0, "{crs}{name}");
+                let at = format!("{crs}{name} {base}");
+                assert!(
+                    close(f(call(&g(name), std::slice::from_ref(geometry))), want),
+                    "{at}"
+                );
+                assert!(
+                    close(f(call(&g(name), &[geometry.clone(), unit(base)])), want),
+                    "{at}"
+                );
+                assert!(
+                    close(
+                        f(call(&g(name), &[geometry.clone(), unit(large)])),
+                        want / factor
+                    ),
+                    "{at}"
+                );
+                assert_eq!(
+                    call(&g(name), &[geometry.clone(), unit("radian")]),
+                    None,
+                    "{at}"
+                );
+            }
+            if crs == utm {
+                // The issue's example: 200 m.
+                assert!(close(
+                    f(call(&g("length"), &[line.clone(), unit("metre")])),
+                    200.0
+                ));
+                assert!(close(
+                    f(call(&g("area"), &[square.clone(), unit("squareMetre")])),
+                    10_000.0
+                ));
+            }
+            assert!(close(
+                f(call(&g("size"), &[point.clone(), unit("metre")])),
+                0.0
+            ));
+            // Distance and buffer took a unit already, on both CRSs.
+            let d = f(call(
+                &g("distance"),
+                &[point.clone(), line.clone(), unit("metre")],
+            ));
+            assert!(d.abs() < 1e-6, "{crs}{d}");
+            assert!(
+                call(
+                    &g("buffer"),
+                    &[point.clone(), Literal::from(10.0).into(), unit("metre")]
+                )
+                .is_some(),
+                "{crs}"
+            );
+            assert_eq!(
+                call(
+                    &g("distance"),
+                    &[point.clone(), line.clone(), unit("radian")]
+                ),
+                None
+            );
+        }
     }
 
     #[test]

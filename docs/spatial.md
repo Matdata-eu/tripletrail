@@ -67,6 +67,13 @@ asserts one of them for a subject, the asserted value is used instead.
 `ST_Intersection`, `ST_Union`, `ST_Difference`, `ST_SymDifference`, `ST_Simplify`, `ST_Reverse`,
 `ST_ClosestPoint`, `ST_LineLocatePoint`, `ST_LineInterpolatePoint`, `ST_LineSubstring`.
 
+`ST_LineLocatePoint`, `ST_LineInterpolatePoint` and `ST_LineSubstring` also take a
+`MULTILINESTRING`, where PostGIS raises an error. They measure it as one line, as the `rail:`
+functions do: the parts in their order, with a gap between two parts adding no length. A substring
+across a gap is a `MULTILINESTRING`, one line for each run of touching parts. Parts that are out
+of order are not reordered. An empty multi-line, any geometry other than a line, and fractions
+outside 0 to 1 or in the wrong order give no value (unbound).
+
 More PostGIS functions:
 
 - Accessors: `ST_GeometryType`, `GeometryType`, `ST_SRID`, `ST_NumPoints`, `ST_PointN`,
@@ -101,7 +108,8 @@ More PostGIS functions:
   `ST_IsPolygonCW`, `ST_IsPolygonCCW`, `ST_ContainsProperly`, `ST_RelateMatch`,
   `ST_PointInsideCircle`, `ST_Angle`, `ST_LongestLine`, `ST_Length2D`, `ST_Perimeter2D`.
 - More editors: `ST_ForceCollection`, `ST_ForceRHR`, `ST_SwapOrdinates` (x and y),
-  `ST_RemoveRepeatedPoints`, `ST_SnapToGrid`, `ST_Snap` (to vertices, else to segments),
+  `ST_RemoveRepeatedPoints`, `ST_SnapToGrid` (X and Y, keeping Z and M, for every member of a
+  collection), `ST_Snap` (to vertices, else to segments),
   `ST_Affine` (the 2-D part of the 3-D form), `ST_TransScale`, `ST_ShiftLongitude`.
 - Validation and processing: `ST_MakeValid`, `ST_SimplifyPreserveTopology` (Douglas-Peucker,
   keeping a part as it is where simplifying would make it invalid), `ST_OrientedEnvelope`,
@@ -152,7 +160,8 @@ More PostGIS functions:
   (constrained Delaunay), `ST_Hexagon`, `ST_Square`.
 - More editors: `ST_CollectionHomogenize`, `ST_ForceSFS`, `ST_Scroll`, `ST_Normalize`,
   `ST_LineExtend`, `ST_RemoveSmallParts`, `ST_RemoveIrrelevantPointsForView`,
-  `ST_QuantizeCoordinates`, `ST_ReducePrecision`, `ST_WrapX`.
+  `ST_QuantizeCoordinates`, `ST_ReducePrecision` (X and Y, keeping Z and M; a vertex added to
+  keep the result valid leaves it without them), `ST_WrapX`.
 - More formats and accessors: `ST_AsTWKB`, `ST_GeomFromTWKB`, `ST_PointFromWKB`,
   `ST_LineFromWKB`, `ST_LinestringFromWKB`, `ST_GeogFromWKB`, `ST_GeogFromText`,
   `ST_GeographyFromText`, `ST_NumInteriorRing`, `ST_MemSize`, `ST_Summary`, and `geof:latitude`,
@@ -272,6 +281,14 @@ definition gives (`+units` or `+to_meter`: US survey feet for EPSG:2263, say). A
 not known (one `geof:transform` cannot convert either, or a unit PROJ does not list) gives no
 value rather than a number in the wrong unit. `st:ST_Distance` and `st:ST_DWithin` stay in the CRS's
 unit, as in PostGIS.
+
+GeoSPARQL 1.1's measures with a unit, `geof:length(?g, uom:metre)`, `geof:perimeter`,
+`geof:area` and `geof:size`, give what `geof:metricLength`, `metricPerimeter`, `metricArea` and
+`metricSize` give, on a projected CRS as on CRS84 (#786; before, the form with a unit was
+unbound): lengths in `uom:metre` or `uom:kilometre`, areas in `uom:squareMetre` or
+`uom:squareKilometre` (or `uom:metre` and `uom:kilometre`, squared). Without a unit they are in
+metres and square metres. Another unit gives no value, as for `geof:distance` (which also takes
+`uom:degree` on a geographic CRS) and `geof:buffer`.
 `geof:transform` converts between CRS84, EPSG:4326, EPSG:3857 (Web Mercator), UTM (EPSG:326zz,
 327zz and ETRS89 258zz), EPSG:3006 (SWEREF99 TM) and EPSG:3035 (ETRS89-LAEA), computed in
 TripleTrail, and 65 national and regional CRSs through `proj4rs` (pure Rust, no PROJ library):
