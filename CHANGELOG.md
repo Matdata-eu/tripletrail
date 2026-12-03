@@ -89,6 +89,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Fixed
 
+- A follower that cannot read from its leader no longer logs the same error every second (#842). In a failover cluster it retries every second, so an outage of the leader flooded the log. Now a failure is logged when its error differs from the last one logged, or 30 s after that one, with the number of failures left out in between (`(29 more failures since the last one logged)`), and `reading again after N failures` is logged once when the follower reads again. The status (`/$/replication/{name}`) still shows every failure's error.
 - A replica of a `--failover` cluster (or any replica given several URLs in `--follow`) waits at most 1 s between tries to reach a leader, rather than up to 30 s (#782). After a kill -9 of the leader, a replica that had backed off to 8 s held the new leader's first writes up for as long, since a write waits for a replica to hold it.
 - A dataset's dialog in the web UI no longer logs a failed request (409 for `GET /$/limits`) on a server without `--limits` (#805). `GET /$/limits/{name}` now says whether there is a limits file to write to (`editable`), and the dialog reads that instead. See [the limits API](docs/server.md).
 - The web UI's Import page no longer shows the word `null` under the file's card when the server runs without `--schema-tools`, nor after **Add to the graph** when no file is left to import (#801).
