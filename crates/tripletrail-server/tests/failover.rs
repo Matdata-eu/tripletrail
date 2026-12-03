@@ -250,6 +250,10 @@ fn a_follower_takes_over_when_the_leader_stops() {
         count(&members[other].base) == Some(6)
     });
     assert_eq!(role(&members[other].base), 503);
+    // The new leader's data is of its own epoch, and the replica's of the new leader's.
+    assert_eq!(v["appliedEpoch"], v["epoch"], "{v}");
+    let r = replication(&members[other].base);
+    assert_eq!(r["appliedEpoch"], v["epoch"], "{r}");
 }
 
 #[test]

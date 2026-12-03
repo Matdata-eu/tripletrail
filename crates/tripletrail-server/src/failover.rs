@@ -76,10 +76,11 @@ pub fn next_epoch(own: Epoch, backend: Option<Epoch>) -> Epoch {
 /// Where the lease of a cluster is kept: etcd or Kubernetes in a deployment, [`TestLease`] in
 /// the tests. Calls block, and each should give up well within the lease's time to live.
 pub trait LeaseBackend: Send + Sync {
-    /// Takes the lease for `ttl` when no one holds it (or this node does), with an epoch of at
-    /// least `at_least` that is also above every epoch the backend gave before
-    /// ([`next_epoch`]), and keeps that epoch in the backend. `None` when another node holds
-    /// it, or the backend cannot be reached.
+    /// Takes the lease for `ttl` when no one holds it, with an epoch of at least `at_least`
+    /// that is also above every epoch the backend gave before ([`next_epoch`]), and keeps that
+    /// epoch in the backend. `None` when it is held, or the backend cannot be reached. A
+    /// backend may let this node take it again while it holds it ([`TestLease`] does); etcd
+    /// does not, so a leader that restarts within the time to live waits it out.
     fn acquire(&self, ttl: Duration, at_least: Epoch) -> Option<Epoch>;
     /// Keeps the lease taken at `epoch` for another time to live; `false` when this node no
     /// longer holds it at that epoch, or the backend cannot be reached.

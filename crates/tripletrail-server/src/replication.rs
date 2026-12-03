@@ -289,6 +289,7 @@ pub(crate) fn route(
                         "state": s.state,
                         "following": { "timeline": s.timeline, "generation": s.generation, "offset": s.offset },
                         "epoch": s.epoch,
+                        "appliedEpoch": s.applied_epoch,
                         "failover": failover_json,
                     }),
                 );
@@ -347,6 +348,8 @@ pub(crate) fn route(
                 "history": entry.location.as_deref().map(history).unwrap_or_default(),
                 "sync": state.acks.json(&entry.name, state.options.sync_replicas),
                 "epoch": epoch,
+                // What the data is of: a follower's last applied leader, a leader's own (#779).
+                "appliedEpoch": status.as_ref().map_or(epoch, |s| s.inner.lock_unpoisoned().applied_epoch),
                 "failover": failover_json,
             }),
         )),
@@ -672,6 +675,7 @@ pub(crate) fn standing(state: &State, name: &str) -> Option<failover::election::
             generation: s.generation,
             offset: s.offset,
             epoch: s.epoch,
+            applied: s.applied_epoch,
         });
     }
     let entry = state
@@ -684,11 +688,14 @@ pub(crate) fn standing(state: &State, name: &str) -> Option<failover::election::
         return None;
     };
     let p = store.log_position()?;
+    // A leader's data is of its own epoch.
+    let epoch = epoch_of(state, &entry);
     Some(failover::election::Standing {
         timeline: p.timeline,
         generation: p.generation,
         offset: p.length,
-        epoch: epoch_of(state, &entry),
+        epoch,
+        applied: epoch,
     })
 }
 
@@ -1058,6 +1065,8 @@ struct StatusInner {
     serving: bool,
     /// The highest epoch of a leader seen (#778).
     epoch: Epoch,
+    /// The epoch of the leader whose log or base was last applied (#779).
+    applied_epoch: Epoch,
 }
 
 impl Status {
@@ -1115,6 +1124,10 @@ struct Position {
     promoted: bool,
     /// The highest epoch of a leader seen (#778): a leader with a lower one is not read from.
     epoch: Epoch,
+    /// The epoch of the leader whose log or base was last applied (#779): what the copy's
+    /// data is of, for an election. Lower than `epoch` while a newer leader's base is still
+    /// to be copied.
+    applied: Epoch,
 }
 
 impl Position {
@@ -1133,6 +1146,7 @@ impl Position {
             skip: v["skip"].as_u64()?,
             promoted: v["promoted"].as_bool().unwrap_or(false),
             epoch: v["epoch"].as_u64().unwrap_or(0),
+            applied: v["applied"].as_u64().unwrap_or(0),
         })
     }
 
@@ -1152,6 +1166,7 @@ impl Position {
                 "skip": self.skip,
                 "promoted": self.promoted,
                 "epoch": self.epoch,
+                "applied": self.applied,
             })
             .to_string()
             .as_bytes(),
@@ -1289,6 +1304,7 @@ pub fn follow(handle: &Handle, location: &Path, follow: Follow) -> Result<(), Bo
                 s.error = None;
                 s.serving = true;
                 s.epoch = position.epoch;
+                s.applied_epoch = position.applied;
                 s.timeline = position.timeline.clone();
                 s.generation = position.generation;
                 s.offset = position.offset;
@@ -1467,6 +1483,7 @@ fn copy_base(
                 skip,
                 promoted: false,
                 epoch: epoch.max(seen),
+                applied: epoch,
             },
             engine,
         ))
@@ -1807,7 +1824,10 @@ impl Follower {
             self.position.offset = 0;
             self.position.skip = 0;
         }
-        if moved || next_log {
+        // The copy is of this leader's data now (a prefix of its log), for an election (#779).
+        let applied_changed = self.position.applied != epoch;
+        self.position.applied = epoch;
+        if moved || next_log || applied_changed {
             self.position.write(&self.location, &self.follow.name)?;
         }
         // A transaction larger than a whole read: read more at once.
@@ -1824,6 +1844,7 @@ impl Follower {
             s.timeline = position.timeline.clone();
             s.generation = position.generation;
             s.offset = position.offset;
+            s.applied_epoch = position.applied;
             s.end = if next_log { 0 } else { end };
             s.retired = retired && !next_log;
             s.applied += applied;
@@ -1869,6 +1890,8 @@ impl Follower {
             s.offset = 0;
             s.end = 0;
             s.retired = false;
+            s.epoch = position.epoch;
+            s.applied_epoch = position.applied;
         });
         // Requests still reading the old copy keep it open until they end, and a merge may
         // still run in it: deleted a minute later (or, if that fails, at the next start).

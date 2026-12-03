@@ -1736,8 +1736,12 @@ tripletrail serve --location /data --node-url http://b:7878 \
   When it dies, etcd lets the key go after the time to live.
 - **The election.** Each member looks at the lease every 2 s. When the lease is free, a replica
   runs for leader only if it reaches at least `members - N` members, itself included
-  (`N` = `--sync-replicas`), and none of them is further along on its timeline or has seen a
-  higher epoch. It then takes the lease at an epoch above every one it has seen, and is
+  (`N` = `--sync-replicas`), and none of them is further along. Further along means holding
+  the data of a newer leader (the epoch of the leader whose log or base it last applied,
+  `appliedEpoch` in `/$/replication/{name}`; a promoted leader's is its own), or of the same
+  leader further on its timeline. An epoch a replica has only seen (in a `409`, while it copies
+  a new base) does not count. It then takes the lease at an epoch above every one any of them
+  has seen, and is
   promoted as by hand (its `HISTORY` notes it). The other replicas move to it, as after a
   promotion. A replica that reaches fewer members does not run: the cluster stays without a
   leader (reads only) until enough are back, rather than lose a write only an unreachable
@@ -1752,6 +1756,9 @@ tripletrail serve --location /data --node-url http://b:7878 \
   (`leader`, `following`, `waiting for a quorum`, `behind another member`, `fenced`,
   `no copy yet`), the lease's `holder` and any `error`. A promotion by hand answers `409` under
   `--failover`.
+
+TripleTrail reaches etcd without authentication or client certificates for now (`--failover`
+takes URLs only): keep etcd on a private network that only the members reach.
 
 Not yet: an old leader that comes back serves its dataset fenced (writes `503`) rather than
 following the new leader; start it with a fresh `--location` to make it a replica (#781). The

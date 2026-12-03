@@ -135,7 +135,13 @@ pub(crate) struct Standing {
     pub(crate) timeline: String,
     pub(crate) generation: u64,
     pub(crate) offset: u64,
+    /// The highest epoch the member has seen (in any answer of a leader, a 409 too): what
+    /// fences old leaders, and what a new epoch must be above.
     pub(crate) epoch: Epoch,
+    /// The epoch of the leader whose log or base the member last applied (a leader's own
+    /// epoch): what its data is of. A member that has only *seen* a newer epoch may still hold
+    /// the old leader's timeline (it is copying a new base, say).
+    pub(crate) applied: Epoch,
 }
 
 impl Standing {
@@ -143,6 +149,7 @@ impl Standing {
     /// it follows, a leader's on its own; `None` for a follower that has no copy yet.
     pub(crate) fn of(v: &Value) -> Option<Self> {
         let epoch = v["epoch"].as_u64().unwrap_or(0);
+        let applied = v["appliedEpoch"].as_u64().unwrap_or(0);
         if v["role"] == "follower" {
             let f = &v["following"];
             let timeline = f["timeline"].as_str().filter(|t| !t.is_empty())?;
@@ -151,6 +158,7 @@ impl Standing {
                 generation: f["generation"].as_u64()?,
                 offset: f["offset"].as_u64()?,
                 epoch,
+                applied,
             });
         }
         Some(Self {
@@ -158,16 +166,45 @@ impl Standing {
             generation: v["generation"].as_u64()?,
             offset: v["length"].as_u64()?,
             epoch,
+            applied,
         })
     }
 
-    /// Whether `other` is further along than this: it has seen a higher epoch, or it is on
-    /// the same timeline, further.
+    /// Whether `other` is further along than this: it holds data of a newer leader (a higher
+    /// applied epoch), or of the same leader on the same timeline, further. The epochs only
+    /// *seen* do not count: a member that saw the new leader's epoch in a 409 still holds the
+    /// old leader's data, and a write the new leader acknowledged is held by a member that
+    /// applied its log.
     pub(crate) fn behind(&self, other: &Standing) -> bool {
-        other.epoch > self.epoch
-            || (other.timeline == self.timeline
-                && (other.generation, other.offset) > (self.generation, self.offset))
+        if other.applied != self.applied {
+            return other.applied > self.applied;
+        }
+        other.timeline == self.timeline
+            && (other.generation, other.offset) > (self.generation, self.offset)
     }
+}
+
+/// Whether a member at `me` may run for leader when the lease is free (decision 5), given the
+/// standings of the other members that answered (`None` for one that has no copy yet), of
+/// `members` in all, with `sync_replicas` replicas holding each acknowledged write. The epoch
+/// to take the lease above (the highest any of them has seen), or why it does not run.
+pub(crate) fn may_run(
+    me: &Standing,
+    answered: &[Option<Standing>],
+    members: usize,
+    sync_replicas: usize,
+) -> Result<Epoch, &'static str> {
+    let mut highest = me.epoch;
+    for other in answered.iter().flatten() {
+        highest = highest.max(other.epoch);
+        if me.behind(other) {
+            return Err("behind another member");
+        }
+    }
+    if 1 + answered.len() < members.saturating_sub(sync_replicas) {
+        return Err("waiting for a quorum");
+    }
+    Ok(highest)
 }
 
 /// One look at the lease of the dataset `name` (see the module's comment).
@@ -201,8 +238,7 @@ pub(crate) fn round(state: &Arc<State>, name: &str, member: &Member, sync_replic
         return;
     };
     let answers = member.poll();
-    let mut reachable = 1;
-    let mut highest = me.epoch;
+    let mut answered = Vec::new();
     for (m, answer) in &answers {
         let Some(v) = answer else { continue };
         if let Some(theirs) = v["failover"]["membersHash"].as_str()
@@ -216,19 +252,16 @@ pub(crate) fn round(state: &Arc<State>, name: &str, member: &Member, sync_replic
             set("stopped");
             return;
         }
-        reachable += 1;
-        if let Some(other) = Standing::of(v) {
-            highest = highest.max(other.epoch);
-            if me.behind(&other) {
-                set("behind another member");
-                return;
-            }
+        answered.push(Standing::of(v));
+    }
+    let reachable = 1 + answered.len();
+    let highest = match may_run(&me, &answered, member.members.len(), sync_replicas) {
+        Ok(highest) => highest,
+        Err(why) => {
+            set(why);
+            return;
         }
-    }
-    if reachable < member.members.len().saturating_sub(sync_replicas) {
-        set("waiting for a quorum");
-        return;
-    }
+    };
     let Some(lease) = Lease::acquire(Arc::clone(&member.backend), highest, member.timing) else {
         set("lost the election");
         return;
@@ -257,40 +290,105 @@ pub(crate) fn round(state: &Arc<State>, name: &str, member: &Member, sync_replic
 mod tests {
     use super::*;
 
-    fn at(timeline: &str, generation: u64, offset: u64, epoch: Epoch) -> Standing {
+    /// A standing on `timeline` at `generation:offset`, having seen epoch `seen` and applied
+    /// the data of epoch `applied`.
+    fn at(timeline: &str, generation: u64, offset: u64, seen: Epoch, applied: Epoch) -> Standing {
         Standing {
             timeline: timeline.to_owned(),
             generation,
             offset,
-            epoch,
+            epoch: seen,
+            applied,
         }
     }
 
     #[test]
     fn the_most_advanced_member_runs() {
-        let me = at("t1", 1, 100, 2);
-        assert!(me.behind(&at("t1", 1, 101, 2)));
-        assert!(me.behind(&at("t1", 2, 0, 2)));
-        assert!(!me.behind(&at("t1", 1, 100, 2)));
-        assert!(!me.behind(&at("t1", 0, 900, 2)));
-        // Another timeline says nothing of how far, but a higher epoch does.
-        assert!(!me.behind(&at("t0", 9, 900, 2)));
-        assert!(me.behind(&at("t0", 0, 0, 3)));
+        let me = at("t1", 1, 100, 2, 2);
+        assert!(me.behind(&at("t1", 1, 101, 2, 2)));
+        assert!(me.behind(&at("t1", 2, 0, 2, 2)));
+        assert!(!me.behind(&at("t1", 1, 100, 2, 2)));
+        assert!(!me.behind(&at("t1", 0, 900, 2, 2)));
+        // Another timeline of the same leader says nothing of how far.
+        assert!(!me.behind(&at("t0", 9, 900, 2, 2)));
+        // Data of a newer leader is ahead, whatever the position; of an older one, behind.
+        assert!(me.behind(&at("t2", 0, 0, 3, 3)));
+        assert!(!me.behind(&at("t0", 9, 900, 2, 1)));
+        // An epoch only seen is not data of it.
+        assert!(!me.behind(&at("t1", 0, 0, 3, 2)));
+    }
+
+    /// The scenario of the review of #797: five members, `--sync-replicas 1`. A led at epoch
+    /// 1; B was elected at epoch 2 on its own timeline `tB`, D follows it and holds a write W
+    /// that B acknowledged; C has seen epoch 2 (a 409 from B) but still holds A's timeline
+    /// `tA`, further along on it than anyone. B dies, A is back (fenced).
+    #[test]
+    fn a_member_that_only_saw_the_new_epoch_does_not_run_against_one_that_applied_it() {
+        let a = at("tA", 0, 500, 1, 1);
+        let c = at("tA", 0, 520, 2, 1);
+        let d = at("tB", 0, 40, 2, 2);
+        let e = at("tA", 0, 500, 1, 1);
+        // C reaches four of five (a quorum) and is the furthest on tA, but D applied epoch 2.
+        assert_eq!(
+            may_run(
+                &c,
+                &[Some(a.clone()), Some(d.clone()), Some(e.clone())],
+                5,
+                1
+            ),
+            Err("behind another member")
+        );
+        // D runs, above every epoch seen: W is kept.
+        assert_eq!(
+            may_run(
+                &d,
+                &[Some(a.clone()), Some(c.clone()), Some(e.clone())],
+                5,
+                1
+            ),
+            Ok(2)
+        );
+        // Without D, C reaches three of five: no quorum, so it does not run either.
+        assert_eq!(
+            may_run(&c, &[Some(a.clone()), Some(e.clone())], 5, 1),
+            Err("waiting for a quorum")
+        );
+    }
+
+    /// Of the review's related case: A back and further on tA than C, which has seen epoch 2
+    /// but applied A's data. B, the leader of epoch 2, is gone (and with three members and
+    /// `--sync-replicas 1`, a write of B's is held by C or by no one acknowledged it).
+    #[test]
+    fn the_old_leader_further_along_runs() {
+        let a = at("tA", 0, 600, 1, 1);
+        let c = at("tA", 0, 500, 2, 1);
+        assert_eq!(may_run(&a, &[Some(c.clone())], 3, 1), Ok(2));
+        assert_eq!(may_run(&c, &[Some(a)], 3, 1), Err("behind another member"));
+    }
+
+    #[test]
+    fn a_member_without_a_copy_counts_for_the_quorum_only() {
+        let me = at("t1", 0, 10, 1, 1);
+        assert_eq!(may_run(&me, &[None], 3, 1), Ok(1));
+        assert_eq!(may_run(&me, &[], 3, 1), Err("waiting for a quorum"));
     }
 
     #[test]
     fn standings_from_the_replication_status() {
         let follower = json!({
-            "role": "follower", "timeline": "own", "generation": 0, "length": 5, "epoch": 1,
+            "role": "follower", "timeline": "own", "generation": 0, "length": 5, "epoch": 2,
+            "appliedEpoch": 1,
             "following": { "timeline": "t1", "generation": 2, "offset": 30 },
         });
-        assert_eq!(Standing::of(&follower), Some(at("t1", 2, 30, 1)));
+        assert_eq!(Standing::of(&follower), Some(at("t1", 2, 30, 2, 1)));
         let copying = json!({ "role": "follower", "following": { "timeline": "" } });
         assert_eq!(Standing::of(&copying), None);
-        let leader = json!({ "role": "leader", "timeline": "t1", "generation": 2, "length": 40, "epoch": 1 });
-        assert_eq!(Standing::of(&leader), Some(at("t1", 2, 40, 1)));
+        let leader = json!({
+            "role": "leader", "timeline": "t1", "generation": 2, "length": 40, "epoch": 1,
+            "appliedEpoch": 1,
+        });
+        assert_eq!(Standing::of(&leader), Some(at("t1", 2, 40, 1, 1)));
     }
-
     #[test]
     fn every_member_has_the_same_hash() {
         let backend: Arc<dyn LeaseBackend> = Arc::new(crate::failover::TestLease::new("a"));
