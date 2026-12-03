@@ -368,9 +368,6 @@ impl TripleTermIds {
 /// a hash slot each); past them the union is left to the evaluator's merge.
 pub const MAX_UNION_COPIES: usize = 4_000_000;
 
-/// The data of a store: its dictionary, quads and geometries, and what is derived from them
-/// by id. Replaced as a whole by an online compaction (#760, decision record 0013 §3), which
-/// renumbers the ids: a snapshot holds the data it was taken from, never the live one.
 /// `T` on cache lines of its own: what many threads write (a lock's count of readers, say) does
 /// not share a line with what they only read.
 #[repr(align(128))]
@@ -383,6 +380,9 @@ impl<T> std::ops::Deref for Padded<T> {
     }
 }
 
+/// The data of a store: its dictionary, quads and geometries, and what is derived from them
+/// by id. Replaced as a whole by an online compaction (#760, decision record 0013 §3), which
+/// renumbers the ids: a snapshot holds the data it was taken from, never the live one.
 struct Data {
     dict: Padded<RwLock<Dictionary>>,
     /// The dictionary's number of keys as its last writer left it, set before that writer
