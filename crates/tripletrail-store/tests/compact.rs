@@ -388,3 +388,210 @@ fn a_kill_during_compaction_leaves_the_store_whole() {
     }
     assert!(killed > 0, "every compaction finished before its kill");
 }
+
+/// `Store::compact_online` (#760, DR 0013 §2 and §3): an open store compacted while it
+/// serves. A snapshot taken before keeps answering from the data it was taken from (I1);
+/// the store answers the same after, with the space of the dead terms given back, and so
+/// does the store opened again; writes go on afterwards.
+#[test]
+fn an_open_store_is_compacted_while_it_serves() {
+    use tripletrail_store::{OnlineCompaction, OnlineOutcome};
+    let dir = tripletrail_testdir::tempdir("compact-online");
+    churned(&dir, 20_000, 10);
+    let fresh = tripletrail_testdir::tempdir("compact-online-fresh");
+    let store = Store::open(&dir).unwrap();
+    let expected = answers(&store);
+    {
+        let f = Store::open(&fresh).unwrap();
+        f.bulk_load_quads(store.iter()).unwrap();
+        f.checkpoint().unwrap();
+    }
+    let before = terms_bytes(&dir);
+    let snapshot = store.snapshot();
+    let q = quad(1, 0);
+    let mut lines = Vec::new();
+    let mut swapped = 0;
+    let outcome = store
+        .compact_online(
+            &OnlineCompaction::default(),
+            &mut |l| lines.push(l.to_owned()),
+            &mut || swapped += 1,
+        )
+        .unwrap();
+    let OnlineOutcome::Compacted(report) = outcome else {
+        panic!("{outcome:?} {lines:?}");
+    };
+    assert_eq!(swapped, 1);
+    assert!(report.dropped() > 0, "{report:?}");
+    assert_eq!(store.data_epoch(), 1);
+    // The snapshot of before reads the old data: its terms and its quads.
+    assert_eq!(
+        snapshot
+            .quads_for_pattern(None, None, None, None)
+            .map(|q| q.to_string())
+            .collect::<BTreeSet<_>>(),
+        expected
+    );
+    assert_eq!(answers(&store), expected);
+    let after = terms_bytes(&dir);
+    assert!(
+        after * 100 <= terms_bytes(&fresh) * 103,
+        "{before} -> {after}, fresh {}",
+        terms_bytes(&fresh)
+    );
+    assert!(
+        !dir.join("compact-1").exists()
+            && std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with("compact-"))
+    );
+    // Writes go on, and the store opens again with them.
+    store
+        .transaction(|txn| {
+            txn.insert(q.as_ref());
+            Ok::<_, StoreError>(())
+        })
+        .unwrap();
+    let mut expected = expected;
+    expected.insert(q.to_string());
+    assert_eq!(answers(&store), expected);
+    drop((snapshot, store));
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(answers(&store), expected);
+    assert_eq!(store.dead_terms(&|| false).unwrap().dead, 0);
+    // With no dead terms, nothing to do.
+    let outcome = store
+        .compact_online(&OnlineCompaction::default(), &mut |_| {}, &mut || {})
+        .unwrap();
+    assert!(
+        matches!(outcome, OnlineOutcome::NothingToDo(_)),
+        "{outcome:?}"
+    );
+}
+
+/// Writes committed while an online compaction runs are all in the result (caught up from
+/// the log), and reads answer throughout.
+#[test]
+fn writes_during_an_online_compaction_are_kept() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tripletrail_store::{OnlineCompaction, OnlineOutcome};
+    let dir = tripletrail_testdir::tempdir("compact-online-writes");
+    churned(&dir, 20_000, 10);
+    let store = Store::open(&dir).unwrap();
+    let done = AtomicBool::new(false);
+    let written = AtomicUsize::new(0);
+    let reads = AtomicUsize::new(0);
+    let base = store.len();
+    let outcome = std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let mut k = 0;
+            while !done.load(Ordering::SeqCst) || k < 50 {
+                store
+                    .transaction(|txn| {
+                        // New terms, a removal and the term of a removed quad again.
+                        txn.insert(quad(100_000 + k, 0).as_ref());
+                        if k > 0 && k % 3 == 0 {
+                            txn.remove(quad(100_000 + k - 1, 0).as_ref());
+                        }
+                        Ok::<_, StoreError>(())
+                    })
+                    .unwrap();
+                k += 1;
+                written.store(k, Ordering::SeqCst);
+            }
+            k
+        });
+        let reader = scope.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                let _r = store.reading();
+                let n = store.snapshot().len();
+                assert!(n >= base, "{n} < {base}");
+                reads.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let outcome = store
+            .compact_online(&OnlineCompaction::default(), &mut |_| {}, &mut || {})
+            .unwrap();
+        done.store(true, Ordering::SeqCst);
+        let k = writer.join().unwrap();
+        reader.join().unwrap();
+        (outcome, k)
+    });
+    let (outcome, k) = outcome;
+    assert!(
+        matches!(outcome, OnlineOutcome::Compacted(_)),
+        "{outcome:?}"
+    );
+    assert!(reads.load(Ordering::SeqCst) > 0);
+    let present = |store: &Store, i: usize| {
+        store
+            .snapshot()
+            .quads_for_pattern(Some(quad(i, 0).subject.as_ref()), None, None, None)
+            .count()
+            > 0
+    };
+    let check = |store: &Store| {
+        for j in 0..k {
+            let removed = j + 1 < k && (j + 1) % 3 == 0;
+            assert_eq!(present(store, 100_000 + j), !removed, "write {j} of {k}");
+        }
+    };
+    check(&store);
+    drop(store);
+    let store = Store::open(&dir).unwrap();
+    check(&store);
+}
+
+/// A read held across the cutover ([`Store::reading`]) makes the compaction give up after
+/// its drain time, changing nothing.
+#[test]
+fn an_online_compaction_gives_up_while_reads_run() {
+    use tripletrail_store::{OnlineCompaction, OnlineOutcome};
+    let dir = tripletrail_testdir::tempdir("compact-online-drain");
+    churned(&dir, 2_000, 10);
+    let store = Store::open(&dir).unwrap();
+    let expected = answers(&store);
+    let outcome = std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let store = &store;
+        let held = scope.spawn(move || {
+            let _r = store.reading();
+            tx.send(()).unwrap();
+            let _ = stop_rx.recv();
+        });
+        rx.recv().unwrap();
+        let options = OnlineCompaction {
+            drain: std::time::Duration::from_millis(200),
+            ..Default::default()
+        };
+        let outcome = store
+            .compact_online(&options, &mut |_| {}, &mut || panic!("swapped"))
+            .unwrap();
+        stop_tx.send(()).unwrap();
+        held.join().unwrap();
+        outcome
+    });
+    assert!(
+        matches!(&outcome, OnlineOutcome::GaveUp(why) if why.contains("reads")),
+        "{outcome:?}"
+    );
+    assert_eq!(store.data_epoch(), 0);
+    assert_eq!(answers(&store), expected);
+    assert!(
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().starts_with("compact-"))
+    );
+    // Without the read, it goes through.
+    let outcome = store
+        .compact_online(&OnlineCompaction::default(), &mut |_| {}, &mut || {})
+        .unwrap();
+    assert!(
+        matches!(outcome, OnlineOutcome::Compacted(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(answers(&store), expected);
+}

@@ -1944,8 +1944,72 @@ impl Engine {
         options: QueryOptions,
     ) -> Result<(QueryResults<'static>, CacheStatus), Error> {
         let hints = Hints::parse(query).map_err(Error::Request)?;
+        let reading = self.reading();
         self.scope(hints, || self.query_hinted(query, options))
-            .map(|(r, status)| (self.in_crs_setting(r), status))
+            .map(|(r, status)| (Self::holding(self.in_crs_setting(r), reading), status))
+    }
+
+    /// A read of the store that an online compaction waits for (see
+    /// [`tripletrail_store::Store::reading`]): a query looks ids of its view up in what the
+    /// engine derived from the data (the spatial index, say), which a compaction drops.
+    fn reading(&self) -> Option<tripletrail_store::Reading> {
+        match &self.store {
+            Dataset::TripleTrail(store) => Some(store.reading()),
+            Dataset::Oxigraph(_) => None,
+        }
+    }
+
+    /// `results`, holding `reading` until they are read or dropped.
+    fn holding(
+        results: QueryResults<'static>,
+        reading: Option<tripletrail_store::Reading>,
+    ) -> QueryResults<'static> {
+        let Some(reading) = reading else {
+            return results;
+        };
+        match results {
+            QueryResults::Solutions(mut solutions) => {
+                let variables: Arc<[Variable]> = solutions.variables().into();
+                let attachment = solutions.attachment().cloned();
+                let read = QuerySolutionIter::new(
+                    variables,
+                    std::iter::from_fn(move || {
+                        let _held = &reading;
+                        solutions.next()
+                    }),
+                );
+                QueryResults::Solutions(match attachment {
+                    Some(a) => read.with_attachment(a),
+                    None => read,
+                })
+            }
+            QueryResults::Graph(mut triples) => QueryResults::Graph(
+                oxigraph::sparql::QueryTripleIter::new(std::iter::from_fn(move || {
+                    let _held = &reading;
+                    triples.next()
+                })),
+            ),
+            boolean => boolean,
+        }
+    }
+
+    /// Compacts the dictionary of the store on disk while it serves (#760, decision record
+    /// 0013): see [`tripletrail_store::Store::compact_online`]. Everything derived from the
+    /// data by id (spatial index, routing graphs, cached results, ranges...) is dropped as
+    /// the data is replaced, and built again on use; queries running then are waited for.
+    pub fn compact(
+        &self,
+        options: &tripletrail_store::OnlineCompaction,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<tripletrail_store::OnlineOutcome, Error> {
+        let Dataset::TripleTrail(store) = &self.store else {
+            return Err(Error::Request(
+                "Compaction needs the tripletrail store".to_owned(),
+            ));
+        };
+        store
+            .compact_online(options, progress, &mut || self.invalidate())
+            .map_err(|e| Error::Dataset(DatasetError::Store(e)))
     }
 
     /// Parses `query` once, to run it many times with new values for its variables
@@ -1969,11 +2033,12 @@ impl Engine {
         prepared: &PreparedQuery,
         options: QueryOptions,
     ) -> Result<QueryResults<'static>, Error> {
+        let reading = self.reading();
         self.scope(prepared.hints, || {
             self.query_parsed(prepared.query.clone(), options)
                 .map(|(r, _)| r)
         })
-        .map(|r| self.in_crs_setting(r))
+        .map(|r| Self::holding(self.in_crs_setting(r), reading))
     }
 
     /// `results`, read in this engine's CRS setting ([`Engine::with_strict_crs`]): solutions
