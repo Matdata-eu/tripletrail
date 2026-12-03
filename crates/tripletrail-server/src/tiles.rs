@@ -500,6 +500,7 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
 
 /// The work of [`warm`].
 fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed, HttpError> {
+    facet_budget(state, entry);
     let deadline = std::time::Instant::now() + within;
     let limit = crate::limits::Limits::of(state, &entry.name).timeout(None);
     let mut out = Warmed {
@@ -669,6 +670,7 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
             collections
                 .iter()
                 .filter(|c| !crate::facet_index::has(entry, &view, version, &c.id))
+                .filter(|c| !crate::facet_index::too_large_for(entry, &view, &c.id))
                 .map(|c| c.id.clone()),
         );
     }
@@ -894,6 +896,7 @@ fn index_job(job: &IndexJob) {
         collection,
         version,
     } = job;
+    facet_budget(state, entry);
     let view = View::default();
     let current = || data_version(state, entry) == Some(*version);
     let drawn = || {
@@ -1422,7 +1425,9 @@ pub(crate) fn route(
         && view.fingerprint().is_none()
     {
         for c in &missing {
-            if crate::facet_index::of(entry, view, v, &c.id).is_none_or(|i| i.boxes_cut()) {
+            if crate::facet_index::of(entry, view, v, &c.id).is_none_or(|i| i.boxes_cut())
+                && !crate::facet_index::too_large_for(entry, view, &c.id)
+            {
                 index_later(state, entry, c, v);
             }
         }
@@ -4727,6 +4732,7 @@ fn too_many(id: &str, z: u32, x: u32, y: u32) -> HttpError {
 /// `--query-memory 1G`). Past it a query fails with 503 instead of taking the server's
 /// memory.
 pub(crate) fn map_view(state: &State, entry: &Entry, mut view: View) -> View {
+    facet_budget(state, entry);
     let process = || tripletrail::store::memory_limit().map(|b| b as u64);
     let whole = view
         .query_memory
@@ -4735,6 +4741,13 @@ pub(crate) fn map_view(state: &State, entry: &Entry, mut view: View) -> View {
         .unwrap_or(Budget::of(state, entry).limit as u64);
     view.query_memory = Some((whole / 2).max(1));
     view
+}
+
+/// Sets the budget of `entry`'s facet indexes from its limits as they are now (#809, #796):
+/// see [`crate::facet_index::budget`].
+pub(crate) fn facet_budget(state: &State, entry: &Entry) {
+    let quota = crate::limits::Limits::of(state, &entry.name).max_memory;
+    crate::facet_index::set_budget(entry, crate::facet_index::budget(quota));
 }
 
 /// What the tile builds of a dataset may hold at once (#633): the geometries they read and
@@ -5889,6 +5902,12 @@ mod tests {
                 .any(|k| k.2 == v && k.3 == "\u{0}answer:Station?" && (k.4, k.5, k.6) == (z, x, y))
         };
         assert!(answered(now, 4.4, 50.8) && !answered(now, 10.0, 45.0));
+        // The planted answers are not gzip: taken out before a request could be answered with
+        // one. A tile request starts making the collections again on a thread, and once that
+        // is done before the request reads them, the answer kept for `now` is used.
+        lock(&entry.map.tiles.cache)
+            .tiles
+            .retain(|k, _| k.3 != "\u{0}answer:Station?");
         // Meanwhile, the kept tile answers: marked here, to tell it from one made again.
         {
             let (x, y) = tile_of(z, 4.4, 50.8);
