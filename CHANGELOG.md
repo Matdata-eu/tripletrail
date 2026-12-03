@@ -9,6 +9,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- Under row rules, a scan of a triple pattern the caller's filter hides nothing of reads its
+  quads without testing each against the filter (enterprise #144): known from the filter (a
+  hidden property while another is read) or, for a pattern of 1,024 to 262,144 quads, from its
+  count through the filter, made once per store version. labels-text on the access-cost
+  micro-benchmark under one `sg:visibleIf` rule on offers: 1.16 times the open build's time
+  instead of 1.56 (local, interleaved). See [row-level policies](docs/enterprise.md#row-level-policies).
+
 - A count of one triple pattern under row rules keeps its shortcut (enterprise #140): it is
   read from the store's counts when the caller's row filter cannot hide any of its quads, and
   otherwise counted once per store version and filter, then kept. `SELECT (COUNT(*) AS ?n)
