@@ -306,10 +306,11 @@ pub fn lift(engine: &Engine, args: LiftArgs) -> Result<LiftReport> {
     };
     if !quiet {
         let failed = report.failed();
+        let mappings = files.iter().filter(|(f, _)| is_mapping(f)).count();
         eprintln!(
-            "{} queries, {} triples in {:.1} s{}",
-            files.len(),
-            report.triples(),
+            "{}, {} in {:.1} s{}",
+            what_ran(files.len() - mappings, mappings),
+            counted(report.triples(), "triple", "triples"),
             report.seconds,
             if failed > 0 {
                 format!(", {failed} failed")
@@ -319,6 +320,25 @@ pub fn lift(engine: &Engine, args: LiftArgs) -> Result<LiftReport> {
         );
     }
     Ok(report)
+}
+
+/// `n` with the word for one or for several (#808): `1 query`, `2 queries`, `0 queries`.
+pub fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The queries and mappings a lift ran, for its summary (#808): `1 query`, `2 mappings`,
+/// `1 query and 1 mapping`.
+fn what_ran(queries: usize, mappings: usize) -> String {
+    match (queries, mappings) {
+        (q, 0) => counted(q, "query", "queries"),
+        (0, m) => counted(m, "mapping", "mappings"),
+        (q, m) => format!(
+            "{} and {}",
+            counted(q, "query", "queries"),
+            counted(m, "mapping", "mappings")
+        ),
+    }
 }
 
 /// `tripletrail lift --as-sparql`: each mapping under `paths` as its Facade-X CONSTRUCT query,
@@ -835,6 +855,19 @@ fn string_literal(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_summary_counts_queries_and_mappings_apart() {
+        assert_eq!(what_ran(1, 0), "1 query");
+        assert_eq!(what_ran(2, 0), "2 queries");
+        assert_eq!(what_ran(0, 0), "0 queries");
+        assert_eq!(what_ran(0, 1), "1 mapping");
+        assert_eq!(what_ran(0, 2), "2 mappings");
+        assert_eq!(what_ran(1, 1), "1 query and 1 mapping");
+        assert_eq!(what_ran(2, 3), "2 queries and 3 mappings");
+        assert_eq!(counted(1, "triple", "triples"), "1 triple");
+        assert_eq!(counted(18, "triple", "triples"), "18 triples");
+    }
 
     fn values(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs
