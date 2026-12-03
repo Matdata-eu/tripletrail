@@ -1582,10 +1582,46 @@ impl Snapshot {
         let repeated = (0..3)
             .any(|i| matches!(slots[i], IdSlot::Var(v) if slots[..i].contains(&IdSlot::Var(v))));
         let column = matches!(t.p, IdSlot::Const(p) if p.kind() == crate::Kind::Column);
-        // A row filter (#202) hides quads the block index counts: then they are read.
-        if !repeated && !column && graph != GraphSelector::AnyNamed && self.rows().is_none() {
-            return Some(self.estimate_slots(t, graph) as u64);
+        let c = |s: IdSlot| match s {
+            IdSlot::Const(id) => Some(id),
+            IdSlot::Var(_) => None,
+        };
+        let exact = !repeated && !column && graph != GraphSelector::AnyNamed;
+        // A row filter (#202) hides quads the block index counts: then they are read, unless
+        // it hides none of the pattern's (a hidden property, when another is counted), and
+        // the count is kept on the filter for the next query on this version (enterprise
+        // #140).
+        let ids = [c(t.s), c(t.p), c(t.o)].map(|id| id.map(|id| id.0));
+        let kept = match self.rows() {
+            None if exact => return Some(self.estimate_slots(t, graph) as u64),
+            Some(rows) if exact && rows.hides_none_of(ids[0], ids[1], ids[2], graph) => {
+                return Some(self.estimate_slots(t, graph) as u64);
+            }
+            Some(rows) => self
+                .count_version()
+                .map(|version| (rows, version, (ids, graph))),
+            None => None,
+        };
+        if let Some((rows, version, key)) = &kept
+            && let Some(n) = rows.kept_count(*version, key)
+        {
+            return Some(n);
         }
+        let n = self.count_read(t, &slots, graph, cancelled)?;
+        if let Some((rows, version, key)) = kept {
+            rows.keep_count(version, key, n);
+        }
+        Some(n)
+    }
+
+    /// The quads matching `t` in `graph`, read ([`Snapshot::count_matches`]).
+    fn count_read(
+        &self,
+        t: &IdTriple,
+        slots: &[IdSlot; 3],
+        graph: GraphSelector,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Option<u64> {
         if let Some(quads) = self.self_loops(t, graph, cancelled) {
             return Some(quads?.len() as u64);
         }
@@ -1598,7 +1634,7 @@ impl Snapshot {
             .quads
             .scan_sorted(crate::Pattern::of_ids(c(t.s), c(t.p), c(t.o), graph), None)
             .with_rows(self.rows());
-        let same = repeated_positions(&slots);
+        let same = repeated_positions(slots);
         let mut chunk = Vec::new();
         let (mut n, mut k) = (0u64, 0usize);
         loop {
