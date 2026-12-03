@@ -878,3 +878,104 @@ fn a_join_side_larger_than_the_query_memory_is_read_in_parts() {
     assert_eq!(on_ids(&decisions), Some(n), "{decisions:?}");
     assert_eq!(small.last_spatial_stats().sides_evaluated, 2);
 }
+
+#[test]
+fn a_join_under_the_union_default_graph_runs_on_term_ids() {
+    // Under the union default graph the sides are read on term ids too (#784), each triple
+    // once although some are in several graphs: before, the join went row by row and copied
+    // each polygon's literal into every pair.
+    let e = Engine::new_tripletrail();
+    let mut quads = grid("p", "Spot", 400, 20, 0.0, 0.0, 0.05);
+    for i in 0..3 {
+        quads.extend(zone(&format!("z{i}"), i as f64 * 0.3, 0.1, 0.2));
+    }
+    // Spread over 5 graphs, and the zones in a second graph as well.
+    let mut named: Vec<Quad> = Vec::new();
+    for (i, q) in quads.into_iter().enumerate() {
+        let g = |k: usize| GraphName::NamedNode(nn(format!("{EX}graph{k}")));
+        if q.subject.to_string().contains("/z") || q.object.to_string().contains("Zone") {
+            named.push(Quad::new(
+                q.subject.clone(),
+                q.predicate.clone(),
+                q.object.clone(),
+                g(9),
+            ));
+        }
+        named.push(Quad::new(q.subject, q.predicate, q.object, g(i % 5)));
+    }
+    e.load_quads(named).unwrap();
+    e.set_union_default_graph(true);
+    let q = "SELECT ?p ?z WHERE { ?p a ex:Spot ; geo:hasGeometry/geo:asWKT ?pw . \
+             ?z a ex:Zone ; geo:hasGeometry/geo:asWKT ?zw FILTER(geof:sfWithin(?pw, ?zw)) }";
+    let (n, decisions) = check(&e, q);
+    assert!(n > 0);
+    assert_eq!(on_ids(&decisions), Some(n), "{decisions:?}");
+    let count = "SELECT (COUNT(*) AS ?n) WHERE { ?p a ex:Spot ; geo:hasGeometry/geo:asWKT ?pw . \
+                 ?z a ex:Zone ; geo:hasGeometry/geo:asWKT ?zw FILTER(geof:sfWithin(?pw, ?zw)) }";
+    check(&e, count);
+}
+
+#[test]
+fn a_join_pairs_only_the_literals_its_filter_keeps() {
+    // Every feature has its geometry twice, in EPSG:4326 and in CRS84; the FILTER keeps the
+    // EPSG:4326 literals by their prefix (#784). The sides are read with that test, so the
+    // table holds the pairs of those literals only, not of all four combinations of CRSs.
+    let e = Engine::new_tripletrail();
+    let mut data = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    let both = |data: &mut String, id: &str, class: &str, wkt: &dyn Fn(bool) -> String| {
+        data.push_str(&format!(
+            "ex:{id} a ex:{class} ; geo:hasGeometry ex:{id}_4326, ex:{id}_84 .\n\
+             ex:{id}_4326 geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/4326> {}\"^^geo:wktLiteral .\n\
+             ex:{id}_84 geo:asWKT \"{}\"^^geo:wktLiteral .\n",
+            wkt(true),
+            wkt(false)
+        ));
+    };
+    for i in 0..400 {
+        let (x, y) = ((i % 20) as f64 * 0.05, (i / 20) as f64 * 0.05);
+        both(&mut data, &format!("p{i}"), "Spot", &|latlon| {
+            if latlon {
+                format!("POINT({y} {x})")
+            } else {
+                format!("POINT({x} {y})")
+            }
+        });
+    }
+    for i in 0..3 {
+        let (x, y, d) = (i as f64 * 0.3, 0.1, 0.2);
+        both(&mut data, &format!("z{i}"), "Zone", &|latlon| {
+            let c = |a: f64, b: f64| {
+                if latlon {
+                    format!("{b} {a}")
+                } else {
+                    format!("{a} {b}")
+                }
+            };
+            format!(
+                "POLYGON(({}, {}, {}, {}, {}))",
+                c(x, y),
+                c(x + d, y),
+                c(x + d, y + d),
+                c(x, y + d),
+                c(x, y)
+            )
+        });
+    }
+    e.load(
+        tripletrail::oxigraph::io::RdfFormat::Turtle,
+        data.as_bytes(),
+    )
+    .unwrap();
+    let q = "SELECT ?p ?z WHERE { \
+             ?p a ex:Spot ; geo:hasGeometry/geo:asWKT ?pw . \
+             FILTER(STRSTARTS(STR(?pw), \"<http://www.opengis.net/def/crs/EPSG/0/4326>\")) \
+             ?z a ex:Zone ; geo:hasGeometry/geo:asWKT ?zw . \
+             FILTER(STRSTARTS(STR(?zw), \"<http://www.opengis.net/def/crs/EPSG/0/4326>\")) \
+             FILTER(geof:sfWithin(?pw, ?zw)) }";
+    let (n, decisions) = check(&e, q);
+    assert!(n > 0);
+    // The table of the join on ids: the answer's rows, no pair of a CRS84 literal.
+    assert_eq!(on_ids(&decisions), Some(n), "{decisions:?}");
+}

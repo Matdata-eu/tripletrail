@@ -4933,6 +4933,20 @@ fn touches_index(predicate: NamedNodeRef<'_>, object: &Term) -> bool {
         || matches!(object, Term::Literal(l) if tripletrail_geo::is_geometry_datatype(l.datatype().as_str()))
 }
 
+/// The conjuncts of `e` (`a && b && c` as `[a, b, c]`).
+fn split_conjuncts<'e>(
+    e: &'e spargebra::algebra::Expression,
+    out: &mut Vec<&'e spargebra::algebra::Expression>,
+) {
+    match e {
+        spargebra::algebra::Expression::And(a, b) => {
+            split_conjuncts(a, out);
+            split_conjuncts(b, out);
+        }
+        e => out.push(e),
+    }
+}
+
 impl SpatialContext for Engine {
     fn index(&self) -> Option<Arc<SpatialIndex>> {
         self.spatial_index().ok()
@@ -5050,10 +5064,16 @@ impl SpatialContext for Engine {
         let Dataset::TripleTrail(store) = &self.store else {
             return None;
         };
-        // Side queries read the union then, which the default graph scan below would not.
-        if self.union_default_graph() {
-            return None;
-        }
+        // Under the union default graph (#784) the side reads every graph, and its rows are
+        // made distinct below: a triple in several graphs is one triple of the union.
+        let union = self.union_default_graph();
+        // The tests of the side's own variables the rewrite put over it (#784): applied to its
+        // rows when the id kernels cover them, else left to the query's FILTER, which tests
+        // them anyway.
+        let (pattern, tests) = match pattern {
+            spargebra::algebra::GraphPattern::Filter { expr, inner } => (&**inner, Some(expr)),
+            _ => (pattern, None),
+        };
         // A side in one named graph (`GRAPH <g> { ... }`, #703) reads that graph. The rewrite
         // asks for sides only outside `GRAPH` and without a dataset of the query's own.
         let (pattern, named) = match pattern {
@@ -5072,6 +5092,7 @@ impl SpatialContext for Engine {
             Some(n) => store
                 .term_id(n.as_ref().into())
                 .map(tripletrail_store::GraphSelector::Graph),
+            None if union => Some(tripletrail_store::GraphSelector::All),
             None => Some(tripletrail_store::GraphSelector::Default),
         };
         // The side's variables, the geometry's first.
@@ -5112,17 +5133,59 @@ impl SpatialContext for Engine {
         // A side whose rows take more than one id join may (33 million land-use features at
         // 1B triples) is joined in parts rather than given up on: the other ways of joining
         // evaluate it row by row, far past any timeout (#340).
-        let all = match snapshot.join_ids(&compiled.triples, columns, graph, &cancelled) {
+        let mut all = match snapshot.join_ids(&compiled.triples, columns, graph, &cancelled) {
             Some(all) => all,
             None if cancelled() => return None,
             None => snapshot.join_ids_in_parts(&compiled.triples, columns, graph, &cancelled)?,
         };
+        // Every graph's copy of a triple gave a row of its own: one each, as the union has.
+        if graph == tripletrail_store::GraphSelector::All {
+            let mut rows: Vec<&[tripletrail_store::TermId]> = all.rows().collect();
+            rows.sort_unstable_by(|a, b| a.iter().map(|t| t.0).cmp(b.iter().map(|t| t.0)));
+            rows.dedup();
+            all = tripletrail_store::IdRows {
+                width: all.width,
+                ids: rows.concat(),
+            };
+        }
         // The named variables only.
         let mut ids = Vec::with_capacity(all.len() * width);
         for row in all.rows() {
             ids.extend_from_slice(&row[..width]);
         }
-        let rows = tripletrail_store::IdRows { width, ids };
+        let mut rows = tripletrail_store::IdRows { width, ids };
+        if let Some(expr) = tests {
+            let mut kept = Vec::new();
+            split_conjuncts(expr, &mut kept);
+            kept.retain(|c| idtree::filter_covered(c));
+            if let Some(expr) = kept
+                .into_iter()
+                .cloned()
+                .reduce(|a, b| spargebra::algebra::Expression::And(Box::new(a), Box::new(b)))
+            {
+                let table = idtree::Table {
+                    vars: variables.clone(),
+                    maybe: vec![false; width],
+                    ones: rows.len(),
+                    ids: rows.ids.clone(),
+                };
+                let eval = idtree::Eval {
+                    snapshot: &snapshot,
+                    cancelled: &cancelled,
+                    graph,
+                    columns: None,
+                    named: None,
+                };
+                // Not evaluated on ids after all: every row, for the query's FILTER.
+                match eval.filtered(&expr, table) {
+                    Some(t) => {
+                        rows = tripletrail_store::IdRows { width, ids: t.ids };
+                    }
+                    None if cancelled() => return None,
+                    None => {}
+                }
+            }
+        }
         let mut distinct: Vec<tripletrail_store::TermId> = rows
             .rows()
             .map(|r| r[0])

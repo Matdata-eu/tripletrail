@@ -169,7 +169,8 @@ pub trait SpatialContext: Sync {
     }
     /// The rows of a join side on term ids, evaluated on the default graph: `None` (the
     /// default) if the context does not offer it or `pattern` is not a plain basic graph
-    /// pattern. A join with both sides given so is computed on ids and handed to the
+    /// pattern, maybe under a `FILTER` of its own variables that the context may apply or
+    /// leave to the query's (#784). A join with both sides given so is computed on ids and handed to the
     /// evaluation as a table (see [`Self::table`]).
     fn side_ids(&self, pattern: &GraphPattern, var: &Variable) -> Option<IdSide> {
         let _ = (pattern, var);
@@ -983,6 +984,29 @@ fn below_optional(p: &GraphPattern, used: &HashSet<Variable>) -> bool {
             inner, variable, ..
         } => !used.contains(variable) && below_optional(inner, used),
         _ => false,
+    }
+}
+
+/// `side` under a `FILTER` of the `conjuncts` (but `join`) that read only variables `side`
+/// binds, or `side` itself when none does (#784). Every row of the group passes them, so a
+/// side read with them loses no row the group keeps; the group's FILTER still tests them.
+fn narrowed(side: &GraphPattern, conjuncts: &[Expression], join: &Expression) -> GraphPattern {
+    let scope = in_scope(side);
+    let tests = conjuncts
+        .iter()
+        .filter(|c| *c != join)
+        .filter(|c| {
+            let mut vars = HashSet::new();
+            expression_variables(c, &mut vars) && !vars.is_empty() && vars.is_subset(&scope)
+        })
+        .cloned()
+        .reduce(|a, b| Expression::And(Box::new(a), Box::new(b)));
+    match tests {
+        Some(expr) => GraphPattern::Filter {
+            expr,
+            inner: Box::new(side.clone()),
+        },
+        None => side.clone(),
     }
 }
 
@@ -2290,6 +2314,7 @@ impl<'a> Rewriter<'a> {
         (a, b): (&Variable, &Variable),
         (pa, pb): (&GraphPattern, &GraphPattern),
         left: &[(&Plan, Variable)],
+        conjuncts: &[Expression],
         start: Instant,
     ) -> Option<Option<(GraphPattern, Vec<GraphPattern>)>> {
         // Without the sweep-line join, joins probe the index (see `SpatialContext::sweep_join`).
@@ -2301,7 +2326,11 @@ impl<'a> Rewriter<'a> {
         // which on large sides runs far past the timeout (#338).
         // A slow join logs which side it was reading when it was cut off, and when the first
         // side was read, so that a timeout says where its time went (#340).
-        let Some(side_a) = self.ctx.side_ids(pa, a) else {
+        // Each side with the FILTER's tests of its own variables alone (a CRS prefix of its
+        // literals, say), which the context may apply as it reads the side (#784): the pairs
+        // of literals they leave out are then neither swept nor tested.
+        let join = &plan.conjunct;
+        let Some(side_a) = self.ctx.side_ids(&narrowed(pa, conjuncts, join), a) else {
             note_slow(start, || side_not_read(a, self.ctx.cancelled()));
             return self.ctx.cancelled().then_some(None);
         };
@@ -2312,7 +2341,7 @@ impl<'a> Rewriter<'a> {
                 side_a.geometries.len()
             )
         });
-        let Some(side_b) = self.ctx.side_ids(pb, b) else {
+        let Some(side_b) = self.ctx.side_ids(&narrowed(pb, conjuncts, join), b) else {
             note_slow(start, || side_not_read(b, self.ctx.cancelled()));
             return self.ctx.cancelled().then_some(None);
         };
@@ -2511,6 +2540,7 @@ impl<'a> Rewriter<'a> {
         inner: &GraphPattern,
         known: &HashMap<Variable, LiteralSet>,
         left: &[(&Plan, Variable)],
+        conjuncts: &[Expression],
     ) -> Option<(GraphPattern, Vec<GraphPattern>)> {
         let start = Instant::now();
         self.side_rows.clear();
@@ -2519,7 +2549,7 @@ impl<'a> Rewriter<'a> {
         if !known.contains_key(a)
             && !known.contains_key(b)
             && let (Some(pa), Some(pb)) = (&side_a, &side_b)
-            && let Some(found) = self.join_on_ids(plan, (a, b), (pa, pb), left, start)
+            && let Some(found) = self.join_on_ids(plan, (a, b), (pa, pb), left, conjuncts, start)
         {
             return found;
         }
@@ -2857,6 +2887,8 @@ impl<'a> Rewriter<'a> {
     }
 
     fn filter(&mut self, expr: Expression, inner: GraphPattern) -> GraphPattern {
+        let mut conjuncts = Vec::new();
+        split_and(expr.clone(), &mut conjuncts);
         let mut found = Vec::new();
         plans(&expr, &mut found);
         // Constant tests first: they are cheaper, and their candidates narrow the joins.
@@ -2904,7 +2936,7 @@ impl<'a> Rewriter<'a> {
                 }
                 Some(Shape::Join { a, b }) if binds(&a) && binds(&b) => {
                     if let Some((values, sides)) =
-                        self.join_values(plan, (&a, &b), &inner, &known, &left)
+                        self.join_values(plan, (&a, &b), &inner, &known, &left, &conjuncts)
                     {
                         answered.push(&plan.conjunct);
                         blocks.push(values);
