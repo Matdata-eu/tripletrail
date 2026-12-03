@@ -559,6 +559,28 @@ pub(crate) fn store_info(location: &Path, dataset: &str, json: bool) -> Result<(
     Ok(())
 }
 
+/// `tripletrail store compact` (#759): the dataset rewritten without its dead terms.
+pub(crate) fn store_compact(location: &Path, dataset: &str) -> Result<()> {
+    let dir = store_dir(location, dataset)?;
+    let started = std::time::Instant::now();
+    let done = tripletrail::store::Store::compact(&dir, &mut |line| eprintln!("compact: {line}"))
+        .map_err(|e| store_error(dataset, e))?;
+    if done.dropped() == 0 {
+        println!("dataset {dataset} has no dead terms: nothing to do");
+        return Ok(());
+    }
+    let text = tripletrail::store::bytes_text;
+    println!(
+        "dataset {dataset} compacted in {:.1} s: {} of {} terms dropped, checkpoint {} instead of {}",
+        started.elapsed().as_secs_f64(),
+        done.dropped(),
+        done.terms_before,
+        text(done.bytes_after),
+        text(done.bytes_before),
+    );
+    Ok(())
+}
+
 /// `tripletrail store upgrade` (#516).
 pub(crate) fn store_upgrade(
     location: &Path,

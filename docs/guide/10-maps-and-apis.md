@@ -102,7 +102,10 @@ What it keeps in memory to draw each layer's tiles (its facet index) is the exce
 time for is made right after, in the background, one layer at a time, and the log line names
 those layers (`out of time for the facet index of tunnel, which is made in the background`).
 Until a layer's is made, its tiles are read with a query each, which can take seconds on a
-large dataset. Before the map it sorts the
+large dataset. These indexes hold each feature of a layer, with its geometry, so on a large
+dataset they take memory: with `--memory-limit` or a dataset's `maxMemory`, they hold at most
+a quarter of it, and a layer whose index would not fit is read with queries (the log says
+`The facet index of building needs more than … MB`). Before the map it sorts the
 dataset's IRIs and strings once, for queries with `MIN`, `MAX` or `ORDER BY` on them (the
 log line `ds: string ranks of N terms`). A load, an update or new shapes make the counts
 out of date, so the server makes the map again once the dataset has kept still for half a
@@ -763,7 +766,10 @@ work on the facets and on the tiles alike, for an application that draws its own
 - `graph=IRI`, repeated for several, keeps the features with triples in those named graphs
   (one source of data on the map; the dataset needs a union default graph to draw them);
 - `q=words` keeps the features whose indexed text holds every word, as the map's search box
-  matches: the last word as a prefix, case and accents aside.
+  matches: the last word as a prefix, case and accents aside. The values of the collection's
+  `tts:Facet-Text` facets in the dataset's own shape set or shape pack count as its text too, also at the end of a longer path such as
+  `( era:referenceBorderPoint era:borderPointId )`, so a code like a uopid finds its feature
+  without `--text-properties`. A new shape set changes what is searched without a restart.
 
 The stations around Brussels, then those named Brussels, then Brussels-North alone:
 

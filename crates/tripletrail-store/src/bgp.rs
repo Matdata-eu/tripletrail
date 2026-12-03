@@ -401,8 +401,8 @@ impl Snapshot {
     /// features with their geometries (#340): joined in parts, each from up to a part of the
     /// values of one variable of its smallest triple, so that only one part's intermediate
     /// rows are held at a time. The rows themselves are not limited: the caller keeps them,
-    /// as it would have from [`Snapshot::join_ids`]. `None` once `cancelled` says so, when one
-    /// part is still too large, and for a pattern with more than a few rows per value of
+    /// as it would have from [`Snapshot::join_ids`]. `None` once `cancelled` says so, when the rows
+    /// of one value are still too large, and for a pattern with far more rows per value of
     /// that variable (a cross product, which parts would not make smaller).
     pub fn join_ids_in_parts(
         &self,
@@ -421,7 +421,8 @@ impl Snapshot {
 
     /// The rows of [`Snapshot::join_ids_in_parts`] handed to `each` one part at a time, each
     /// part the solutions of up to `values` values of the key variable (`usize::MAX`: parts
-    /// whose rows take about a quarter of what one join may hold), so that a caller
+    /// whose rows take about an eighth of what one join may hold; a part whose join gives up
+    /// is read again in halves, #340), so that a caller
     /// keeping only what it makes of each part (a spatial join's pairs, #811) holds one part
     /// of the rows at a time, and the key's values (8 bytes each). `each` returns false to
     /// stop: `Some(false)` then, `Some(true)` once every part was handed over; `None` as
@@ -437,7 +438,7 @@ impl Snapshot {
         each: &mut dyn FnMut(IdRows) -> bool,
     ) -> Option<bool> {
         let part = if values == usize::MAX {
-            (max_ids() / (4 * width.max(1))).max(64)
+            (max_ids() / (8 * width.max(1))).max(64)
         } else {
             values.max(1)
         };
@@ -488,23 +489,37 @@ impl Snapshot {
         if values.is_empty() {
             return Some(true);
         }
-        // About one row per value (a feature and its geometry), not a cross product.
-        if self.estimate_rows(&triples, graph) > 4.0 * values.len() as f64 + 1024.0 {
+        // About one row per value (a feature and its geometry), not a cross product. The
+        // estimate multiplies a fanout per triple rounded up (#340: a few land-use features
+        // with two geometries make each step's 2), so only far more than that is refused.
+        if self.estimate_rows(&triples, graph) > 16.0 * values.len() as f64 + 1024.0 {
             return None;
         }
-        for chunk in values.chunks(part) {
+        // A part whose join gives up (more rows per value than the part was sized for: a
+        // `Vec` of a part's rows that doubles past the limit, #340) is tried again in halves,
+        // and the parts after it keep the smaller size; a single value that still gives up
+        // gives up the whole.
+        let (mut at, mut size) = (0, part);
+        while at < values.len() {
             if cancelled() {
                 return None;
             }
+            let chunk = &values[at..values.len().min(at + size)];
             let mut seed = vec![TermId(0); chunk.len() * width];
             for (row, &v) in seed.chunks_exact_mut(width).zip(chunk) {
                 row[0] = v;
             }
             let seed = IdRows { width, ids: seed };
-            let rows = match self.join(&triples, width, graph, cancelled, false, Some((seed, 1)))? {
-                Joined::Rows(rows) => rows,
-                Joined::Count(_) => unreachable!("rows asked for"),
+            let rows = match self.join(&triples, width, graph, cancelled, false, Some((seed, 1))) {
+                Some(Joined::Rows(rows)) => rows,
+                Some(Joined::Count(_)) => unreachable!("rows asked for"),
+                None if cancelled() || chunk.len() == 1 => return None,
+                None => {
+                    size = chunk.len() / 2;
+                    continue;
+                }
             };
+            at += chunk.len();
             let mut ids = Vec::with_capacity(rows.ids.len());
             for row in rows.rows() {
                 ids.extend((0..width).map(|c| row[swap(c)]));

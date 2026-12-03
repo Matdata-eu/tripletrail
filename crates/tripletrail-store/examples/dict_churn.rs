@@ -2,7 +2,9 @@
 //! objects are literals (strings, and WKT points every third), then runs `rounds` rounds that
 //! each delete 10 % of them and insert as many with new literals, with a checkpoint after
 //! each. Prints the sizes of `dict*.bin`, `dict*.idx`, `geoms*.bin` and the whole directory,
-//! and the dead terms (`Store::dead_terms`), after the load and after every round.
+//! and the dead terms (`Store::dead_terms`), after the load and after every round. Then the
+//! store is compacted (`Store::compact`, #759), and the same quads are loaded fresh into
+//! `<dir>-fresh`, each with a row of its own.
 //!
 //! `cargo run --release -p tripletrail-store --example dict_churn <new dir> [n] [rounds]`
 use oxigraph::model::{GraphName, Literal, NamedNode, Quad};
@@ -113,4 +115,41 @@ fn main() {
         store.checkpoint().unwrap();
         store = report(round, store);
     }
+    let quads: Vec<Quad> = store.iter().collect();
+    drop(store);
+    let started = std::time::Instant::now();
+    let done = Store::compact(dir, &mut |_| {}).unwrap();
+    eprintln!(
+        "compacted in {:.1} s: {} of {} terms dropped",
+        started.elapsed().as_secs_f64(),
+        done.dropped(),
+        done.terms_before
+    );
+    let mb_row = |label: &str, dir: &Path| {
+        let store = Store::open(dir).unwrap();
+        let dead = store.dead_terms(&|| false).unwrap();
+        println!(
+            "| {label} | {:.1} | {:.1} | {:.1} | {:.1} | {} | {} | {:.1} | {:.1} | {:.1} |",
+            mb(bytes(dir, "dict", ".bin")),
+            mb(bytes(dir, "dict", ".idx")),
+            mb(bytes(dir, "geoms", ".bin")),
+            mb(bytes(dir, "", "")),
+            dead.terms,
+            dead.dead,
+            100.0 * dead.dead as f64 / dead.terms.max(1) as f64,
+            mb(dead.key_bytes),
+            mb(dead.geometry_bytes),
+        );
+    };
+    mb_row("compacted", dir);
+    let fresh_dir = dir.with_file_name(format!(
+        "{}-fresh",
+        dir.file_name().unwrap().to_string_lossy()
+    ));
+    {
+        let fresh = Store::open(&fresh_dir).unwrap();
+        fresh.bulk_load_quads(quads).unwrap();
+        fresh.checkpoint().unwrap();
+    }
+    mb_row("fresh load", &fresh_dir);
 }

@@ -594,3 +594,36 @@ fn a_command_that_exits_during_an_index_save_leaves_it_whole() {
     );
     assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
 }
+
+/// `tripletrail store compact` (#759): the dataset without the terms a delete left behind,
+/// with the same answers.
+#[test]
+fn store_compact_drops_dead_terms() {
+    let dir = scratch("compact");
+    ok(tripletrail(
+        &dir,
+        &["load", "--location", "db", "a.ttl", "g.nq"],
+    ));
+    ok(tripletrail(
+        &dir,
+        &[
+            "update",
+            "--location",
+            "db",
+            "--update",
+            "DELETE WHERE { ?s <http://ex/name> \"B\" }",
+        ],
+    ));
+    let before = ok(tripletrail(&dir, &["dump", "--location", "db"]));
+    let out = ok(tripletrail(&dir, &["store", "compact", "--location", "db"]));
+    assert!(out.contains("dataset ds compacted in"), "{out}");
+    assert!(out.contains("1 of "), "{out}");
+    assert_eq!(ok(tripletrail(&dir, &["dump", "--location", "db"])), before);
+    let again = ok(tripletrail(&dir, &["store", "compact", "--location", "db"]));
+    assert_eq!(again, "dataset ds has no dead terms: nothing to do\n");
+    let refused = tripletrail(
+        &dir,
+        &["store", "compact", "--location", "db", "--dataset", "x"],
+    );
+    assert!(!refused.status.success());
+}

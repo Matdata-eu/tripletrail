@@ -82,6 +82,7 @@ print(sparql.queryAndConvert())
 |---|---|
 | `fuseki-server --loc=DB /kg` | `tripletrail serve --location DIR --dataset kg` |
 | `tdb2.tdbloader` | `tripletrail load --location DIR --dataset kg files…` |
+| `tdb2.tdbcompact --loc=DB` | `tripletrail store compact --location DIR --dataset kg` (below) |
 | `/kg/query`, `/kg/sparql`, `/kg/update`, `/kg/data`, `/kg/get` | the same |
 | `/$/ping`, `/$/datasets`, `/$/backup`, `/$/backups-list`, `/$/tasks`, `/$/stats`, `/$/server` | the same paths and keys |
 | `/$/compact/kg`, `/$/sleep`, `/$/logs`, `/$/validate/…` | the same (below) |
@@ -652,6 +653,29 @@ curl -s 'http://localhost:7878/$/validate/langtag?langtag=nl-BE' | grep -o '"val
 "parse-error-line":1
 "valid":true
 ```
+
+Like TDB2, TripleTrail keeps the terms a delete leaves behind: a label replaced by another
+stays in the dictionary. `tdb2.tdbcompact` drops them from a database no server has open, and
+so does `tripletrail store compact`. It writes the dataset again with only the terms its data
+still uses; the answers are the same, and a crash leaves the dataset as it was. Here on a copy
+of the network loaded offline, whose station labels are deleted:
+
+<!-- test: run -->
+```sh
+tripletrail load --location offline --dataset kg network.ttl
+tripletrail update --location offline --dataset kg \
+  --update 'DELETE WHERE { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?label }'
+tripletrail store compact --location offline --dataset kg | grep -o '[0-9]* of [0-9]* terms dropped'
+```
+
+<!-- test: output contains -->
+```text
+11 of 108 terms dropped
+```
+
+`tripletrail disk-usage` shows how many terms are dead before you run it. A dataset whose files
+an older release wrote is refused: run `tripletrail store upgrade` first, which keeps a restore
+point for `store rollback`, then compact it.
 
 ### RDF Patch
 

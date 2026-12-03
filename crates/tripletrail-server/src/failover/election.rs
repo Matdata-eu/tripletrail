@@ -13,6 +13,10 @@
 //! promoted (the existing promotion, at that epoch); a leader that had lost its lease takes it
 //! again. A member that finds another member with another member list stops running for
 //! leader, and says why in `/$/replication/{name}` (`failover.error`).
+//!
+//! An old leader (one that serves the dataset without the lease) that finds another member
+//! holding it at a higher epoch rejoins as a follower of it (#781, decision 6):
+//! [`crate::replication::rejoin`].
 
 use super::{Epoch, Lease, LeaseBackend, Timing};
 use crate::State;
@@ -35,6 +39,8 @@ pub(crate) struct Member {
     pub(crate) timing: Timing,
     /// The admin token of the other members.
     token: Option<String>,
+    /// How long a read of the leader's log waits, once this member follows it (`--follow-wait`).
+    pub(crate) follow_wait: Duration,
     agent: ureq::Agent,
     /// What this member is doing about the lease, for the status.
     pub(crate) doing: Mutex<&'static str>,
@@ -72,6 +78,7 @@ impl Member {
             backend,
             timing,
             token,
+            follow_wait: Duration::from_secs(1),
             agent: crate::http_config()
                 .timeout_global(Some(timing.renew_every.max(Duration::from_millis(500))))
                 .build()
@@ -224,12 +231,43 @@ pub(crate) fn round(state: &Arc<State>, name: &str, member: &Member, sync_replic
         set("stopped");
         return;
     }
-    if member.backend.holder().is_some() {
-        set(if crate::replication::is_follower(state, name) {
-            "following"
-        } else {
-            "fenced"
-        });
+    if let Some((holder, epoch)) = member.backend.holder() {
+        if crate::replication::is_follower(state, name) {
+            set("following");
+            return;
+        }
+        // An old leader: another member was elected while this one was away or cut off
+        // (#781, decision 6). It follows the new one.
+        let own = crate::replication::standing(state, name).map_or(0, |s| s.epoch);
+        if holder != member.node && epoch > own {
+            let mut urls = vec![holder.clone()];
+            urls.extend(
+                member
+                    .members
+                    .iter()
+                    .filter(|m| **m != member.node && **m != holder)
+                    .cloned(),
+            );
+            match crate::replication::rejoin(
+                state,
+                name,
+                &urls,
+                member.token.clone(),
+                member.follow_wait,
+                epoch,
+            ) {
+                Ok(()) => set("following"),
+                Err(e) => {
+                    // Said once, not at every look at the lease.
+                    if *member.doing.lock_unpoisoned() != "fenced" {
+                        eprintln!("{name}: rejoining as a follower of {holder} failed: {e}");
+                    }
+                    set("fenced");
+                }
+            }
+            return;
+        }
+        set("fenced");
         return;
     }
     // The lease is free.

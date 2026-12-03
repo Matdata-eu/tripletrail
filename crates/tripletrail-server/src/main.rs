@@ -853,6 +853,24 @@ enum StoreCommand {
         #[arg(long, conflicts_with = "dry_run")]
         finish: bool,
     },
+    /// Rewrites a dataset on disk with only the terms its quads still use (#759), offline,
+    /// giving back the space of the terms deletes left behind. The next checkpoint holds the
+    /// live terms and every index sorted again; the answers are the same. A crash leaves the
+    /// dataset as it was. Needs room for one more checkpoint of the live data and, besides
+    /// the sort, a bit per term of memory (the kept keys are streamed to disk). A dataset a
+    /// server has open is refused, and so is one whose files an older release wrote (run
+    /// `store upgrade` first, which keeps a restore point).
+    Compact {
+        /// Directory of the on-disk datasets.
+        #[arg(long)]
+        location: PathBuf,
+        #[arg(long, default_value = "ds")]
+        dataset: String,
+        /// Memory the sort of the quads may use (e.g. 32G; suffixes K, M, G, T), as for
+        /// `load`: past it, they are sorted on disk. No limit by default.
+        #[arg(long, env = "TRIPLETRAIL_MEMORY_LIMIT", value_parser = parse_size)]
+        memory_limit: Option<usize>,
+    },
     /// Makes the restore point of the last upgrade current again (#517): the checkpoint and log
     /// of before the upgrade, so that the release that wrote them opens the dataset. Says what
     /// it drops: the transactions and checkpoints written since the upgrade. Refuses, changing
@@ -2923,6 +2941,21 @@ fn serve(args: ServeArgs) -> Result<()> {
                 .into());
             }
         }
+        // Under --failover, an old leader that rejoined as a follower (#781) follows its
+        // dataset from then on, though the command line still names it a --dataset (the
+        // cluster's first leader's).
+        if !failover.is_empty()
+            && let Some(location) = &location
+        {
+            for name in tripletrail_server::rejoined_replicas(location) {
+                if follows.iter().any(|f| f.name == name) && datasets.contains(&name) {
+                    eprintln!(
+                        "{name}: rejoined the cluster as a follower earlier, so followed rather than served as a --dataset"
+                    );
+                    datasets.retain(|d| *d != name);
+                }
+            }
+        }
         // Replicas promoted to leaders earlier are served from their copies (#217): a
         // --dataset of the same name would open (or create) another directory.
         if let Some(location) = &location {
@@ -2972,6 +3005,7 @@ fn serve(args: ServeArgs) -> Result<()> {
             node_url,
             timing,
             token: follow_token.clone().filter(|t| !t.is_empty()),
+            follow_wait: Duration::try_from_secs_f64(follow_wait).unwrap_or(Duration::from_secs(1)),
         })
     };
     // Replicas promoted to leaders: served without a --dataset or --follow (#217).
@@ -3267,6 +3301,13 @@ fn serve(args: ServeArgs) -> Result<()> {
     watch_license(&server);
     let handle = server.handle();
     handle.set_starting(true);
+    // Under --failover, a dataset takes no writes until it is in its cluster (#781).
+    #[cfg(feature = "replication")]
+    if cluster.is_some() {
+        for f in &follows {
+            handle.join_failover_later(&f.name);
+        }
+    }
     eprintln!(
         "listening on {}://{}/ (opening datasets; /$/ready says when they are open)",
         if https { "https" } else { "http" },
@@ -4571,6 +4612,19 @@ fn run() -> Result<()> {
                     finish,
                 },
         } => offline::store_upgrade(&location, &dataset, dry_run, finish),
+        Command::Store {
+            command:
+                StoreCommand::Compact {
+                    location,
+                    dataset,
+                    memory_limit,
+                },
+        } => {
+            if let Some(bytes) = memory_limit {
+                tripletrail::store::Store::set_memory_limit(bytes);
+            }
+            offline::store_compact(&location, &dataset)
+        }
         Command::Store {
             command:
                 StoreCommand::Rollback {

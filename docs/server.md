@@ -222,6 +222,20 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   once and grew by gigabytes; now the others wait, each until its own timeout (a request
   that runs out of time is counted without the index, a background build waits up to its
   ten minutes). The builds' queries are under `--query-memory`, as before.
+  The facet indexes of a dataset, with the build running, hold at most a quarter of its
+  `maxMemory` or of `--memory-limit`, the lower (#809, #796); with neither, as much as they
+  need. A build counts what it holds as it reads (each feature's IRI and values, each
+  geometry and its WKT, roughly) and stops once the indexes kept and it would pass that,
+  with the log line `{ds}: The facet index of C needs more than N MB the map's facet indexes
+  have left (…)`; the warm-up's line lists it under `facets that failed`. That collection is
+  then counted and drawn with queries, as one the warm-up had no time for, and its index is
+  not tried again until the budget grows. The estimate leaves out the queries' own working
+  memory, so the process's heap can pass it for the time of a build. On OSM Europe (1B
+  triples, `--memory-limit 32G`, a 64 GB machine) the indexes of the buildings, roads and
+  land use held about 40 GB of heap, which took the page cache the store's files need, and the
+  short queries became 2 to 5 times slower (#809); on 11.7M triples of OSM Norway (2.3M
+  features), the warm-up's peak heap is 5.5 GB without a limit and 1.5 GB with
+  `--memory-limit 2G`, where the land use's index (3.7 GB counted) is left out.
   A collection whose facets or boxes run out of time, or whose geometries are in another
   CRS, keeps being counted with queries. After a load, an update or a change of the shapes, it makes the map again
   once the dataset has kept still for 30 s (#258), and logs `{ds}: after a change, map ready:
@@ -349,7 +363,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   files, so a dataset larger than memory can be loaded. Without it everything is sorted in
   memory. A load needs about 650 MB on top of the limit (the blocks of text in flight, the
   allocator's caches): size a machine or a cgroup at the limit plus 1 GB (#241, see
-  [store.md](store.md#what---memory-limit-bounds-during-a-load-241)).
+  [store.md](store.md#what---memory-limit-bounds-during-a-load-241)). `serve` also keeps the
+  map's facet indexes of each dataset within a quarter of it (#809, see the map's warm-up
+  above).
 - `tripletrail load` writes a progress line to standard error every minute while a file loads
   (#232): the store's step (`reading`, `sorting`, `writing`, `entailing`), the triples read so
   far, and how much of the file has been read. `Store::load_progress()` gives the same step
@@ -1736,6 +1752,8 @@ tripletrail serve --location /data --node-url http://b:7878 \
   the same on every member. `/$/replication/{name}` gives it under `failover` (`members`, and
   `membersHash`). A member that finds a member with another list refuses to start, or, when it
   finds it later, stops running for leader and says why in `failover.error`.
+- **Starting.** A member takes no writes to a `--follow` dataset (`503`) until it is in that
+  dataset's cluster: a write taken with no lease would be one the other members do not know of.
 - **The first leader.** A new cluster starts with the dataset on one member: `--dataset rail`
   beside its `--follow rail=…` (only under `--failover`). The others copy it once that member
   holds the lease. A leader takes no writes (`503`, and `/$/role` answers `503 lease-expired`)
@@ -1757,6 +1775,24 @@ tripletrail serve --location /data --node-url http://b:7878 \
   leader (reads only) until enough are back, rather than lose a write only an unreachable
   member holds. Example: with three members and `--sync-replicas 1`, a replica takes over when
   it reaches one other member.
+- **An old leader comes back as a follower (#781).** A member that serves the dataset without
+  the lease (an old leader, started again with the same command, or one that was cut off) and
+  finds another member holding it at a higher epoch takes no writes and follows that member,
+  the holder's URL first. The dataset is served read-only first, and its store then refuses
+  every write but the new leader's log (after a write still running has committed), so no
+  write lands past the position it follows from. It goes on from its own data: from the end of its log, on its own
+  timeline. When the holder was promoted from that very position (its `HISTORY` says so), it
+  reads the holder's log from there, without a new base. When it holds writes past the point
+  the holder was promoted from (taken, but held by no replica, so never acknowledged), it
+  copies a new base into a directory of its own (`NAME.r1`), and its old directory is deleted
+  a minute later: nothing of its timeline past the promotion is kept. Its `NAME.replica` file
+  under `--location` then says where it follows from, and a start with the same command line
+  follows the dataset rather than serving its `--dataset` (it logs `rejoined the cluster as a
+  follower earlier, so followed rather than served as a --dataset`). Its log says
+  `another member holds the lease at epoch 2, above this server's 1: rejoining as a follower
+  of …`, and `/$/replication/{name}` gives `role` `follower` and `failover.state`
+  `following`. A member serving its dataset from a directory outside `--location` (attached
+  through the admin API) cannot follow from its own data: it stays fenced and logs why.
 - **No acknowledged write lost.** `--failover` needs `--sync-replicas 1` or more, and a write
   never stops waiting for its replicas: one that fewer than `--sync-replicas` replicas hold
   within `--sync-timeout` answers `503` (it is on the leader's disk, but not acknowledged),
@@ -1770,9 +1806,8 @@ tripletrail serve --location /data --node-url http://b:7878 \
 TripleTrail reaches etcd without authentication or client certificates for now (`--failover`
 takes URLs only): keep etcd on a private network that only the members reach.
 
-Not yet: an old leader that comes back serves its dataset fenced (writes `503`) rather than
-following the new leader; start it with a fresh `--location` to make it a replica (#781). The
-Kubernetes `Lease` backend comes in 1.1 (#780).
+The guide's [high availability](guide/14-high-availability.md) chapter sets up a cluster of three
+with Docker Compose. The Kubernetes `Lease` backend comes in 1.1 (#780).
 
 ## Running it in production
 
@@ -2751,7 +2786,9 @@ version.
     dataset over its memory quota first drops the map's caches of it (#583), which the map
     makes again on request, in this order until it is under: the kept tiles, facet counts
     and labels, the kept feature lists, the facet indexes of callers who see some graphs or
-    rows, then the facet index of the full view. Only then go the indexes and caches
+    rows, then the facet index of the full view. The facet indexes never hold more than a
+    quarter of `maxMemory` (#796): a collection whose index would pass it is counted and drawn
+    with queries. Only then go the indexes and caches
     queries built (#18), largest first: the full-text, spatial, vector and range indexes
     and the result cache, with their views for callers who see some graphs. The next query
     or map request that needs one builds it again, slower that once. The OGC API's
@@ -4270,7 +4307,15 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   `graph=IRI`, repeated for up to 100 graphs, the features with triples in one of those named
   graphs (under a union default graph, or a caller's graphs; the filter is a `UNION` of `GRAPH <iri>` patterns, which the id executor answers, #437); `q=words`, the features with a
   literal in the [full-text index](full-text-search.md) that holds every word (up to 8, the
-  last as a prefix; case and Latin accents aside), as `/{ds}/tiles/search` matches them. A
+  last as a prefix; case and Latin accents aside), as `/{ds}/tiles/search` matches them. The
+  values of the collection's `tts:Facet-Text` facets are its text too (#820): the full-text
+  index covers the last property of each text facet's path in the dataset's own shape set or
+  shape pack (not in the shapes generated from the data), besides `--text-properties` (set again, and the index made again on the next search, when the
+  shapes change that list), and a word is found in the feature's own indexed literals or, for
+  a path of several steps such as `( ex:border ex:borderPointId )`, in that property's
+  literals at the end of the path (`text:query`), not in the other literals of the node there.
+  A text facet with a `tts:select`, or whose path ends in an inverse, alternative or repeated
+  step, is not searched by `q` (its `{key}.text=` filter still works). A
   tile with `q`, alone or beside facet filters the index answers, runs one query, the search,
   and tests the features it finds in the facet index (#771): the search's matches are held
   under the tile builds' budget (below), and the collection is not read whole. A zoomed-out
@@ -4715,6 +4760,19 @@ node already stored, give it an IRI, or load its triples in one file.
 - `tripletrail store info` and `tripletrail store upgrade` show the versions of a dataset
   folder's files and bring them to this build's (#516): see
   [upgrading TripleTrail](#upgrading-tripletrail).
+- `tripletrail store compact --location DIR [--dataset ds] [--memory-limit SIZE]` rewrites a
+  dataset folder with only the terms its quads still use (#759), giving back the space of the
+  dead terms `disk-usage` counts. It writes the next checkpoint with the live terms, renumbered,
+  and every index sorted again (past `--memory-limit`, on disk, as for `load`); the answers are
+  the same. A crash leaves the dataset as it was, and running the command again starts over.
+  It needs room for one more checkpoint of the live data, prints `compact:` lines on standard
+  error as it goes and a line with the terms dropped and the checkpoint's size before and after,
+  and leaves a dataset without dead terms as it is. Besides the sort, it holds a bit per term
+  on the heap: the kept keys are written to a file as they are read, not held in memory. A
+  dataset a server has open is refused (stop the server, or run it on a copy of the folder), and
+  so is one whose files an older release wrote, which compaction would upgrade with no way
+  back: run `tripletrail store upgrade` first, which keeps a restore point (`store info` says
+  whether a dataset is up to date). See [compaction](store.md).
 - `tripletrail disk-usage --location DIR [--dataset ds] [--json]` shows what a dataset
   folder takes (#152): its files by kind, numbered pieces and runs counted under their kind
   (`dict.bin`, `geoms.bin`, `spog.seg`, …), and, read from every key, the dictionary's keys by
