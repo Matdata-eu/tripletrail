@@ -15,6 +15,7 @@ Matdata and for customers' operators.
 | Build | `cargo build -p tripletrail-server` | `cargo build -p tripletrail-server --features enterprise` |
 | Image | `ghcr.io/matdata-eu/tripletrail` | `docker build --build-arg EDITION=enterprise .`, published as `ghcr.io/matdata-eu/tripletrail-enterprise` |
 | Binary | `tripletrail` | `tripletrail` (the same name, so scripts do not change) |
+| Downloads | [releases](https://github.com/Matdata-eu/tripletrail/releases) of this repository | [releases](https://github.com/Matdata-eu/tripletrail-enterprise-releases/releases) of `Matdata-eu/tripletrail-enterprise-releases` |
 | `tripletrail --version` | `0.3.1` | `0.3.1 (enterprise)` |
 | `GET /$/server` | `"edition": "open"` | `"edition": "enterprise"` |
 
@@ -200,5 +201,20 @@ a pattern of 1,024 to 262,144 quads.
   working for a 30-day grace period, after which the enterprise features turn off and the open
   features keep working (see [what happens when a licence
   expires](#what-happens-when-a-licence-expires)).
+- Releases after 0.3.4 also come as standalone binaries, published as the
+  [releases](https://github.com/Matdata-eu/tripletrail-enterprise-releases/releases) of the public repository
+  `Matdata-eu/tripletrail-enterprise-releases`: `tripletrail-enterprise-<version>-<target>.tar.gz`
+  (Windows `.zip`) for Linux (x86_64, aarch64; glibc 2.36 or later), macOS (aarch64, x86_64)
+  and Windows (x86_64). Each archive holds `tripletrail` (`tripletrail.exe`), the enterprise
+  licence, this repository's `LICENSE` and `NOTICE`, and the third-party licences. Like the
+  image, a binary without a licence runs as the open edition. Every file and `SHA256SUMS` has a
+  cosign signature beside it (`<file>.sigstore.json`), made by the enterprise release workflow:
+
+  ```sh
+  cosign verify-blob tripletrail-enterprise-0.4.0-x86_64-unknown-linux-gnu.tar.gz \
+    --bundle tripletrail-enterprise-0.4.0-x86_64-unknown-linux-gnu.tar.gz.sigstore.json \
+    --certificate-identity https://github.com/Matdata-eu/tripletrail-enterprise/.github/workflows/release.yml@refs/tags/v0.4.0 \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  ```
 - From 1.0, an LTS branch (`release/N.x`) gets security and data-loss fixes for 24 months for
   Enterprise contracts.
