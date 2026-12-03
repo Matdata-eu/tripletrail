@@ -527,6 +527,81 @@ fn aggregates() {
     );
 }
 
+/// `ST_LineSubstring`, `ST_LineInterpolatePoint` and `ST_LineLocatePoint` measure a
+/// `MULTILINESTRING` as one line, its parts in order, a gap adding no length (#787).
+#[test]
+fn linear_referencing_measures_a_multi_line_as_one_line() {
+    let e = Engine::new().unwrap();
+    let utm = "<http://www.opengis.net/def/crs/EPSG/0/25832> ";
+    let touching = wkt(&format!("{utm}MULTILINESTRING((0 0,10 0),(10 0,20 0))"));
+    let gap = wkt("MULTILINESTRING((0 0,10 0),(20 0,30 0))");
+    let single = wkt("MULTILINESTRING((0 0,10 0))");
+    check(
+        &e,
+        &[
+            // Parts that touch: one line, keeping the vertex where they meet, as a vertex of a
+            // line is kept.
+            (
+                format!("st:ST_LineSubstring({touching}, 0.25, 0.75)"),
+                Some("<http://www.opengis.net/def/crs/EPSG/0/25832> LINESTRING(5 0,10 0,15 0)"),
+            ),
+            (
+                format!("st:ST_LineInterpolatePoint({touching}, 0.75)"),
+                Some("<http://www.opengis.net/def/crs/EPSG/0/25832> POINT(15 0)"),
+            ),
+            (
+                format!(
+                    "str(st:ST_LineLocatePoint({touching}, {}))",
+                    wkt(&format!("{utm}POINT(15 3)"))
+                ),
+                Some("0.75"),
+            ),
+            // A gap adds no length: the piece across it is a MULTILINESTRING.
+            (
+                format!("st:ST_LineSubstring({gap}, 0.25, 0.75)"),
+                Some("MULTILINESTRING((5 0,10 0),(20 0,25 0))"),
+            ),
+            (
+                format!("st:ST_LineInterpolatePoint({gap}, 0.5)"),
+                Some("POINT(10 0)"),
+            ),
+            (
+                format!("st:ST_LineInterpolatePoint({gap}, 0.6)"),
+                Some("POINT(22 0)"),
+            ),
+            (
+                format!("str(st:ST_LineLocatePoint({gap}, {}))", wkt("POINT(25 1)")),
+                Some("0.75"),
+            ),
+            // One part: as the line itself.
+            (
+                format!("st:ST_LineSubstring({single}, 0.25, 0.75)"),
+                Some("LINESTRING(2.5 0,7.5 0)"),
+            ),
+            (
+                format!("st:ST_LineInterpolatePoint({single}, 0.5)"),
+                Some("POINT(5 0)"),
+            ),
+            // An empty multi-line, another geometry and fractions out of order stay unbound.
+            (
+                format!(
+                    "st:ST_LineSubstring({}, 0.25, 0.75)",
+                    wkt("MULTILINESTRING EMPTY")
+                ),
+                None,
+            ),
+            (
+                format!(
+                    "st:ST_LineInterpolatePoint({}, 0.5)",
+                    wkt("POLYGON((0 0,1 0,1 1,0 0))")
+                ),
+                None,
+            ),
+            (format!("st:ST_LineSubstring({touching}, 0.75, 0.25)"), None),
+        ],
+    );
+}
+
 /// `ST_SnapToGrid` and `ST_ReducePrecision` move X and Y and keep Z and M, for every member of
 /// a collection (#783).
 #[test]
