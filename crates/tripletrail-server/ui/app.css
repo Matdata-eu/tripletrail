@@ -766,6 +766,15 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .imp-ai { margin-top: 12px; }
 .imp-ai summary { cursor: pointer; font-weight: 600; }
 .imp-ai input[type=text] { flex: 1 1 320px; min-width: 0; }
+/* On a phone the page fits the screen (#802): a label's box takes the rest of its line, and the
+   file picker and buttons stay inside their card. */
+@media (max-width: 640px) {
+  .imp-card .sb-actions label { display: flex; align-items: center; gap: 6px; flex: 1 1 100%; min-width: 0; }
+  .imp-card .sb-actions label input { flex: 1 1 auto; width: 0; min-width: 0; }
+  .imp-drop { min-width: 0; max-width: 100%; box-sizing: border-box; }
+  .imp-drop input[type=file] { max-width: 100%; }
+  #page-import .btn { white-space: normal; max-width: 100%; }
+}
 #imp-ai-log { margin-top: 8px; white-space: pre-wrap; }
 /* The map's tools (#33): an area to filter by, measuring, coordinates. */
 .map-tools-wrap { position: relative; }
