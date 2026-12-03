@@ -388,3 +388,423 @@ fn a_kill_during_compaction_leaves_the_store_whole() {
     }
     assert!(killed > 0, "every compaction finished before its kill");
 }
+
+/// `Store::compact_online` (#760, DR 0013 §2 and §3): an open store compacted while it
+/// serves. A snapshot taken before keeps answering from the data it was taken from (I1);
+/// the store answers the same after, with the space of the dead terms given back, and so
+/// does the store opened again; writes go on afterwards.
+#[test]
+fn an_open_store_is_compacted_while_it_serves() {
+    use tripletrail_store::{OnlineCompaction, OnlineOutcome};
+    let dir = tripletrail_testdir::tempdir("compact-online");
+    churned(&dir, 20_000, 10);
+    let fresh = tripletrail_testdir::tempdir("compact-online-fresh");
+    let store = Store::open(&dir).unwrap();
+    let expected = answers(&store);
+    {
+        let f = Store::open(&fresh).unwrap();
+        f.bulk_load_quads(store.iter()).unwrap();
+        f.checkpoint().unwrap();
+    }
+    let before = terms_bytes(&dir);
+    let snapshot = store.snapshot();
+    let q = quad(1, 0);
+    let mut lines = Vec::new();
+    let mut swapped = 0;
+    let outcome = store
+        .compact_online(
+            &OnlineCompaction::default(),
+            &mut |l| lines.push(l.to_owned()),
+            &mut || swapped += 1,
+        )
+        .unwrap();
+    let OnlineOutcome::Compacted(report) = outcome else {
+        panic!("{outcome:?} {lines:?}");
+    };
+    assert_eq!(swapped, 1);
+    assert!(report.dropped() > 0, "{report:?}");
+    assert_eq!(store.data_epoch(), 1);
+    // The snapshot of before reads the old data: its terms and its quads.
+    assert_eq!(
+        snapshot
+            .quads_for_pattern(None, None, None, None)
+            .map(|q| q.to_string())
+            .collect::<BTreeSet<_>>(),
+        expected
+    );
+    assert_eq!(answers(&store), expected);
+    let after = terms_bytes(&dir);
+    assert!(
+        after * 100 <= terms_bytes(&fresh) * 103,
+        "{before} -> {after}, fresh {}",
+        terms_bytes(&fresh)
+    );
+    assert!(
+        !dir.join("compact-1").exists()
+            && std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with("compact-"))
+    );
+    // Writes go on, and the store opens again with them.
+    store
+        .transaction(|txn| {
+            txn.insert(q.as_ref());
+            Ok::<_, StoreError>(())
+        })
+        .unwrap();
+    let mut expected = expected;
+    expected.insert(q.to_string());
+    assert_eq!(answers(&store), expected);
+    drop((snapshot, store));
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(answers(&store), expected);
+    assert_eq!(store.dead_terms(&|| false).unwrap().dead, 0);
+    // With no dead terms, nothing to do.
+    let outcome = store
+        .compact_online(&OnlineCompaction::default(), &mut |_| {}, &mut || {})
+        .unwrap();
+    assert!(
+        matches!(outcome, OnlineOutcome::NothingToDo(_)),
+        "{outcome:?}"
+    );
+}
+
+/// Writes committed while an online compaction runs are all in the result (caught up from
+/// the log), and reads answer throughout.
+#[test]
+fn writes_during_an_online_compaction_are_kept() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tripletrail_store::{OnlineCompaction, OnlineOutcome};
+    let dir = tripletrail_testdir::tempdir("compact-online-writes");
+    churned(&dir, 20_000, 10);
+    let store = Store::open(&dir).unwrap();
+    let done = AtomicBool::new(false);
+    let written = AtomicUsize::new(0);
+    let reads = AtomicUsize::new(0);
+    let base = store.len();
+    let outcome = std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let mut k = 0;
+            while !done.load(Ordering::SeqCst) || k < 50 {
+                store
+                    .transaction(|txn| {
+                        // New terms, a removal and the term of a removed quad again.
+                        txn.insert(quad(100_000 + k, 0).as_ref());
+                        if k > 0 && k % 3 == 0 {
+                            txn.remove(quad(100_000 + k - 1, 0).as_ref());
+                        }
+                        Ok::<_, StoreError>(())
+                    })
+                    .unwrap();
+                k += 1;
+                written.store(k, Ordering::SeqCst);
+            }
+            k
+        });
+        let reader = scope.spawn(|| {
+            while !done.load(Ordering::SeqCst) {
+                let _r = store.reading();
+                let n = store.snapshot().len();
+                assert!(n >= base, "{n} < {base}");
+                reads.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let outcome = store
+            .compact_online(&OnlineCompaction::default(), &mut |_| {}, &mut || {})
+            .unwrap();
+        done.store(true, Ordering::SeqCst);
+        let k = writer.join().unwrap();
+        reader.join().unwrap();
+        (outcome, k)
+    });
+    let (outcome, k) = outcome;
+    assert!(
+        matches!(outcome, OnlineOutcome::Compacted(_)),
+        "{outcome:?}"
+    );
+    assert!(reads.load(Ordering::SeqCst) > 0);
+    let present = |store: &Store, i: usize| {
+        store
+            .snapshot()
+            .quads_for_pattern(Some(quad(i, 0).subject.as_ref()), None, None, None)
+            .count()
+            > 0
+    };
+    let check = |store: &Store| {
+        for j in 0..k {
+            let removed = j + 1 < k && (j + 1) % 3 == 0;
+            assert_eq!(present(store, 100_000 + j), !removed, "write {j} of {k}");
+        }
+    };
+    check(&store);
+    drop(store);
+    let store = Store::open(&dir).unwrap();
+    check(&store);
+}
+
+/// Takes reads ([`Store::reading`]) in a loop until `done`: the longest one waited.
+fn probe_reads(store: &Store, done: &std::sync::atomic::AtomicBool) -> std::time::Duration {
+    let mut worst = std::time::Duration::ZERO;
+    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+        let started = std::time::Instant::now();
+        let reading = store.reading();
+        worst = worst.max(started.elapsed());
+        drop(reading);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    worst
+}
+
+/// A slow read held across the cutover ([`Store::reading`]) makes the compaction give up
+/// after its drain time, changing nothing; other reads are not held up meanwhile.
+#[test]
+fn an_online_compaction_gives_up_while_reads_run() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tripletrail_store::{OnlineCompaction, OnlineOutcome};
+    let dir = tripletrail_testdir::tempdir("compact-online-drain");
+    churned(&dir, 2_000, 10);
+    let store = Store::open(&dir).unwrap();
+    let expected = answers(&store);
+    let done = AtomicBool::new(false);
+    let (outcome, worst) = std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let store = &store;
+        let held = scope.spawn(move || {
+            let _r = store.reading();
+            tx.send(()).unwrap();
+            let _ = stop_rx.recv();
+        });
+        rx.recv().unwrap();
+        let done = &done;
+        let probe = scope.spawn(move || probe_reads(store, done));
+        let options = OnlineCompaction {
+            drain: std::time::Duration::from_secs(1),
+            ..Default::default()
+        };
+        let outcome = store
+            .compact_online(&options, &mut |_| {}, &mut || panic!("swapped"))
+            .unwrap();
+        done.store(true, Ordering::SeqCst);
+        stop_tx.send(()).unwrap();
+        held.join().unwrap();
+        (outcome, probe.join().unwrap())
+    });
+    assert!(
+        matches!(&outcome, OnlineOutcome::GaveUp(why) if why.contains("reads")),
+        "{outcome:?}"
+    );
+    // The slow read was waited for without holding the others back.
+    assert!(worst < std::time::Duration::from_millis(200), "{worst:?}");
+    assert_eq!(store.data_epoch(), 0);
+    assert_eq!(answers(&store), expected);
+    assert!(
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().starts_with("compact-"))
+    );
+    // Without the read, it goes through.
+    let outcome = store
+        .compact_online(&OnlineCompaction::default(), &mut |_| {}, &mut || {})
+        .unwrap();
+    assert!(
+        matches!(outcome, OnlineOutcome::Compacted(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(answers(&store), expected);
+}
+
+/// A slow read that ends within the drain time is waited for, and the compaction goes
+/// through; reads that come meanwhile wait for the cutover itself only, not for the slow
+/// one.
+#[test]
+fn an_online_compaction_waits_for_a_slow_read_without_holding_others() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tripletrail_store::{OnlineCompaction, OnlineOutcome};
+    let dir = tripletrail_testdir::tempdir("compact-online-slow");
+    churned(&dir, 2_000, 10);
+    let store = Store::open(&dir).unwrap();
+    let expected = answers(&store);
+    let done = AtomicBool::new(false);
+    let (outcome, worst, waited) = std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let store = &store;
+        let held = scope.spawn(move || {
+            let _r = store.reading();
+            tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(800));
+        });
+        rx.recv().unwrap();
+        let done = &done;
+        let probe = scope.spawn(move || probe_reads(store, done));
+        let started = std::time::Instant::now();
+        let outcome = store
+            .compact_online(&OnlineCompaction::default(), &mut |_| {}, &mut || {})
+            .unwrap();
+        let waited = started.elapsed();
+        done.store(true, Ordering::SeqCst);
+        held.join().unwrap();
+        (outcome, probe.join().unwrap(), waited)
+    });
+    assert!(
+        matches!(outcome, OnlineOutcome::Compacted(_)),
+        "{outcome:?}"
+    );
+    assert!(
+        waited >= std::time::Duration::from_millis(700),
+        "{waited:?}"
+    );
+    // Held back for the swap only, never for the 800 ms read.
+    assert!(worst < std::time::Duration::from_millis(500), "{worst:?}");
+    assert_eq!(store.data_epoch(), 1);
+    assert_eq!(answers(&store), expected);
+}
+
+#[test]
+#[ignore = "run by a_kill_during_an_online_compaction_loses_no_write as a child process"]
+fn compact_online_child() {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let Ok(dir) = std::env::var("TRIPLETRAIL_COMPACT_DIR") else {
+        return;
+    };
+    let store = Store::open(&dir).unwrap();
+    let out = std::sync::Mutex::new(std::io::stdout());
+    let say = |line: &str| {
+        let mut out = out.lock().unwrap();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    };
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut k = 0;
+            while !done.load(Ordering::SeqCst) {
+                store
+                    .transaction(|txn| {
+                        txn.insert(quad(200_000 + k, 0).as_ref());
+                        Ok::<_, StoreError>(())
+                    })
+                    .unwrap();
+                say(&format!("committed {k}"));
+                k += 1;
+            }
+        });
+        let outcome = store
+            .compact_online(
+                &tripletrail_store::OnlineCompaction::default(),
+                &mut |line| say(line),
+                &mut || {},
+            )
+            .unwrap();
+        say(&format!("outcome {outcome:?}"));
+        done.store(true, Ordering::SeqCst);
+    });
+    say("done");
+}
+
+/// An online compaction killed (SIGKILL) in each of its steps, with writes going on, leaves a
+/// store that opens with every write that was committed and nothing of the compaction's
+/// scratch directory; a later compaction finishes.
+#[cfg(unix)]
+#[test]
+fn a_kill_during_an_online_compaction_loses_no_write() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let template = tripletrail_testdir::tempdir("compact-online-kill-template");
+    churned(&template, 60_000, 10);
+    let base = answers(&Store::open(&template).unwrap());
+    let steps = ["reading", "keeping", "writing the compacted", "replacing"];
+    let mut rng = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut killed = 0;
+    for round in 0..8 {
+        let dir = tripletrail_testdir::tempdir(&format!("compact-online-kill-{round}"));
+        copy_dir(&template, &dir);
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "compact_online_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("TRIPLETRAIL_COMPACT_DIR", &dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let step = steps[round % steps.len()];
+        let mut committed = None;
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut started = false;
+        for line in lines.by_ref().map_while(Result::ok) {
+            if let Some(k) = line
+                .rsplit("committed ")
+                .next()
+                .filter(|_| line.contains("committed "))
+            {
+                committed = k.trim().parse::<usize>().ok().or(committed);
+            }
+            if line.contains(step) {
+                started = true;
+                break;
+            }
+        }
+        assert!(started, "round {round}: the child did not reach {step}");
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        std::thread::sleep(std::time::Duration::from_millis(rng % 30));
+        let _ = child.kill();
+        child.wait().unwrap();
+        let mut finished = false;
+        for line in lines.map_while(Result::ok) {
+            if let Some(k) = line
+                .rsplit("committed ")
+                .next()
+                .filter(|_| line.contains("committed "))
+            {
+                committed = k.trim().parse::<usize>().ok().or(committed);
+            }
+            finished |= line.ends_with("done");
+        }
+        if !finished {
+            killed += 1;
+        }
+        let store = Store::open(&dir).unwrap();
+        let now = answers(&store);
+        assert!(now.is_superset(&base), "round {round}");
+        if let Some(k) = committed {
+            for j in 0..=k {
+                assert!(
+                    store.contains(quad(200_000 + j, 0).as_ref()),
+                    "round {round}: committed write {j} of {k} lost"
+                );
+            }
+        }
+        drop(store);
+        assert!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with("compact-")),
+            "round {round}"
+        );
+        let store = Store::open(&dir).unwrap();
+        let outcome = store
+            .compact_online(
+                &tripletrail_store::OnlineCompaction::default(),
+                &mut |_| {},
+                &mut || {},
+            )
+            .unwrap();
+        assert!(
+            !matches!(outcome, tripletrail_store::OnlineOutcome::GaveUp(_)),
+            "{outcome:?}"
+        );
+        assert_eq!(answers(&store), now, "round {round}");
+    }
+    assert!(killed > 0, "every compaction finished before its kill");
+}

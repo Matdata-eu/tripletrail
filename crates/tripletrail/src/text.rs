@@ -137,6 +137,8 @@ pub struct TextIndex {
     total_words: u64,
     /// The store generation the index is of.
     pub generation: u64,
+    /// The data epoch it is of: its ids mean nothing in another one (#760).
+    epoch: u64,
     /// The properties it indexes ([`Source::properties`]).
     properties: Arc<[NamedNode]>,
 }
@@ -270,6 +272,7 @@ impl TextIndex {
         let snapshot = &source.snapshot;
         let mut index = Self {
             generation: snapshot.generation().unwrap_or_default(),
+            epoch: snapshot.data_epoch(),
             properties: Arc::clone(&source.properties),
             ..Self::default()
         };
@@ -353,7 +356,8 @@ impl TextIndex {
     ) -> Result<(), Error> {
         let snapshot = &source.snapshot;
         let generation = snapshot.generation().unwrap_or_default();
-        if self.properties != source.properties {
+        // Another set of properties, or ids renumbered by a compaction (#760).
+        if self.properties != source.properties || self.epoch != snapshot.data_epoch() {
             *self = Self::build_from(source, stop)?;
             return Ok(());
         }

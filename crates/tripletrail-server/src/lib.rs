@@ -1689,6 +1689,40 @@ pub(crate) fn problem_reply(status: u16, detail: &str) -> Reply {
     )
 }
 
+/// The dataset a request to `url` may read, as [`route`] resolves it: the name its first
+/// path segment gives, and whether the only dataset is meant when no dataset has that name
+/// (`/{service}`). None for what reads no dataset (`/$/…`, the root).
+fn request_dataset(url: &str) -> Option<(&str, bool)> {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let first = segments.first().copied().unwrap_or("");
+    if first.is_empty() || first == "$" {
+        return None;
+    }
+    Some((
+        first,
+        segments.len() == 1 && routes::DATASET_SERVICES.contains(&first),
+    ))
+}
+
+/// The read of the dataset a request reads, that an online compaction waits for (see
+/// [`tripletrail::store::Store::reading`]). Other requests (`/$/…`, the web UI's files,
+/// health probes) hold none, so they never wait for a compaction.
+fn request_reading(state: &State, url: &str) -> Option<tripletrail::store::Reading> {
+    let (name, single) = request_dataset(url)?;
+    let registry = state.registry.read_unpoisoned();
+    let entry = match registry.resolve(name) {
+        Some(entry) => entry,
+        None if single => registry.single()?,
+        None => return None,
+    };
+    drop(registry);
+    match entry.engine.store() {
+        tripletrail::store::Dataset::TripleTrail(store) => Some(store.reading()),
+        tripletrail::store::Dataset::Oxigraph(_) => None,
+    }
+}
+
 fn handle(state: &Arc<State>, mut request: Request) {
     // With TLS, the HTTP server listens on loopback for the relay only. A connection the relay
     // has not registered (opened from this machine directly, or one whose client is no longer
@@ -1725,6 +1759,9 @@ fn handle(state: &Arc<State>, mut request: Request) {
     }
     // OGC API and REST errors are JSON for the clients of those APIs (#659).
     let problem_json = answers_problems(request.url());
+    // Held until the answer is written: a compaction does not replace the data of the
+    // dataset this request reads while it reads ids of it (#760).
+    let _reading = request_reading(state, request.url());
     // A panic while answering (a bug, e.g. in a geometry function) becomes a 500 for this
     // request instead of taking the worker thread down with it.
     let mut answer = || {
@@ -5342,6 +5379,29 @@ pub(crate) fn io_message(e: &std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only requests to a dataset wait for its compaction's cutover (#760).
+    #[test]
+    fn only_dataset_requests_hold_a_read() {
+        for url in [
+            "/",
+            "/$/ping",
+            "/$/ready",
+            "/$/metrics",
+            "/$/ui/app.js",
+            "/$/compact/kg",
+        ] {
+            assert_eq!(request_dataset(url), None, "{url}");
+        }
+        assert_eq!(request_dataset("/kg/sparql?query=x"), Some(("kg", false)));
+        assert_eq!(request_dataset("/kg"), Some(("kg", false)));
+        assert_eq!(request_dataset("/kg/tiles/0/0/0"), Some(("kg", false)));
+        assert_eq!(request_dataset("/sparql?query=x"), Some(("sparql", true)));
+        assert_eq!(
+            request_dataset("/favicon.ico"),
+            Some(("favicon.ico", false))
+        );
+    }
 
     /// Open for changes unless every caller is identified or both tokens are set (#401).
     #[test]

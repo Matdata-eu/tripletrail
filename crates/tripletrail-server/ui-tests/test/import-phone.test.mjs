@@ -1,0 +1,108 @@
+// The Import page on a phone (#802): with a file dropped, it fits 320 and 390 px instead of
+// scrolling sideways (its namespace and graph boxes were wider than the screen), and keeps its
+// boxes' widths at 1440 px. `TRIPLETRAIL_BIN` names the `tripletrail` binary
+// (`target/debug/tripletrail` of the workspace by default).
+
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+
+const here = dirname(fileURLToPath(import.meta.url));
+const workspace = join(here, "..", "..", "..", "..");
+const bin =
+  process.env.TRIPLETRAIL_BIN ??
+  join(resolve(workspace, process.env.CARGO_TARGET_DIR ?? "target"), "debug", "tripletrail");
+const network = join(workspace, "docs", "guide", "data", "network.ttl");
+
+let browser;
+let server;
+let base;
+
+async function start(args, env = {}) {
+  const child = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--dataset", "ds", ...args], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, ...env },
+  });
+  const address = await new Promise((resolve, reject) => {
+    let seen = "";
+    const look = (chunk) => {
+      seen += chunk;
+      const m = seen.match(/listening on (https?:\/\/[^/\s]+)\//);
+      if (m) resolve(m[1]);
+    };
+    child.stdout.on("data", look);
+    child.stderr.on("data", look);
+    child.on("exit", (code) => reject(new Error(`tripletrail exited (${code}): ${seen}`)));
+  });
+  for (let i = 0; i < 200; i++) {
+    const r = await fetch(address + "/$/ready").catch(() => null);
+    if (r && r.ok && (await r.json()).ready) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return { child, address };
+}
+
+before(async () => {
+  assert.ok(existsSync(bin), `no tripletrail binary at ${bin}: cargo build -p tripletrail-server`);
+  ({ child: server, address: base } = await start(["--load", network]));
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  await browser?.close();
+  server?.kill();
+});
+
+async function open(t, width) {
+  const context = await browser.newContext({ viewport: { width, height: 900 } });
+  await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
+  await context.route("**/*", (route) =>
+    route.request().url().startsWith(base) ? route.continue() : route.abort());
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  return page;
+}
+
+const CSV = "id,name,km\nBE1,Brussels,0.0\nBE2,Leuven,30\n";
+
+for (const width of [320, 390, 1440]) {
+  test(`the Import page fits ${width} px with a file dropped`, async (t) => {
+    const page = await open(t, width);
+    await page.goto(base + "/$/ui/datasets/ds");
+    await page.locator("#ds-upload").waitFor();
+    await page.setInputFiles("#upload-file", [{ name: "stations.csv", mimeType: "text/csv", buffer: Buffer.from(CSV) }]);
+    await page.locator("#upload-files select").first().waitFor();
+    await page.click("#upload-btn");
+    await page.waitForURL(/\/\$\/ui\/import\/ds$/);
+    await page.locator("#imp-query").waitFor();
+    // The AI box is closed at first: open it, so that its question box is measured too.
+    await page.locator("#imp-ai summary").click();
+    const r = await page.evaluate(() => ({
+      width: document.documentElement.scrollWidth,
+      inner: innerWidth,
+      // Every box of the page and where it ends.
+      past: [...document.querySelectorAll("#page-import input, #page-import select, #page-import button, #page-import textarea")]
+        .filter((e) => e.offsetParent && e.getBoundingClientRect().right > innerWidth + 0.5)
+        .map((e) => `${e.id || e.tagName.toLowerCase() + " " + e.textContent.trim().slice(0, 30)} ends at ${Math.round(e.getBoundingClientRect().right)}`),
+      ns: document.querySelector("#imp-ns").getBoundingClientRect().width,
+      graph: document.querySelector("#imp-graph").getBoundingClientRect().width,
+    }));
+    assert.deepEqual(r.past, [], `past the ${r.inner} px window`);
+    assert.ok(r.width <= r.inner, `the page is ${r.width} px wide at ${r.inner}`);
+    if (width >= 1440) {
+      // A desktop keeps the boxes as wide as their size asks.
+      assert.ok(r.ns > 300 && r.graph > 250, `the boxes are ${r.ns} and ${r.graph} px wide`);
+    }
+  });
+}

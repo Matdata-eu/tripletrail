@@ -43,7 +43,7 @@ pub use bgp::{
     BgpCount, CompiledBgp, DEFAULT_JOIN_MEMORY, IdRows, IdSlot, IdTriple, join_memory,
     memory_limit, set_join_memory, with_join_memory,
 };
-pub use compact::Compacted;
+pub use compact::{Compacted, OnlineCompaction, OnlineOutcome, Reading};
 pub use dataset::{Dataset, DatasetError, QuadIter, RowView};
 pub use dict::KindUsage;
 pub use labels::BlankNodes;
@@ -233,7 +233,7 @@ impl Store {
     }
 }
 
-impl Inner {
+impl Data {
     /// The parsed geometry of a stored geometry literal, parsing it on first use.
     fn geometry(&self, id: TermId) -> Option<Arc<Geom>> {
         if id.kind() != Kind::Geometry {
@@ -368,16 +368,63 @@ impl TripleTermIds {
 /// a hash slot each); past them the union is left to the evaluator's merge.
 pub const MAX_UNION_COPIES: usize = 4_000_000;
 
-struct Inner {
+/// The data of a store: its dictionary, quads and geometries, and what is derived from them
+/// by id. Replaced as a whole by an online compaction (#760, decision record 0013 §3), which
+/// renumbers the ids: a snapshot holds the data it was taken from, never the live one.
+struct Data {
     dict: RwLock<Dictionary>,
     /// The dictionary's number of keys as its last writer left it, set before that writer
-    /// releases its lock ([`Inner::dict_write`]), so a view reads it under the quads' lock
+    /// releases its lock ([`Data::dict_write`]), so a view reads it under the quads' lock
     /// without taking the dictionary's (#11).
     dict_len: std::sync::atomic::AtomicUsize,
     quads: RwLock<QuadIndex>,
     /// Geometry literals parsed so far, by ordinal (`None`: not valid). Parsed on first use, so
     /// loads don't pay for geometries no query looks at.
     geometries: geoms::Geometries,
+    /// Built on first use (see [`Snapshot::string_ranks`]).
+    ranks: Mutex<Option<Arc<StringRanks>>>,
+    /// Whether [`Snapshot::string_ranks_in_background`] is building them now.
+    ranks_building: std::sync::atomic::AtomicBool,
+    /// The copies of triples held by several graphs, for the generation they were found at
+    /// (see [`Snapshot::union_copies`]).
+    /// Held while they are found or brought up to date, so queries that need them at once
+    /// wait for that one scan.
+    union_copies: Mutex<Option<(u64, Option<Arc<RowFilter>>)>>,
+    /// The triple terms of the dictionary, found by scanning its keys up to the count kept
+    /// here (see [`Snapshot::triple_terms`]): the dictionary only grows, and keeps its ordinals.
+    triple_terms: Mutex<(usize, Arc<Vec<TripleTermIds>>)>,
+    /// The store's [`Store::data_epoch`] this data is of.
+    epoch: std::sync::atomic::AtomicU64,
+}
+
+impl Data {
+    fn new(dict: Dictionary, quads: QuadIndex, saved: Option<geobin::Saved>) -> Self {
+        Self {
+            epoch: Default::default(),
+            dict_len: std::sync::atomic::AtomicUsize::new(dict.len()),
+            dict: RwLock::new(dict),
+            quads: RwLock::new(quads),
+            geometries: geoms::Geometries::with_saved(saved),
+            ranks: Default::default(),
+            ranks_building: Default::default(),
+            union_copies: Default::default(),
+            triple_terms: Default::default(),
+        }
+    }
+}
+
+impl Inner {
+    /// The data now. A caller that reads it more than once in a step holds on to one `Arc`:
+    /// a compaction may replace it in between (unless the writer lock is held).
+    fn d(&self) -> Arc<Data> {
+        Arc::clone(&self.data.read_unpoisoned())
+    }
+}
+
+struct Inner {
+    /// The data, replaced as a whole by an online compaction (see [`Data`]): read it through
+    /// [`Inner::d`].
+    data: RwLock<Arc<Data>>,
     /// Held by the one writer at a time; holds the write-ahead log of an on-disk store.
     writer: Mutex<Option<persist::Disk>>,
     /// What followers read of the write-ahead logs (#217), on a writable on-disk store.
@@ -395,18 +442,6 @@ struct Inner {
     /// What the last commits changed, by the generation each made (see
     /// [`Store::touched_between`]).
     touched: Mutex<std::collections::VecDeque<Touched>>,
-    /// Built on first use (see [`Snapshot::string_ranks`]).
-    ranks: Mutex<Option<Arc<StringRanks>>>,
-    /// Whether [`Snapshot::string_ranks_in_background`] is building them now.
-    ranks_building: std::sync::atomic::AtomicBool,
-    /// The copies of triples held by several graphs, for the generation they were found at
-    /// (see [`Snapshot::union_copies`]).
-    /// Held while they are found or brought up to date, so queries that need them at once
-    /// wait for that one scan.
-    union_copies: Mutex<Option<(u64, Option<Arc<RowFilter>>)>>,
-    /// The triple terms of the dictionary, found by scanning its keys up to the count kept
-    /// here (see [`Snapshot::triple_terms`]): the dictionary only grows, and keeps its ordinals.
-    triple_terms: Mutex<(usize, Arc<Vec<TripleTermIds>>)>,
     /// The shared lock of a store opened read-only (a writable store's is in its writer).
     _lock: Option<std::fs::File>,
     /// A merge of runs into the segments is running in the background (see
@@ -441,6 +476,12 @@ struct Inner {
     write_counts: WriteCounts,
     /// Called after each checkpoint (see [`Store::on_checkpoint`]).
     checkpoint_hooks: Mutex<Vec<CheckpointHook>>,
+    /// Reads that must not see the data replaced under them (see [`Store::reading`]).
+    gate: compact::ReadGate,
+    /// An online compaction is running (#760): regular checkpoints wait for it.
+    compacting: std::sync::atomic::AtomicBool,
+    /// How many times a compaction replaced the data (see [`Store::data_epoch`]).
+    epoch: std::sync::atomic::AtomicU64,
 }
 
 /// See [`Store::on_checkpoint`].
@@ -588,10 +629,7 @@ impl Store {
         mapped: bool,
     ) -> Self {
         Self::with_inner(Inner {
-            dict_len: std::sync::atomic::AtomicUsize::new(dict.len()),
-            dict: RwLock::new(dict),
-            quads: RwLock::new(quads),
-            geometries: geoms::Geometries::with_saved(saved),
+            data: RwLock::new(Arc::new(Data::new(dict, quads, saved))),
             shipping: disk.as_ref().map(persist::Disk::shipping),
             writer: Mutex::new(disk),
             read_only,
@@ -599,10 +637,6 @@ impl Store {
             generation: Default::default(),
             id: next_store_id(),
             touched: Default::default(),
-            ranks: Default::default(),
-            ranks_building: Default::default(),
-            union_copies: Default::default(),
-            triple_terms: Default::default(),
             _lock: None,
             merging: Default::default(),
             background_merges: std::sync::atomic::AtomicBool::new(true),
@@ -618,6 +652,9 @@ impl Store {
             idle_watch: Default::default(),
             write_counts: Default::default(),
             checkpoint_hooks: Default::default(),
+            gate: Default::default(),
+            compacting: Default::default(),
+            epoch: Default::default(),
         })
     }
 
@@ -643,7 +680,7 @@ impl Store {
             .render_wkt
             .store(render_wkt, std::sync::atomic::Ordering::Relaxed);
         // A store marked so before checkpoints said whether they hold compact keys.
-        store.inner.dict_write().note_compact(render_wkt);
+        store.inner.d().dict_write().note_compact(render_wkt);
         store.replay(log)?;
         store.verify_in_background(checkpoint);
         store.merge_in_background(&store.inner.writer.lock_unpoisoned());
@@ -666,7 +703,7 @@ impl Store {
             .render_wkt
             .store(render_wkt, std::sync::atomic::Ordering::Relaxed);
         // A store marked so before checkpoints said whether they hold compact keys.
-        store.inner.dict_write().note_compact(render_wkt);
+        store.inner.d().dict_write().note_compact(render_wkt);
         store.replay(log)?;
         let Store { inner, _open } = store;
         // Its writer is none already.
@@ -815,7 +852,7 @@ impl Store {
     /// What the dictionary's keys take by kind of term (#152), read from every key, so it
     /// takes about as long as reading `dict.bin` once.
     pub fn dictionary_usage(&self) -> Vec<KindUsage> {
-        self.inner.dict.read_unpoisoned().usage()
+        self.inner.d().dict.read_unpoisoned().usage()
     }
 
     /// The dictionary's dead terms (#758): those no quad uses any more as its subject,
@@ -824,7 +861,9 @@ impl Store {
     /// booleans, dates) are never in the dictionary, so never dead. `None` once `cancelled`.
     pub fn dead_terms(&self, cancelled: &dyn Fn() -> bool) -> Option<DeadTerms> {
         let snapshot = self.snapshot();
-        let dict = self.inner.dict.read_unpoisoned();
+        // The snapshot's own data: its quads' ids are of its dictionary.
+        let data = Arc::clone(&snapshot.data);
+        let dict = data.dict.read_unpoisoned();
         let len = dict.len();
         let mut used = vec![0u64; len / 64 + 1];
         for (i, q) in snapshot
@@ -857,6 +896,7 @@ impl Store {
             if key.first() == Some(&(Kind::Geometry as u8)) {
                 out.geometry_bytes += self
                     .inner
+                    .d()
                     .geometries
                     .saved_record(o as u32)
                     .map_or(0, |r| r.len() as u64);
@@ -870,14 +910,46 @@ impl Store {
         if !self.inner.mapped {
             return 0;
         }
-        let dict = self.inner.dict.read_unpoisoned();
-        dict.mapped_size() + self.inner.quads.read_unpoisoned().mapped_size()
+        let data = self.inner.d();
+        let dict = data.dict.read_unpoisoned();
+        dict.mapped_size() + self.inner.d().quads.read_unpoisoned().mapped_size()
     }
 
     /// The writer lock, or [`StoreError::ReadOnly`] (also while the store refuses writes of
     /// its own, [`Store::refuse_own_writes`]).
     fn lock_writer(&self) -> Result<std::sync::MutexGuard<'_, Option<persist::Disk>>, StoreError> {
         self.lock_writer_as(false)
+    }
+
+    /// [`Store::lock_writer`], waiting until `deadline` at most: None past it.
+    fn lock_writer_until(
+        &self,
+        deadline: std::time::Instant,
+    ) -> Result<Option<std::sync::MutexGuard<'_, Option<persist::Disk>>>, StoreError> {
+        if self.inner.read_only {
+            return Err(StoreError::ReadOnly);
+        }
+        self.inner.verification.damaged()?;
+        let writer = loop {
+            match self.inner.writer.try_lock() {
+                Ok(writer) => break writer,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if std::time::Instant::now() >= deadline {
+                        return Ok(None);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            }
+        };
+        if self
+            .inner
+            .own_writes_refused
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(StoreError::ReadOnly);
+        }
+        Ok(Some(writer))
     }
 
     /// [`Store::lock_writer`]; `from_leader` for a follower applying its leader's log.
@@ -942,8 +1014,10 @@ impl Store {
     /// and the dictionary is copied, so term ids mean the same in both until either adds
     /// terms. Geometries are parsed again on first use. For [`Store::changes_from`].
     pub fn fork(&self) -> Self {
-        let dict = self.inner.dict.read_unpoisoned().clone();
-        let mut quads = self.inner.quads.read_unpoisoned().clone();
+        // Both from one data, which a compaction may replace in between otherwise.
+        let data = self.inner.d();
+        let dict = data.dict.read_unpoisoned().clone();
+        let mut quads = data.quads.read_unpoisoned().clone();
         // Folds of the copy build their segments in memory, not in this store's directory.
         quads.spill = None;
         let pinned = quads.pinned;
@@ -984,7 +1058,7 @@ impl Store {
     /// fork of an overlay is an overlay of the same base.
     pub fn overlay(&self) -> Self {
         let store = self.fork();
-        store.inner.quads.write_unpoisoned().pinned = true;
+        store.inner.d().quads.write_unpoisoned().pinned = true;
         store
             .inner
             .background_merges
@@ -996,7 +1070,7 @@ impl Store {
     /// bound of an [`Store::overlay`]'s changes beyond those its base had in runs, cheap to
     /// read.
     pub fn unmerged_len(&self) -> usize {
-        self.inner.quads.read_unpoisoned().unmerged_len()
+        self.inner.d().quads.read_unpoisoned().unmerged_len()
     }
 
     /// The quads of this store that `before` lacks and those of `before` that it lacks, by id
@@ -1005,8 +1079,9 @@ impl Store {
     /// removed quads are found with this store's [`Snapshot::term`].
     #[allow(clippy::type_complexity)]
     pub fn changes_from(&self, before: &Store) -> (Vec<[TermId; 4]>, Vec<[TermId; 4]>) {
-        let after = self.inner.quads.read_unpoisoned().clone();
-        let before = before.inner.quads.read_unpoisoned().clone();
+        let data = self.inner.d();
+        let after = data.quads.read_unpoisoned().clone();
+        let before = before.inner.d().quads.read_unpoisoned().clone();
         let (added, removed) = after.difference(&before);
         let ids = |v: Vec<[u64; 4]>| {
             v.into_iter()
@@ -1018,7 +1093,8 @@ impl Store {
 
     /// Replaces the quads, with a new [`Store::generation`] under the same lock; returns it.
     fn set_quads(&self, quads: QuadIndex) -> u64 {
-        let mut guard = self.inner.quads.write_unpoisoned();
+        let data = self.inner.d();
+        let mut guard = data.quads.write_unpoisoned();
         *guard = quads;
         self.inner
             .generation
@@ -1103,34 +1179,41 @@ impl Store {
 
     /// A consistent read-only view; later writes don't change it.
     pub fn snapshot(&self) -> Snapshot {
-        let quads = self.inner.quads.read_unpoisoned();
-        Snapshot {
-            inner: Arc::clone(&self.inner),
+        use std::sync::atomic::Ordering;
+        loop {
+            let data = self.inner.d();
+            let quads = data.quads.read_unpoisoned();
             // Read under the quads' lock, which every change of the generation holds.
-            generation: Some(
-                self.inner
-                    .generation
-                    .load(std::sync::atomic::Ordering::SeqCst),
-            ),
+            let generation = self.inner.generation.load(Ordering::SeqCst);
+            // A compaction replaces the data, then bumps the generation, both under the old
+            // data's quads lock: a generation read under it is that data's only if the data
+            // is still the store's.
+            if !Arc::ptr_eq(&data, &self.inner.data.read_unpoisoned()) {
+                continue;
+            }
             // Read under the quads' lock too: a writer adds its terms (and publishes the
             // count) before its quads, so every id of these quads is below it.
-            stored: Some(
-                self.inner
-                    .dict_len
-                    .load(std::sync::atomic::Ordering::Acquire),
-            ),
-            quads: quads.clone(),
-            ephemeral: Arc::default(),
-            stored_default: Arc::default(),
-            all_graphs: false,
-            merged_default: MergedDefault::Plain,
-            tables: table::pending(),
-            rows: None,
+            let stored = data.dict_len.load(Ordering::Acquire);
+            let quads_now = quads.clone();
+            drop(quads);
+            return Snapshot {
+                inner: Arc::clone(&self.inner),
+                generation: Some(generation),
+                stored: Some(stored),
+                quads: quads_now,
+                data,
+                ephemeral: Arc::default(),
+                stored_default: Arc::default(),
+                all_graphs: false,
+                merged_default: MergedDefault::Plain,
+                tables: table::pending(),
+                rows: None,
+            };
         }
     }
 
     pub fn len(&self) -> usize {
-        self.inner.quads.read_unpoisoned().len()
+        self.inner.d().quads.read_unpoisoned().len()
     }
 
     /// A number unique to this store among the stores of this process, as
@@ -1167,15 +1250,16 @@ impl Store {
     }
 
     pub fn memory_use(&self) -> MemoryUse {
-        let dict = self.inner.dict.read_unpoisoned();
+        let data = self.inner.d();
+        let dict = data.dict.read_unpoisoned();
         MemoryUse {
             dictionary: dict.heap_size(),
-            quads: self.inner.quads.read_unpoisoned().heap_size(),
+            quads: self.inner.d().quads.read_unpoisoned().heap_size(),
             terms: dict.len(),
-            geometries: self.inner.geometries.parsed(),
-            geometry_bytes: self.inner.geometries.heap_size(),
+            geometries: self.inner.d().geometries.parsed(),
+            geometry_bytes: self.inner.d().geometries.heap_size(),
             // Not waited for: a scan that is finding them holds the lock.
-            union_copies: match self.inner.union_copies.try_lock() {
+            union_copies: match self.inner.d().union_copies.try_lock() {
                 Ok(c) => c
                     .as_ref()
                     .and_then(|(_, f)| f.as_ref())
@@ -1183,7 +1267,7 @@ impl Store {
                 Err(_) => 0,
             },
             // Not waited for either: a build holds the lock.
-            string_ranks: match self.inner.ranks.try_lock() {
+            string_ranks: match self.inner.d().ranks.try_lock() {
                 Ok(r) => r.as_ref().map_or(0, |r| r.heap_size()),
                 Err(_) => 0,
             },
@@ -1276,7 +1360,8 @@ impl Store {
         if let Some(disk) = writer.as_mut()
             && !pending.is_empty()
         {
-            let dict = self.inner.dict.read_unpoisoned();
+            let data = self.inner.d();
+            let dict = data.dict.read_unpoisoned();
             let ticket = disk
                 .append_unsynced(&pending, |q| decode_quad(&dict, q))
                 .map_err(StoreError::from)?;
@@ -1355,10 +1440,11 @@ impl Store {
             return Ok(applied);
         }
         self.note_write();
-        if self.inner.quads.read_unpoisoned().delta_len() + pending.len() >= COMPACT_AT {
+        if self.inner.d().quads.read_unpoisoned().delta_len() + pending.len() >= COMPACT_AT {
             // A write that fills the delta is folded into the segments with it in one pass,
             // outside the lock so readers aren't held up; only this writer changes quads.
-            let mut quads = self.inner.quads.read_unpoisoned().clone();
+            let data = self.inner.d();
+            let mut quads = data.quads.read_unpoisoned().clone();
             quads.spill = writer.as_ref().map(|d| Arc::clone(&d.spill));
             applied.folded = Some(quads.fold_in(pending));
             let generation = self.set_quads(quads);
@@ -1366,7 +1452,8 @@ impl Store {
             applied.generation = Some(generation);
         } else {
             // In place: the deltas are only copied if a snapshot still holds them.
-            let mut quads = self.inner.quads.write_unpoisoned();
+            let data = self.inner.d();
+            let mut quads = data.quads.write_unpoisoned();
             for &(q, present) in pending {
                 if present {
                     quads.insert(q);
@@ -1389,6 +1476,10 @@ impl Store {
         if may_checkpoint
             && let Some(disk) = writer.as_mut()
             && disk.log_size() > disk.checkpoint_at
+            // An online compaction catches up from this log: the checkpoint waits for it,
+            // unless the log grows past four times its size (the compaction then gives up).
+            && (!self.inner.compacting.load(std::sync::atomic::Ordering::SeqCst)
+                || disk.log_size() > 4 * disk.checkpoint_at)
         {
             let start = std::time::Instant::now();
             if let Err(e) = self.checkpoint_with(disk, false) {
@@ -1412,7 +1503,7 @@ impl Store {
         merge_in_background(&self.inner, writer, false);
         if writer.is_some()
             && !self.inner.read_only
-            && self.inner.quads.read_unpoisoned().has_idle_runs()
+            && self.inner.d().quads.read_unpoisoned().has_idle_runs()
             && !self.inner.idle_watch.swap(true, SeqCst)
         {
             watch_idle(&self.inner);
@@ -1433,7 +1524,7 @@ impl Store {
     /// Runs of every permutation, for tests.
     #[doc(hidden)]
     pub fn run_count(&self) -> usize {
-        self.inner.quads.read_unpoisoned().run_count()
+        self.inner.d().quads.read_unpoisoned().run_count()
     }
 
     /// Sets, for the whole process, how long a store with runs goes without writes before
@@ -1790,7 +1881,8 @@ impl Store {
                 for batch in rx.into_iter().flatten() {
                     let found = steps::Busy::time(&mut lookup, || self.find_keys(&batch));
                     let started = std::time::Instant::now();
-                    let mut dict = self.inner.dict_write();
+                    let data = self.inner.d();
+                    let mut dict = data.dict_write();
                     // In the order the batch first has them, so the ordinals are those of
                     // adding the terms one by one.
                     ordinals.clear();
@@ -1849,7 +1941,8 @@ impl Store {
     /// triples read 7.8 TB in 39 hours with a third of a core busy). Here they wait side by
     /// side, and the adding thread then finds them without reading again.
     fn find_keys(&self, batch: &KeyBatch) -> Vec<Option<u32>> {
-        let dict = self.inner.dict.read_unpoisoned();
+        let data = self.inner.d();
+        let dict = data.dict.read_unpoisoned();
         if dict.mapped_size() == 0 {
             return Vec::new();
         }
@@ -1876,7 +1969,7 @@ impl Store {
             for &q in &ids {
                 sorter.push(q);
             }
-            map_dict_tail(&mut self.inner.dict_write(), sorter.spill());
+            map_dict_tail(&mut self.inner.d().dict_write(), sorter.spill());
         }
         sorter
     }
@@ -1897,7 +1990,8 @@ impl Store {
     /// order.
     fn intern_into(&self, batch: &[Quad], ids: &mut Vec<[u64; 4]>) {
         let slotted: Vec<Vec<[Slot; 4]>> = self.on_lookup_threads(|| {
-            let dict = self.inner.dict.read_unpoisoned();
+            let data = self.inner.d();
+            let dict = data.dict.read_unpoisoned();
             batch
                 .par_chunks(LOOKUP_CHUNK)
                 .map(|chunk| {
@@ -1909,7 +2003,8 @@ impl Store {
                 })
                 .collect()
         });
-        let mut dict = self.inner.dict_write();
+        let data = self.inner.d();
+        let mut dict = data.dict_write();
         for quad in slotted.into_iter().flatten() {
             ids.push(quad.map(|slot| match slot {
                 Slot::Id(id) => id,
@@ -1979,7 +2074,8 @@ impl Store {
         if sorter.spilled() {
             // More quads than the memory limit lets us sort at once: every permutation is
             // rebuilt by an external sort, with the store's quads merged in.
-            let mut current = self.inner.quads.read_unpoisoned().clone();
+            let data = self.inner.d();
+            let mut current = data.quads.read_unpoisoned().clone();
             current.spill = writer.as_ref().map(|d| Arc::clone(&d.spill));
             current.compact();
             let index = QuadIndex::from_sorter(sorter, Some(&current), Some(&steps));
@@ -2003,14 +2099,16 @@ impl Store {
             if let Some(disk) = writer.as_mut()
                 && !pending.is_empty()
             {
-                let dict = self.inner.dict.read_unpoisoned();
+                let data = self.inner.d();
+                let dict = data.dict.read_unpoisoned();
                 disk.append(&pending, |q| decode_quad(&dict, q))?;
             }
             self.commit(&pending, true, writer)?;
             steps.since("write", writing);
             return Ok(added);
         }
-        let mut current = self.inner.quads.read_unpoisoned().clone();
+        let data = self.inner.d();
+        let mut current = data.quads.read_unpoisoned().clone();
         current.spill = writer.as_ref().map(|d| Arc::clone(&d.spill));
         current.compact();
         // A load small next to the store goes into a run of each permutation (#218).
@@ -2056,6 +2154,7 @@ impl Store {
 
     /// The parsed geometry of a geometry literal in the store, parsed on first use.
     pub fn geometry(&self, term: TermRef<'_>) -> Option<Arc<Geom>> {
+        let data = self.inner.d();
         let id = match term {
             // The usual case, without copying the text into a key.
             TermRef::Literal(l)
@@ -2065,27 +2164,26 @@ impl Store {
                 prefix.push(Kind::Geometry as u8);
                 prefix.extend_from_slice(l.datatype().as_str().as_bytes());
                 prefix.push(0);
-                let o = self
-                    .inner
+                let o = data
                     .dict
                     .read_unpoisoned()
                     .get_split(&prefix, l.value().as_bytes())?;
                 TermId::new(Kind::Geometry, u64::from(o))
             }
-            _ => term_id(&self.inner.dict.read_unpoisoned(), term)?,
+            _ => term_id(&data.dict.read_unpoisoned(), term)?,
         };
-        self.inner.geometry(id)
+        data.geometry(id)
     }
 
     /// The parsed geometry of the geometry literal with id `id`, parsed (or decoded from the
     /// checkpoint) on first use.
     pub fn geometry_of(&self, id: TermId) -> Option<Arc<Geom>> {
-        self.inner.geometry(id)
+        self.inner.d().geometry(id)
     }
 
     /// The id of a term in the store, if it is stored (or inline), without a snapshot.
     pub fn term_id(&self, term: TermRef<'_>) -> Option<TermId> {
-        term_id(&self.inner.dict.read_unpoisoned(), term)
+        term_id(&self.inner.d().dict.read_unpoisoned(), term)
     }
 
     /// The literal of a dictionary id (a geometry literal, say), without a snapshot.
@@ -2093,7 +2191,8 @@ impl Store {
         if !id.is_dictionary() {
             return dict::inline_term(id);
         }
-        let dict = self.inner.dict.read_unpoisoned();
+        let data = self.inner.d();
+        let dict = data.dict.read_unpoisoned();
         let o = id.payload();
         (o != 0 && o as usize <= dict.len()).then(|| dict.term(o as u32))
     }
@@ -2109,14 +2208,21 @@ impl Store {
             return None;
         }
         let o = id.payload() as u32;
-        let parsed = match self.inner.geometries.peek(o) {
+        let parsed = match self.inner.d().geometries.peek(o) {
             Some(g) => g,
             // The box saved with the checkpoint: no record read (#754).
-            None if let Some(b) = self.inner.geometries.saved_bbox(o) => return Some(b),
-            None => match self.inner.geometries.saved_record(o).and_then(geobin::bbox) {
+            None if let Some(b) = self.inner.d().geometries.saved_bbox(o) => return Some(b),
+            None => match self
+                .inner
+                .d()
+                .geometries
+                .saved_record(o)
+                .and_then(geobin::bbox)
+            {
                 Some(b) => return Some(b),
                 None if let Some(b) = self
                     .inner
+                    .d()
                     .dict
                     .read_unpoisoned()
                     .geometry_record(o)
@@ -2127,7 +2233,8 @@ impl Store {
                 // Not saved (a 3D geometry, say): parsed for its box only, and not kept, so
                 // building a spatial index does not fill the cache with every geometry.
                 None => {
-                    let term = self.inner.dict.read_unpoisoned().term(o);
+                    let data = self.inner.d();
+                    let term = data.dict.read_unpoisoned().term(o);
                     parse_wkt_literal_uncached(&term)
                 }
             },
@@ -2141,7 +2248,7 @@ impl Store {
 
     /// See [`Snapshot::geometry_frame_box`].
     pub fn geometry_frame_box(&self, id: TermId) -> Option<[f32; 4]> {
-        self.inner.geometry_frame_box(id)
+        self.inner.d().geometry_frame_box(id)
     }
 
     /// The frame box ([`Store::geometry_frame_box`]) of a projected geometry as the checkpoint
@@ -2149,7 +2256,7 @@ impl Store {
     /// since the last checkpoint (or by a build with another transform stamp). A read of its
     /// saved record, as [`Store::geometry_bbox`] is.
     pub fn geometry_saved_frame_box(&self, id: TermId) -> Option<[f32; 4]> {
-        self.inner.geometry_saved_frame_box(id)
+        self.inner.d().geometry_saved_frame_box(id)
     }
 
     /// Writes a new checkpoint and empties the write-ahead log. No-op for in-memory stores,
@@ -2501,10 +2608,12 @@ impl Store {
 
     /// [`Store::save_to`], with the writer lock held by the caller.
     fn save_locked(&self, path: &Path) -> Result<(), StoreError> {
-        let mut quads = self.inner.quads.read_unpoisoned().clone();
+        let data = self.inner.d();
+        let mut quads = data.quads.read_unpoisoned().clone();
         quads.compact();
-        let dict = self.inner.dict.read_unpoisoned();
-        let encode = |o: u32, out: &mut Vec<u8>| self.inner.encode_geometry(&dict, o, out);
+        let data = self.inner.d();
+        let dict = data.dict.read_unpoisoned();
+        let encode = |o: u32, out: &mut Vec<u8>| self.inner.d().encode_geometry(&dict, o, out);
         persist::save(path, &dict, &quads, &encode, self.render_wkt())
     }
 
@@ -2572,23 +2681,26 @@ impl Store {
         }
         self.inner.verification.damaged()?;
         let started = std::time::Instant::now();
-        let mut quads = self.inner.quads.read_unpoisoned().clone();
+        let data = self.inner.d();
+        let mut quads = data.quads.read_unpoisoned().clone();
         quads.spill = Some(Arc::clone(&disk.spill));
         quads.compact();
-        *self.inner.quads.write_unpoisoned() = quads.clone();
+        *self.inner.d().quads.write_unpoisoned() = quads.clone();
         {
-            let dict = self.inner.dict.read_unpoisoned();
-            let encode = |o: u32, out: &mut Vec<u8>| self.inner.encode_geometry(&dict, o, out);
+            let data = self.inner.d();
+            let dict = data.dict.read_unpoisoned();
+            let encode = |o: u32, out: &mut Vec<u8>| self.inner.d().encode_geometry(&dict, o, out);
             disk.checkpoint(&dict, &quads, &encode, self.render_wkt(), rewrite)?;
         }
         // The data just written takes the place of its copies on the heap: mapped, it can
         // stay in the page cache or leave it (#218). The writer lock keeps it unchanged.
         match disk.mapped() {
             Ok((pieces, segments)) => {
-                let mut dict = self.inner.dict_write();
+                let data = self.inner.d();
+                let mut dict = data.dict_write();
                 dict.replace_saved(pieces);
                 dict.note_compact(self.render_wkt());
-                self.inner.quads.write_unpoisoned().use_saved(segments);
+                self.inner.d().quads.write_unpoisoned().use_saved(segments);
             }
             Err(e) => eprintln!("tripletrail-store: checkpoint written but not mapped: {e}"),
         }
@@ -2717,20 +2829,21 @@ fn merge_in_background(inner: &Arc<Inner>, writer: &Option<persist::Disk>, idle:
         || inner.closed.load(SeqCst)
         || !inner.background_merges.load(SeqCst)
         || !(if idle {
-            inner.quads.read_unpoisoned().has_idle_runs()
+            inner.d().quads.read_unpoisoned().has_idle_runs()
         } else {
-            inner.quads.read_unpoisoned().has_unmerged_runs()
+            inner.d().quads.read_unpoisoned().has_unmerged_runs()
         })
         || inner.merging.swap(true, SeqCst)
     {
         return;
     }
     let mut index = if idle {
-        inner.quads.write_unpoisoned().start_merge_idle()
+        inner.d().quads.write_unpoisoned().start_merge_idle()
     } else {
-        inner.quads.write_unpoisoned().start_merge()
+        inner.d().quads.write_unpoisoned().start_merge()
     };
     index.spill = writer.as_ref().map(|d| Arc::clone(&d.spill));
+    let data = inner.d();
     let weak = Arc::downgrade(inner);
     let stop = Arc::clone(&inner.closed);
     let spawned = std::thread::Builder::new()
@@ -2746,10 +2859,13 @@ fn merge_in_background(inner: &Arc<Inner>, writer: &Option<persist::Disk>, idle:
             }
             let Some(inner) = weak.upgrade() else { return };
             let writer = inner.writer.lock_unpoisoned();
-            inner
-                .quads
-                .write_unpoisoned()
-                .finish_merge(merged.unwrap_or_default());
+            // A compaction that replaced the data meanwhile retired the data merged: the
+            // merge is dropped with it (#760, decision record 0013 I2).
+            if Arc::ptr_eq(&inner.d(), &data) {
+                data.quads
+                    .write_unpoisoned()
+                    .finish_merge(merged.unwrap_or_default());
+            }
             inner.merging.store(false, SeqCst);
             merge_in_background(&inner, &writer, false);
         });
@@ -2760,7 +2876,7 @@ fn merge_in_background(inner: &Arc<Inner>, writer: &Option<persist::Disk>, idle:
             threads.push(thread);
         }
         Err(_) => {
-            inner.quads.write_unpoisoned().finish_merge(Vec::new());
+            inner.d().quads.write_unpoisoned().finish_merge(Vec::new());
             inner.merging.store(false, SeqCst);
         }
     }
@@ -2797,7 +2913,7 @@ fn watch_idle(inner: &Arc<Inner>) {
                 let Ok(writer) = inner.writer.try_lock() else {
                     continue;
                 };
-                if !inner.quads.read_unpoisoned().has_idle_runs() {
+                if !inner.d().quads.read_unpoisoned().has_idle_runs() {
                     // Nothing left: the next write that leaves runs starts a new watch.
                     inner.idle_watch.store(false, SeqCst);
                     return;
@@ -2815,7 +2931,7 @@ fn watch_idle(inner: &Arc<Inner>) {
     }
 }
 
-impl Inner {
+impl Data {
     /// Writes the binary form of the geometry literal `ordinal` of `dict` to `out`, for a
     /// checkpoint: its saved record, or the geometry parsed already, or parsed now; false when
     /// it is not valid. A checkpoint encodes only the geometries of the dictionary pieces it
@@ -2995,7 +3111,8 @@ impl<'a> Interner<'a> {
     }
 
     fn quad(&mut self, q: QuadRef<'_>) -> [u64; 4] {
-        let mut dict = self.store.inner.dict_write();
+        let data = self.store.inner.d();
+        let mut dict = data.dict_write();
         let s = self.term(&mut dict, q.subject.into());
         let p = self.term(&mut dict, q.predicate.into());
         let o = self.term(&mut dict, q.object);
@@ -3039,7 +3156,8 @@ impl Changes {
         self.quads.chunks(4096).flat_map(move |chunk| {
             let decoded: Vec<(bool, Quad)> = match &self.inner {
                 Some(inner) => {
-                    let dict = inner.dict.read_unpoisoned();
+                    let data = inner.d();
+                    let dict = data.dict.read_unpoisoned();
                     chunk
                         .iter()
                         .map(|(q, added)| (*added, decode_quad(&dict, *q)))
@@ -3077,7 +3195,8 @@ impl Changes {
         selected
             .chunks(4096)
             .flat_map(|chunk| {
-                let dict = inner.dict.read_unpoisoned();
+                let data = inner.d();
+                let dict = data.dict.read_unpoisoned();
                 chunk
                     .iter()
                     .map(|(q, added)| (*added, decode_quad(&dict, *q)))
@@ -3101,7 +3220,8 @@ impl Changes {
         let Some(inner) = &self.inner else {
             return Vec::new();
         };
-        let dict = inner.dict.read_unpoisoned();
+        let data = inner.d();
+        let dict = data.dict.read_unpoisoned();
         let mut graphs: Vec<GraphChanges> = counts
             .into_iter()
             .map(|(g, (added, removed))| GraphChanges {
@@ -3132,7 +3252,8 @@ impl Changes {
             return FxHashMap::default();
         };
         let ids: rustc_hash::FxHashSet<u64> = self.quads.iter().map(|(q, _)| q[1]).collect();
-        let dict = inner.dict.read_unpoisoned();
+        let data = inner.d();
+        let dict = data.dict.read_unpoisoned();
         ids.into_iter()
             .filter_map(|id| match decode_term(&dict, id) {
                 Term::NamedNode(n) => Some((id, n)),
@@ -3207,7 +3328,7 @@ pub struct Transaction<'a> {
 impl<'a> Transaction<'a> {
     fn new(store: &'a Store) -> Self {
         Self {
-            base: store.inner.quads.read_unpoisoned().clone(),
+            base: store.inner.d().quads.read_unpoisoned().clone(),
             interner: Interner::new(store),
             pending: FxHashMap::default(),
             entailed: false,
@@ -3334,7 +3455,8 @@ impl<'a> Transaction<'a> {
             .is_some_and(|(g, r)| g.as_ref() == into && r == regime);
         let g = {
             let store = self.store();
-            let mut dict = store.inner.dict_write();
+            let data = store.inner.d();
+            let mut dict = data.dict_write();
             // The RDFS terms too, even if no quad holds them yet: a term the store lacks gets
             // no id and the rules skip it, so a kept entailment that first meets rdf:type in
             // a write would miss what the earlier data implies with it.
@@ -3407,7 +3529,7 @@ impl<'a> Transaction<'a> {
         if self.pending.is_empty() {
             return;
         }
-        let Some(g) = term_id(&self.store().inner.dict.read_unpoisoned(), into.into()) else {
+        let Some(g) = term_id(&self.store().inner.d().dict.read_unpoisoned(), into.into()) else {
             // Never entailed: entail.
             return self.full_entail(into, regime);
         };
@@ -3476,7 +3598,7 @@ impl<'a> Transaction<'a> {
     /// Removes a quad; returns false if it was not there.
     pub fn remove<'b>(&mut self, quad: impl Into<QuadRef<'b>>) -> bool {
         let quad = quad.into();
-        let Some(ids) = quad_ids(&self.store().inner.dict.read_unpoisoned(), quad) else {
+        let Some(ids) = quad_ids(&self.store().inner.d().dict.read_unpoisoned(), quad) else {
             return false;
         };
         match self.pending.get(&ids) {
@@ -3510,6 +3632,8 @@ impl<'a> Transaction<'a> {
     pub fn base_view(&self) -> Snapshot {
         Snapshot {
             inner: Arc::clone(&self.store().inner),
+            // The writer lock the transaction holds keeps the data.
+            data: self.store().inner.d(),
             quads: self.base.clone(),
             ephemeral: Arc::default(),
             stored_default: Arc::default(),
@@ -3533,6 +3657,8 @@ impl<'a> Transaction<'a> {
         }
         Snapshot {
             inner: Arc::clone(&self.store().inner),
+            // The writer lock the transaction holds keeps the data.
+            data: self.store().inner.d(),
             quads,
             ephemeral: Arc::default(),
             stored_default: Arc::default(),
@@ -3711,7 +3837,7 @@ impl Drop for DictWrite<'_> {
     }
 }
 
-impl Inner {
+impl Data {
     fn dict_write(&self) -> DictWrite<'_> {
         DictWrite {
             guard: self.dict.write_unpoisoned(),
@@ -3724,6 +3850,9 @@ impl Inner {
 #[derive(Clone)]
 pub struct Snapshot {
     inner: Arc<Inner>,
+    /// The data the view was taken from: its ids are read against it alone, even once a
+    /// compaction has replaced the store's (#760, decision record 0013 I1).
+    data: Arc<Data>,
     quads: QuadIndex,
     /// Read under a shared lock, so the query threads decode its terms side by side.
     ephemeral: Arc<RwLock<Ephemeral>>,
@@ -4007,8 +4136,8 @@ impl Snapshot {
     /// triple they hide, as the readers of the triple would otherwise see it there. Found once
     /// and then for the keys added since, so most calls find nothing new.
     pub fn triple_terms(&self) -> Arc<Vec<TripleTermIds>> {
-        let mut kept = self.inner.triple_terms.lock_unpoisoned();
-        let dict = self.inner.dict.read_unpoisoned();
+        let mut kept = self.data.triple_terms.lock_unpoisoned();
+        let dict = self.data.dict.read_unpoisoned();
         let len = dict.len();
         if kept.0 >= len {
             return Arc::clone(&kept.1);
@@ -4049,7 +4178,7 @@ impl Snapshot {
     ) -> Option<Option<Arc<RowFilter>>> {
         let generation = self.generation?;
         // Held throughout: queries that arrive together wait for one scan.
-        let mut cached = self.inner.union_copies.lock_unpoisoned();
+        let mut cached = self.data.union_copies.lock_unpoisoned();
         let mut filter = match &*cached {
             Some((g, found)) if *g == generation => return Some(found.clone()),
             Some((g, found)) if *g < generation => {
@@ -4195,27 +4324,27 @@ impl Snapshot {
     /// [`Snapshot::string_ranks`] if they are built and cover nearly all terms (as there),
     /// without building them, nor waiting while they are built.
     pub fn string_ranks_built(&self) -> Option<Arc<StringRanks>> {
-        let cached = match self.inner.ranks.try_lock() {
+        let cached = match self.data.ranks.try_lock() {
             Ok(cached) => cached,
             Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return None,
         };
         let r = cached.as_ref()?;
         let covered = r.covered() as usize;
-        (covered + covered / 8 >= self.inner.dict.read_unpoisoned().len()).then(|| Arc::clone(r))
+        (covered + covered / 8 >= self.data.dict.read_unpoisoned().len()).then(|| Arc::clone(r))
     }
 
     /// Builds [`Snapshot::string_ranks`] ahead of the first query that needs them (`serve`,
     /// as a dataset opens) when the dictionary holds at most `max_terms` terms: they take 8
     /// bytes a term. The number of terms they were built for, else `None`.
     pub fn warm_string_ranks(&self, max_terms: usize) -> Option<usize> {
-        let terms = self.inner.dict.read_unpoisoned().len();
+        let terms = self.data.dict.read_unpoisoned().len();
         (terms <= max_terms).then(|| self.string_ranks().covered() as usize)
     }
 
     /// Whether [`Snapshot::string_ranks_in_background`] is building them now.
     pub fn string_ranks_building(&self) -> bool {
-        self.inner
+        self.data
             .ranks_building
             .load(std::sync::atomic::Ordering::Acquire)
     }
@@ -4225,7 +4354,7 @@ impl Snapshot {
     /// started it.
     pub fn string_ranks_in_background(&self) -> bool {
         if self
-            .inner
+            .data
             .ranks_building
             .swap(true, std::sync::atomic::Ordering::AcqRel)
         {
@@ -4235,7 +4364,7 @@ impl Snapshot {
         std::thread::spawn(move || {
             snapshot.string_ranks();
             snapshot
-                .inner
+                .data
                 .ranks_building
                 .store(false, std::sync::atomic::Ordering::Release);
         });
@@ -4245,8 +4374,8 @@ impl Snapshot {
     /// [`Snapshot::string_ranks`], built again once more than `slack(covered)` terms have no
     /// rank.
     fn string_ranks_within(&self, slack: impl Fn(usize) -> usize) -> Arc<StringRanks> {
-        let mut cached = self.inner.ranks.lock_unpoisoned();
-        let dict = self.inner.dict.read_unpoisoned();
+        let mut cached = self.data.ranks.lock_unpoisoned();
+        let dict = self.data.dict.read_unpoisoned();
         if let Some(r) = cached.as_ref() {
             let covered = r.covered() as usize;
             if covered + slack(covered) >= dict.len() {
@@ -4267,7 +4396,7 @@ impl Snapshot {
         kind: Kind,
         prefix: &str,
     ) -> std::ops::Range<u32> {
-        ranks.prefix(&self.inner.dict.read_unpoisoned(), kind, prefix)
+        ranks.prefix(&self.data.dict.read_unpoisoned(), kind, prefix)
     }
 
     /// The IRIs starting with `prefix` that are the subject of a quad in any graph, at most
@@ -4280,7 +4409,7 @@ impl Snapshot {
         let ranks = self.string_ranks_within(|covered| (covered / 8).min(UNRANKED));
         let mut ids = Vec::new();
         {
-            let dict = self.inner.dict.read_unpoisoned();
+            let dict = self.data.dict.read_unpoisoned();
             for r in ranks.prefix(&dict, Kind::Iri, prefix) {
                 ids.extend(ranks.id(Kind::Iri, r));
             }
@@ -4427,6 +4556,7 @@ impl Snapshot {
     pub fn again(&self) -> Snapshot {
         Snapshot {
             inner: Arc::clone(&self.inner),
+            data: Arc::clone(&self.data),
             quads: self.quads.clone(),
             ephemeral: Arc::default(),
             all_graphs: false,
@@ -4442,6 +4572,14 @@ impl Snapshot {
     /// The [`Store::generation`] of the quads this view reads; `None` for a transaction's view.
     pub fn generation(&self) -> Option<u64> {
         self.generation
+    }
+
+    /// The [`Store::data_epoch`] of the data this view reads: ids of views of different epochs
+    /// mean different terms (an online compaction renumbered them, #760). Work derived from
+    /// the data by id, brought up to date from one view to the next, starts over when it
+    /// changes.
+    pub fn data_epoch(&self) -> u64 {
+        self.data.epoch.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// A number unique to the store this view reads, among the stores of this process: with
@@ -4549,7 +4687,7 @@ impl Snapshot {
     pub fn reader(&self) -> SnapshotReader<'_> {
         SnapshotReader {
             snapshot: self,
-            dict: self.inner.dict.read_unpoisoned(),
+            dict: self.data.dict.read_unpoisoned(),
         }
     }
 
@@ -4586,7 +4724,7 @@ impl Snapshot {
         {
             return Some(id);
         }
-        term_id(&self.inner.dict.read_unpoisoned(), term)
+        term_id(&self.data.dict.read_unpoisoned(), term)
             .filter(|id| !id.is_dictionary() || self.holds(id.payload() as u32))
     }
 
@@ -4599,7 +4737,7 @@ impl Snapshot {
         ids: &[TermId],
         f: &mut dyn FnMut(usize, &[u8]),
     ) -> Result<(), StoreError> {
-        let dict = self.inner.dict.read_unpoisoned();
+        let dict = self.data.dict.read_unpoisoned();
         for (i, id) in ids.iter().enumerate() {
             if !matches!(id.kind(), Kind::LangString | Kind::Typed | Kind::Geometry)
                 || !id.is_dictionary()
@@ -4635,7 +4773,7 @@ impl Snapshot {
                 .term(id.payload())
                 .ok_or_else(|| StoreError::Corrupt(format!("unknown term {id:?}"))),
             _ if id.is_dictionary() => {
-                let dict = self.inner.dict.read_unpoisoned();
+                let dict = self.data.dict.read_unpoisoned();
                 let o = id.payload();
                 if o == 0 || o as usize > dict.len() {
                     return Err(StoreError::Corrupt(format!("unknown term {id:?}")));
@@ -4671,7 +4809,7 @@ impl Snapshot {
         {
             return None;
         }
-        let dict = self.inner.dict.read_unpoisoned();
+        let dict = self.data.dict.read_unpoisoned();
         let key = |id: TermId| {
             let o = id.payload();
             (o != 0 && o as usize <= dict.len())
@@ -4684,13 +4822,13 @@ impl Snapshot {
 
     /// The parsed geometry of a geometry literal in the store, parsed on first use.
     pub fn geometry(&self, id: TermId) -> Option<Arc<Geom>> {
-        self.inner.geometry(id)
+        self.data.geometry(id)
     }
 
     /// The parsed geometry of a geometry literal in the store, without keeping it in the
     /// store's cache (one already there is returned).
     pub fn geometry_transient(&self, id: TermId) -> Option<Arc<Geom>> {
-        self.inner.geometry_transient(id)
+        self.data.geometry_transient(id)
     }
 
     /// The box (`[min lon, min lat, max lon, max lat]`) of the geometry literal with id `id` in
@@ -4703,11 +4841,11 @@ impl Snapshot {
     /// CRS has no transform to CRS84 here (or that leaves the globe or spans more than 180
     /// degrees).
     pub fn geometry_frame_box(&self, id: TermId) -> Option<[f32; 4]> {
-        self.inner.geometry_frame_box(id)
+        self.data.geometry_frame_box(id)
     }
 
     fn quad_ids(&self, quad: QuadRef<'_>) -> Option<[u64; 4]> {
-        quad_ids(&self.inner.dict.read_unpoisoned(), quad)
+        quad_ids(&self.data.dict.read_unpoisoned(), quad)
     }
 
     pub fn contains<'a>(&self, quad: impl Into<QuadRef<'a>>) -> bool {
@@ -5126,7 +5264,7 @@ impl Snapshot {
     /// [`Snapshot::finish_ids`] (#11).
     pub fn prepare_ids(&self, terms: impl IntoIterator<Item = Term>) -> PreparedIds {
         let mut out = PreparedIds::default();
-        let dict = self.inner.dict.read_unpoisoned();
+        let dict = self.data.dict.read_unpoisoned();
         KEY.with_borrow_mut(|key| {
             for term in terms {
                 if !self.tables.is_empty()
@@ -5205,7 +5343,7 @@ impl Snapshot {
                 return TermId::new(Kind::Ephemeral, i);
             }
             if let Some(o) = self
-                .inner
+                .data
                 .dict
                 .read_unpoisoned()
                 .get(key)

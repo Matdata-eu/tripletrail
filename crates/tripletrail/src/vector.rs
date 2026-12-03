@@ -387,6 +387,8 @@ pub struct VectorIndex {
     shared: Arc<Shared>,
     /// The store generation the index is of.
     pub generation: u64,
+    /// The data epoch it is of: its ids mean nothing in another one (#760).
+    epoch: u64,
 }
 
 const NOT_VECTOR: u32 = u32::MAX;
@@ -457,6 +459,7 @@ impl VectorIndex {
                 file: Mutex::new(None),
             }),
             generation,
+            epoch: 0,
         }
     }
 
@@ -468,6 +471,7 @@ impl VectorIndex {
         stop: &dyn Fn() -> Result<(), Error>,
     ) -> Result<Self, Error> {
         let mut index = Self::empty(property, source.snapshot.generation().unwrap_or_default());
+        index.epoch = source.snapshot.data_epoch();
         let pairs = property_pairs(source, property);
         index.pairs.reserve_exact(pairs.len());
         // A literal shared by several subjects is read once.
@@ -523,9 +527,11 @@ impl VectorIndex {
         stop: &dyn Fn() -> Result<(), Error>,
     ) -> Result<(), Error> {
         let generation = source.snapshot.generation().unwrap_or_default();
-        if generation == self.generation {
+        if generation == self.generation && self.epoch == source.snapshot.data_epoch() {
             return Ok(());
         }
+        // Ids renumbered by a compaction (#760): built again.
+        let force = self.epoch != source.snapshot.data_epoch();
         let now = property_pairs(source, &self.property);
         let mut kept = Vec::with_capacity(now.len());
         let (mut added, mut removed) = (Vec::new(), Vec::new());
@@ -541,7 +547,7 @@ impl VectorIndex {
         }
         removed.extend(old);
         let dead = self.rows.len() - self.live + removed.len();
-        if (added.len() + removed.len()) * 4 > self.live || dead > self.live.max(64) {
+        if force || (added.len() + removed.len()) * 4 > self.live || dead > self.live.max(64) {
             let graph_min = self.graph_min();
             let file = lock(&self.shared.file).clone();
             *self = Self::build_from(source, &self.property.clone(), stop)?;

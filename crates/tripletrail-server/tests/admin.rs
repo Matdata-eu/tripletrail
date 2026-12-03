@@ -3614,3 +3614,102 @@ fn viewer_defaults_reach_the_web_ui() {
         404
     );
 }
+
+impl Running {
+    fn csv(&self, ds: &str, query: &str) -> String {
+        ureq::post(&format!("{}/{ds}/query", self.base))
+            .set("Accept", "text/csv")
+            .send_form(&[("query", query)])
+            .unwrap_or_else(|e| panic!("{query}: {e}"))
+            .into_string()
+            .unwrap()
+            .replace('\r', "")
+    }
+
+    /// Waits for task `id` of `/$/tasks` to finish, and returns it.
+    fn finished(&self, id: &str) -> Value {
+        for _ in 0..3000 {
+            let task = self.get_json(&format!("/$/tasks/{id}"));
+            if task.get("finished").is_some() {
+                return task;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("task {id} did not finish");
+    }
+}
+
+/// `POST /$/compact/{ds}` (#760) on a dataset on disk with dead terms: a task that compacts
+/// its dictionary online. The spatial index, full-text search, a range filter and the
+/// dataset's answers are the same after, and the dataset takes writes.
+#[test]
+fn compact_drops_dead_terms_of_a_served_dataset() {
+    let dir = temp_dir("compact");
+    let s = start(&dir, Vec::new());
+    s.admin("POST", "/$/datasets")
+        .query("name", "kg")
+        .query("type", "disk")
+        .call()
+        .unwrap();
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
+    );
+    for i in 0..300 {
+        ttl.push_str(&format!(
+            "ex:s{i} rdfs:label \"station {i} junction\" ; ex:km {i} ; geo:hasGeometry ex:g{i} . ex:g{i} geo:asWKT \"POINT({} {})\"^^geo:wktLiteral .\n",
+            4 + i % 10,
+            50 + i / 10
+        ));
+    }
+    let r = ureq::put(&format!("{}/kg/data", s.base))
+        .set("Content-Type", "text/turtle")
+        .send_string(&ttl)
+        .unwrap();
+    assert!(r.status() < 300);
+    // Early terms left dead: every label of the first hundred, and their geometries.
+    assert_eq!(
+        s.update(
+            "kg",
+            "PREFIX ex: <http://example.com/> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> PREFIX geo: <http://www.opengis.net/ont/geosparql#> \
+             DELETE { ?s rdfs:label ?l . ?g geo:asWKT ?w } WHERE { ?s rdfs:label ?l ; ex:km ?k ; geo:hasGeometry ?g . ?g geo:asWKT ?w FILTER(?k < 100) }"
+        ),
+        200
+    );
+    let queries = [
+        "PREFIX geo: <http://www.opengis.net/ont/geosparql#> PREFIX geof: <http://www.opengis.net/def/function/geosparql/> \
+         SELECT ?g WHERE { ?g geo:asWKT ?w FILTER(geof:sfWithin(?w, \"POLYGON((3.5 59.5, 8.5 59.5, 8.5 70.5, 3.5 70.5, 3.5 59.5))\"^^geo:wktLiteral)) } ORDER BY ?g",
+        "PREFIX tt: <http://w3id.org/tripletrail/fn#> SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ?s tt:search \"junction\" }",
+        "PREFIX ex: <http://example.com/> SELECT ?s WHERE { ?s ex:km ?k FILTER(?k >= 150 && ?k < 160) } ORDER BY ?s",
+        "SELECT ?s ?p ?o WHERE { ?s ?p ?o } ORDER BY ?s ?p ?o",
+    ];
+    let before: Vec<String> = queries.iter().map(|q| s.csv("kg", q)).collect();
+    assert!(before[0].lines().count() > 50, "{}", before[0]);
+    assert_eq!(before[1], "n\n200\n");
+    let r = s.admin("POST", "/$/compact/kg").call().unwrap();
+    assert_eq!(r.status(), 202);
+    let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+    let task = s.finished(v["taskId"].as_str().unwrap());
+    assert_eq!(task["success"], true, "{task}");
+    let message = task["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("dataset kg compacted") && message.contains("terms dropped"),
+        "{task}"
+    );
+    let after: Vec<String> = queries.iter().map(|q| s.csv("kg", q)).collect();
+    for (q, (b, a)) in queries.iter().zip(before.iter().zip(&after)) {
+        assert_eq!(a, b, "{q}");
+    }
+    // Writes go on; a second compaction finds nothing to do.
+    assert_eq!(
+        s.update(
+            "kg",
+            "INSERT DATA { <http://example.com/new> <http://www.w3.org/2000/01/rdf-schema#label> \"new junction\" }"
+        ),
+        200
+    );
+    assert_eq!(s.csv("kg", queries[1]), "n\n201\n");
+    let r = s.admin("POST", "/$/compact/kg").call().unwrap();
+    let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+    let task = s.finished(v["taskId"].as_str().unwrap());
+    assert_eq!(task["message"], "dataset kg has no dead terms", "{task}");
+}

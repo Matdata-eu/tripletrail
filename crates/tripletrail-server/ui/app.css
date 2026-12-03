@@ -766,6 +766,15 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .imp-ai { margin-top: 12px; }
 .imp-ai summary { cursor: pointer; font-weight: 600; }
 .imp-ai input[type=text] { flex: 1 1 320px; min-width: 0; }
+/* On a phone the page fits the screen (#802): a label's box takes the rest of its line, and the
+   file picker and buttons stay inside their card. */
+@media (max-width: 640px) {
+  .imp-card .sb-actions label { display: flex; align-items: center; gap: 6px; flex: 1 1 100%; min-width: 0; }
+  .imp-card .sb-actions label input { flex: 1 1 auto; width: 0; min-width: 0; }
+  .imp-drop { min-width: 0; max-width: 100%; box-sizing: border-box; }
+  .imp-drop input[type=file] { max-width: 100%; }
+  #page-import .btn { white-space: normal; max-width: 100%; }
+}
 #imp-ai-log { margin-top: 8px; white-space: pre-wrap; }
 /* The map's tools (#33): an area to filter by, measuring, coordinates. */
 .map-tools-wrap { position: relative; }
@@ -810,9 +819,10 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .records-record-head { justify-content: space-between; align-items: flex-start; }
 .records-record-head .mono { word-break: break-all; margin: 2px 0 0; }
 .records-actions { display: flex; gap: 4px; flex-wrap: wrap; }
-.records-group { border: 1px solid var(--border); border-radius: 6px; margin: 8px 0; padding: 6px 10px; }
+.records-group { border: 1px solid var(--border); border-radius: 6px; margin: 8px 0; padding: 6px 10px; min-width: 0; }
 .records-group legend, .records-group summary { font-weight: 600; font-size: 13px; }
-.records-field { display: grid; grid-template-columns: minmax(120px, 34%) 1fr; gap: 8px; padding: 4px 0; align-items: baseline; }
+.records-field { display: grid; grid-template-columns: minmax(120px, 34%) minmax(0, 1fr); gap: 8px; padding: 4px 0; align-items: baseline; }
+.records-field > * { min-width: 0; }
 .records-label { color: var(--muted); font-size: 13px; }
 .records-subtable { border-collapse: collapse; font-size: 12px; }
 .records-subtable th, .records-subtable td { border: 1px solid var(--border); padding: 2px 6px; text-align: left; }
@@ -821,6 +831,16 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 @media (max-width: 1000px) {
   .records, .records:has(.records-record:not([hidden])) { grid-template-columns: 1fr; height: auto; }
   .records-table { min-height: 400px; }
+  /* A picked record is under the grid here: it is scrolled into view (#803), below the top
+     bar while that stays at the top. */
+  .records-record { scroll-margin-top: calc(var(--top-h) + var(--banner-h, 0px) + 8px); }
+}
+@media (max-width: 760px) { .records-record { scroll-margin-top: 8px; } }
+/* On a phone the label goes above its value, and the boxes fit the card (#803). */
+@media (max-width: 480px) {
+  .records-field { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .records-edit-iri { flex-wrap: wrap; }
+  .records-edit-iri input { min-width: 0; max-width: 100%; }
 }
 .records .tabulator .tabulator-header .tabulator-col.tabulator-frozen, .records .tabulator .tabulator-footer { background: var(--surface-2); color: var(--text-2); border-color: var(--border); }
 .records .tabulator .tabulator-row .tabulator-cell.tabulator-frozen { background: inherit; }

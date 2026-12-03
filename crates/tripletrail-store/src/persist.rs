@@ -898,6 +898,9 @@ fn retired_len(dir: &Path, generation: u64) -> Option<u64> {
         .map(|(_, len)| len)
 }
 
+/// The prefix of a compaction's scratch directory (see [`Scratch`]).
+const SCRATCH: &str = "compact-";
+
 fn checkpoint_dir(dir: &Path, n: u64) -> PathBuf {
     dir.join(format!("checkpoint-{n}"))
 }
@@ -1178,6 +1181,14 @@ pub(crate) fn open(
     // Older logs stay: one whose archiving failed, or that a crash left before it was archived,
     // is archived (or, without an archive, deleted) by the next checkpoint.
     remove_stale(dir, generation, None, 0);
+    // A compaction's files that never became the checkpoint (#760).
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(SCRATCH) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
     let wal_file = wal_path(dir, generation);
     let (log, committed, transactions) = read_log(&wal_file)?;
     let wal = OpenOptions::new()
@@ -1805,20 +1816,58 @@ impl Disk {
         render_wkt: bool,
         rewrite: bool,
     ) -> Result<(), StoreError> {
+        let previous = checkpoint_dir(&self.dir, self.generation);
+        let pieces = std::mem::take(&mut self.dict_pieces);
+        let reuse = if rewrite {
+            Reuse::Nothing
+        } else {
+            Reuse::Link(&previous, &pieces)
+        };
+        let done = self.checkpoint_reusing(dict, quads, geometries, render_wkt, reuse);
+        if done.is_err() {
+            self.dict_pieces = pieces;
+        }
+        done
+    }
+
+    /// [`Disk::checkpoint`] of data read from the files of `scratch` (an online compaction,
+    /// #760) and changed since: its dictionary pieces and segments are linked, and only what
+    /// changed since written.
+    pub(crate) fn checkpoint_from(
+        &mut self,
+        dict: &Dictionary,
+        quads: &QuadIndex,
+        geometries: EncodeGeometry<'_>,
+        render_wkt: bool,
+        scratch: &Scratch,
+    ) -> Result<(), StoreError> {
+        let reuse = Reuse::Link(&scratch.dir, &scratch.pieces);
+        let pieces = std::mem::take(&mut self.dict_pieces);
+        let done = self.checkpoint_reusing(dict, quads, geometries, render_wkt, reuse);
+        if done.is_err() {
+            self.dict_pieces = pieces;
+        }
+        done
+    }
+
+    /// [`Disk::checkpoint`], reusing the files `reuse` names.
+    fn checkpoint_reusing(
+        &mut self,
+        dict: &Dictionary,
+        quads: &QuadIndex,
+        geometries: EncodeGeometry<'_>,
+        render_wkt: bool,
+        reuse: Reuse<'_>,
+    ) -> Result<(), StoreError> {
         let next = self.generation + 1;
         let target = checkpoint_dir(&self.dir, next);
         let _ = fs::remove_dir_all(&target);
-        let previous = checkpoint_dir(&self.dir, self.generation);
         let pieces = write_checkpoint(
             &target,
             dict,
             quads,
             geometries,
-            if rewrite {
-                Reuse::Nothing
-            } else {
-                Reuse::Link(&previous, &self.dict_pieces)
-            },
+            reuse,
             render_wkt,
             self.steps.as_deref(),
         )?;
@@ -1853,6 +1902,76 @@ impl Disk {
         );
         Ok(())
     }
+}
+
+/// The files of a compacted checkpoint written beside the current one (`compact-<n>/` in the
+/// store directory, #760), before it is caught up with the writes made meanwhile and becomes
+/// the next checkpoint. A directory of that name that `CURRENT` does not name is removed at
+/// the next open.
+pub(crate) struct Scratch {
+    pub(crate) dir: PathBuf,
+    pieces: Vec<DictPiece>,
+}
+
+/// The scratch directory of a compaction that starts from checkpoint `n` of `store`.
+pub(crate) fn scratch_dir(store: &Path, n: u64) -> PathBuf {
+    store.join(format!("{SCRATCH}{n}"))
+}
+
+/// Writes `dict` and `quads` (compacted) into the scratch directory `dir` as the files of a
+/// checkpoint: segments that folds wrote are linked, not written again.
+pub(crate) fn write_scratch(
+    dir: &Path,
+    dict: &Dictionary,
+    quads: &QuadIndex,
+    geometries: EncodeGeometry<'_>,
+    render_wkt: bool,
+) -> Result<Scratch, StoreError> {
+    let _ = fs::remove_dir_all(dir);
+    // Linking from nowhere: no dictionary piece is linked, the segments' run files are.
+    let pieces = write_checkpoint(
+        dir,
+        dict,
+        quads,
+        geometries,
+        Reuse::Link(dir, &[]),
+        render_wkt,
+        None,
+    )?;
+    Ok(Scratch {
+        dir: dir.to_owned(),
+        pieces,
+    })
+}
+
+/// The data of a scratch directory, mapped, as a store opens a checkpoint.
+pub(crate) fn read_scratch(
+    scratch: &mut Scratch,
+) -> Result<(Dictionary, QuadIndex, Option<Saved>), StoreError> {
+    let (dict, quads, mut pieces) = read_checkpoint(&scratch.dir, true)?;
+    let (geoms, linkable) = read_geometries(&scratch.dir, true);
+    for piece in &mut pieces {
+        piece.geoms = linkable.get(&geoms_name(&piece.file)).copied();
+    }
+    scratch.pieces = pieces;
+    Ok((dict, quads, geoms))
+}
+
+/// The bytes of log `n` of the store in `dir` from byte `from` on; `None` when there is no
+/// such log, or it is shorter.
+pub(crate) fn log_bytes_from(dir: &Path, n: u64, from: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut file = match File::open(wal_path(dir, n)) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if file.metadata()?.len() < from {
+        return Ok(None);
+    }
+    io::Seek::seek(&mut file, io::SeekFrom::Start(from))?;
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut file, &mut bytes)?;
+    Ok(Some(bytes))
 }
 
 /// What a new checkpoint takes over of the files the data was read from.
