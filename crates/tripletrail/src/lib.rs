@@ -2391,8 +2391,10 @@ impl Engine {
             | spargebra::Query::Describe { dataset, .. }
             | spargebra::Query::Ask { dataset, .. } => *dataset = marker,
         }
+        let over_memory = stats.over_memory;
         *self.spatial.last.lock_unpoisoned() = stats;
         self.check_cancelled()?;
+        check_spatial_memory(over_memory)?;
         Ok(rewritten)
     }
 
@@ -2984,8 +2986,10 @@ impl Engine {
                     rows: Some((&rows, &base)),
                 };
                 let (rewritten, stats) = rewrite_query(query, &ctx);
+                let over_memory = stats.over_memory;
                 *self.spatial.last.lock_unpoisoned() = stats;
                 self.check_cancelled()?;
+                check_spatial_memory(over_memory)?;
                 rewritten
             } else {
                 query
@@ -3071,8 +3075,10 @@ impl Engine {
             if dataset.is_none() && shortcuts {
                 query = range::rewrite(query, self, at.as_ref()).0;
             }
+            let over_memory = stats.over_memory;
             *self.spatial.last.lock_unpoisoned() = stats;
             self.check_cancelled()?;
+            check_spatial_memory(over_memory)?;
         }
         // With the result tables the spatial rewrite registered after the view was taken (the
         // pairs of a spatial join): the count pass reads them as tables, not through the
@@ -3814,9 +3820,11 @@ impl Engine {
         update = self.search_rewrite_update(update, false, true)?;
         if rewrite && self.spatial_rewrite_on() {
             let (rewritten, stats) = tripletrail_spatial::rewrite_update(update, self);
+            let over_memory = stats.over_memory;
             *self.spatial.last.lock_unpoisoned() = stats;
             update = rewritten;
             self.check_cancelled()?;
+            check_spatial_memory(over_memory)?;
         }
         // Joins written as filters (#185), from what the store held before the update and
         // only for predicates no operation of it may write.
@@ -4933,6 +4941,135 @@ fn touches_index(predicate: NamedNodeRef<'_>, object: &Term) -> bool {
         || matches!(object, Term::Literal(l) if tripletrail_geo::is_geometry_datatype(l.datatype().as_str()))
 }
 
+impl Engine {
+    /// The side of the rows `all` of a side's compiled pattern ([`Self::side_ids_each`]):
+    /// made distinct under the union, its named variables, the tests of its own variables
+    /// applied, and its geometries' boxes. `None` once the query is cancelled.
+    fn side_of(
+        &self,
+        store: &tripletrail_store::Store,
+        snapshot: &tripletrail_store::Snapshot,
+        mut all: tripletrail_store::IdRows,
+        variables: &[Variable],
+        graph: tripletrail_store::GraphSelector,
+        tests: Option<&spargebra::algebra::Expression>,
+    ) -> Option<tripletrail_spatial::IdSide> {
+        let cancelled = || self.is_cancelled();
+        let width = variables.len();
+        // Every graph's copy of a triple gave a row of its own: one each, as the union has.
+        if graph == tripletrail_store::GraphSelector::All {
+            let mut rows: Vec<&[tripletrail_store::TermId]> = all.rows().collect();
+            rows.sort_unstable_by(|a, b| a.iter().map(|t| t.0).cmp(b.iter().map(|t| t.0)));
+            rows.dedup();
+            all = tripletrail_store::IdRows {
+                width: all.width,
+                ids: rows.concat(),
+            };
+        }
+        // The named variables only.
+        let mut ids = Vec::with_capacity(all.len() * width);
+        for row in all.rows() {
+            ids.extend_from_slice(&row[..width]);
+        }
+        let mut rows = tripletrail_store::IdRows { width, ids };
+        if let Some(expr) = tests {
+            let mut kept = Vec::new();
+            split_conjuncts(expr, &mut kept);
+            kept.retain(|c| idtree::filter_covered(c));
+            if let Some(expr) = kept
+                .into_iter()
+                .cloned()
+                .reduce(|a, b| spargebra::algebra::Expression::And(Box::new(a), Box::new(b)))
+            {
+                let table = idtree::Table {
+                    vars: variables.to_vec(),
+                    maybe: vec![false; width],
+                    ones: rows.len(),
+                    ids: rows.ids.clone(),
+                };
+                let eval = idtree::Eval {
+                    snapshot,
+                    cancelled: &cancelled,
+                    graph,
+                    columns: None,
+                    named: None,
+                };
+                // Not evaluated on ids after all: every row, for the query's FILTER.
+                match eval.filtered(&expr, table) {
+                    Some(t) => {
+                        rows = tripletrail_store::IdRows { width, ids: t.ids };
+                    }
+                    None if cancelled() => return None,
+                    None => {}
+                }
+            }
+        }
+        let mut distinct: Vec<tripletrail_store::TermId> = rows
+            .rows()
+            .map(|r| r[0])
+            .filter(|id| id.kind() == tripletrail_store::Kind::Geometry)
+            .collect();
+        distinct.sort_unstable_by_key(|id| id.0);
+        distinct.dedup();
+        // Bounding boxes only, read from the saved records on the query pool (#728) in parts
+        // of at least 4096; the join parses the geometries it tests (#754). Empty and invalid
+        // geometries meet nothing.
+        let strict = tripletrail_geo::strict_crs();
+        let geometries: Vec<_> =
+            tripletrail_store::par::chunks_sized(distinct.len(), 8192, 4096, |range| {
+                let part = &distinct[range];
+                let mut out = Vec::with_capacity(part.len());
+                for (i, &id) in part.iter().enumerate() {
+                    // Each box is a read of the geometry's record, which on a large
+                    // side that is not in memory takes minutes in all (#338).
+                    if i % 4096 == 0 && self.is_cancelled() {
+                        return None;
+                    }
+                    if let Some((crs, Some(bbox))) = store.geometry_bbox(id) {
+                        // A projected one's box in the lon/lat frame, as saved,
+                        // for a join across CRSs (#669).
+                        let frame = (!strict && !crs.is_geographic())
+                            .then(|| store.geometry_saved_frame_box(id))
+                            .flatten()
+                            .map(|b| b.map(f64::from));
+                        out.push(tripletrail_spatial::SideGeometry {
+                            id,
+                            crs,
+                            bbox,
+                            frame,
+                        });
+                    }
+                }
+                Some(out)
+            })
+            .into_iter()
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+        let parse = snapshot.clone();
+        let read = snapshot.clone();
+        Some(tripletrail_spatial::IdSide {
+            variables: variables.to_vec(),
+            rows,
+            geometry: 0,
+            geometries,
+            load: Arc::new(move |id| parse.geometry(id)),
+            read: Arc::new(move |id| read.geometry_transient(id)),
+        })
+    }
+}
+
+/// The memory error of a query whose spatial join on term ids would have passed the query
+/// memory (#811), as a hash join of the evaluator past it fails. From the query's own
+/// rewrite statistics, not the engine's last ones, which another query may have replaced.
+fn check_spatial_memory(over_memory: Option<usize>) -> Result<(), Error> {
+    match over_memory {
+        Some(limit) => Err(oxigraph::sparql::QueryEvaluationError::MemoryLimit(limit).into()),
+        None => Ok(()),
+    }
+}
+
 /// The conjuncts of `e` (`a && b && c` as `[a, b, c]`).
 fn split_conjuncts<'e>(
     e: &'e spargebra::algebra::Expression,
@@ -4958,6 +5095,10 @@ impl SpatialContext for Engine {
 
     fn cancelled(&self) -> bool {
         self.is_cancelled()
+    }
+
+    fn query_memory(&self) -> Option<usize> {
+        tripletrail_store::memory_limit()
     }
 
     fn non_geometry_objects(&self, predicate: &str) -> Option<usize> {
@@ -5061,6 +5202,21 @@ impl SpatialContext for Engine {
         pattern: &spargebra::algebra::GraphPattern,
         var: &Variable,
     ) -> Option<tripletrail_spatial::IdSide> {
+        let mut side = None;
+        self.side_ids_each(pattern, var, usize::MAX, &mut |s| {
+            side = Some(s);
+            true
+        })?;
+        side
+    }
+
+    fn side_ids_each(
+        &self,
+        pattern: &spargebra::algebra::GraphPattern,
+        var: &Variable,
+        bytes: usize,
+        each: &mut dyn FnMut(tripletrail_spatial::IdSide) -> bool,
+    ) -> Option<bool> {
         let Dataset::TripleTrail(store) = &self.store else {
             return None;
         };
@@ -5116,7 +5272,7 @@ impl SpatialContext for Engine {
         let compiled = snapshot.compile_bgp(&triples, &variables)?;
         let width = variables.len();
         let Some(graph) = graph.filter(|_| !compiled.empty) else {
-            return Some(tripletrail_spatial::IdSide {
+            return Some(each(tripletrail_spatial::IdSide {
                 variables,
                 rows: tripletrail_store::IdRows {
                     width,
@@ -5126,119 +5282,49 @@ impl SpatialContext for Engine {
                 geometries: Vec::new(),
                 load: Arc::new(|_| None),
                 read: Arc::new(|_| None),
-            });
+            }));
         };
         let cancelled = || self.is_cancelled();
         let columns = compiled.columns.len();
         // A side whose rows take more than one id join may (33 million land-use features at
         // 1B triples) is joined in parts rather than given up on: the other ways of joining
         // evaluate it row by row, far past any timeout (#340).
-        let mut all = match snapshot.join_ids(&compiled.triples, columns, graph, &cancelled) {
-            Some(all) => all,
-            None if cancelled() => return None,
-            None => snapshot.join_ids_in_parts(&compiled.triples, columns, graph, &cancelled)?,
+        // A row and its geometry's box, about: what a part of `bytes` holds (#811).
+        let per_row =
+            columns * size_of::<tripletrail_store::TermId>() + tripletrail_spatial::GEOMETRY_BYTES;
+        let whole = bytes == usize::MAX
+            || snapshot.estimate_rows(&compiled.triples, graph) * per_row as f64 <= bytes as f64;
+        let finish = |all| self.side_of(store, &snapshot, all, &variables, graph, tests);
+        if whole && let Some(all) = snapshot.join_ids(&compiled.triples, columns, graph, &cancelled)
+        {
+            return Some(each(finish(all)?));
+        }
+        if cancelled() {
+            return None;
+        }
+        // In parts: each a part of the values of the key of the side's smallest triple; with
+        // no query memory, parts of the store's own size, within the id join memory (#340).
+        let values = if bytes == usize::MAX {
+            usize::MAX
+        } else {
+            (bytes / per_row).max(1)
         };
-        // Every graph's copy of a triple gave a row of its own: one each, as the union has.
-        if graph == tripletrail_store::GraphSelector::All {
-            let mut rows: Vec<&[tripletrail_store::TermId]> = all.rows().collect();
-            rows.sort_unstable_by(|a, b| a.iter().map(|t| t.0).cmp(b.iter().map(|t| t.0)));
-            rows.dedup();
-            all = tripletrail_store::IdRows {
-                width: all.width,
-                ids: rows.concat(),
-            };
-        }
-        // The named variables only.
-        let mut ids = Vec::with_capacity(all.len() * width);
-        for row in all.rows() {
-            ids.extend_from_slice(&row[..width]);
-        }
-        let mut rows = tripletrail_store::IdRows { width, ids };
-        if let Some(expr) = tests {
-            let mut kept = Vec::new();
-            split_conjuncts(expr, &mut kept);
-            kept.retain(|c| idtree::filter_covered(c));
-            if let Some(expr) = kept
-                .into_iter()
-                .cloned()
-                .reduce(|a, b| spargebra::algebra::Expression::And(Box::new(a), Box::new(b)))
-            {
-                let table = idtree::Table {
-                    vars: variables.clone(),
-                    maybe: vec![false; width],
-                    ones: rows.len(),
-                    ids: rows.ids.clone(),
-                };
-                let eval = idtree::Eval {
-                    snapshot: &snapshot,
-                    cancelled: &cancelled,
-                    graph,
-                    columns: None,
-                    named: None,
-                };
-                // Not evaluated on ids after all: every row, for the query's FILTER.
-                match eval.filtered(&expr, table) {
-                    Some(t) => {
-                        rows = tripletrail_store::IdRows { width, ids: t.ids };
-                    }
-                    None if cancelled() => return None,
-                    None => {}
+        let mut failed = false;
+        let done = snapshot.join_ids_each_part(
+            &compiled.triples,
+            columns,
+            graph,
+            &cancelled,
+            values,
+            &mut |all| match finish(all) {
+                Some(side) => each(side),
+                None => {
+                    failed = true;
+                    false
                 }
-            }
-        }
-        let mut distinct: Vec<tripletrail_store::TermId> = rows
-            .rows()
-            .map(|r| r[0])
-            .filter(|id| id.kind() == tripletrail_store::Kind::Geometry)
-            .collect();
-        distinct.sort_unstable_by_key(|id| id.0);
-        distinct.dedup();
-        // Bounding boxes only, read from the saved records on the query pool (#728) in parts
-        // of at least 4096; the join parses the geometries it tests (#754). Empty and invalid
-        // geometries meet nothing.
-        let strict = tripletrail_geo::strict_crs();
-        let geometries: Vec<_> =
-            tripletrail_store::par::chunks_sized(distinct.len(), 8192, 4096, |range| {
-                let part = &distinct[range];
-                let mut out = Vec::with_capacity(part.len());
-                for (i, &id) in part.iter().enumerate() {
-                    // Each box is a read of the geometry's record, which on a large
-                    // side that is not in memory takes minutes in all (#338).
-                    if i % 4096 == 0 && self.is_cancelled() {
-                        return None;
-                    }
-                    if let Some((crs, Some(bbox))) = store.geometry_bbox(id) {
-                        // A projected one's box in the lon/lat frame, as saved,
-                        // for a join across CRSs (#669).
-                        let frame = (!strict && !crs.is_geographic())
-                            .then(|| store.geometry_saved_frame_box(id))
-                            .flatten()
-                            .map(|b| b.map(f64::from));
-                        out.push(tripletrail_spatial::SideGeometry {
-                            id,
-                            crs,
-                            bbox,
-                            frame,
-                        });
-                    }
-                }
-                Some(out)
-            })
-            .into_iter()
-            .collect::<Option<Vec<_>>>()?
-            .into_iter()
-            .flatten()
-            .collect();
-        let parse = snapshot.clone();
-        let read = snapshot.clone();
-        Some(tripletrail_spatial::IdSide {
-            variables,
-            rows,
-            geometry: 0,
-            geometries,
-            load: Arc::new(move |id| parse.geometry(id)),
-            read: Arc::new(move |id| read.geometry_transient(id)),
-        })
+            },
+        )?;
+        (!failed).then_some(done)
     }
 
     fn table(

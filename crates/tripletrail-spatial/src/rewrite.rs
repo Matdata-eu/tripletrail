@@ -176,6 +176,27 @@ pub trait SpatialContext: Sync {
         let _ = (pattern, var);
         None
     }
+    /// [`Self::side_ids`] handed to `each` in parts of about `bytes` each (rows and boxes),
+    /// so that a join holds one part of a large side at a time (#811); `bytes` is
+    /// `usize::MAX` for the whole side at once. `each` returns false to stop: `Some(false)`
+    /// then, `Some(true)` once every part was handed over, `None` as [`Self::side_ids`]
+    /// gives none. The default reads the side whole.
+    fn side_ids_each(
+        &self,
+        pattern: &GraphPattern,
+        var: &Variable,
+        bytes: usize,
+        each: &mut dyn FnMut(IdSide) -> bool,
+    ) -> Option<bool> {
+        let _ = bytes;
+        Some(each(self.side_ids(pattern, var)?))
+    }
+    /// The memory in bytes one query may hold (the server's `--query-memory`), which a join
+    /// on term ids keeps its sides, boxes and result table within (#811): past it the query
+    /// fails with the memory error. `None` (the default): no limit.
+    fn query_memory(&self) -> Option<usize> {
+        None
+    }
     /// A pattern that reads `rows` (one column per variable) in the evaluation of the query
     /// being rewritten, or `None` (the default) if the context does not offer it.
     fn table(&self, variables: &[Variable], rows: IdRows) -> Option<GraphPattern> {
@@ -393,6 +414,9 @@ pub struct RewriteStats {
     /// Indexed geometries an `st:` nearest-neighbour query left out because they are in
     /// another CRS than its constant, which `st:` distances refuse (#520).
     pub other_crs: usize,
+    /// The query memory (bytes) a join on term ids would have passed with its sides, boxes
+    /// and table (#811): the query then fails with the memory error.
+    pub over_memory: Option<usize>,
 }
 
 /// How far to grow a geometry's bounding box before probing the index.
@@ -986,6 +1010,16 @@ fn below_optional(p: &GraphPattern, used: &HashSet<Variable>) -> bool {
         _ => false,
     }
 }
+
+/// The bytes a join on ids holds for `side` (#811): its rows, its geometries' boxes and the
+/// sweep's entry for each.
+fn side_bytes(side: &IdSide) -> usize {
+    side.rows.ids.len() * size_of::<TermId>() + side.geometries.len() * GEOMETRY_BYTES
+}
+
+/// The memory a join on term ids counts for each geometry of a side: its box, and its place
+/// in the sweep (#811). A context reading a side in parts sizes them with it.
+pub const GEOMETRY_BYTES: usize = size_of::<SideGeometry>() + size_of::<Lazy<'static>>();
 
 /// `side` under a `FILTER` of the `conjuncts` (but `join`) that read only variables `side`
 /// binds, or `side` itself when none does (#784). Every row of the group passes them, so a
@@ -2330,30 +2364,150 @@ impl<'a> Rewriter<'a> {
         // literals, say), which the context may apply as it reads the side (#784): the pairs
         // of literals they leave out are then neither swept nor tested.
         let join = &plan.conjunct;
-        let Some(side_a) = self.ctx.side_ids(&narrowed(pa, conjuncts, join), a) else {
-            note_slow(start, || side_not_read(a, self.ctx.cancelled()));
-            return self.ctx.cancelled().then_some(None);
+        let (qa, qb) = (narrowed(pa, conjuncts, join), narrowed(pb, conjuncts, join));
+        // Within the query memory (#811): the side estimated smaller is held, read in parts
+        // of a quarter of it, and the other is swept against it one part at a time, each
+        // part's pairs added to the table; the sides' rows, boxes and the table all count.
+        let budget = self.ctx.query_memory();
+        let part = budget.map_or(usize::MAX, |b| (b / 4).max(1));
+        let hold_a = match (self.rows(pa), self.rows(pb)) {
+            (Some(x), Some(y)) => x <= y,
+            _ => true,
         };
-        note_slow(start, || {
-            format!(
-                "side read: {a} {} rows ({} geometries)",
-                side_a.rows.len(),
-                side_a.geometries.len()
-            )
-        });
-        let Some(side_b) = self.ctx.side_ids(&narrowed(pb, conjuncts, join), b) else {
-            note_slow(start, || side_not_read(b, self.ctx.cancelled()));
-            return self.ctx.cancelled().then_some(None);
+        let (held_var, held_q, streamed_var, streamed_q) = if hold_a {
+            (a, &qa, b, &qb)
+        } else {
+            (b, &qb, a, &qa)
         };
-        note_slow(start, || {
-            format!(
-                "sides read: {a} {} rows ({} geometries), {b} {} rows ({} geometries)",
-                side_a.rows.len(),
-                side_a.geometries.len(),
-                side_b.rows.len(),
-                side_b.geometries.len()
-            )
+        let mut held: Vec<IdSide> = Vec::new();
+        let mut held_bytes = 0usize;
+        let mut over = false;
+        let read = self.ctx.side_ids_each(held_q, held_var, part, &mut |side| {
+            held_bytes += side_bytes(&side);
+            held.push(side);
+            over = budget.is_some_and(|b| held_bytes > b / 2);
+            !over
         });
+        if over {
+            return self.over_memory(budget, start);
+        }
+        if read.is_none() {
+            note_slow(start, || side_not_read(held_var, self.ctx.cancelled()));
+            return self.ctx.cancelled().then_some(None);
+        }
+        let held_rows: usize = held.iter().map(|s| s.rows.len()).sum();
+        let held_geometries: usize = held.iter().map(|s| s.geometries.len()).sum();
+        note_slow(start, || {
+            format!("side read: {held_var} {held_rows} rows ({held_geometries} geometries)")
+        });
+        self.stats.sides_evaluated += 2;
+        let mut ids: Vec<TermId> = Vec::new();
+        let mut variables: Option<Vec<Variable>> = None;
+        let (mut streamed_rows, mut pairs, mut total) = (0usize, 0usize, 0usize);
+        // `Some(None)`: cancelled; `None`: given up (the table too large, say).
+        let mut outcome: Option<Option<()>> = Some(Some(()));
+        let streamed = self
+            .ctx
+            .side_ids_each(streamed_q, streamed_var, part, &mut |part| {
+                streamed_rows += part.rows.len();
+                for h in &held {
+                    let (side_a, side_b) = if hold_a { (h, &part) } else { (&part, h) };
+                    if variables.is_none() {
+                        let mut v = side_a.variables.clone();
+                        v.extend(side_b.variables.iter().cloned());
+                        variables = Some(v);
+                    }
+                    match self.pairs_on_ids(plan, (a, b), (side_a, side_b), left, start, &mut ids) {
+                        Some(Some((p, r))) => {
+                            pairs += p;
+                            total += r;
+                        }
+                        other => {
+                            outcome = other.map(|_| None);
+                            return false;
+                        }
+                    }
+                    let bytes = held_bytes + side_bytes(&part) + ids.len() * size_of::<TermId>();
+                    if budget.is_some_and(|b| bytes > b) {
+                        over = true;
+                        return false;
+                    }
+                }
+                true
+            });
+        if over {
+            return self.over_memory(budget, start);
+        }
+        match outcome {
+            None => {
+                self.stats.lookup += start.elapsed();
+                return None;
+            }
+            Some(None) => {
+                self.stats.lookup += start.elapsed();
+                return Some(None);
+            }
+            Some(Some(())) => {}
+        }
+        if streamed.is_none() {
+            note_slow(start, || side_not_read(streamed_var, self.ctx.cancelled()));
+            return self.ctx.cancelled().then_some(None);
+        }
+        let (rows_a, rows_b) = if hold_a {
+            (held_rows, streamed_rows)
+        } else {
+            (streamed_rows, held_rows)
+        };
+        let probe_var = if hold_a { a } else { b };
+        let width = variables.as_ref().map_or(0, Vec::len);
+        let variables = variables.unwrap_or_default();
+        self.stats.joins += 1;
+        let table = self.ctx.table(&variables, IdRows { width, ids });
+        note_slow(start, || format!("a table of {total} rows"));
+        self.stats.lookup += start.elapsed();
+        let table = table?;
+        if self.costed() {
+            self.stats.decisions.push(Decision::IdJoin {
+                a: a.clone(),
+                b: b.clone(),
+                rows_a,
+                rows_b,
+                probe: probe_var.clone(),
+                pairs,
+                rows: total,
+            });
+        }
+        self.stats.materialized += 1;
+        Some(Some((table, vec![pa.clone(), pb.clone()])))
+    }
+
+    /// Ends a join on ids past the query memory `budget` (#811): the query fails with the
+    /// memory error.
+    fn over_memory(
+        &mut self,
+        budget: Option<usize>,
+        start: Instant,
+    ) -> Option<Option<(GraphPattern, Vec<GraphPattern>)>> {
+        note_slow(start, || "past the query memory".to_owned());
+        self.stats.lookup += start.elapsed();
+        self.stats.over_memory = budget;
+        Some(None)
+    }
+
+    /// The pairs of two sides (or parts of sides) on term ids passing `plan`, a row per pair
+    /// of their rows appended to `ids` (`side_a`'s columns, then `side_b`'s): the number of
+    /// pairs of geometries and of rows. `None` when the join is given up (its table would
+    /// pass [`MAX_TABLE_IDS`]), `Some(None)` once the query is cancelled.
+    #[allow(clippy::too_many_arguments)]
+    fn pairs_on_ids(
+        &mut self,
+        plan: &Plan,
+        (a, b): (&Variable, &Variable),
+        (side_a, side_b): (&IdSide, &IdSide),
+        left: &[(&Plan, Variable)],
+        start: Instant,
+        ids: &mut Vec<TermId>,
+    ) -> Option<Option<(usize, usize)>> {
         // Rows and geometries are numbered in 32 bits below.
         if [&side_a, &side_b]
             .iter()
@@ -2366,7 +2520,6 @@ impl<'a> Rewriter<'a> {
                 .iter()
                 .all(|s| s.geometries.is_sorted_by_key(|g| g.id))
         );
-        self.stats.sides_evaluated += 2;
         let threads = tripletrail_store::par::query_threads();
         // The constant tests left to the FILTER hold in every row too.
         // Geometries are keyed by their place in the side's `geometries`.
@@ -2402,8 +2555,8 @@ impl<'a> Rewriter<'a> {
                 .collect()
         };
         let (geoms_a, geoms_b) = (
-            keep(&side_a, &tests(a), threads),
-            keep(&side_b, &tests(b), threads),
+            keep(side_a, &tests(a), threads),
+            keep(side_b, &tests(b), threads),
         );
         note_slow(start, || {
             format!(
@@ -2472,20 +2625,17 @@ impl<'a> Rewriter<'a> {
         );
         self.stats.pairing += pairing.elapsed();
         let Some(found) = found else {
-            self.stats.lookup += start.elapsed();
             return Some(None);
         };
         if ctx.cancelled() {
-            self.stats.lookup += start.elapsed();
             return Some(None);
         }
         self.stats.sweeps += 1;
-        self.stats.joins += 1;
         self.stats.candidates += found.len();
         // The rows of each side by geometry, then a row per pair of rows.
         let (rows_a, rows_b) = (
-            RowsByGeometry::new(&side_a, threads),
-            RowsByGeometry::new(&side_b, threads),
+            RowsByGeometry::new(side_a, threads),
+            RowsByGeometry::new(side_b, threads),
         );
         let (wa, wb) = (side_a.rows.width, side_b.rows.width);
         let width = wa + wb;
@@ -2495,11 +2645,10 @@ impl<'a> Rewriter<'a> {
             let (ga, gb) = pair(f);
             total += rows_a.of(ga).len() * rows_b.of(gb).len();
         }
-        if total.saturating_mul(width) > MAX_TABLE_IDS {
-            self.stats.lookup += start.elapsed();
+        if total.saturating_mul(width).saturating_add(ids.len()) > MAX_TABLE_IDS {
             return None;
         }
-        let mut ids = Vec::with_capacity(total * width);
+        ids.reserve(total * width);
         for f in &found {
             let (ga, gb) = pair(f);
             let rb = rows_b.of(gb);
@@ -2512,25 +2661,7 @@ impl<'a> Rewriter<'a> {
                 }
             }
         }
-        let mut variables = side_a.variables.clone();
-        variables.extend(side_b.variables.iter().cloned());
-        let table = self.ctx.table(&variables, IdRows { width, ids });
-        note_slow(start, || format!("a table of {total} rows"));
-        self.stats.lookup += start.elapsed();
-        let table = table?;
-        if self.costed() {
-            self.stats.decisions.push(Decision::IdJoin {
-                a: a.clone(),
-                b: b.clone(),
-                rows_a: side_a.rows.len(),
-                rows_b: side_b.rows.len(),
-                probe: probe_var.clone(),
-                pairs: found.len(),
-                rows: total,
-            });
-        }
-        self.stats.materialized += 1;
-        Some(Some((table, vec![pa.clone(), pb.clone()])))
+        Some(Some((found.len(), total)))
     }
 
     fn join_values(

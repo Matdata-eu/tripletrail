@@ -67,6 +67,31 @@ fn a_join_in_parts_has_the_rows_of_one_join() {
             .join_ids_in_parts(&triples, 3, GraphSelector::Default, &none)
             .unwrap();
         assert_eq!(sorted(parts), whole);
+        // Handed over part by part: `usize::MAX` values take parts within the join memory
+        // (#811), each a quarter of it at most; a number of values takes parts of as many.
+        for (values, most) in [(usize::MAX, 512), (100, 300)] {
+            let (mut rows, mut parts) = (Vec::new(), 0);
+            let done = snap.join_ids_each_part(
+                &triples,
+                3,
+                GraphSelector::Default,
+                &none,
+                values,
+                &mut |part| {
+                    assert!(part.ids.len() <= most, "{values}: {}", part.ids.len());
+                    rows.extend_from_slice(&part.ids);
+                    parts += 1;
+                    true
+                },
+            );
+            assert_eq!(done, Some(true));
+            assert!(parts > 1, "{values}: {parts} parts");
+            let rows = tripletrail_store::IdRows {
+                width: 3,
+                ids: rows,
+            };
+            assert_eq!(sorted(rows), whole);
+        }
         // Cancelled: none.
         assert!(
             snap.join_ids_in_parts(&triples, 3, GraphSelector::Default, &|| true)
