@@ -24,7 +24,7 @@ tokio-postgres-rustls = { version = "0.14", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 csv = "1"
-calamine = { version = "0.38", default-features = false }
+calamine = { version = "0.39", default-features = false }
 flate2 = "1"
 # Pure-Rust bzip2 decoder with no dependencies, for .tar.bz2 archives in Facade-X (MIT).
 crabz2 = { version = "0.7", default-features = false, features = ["std"] }
