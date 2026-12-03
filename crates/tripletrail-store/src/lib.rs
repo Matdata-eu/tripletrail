@@ -371,16 +371,28 @@ pub const MAX_UNION_COPIES: usize = 4_000_000;
 /// The data of a store: its dictionary, quads and geometries, and what is derived from them
 /// by id. Replaced as a whole by an online compaction (#760, decision record 0013 §3), which
 /// renumbers the ids: a snapshot holds the data it was taken from, never the live one.
+/// `T` on cache lines of its own: what many threads write (a lock's count of readers, say) does
+/// not share a line with what they only read.
+#[repr(align(128))]
+struct Padded<T>(T);
+
+impl<T> std::ops::Deref for Padded<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 struct Data {
-    dict: RwLock<Dictionary>,
+    dict: Padded<RwLock<Dictionary>>,
     /// The dictionary's number of keys as its last writer left it, set before that writer
     /// releases its lock ([`Data::dict_write`]), so a view reads it under the quads' lock
     /// without taking the dictionary's (#11).
     dict_len: std::sync::atomic::AtomicUsize,
-    quads: RwLock<QuadIndex>,
+    quads: Padded<RwLock<QuadIndex>>,
     /// Geometry literals parsed so far, by ordinal (`None`: not valid). Parsed on first use, so
     /// loads don't pay for geometries no query looks at.
-    geometries: geoms::Geometries,
+    geometries: Padded<geoms::Geometries>,
     /// Built on first use (see [`Snapshot::string_ranks`]).
     ranks: Mutex<Option<Arc<StringRanks>>>,
     /// Whether [`Snapshot::string_ranks_in_background`] is building them now.
@@ -402,9 +414,9 @@ impl Data {
         Self {
             epoch: Default::default(),
             dict_len: std::sync::atomic::AtomicUsize::new(dict.len()),
-            dict: RwLock::new(dict),
-            quads: RwLock::new(quads),
-            geometries: geoms::Geometries::with_saved(saved),
+            dict: Padded(RwLock::new(dict)),
+            quads: Padded(RwLock::new(quads)),
+            geometries: Padded(geoms::Geometries::with_saved(saved)),
             ranks: Default::default(),
             ranks_building: Default::default(),
             union_copies: Default::default(),
@@ -432,7 +444,7 @@ impl Inner {
 struct Inner {
     /// The data, replaced as a whole by an online compaction (see [`Data`]): read it through
     /// [`Inner::d`].
-    data: arc_swap::ArcSwap<Data>,
+    data: Padded<arc_swap::ArcSwap<Data>>,
     /// Held by the one writer at a time; holds the write-ahead log of an on-disk store.
     writer: Mutex<Option<persist::Disk>>,
     /// What followers read of the write-ahead logs (#217), on a writable on-disk store.
@@ -639,7 +651,9 @@ impl Store {
         mapped: bool,
     ) -> Self {
         Self::with_inner(Inner {
-            data: arc_swap::ArcSwap::from_pointee(Data::new(dict, quads, saved)),
+            data: Padded(arc_swap::ArcSwap::from_pointee(Data::new(
+                dict, quads, saved,
+            ))),
             shipping: disk.as_ref().map(persist::Disk::shipping),
             writer: Mutex::new(disk),
             read_only,
