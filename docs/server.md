@@ -4071,13 +4071,14 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   first write or shapes change after a tile was made gives a new one. The collections are
   kept the same way, so a cached tile is a lookup; after a write, the collections made
   before it are used while new ones are made in the background (making them profiles the
-  data), so a class a write adds shows up a moment later. Meanwhile a tile is drawn from
-  the facet index of the data before the write, with no query (#870): the write shows in the
-  tiles a few seconds late, once the warm-up has brought the index up to date, rather than
-  every layer of every tile taking a query. Such a tile is not kept and has no `ETag`. Once the
-  index is up to date, tiles are drawn from it and kept for the new data, filtered, coloured
-  or with `prop.` too, before the collections are made again; the extents follow the
-  collections they were made for. A write leaves the tiles it
+  data), so a class a write adds shows up a moment later. Until the warm-up after a write
+  has brought a collection's facet index up to date, its tiles are drawn from the index of
+  the data before the write, with no query (#870), when the collection reads what it read
+  then: the write shows in the tiles a few seconds late, rather than every layer of every
+  tile taking a query. The first such tile starts that warm-up. Such an answer is not kept
+  and has no `ETag`. Once the index is up to date, tiles are drawn from it and kept for the
+  new data, filtered, coloured or with `prop.` too, also before the collections are made
+  again; the extents follow the collections they were made for. A write leaves the tiles it
   did not change (#596): once the warm-up has brought a collection's facet index up to date
   from it, the collection's unfiltered tiles whose box meets none of the features the write
   changed (their boxes before and after it) are carried over to the new data, with the

@@ -1379,11 +1379,12 @@ pub(crate) fn route(
     };
     // The facet index each collection's tile is drawn from (#870), and the data version its
     // tile is kept for. The index of the data as it is, kept for it; while the collections
-    // are made again after a write, it is the index brought up to date from the one before
-    // (#508), with these collections, and its tiles are kept for the data as it is too, where
-    // they were thrown away. Until it is, the last index before the write: its tiles show the
-    // data before the write, a few seconds late, rather than each layer taking a query, and
-    // they are kept for no version (nor tagged with one).
+    // are made again after a write, that is the index the warm-up brought up to date from the
+    // one before (#508), with these collections, and its tiles are kept for the data as it is
+    // too, where they were thrown away. Until it is, the last index before the write, when it
+    // was made from a collection that reads the same: its tiles show the data before the
+    // write, a few seconds late, rather than each layer taking a query, and are kept for no
+    // version (nor tagged with one); the warm-up that brings the index up to date is started.
     let mut indexes: HashMap<
         &str,
         (
@@ -1391,26 +1392,33 @@ pub(crate) fn route(
             Option<crate::ogc::DataVersion>,
         ),
     > = HashMap::new();
+    let mut last_used = false;
     for c in &shown {
-        let drawn_from = match (version, rewarming) {
-            (Some(v), _) => crate::facet_index::of(entry, view, v, &c.id).map(|i| (i, Some(v))),
-            (None, Some(now)) if previewed.is_none() => {
-                match crate::facet_index::of(entry, view, now, &c.id) {
-                    Some(i) => Some((i, Some(now))),
-                    None => crate::facet_index::before(entry, view, now, &c.id)
-                        .filter(|(from, _)| Some(*from) == made_for)
-                        .map(|(_, i)| (i, None)),
-                }
-            }
-            _ => None,
+        let Some(now) = version.or(rewarming.filter(|_| previewed.is_none())) else {
+            continue;
         };
+        let drawn_from = crate::facet_index::of(entry, view, now, &c.id)
+            .map(|i| (i, Some(now)))
+            .or_else(|| {
+                let (_, last) = crate::facet_index::before(entry, view, now, &c.id)?;
+                last.made_from(c).then_some((last, None))
+            });
         if let Some(drawn_from) = drawn_from {
+            last_used |= drawn_from.1.is_none();
             indexes.insert(&c.id, drawn_from);
         }
     }
-    // The data version a collection's tile is kept for: see `indexes`.
-    let kept_for =
-        |c: &Collection| version.or_else(|| indexes.get(c.id.as_str()).and_then(|(_, v)| *v));
+    if last_used {
+        warm_in_background(state, entry);
+        // Nor is the answer tagged or kept as that of the data as it is.
+        headers.retain(|(name, _)| *name != "ETag");
+    }
+    // The data version a collection's tile is kept for: see `indexes`; that of the request's
+    // collections when it is read with its query.
+    let kept_for = |c: &Collection| match indexes.get(c.id.as_str()) {
+        Some((_, v)) => *v,
+        None => version,
+    };
     let key = |c: &Collection| {
         let name = match filters.get(c.id.as_str()) {
             Some(f) => format!("{}?{}", c.id, f.signature),
@@ -1491,7 +1499,7 @@ pub(crate) fn route(
     // read from the window, as an index that found too many did before (#597).
     // A query names them only from the index of the data as it is: the last one before a
     // write misses what the write added.
-    let current = |id: &str| version.is_some() || indexes.get(id).is_some_and(|(_, v)| v.is_some());
+    let current = |id: &str| indexes.get(id).is_some_and(|(_, v)| v.is_some());
     let candidates: HashMap<&str, Vec<String>> = found
         .iter()
         .filter(|(id, (_, positions))| {
@@ -1581,7 +1589,7 @@ pub(crate) fn route(
             body.extend_from_slice(tile);
         }
     }
-    if grants.is_some() && version.is_some() {
+    if grants.is_some() && version.is_some() && !last_used {
         let tag = content_tag(&body);
         headers.push(("ETag", tag.clone()));
         if matched(&tag) {
@@ -1604,7 +1612,7 @@ pub(crate) fn route(
     }
     if gzip && let Some(zipped) = crate::gzip(&body) {
         let zipped = Arc::new(zipped);
-        if let Some(key) = answer_key {
+        if let Some(key) = answer_key.filter(|_| !last_used) {
             entry
                 .map
                 .tiles
@@ -6025,9 +6033,9 @@ mod tests {
         assert!(!kept(later, 4.4, 50.8));
     }
 
-    /// While the collections are made again after a write, a tile is drawn from the facet
-    /// index before the write, not kept, until the index is brought up to date; then from that
-    /// one, and kept for the data as it is (#870).
+    /// After a write, a tile is drawn from the facet index before the write, not kept, until
+    /// the index is brought up to date; then from that one, and kept for the data as it is
+    /// (#870).
     #[test]
     fn after_a_write_tiles_are_drawn_from_the_last_index_until_the_new_one_is_made() {
         use super::{Arc, Duration, lock, warm};
@@ -6100,39 +6108,56 @@ mod tests {
         let now = crate::ogc::data_version(&state, &entry).unwrap();
         assert_ne!(now, before);
         // Drawn from the index before the write: b, which the write removed, is still there;
-        // neither kept nor tagged.
+        // neither kept nor tagged. The request starts the warm-up that brings the index up to
+        // date.
         let (body, tagged) = tile();
         assert!(shows(&body), "drawn from the last index");
         assert!(!tagged);
         assert!(!kept(now) && !kept(before));
-        // The index brought up to date, the collections not made again yet.
-        let (made_for, collections) = crate::ogc::kept_collections(&entry, Reader::Map).unwrap();
-        assert_eq!(made_for, before);
-        let mut warmed = super::Warmed {
-            collections: 0,
-            counted: 0,
-            failed: Vec::new(),
-            left: Vec::new(),
-            graphs: 0,
-            of_graphs: 0,
-            indexed: 0,
-            unindexed: Vec::new(),
-            updated: 0,
-            carried: 0,
+        let up_to_date = |v| {
+            for _ in 0..3000 {
+                if crate::facet_index::has(&entry, &View::default(), v, "Station") {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no index for {v:?}");
         };
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        super::update_indexes(&entry, &collections, now, deadline, None, &mut warmed);
-        assert_eq!(warmed.updated, 1, "{:?}", warmed.failed);
-        // Now the removed feature is gone, and the tile is kept for the data as it is.
+        up_to_date(now);
+        // Then the removed feature is gone, and the tile is kept for the data as it is, also
+        // while the collections from before the write answer.
         let (body, _) = tile();
         assert!(!shows(&body), "drawn from the index of the data as it is");
         assert!(kept(now));
-        // Once the collections are made again, the kept tile answers.
         lock(&entry.map.ogc.rebuilding).remove(&Reader::Map);
         warm(&state, &entry, Duration::from_secs(60)).unwrap();
-        assert!(kept(now));
         let (body, tagged) = tile();
         assert!(!shows(&body) && tagged);
+        // Collections made again at once, before the index: the last index draws too.
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", "Bearer t")
+            .set("Content-Type", "application/sparql-update")
+            .send_string(
+                "PREFIX geo: <http://www.opengis.net/ont/geosparql#> \
+                 INSERT DATA { <http://example.com/b> a <http://example.com/Station> ; \
+                 geo:hasGeometry <http://example.com/gb> . <http://example.com/gb> geo:asWKT \
+                 \"POINT(10.0 45.0)\"^^geo:wktLiteral }",
+            )
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let later = crate::ogc::data_version(&state, &entry).unwrap();
+        let (_, made_for) = crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        assert_eq!(made_for, Some(later));
+        let (body, tagged) = tile();
+        assert!(!shows(&body) && !tagged, "drawn from the last index");
+        assert!(!kept(later));
+        up_to_date(later);
+        let (body, _) = tile();
+        assert!(
+            shows(&body),
+            "the added feature, once the index is up to date"
+        );
+        assert!(kept(later));
     }
 
     #[test]

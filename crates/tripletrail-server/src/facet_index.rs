@@ -65,6 +65,10 @@ pub(crate) struct Index {
     /// Whether `boxes` is None because their query ran out of time, not because a geometry
     /// is outside CRS84: the index is then worth making again with more time (#643).
     boxes_cut: bool,
+    /// The [`signature`] of the collection it was made from: an index of the data before a
+    /// write draws the tiles of a collection made again after it only when that one reads the
+    /// same (#870).
+    signature: String,
 }
 
 /// The features whose boxes meet each cell of [`CELL`] degrees, by position, and those
@@ -128,6 +132,12 @@ pub(crate) struct Span {
 }
 
 impl Index {
+    /// Whether it was made from a collection that reads what `collection` reads (see
+    /// [`signature`]).
+    pub(crate) fn made_from(&self, collection: &Collection) -> bool {
+        self.signature == signature(collection)
+    }
+
     /// The positions of `iris` (the features a filter keeps, each `<iri>` or bare), leaving out
     /// those the index does not have (none, when it was made for the same data).
     pub(crate) fn positions<'a>(&self, iris: impl IntoIterator<Item = &'a str>) -> Vec<u32> {
@@ -720,6 +730,7 @@ pub(crate) fn make(
         ties,
         grid: Default::default(),
         boxes_cut,
+        signature: signature(collection),
     })
 }
 
@@ -1130,6 +1141,7 @@ pub(crate) fn update(
             ties,
             grid: Default::default(),
             boxes_cut: before.boxes_cut,
+            signature: signature(collection),
         },
         changed,
     )))
@@ -2015,6 +2027,7 @@ mod tests {
             ties: Default::default(),
             boxes_cut: false,
             grid: Default::default(),
+            signature: String::new(),
         };
         let view = |i: usize| View {
             graphs: Some(tripletrail::ReadableGraphs {
