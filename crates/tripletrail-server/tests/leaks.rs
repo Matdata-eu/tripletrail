@@ -488,7 +488,22 @@ fn paths() -> Vec<String> {
         let q = encode(&format!("{Q}{q}"));
         paths.push(format!("/ds/query?query={q}"));
         paths.push(format!("/ds/explain?query={q}"));
+        paths.push(format!("/ds/why-empty?query={q}"));
         paths.push(format!("/repositories/ds?query={q}"));
+    }
+    // Why a query has no results (#724): hints that would name a hidden predicate, graph,
+    // literal or join value if the probes read more than the caller may.
+    for q in [
+        "SELECT ?s { ?s ex:hiddenProp ?x }",
+        "SELECT ?s { ?s ex:Secret ?x }",
+        "SELECT ?s { ?s ex:label \"geheim\" }",
+        "SELECT ?s { ?s ex:secret \"about\" }",
+        "SELECT ?s { ex:p1 ex:owner ?s }",
+        "SELECT ?s { ?s ex:owner ?p . ?p ex:kind ?k }",
+        "SELECT ?s { ?s ex:n ?n FILTER(?n > 7) }",
+    ] {
+        let q = encode(&format!("{Q}{q}"));
+        paths.push(format!("/ds/why-empty?query={q}"));
     }
     let feature = "/ds/ogc/collections/Feature";
     paths.extend(

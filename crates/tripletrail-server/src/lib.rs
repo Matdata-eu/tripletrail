@@ -2806,7 +2806,8 @@ fn route(
     // A caller that may read only some graphs gets the services that keep to them.
     let partial_ok = matches!(
         service,
-        "query" | "sparql" | "update" | "patch" | "data" | "explain" | "graphql" | "mcp"
+        "query" | "sparql" | "update" | "patch" | "data" | "explain" | "why-empty" | "graphql"
+            | "mcp"
     )
         || (service == "void" && matches!(method, Method::Get | Method::Head))
         || (matches!(
@@ -2819,7 +2820,7 @@ fn route(
     // (#202).
     let rows_ok = matches!(
         service,
-        "query" | "sparql" | "explain" | "update" | "patch" | "graphql" | "mcp"
+        "query" | "sparql" | "explain" | "why-empty" | "update" | "patch" | "graphql" | "mcp"
     ) || service == "data"
         || (matches!(
             service,
@@ -3521,8 +3522,11 @@ pub(crate) fn protocol(
         }
     }
     match (service, query, update) {
-        ("query" | "sparql" | "explain", Some(q), None) => {
+        ("query" | "sparql" | "explain" | "why-empty", Some(q), None) => {
             context.operation = Some(Operation::Query);
+            if service == "why-empty" {
+                return why_empty(engine, &q, timeout, &query_options);
+            }
             if service == "explain" {
                 let (engine, _deadline) = with_deadline(engine, timeout);
                 let json = match (&context.row_rules, &context.readable) {
@@ -3777,6 +3781,51 @@ fn describe_service(
     let graph = service_description::describe(&endpoint)?;
     let body = service_description::serialize(&graph, format)?;
     Ok(Reply::bytes(200, format.media_type(), body))
+}
+
+/// `/{ds}/why-empty` (#724): why `query` has no results, as JSON hints. Its probes run as
+/// the caller's queries do: under its view (graph grants, row rules) and its timeout, each
+/// with a small `LIMIT`. Nothing of this runs for a query that doesn't ask.
+fn why_empty(
+    engine: &Engine,
+    query: &str,
+    timeout: Option<Duration>,
+    options: &tripletrail::QueryOptions,
+) -> Result<Reply, HttpError> {
+    let (engine, _deadline) = with_deadline(engine, timeout);
+    let mut run =
+        |text: &str| -> Result<Vec<Vec<Option<tripletrail::oxigraph::model::Term>>>, String> {
+            match engine
+                .query_with_options(text, options.clone())
+                .map_err(|e| e.to_string())?
+            {
+                QueryResults::Solutions(rows) => rows
+                    .map(|r| r.map(|r| r.values().to_vec()).map_err(|e| e.to_string()))
+                    .collect(),
+                _ => Err("a probe is a SELECT query".to_owned()),
+            }
+        };
+    let found = tripletrail::why_empty::explain(query, options.base_iri.as_deref(), &mut run)
+        .map_err(HttpError::bad_request)?;
+    let hints: Vec<serde_json::Value> = found
+        .hints
+        .iter()
+        .map(|h| {
+            serde_json::json!({
+                "kind": h.kind,
+                "pattern": h.pattern,
+                "message": h.message,
+                "suggestion": h.suggestion,
+                "examples": h.examples,
+            })
+        })
+        .collect();
+    let answer = serde_json::json!({ "hasResults": found.has_results, "hints": hints });
+    Ok(Reply::bytes(
+        200,
+        "application/json",
+        answer.to_string().into_bytes(),
+    ))
 }
 
 /// The VoID description of `entries` (`/.well-known/void`, `/{ds}/void`), in the RDF format
