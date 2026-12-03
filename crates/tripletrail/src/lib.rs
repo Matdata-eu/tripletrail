@@ -5107,9 +5107,16 @@ impl SpatialContext for Engine {
                 read: Arc::new(|_| None),
             });
         };
-        let all = snapshot.join_ids(&compiled.triples, compiled.columns.len(), graph, &|| {
-            self.is_cancelled()
-        })?;
+        let cancelled = || self.is_cancelled();
+        let columns = compiled.columns.len();
+        // A side whose rows take more than one id join may (33 million land-use features at
+        // 1B triples) is joined in parts rather than given up on: the other ways of joining
+        // evaluate it row by row, far past any timeout (#340).
+        let all = match snapshot.join_ids(&compiled.triples, columns, graph, &cancelled) {
+            Some(all) => all,
+            None if cancelled() => return None,
+            None => snapshot.join_ids_in_parts(&compiled.triples, columns, graph, &cancelled)?,
+        };
         // The named variables only.
         let mut ids = Vec::with_capacity(all.len() * width);
         for row in all.rows() {

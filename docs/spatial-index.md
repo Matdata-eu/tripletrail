@@ -352,7 +352,11 @@ tripletrail-spatial: slow join, at <seconds> s: sides read: ?w1 <n> rows (<n> ge
 tripletrail-spatial: slow join, at <seconds> s: <n> probes swept against <n> geometries: more than 67108864 candidates
 ```
 
-A join cut off while it reads a side says which one (`cut off while reading side ?w2`). The
+A join cut off while it reads a side says which one (`cut off while reading side ?w2`); a side
+the store did not offer on term ids says so (`side ?w2 not read on term ids; joined another
+way`). A side whose intermediate rows would take more than `--query-memory` (33.4M land-use
+features at 1B triples) is joined in parts of the values of its smallest triple's subject,
+each part within that memory, rather than given up on (#340). The
 steps are reading each side, the constant tests, each sweep (with its candidates, or
 "more than" the cap when the probes are split), the tests of the candidates and the table of
 rows.

@@ -396,6 +396,98 @@ impl Snapshot {
         }
     }
 
+    /// [`Snapshot::join_ids`] for a pattern whose intermediate rows take more than one join
+    /// may ([`set_join_memory`]), such as a spatial join's side of 33 million land-use
+    /// features with their geometries (#340): joined in parts, each from up to a part of the
+    /// values of one variable of its smallest triple, so that only one part's intermediate
+    /// rows are held at a time. The rows themselves are not limited: the caller keeps them,
+    /// as it would have from [`Snapshot::join_ids`]. `None` once `cancelled` says so, when one
+    /// part is still too large, and for a pattern with more than a few rows per value of
+    /// that variable (a cross product, which parts would not make smaller).
+    pub fn join_ids_in_parts(
+        &self,
+        triples: &[IdTriple],
+        width: usize,
+        graph: GraphSelector,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Option<IdRows> {
+        let var = |s: IdSlot| match s {
+            IdSlot::Var(v) => Some(v),
+            IdSlot::Const(_) => None,
+        };
+        // The smallest triple with a variable, and its subject's (else object's) variable.
+        let first = triples
+            .iter()
+            .filter(|t| t.slots().iter().any(|s| var(*s).is_some()))
+            .min_by_key(|t| self.estimate_slots(t, graph))?;
+        let key = var(first.s).or(var(first.o)).or(var(first.p))?;
+        // Columns `key` and 0 swapped, so that the seed rows bind the first column.
+        let swap = |v: usize| match v {
+            v if v == key => 0,
+            0 => key,
+            v => v,
+        };
+        let swapped = |s: IdSlot| match s {
+            IdSlot::Var(v) => IdSlot::Var(swap(v)),
+            c => c,
+        };
+        let triples: Vec<IdTriple> = triples
+            .iter()
+            .map(|t| IdTriple {
+                s: swapped(t.s),
+                p: swapped(t.p),
+                o: swapped(t.o),
+            })
+            .collect();
+        let start = IdTriple {
+            s: swapped(first.s),
+            p: swapped(first.p),
+            o: swapped(first.o),
+        };
+        let start_width = start
+            .slots()
+            .iter()
+            .filter_map(|s| var(*s))
+            .max()
+            .map_or(1, |v| v + 1);
+        let scanned = self.scan_rows(&start, start_width, graph, cancelled, Some(0), usize::MAX)?;
+        let mut values: Vec<TermId> = scanned.rows().map(|r| r[0]).collect();
+        drop(scanned);
+        values.sort_unstable_by_key(|id| id.0);
+        values.dedup();
+        if values.is_empty() {
+            return Some(IdRows {
+                width,
+                ids: Vec::new(),
+            });
+        }
+        // About one row per value (a feature and its geometry), not a cross product.
+        if self.estimate_rows(&triples, graph) > 4.0 * values.len() as f64 + 1024.0 {
+            return None;
+        }
+        // Parts whose rows take about a quarter of what one join may hold.
+        let part = (max_ids() / (4 * width.max(1))).max(64);
+        let mut ids = Vec::new();
+        for chunk in values.chunks(part) {
+            if cancelled() {
+                return None;
+            }
+            let mut seed = vec![TermId(0); chunk.len() * width];
+            for (row, &v) in seed.chunks_exact_mut(width).zip(chunk) {
+                row[0] = v;
+            }
+            let seed = IdRows { width, ids: seed };
+            let rows = match self.join(&triples, width, graph, cancelled, false, Some((seed, 1)))? {
+                Joined::Rows(rows) => rows,
+                Joined::Count(_) => unreachable!("rows asked for"),
+            };
+            for row in rows.rows() {
+                ids.extend((0..width).map(|c| row[swap(c)]));
+            }
+        }
+        Some(IdRows { width, ids })
+    }
+
     /// The number of solutions of `triples` in `graph` ([`BgpCount::Rows`]), or of distinct
     /// values of one column ([`BgpCount::Distinct`]), joined as [`Snapshot::join_ids`] does
     /// but without building the rows of the last join. `None` once `cancelled` says so, or

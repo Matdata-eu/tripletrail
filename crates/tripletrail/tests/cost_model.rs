@@ -855,3 +855,26 @@ fn the_union_default_graph_estimates_every_graph() {
     e.set_union_default_graph(false);
     assert_eq!(check(&e, q).0, 0);
 }
+
+#[test]
+fn a_join_side_larger_than_the_query_memory_is_read_in_parts() {
+    // A side whose rows take more than one id join may (33 million land-use features at 1B
+    // triples, #340) is read in parts and still joined on term ids, not row by row.
+    let e = Engine::new_tripletrail();
+    let mut quads = grid("p", "Spot", 400, 20, 0.0, 0.0, 0.05);
+    for i in 0..3 {
+        quads.extend(zone(&format!("z{i}"), i as f64 * 0.3, 0.1, 0.2));
+    }
+    e.load_quads(quads).unwrap();
+    let q = "SELECT ?p ?z WHERE { ?p a ex:Spot ; geo:hasGeometry/geo:asWKT ?pw . \
+             ?z a ex:Zone ; geo:hasGeometry/geo:asWKT ?zw FILTER(geof:sfWithin(?pw, ?zw)) }";
+    let (n, _) = check(&e, q);
+    assert!(n > 0);
+    let all = sorted(&e, q);
+    // 8 KiB: 1024 ids, below the 400 spots' rows of 3 ids.
+    let small = e.with_query_memory(8 << 10);
+    assert_eq!(sorted(&small, q), all);
+    let decisions = small.last_spatial_stats().decisions;
+    assert_eq!(on_ids(&decisions), Some(n), "{decisions:?}");
+    assert_eq!(small.last_spatial_stats().sides_evaluated, 2);
+}
