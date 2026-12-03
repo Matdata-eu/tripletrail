@@ -2614,11 +2614,15 @@ fn scope_filter(
             // The paths of the collection's text facets whose literals hang off another node
             // (#820): a word is found in the feature's own indexed literals, the text facets'
             // own included, or in a literal at the end of one of these.
+            // Those of the shape set the dataset was given only: their last property is in
+            // the index ([`crate::ogc::index_text_facets`]).
+            let indexed = entry.engine.text_properties();
             let paths: Vec<(String, NamedNode)> = collection
                 .facets
                 .iter()
                 .filter_map(crate::ogc::text_facet_step)
                 .filter_map(|(before, last)| Some((before?, last)))
+                .filter(|(_, last)| indexed.contains(last))
                 .collect();
             let word = |i: usize, w: &str| {
                 let own = format!("?f <{SEARCH}> \"{w}\" .");

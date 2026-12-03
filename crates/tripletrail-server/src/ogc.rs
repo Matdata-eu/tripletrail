@@ -1518,7 +1518,7 @@ fn make_collections(
     let shapes = crate::shapes::projected(state, entry, reader, view)?;
     let mut collections = collections_of(&shapes)?;
     if reader == Reader::Map && view.fingerprint().is_none() {
-        index_text_facets(state, entry, &collections);
+        index_text_facets(state, entry);
     }
     // The later geometry ways, for the instances the earlier ones leave without (#259).
     let timeout = crate::limits::Limits::of(state, &entry.name).timeout(None);
@@ -1532,11 +1532,20 @@ fn make_collections(
 }
 
 /// Has the dataset's full-text index cover the last property of each `tts:Facet-Text` path of
-/// the map's `collections`, besides `--text-properties` (#820), so that the map's `q` finds a
+/// the map's collections, besides `--text-properties` (#820), so that the map's `q` finds a
 /// feature by those values too ([`text_facet_step`]). The index is made again on the next
 /// search only when that list changes: a new shape set takes effect without a restart.
-fn index_text_facets(state: &State, entry: &Entry, collections: &[Collection]) {
-    let mut wanted: Vec<NamedNode> = collections
+///
+/// Only the facets of the shape set the dataset was given count (its pack and its own set,
+/// [`crate::shapes::declared`]), not those of the shapes generated from the data: those come
+/// from every graph, and which properties the index holds changes its scores, also for a
+/// caller who may read only some graphs (the leak suite, #402).
+fn index_text_facets(state: &State, entry: &Entry) {
+    let declared = match crate::shapes::declared(state, entry, Reader::Map) {
+        Ok(Some(shapes)) => collections_of(&shapes).unwrap_or_default(),
+        Ok(None) | Err(_) => Vec::new(),
+    };
+    let mut wanted: Vec<NamedNode> = declared
         .iter()
         .flat_map(|c| c.facets.iter())
         .filter_map(text_facet_step)
@@ -1545,7 +1554,10 @@ fn index_text_facets(state: &State, entry: &Entry, collections: &[Collection]) {
     wanted.sort_unstable();
     wanted.dedup();
     let mut set = lock(&entry.map.ogc.text_facets);
-    if *set == wanted {
+    // What was set last, unless the engine's properties were set again since (as a new
+    // engine for the dataset is): then it is set again.
+    let indexed = entry.engine.text_properties();
+    if *set == wanted && wanted.iter().all(|p| indexed.contains(p)) {
         return;
     }
     let mut all = state.options.text_properties_of(&entry.name);

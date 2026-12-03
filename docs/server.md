@@ -4267,8 +4267,8 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   literal in the [full-text index](full-text-search.md) that holds every word (up to 8, the
   last as a prefix; case and Latin accents aside), as `/{ds}/tiles/search` matches them. The
   values of the collection's `tts:Facet-Text` facets are its text too (#820): the full-text
-  index covers the last property of each text facet's path of the map's shapes, besides
-  `--text-properties` (set again, and the index made again on the next search, when the
+  index covers the last property of each text facet's path in the dataset's own shape set or
+  shape pack (not in the shapes generated from the data), besides `--text-properties` (set again, and the index made again on the next search, when the
   shapes change that list), and a word is found in the feature's own indexed literals or, for
   a path of several steps such as `( ex:border ex:borderPointId )`, in that property's
   literals at the end of the path (`text:query`), not in the other literals of the node there.

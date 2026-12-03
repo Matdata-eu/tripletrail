@@ -92,6 +92,32 @@ fn the_map_search_finds_text_facet_values() {
     // The facets and the tiles filter the same way.
     assert_eq!(json("facets/op?q=NOKVG")["features"], 1);
     assert_eq!(json("facets/op?q=BP42")["features"], 1);
+    // A tile, which runs its own search: a feature found by the value at the end of the
+    // two-step path, and none by the other literal of the node it is on.
+    let tile = |q: &str| -> Vec<u8> {
+        // The tile at zoom 14 over Kongsvinger (12.0 60.19): one that sends each feature's IRI.
+        let z = 14u32;
+        let n = f64::from(1u32 << z);
+        let x = ((12.0 + 180.0) / 360.0 * n).floor() as u32;
+        let lat = 60.19f64.to_radians();
+        let y = ((1.0 - (lat.tan() + 1.0 / lat.cos()).ln() / std::f64::consts::PI) / 2.0 * n)
+            .floor() as u32;
+        let r = ureq::get(&format!("{base}/kg/tiles/op/{z}/{x}/{y}.mvt?q={q}"))
+            .set("Accept-Encoding", "identity")
+            .call()
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
+        body
+    };
+    let shows = |body: &[u8]| {
+        let iri = b"http://example.com/kvg";
+        body.windows(iri.len()).any(|w| w == iri)
+    };
+    assert!(shows(&tile("")), "the tile without q");
+    assert!(shows(&tile("BP42")));
+    assert!(!shows(&tile("Magnor")));
 
     // A shape set without those facets: no longer searched, without a restart.
     put(&shapes(""));

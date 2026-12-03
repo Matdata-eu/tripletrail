@@ -764,7 +764,7 @@ work on the facets and on the tiles alike, for an application that draws its own
   (one source of data on the map; the dataset needs a union default graph to draw them);
 - `q=words` keeps the features whose indexed text holds every word, as the map's search box
   matches: the last word as a prefix, case and accents aside. The values of the collection's
-  `tts:Facet-Text` facets count as its text too, also at the end of a longer path such as
+  `tts:Facet-Text` facets in the dataset's own shape set or shape pack count as its text too, also at the end of a longer path such as
   `( era:referenceBorderPoint era:borderPointId )`, so a code like a uopid finds its feature
   without `--text-properties`. A new shape set changes what is searched without a restart.
 
