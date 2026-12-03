@@ -1,0 +1,325 @@
+//! Automatic failover (#779, decision record 0012): the members of a cluster keep a lease per
+//! dataset, and when the leader goes away, the most advanced member that reaches enough of the
+//! others takes the lease and becomes the leader.
+//!
+//! The lease is in memory (`TestLease`), or in etcd when `TRIPLETRAIL_TEST_ETCD` gives its URL
+//! (CI starts one):
+//!
+//!     docker run -d -p 2379:2379 gcr.io/etcd-development/etcd:v3.5.17 etcd \
+//!       --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://127.0.0.1:2379
+//!     TRIPLETRAIL_TEST_ETCD=http://127.0.0.1:2379 cargo test -p tripletrail-server --test failover
+#![cfg(feature = "replication")]
+
+use serde_json::Value;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tripletrail_server::failover::{Cluster, LeaseBackend, TestLease, Timing, etcd::EtcdLease};
+use tripletrail_server::{Follow, Options, Server};
+
+const TOKEN: &str = "s3cret";
+
+/// A short lease, so that a test takes seconds.
+const TIMING: Timing = Timing {
+    ttl: Duration::from_millis(1500),
+    renew_every: Duration::from_millis(250),
+    margin: Duration::from_millis(250),
+};
+
+/// A server stopped when dropped.
+struct Running {
+    handle: tripletrail_server::Handle,
+    thread: Option<std::thread::JoinHandle<()>>,
+    base: String,
+}
+
+impl Running {
+    fn stop(&mut self) {
+        self.handle.stop();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn member(dir: &std::path::Path, sync_timeout: Duration) -> Running {
+    let server = Server::bind(
+        "127.0.0.1:0",
+        Vec::new(),
+        Options {
+            threads: 4,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.to_owned()),
+            sync_replicas: 1,
+            sync_timeout,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    let handle = server.handle();
+    let thread = std::thread::spawn(move || server.run_until_stopped());
+    Running {
+        handle,
+        thread: Some(thread),
+        base,
+    }
+}
+
+/// The cluster's lease as the member at `base` sees it: etcd when the environment gives one
+/// (under a cluster name of the test's own), else in memory.
+fn cluster(shared: &TestLease, name: &str, base: &str) -> Cluster {
+    let node = base.to_owned();
+    let backend: tripletrail_server::failover::Backends =
+        match std::env::var("TRIPLETRAIL_TEST_ETCD") {
+            Ok(etcd) if !etcd.is_empty() => {
+                let name = format!("{name}-{}", std::process::id());
+                Arc::new(move |dataset: &str| {
+                    Ok(Arc::new(EtcdLease::new(
+                        std::slice::from_ref(&etcd),
+                        &name,
+                        dataset,
+                        &format!("{node}/{dataset}"),
+                        Duration::from_millis(200),
+                    )?) as Arc<dyn LeaseBackend>)
+                })
+            }
+            _ => {
+                let shared = shared.clone();
+                Arc::new(move |dataset: &str| {
+                    Ok(Arc::new(shared.member(&format!("{node}/{dataset}")))
+                        as Arc<dyn LeaseBackend>)
+                })
+            }
+        };
+    Cluster {
+        backend,
+        node_url: base.to_owned(),
+        timing: TIMING,
+        token: Some(TOKEN.to_owned()),
+    }
+}
+
+fn admin(method: &str, url: &str) -> ureq::Request {
+    ureq::request(method, url)
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .timeout(Duration::from_secs(30))
+}
+
+fn write(base: &str, i: usize) -> u16 {
+    match ureq::post(&format!("{base}/rail/update"))
+        .set("Content-Type", "application/sparql-update")
+        .timeout(Duration::from_secs(60))
+        .send_string(&format!(
+            "INSERT DATA {{ <http://example.com/s{i}> <http://example.com/p> {i} }}"
+        )) {
+        Ok(r) => r.status(),
+        Err(ureq::Error::Status(code, _)) => code,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn role(base: &str) -> u16 {
+    match ureq::get(&format!("{base}/$/role/rail"))
+        .timeout(Duration::from_secs(2))
+        .call()
+    {
+        Ok(r) => r.status(),
+        Err(ureq::Error::Status(code, _)) => code,
+        Err(_) => 0,
+    }
+}
+
+fn count(base: &str) -> Option<u64> {
+    let r = ureq::get(&format!("{base}/rail/query"))
+        .query("query", "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }")
+        .timeout(Duration::from_secs(2))
+        .call()
+        .ok()?;
+    let v: Value = serde_json::from_str(&r.into_string().ok()?).ok()?;
+    v["results"]["bindings"][0]["n"]["value"]
+        .as_str()?
+        .parse()
+        .ok()
+}
+
+fn replication(base: &str) -> Value {
+    admin("GET", &format!("{base}/$/replication/rail"))
+        .timeout(Duration::from_secs(2))
+        .call()
+        .ok()
+        .and_then(|r| serde_json::from_str(&r.into_string().ok()?).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// Waits up to 30 s for `done`.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < deadline, "waited 30 s for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Three members: `a` serves the dataset as the first leader, `b` and `c` follow it.
+fn three(dir: &std::path::Path, test: &str, sync_timeout: Duration) -> Vec<Running> {
+    let shared = TestLease::new("-");
+    let members: Vec<Running> = ["a", "b", "c"]
+        .iter()
+        .map(|m| member(&dir.join(m), sync_timeout))
+        .collect();
+    let url = |i: usize| format!("{}/rail", members[i].base);
+    let r = admin("POST", &format!("{}/$/datasets", members[0].base))
+        .send_form(&[("dbName", "rail"), ("dbType", "disk")])
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    for (i, m) in members.iter().enumerate() {
+        let others: Vec<String> = (0..3).filter(|j| *j != i).map(url).collect();
+        if i > 0 {
+            let mut follow = Follow::parse(
+                &format!("rail={}", others[0]),
+                Some(TOKEN.to_owned()),
+                Duration::from_millis(200),
+            )
+            .unwrap();
+            follow.add_url(&others[1]).unwrap();
+            tripletrail_server::follow(&m.handle, &dir.join(["a", "b", "c"][i]), follow).unwrap();
+        }
+        tripletrail_server::failover::watch(
+            &m.handle,
+            "rail",
+            &others,
+            &cluster(&shared, test, &m.base),
+        )
+        .unwrap();
+    }
+    // The followers copy their first base once `a` is elected.
+    until("b and c to copy the dataset", || {
+        count(&members[1].base) == Some(0) && count(&members[2].base) == Some(0)
+    });
+    members
+}
+
+#[test]
+fn a_follower_takes_over_when_the_leader_stops() {
+    let dir = tripletrail_testdir::tempdir("failover-takeover");
+    let mut members = three(&dir, "takeover", Duration::from_secs(20));
+    until("a to be elected", || role(&members[0].base) == 200);
+    for i in 0..5 {
+        assert_eq!(write(&members[0].base, i), 200, "write {i}");
+    }
+    until("b and c to hold the writes", || {
+        count(&members[1].base) == Some(5) && count(&members[2].base) == Some(5)
+    });
+    // Neither replica is promoted by hand: the cluster elects its leader.
+    let promote = admin(
+        "POST",
+        &format!("{}/$/replication/rail/promote", members[1].base),
+    )
+    .call();
+    assert!(
+        matches!(promote, Err(ureq::Error::Status(409, _))),
+        "{promote:?}"
+    );
+
+    let started = Instant::now();
+    members[0].stop();
+    until("b or c to be elected", || {
+        role(&members[1].base) == 200 || role(&members[2].base) == 200
+    });
+    let took = started.elapsed();
+    let (leader, other) = if role(&members[1].base) == 200 {
+        (1, 2)
+    } else {
+        (2, 1)
+    };
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    let v = replication(&members[leader].base);
+    assert_eq!(v["role"], "leader", "{v}");
+    assert!(v["epoch"].as_u64() >= Some(2), "{v}");
+    assert_eq!(v["failover"]["state"], "leader", "{v}");
+    // No acknowledged write is lost, and the other replica follows the new leader.
+    assert_eq!(count(&members[leader].base), Some(5));
+    assert_eq!(write(&members[leader].base, 5), 200);
+    until("the other replica to follow the new leader", || {
+        count(&members[other].base) == Some(6)
+    });
+    assert_eq!(role(&members[other].base), 503);
+}
+
+#[test]
+fn no_leader_without_a_quorum() {
+    let dir = tripletrail_testdir::tempdir("failover-quorum");
+    let mut members = three(&dir, "quorum", Duration::from_secs(20));
+    until("a to be elected", || role(&members[0].base) == 200);
+    assert_eq!(write(&members[0].base, 0), 200);
+    until("b to hold the write", || count(&members[1].base) == Some(1));
+    // The leader and c go: b reaches no one, one member of three, fewer than 3 - 1.
+    members[2].stop();
+    members[0].stop();
+    std::thread::sleep(TIMING.ttl * 3);
+    assert_eq!(role(&members[1].base), 503);
+    let v = replication(&members[1].base);
+    assert_eq!(v["failover"]["state"], "waiting for a quorum", "{v}");
+    assert_eq!(v["role"], "follower", "{v}");
+}
+
+#[test]
+fn a_write_no_replica_holds_answers_503() {
+    let dir = tripletrail_testdir::tempdir("failover-strict");
+    let mut members = three(&dir, "strict", Duration::from_millis(800));
+    until("a to be elected", || role(&members[0].base) == 200);
+    assert_eq!(write(&members[0].base, 0), 200);
+    until("the replicas to hold the write", || {
+        count(&members[1].base) == Some(1) && count(&members[2].base) == Some(1)
+    });
+    members[1].stop();
+    members[2].stop();
+    // No replica: each write waits out --sync-timeout and answers 503, never degrading to
+    // answering at once.
+    for i in 1..3 {
+        let started = Instant::now();
+        assert_eq!(write(&members[0].base, i), 503, "write {i}");
+        assert!(started.elapsed() >= Duration::from_millis(800), "write {i}");
+    }
+}
+
+#[test]
+fn members_with_other_member_lists_are_refused() {
+    let dir = tripletrail_testdir::tempdir("failover-members");
+    let shared = TestLease::new("-");
+    let a = member(&dir.join("a"), Duration::from_secs(1));
+    let b = member(&dir.join("b"), Duration::from_secs(1));
+    let r = admin("POST", &format!("{}/$/datasets", a.base))
+        .send_form(&[("dbName", "rail"), ("dbType", "disk")])
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    tripletrail_server::failover::watch(
+        &a.handle,
+        "rail",
+        &[
+            format!("{}/rail", b.base),
+            "http://127.0.0.1:9/rail".to_owned(),
+        ],
+        &cluster(&shared, "members", &a.base),
+    )
+    .unwrap();
+    // b leaves the third member out: a answers with another list.
+    let refused = tripletrail_server::failover::watch(
+        &b.handle,
+        "rail",
+        &[format!("{}/rail", a.base)],
+        &cluster(&shared, "members", &b.base),
+    );
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("another member list")),
+        "{refused:?}"
+    );
+}

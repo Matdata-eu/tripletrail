@@ -140,6 +140,10 @@ impl Acks {
     /// With the `lease` this server holds on the dataset (#778), the wait also ends once the
     /// lease's deadline has passed, without that counting as a timeout: the deadline is read
     /// again at each wake-up, so the renews made meanwhile extend it.
+    ///
+    /// `strict` (under `--failover`, #779): writes never stop waiting; a write too few hold
+    /// is refused by the caller instead.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn wait(
         &self,
         dataset: &str,
@@ -147,6 +151,7 @@ impl Acks {
         replicas: usize,
         timeout: Duration,
         lease: Option<&Lease>,
+        strict: bool,
     ) -> usize {
         let deadline = Instant::now() + timeout;
         let mut state = self.state.lock_unpoisoned();
@@ -176,7 +181,7 @@ impl Acks {
             if held >= replicas || now >= deadline {
                 let sync = state.sync.entry(dataset.to_owned()).or_default();
                 sync.last = owned;
-                if held < replicas && !sync.degraded {
+                if held < replicas && !sync.degraded && !strict {
                     sync.degraded = true;
                     eprintln!(
                         "{dataset}: only {held} of {replicas} replica(s) held a write after {timeout:?}: writes answer without waiting until they catch up"
@@ -248,16 +253,51 @@ pub(crate) fn route(
         if *request.method() != Method::Post {
             return Err(HttpError(405, "Promote with a POST".to_owned()));
         }
-        return promote(state, name);
+        // A cluster with --failover elects its leader: a promotion by hand would take writes
+        // without the lease (#779).
+        if state.failover.lock_unpoisoned().contains_key(name) {
+            return Err(HttpError(
+                409,
+                format!(
+                    "{name} is in a cluster with --failover: its members elect the leader, so it is not promoted by hand"
+                ),
+            ));
+        }
+        return promote(state, name, None);
     }
     if !matches!(request.method(), Method::Get | Method::Head) {
         return Err(HttpError(405, "Replication answers GET only".to_owned()));
     }
-    let entry = state
-        .registry
-        .read_unpoisoned()
-        .resolve(name)
-        .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?;
+    // A server shutting down (its lease given up already) is no member to count on (#779).
+    if state.stopping.load(Ordering::Relaxed) {
+        return Err(HttpError(503, "The server is shutting down".to_owned()));
+    }
+    let failover = state.failover.lock_unpoisoned().get(name).cloned();
+    let failover_json = failover.as_ref().map(|m| m.json());
+    let Some(entry) = state.registry.read_unpoisoned().resolve(name) else {
+        // A follower still copying its first base answers where it stands (nowhere yet), so
+        // that an election counts it as reachable (#779).
+        let status = state.replicas.lock_unpoisoned().get(name).cloned();
+        return match (rest, status) {
+            ([], Some(status)) => {
+                let s = status.inner.lock_unpoisoned();
+                let mut reply = json_reply(
+                    200,
+                    &json!({
+                        "dataset": name,
+                        "role": "follower",
+                        "state": s.state,
+                        "following": { "timeline": s.timeline, "generation": s.generation, "offset": s.offset },
+                        "epoch": s.epoch,
+                        "failover": failover_json,
+                    }),
+                );
+                reply.headers.push((EPOCH_HEADER, s.epoch.to_string()));
+                Ok(reply)
+            }
+            _ => Err(HttpError(404, format!("No dataset {name}"))),
+        };
+    };
     let Dataset::TripleTrail(store) = entry.engine.store() else {
         return Err(HttpError(
             409,
@@ -273,6 +313,20 @@ pub(crate) fn route(
         ));
     };
     let epoch = epoch_of(state, &entry);
+    let status = state.replicas.lock_unpoisoned().get(&entry.name).cloned();
+    // A leader past its lease's deadline (or that has not taken it yet) is no leader to follow:
+    // its followers look for the one that holds the lease (#778, #779).
+    let fenced = status.is_none() && check_lease(state, &entry.name).is_err();
+    if fenced && matches!(rest, ["log"] | ["base"]) {
+        let mut reply = Reply::bytes(
+            503,
+            "text/plain; charset=utf-8",
+            format!("{name}: this server does not hold the lease: it is no leader to follow\n")
+                .into_bytes(),
+        );
+        reply.headers.push((EPOCH_HEADER, epoch.to_string()));
+        return Ok(reply);
+    }
     let reply = match rest {
         [] => Ok(json_reply(
             200,
@@ -281,14 +335,19 @@ pub(crate) fn route(
                 "timeline": position.timeline,
                 "generation": position.generation,
                 "length": position.length,
-                "role": if state.replicas.lock_unpoisoned().contains_key(&entry.name) {
-                    "follower"
-                } else {
-                    "leader"
+                "role": match (&status, fenced) {
+                    (Some(_), _) => "follower",
+                    (None, true) => "lease-expired",
+                    (None, false) => "leader",
                 },
+                "following": status.as_ref().map(|s| {
+                    let s = s.inner.lock_unpoisoned();
+                    json!({ "timeline": s.timeline, "generation": s.generation, "offset": s.offset })
+                }),
                 "history": entry.location.as_deref().map(history).unwrap_or_default(),
                 "sync": state.acks.json(&entry.name, state.options.sync_replicas),
                 "epoch": epoch,
+                "failover": failover_json,
             }),
         )),
         ["log"] => {
@@ -386,7 +445,9 @@ fn continued(history: &[Value], p: &Position, target: &str) -> Option<(String, u
 /// (#778), so a follower that has read from it no longer reads from the old leader. The old
 /// leader must not take writes again all the same (its clients and the followers that have
 /// not seen the new one still reach it): stop it first.
-fn promote(state: &Arc<State>, name: &str) -> Result<Reply, HttpError> {
+///
+/// `at`: the epoch of the lease an election took (#779); the epoch is at least that.
+fn promote(state: &Arc<State>, name: &str, at: Option<Epoch>) -> Result<Reply, HttpError> {
     let not_replica = || {
         HttpError(
             409,
@@ -439,7 +500,7 @@ fn promote(state: &Arc<State>, name: &str) -> Result<Reply, HttpError> {
     // Above every epoch this copy has seen (#778): followers that see the promoted leader
     // refuse the old one from then on. Raised first: an epoch raised by a promotion that then
     // fails fences nothing that was a leader.
-    let epoch = failover::next_epoch(failover::read_epoch(&dir).max(position.epoch), None);
+    let epoch = failover::next_epoch(failover::read_epoch(&dir).max(position.epoch), at);
     let failed = |e: std::io::Error| HttpError(500, format!("promoting {name}: {e}"));
     failover::write_epoch(&dir, epoch).map_err(failed)?;
     let mut promotions = history(&dir);
@@ -585,6 +646,108 @@ fn epoch_of(state: &State, entry: &Entry) -> Epoch {
 
 /// The header that carries a leader's epoch.
 const EPOCH_HEADER: &str = "X-TripleTrail-Epoch";
+
+/// The answer to a write under `--failover` that fewer than `--sync-replicas` replicas hold
+/// in time (#779): not acknowledged, though it is on the leader's disk.
+pub(crate) fn too_few_replicas(name: &str, held: usize, replicas: usize) -> Reply {
+    let message = format!(
+        "The write is on this server's disk, but only {held} of {replicas} replica(s) of {name} held it in time: it is not acknowledged (--failover never answers a write its replicas do not hold)\n"
+    );
+    Reply::bytes(503, "text/plain; charset=utf-8", message.into_bytes())
+}
+
+/// Whether this server follows the dataset `name` (a replica, copied or still copying).
+pub(crate) fn is_follower(state: &State, name: &str) -> bool {
+    state.replicas.lock_unpoisoned().contains_key(name)
+}
+
+/// Where this server stands on the dataset `name`, for an election (#779): a follower's
+/// position on the timeline it follows (`None` before its first copy), a leader's on its own.
+pub(crate) fn standing(state: &State, name: &str) -> Option<failover::election::Standing> {
+    let status = state.replicas.lock_unpoisoned().get(name).cloned();
+    if let Some(status) = status {
+        let s = status.inner.lock_unpoisoned();
+        return s.serving.then(|| failover::election::Standing {
+            timeline: s.timeline.clone(),
+            generation: s.generation,
+            offset: s.offset,
+            epoch: s.epoch,
+        });
+    }
+    let entry = state
+        .registry
+        .read_unpoisoned()
+        .datasets
+        .get(name)
+        .cloned()?;
+    let Dataset::TripleTrail(store) = entry.engine.store() else {
+        return None;
+    };
+    let p = store.log_position()?;
+    Some(failover::election::Standing {
+        timeline: p.timeline,
+        generation: p.generation,
+        offset: p.length,
+        epoch: epoch_of(state, &entry),
+    })
+}
+
+/// Under `--failover`, a leader serving the dataset `name` takes no writes until it holds the
+/// lease (#779).
+pub(crate) fn fence_until_elected(
+    state: &State,
+    name: &str,
+    backend: Arc<dyn LeaseBackend>,
+    timing: Timing,
+) {
+    if is_follower(state, name) {
+        return;
+    }
+    let Some(entry) = state.registry.read_unpoisoned().datasets.get(name).cloned() else {
+        return;
+    };
+    let epoch = epoch_of(state, &entry);
+    state
+        .leases
+        .lock_unpoisoned()
+        .entry(name.to_owned())
+        .or_insert_with(|| Arc::new(Lease::unheld(backend, epoch, timing)));
+}
+
+/// This server, elected (#779), becomes the leader of the dataset `name` under `lease`: a
+/// follower is promoted at the lease's epoch; a leader writes the epoch and takes writes again.
+/// The lease is in place before the dataset takes a write.
+pub(crate) fn take_over(state: &Arc<State>, name: &str, lease: &Arc<Lease>) -> Result<(), String> {
+    let previous = state
+        .leases
+        .lock_unpoisoned()
+        .insert(name.to_owned(), Arc::clone(lease));
+    let done = if is_follower(state, name) {
+        promote(state, name, Some(lease.epoch()))
+            .map(|_| ())
+            .map_err(|HttpError(_, m)| m)
+    } else {
+        state
+            .registry
+            .read_unpoisoned()
+            .datasets
+            .get(name)
+            .and_then(|e| e.location.clone())
+            .ok_or_else(|| format!("{name} is not on disk"))
+            .and_then(|dir| {
+                failover::write_epoch(&dir, lease.epoch())
+                    .map_err(|e| format!("writing the epoch of {name}: {e}"))
+            })
+    };
+    if done.is_err() {
+        let mut leases = state.leases.lock_unpoisoned();
+        match previous {
+            Some(p) => leases.insert(name.to_owned(), p),
+            None => leases.remove(name),
+        };
+    }
+    done
+}
 
 fn number(params: &Params, name: &str) -> Result<Option<u64>, HttpError> {
     params

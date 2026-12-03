@@ -124,6 +124,8 @@ pub use admin::{Mode, open_dataset};
 #[cfg(feature = "replication")]
 pub use replication::{Follow, follow, promoted_replicas, serve_promoted};
 pub use shapes::{folder_files, pack_check};
+#[cfg(feature = "replication")]
+use tripletrail::geo::sync::LockUnpoisoned;
 use tripletrail::geo::sync::RwLockUnpoisoned;
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
 use tripletrail::oxigraph::model::{GraphName, GraphNameRef, NamedNode, NamedOrBlankNode};
@@ -551,6 +553,10 @@ pub(crate) struct State {
     /// before its deadline (see [`failover`]).
     #[cfg(feature = "replication")]
     pub(crate) leases: std::sync::Mutex<std::collections::BTreeMap<String, Arc<failover::Lease>>>,
+    /// The datasets this server takes part in a failover cluster of (`--failover`, #779).
+    #[cfg(feature = "replication")]
+    pub(crate) failover:
+        std::sync::Mutex<std::collections::BTreeMap<String, Arc<failover::election::Member>>>,
 }
 
 impl State {
@@ -854,9 +860,7 @@ impl Handle {
     /// as before.
     #[cfg(feature = "replication")]
     pub fn unfence(&self, name: &str) {
-        if let Some(lease) =
-            tripletrail::geo::sync::LockUnpoisoned::lock_unpoisoned(&self.state.leases).remove(name)
-        {
+        if let Some(lease) = self.state.leases.lock_unpoisoned().remove(name) {
             lease.release();
         }
     }
@@ -989,6 +993,8 @@ impl Server {
                 sync_waiters: AtomicUsize::new(0),
                 #[cfg(feature = "replication")]
                 leases: std::sync::Mutex::default(),
+                #[cfg(feature = "replication")]
+                failover: std::sync::Mutex::default(),
             }),
             threads,
         };
@@ -1129,6 +1135,12 @@ impl Server {
     fn shutdown(self, workers: Vec<thread::JoinHandle<()>>) {
         let state = &self.state;
         state.stopping.store(true, Ordering::Relaxed);
+        // The leases go first: a write still running is not acknowledged after this, and
+        // another member can take over at once rather than after the time to live (#779).
+        #[cfg(feature = "replication")]
+        for lease in state.leases.lock_unpoisoned().values() {
+            lease.release();
+        }
         let deadline = Instant::now() + state.options.shutdown_grace;
         while state.in_flight.load(Ordering::Relaxed) > 0 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(20));
@@ -1806,16 +1818,24 @@ fn handle(state: &Arc<State>, mut request: Request) {
             let _running = InFlight::new(&waiting.in_flight);
             // Until the replicas hold it, --sync-timeout passes, or the lease's deadline
             // (renewed meanwhile) passes: a write is never acknowledged after it.
+            // Under --failover a write is never acknowledged without its replicas (#779).
+            let strict = waiting.failover.lock_unpoisoned().contains_key(&name);
             let held = waiting.acks.wait(
                 &name,
                 (&timeline, generation, length),
                 waiting.options.sync_replicas,
                 waiting.options.sync_timeout,
                 lease.as_deref(),
+                strict,
             );
             let mut headers = headers;
             headers.extend(header("TripleTrail-Replicas", &held.to_string()));
             let reply = replication::unless_lease_lost(lease.as_deref(), &name, reply);
+            let reply = if strict && held < waiting.options.sync_replicas {
+                replication::too_few_replicas(&name, held, waiting.options.sync_replicas)
+            } else {
+                reply
+            };
             send_reply(&waiting, request, reply, headers, context, started);
         };
         if state.sync_waiters.fetch_add(1, Ordering::SeqCst) < MAX_SYNC_WAITERS {
