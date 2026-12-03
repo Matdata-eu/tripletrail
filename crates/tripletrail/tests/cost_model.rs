@@ -877,6 +877,8 @@ fn a_join_side_larger_than_the_query_memory_is_read_in_parts() {
     let decisions = small.last_spatial_stats().decisions;
     assert_eq!(on_ids(&decisions), Some(n), "{decisions:?}");
     assert_eq!(small.last_spatial_stats().sides_evaluated, 2);
+    // The spots are swept against the zones in parts of 2 KiB each (#811).
+    assert!(small.last_spatial_stats().sweeps > 1);
 }
 
 #[test]
@@ -978,4 +980,48 @@ fn a_join_pairs_only_the_literals_its_filter_keeps() {
     assert!(n > 0);
     // The table of the join on ids: the answer's rows, no pair of a CRS84 literal.
     assert_eq!(on_ids(&decisions), Some(n), "{decisions:?}");
+}
+
+#[test]
+fn joins_on_ids_stay_within_the_query_memory() {
+    // #811: a join on term ids reads its sides in parts within the query memory, with the
+    // same answer; one whose held part alone would pass the memory answers the memory error.
+    let e = Engine::new_tripletrail();
+    let mut quads = grid("p", "Spot", 2500, 50, 10.0, 60.0, 0.001);
+    for i in 0..2500 {
+        let (x, y) = (
+            10.0 + (i % 50) as f64 * 0.001 - 0.0002,
+            60.0 + (i / 50) as f64 * 0.001 - 0.0002,
+        );
+        quads.extend(zone(&format!("z{i}"), x, y, 0.0006));
+    }
+    e.load_quads(quads).unwrap();
+    let within = "SELECT ?p ?z WHERE { ?p a ex:Spot ; geo:hasGeometry/geo:asWKT ?pw . \
+                  ?z a ex:Zone ; geo:hasGeometry/geo:asWKT ?zw FILTER(geof:sfWithin(?pw, ?zw)) }";
+    let whole = sorted(&e, within);
+    assert_eq!(whole.len(), 2500);
+    // Within 64 MiB each side is read whole and swept once; within 1 MiB the side held
+    // still fits in half of it, and the other is swept against it in parts.
+    for (bytes, parts) in [(64 << 20, 1), (1 << 20, 4)] {
+        let limited = e.with_query_memory(bytes);
+        assert_eq!(sorted(&limited, within), whole, "{bytes} bytes");
+        let stats = limited.last_spatial_stats();
+        assert_eq!(
+            on_ids(&stats.decisions),
+            Some(2500),
+            "{bytes} bytes: {stats:?}"
+        );
+        assert_eq!(stats.sweeps, parts, "{bytes} bytes: {stats:?}");
+        assert_eq!(stats.over_memory, None);
+    }
+    // Within 256 KiB the side held no longer fits in half of it.
+    let error = e
+        .with_query_memory(256 << 10)
+        .query(&format!("{PREFIXES}{within}"))
+        .err()
+        .expect("a join past the query memory fails");
+    assert!(
+        error.to_string().contains("more memory than its limit"),
+        "{error}"
+    );
 }
