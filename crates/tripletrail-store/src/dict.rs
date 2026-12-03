@@ -935,6 +935,17 @@ impl Dictionary {
         if let Some(o) = find(&self.table, &self.pieces, h, |o| self.key_is(o, key, &[])) {
             return (o, false);
         }
+        (self.insert_new_hashed(key, h), true)
+    }
+
+    /// Adds `key`, whose [`full_key_hash`] is `h` and which the dictionary does not hold, and
+    /// gives its ordinal: as [`Dictionary::get_or_insert_hashed`] without looking it up
+    /// again. A bulk load past `--memory-limit` has looked each key of a batch up on the
+    /// lookup threads already (#774): a second probe compared keys in the mapped files
+    /// again, on the one thread that adds them.
+    pub(crate) fn insert_new_hashed(&mut self, key: &[u8], h: u64) -> u32 {
+        debug_assert_eq!(h, self.hash(key));
+        debug_assert!(self.get_hashed(key, h).is_none(), "the key is new");
         #[allow(
             clippy::expect_used,
             reason = "term ids are 32 bits in every store format: a dictionary cannot hold more"
@@ -977,7 +988,7 @@ impl Dictionary {
         table.insert_unique(h, ordinal, |&o| {
             hash_full(hasher, ns, piece_of(pieces, o).key(o))
         });
-        (ordinal, true)
+        ordinal
     }
 
     /// Calls `f` with each run of keys from ordinal `from + 1` on, `count` keys in all, as

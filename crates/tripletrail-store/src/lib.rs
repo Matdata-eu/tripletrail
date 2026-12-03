@@ -1794,10 +1794,13 @@ impl Store {
                     // In the order the batch first has them, so the ordinals are those of
                     // adding the terms one by one.
                     ordinals.clear();
+                    // A key the lookup did not find is added without a second lookup: the keys
+                    // of a batch are distinct, and only this thread adds keys (#774).
                     ordinals.extend(batch.keys().enumerate().map(
                         |(k, (key, h))| match found.get(k) {
                             Some(&Some(o)) => o,
-                            _ => dict.get_or_insert_hashed(key, h).0,
+                            Some(None) => dict.insert_new_hashed(key, h),
+                            None => dict.get_or_insert_hashed(key, h).0,
                         },
                     ));
                     let id = |t: &BatchTerm| match *t {
