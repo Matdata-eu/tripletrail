@@ -411,10 +411,8 @@ impl Snapshot {
         graph: GraphSelector,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Option<IdRows> {
-        // Parts whose rows take about a quarter of what one join may hold.
-        let part = (max_ids() / (4 * width.max(1))).max(64);
         let mut ids = Vec::new();
-        self.join_ids_each_part(triples, width, graph, cancelled, part, &mut |rows| {
+        self.join_ids_each_part(triples, width, graph, cancelled, usize::MAX, &mut |rows| {
             ids.extend_from_slice(&rows.ids);
             true
         })?;
@@ -422,7 +420,8 @@ impl Snapshot {
     }
 
     /// The rows of [`Snapshot::join_ids_in_parts`] handed to `each` one part at a time, each
-    /// part the solutions of up to `values` values of the key variable, so that a caller
+    /// part the solutions of up to `values` values of the key variable (`usize::MAX`: parts
+    /// whose rows take about a quarter of what one join may hold), so that a caller
     /// keeping only what it makes of each part (a spatial join's pairs, #811) holds one part
     /// of the rows at a time, and the key's values (8 bytes each). `each` returns false to
     /// stop: `Some(false)` then, `Some(true)` once every part was handed over; `None` as
@@ -437,7 +436,11 @@ impl Snapshot {
         values: usize,
         each: &mut dyn FnMut(IdRows) -> bool,
     ) -> Option<bool> {
-        let part = values.max(1);
+        let part = if values == usize::MAX {
+            (max_ids() / (4 * width.max(1))).max(64)
+        } else {
+            values.max(1)
+        };
         let var = |s: IdSlot| match s {
             IdSlot::Var(v) => Some(v),
             IdSlot::Const(_) => None,

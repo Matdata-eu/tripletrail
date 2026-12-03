@@ -2391,9 +2391,10 @@ impl Engine {
             | spargebra::Query::Describe { dataset, .. }
             | spargebra::Query::Ask { dataset, .. } => *dataset = marker,
         }
+        let over_memory = stats.over_memory;
         *self.spatial.last.lock_unpoisoned() = stats;
         self.check_cancelled()?;
-        self.check_spatial_memory()?;
+        check_spatial_memory(over_memory)?;
         Ok(rewritten)
     }
 
@@ -2985,9 +2986,10 @@ impl Engine {
                     rows: Some((&rows, &base)),
                 };
                 let (rewritten, stats) = rewrite_query(query, &ctx);
+                let over_memory = stats.over_memory;
                 *self.spatial.last.lock_unpoisoned() = stats;
                 self.check_cancelled()?;
-                self.check_spatial_memory()?;
+                check_spatial_memory(over_memory)?;
                 rewritten
             } else {
                 query
@@ -3073,9 +3075,10 @@ impl Engine {
             if dataset.is_none() && shortcuts {
                 query = range::rewrite(query, self, at.as_ref()).0;
             }
+            let over_memory = stats.over_memory;
             *self.spatial.last.lock_unpoisoned() = stats;
             self.check_cancelled()?;
-            self.check_spatial_memory()?;
+            check_spatial_memory(over_memory)?;
         }
         // With the result tables the spatial rewrite registered after the view was taken (the
         // pairs of a spatial join): the count pass reads them as tables, not through the
@@ -3616,15 +3619,6 @@ impl Engine {
     /// An error if the cancellation token was cancelled while the query was planned: the
     /// deadline covers planning (the spatial rewrite's side evaluation and pairing) as well
     /// as evaluation.
-    /// The memory error of a query whose spatial join on term ids would have passed the query
-    /// memory (#811), as a hash join of the evaluator past it fails.
-    fn check_spatial_memory(&self) -> Result<(), Error> {
-        match self.spatial.last.lock_unpoisoned().over_memory {
-            Some(limit) => Err(oxigraph::sparql::QueryEvaluationError::MemoryLimit(limit).into()),
-            None => Ok(()),
-        }
-    }
-
     fn check_cancelled(&self) -> Result<(), Error> {
         if self.is_cancelled() {
             return Err(oxigraph::sparql::QueryEvaluationError::Cancelled.into());
@@ -3826,10 +3820,11 @@ impl Engine {
         update = self.search_rewrite_update(update, false, true)?;
         if rewrite && self.spatial_rewrite_on() {
             let (rewritten, stats) = tripletrail_spatial::rewrite_update(update, self);
+            let over_memory = stats.over_memory;
             *self.spatial.last.lock_unpoisoned() = stats;
             update = rewritten;
             self.check_cancelled()?;
-            self.check_spatial_memory()?;
+            check_spatial_memory(over_memory)?;
         }
         // Joins written as filters (#185), from what the store held before the update and
         // only for predicates no operation of it may write.
@@ -5065,6 +5060,16 @@ impl Engine {
     }
 }
 
+/// The memory error of a query whose spatial join on term ids would have passed the query
+/// memory (#811), as a hash join of the evaluator past it fails. From the query's own
+/// rewrite statistics, not the engine's last ones, which another query may have replaced.
+fn check_spatial_memory(over_memory: Option<usize>) -> Result<(), Error> {
+    match over_memory {
+        Some(limit) => Err(oxigraph::sparql::QueryEvaluationError::MemoryLimit(limit).into()),
+        None => Ok(()),
+    }
+}
+
 /// The conjuncts of `e` (`a && b && c` as `[a, b, c]`).
 fn split_conjuncts<'e>(
     e: &'e spargebra::algebra::Expression,
@@ -5297,7 +5302,8 @@ impl SpatialContext for Engine {
         if cancelled() {
             return None;
         }
-        // In parts: each a part of the values of the key of the side's smallest triple.
+        // In parts: each a part of the values of the key of the side's smallest triple; with
+        // no query memory, parts of the store's own size, within the id join memory (#340).
         let values = if bytes == usize::MAX {
             usize::MAX
         } else {
