@@ -1357,6 +1357,24 @@ struct ServeQueryArgs {
     #[cfg(feature = "replication")]
     #[arg(long, env = "TRIPLETRAIL_FOLLOW_WAIT", default_value_t = 10.0)]
     follow_wait: f64,
+    /// Automatic failover (#779): etcd's client URL (http://etcd:2379; comma-separated for
+    /// several), where the members of a cluster keep the lease of each --follow dataset. Every
+    /// member runs with the same --follow URLs (the other members) and its own --node-url;
+    /// when the leader goes away, the most advanced member that reaches enough others takes
+    /// the lease and becomes the leader. Needs --sync-replicas 1 or more: a write no replica
+    /// holds within --sync-timeout answers 503.
+    #[cfg(feature = "replication")]
+    #[arg(long, env = "TRIPLETRAIL_FAILOVER", value_delimiter = ',')]
+    failover: Vec<String>,
+    /// The cluster's name in etcd, for --failover: its keys are under
+    /// /tripletrail/failover/NAME/.
+    #[cfg(feature = "replication")]
+    #[arg(long, env = "TRIPLETRAIL_FAILOVER_NAME", default_value = "tripletrail")]
+    failover_name: String,
+    /// This server's own URL as the other members reach it (http://a:7878), for --failover.
+    #[cfg(feature = "replication")]
+    #[arg(long, env = "TRIPLETRAIL_NODE_URL")]
+    node_url: Option<String>,
     /// RDF files of user-defined functions (SHACL-AF `sh:SPARQLFunction`s): queries and
     /// updates on every dataset can call them by their IRIs. Comma-separated in the
     /// environment variable.
@@ -2622,6 +2640,12 @@ fn serve(args: ServeArgs) -> Result<()> {
                 follow_token,
                 #[cfg(feature = "replication")]
                 follow_wait,
+                #[cfg(feature = "replication")]
+                failover,
+                #[cfg(feature = "replication")]
+                failover_name,
+                #[cfg(feature = "replication")]
+                node_url,
                 functions,
             },
         ui:
@@ -2881,6 +2905,11 @@ fn serve(args: ServeArgs) -> Result<()> {
             return Err("--follow copies datasets into --location: give one".into());
         }
         for f in &follows {
+            // Under --failover, the first leader of a new cluster serves its own dataset:
+            // `--dataset NAME` with the other members as `--follow NAME=…` (#779).
+            if !failover.is_empty() && datasets.contains(&f.name) {
+                continue;
+            }
             if datasets.contains(&f.name)
                 || attach
                     .iter()
@@ -2907,6 +2936,42 @@ fn serve(args: ServeArgs) -> Result<()> {
             }
         }
         follows
+    };
+    // Automatic failover (#779): the lease of each followed dataset in etcd.
+    #[cfg(feature = "replication")]
+    let cluster = if failover.is_empty() {
+        None
+    } else {
+        let node_url = node_url
+            .clone()
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+            .ok_or("--failover needs --node-url, this server's URL as the other members reach it (http://a:7878)")?;
+        if follows.is_empty() {
+            return Err("--failover needs --follow NAME=URL for each dataset: the other members' URLs of it".into());
+        }
+        if sync_replicas == 0 {
+            return Err("--failover needs --sync-replicas 1 or more: a write no replica holds would be lost with the leader".into());
+        }
+        let timing = tripletrail_server::failover::Timing::default();
+        let (endpoints, name, node) = (failover.clone(), failover_name.clone(), node_url.clone());
+        Some(tripletrail_server::failover::Cluster {
+            backend: std::sync::Arc::new(move |dataset: &str| {
+                let lease = tripletrail_server::failover::etcd::EtcdLease::new(
+                    &endpoints,
+                    &name,
+                    dataset,
+                    &format!("{}/{dataset}", node.trim_end_matches('/')),
+                    timing.renew_every / 2,
+                )?;
+                Ok(std::sync::Arc::new(lease)
+                    as std::sync::Arc<
+                        dyn tripletrail_server::failover::LeaseBackend,
+                    >)
+            }),
+            node_url,
+            timing,
+            token: follow_token.clone().filter(|t| !t.is_empty()),
+        })
     };
     // Replicas promoted to leaders: served without a --dataset or --follow (#217).
     #[cfg(feature = "replication")]
@@ -3289,11 +3354,22 @@ fn serve(args: ServeArgs) -> Result<()> {
             #[cfg(feature = "replication")]
             for f in &follows {
                 let dir = location.as_ref().ok_or("--follow needs --location")?;
-                // Opens or copies the dataset on a thread of its own, retrying while the
-                // leader cannot be reached; /$/ready answers 503 until it is served.
-                tripletrail_server::follow(&handle, dir, f.clone())
-                    .map_err(|e| format!("--follow {}: {e}", f.name))?;
-                eprintln!("{}: opening or copying from {}", f.name, f.url());
+                // The first leader of a cluster with --failover serves its --dataset.
+                if !(cluster.is_some() && names.contains(&f.name)) {
+                    // Opens or copies the dataset on a thread of its own, retrying while the
+                    // leader cannot be reached; /$/ready answers 503 until it is served.
+                    tripletrail_server::follow(&handle, dir, f.clone())
+                        .map_err(|e| format!("--follow {}: {e}", f.name))?;
+                    eprintln!("{}: opening or copying from {}", f.name, f.url());
+                }
+                if let Some(cluster) = &cluster {
+                    tripletrail_server::failover::watch(&handle, &f.name, &f.urls, cluster)
+                        .map_err(|e| format!("--failover {}: {e}", f.name))?;
+                    eprintln!(
+                        "{}: in the failover cluster of {}",
+                        f.name, cluster.node_url
+                    );
+                }
             }
             #[cfg(feature = "replication")]
             if let Some(dir) = &location {

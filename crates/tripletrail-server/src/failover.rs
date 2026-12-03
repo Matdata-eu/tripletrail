@@ -15,9 +15,17 @@
 //! passed by the time it would answer: it is on this server's disk, but another server may
 //! be the leader by then. The wait for `--sync-replicas` ends at the deadline too.
 //!
-//! Without a lease, nothing changes: [`crate::Handle::fence`] installs one (the backends
-//! that take the lease from etcd or Kubernetes, and `--failover`, come in the next parts).
+//! Without a lease, nothing changes: [`crate::Handle::fence`] installs one.
+//!
+//! **Automatic failover** (#779): with `--failover`, every member of a cluster watches the
+//! lease of each dataset it follows ([`watch`]), kept in etcd ([`etcd::EtcdLease`]); when it is
+//! free, the most advanced member that reaches enough of the others takes it and becomes the
+//! leader ([`election`]).
 
+pub(crate) mod election;
+pub mod etcd;
+
+use crate::Handle;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -68,10 +76,11 @@ pub fn next_epoch(own: Epoch, backend: Option<Epoch>) -> Epoch {
 /// Where the lease of a cluster is kept: etcd or Kubernetes in a deployment, [`TestLease`] in
 /// the tests. Calls block, and each should give up well within the lease's time to live.
 pub trait LeaseBackend: Send + Sync {
-    /// Takes the lease for `ttl` when no one holds it (or this node does), with an epoch of at
-    /// least `at_least` that is also above every epoch the backend gave before
-    /// ([`next_epoch`]), and keeps that epoch in the backend. `None` when another node holds
-    /// it, or the backend cannot be reached.
+    /// Takes the lease for `ttl` when no one holds it, with an epoch of at least `at_least`
+    /// that is also above every epoch the backend gave before ([`next_epoch`]), and keeps that
+    /// epoch in the backend. `None` when it is held, or the backend cannot be reached. A
+    /// backend may let this node take it again while it holds it ([`TestLease`] does); etcd
+    /// does not, so a leader that restarts within the time to live waits it out.
     fn acquire(&self, ttl: Duration, at_least: Epoch) -> Option<Epoch>;
     /// Keeps the lease taken at `epoch` for another time to live; `false` when this node no
     /// longer holds it at that epoch, or the backend cannot be reached.
@@ -129,6 +138,18 @@ impl Lease {
             deadline: Mutex::new(Some(Self::until(sent, timing))),
             released: AtomicBool::new(false),
         })
+    }
+
+    /// A lease not held: a leader under `--failover` that has not taken the lease yet (or
+    /// lost it to another member) takes no writes.
+    pub fn unheld(backend: Arc<dyn LeaseBackend>, epoch: Epoch, timing: Timing) -> Self {
+        Self {
+            backend,
+            epoch,
+            timing,
+            deadline: Mutex::new(None),
+            released: AtomicBool::new(false),
+        }
     }
 
     fn until(sent: Instant, timing: Timing) -> Instant {
@@ -410,4 +431,63 @@ mod tests {
         std::thread::sleep(Duration::from_millis(400));
         assert!(!lease.valid());
     }
+}
+
+/// Makes the lease of a dataset (by its name) in the backend, as a member sees it.
+pub type Backends = Arc<dyn Fn(&str) -> Result<Arc<dyn LeaseBackend>, String> + Send + Sync>;
+
+/// A cluster with automatic failover (`--failover`, #779): how this member takes part.
+#[derive(Clone)]
+pub struct Cluster {
+    /// The lease of a dataset (by its name) in the backend, as this member sees it.
+    pub backend: Backends,
+    /// This member's own URL (`--node-url`, `http://a:7878`): its dataset `NAME` is
+    /// `{node_url}/NAME`.
+    pub node_url: String,
+    pub timing: Timing,
+    /// The other members' admin token (`--follow-token`).
+    pub token: Option<String>,
+}
+
+/// Takes part in the cluster of the dataset `name`, which this server follows (or serves as
+/// its leader): `others` are the other members' URLs of it (`--follow` URLs). Refuses when a
+/// member that answers has another member list (decision 2). A leader serving the dataset
+/// takes no writes until it holds the lease. From then on, a thread looks at the lease every
+/// `renew_every` and runs for leader when it is free ([`election::round`]).
+pub fn watch(
+    handle: &Handle,
+    name: &str,
+    others: &[String],
+    cluster: &Cluster,
+) -> Result<(), String> {
+    let state = Arc::clone(&handle.state);
+    if state.options.sync_replicas == 0 {
+        return Err("--failover needs --sync-replicas 1 or more: a write no replica holds would be lost with the leader".to_owned());
+    }
+    let node = format!("{}/{name}", cluster.node_url.trim_end_matches('/'));
+    let backend = (cluster.backend)(name)?;
+    let member = Arc::new(election::Member::new(
+        node,
+        others,
+        Arc::clone(&backend),
+        cluster.timing,
+        cluster.token.clone(),
+    ));
+    member.check_members()?;
+    state
+        .failover
+        .lock_unpoisoned()
+        .insert(name.to_owned(), Arc::clone(&member));
+    crate::replication::fence_until_elected(&state, name, backend, cluster.timing);
+    let name = name.to_owned();
+    std::thread::Builder::new()
+        .name(format!("failover-{name}"))
+        .spawn(move || {
+            while !state.stopping.load(Ordering::Relaxed) {
+                election::round(&state, &name, &member, state.options.sync_replicas);
+                std::thread::sleep(member.timing.renew_every);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }

@@ -1676,8 +1676,8 @@ file: a leader restored from one is at epoch 0, and replicas that have seen a hi
 it. Copy the `EPOCH` file into the restored directory, or start those replicas with a fresh
 `--location`.
 
-A leader can also hold a lease (`Handle::fence` in Rust; the backends that keep the lease in
-etcd or Kubernetes, and `--failover`, come with #14): it then takes writes only before its
+A leader can also hold a lease (with [`--failover`](#automatic-failover), or `Handle::fence` in
+Rust): it then takes writes only before its
 deadline, the time it sent its last renew that the backend took, plus the lease's time to live,
 minus a margin (by default 6 s, renewed every 2 s, with a margin of 1 s). Past the deadline its
 writes answer `503`, `/$/role/{name}` answers `503 lease-expired`, and reads go on (they may be
@@ -1704,6 +1704,71 @@ served read-only, `503 lease-expired` for a leader past its lease's deadline, `4
 
 A replica does not keep RDFS or OWL 2 RL entailment of its own: the leader's entailed
 triples come with its transactions.
+
+### Automatic failover
+
+With `--failover` (#779), the servers of a cluster elect the leader themselves and keep it in
+etcd: when the leader goes away, a replica takes over within a few seconds, and no write that
+was acknowledged is lost. Every member runs with the same options but its own `--node-url`;
+`--follow` lists the other members:
+
+```sh
+tripletrail serve --location /data --dataset rail --node-url http://a:7878 \
+  --follow rail=http://b:7878/rail,http://c:7878/rail --follow-token "$ADMIN_TOKEN" \
+  --admin-token "$ADMIN_TOKEN" --sync-replicas 1 --failover http://etcd:2379
+tripletrail serve --location /data --node-url http://b:7878 \
+  --follow rail=http://a:7878/rail,http://c:7878/rail --follow-token "$ADMIN_TOKEN" \
+  --admin-token "$ADMIN_TOKEN" --sync-replicas 1 --failover http://etcd:2379
+# c likewise, with --node-url http://c:7878 and the URLs of a and b
+```
+
+| Option | Does |
+|---|---|
+| `--failover URL` | etcd's client URL (comma-separated for several; `TRIPLETRAIL_FAILOVER`): where the members keep the lease of each `--follow` dataset, under `/tripletrail/failover/NAME/DATASET/` |
+| `--failover-name NAME` | the cluster's name in etcd (default `tripletrail`; `TRIPLETRAIL_FAILOVER_NAME`), so that several clusters share one etcd |
+| `--node-url URL` | this server's own URL as the other members reach it (`http://a:7878`; `TRIPLETRAIL_NODE_URL`) |
+
+- **The members.** A member's list is its `--node-url` and its `--follow` URLs, which must be
+  the same on every member. `/$/replication/{name}` gives it under `failover` (`members`, and
+  `membersHash`). A member that finds a member with another list refuses to start, or, when it
+  finds it later, stops running for leader and says why in `failover.error`.
+- **The first leader.** A new cluster starts with the dataset on one member: `--dataset rail`
+  beside its `--follow rail=…` (only under `--failover`). The others copy it once that member
+  holds the lease. A leader takes no writes (`503`, and `/$/role` answers `503 lease-expired`)
+  until it holds the lease, and its log and base answer `503` meanwhile.
+- **The lease.** The leader keeps a key in etcd, bound to an etcd lease of 6 s that it renews
+  every 2 s, and takes writes only before its deadline (see the fencing above). The epoch is
+  kept in etcd too, and never goes back. When the leader stops, it gives the lease up at once.
+  When it dies, etcd lets the key go after the time to live.
+- **The election.** Each member looks at the lease every 2 s. When the lease is free, a replica
+  runs for leader only if it reaches at least `members - N` members, itself included
+  (`N` = `--sync-replicas`), and none of them is further along. Further along means holding
+  the data of a newer leader (the epoch of the leader whose log or base it last applied,
+  `appliedEpoch` in `/$/replication/{name}`; a promoted leader's is its own), or of the same
+  leader further on its timeline. An epoch a replica has only seen (in a `409`, while it copies
+  a new base) does not count. It then takes the lease at an epoch above every one any of them
+  has seen, and is
+  promoted as by hand (its `HISTORY` notes it). The other replicas move to it, as after a
+  promotion. A replica that reaches fewer members does not run: the cluster stays without a
+  leader (reads only) until enough are back, rather than lose a write only an unreachable
+  member holds. Example: with three members and `--sync-replicas 1`, a replica takes over when
+  it reaches one other member.
+- **No acknowledged write lost.** `--failover` needs `--sync-replicas 1` or more, and a write
+  never stops waiting for its replicas: one that fewer than `--sync-replicas` replicas hold
+  within `--sync-timeout` answers `503` (it is on the leader's disk, but not acknowledged),
+  every time, rather than answering at once as without `--failover`. Writes cost one replica's
+  round trip more.
+- `/$/replication/{name}` gives the member's view under `failover`: its `node`, `state`
+  (`leader`, `following`, `waiting for a quorum`, `behind another member`, `fenced`,
+  `no copy yet`), the lease's `holder` and any `error`. A promotion by hand answers `409` under
+  `--failover`.
+
+TripleTrail reaches etcd without authentication or client certificates for now (`--failover`
+takes URLs only): keep etcd on a private network that only the members reach.
+
+Not yet: an old leader that comes back serves its dataset fenced (writes `503`) rather than
+following the new leader; start it with a fresh `--location` to make it a replica (#781). The
+Kubernetes `Lease` backend comes in 1.1 (#780).
 
 ## Running it in production
 

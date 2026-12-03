@@ -167,6 +167,19 @@ jobs:
       - name: Every feature compiles
         run: cargo check --workspace --all-targets --all-features
       - run: cargo test --all
+      # Automatic failover (#779) with the lease in etcd rather than in memory: the failover
+      # tests and the etcd lease's own test again, against an etcd container.
+      - name: Failover against etcd
+        env:
+          TRIPLETRAIL_TEST_ETCD: http://127.0.0.1:2379
+        run: |
+          docker run -d --name etcd -p 127.0.0.1:2379:2379 \
+            gcr.io/etcd-development/etcd:v3.5.17@sha256:15b1882f07aeaf357a48fbbcf35a566ae3ea110395704711488ea263fa86838d \
+            etcd --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://127.0.0.1:2379
+          for i in $(seq 1 50); do curl -sf http://127.0.0.1:2379/version && break; sleep 0.2; done
+          cargo test -p tripletrail-server --test failover
+          cargo test -p tripletrail-server --lib failover::etcd
+          docker rm -f etcd
       # The W3C SPARQL, RDF and SHACL suites and the GeoSPARQL benchmark against TripleTrail (#224): fails on a new failure, on a known
       # failure that now passes, and when docs/conformance.md is out of date.
       - name: W3C SPARQL, RDF and SHACL conformance
