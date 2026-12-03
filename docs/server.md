@@ -4594,7 +4594,9 @@ with one dataset). It is off by default: without `--mcp` the path is a 404.
   ran, kept on the server for 10 minutes, for the same caller on the same dataset only: at most
   100,000 rows or 16 MB of one answer (and `--max-rows` in all), and 64 answers or 64 MB for
   all callers, the oldest dropped first. Rows past that, or after the query's timeout, are not
-  kept, and the last page says so. A CONSTRUCT or DESCRIBE answer is cut as before.
+  kept, and the last page says so. So a SELECT over `max_rows` reads up to 100,000 rows before
+  its first page comes back, where it stopped at `max_rows` before: a `LIMIT` avoids that. A
+  CONSTRUCT or DESCRIBE answer is cut as before.
 - **Records.** The query a tool runs (the query of `sparql_query`, and the `DESCRIBE` or
   `tt:search` query that `describe` and `search` make) is recorded as a query to
   `/{ds}/sparql` is: operation `query`, with its text in the slow-query log

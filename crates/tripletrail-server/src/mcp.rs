@@ -343,8 +343,9 @@ fn query(call: &Call<'_>, text: &str, max: usize) -> Result<String, String> {
                     whole = false;
                     break;
                 }
-                let binding = binding_json(&row);
-                bytes += binding.to_string().len();
+                // Kept as its JSON text: what is counted is what is kept.
+                let binding = binding_json(&row).to_string();
+                bytes += binding.len();
                 rest.push(binding);
             }
             if !rest.is_empty() {
@@ -742,9 +743,9 @@ struct Page {
     owner: String,
     made: std::time::Instant,
     vars: Vec<String>,
-    /// The rows from the answer's row `first` on.
+    /// The rows from the answer's row `first` on, each a SPARQL JSON binding's text.
     first: usize,
-    rows: Vec<Value>,
+    rows: Vec<String>,
     bytes: usize,
     /// Whether the rows are the answer's last ones.
     whole: bool,
@@ -756,7 +757,7 @@ impl Pages {
         &self,
         owner: String,
         vars: Vec<String>,
-        rows: Vec<Value>,
+        rows: Vec<String>,
         bytes: usize,
         whole: bool,
         first: usize,
@@ -815,18 +816,20 @@ impl Pages {
             ));
         }
         let to = end.min(offset + limit);
-        let rows = &page.rows[offset - page.first..to - page.first];
-        let mut text = json!({
-            "head": { "vars": page.vars },
-            "results": { "bindings": rows },
-        })
-        .to_string();
+        // Copied out, and put together after the lock.
+        let rows = page.rows[offset - page.first..to - page.first].to_vec();
+        let (vars, whole) = (json!(page.vars).to_string(), page.whole);
+        drop(pages);
+        let mut text = format!(
+            "{{\"head\":{{\"vars\":{vars}}},\"results\":{{\"bindings\":[{}]}}}}",
+            rows.join(",")
+        );
         if to < end {
             text.push_str(&format!(
                 "\n(Rows {offset} to {} of {end}: offset {to} for the next ones.)",
                 to - 1
             ));
-        } else if !page.whole {
+        } else if !whole {
             text.push_str(&format!(
                 "\n(The last of the {end} rows kept: add a LIMIT or narrow the query for the others.)"
             ));
@@ -836,7 +839,7 @@ impl Pages {
 }
 
 /// Who may read an answer kept for `result_rows`: the dataset and the caller's agent and
-/// groups, which give what it may read.
+/// groups, which give what it may read. Only compared, never shown.
 fn owner(call: &Call<'_>) -> String {
     let caller = call
         .context
