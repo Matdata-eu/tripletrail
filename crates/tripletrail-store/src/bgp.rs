@@ -411,6 +411,36 @@ impl Snapshot {
         graph: GraphSelector,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Option<IdRows> {
+        let mut ids = Vec::new();
+        self.join_ids_each_part(triples, width, graph, cancelled, usize::MAX, &mut |rows| {
+            ids.extend_from_slice(&rows.ids);
+            true
+        })?;
+        Some(IdRows { width, ids })
+    }
+
+    /// The rows of [`Snapshot::join_ids_in_parts`] handed to `each` one part at a time, each
+    /// part the solutions of up to `values` values of the key variable (`usize::MAX`: parts
+    /// whose rows take about a quarter of what one join may hold), so that a caller
+    /// keeping only what it makes of each part (a spatial join's pairs, #811) holds one part
+    /// of the rows at a time, and the key's values (8 bytes each). `each` returns false to
+    /// stop: `Some(false)` then, `Some(true)` once every part was handed over; `None` as
+    /// [`Snapshot::join_ids_in_parts`] gives none. A row's copies (the same row from several
+    /// graphs) are in one part: their key's value is the same.
+    pub fn join_ids_each_part(
+        &self,
+        triples: &[IdTriple],
+        width: usize,
+        graph: GraphSelector,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        values: usize,
+        each: &mut dyn FnMut(IdRows) -> bool,
+    ) -> Option<bool> {
+        let part = if values == usize::MAX {
+            (max_ids() / (4 * width.max(1))).max(64)
+        } else {
+            values.max(1)
+        };
         let var = |s: IdSlot| match s {
             IdSlot::Var(v) => Some(v),
             IdSlot::Const(_) => None,
@@ -456,18 +486,12 @@ impl Snapshot {
         values.sort_unstable_by_key(|id| id.0);
         values.dedup();
         if values.is_empty() {
-            return Some(IdRows {
-                width,
-                ids: Vec::new(),
-            });
+            return Some(true);
         }
         // About one row per value (a feature and its geometry), not a cross product.
         if self.estimate_rows(&triples, graph) > 4.0 * values.len() as f64 + 1024.0 {
             return None;
         }
-        // Parts whose rows take about a quarter of what one join may hold.
-        let part = (max_ids() / (4 * width.max(1))).max(64);
-        let mut ids = Vec::new();
         for chunk in values.chunks(part) {
             if cancelled() {
                 return None;
@@ -481,11 +505,16 @@ impl Snapshot {
                 Joined::Rows(rows) => rows,
                 Joined::Count(_) => unreachable!("rows asked for"),
             };
+            let mut ids = Vec::with_capacity(rows.ids.len());
             for row in rows.rows() {
                 ids.extend((0..width).map(|c| row[swap(c)]));
             }
+            drop(rows);
+            if !each(IdRows { width, ids }) {
+                return Some(false);
+            }
         }
-        Some(IdRows { width, ids })
+        Some(true)
     }
 
     /// The number of solutions of `triples` in `graph` ([`BgpCount::Rows`]), or of distinct
