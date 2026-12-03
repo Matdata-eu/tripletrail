@@ -2622,10 +2622,7 @@ fn scope_filter(
         let part = format!(" FILTER EXISTS {{ {} }}", each.join(" UNION "));
         sparql.push_str(&part);
         sign(format!("graph={}", iris.join(",")));
-        let bare = iris
-            .iter()
-            .map(|g| g[1..g.len() - 1].to_owned())
-            .collect();
+        let bare = iris.iter().map(|g| g[1..g.len() - 1].to_owned()).collect();
         out_graphs = Some((bare, part));
     }
     if let Some(datetime) = params.get("datetime").filter(|d| !d.is_empty()) {

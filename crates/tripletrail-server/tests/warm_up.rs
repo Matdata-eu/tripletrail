@@ -785,12 +785,17 @@ fn after_a_write_the_facet_index_is_brought_up_to_date_as_a_new_one_would_be_mad
         format!("all/6/32/31.mvt?{}", g("none")),
     ];
     let tile = |base: &str, path: &str| -> Vec<u8> {
-        let r = ureq::get(&format!("{base}/kg/tiles/{path}")).call().unwrap();
+        let r = ureq::get(&format!("{base}/kg/tiles/{path}"))
+            .call()
+            .unwrap();
         let mut body = Vec::new();
         std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
         body
     };
-    assert!(tile(&base, &tiles[0]).len() > 100, "the tile draws stations");
+    assert!(
+        tile(&base, &tiles[0]).len() > 100,
+        "the tile draws stations"
+    );
     let get = |base: &str, path: &str| -> serde_json::Value {
         serde_json::from_str(
             &ureq::get(&format!("{base}/kg/tiles/{path}"))

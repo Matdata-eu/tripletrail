@@ -274,7 +274,13 @@ impl Index {
     /// [`Index::in_window`] keeps it (#868); None without boxes, or when the test cannot be
     /// made.
     pub(crate) fn meets(&self, position: u32, window: &Window) -> Option<bool> {
-        let Some(r) = self.boxes.as_ref()?.get(position as usize).copied().flatten() else {
+        let Some(r) = self
+            .boxes
+            .as_ref()?
+            .get(position as usize)
+            .copied()
+            .flatten()
+        else {
             return Some(false);
         };
         let inside = |r: &Rect<f64>, w: &Rect<f64>| {

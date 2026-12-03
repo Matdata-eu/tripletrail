@@ -4348,7 +4348,15 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   tile with `q`, alone or beside facet filters the index answers, runs one query, the search,
   and tests the features it finds in the facet index (#771): the search's matches are held
   under the tile builds' budget (below), and the collection is not read whole. A zoomed-out
-  tile with `q` read every feature of the collection with its query before. A
+  tile with `q` read every feature of the collection with its query before. A tile with
+  `graph` or `bbox`, alone, together, or beside `q` and facet filters the index answers, is
+  drawn from the facet index with no query too (#868): the index holds the named graphs each
+  feature is the subject of a triple in (read by the warm-up after the boxes, and brought up
+  to date after a write with the rest), and a box is tested on the features' boxes and, on its
+  edge, their geometries, as a box's facets are. Such a tile ran a query per layer before (on
+  RINF's eight countries, a z6 tile with one `graph` took 61 ms at the median and up to 2 s).
+  `area`, `rel`, `dist` and `datetime` keep the query, as do a caller limited to some graphs or
+  rows and a collection whose index has not been made. A
   bad box or graph IRI is `400`. A facet named `bbox`, `graph` or `q` is no longer filtered by
   that bare name: use `{collection}.{key}`. The facet counts of one named graph that the
   warm-up made (above) are kept until the next write, as the unfiltered ones are, and after a
