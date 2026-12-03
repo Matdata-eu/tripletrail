@@ -1258,6 +1258,32 @@ impl Dictionary {
         })
     }
 
+    /// A dictionary of the keys at `ordinals` (ascending), numbered 1, 2, ... in that order
+    /// (#759): each key as stored, with the same namespaces, written by `spill` to a file as
+    /// it is read and mapped from there, so the keys are never all on the heap. Its table is
+    /// left empty: it is only for writing a checkpoint, not for lookups.
+    pub(crate) fn keep(
+        &self,
+        ordinals: impl Iterator<Item = u32>,
+        spill: &crate::persist::Spill,
+    ) -> std::io::Result<Self> {
+        let (bytes, ends) =
+            self.reading_in_order(|| spill.map_keys_from(ordinals.map(|o| self.raw_key(o))))?;
+        Ok(Self {
+            pieces: vec![Piece {
+                first: 1,
+                bytes,
+                ends,
+                index: None,
+                spilled: true,
+            }],
+            table: HashTable::new(),
+            hasher: Hasher::default(),
+            compact: self.compact,
+            ns: self.ns.clone(),
+        })
+    }
+
     /// Rebuilds a dictionary from saved pieces of consecutive keys, each
     /// [`Dictionary::valid_parts`].
     pub(crate) fn from_pieces(saved: Vec<SavedPiece>) -> Self {

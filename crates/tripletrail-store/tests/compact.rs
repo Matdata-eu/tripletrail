@@ -1,0 +1,390 @@
+//! `Store::compact` (#759, DR 0013 §1 and §4): a closed store rewritten with only the terms
+//! its quads use. After churn it is about the size of a fresh load of the same quads, its
+//! answers are the same, and a kill in the middle leaves the store as it was.
+
+use oxigraph::model::{
+    BlankNode, GraphName, Literal, NamedNode, NamedOrBlankNode, Quad, Term, Triple,
+};
+use std::collections::BTreeSet;
+use std::path::Path;
+use tripletrail_store::{Store, StoreError};
+
+const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
+
+/// The quad of subject `i` in generation `g`: its object changes with the generation. Every
+/// third object is a WKT point; the others are strings, language strings, typed literals,
+/// blank nodes and triple terms, in named graphs too.
+fn quad(i: usize, g: usize) -> Quad {
+    let s = NamedNode::new_unchecked(format!("http://example.org/s{i}"));
+    let (p, o): (&str, Term) = match i % 6 {
+        0 | 3 => (
+            "geometry",
+            Literal::new_typed_literal(
+                format!(
+                    "POINT({:.6} {:.6})",
+                    4.0 + (i % 1000) as f64 / 1000.0 + g as f64 * 1e-5,
+                    50.0 + (i / 1000 % 1000) as f64 / 1000.0
+                ),
+                NamedNode::new_unchecked(WKT),
+            )
+            .into(),
+        ),
+        1 => (
+            "label",
+            Literal::new_language_tagged_literal_unchecked(format!("station {i} v{g}"), "nl")
+                .into(),
+        ),
+        2 => (
+            "note",
+            Literal::new_typed_literal(
+                format!("code-{i}-{g}"),
+                NamedNode::new_unchecked("http://example.org/Code"),
+            )
+            .into(),
+        ),
+        4 => ("node", BlankNode::new_unchecked(format!("b{i}g{g}")).into()),
+        _ => (
+            "said",
+            Triple::new(
+                NamedNode::new_unchecked(format!("http://example.org/a{i}")),
+                NamedNode::new_unchecked("http://example.org/p"),
+                Literal::new_simple_literal(format!("value {g}")),
+            )
+            .into(),
+        ),
+    };
+    let graph = if i.is_multiple_of(5) {
+        GraphName::NamedNode(NamedNode::new_unchecked(format!(
+            "http://example.org/g{}",
+            g % 3
+        )))
+    } else {
+        GraphName::DefaultGraph
+    };
+    Quad::new(
+        NamedOrBlankNode::NamedNode(s),
+        NamedNode::new_unchecked(format!("http://example.org/{p}")),
+        o,
+        graph,
+    )
+}
+
+/// Bytes of the current checkpoint's files whose names start with `prefix` and end with
+/// `suffix`.
+fn bytes(dir: &Path, prefix: &str, suffix: &str) -> u64 {
+    let n = std::fs::read_to_string(dir.join("CURRENT")).unwrap();
+    let checkpoint = dir.join(format!("checkpoint-{}", n.trim()));
+    std::fs::read_dir(checkpoint)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with(prefix) && name.ends_with(suffix)
+        })
+        .map(|e| e.metadata().unwrap().len())
+        .sum()
+}
+
+fn terms_bytes(dir: &Path) -> u64 {
+    bytes(dir, "dict", ".bin") + bytes(dir, "geoms", ".bin")
+}
+
+fn answers(store: &Store) -> BTreeSet<String> {
+    store.iter().map(|q| q.to_string()).collect()
+}
+
+/// A store of `n` subjects after `rounds` rounds that each replace a tenth of them, with a
+/// checkpoint after each; the subjects' current generations.
+fn churned(dir: &Path, n: usize, rounds: usize) -> Vec<usize> {
+    let store = Store::open(dir).unwrap();
+    store.bulk_load_quads((0..n).map(|i| quad(i, 0))).unwrap();
+    store.checkpoint().unwrap();
+    let mut generation = vec![0usize; n];
+    for round in 1..=rounds {
+        let chosen: Vec<usize> = (0..n).filter(|i| i % 10 == (round - 1) % 10).collect();
+        store
+            .transaction(|txn| {
+                for &i in &chosen {
+                    txn.remove(quad(i, generation[i]).as_ref());
+                    txn.insert(quad(i, round).as_ref());
+                }
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        for &i in &chosen {
+            generation[i] = round;
+        }
+        store.checkpoint().unwrap();
+    }
+    generation
+}
+
+#[test]
+fn compaction_gives_back_the_space_of_dead_terms() {
+    let n = 20_000;
+    let dir = tripletrail_testdir::tempdir("compact-churn");
+    let generation = churned(&dir, n, 10);
+    // A last transaction stays in the log: compaction folds it in.
+    {
+        let store = Store::open(&dir).unwrap();
+        store
+            .transaction(|txn| {
+                txn.insert(quad(n, 99).as_ref());
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+    }
+    let (before, grown, dead) = {
+        let store = Store::open(&dir).unwrap();
+        let dead = store.dead_terms(&|| false).unwrap();
+        (answers(&store), terms_bytes(&dir), dead)
+    };
+    assert!(dead.dead > 0, "{dead:?}");
+
+    let mut lines = Vec::new();
+    let report = Store::compact(&dir, &mut |l| lines.push(l.to_owned())).unwrap();
+    assert_eq!(report.terms_before, dead.terms, "{report:?}");
+    assert_eq!(report.dropped(), dead.dead, "{report:?}");
+    assert_eq!(report.quads as usize, before.len(), "{report:?}");
+    assert!(report.bytes_after < report.bytes_before, "{report:?}");
+    assert!(!lines.is_empty());
+
+    // The same answers, from the new checkpoint, with no dead terms left.
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(answers(&store), before);
+    assert_eq!(store.dead_terms(&|| false).unwrap().dead, 0);
+    // Geometries are read from the saved ones of the new checkpoint.
+    for i in (0..n)
+        .step_by(3)
+        .filter(|i| i % 6 == 0 || i % 6 == 3)
+        .take(50)
+    {
+        let q = quad(i, generation[i]);
+        let g = store.geometry(q.object.as_ref()).unwrap();
+        assert!(
+            format!("{:?}", g.geometry).starts_with("POINT(4."),
+            "{q} {:?}",
+            g.geometry
+        );
+    }
+    // The store takes writes, and a term dropped can come back.
+    store
+        .transaction(|txn| {
+            txn.insert(quad(1, 0).as_ref());
+            txn.remove(quad(n, 99).as_ref());
+            Ok::<_, StoreError>(())
+        })
+        .unwrap();
+    store.checkpoint().unwrap();
+    drop(store);
+    let store = Store::open(&dir).unwrap();
+    let mut expected = before.clone();
+    expected.insert(quad(1, 0).to_string());
+    expected.remove(&quad(n, 99).to_string());
+    assert_eq!(answers(&store), expected);
+    drop(store);
+
+    // About the size of a fresh load of the same quads.
+    let fresh_dir = tripletrail_testdir::tempdir("compact-fresh");
+    let compacted = terms_bytes(&dir);
+    {
+        let fresh = Store::open(&fresh_dir).unwrap();
+        let quads: Vec<Quad> = Store::open(&dir).unwrap().iter().collect();
+        fresh.bulk_load_quads(quads).unwrap();
+        fresh.checkpoint().unwrap();
+    }
+    let fresh = terms_bytes(&fresh_dir);
+    assert!(
+        compacted as f64 <= fresh as f64 * 1.03,
+        "compacted {compacted} bytes, fresh load {fresh}, before {grown}"
+    );
+    assert!(compacted < grown, "compacted {compacted}, before {grown}");
+}
+
+#[test]
+fn a_store_without_dead_terms_is_left_as_it_is() {
+    let dir = tripletrail_testdir::tempdir("compact-nothing");
+    {
+        let store = Store::open(&dir).unwrap();
+        store
+            .bulk_load_quads((0..1000).map(|i| quad(i, 0)))
+            .unwrap();
+        store.checkpoint().unwrap();
+    }
+    let current = std::fs::read_to_string(dir.join("CURRENT")).unwrap();
+    let report = Store::compact(&dir, &mut |_| {}).unwrap();
+    assert_eq!(report.dropped(), 0);
+    assert_eq!(report.bytes_after, report.bytes_before);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("CURRENT")).unwrap(),
+        current
+    );
+}
+
+#[test]
+fn compaction_refuses_what_is_not_a_store() {
+    let dir = tripletrail_testdir::tempdir("compact-none");
+    let e = Store::compact(&dir, &mut |_| {}).unwrap_err();
+    assert!(e.to_string().contains("not a TripleTrail store"), "{e}");
+}
+
+#[test]
+fn compaction_refuses_a_store_open_elsewhere() {
+    let dir = tripletrail_testdir::tempdir("compact-locked");
+    churned(&dir, 1000, 1);
+    let _open = Store::open(&dir).unwrap();
+    assert!(Store::compact(&dir, &mut |_| {}).is_err());
+}
+
+/// The fixture of an older release (CRS tags, #456): refused while its files are of an older
+/// version (compaction would upgrade it with no restore point), compacted after
+/// `Store::upgrade`, with the same answers and the upgrade's restore point kept.
+#[test]
+fn an_older_store_is_compacted_after_its_upgrade() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crs-tags-0.3.0");
+    let dir = tripletrail_testdir::tempdir("compact-fixture");
+    copy_dir(&fixture, &dir);
+    let before = {
+        let store = Store::open(&dir).unwrap();
+        let before = answers(&store);
+        // A term to drop.
+        let q = store.iter().next().unwrap();
+        store
+            .transaction(|txn| {
+                txn.remove(q.as_ref());
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        let mut after = before;
+        after.remove(&q.to_string());
+        after
+    };
+    let info = Store::store_info(&dir).unwrap();
+    assert!(!info.up_to_date(), "{info:?}");
+    let before_files = files(&dir);
+    let refused = Store::compact(&dir, &mut |_| {}).unwrap_err().to_string();
+    assert!(
+        refused.contains("not up to date") && refused.contains("store upgrade first"),
+        "{refused}"
+    );
+    assert_eq!(files(&dir), before_files, "a refusal changes nothing");
+    Store::upgrade(&dir, &mut |_| {}).unwrap();
+    let report = Store::compact(&dir, &mut |_| {}).unwrap();
+    assert!(report.dropped() > 0, "{report:?}");
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(answers(&store), before);
+    drop(store);
+    let info = Store::store_info(&dir).unwrap();
+    assert!(info.up_to_date(), "{info:?}");
+    assert!(info.restore_point.is_some(), "{info:?}");
+}
+
+/// Every file under `dir` with its bytes, the lock file aside.
+fn files(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            if e.file_type().unwrap().is_dir() {
+                stack.push(e.path());
+            } else if e.file_name() != "LOCK" {
+                out.push((e.path(), std::fs::read(e.path()).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &target);
+        } else {
+            std::fs::copy(e.path(), target).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "run by a_kill_during_compaction_leaves_the_store_whole as a child process"]
+fn compact_child() {
+    use std::io::Write;
+    let Ok(dir) = std::env::var("TRIPLETRAIL_COMPACT_DIR") else {
+        return;
+    };
+    let mut out = std::io::stdout().lock();
+    Store::compact(&dir, &mut |line| {
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    })
+    .unwrap();
+    let _ = writeln!(out, "done");
+}
+
+/// A compaction killed (SIGKILL) in each of its steps (reading the quads, sorting them,
+/// writing the checkpoint) leaves a store that opens with the same quads and nothing of the
+/// unfinished checkpoint, and a later compaction finishes.
+#[cfg(unix)]
+#[test]
+fn a_kill_during_compaction_leaves_the_store_whole() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let template = tripletrail_testdir::tempdir("compact-kill-template");
+    churned(&template, 60_000, 10);
+    let expected = answers(&Store::open(&template).unwrap());
+    let steps = ["reading", "keeping", "writing"];
+    let mut rng = 0x2545_f491_4f6c_dd1d_u64;
+    let mut killed = 0;
+    for round in 0..6 {
+        let dir = tripletrail_testdir::tempdir(&format!("compact-kill-{round}"));
+        copy_dir(&template, &dir);
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "compact_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("TRIPLETRAIL_COMPACT_DIR", &dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // Killed a moment after the step of this round starts.
+        let step = steps[round % steps.len()];
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let started = lines
+            .by_ref()
+            .map_while(Result::ok)
+            .any(|l| l.contains(step));
+        assert!(started, "round {round}: the child did not reach {step}");
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        std::thread::sleep(std::time::Duration::from_millis(rng % 40));
+        let _ = child.kill();
+        child.wait().unwrap();
+        if !lines.map_while(Result::ok).any(|l| l.ends_with("done")) {
+            killed += 1;
+        }
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(answers(&store), expected, "round {round}");
+        drop(store);
+        // Nothing of an unfinished checkpoint is left once the store opened.
+        let n = std::fs::read_to_string(dir.join("CURRENT")).unwrap();
+        let n: u64 = n.trim().parse().unwrap();
+        assert!(
+            !dir.join(format!("checkpoint-{}", n + 1)).exists(),
+            "round {round}"
+        );
+        let report = Store::compact(&dir, &mut |_| {}).unwrap();
+        let store = Store::open(&dir).unwrap();
+        assert_eq!(answers(&store), expected, "round {round}");
+        assert_eq!(store.dead_terms(&|| false).unwrap().dead, 0, "{report:?}");
+    }
+    assert!(killed > 0, "every compaction finished before its kill");
+}
