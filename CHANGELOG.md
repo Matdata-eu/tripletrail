@@ -9,6 +9,11 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- An "own records" row rule (`sh:hasValue sg:requestingAgent`) takes memory per agent for that
+  agent's own resources only (enterprise#139): each agent's filter kept a mask as wide as the
+  shared set of hidden targets. With 200,000 offers and 1,000 agents, the filters take 5.8 MB
+  instead of 1.23 GB: 5.8 kB per agent instead of 1.23 MB.
+
 - `tripletrail load` reads N-Triples and N-Quads from a pipe as fast as from a file (#775): a
   pipe gives at most 64 KB a read, and each such read cost about 2 ms, so a load from
   `zcat … |` or a named pipe took 4.5 times as long. The loader now reads into a block it zeroed

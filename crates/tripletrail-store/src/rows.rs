@@ -5,7 +5,7 @@
 //! touched. A view without a filter reads the store as before: the scans test one flag they
 //! already tested.
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{Arc, OnceLock};
 
 /// A set of resources that many filters hide, shared rather than copied: the targets of an
@@ -99,7 +99,9 @@ struct Shared {
     shown: Vec<u64>,
     /// `shown` as bits aligned with the hidden bitmap, when there are more than a few: almost
     /// every quad of the targets asks, and a search of a list for each was half the scan.
-    mask: Option<Vec<u64>>,
+    /// Only the words that hold a shown id, by their index (enterprise #139): a mask as wide
+    /// as the bitmap took as much memory as the shared set itself, in every agent's filter.
+    mask: Option<FxHashMap<u64, u64>>,
     references: bool,
 }
 
@@ -124,12 +126,12 @@ impl Shared {
     fn index(&mut self) {
         self.mask = None;
         if self.shown.len() > FEW_SHOWN
-            && let Ids::Bits { base, words } = &self.hidden.ids
+            && let Ids::Bits { base, .. } = &self.hidden.ids
         {
-            let mut mask = vec![0u64; words.len()];
+            let mut mask = FxHashMap::default();
             for &id in &self.shown {
                 let d = id - base;
-                mask[(d / 64) as usize] |= 1 << (d % 64);
+                *mask.entry(d / 64).or_insert(0) |= 1 << (d % 64);
             }
             self.mask = Some(mask);
         }
@@ -146,7 +148,7 @@ impl Shared {
                     unreachable!("a mask is made for a bitmap only")
                 };
                 let d = id - base;
-                mask[(d / 64) as usize] >> (d % 64) & 1 == 0
+                mask.get(&(d / 64)).is_none_or(|w| w >> (d % 64) & 1 == 0)
             }
             None if self.shown.len() <= FEW_SHOWN => !self.shown.contains(&id),
             None => self.shown.binary_search(&id).is_err(),
@@ -275,7 +277,7 @@ impl RowFilter {
             + self
                 .shared
                 .iter()
-                .map(|s| s.shown.capacity() * 8 + s.mask.as_ref().map_or(0, |m| m.capacity() * 8))
+                .map(|s| s.shown.capacity() * 8 + s.mask.as_ref().map_or(0, |m| m.capacity() * 16))
                 .sum::<usize>()
     }
 
@@ -536,6 +538,27 @@ mod tests {
             many.forget(&[10 + step]);
             assert!(!many.hides(&[10 + step, 9, 9, 0]));
         }
+    }
+
+    /// An agent's filter over a large shared set takes memory for its own shown resources,
+    /// not for the width of the set (enterprise #139).
+    #[test]
+    fn shown_resources_cost_their_own_size_only() {
+        let hidden = Arc::new(SharedHidden::new((0..1_000_000u64).map(|i| 100 + i * 7)));
+        assert!(hidden.heap_size() > 800_000);
+        let shown: Vec<u64> = (0..200u64).map(|i| 100 + i * 7 * 4_999).collect();
+        let mut f = RowFilter::new();
+        f.hide_shared(Arc::clone(&hidden), shown.iter().copied(), true);
+        assert!(f.heap_size() < 16 * 1024, "{}", f.heap_size());
+        for i in 0..1_000_000u64 {
+            let id = 100 + i * 7;
+            let visible = i % 4_999 == 0 && i / 4_999 < 200;
+            assert_eq!(f.hides(&[id, 9, 9, 0]), !visible, "{i}");
+            assert_eq!(f.hides(&[9, 9, id, 0]), !visible, "{i}");
+        }
+        assert!(!f.hides(&[101, 9, 9, 0]), "not in the set");
+        f.forget(&[107]);
+        assert!(!f.hides(&[107, 9, 9, 0]) && f.hides(&[114, 9, 9, 0]));
     }
 
     /// A merged filter hides what either hides, and a graph restriction hides the quads of
