@@ -4713,7 +4713,10 @@ node already stored, give it an IRI, or load its triples in one file.
   kept in binary form by `--render-wkt`, `geometry` for other geometry literals, `triple`),
   with the bytes their datatype IRIs or language tags take and, for the IRIs written in full,
   their namespaces (up to the last `/` or `#`; an IRI that shares its namespace with an
-  earlier one refers to it, #152). It opens the dataset read-only, so a dataset a server has open
+  earlier one refers to it, #152), and the dead terms (#758): the dictionary's terms that no
+  quad uses any more, with their key bytes and their saved geometries' bytes (`deadTerms` in
+  JSON: `terms`, `dead`, `keyBytes`, `geometryBytes`), which a delete leaves as the dictionary
+  only grows; numbers, booleans and dates kept in the quads never count. It opens the dataset read-only, so a dataset a server has open
   is refused (stop the server, or run it on a copy of the folder), as is a folder that is not
   TripleTrail storage. The index of key ends (`dict.idx`) is not in the dictionary's count. Keys
   written since the last checkpoint are counted with the dictionary but are still in

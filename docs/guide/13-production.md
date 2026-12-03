@@ -120,6 +120,7 @@ dictionary keys:
   kind                 keys      bytes      %   datatype  namespace
   iri                    35
   wktBinary              22
+dead terms (no quad uses them; the dictionary only grows): 0 of
 ```
 
 The `.seg` files are the eight quad indexes. In a dataset without named graphs the four
@@ -132,6 +133,13 @@ IRIs keep their namespace once: an IRI that shares one with an earlier IRI refer
 only the first of each namespace is written in full. `--json` gives the
 same as JSON. Keys written since the last checkpoint are counted with the dictionary but are
 still in `wal.log`; the output says so when there are any.
+
+The last line counts the dead terms: the IRIs and literals that no quad uses any more,
+since a delete removes the quad but leaves its terms in the dictionary. Their keys stay in
+`dict.bin` and a geometry's in `geoms.bin` too, so a dataset that keeps replacing values (new
+timestamps, measurements or geometries each time) grows by them. Numbers, booleans and dates
+are kept in the quads themselves and never count. A fresh load has none; in JSON they are under
+`deadTerms` (`terms`, `dead`, `keyBytes`, `geometryBytes`).
 
 `wktBinary` is WKT kept only in binary form. A new dataset keeps a WKT literal that way
 whenever its text can be written back from the geometry exactly, as it usually can for data

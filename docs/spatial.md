@@ -108,7 +108,8 @@ More PostGIS functions:
   `ST_IsPolygonCW`, `ST_IsPolygonCCW`, `ST_ContainsProperly`, `ST_RelateMatch`,
   `ST_PointInsideCircle`, `ST_Angle`, `ST_LongestLine`, `ST_Length2D`, `ST_Perimeter2D`.
 - More editors: `ST_ForceCollection`, `ST_ForceRHR`, `ST_SwapOrdinates` (x and y),
-  `ST_RemoveRepeatedPoints`, `ST_SnapToGrid`, `ST_Snap` (to vertices, else to segments),
+  `ST_RemoveRepeatedPoints`, `ST_SnapToGrid` (X and Y, keeping Z and M, for every member of a
+  collection), `ST_Snap` (to vertices, else to segments),
   `ST_Affine` (the 2-D part of the 3-D form), `ST_TransScale`, `ST_ShiftLongitude`.
 - Validation and processing: `ST_MakeValid`, `ST_SimplifyPreserveTopology` (Douglas-Peucker,
   keeping a part as it is where simplifying would make it invalid), `ST_OrientedEnvelope`,
@@ -159,7 +160,8 @@ More PostGIS functions:
   (constrained Delaunay), `ST_Hexagon`, `ST_Square`.
 - More editors: `ST_CollectionHomogenize`, `ST_ForceSFS`, `ST_Scroll`, `ST_Normalize`,
   `ST_LineExtend`, `ST_RemoveSmallParts`, `ST_RemoveIrrelevantPointsForView`,
-  `ST_QuantizeCoordinates`, `ST_ReducePrecision`, `ST_WrapX`.
+  `ST_QuantizeCoordinates`, `ST_ReducePrecision` (X and Y, keeping Z and M; a vertex added to
+  keep the result valid leaves it without them), `ST_WrapX`.
 - More formats and accessors: `ST_AsTWKB`, `ST_GeomFromTWKB`, `ST_PointFromWKB`,
   `ST_LineFromWKB`, `ST_LinestringFromWKB`, `ST_GeogFromWKB`, `ST_GeogFromText`,
   `ST_GeographyFromText`, `ST_NumInteriorRing`, `ST_MemSize`, `ST_Summary`, and `geof:latitude`,
