@@ -144,6 +144,25 @@ test("Describe: a resource's page shows its sections", async (t) => {
   assert.match(await page.locator("#tab-incoming").innerText(), /S0\d/);
 });
 
+test("Describe: the tab is in the address, and a link opens the same tab", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/ds/describe?iri=" + encodeURIComponent(EX + "LV"));
+  await page.getByRole("tab", { name: "Graph" }).click();
+  await page.waitForURL(/[?&]tab=graph(&|$)/);
+  await page.getByRole("tab", { name: "Overview" }).click();
+  await page.waitForURL((u) => !u.searchParams.has("tab"));
+  // A shared link with a tab opens on that tab.
+  await page.goto(base + "/ds/describe?iri=" + encodeURIComponent(EX + "LV") + "&tab=model");
+  const selected = page.locator('[role="tab"][aria-selected="true"]');
+  await selected.waitFor();
+  assert.equal((await selected.innerText()).trim(), "Data model");
+  // Following an incoming link opens that resource's page.
+  await page.getByRole("tab", { name: /Incoming links/ }).click();
+  await page.locator("#tab-incoming a", { hasText: "S05" }).click();
+  await page.waitForURL(/S05/);
+  assert.equal(await page.textContent("h1"), "S05");
+});
+
 test("Query: a SELECT answers a table of results", async (t) => {
   const page = await open(t);
   const q = `SELECT ?s WHERE { ?s a <${EX}Station> } ORDER BY ?s`;
