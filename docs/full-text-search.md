@@ -29,7 +29,8 @@ property, `*=IRI` for every dataset, including those created over the admin API 
 [configuration file](server.md#configuration-file). A comma separates entries, so an IRI that
 holds one is written with `%2C`; a name that is no dataset at start is reported on standard
 error. `tripletrail query` and `tripletrail update` take `--text-properties IRI` for the dataset
-they open. They play the part
+they open. The server also adds the last property of each `tts:Facet-Text` path of the map's
+shapes, for the map's `q` (#820, see [vector tiles](server.md#vector-tiles)). They play the part
 of the fields of a jena-text `text:entityMap`: `text:query (ex:code "bxn")` searches one of
 them, and `tt:search` searches them all. A `text:query` on a property outside the list answers
 400. `Engine::set_text_properties` sets them from Rust.
