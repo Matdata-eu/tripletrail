@@ -1187,6 +1187,27 @@ fn search_answers_the_same_after_an_online_compaction() {
         ))
         .unwrap();
     }
+    // Vectors after the dead terms, for the vector index (its ids change too).
+    let mut vectors = String::from("@prefix ex: <http://example.com/> .\n");
+    for i in 0..300 {
+        let a = f64::from(i) * 0.37;
+        vectors.push_str(&format!(
+            "ex:v{i} ex:embedding \"[{:.3}, {:.3}, {:.3}]\"^^<http://w3id.org/tripletrail/fn#vector> .\n",
+            a.cos(),
+            a.sin(),
+            f64::from(i % 7) / 7.0
+        ));
+    }
+    e.load(RdfFormat::Turtle, vectors.as_bytes()).unwrap();
+    let nearest = |e: &Engine| {
+        rows(
+            e,
+            r#"SELECT ?s WHERE { ?s <http://example.com/embedding> ?v }
+               ORDER BY DESC(tt:cosine(?v, "[0.6, 0.8, 0.3]")) ?s LIMIT 5"#,
+        )
+    };
+    let close = nearest(&e);
+    assert_eq!(close.len(), 5);
     let words: Vec<String> = ["common", "extra1", "extra3", "extra9", "extra2", "word399"]
         .iter()
         .map(|w| count(&e, w))
@@ -1206,4 +1227,11 @@ fn search_answers_the_same_after_an_online_compaction() {
         .map(|w| count(&e, w))
         .collect();
     assert_eq!(after, words);
+    let indexed = e.cosine_orders_answered();
+    assert_eq!(nearest(&e), close);
+    assert_eq!(
+        e.cosine_orders_answered(),
+        indexed + 1,
+        "from the vector index"
+    );
 }

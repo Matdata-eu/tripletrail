@@ -921,6 +921,37 @@ impl Store {
         self.lock_writer_as(false)
     }
 
+    /// [`Store::lock_writer`], waiting until `deadline` at most: None past it.
+    fn lock_writer_until(
+        &self,
+        deadline: std::time::Instant,
+    ) -> Result<Option<std::sync::MutexGuard<'_, Option<persist::Disk>>>, StoreError> {
+        if self.inner.read_only {
+            return Err(StoreError::ReadOnly);
+        }
+        self.inner.verification.damaged()?;
+        let writer = loop {
+            match self.inner.writer.try_lock() {
+                Ok(writer) => break writer,
+                Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if std::time::Instant::now() >= deadline {
+                        return Ok(None);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            }
+        };
+        if self
+            .inner
+            .own_writes_refused
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(StoreError::ReadOnly);
+        }
+        Ok(Some(writer))
+    }
+
     /// [`Store::lock_writer`]; `from_leader` for a follower applying its leader's log.
     fn lock_writer_as(
         &self,

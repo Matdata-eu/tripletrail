@@ -320,8 +320,10 @@ fn renumber(
 /// Reads that must not see a compaction replace the data under them (#760, decision record
 /// 0013 §3): a snapshot keeps the data it was taken from, but work derived from the data
 /// (an engine's spatial index, say) may look ids up in the store itself. The cutover of an
-/// online compaction waits until no such read runs, holding new ones back meanwhile, for a
-/// short time at most; past it, the compaction gives up and tries again later.
+/// online compaction first waits, holding nothing back, for the reads running then to end;
+/// only then does it hold new reads back, for a short time at most ([`OnlineCompaction`]'s
+/// `hold`), while the last running ones end. Past that, it lets them through and tries
+/// again, or gives up.
 #[derive(Default)]
 pub(crate) struct ReadGate {
     state: Mutex<GateState>,
@@ -330,7 +332,9 @@ pub(crate) struct ReadGate {
 
 #[derive(Default)]
 struct GateState {
-    readers: usize,
+    /// The running reads, by the order they began in.
+    running: std::collections::BTreeSet<u64>,
+    next: u64,
     closed: bool,
 }
 
@@ -341,46 +345,76 @@ thread_local! {
 }
 
 impl ReadGate {
-    fn enter(&self) {
+    /// Waits for a change, `left` at most (or for as long as it takes).
+    fn wait<'a>(
+        &self,
+        state: std::sync::MutexGuard<'a, GateState>,
+        left: Option<Duration>,
+    ) -> std::sync::MutexGuard<'a, GateState> {
+        match left {
+            None => self
+                .changed
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            Some(left) => {
+                self.changed
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0
+            }
+        }
+    }
+
+    /// A read begins: its ticket.
+    fn enter(&self) -> u64 {
         let mut state = self.state.lock_unpoisoned();
         if HELD.with(|h| h.get()) == 0 {
             while state.closed {
-                state = self
-                    .changed
-                    .wait(state)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state = self.wait(state, None);
             }
         }
-        state.readers += 1;
+        let ticket = state.next;
+        state.next += 1;
+        state.running.insert(ticket);
+        ticket
     }
 
-    fn leave(&self) {
+    fn leave(&self, ticket: u64) {
         let mut state = self.state.lock_unpoisoned();
-        state.readers -= 1;
-        if state.readers == 0 {
-            self.changed.notify_all();
-        }
+        state.running.remove(&ticket);
+        self.changed.notify_all();
     }
 
-    /// Holds new reads back and waits up to `drain` for those running to end: true once
+    /// Waits, holding no read back, until the reads running now have ended (reads that
+    /// begin meanwhile may go on): false past `deadline`.
+    fn wait_for_running(&self, deadline: Instant) -> bool {
+        let mut state = self.state.lock_unpoisoned();
+        let now = state.next;
+        while state.running.first().is_some_and(|&t| t < now) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self.wait(state, Some(left));
+        }
+        true
+    }
+
+    /// Holds new reads back and waits up to `hold` for those running to end: true once
     /// none runs (the gate stays closed until [`ReadGate::open`]), false (and open again)
-    /// past `drain`.
-    fn close(&self, drain: Duration) -> bool {
-        let deadline = Instant::now() + drain;
+    /// past `hold`.
+    fn close(&self, hold: Duration) -> bool {
+        let deadline = Instant::now() + hold;
         let mut state = self.state.lock_unpoisoned();
         state.closed = true;
-        while state.readers > 0 {
+        while !state.running.is_empty() {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 state.closed = false;
                 self.changed.notify_all();
                 return false;
             }
-            state = self
-                .changed
-                .wait_timeout(state, left)
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0;
+            state = self.wait(state, Some(left));
         }
         true
     }
@@ -405,6 +439,7 @@ impl Drop for Reopen<'_> {
 pub struct Reading {
     inner: Arc<crate::Inner>,
     thread: std::thread::ThreadId,
+    ticket: u64,
 }
 
 impl Drop for Reading {
@@ -412,7 +447,7 @@ impl Drop for Reading {
         if std::thread::current().id() == self.thread {
             HELD.with(|h| h.set(h.get().saturating_sub(1)));
         }
-        self.inner.gate.leave();
+        self.inner.gate.leave(self.ticket);
     }
 }
 
@@ -420,8 +455,13 @@ impl Drop for Reading {
 /// of decision record 0013.
 #[derive(Clone, Debug)]
 pub struct OnlineCompaction {
-    /// How long the cutover waits for running reads ([`Store::reading`]) to end.
+    /// How long the cutover may wait, in all, for running reads ([`Store::reading`]) to end
+    /// and for the writer lock, before it gives up; reads go on meanwhile.
     pub drain: Duration,
+    /// How long, at most, the cutover holds new reads back while the last running ones
+    /// end, before it lets them through again and tries again, up to `holds` times.
+    pub hold: Duration,
+    pub holds: usize,
     /// The writes left to catch up with that the cutover applies itself, under the writer
     /// lock: transactions and bytes of log.
     pub tail_transactions: u64,
@@ -434,6 +474,8 @@ impl Default for OnlineCompaction {
     fn default() -> Self {
         Self {
             drain: Duration::from_secs(10),
+            hold: Duration::from_millis(250),
+            holds: 4,
             tail_transactions: 1_000,
             tail_bytes: 8 << 20,
             rounds: 3,
@@ -462,11 +504,12 @@ impl Store {
     /// as it does. A compaction's cutover waits for running reads, and holds new ones back
     /// for that short moment. A thread that holds one never waits for another.
     pub fn reading(&self) -> Reading {
-        self.inner.gate.enter();
+        let ticket = self.inner.gate.enter();
         HELD.with(|h| h.set(h.get() + 1));
         Reading {
             inner: Arc::clone(&self.inner),
             thread: std::thread::current().id(),
+            ticket,
         }
     }
 
@@ -488,14 +531,16 @@ impl Store {
     /// store. The log is folded in first. The compacted data is built from a snapshot in a
     /// scratch directory beside the checkpoint, without holding up reads or writes, then
     /// caught up with the transactions logged meanwhile, and becomes the next checkpoint
-    /// under the writer lock, which writes wait for only then. Reads go on throughout:
-    /// snapshots keep the data they were taken from, and [`Store::reading`]s are waited for
-    /// at that moment (`on_swap` is called then, with reads held back and the writer lock
-    /// held, for whatever derived from the data must be dropped). Term ids change.
+    /// under the writer lock, which writes wait for only then. Snapshots keep the data they
+    /// were taken from. Running [`Store::reading`]s are first waited for with nothing held
+    /// back (`options.drain` at most); then new ones are held back for `options.hold` at
+    /// most while the last ones end, and until the data is replaced (`on_swap` is called
+    /// then, with reads held back and the writer lock held, for whatever derived from the
+    /// data must be dropped). Term ids change.
     ///
     /// It gives up, changing nothing, when writes outrun it, a bulk load or another
-    /// checkpoint comes in between, reads don't end within `options.drain`, or the store
-    /// closes; one compaction runs at a time.
+    /// checkpoint comes in between, reads still run after `options.drain` or after
+    /// `options.holds` holds, or the store closes; one compaction runs at a time.
     pub fn compact_online(
         &self,
         options: &OnlineCompaction,
@@ -627,18 +672,39 @@ impl Store {
                 "caught up with {transactions} transactions written meanwhile"
             ));
         }
-        // 3. The cutover. Reads are drained first, without the writer lock: a read that
-        // goes on to write (an update's WHERE) gets the lock and ends. Then, with new reads
-        // held back, the writer lock.
+        // 3. The cutover. First, holding nothing back, it waits for the reads running then
+        // to end and for the writer lock; then, with the lock, it holds new reads back for
+        // `hold` at most while the last ones end. A read that goes on to write (an update's
+        // WHERE) waits for the lock meanwhile: when one holds the cutover up, the lock is let
+        // go and the cutover tries again.
         progress("replacing the data");
-        if !inner.gate.close(options.drain) {
-            return Err(Ok(GiveUp(format!(
-                "reads still ran after {} s",
-                options.drain.as_secs()
-            ))));
-        }
-        let _gate = Reopen(&inner.gate);
-        let mut writer = self.lock_writer().map_err(Err)?;
+        let deadline = Instant::now() + options.drain;
+        let mut tries = 0;
+        let (_gate, mut writer) = loop {
+            if !inner.gate.wait_for_running(deadline) {
+                return Err(Ok(GiveUp(format!(
+                    "reads still ran after {} s",
+                    options.drain.as_secs()
+                ))));
+            }
+            let Some(writer) = self.lock_writer_until(deadline).map_err(Err)? else {
+                return Err(Ok(GiveUp(format!(
+                    "writes held the store for {} s",
+                    options.drain.as_secs()
+                ))));
+            };
+            if inner.gate.close(options.hold) {
+                break (Reopen(&inner.gate), writer);
+            }
+            drop(writer);
+            tries += 1;
+            if tries >= options.holds.max(1) {
+                return Err(Ok(GiveUp(format!(
+                    "reads still ran after {tries} waits of {} ms",
+                    options.hold.as_millis()
+                ))));
+            }
+        };
         let Some(disk) = writer.as_mut() else {
             return Err(Ok(GiveUp("the store closed".into())));
         };

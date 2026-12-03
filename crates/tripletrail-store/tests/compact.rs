@@ -543,16 +543,31 @@ fn writes_during_an_online_compaction_are_kept() {
     check(&store);
 }
 
-/// A read held across the cutover ([`Store::reading`]) makes the compaction give up after
-/// its drain time, changing nothing.
+/// Takes reads ([`Store::reading`]) in a loop until `done`: the longest one waited.
+fn probe_reads(store: &Store, done: &std::sync::atomic::AtomicBool) -> std::time::Duration {
+    let mut worst = std::time::Duration::ZERO;
+    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+        let started = std::time::Instant::now();
+        let reading = store.reading();
+        worst = worst.max(started.elapsed());
+        drop(reading);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    worst
+}
+
+/// A slow read held across the cutover ([`Store::reading`]) makes the compaction give up
+/// after its drain time, changing nothing; other reads are not held up meanwhile.
 #[test]
 fn an_online_compaction_gives_up_while_reads_run() {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use tripletrail_store::{OnlineCompaction, OnlineOutcome};
     let dir = tripletrail_testdir::tempdir("compact-online-drain");
     churned(&dir, 2_000, 10);
     let store = Store::open(&dir).unwrap();
     let expected = answers(&store);
-    let outcome = std::thread::scope(|scope| {
+    let done = AtomicBool::new(false);
+    let (outcome, worst) = std::thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::channel();
         let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
         let store = &store;
@@ -562,21 +577,26 @@ fn an_online_compaction_gives_up_while_reads_run() {
             let _ = stop_rx.recv();
         });
         rx.recv().unwrap();
+        let done = &done;
+        let probe = scope.spawn(move || probe_reads(store, done));
         let options = OnlineCompaction {
-            drain: std::time::Duration::from_millis(200),
+            drain: std::time::Duration::from_secs(1),
             ..Default::default()
         };
         let outcome = store
             .compact_online(&options, &mut |_| {}, &mut || panic!("swapped"))
             .unwrap();
+        done.store(true, Ordering::SeqCst);
         stop_tx.send(()).unwrap();
         held.join().unwrap();
-        outcome
+        (outcome, probe.join().unwrap())
     });
     assert!(
         matches!(&outcome, OnlineOutcome::GaveUp(why) if why.contains("reads")),
         "{outcome:?}"
     );
+    // The slow read was waited for without holding the others back.
+    assert!(worst < std::time::Duration::from_millis(200), "{worst:?}");
     assert_eq!(store.data_epoch(), 0);
     assert_eq!(answers(&store), expected);
     assert!(
@@ -593,6 +613,52 @@ fn an_online_compaction_gives_up_while_reads_run() {
         matches!(outcome, OnlineOutcome::Compacted(_)),
         "{outcome:?}"
     );
+    assert_eq!(answers(&store), expected);
+}
+
+/// A slow read that ends within the drain time is waited for, and the compaction goes
+/// through; reads that come meanwhile wait for the cutover itself only, not for the slow
+/// one.
+#[test]
+fn an_online_compaction_waits_for_a_slow_read_without_holding_others() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tripletrail_store::{OnlineCompaction, OnlineOutcome};
+    let dir = tripletrail_testdir::tempdir("compact-online-slow");
+    churned(&dir, 2_000, 10);
+    let store = Store::open(&dir).unwrap();
+    let expected = answers(&store);
+    let done = AtomicBool::new(false);
+    let (outcome, worst, waited) = std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let store = &store;
+        let held = scope.spawn(move || {
+            let _r = store.reading();
+            tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(800));
+        });
+        rx.recv().unwrap();
+        let done = &done;
+        let probe = scope.spawn(move || probe_reads(store, done));
+        let started = std::time::Instant::now();
+        let outcome = store
+            .compact_online(&OnlineCompaction::default(), &mut |_| {}, &mut || {})
+            .unwrap();
+        let waited = started.elapsed();
+        done.store(true, Ordering::SeqCst);
+        held.join().unwrap();
+        (outcome, probe.join().unwrap(), waited)
+    });
+    assert!(
+        matches!(outcome, OnlineOutcome::Compacted(_)),
+        "{outcome:?}"
+    );
+    assert!(
+        waited >= std::time::Duration::from_millis(700),
+        "{waited:?}"
+    );
+    // Held back for the swap only, never for the 800 ms read.
+    assert!(worst < std::time::Duration::from_millis(500), "{worst:?}");
+    assert_eq!(store.data_epoch(), 1);
     assert_eq!(answers(&store), expected);
 }
 

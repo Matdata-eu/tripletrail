@@ -569,18 +569,29 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
      `compact-<n>/` beside the checkpoint, without any lock;
   2. catch up by applying the transactions logged meanwhile, read from the log, until fewer than
      1,000 transactions and 8 MB are left (three rounds at most, else it gives up);
-  3. wait for running reads (`Store::reading`, which the engine's queries and the server's
-     requests hold) and hold new ones back, take the writer lock, apply the rest, and write
-     the result as the next checkpoint, linking the scratch files. Then replace the data,
-     bumping the generation and `Store::data_epoch`.
+  3. the cutover. First, holding nothing back, wait for the reads running then to end
+     (`Store::reading`, which the engine's queries and the server's dataset requests hold) and
+     for the writer lock, 10 s at most in all (`OnlineCompaction::drain`). Then, with the
+     lock, hold new reads back while the last running ones end, 250 ms at most
+     (`OnlineCompaction::hold`); past that, let them through, let the lock go and try again,
+     four times at most (`holds`). Once none runs: apply the rest of the log, write the result
+     as the next checkpoint (linking the scratch files), replace the data, bumping the
+     generation and `Store::data_epoch`, and let reads through again.
 
-  For the log, followers and backups this is an ordinary checkpoint. It gives up, changing
-  nothing, when writes outrun it, a bulk load or another checkpoint comes in between, reads
-  don't end within 10 s, or the store closes. Regular checkpoints wait while it runs (unless
+  What waits: writes wait from the moment the cutover takes the writer lock; reads of the
+  dataset (queries, and the server's requests to it) wait for 250 ms at most for the last
+  running reads, then for the rest of the cutover (applying at most 1,000 transactions or 8 MB
+  of log, linking the checkpoint, the swap). Requests that read no dataset (`/$/ping`,
+  `/$/ready`, `/$/metrics`, the web UI's files) never wait. A query running across the
+  cutover is waited for, not stopped. For the log, followers and backups this is an ordinary
+  checkpoint. It gives up, changing nothing, when writes outrun it, a bulk load or another
+  checkpoint comes in between, reads still run after 10 s (a slow client reading a large
+  answer, say) or after four holds, or the store closes. Regular checkpoints wait while it runs (unless
   the log passes four times its limit). A `compact-*` directory that `CURRENT` doesn't name
   is removed when the store opens, and a background merge of the replaced data is dropped.
   Work derived from the data by id is built again: the engine drops its spatial index,
-  routing graphs, ranges and cached results at the swap. The text and vector indexes start
+  routing graphs, ranges and cached results at the swap, so the first queries after a
+  compaction that use them are slower, as after a restart. The text and vector indexes start
   over when `Snapshot::data_epoch` changes. `touched_between` across the swap is `None`.
 - **Upgrades in place.** A dataset written by a release opens with every later release as it
   is. Its checkpoints carry its files over: a checkpoint links the dictionary pieces and
