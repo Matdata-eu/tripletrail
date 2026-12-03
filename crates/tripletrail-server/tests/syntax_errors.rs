@@ -149,8 +149,11 @@ fn update_errors_say_what_is_wrong() {
 #[test]
 fn the_command_line_says_what_is_wrong() {
     let dir = tripletrail_testdir::tempdir("syntax-errors-cli");
-    std::fs::write(dir.join("a.ttl"), "<http://example.com/a> <http://example.com/b> 1 .\n")
-        .unwrap();
+    std::fs::write(
+        dir.join("a.ttl"),
+        "<http://example.com/a> <http://example.com/b> 1 .\n",
+    )
+    .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
         .current_dir(&dir)
         .args([
