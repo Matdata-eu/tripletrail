@@ -1364,6 +1364,63 @@ struct Follower {
     max: usize,
     /// Names this follower to the leader, which counts it for `--sync-replicas`.
     id: String,
+    /// The failures logged so far (#842).
+    log: RetryLog,
+}
+
+/// How often a follower that cannot read from the leader logs it (#842): it retries every
+/// second in a failover cluster, so each failure logged would flood the log while the leader
+/// is down. A failure is logged when its error differs from the last one logged, or 30 s after
+/// that one, with the number of failures left out between; once it reads again, that is
+/// logged once.
+#[derive(Debug, Default)]
+struct RetryLog {
+    /// The error last logged, and when.
+    last: Option<(String, Instant)>,
+    /// Failures since then not logged.
+    skipped: u64,
+    /// Failures since the follower last read from the leader.
+    failures: u64,
+}
+
+impl RetryLog {
+    /// How long the same error goes unlogged.
+    const QUIET: Duration = Duration::from_secs(30);
+
+    /// The line to log for a failure with `error` at `now`, if any: `None` while the same
+    /// error was logged less than [`RetryLog::QUIET`] ago.
+    fn failed(&mut self, error: &str, now: Instant) -> Option<String> {
+        self.failures += 1;
+        if let Some((last, at)) = &self.last
+            && last == error
+            && now.saturating_duration_since(*at) < Self::QUIET
+        {
+            self.skipped += 1;
+            return None;
+        }
+        let line = match self.skipped {
+            0 => error.to_owned(),
+            n => format!(
+                "{error} ({n} more failure{} since the last one logged)",
+                if n == 1 { "" } else { "s" }
+            ),
+        };
+        self.last = Some((error.to_owned(), now));
+        self.skipped = 0;
+        Some(line)
+    }
+
+    /// The line to log once the follower reads again after failures, if it failed.
+    fn recovered(&mut self) -> Option<String> {
+        let failures = std::mem::take(self);
+        (failures.failures > 0).then(|| {
+            format!(
+                "reading again after {} failure{}",
+                failures.failures,
+                if failures.failures == 1 { "" } else { "s" }
+            )
+        })
+    }
 }
 
 /// Stops the server's followers between two reads, for a shutdown: waits for one that is
@@ -1431,6 +1488,7 @@ fn start_following(
         .spawn(move || {
             let mut follow = follow;
             let mut backoff = Duration::from_millis(500);
+            let mut log = RetryLog::default();
             let mut opened = opened;
             let (position, engine) = loop {
                 if let Some(opened) = opened.take() {
@@ -1447,6 +1505,7 @@ fn start_following(
                             &status,
                             &format!("copying a base: {e}"),
                             &mut backoff,
+                            &mut log,
                         );
                         // Then from the next of the leader's URLs.
                         follow.current = (follow.current + 1) % follow.urls.len();
@@ -1486,6 +1545,7 @@ fn start_following(
                 engine,
                 max: MAX_READ,
                 id: follower_id(),
+                log: RetryLog::default(),
             }
             .run();
         })?;
@@ -1582,12 +1642,15 @@ fn open_or_copy(
     }
 }
 
-/// Notes a failure in the status and waits, longer each time: up to 30 s for a follower of one
+/// Notes a failure in the status (and in the log, as [`RetryLog`] says) and waits, longer each
+/// time: up to 30 s for a follower of one
 /// leader, 1 s for one given several URLs (a standby, or a member of a failover cluster), which
 /// looks for the next leader as soon as it can (#782: after a kill -9 of the leader, a replica
 /// that had backed off to 8 s held the new leader's first writes up for as long).
-fn fail(follow: &Follow, status: &Status, error: &str, backoff: &mut Duration) {
-    eprintln!("{}: following {}: {error}", follow.name, follow.url());
+fn fail(follow: &Follow, status: &Status, error: &str, backoff: &mut Duration, log: &mut RetryLog) {
+    if let Some(line) = log.failed(error, Instant::now()) {
+        eprintln!("{}: following {}: {line}", follow.name, follow.url());
+    }
     status.set(|s| {
         s.state = "error";
         s.error = Some(error.to_owned());
@@ -1736,6 +1799,13 @@ impl Follower {
             match next {
                 Ok(Next::More) | Ok(Next::Wait) => {
                     backoff = Duration::from_millis(500);
+                    if let Some(line) = self.log.recovered() {
+                        eprintln!(
+                            "{}: following {}: {line}",
+                            self.follow.name,
+                            self.follow.url()
+                        );
+                    }
                 }
                 Ok(Next::Stopped) => return,
                 Ok(Next::Rebase(why)) => {
@@ -1853,8 +1923,8 @@ impl Follower {
         Ok(())
     }
 
-    fn failed(&self, error: &str, backoff: &mut Duration) {
-        fail(&self.follow, &self.status, error, backoff);
+    fn failed(&mut self, error: &str, backoff: &mut Duration) {
+        fail(&self.follow, &self.status, error, backoff, &mut self.log);
     }
 
     /// Whether the dataset served under the name is still this copy (not detached, or replaced
@@ -2076,5 +2146,44 @@ impl Follower {
             let _ = std::fs::remove_dir_all(location.join(format!("{}.networks", old.dir)));
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_follower_logs_the_same_failure_at_most_every_30_s() {
+        // #842: the leader unreachable for 60 s, a failure a second.
+        let mut log = RetryLog::default();
+        let start = Instant::now();
+        let logged: Vec<String> = (0..60)
+            .filter_map(|s| log.failed("connection refused", start + Duration::from_secs(s)))
+            .collect();
+        assert_eq!(
+            logged,
+            [
+                "connection refused",
+                "connection refused (29 more failures since the last one logged)",
+            ]
+        );
+        // Another error is logged at once.
+        let changed = log.failed("timed out", start + Duration::from_secs(61));
+        assert_eq!(
+            changed.as_deref(),
+            Some("timed out (29 more failures since the last one logged)")
+        );
+        assert_eq!(
+            log.recovered().as_deref(),
+            Some("reading again after 61 failures")
+        );
+        // Then nothing until the next failure, which is logged at once.
+        assert_eq!(log.recovered(), None);
+        assert_eq!(
+            log.failed("connection refused", start + Duration::from_secs(62))
+                .as_deref(),
+            Some("connection refused")
+        );
     }
 }

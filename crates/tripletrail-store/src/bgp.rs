@@ -81,6 +81,10 @@ const SOUGHT: f64 = 20.0;
 /// (enterprise #140): fewer are read at once, and a join's bindings would crowd the kept
 /// counts out.
 const KEPT_FROM: usize = 1_024;
+
+/// The most quads of a pattern whose count through a row filter [`Snapshot::rows_for`] makes
+/// to learn whether the filter hides any of them: about 5 ms of scan, once per version.
+const CLEAN_UP_TO: usize = 262_144;
 /// Memory, in bytes, that the intermediate rows of one query's id joins may take by default
 /// (#479): 1 GiB, as before the budget became a setting.
 pub const DEFAULT_JOIN_MEMORY: usize = 1 << 30;
@@ -699,7 +703,7 @@ impl Snapshot {
                 crate::Pattern::of_ids(c(t.s), c(t.p), c(t.o), graph),
                 Some(at),
             )
-            .with_rows(self.rows());
+            .with_rows(self.rows_for(t, graph));
         if scan.sorted_by() != Some(at) {
             return None;
         }
@@ -741,7 +745,7 @@ impl Snapshot {
                 crate::Pattern::of_ids(c(t.s), c(t.p), c(t.o), graph),
                 Some(i),
             )
-            .with_rows(self.rows());
+            .with_rows(self.rows_for(t, graph));
         let sorted = scan.sorted_by() == Some(i);
         let mut pairs: Vec<(u64, u64)> = Vec::new();
         let mut chunk = Vec::new();
@@ -781,7 +785,7 @@ impl Snapshot {
                 crate::Pattern::of_ids(c(t.s), c(t.p), c(t.o), graph),
                 Some(i),
             )
-            .with_rows(self.rows());
+            .with_rows(self.rows_for(t, graph));
         let sorted = scan.sorted_by() == Some(i);
         let mut keys: Vec<u64> = Vec::new();
         let mut chunk = Vec::new();
@@ -987,7 +991,7 @@ impl Snapshot {
                 crate::Pattern::of_ids(c(t.s), c(t.p), c(t.o), graph),
                 Some(ci),
             )
-            .with_rows(self.rows());
+            .with_rows(self.rows_for(t, graph));
         let mut groups = SmallGroups::default();
         let mut chunk = Vec::new();
         // The scan comes in the order of the centre (when a permutation gives it): each value
@@ -1143,7 +1147,7 @@ impl Snapshot {
             let mut scan = self
                 .quads
                 .scan_sorted(crate::Pattern::of_ids(c(b.s), c(b.p), c(b.o), graph), None)
-                .with_rows(self.rows());
+                .with_rows(self.rows_for(&b, graph));
             loop {
                 chunk.clear();
                 if !scan.next_chunk(&mut chunk) {
@@ -1535,7 +1539,7 @@ impl Snapshot {
             let mut scan = self
                 .quads
                 .scan_sorted(crate::Pattern::of_ids(c(t.s), c(t.p), c(t.o), graph), by)
-                .with_rows(self.rows());
+                .with_rows(self.rows_for(t, graph));
             let vars: Vec<(usize, usize)> = (0..3)
                 .filter_map(|i| match slots[i] {
                     IdSlot::Var(v) => Some((i, v)),
@@ -1618,6 +1622,52 @@ impl Snapshot {
             rows.keep_count(version, key, n);
         }
         Some(n)
+    }
+
+    /// The row filter a scan of `t` in `graph` reads through: the view's, or none when it
+    /// hides none of the pattern's quads (enterprise #144). That is known from the filter
+    /// alone (a hidden property, while another is read), or from the pattern's count through
+    /// the filter ([`RowFilter::kept_count`]) being its count in the store: the products
+    /// of a view that hides offers. That count is made once per version for a pattern of
+    /// [`KEPT_FROM`] to [`CLEAN_UP_TO`] quads; a scan through a filter tests every quad.
+    pub(crate) fn rows_for(
+        &self,
+        t: &IdTriple,
+        graph: GraphSelector,
+    ) -> Option<&std::sync::Arc<crate::RowFilter>> {
+        let rows = self.rows()?;
+        let c = |s: IdSlot| match s {
+            IdSlot::Const(id) => Some(id.0),
+            IdSlot::Var(_) => None,
+        };
+        let ids = [c(t.s), c(t.p), c(t.o)];
+        if rows.hides_none_of(ids[0], ids[1], ids[2], graph) {
+            return None;
+        }
+        let slots = t.slots();
+        let repeated = (0..3)
+            .any(|i| matches!(slots[i], IdSlot::Var(v) if slots[..i].contains(&IdSlot::Var(v))));
+        let column = matches!(t.p, IdSlot::Const(p) if p.kind() == crate::Kind::Column);
+        if repeated || column || graph == GraphSelector::AnyNamed {
+            return Some(rows);
+        }
+        let Some(version) = self.count_version() else {
+            return Some(rows);
+        };
+        let all = self.estimate_slots(t, graph);
+        if !(KEPT_FROM..=CLEAN_UP_TO).contains(&all) {
+            return Some(rows);
+        }
+        let key = (ids, graph);
+        let shown = match rows.kept_count(version, &key) {
+            Some(n) => n,
+            None => {
+                let n = self.count_read(t, &slots, graph, &|| false)?;
+                rows.keep_count(version, key, n);
+                n
+            }
+        };
+        (shown != all as u64).then_some(rows)
     }
 
     /// The quads matching `t` in `graph`, read ([`Snapshot::count_matches`]).
@@ -1867,7 +1917,7 @@ impl Snapshot {
         let open = || {
             self.quads
                 .scan_sorted(pattern, Some(at))
-                .with_rows(self.rows())
+                .with_rows(self.rows_for(t, graph))
         };
         if open().sorted_by() != Some(at) {
             return None;

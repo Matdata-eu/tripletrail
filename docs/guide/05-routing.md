@@ -246,6 +246,44 @@ others, give the others as `pgr:end_vid`. The other `*CostMatrix` functions
 (`pgr_aStarCostMatrix`, `pgr_bdDijkstraCostMatrix`, `pgr_withPointsCostMatrix`, ...) work the
 same way.
 
+## From every station a query finds
+
+The vertices can also come from the data: give `pgr:start_vid` (or `pgr:end_vid`) a variable
+that the pattern before the `SERVICE` binds. The search runs once for all its values, and each
+answer row binds the variable to its own start, so the answers join back to the rows they came
+from. Here, the distance to Liège from every station whose code is OTN or NAM:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+SELECT ?from ?km WHERE {
+  ?s ex:code ?from . FILTER(?from IN ("OTN", "NAM"))
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] pgr:function pgr:pgr_dijkstraCost ;
+       pgr:start_vid ?s ; pgr:end_vid ex:LG ; pgr:directed false ; pgr:agg_cost ?km .
+    { SELECT ?id ?source ?target ?cost WHERE {
+        ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost .
+    } }
+  }
+}
+ORDER BY ?from
+```
+
+<!-- test: output -->
+```text
+from,km
+NAM,60
+OTN,93
+```
+
+The values may also come from a `VALUES` block or a sub-select inside the `SERVICE`. With a
+variable in both `pgr:start_vid` and `pgr:end_vid`, a row of values is a pair: `VALUES (?s ?e)
+{ (ex:OTN ex:LG) (ex:NAM ex:OTN) }` asks for those two routes, not for all four combinations.
+`path:source` and `path:target` of the [hops search](#hops-over-any-links) take a variable the
+same way. In a SHACL rule, `pgr:start_vid $this` routes from each focus node: see
+[routing in SHACL rules](../routing.md#vertices-from-the-data).
+
 ## The route on a map
 
 When the edge query also projects `?geom`, a section's line, the route can be returned as
@@ -394,6 +432,8 @@ named once in the data and used by its IRI (`pgr:network`); see
 - The cost decides what "best" means: length, time, or anything you can compute.
 - `pgr_dijkstraCostMatrix` with one set of `pgr:start_vid`s gives the cost between every pair.
 - `pgr:constraint` on `?c_…` columns keeps a route to the edges a train may use.
+- `pgr:start_vid ?s` with `?s` bound by the pattern before routes from every vertex it finds,
+  in one search.
 - `rail:routeGeometry` returns the route as a line for a map.
 - Bounded paths such as `{1,2}` and the `path:` SERVICE count steps over any links.
 - A place given as a kilometre along a line is found with the `rail:` kilometre functions, in

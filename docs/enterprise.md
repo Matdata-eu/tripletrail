@@ -186,6 +186,11 @@ hide). Otherwise the quads are read once, and the count of a pattern of 1,024 qu
 kept on the filter for the store version, so the next caller with the same filter is answered
 from it (enterprise #140).
 
+A scan through a row filter tests each quad it reads. When a pattern's count through the
+filter is its count in the store (the products, under a rule on offers), its later scans on
+that version read it without the filter (enterprise #144): learned once per store version for
+a pattern of 1,024 to 262,144 quads.
+
 ## Updates
 
 - Releases are versioned (`vX.Y.Z`) and built from the same tag in both editions.

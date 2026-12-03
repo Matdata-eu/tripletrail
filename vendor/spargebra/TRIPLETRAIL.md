@@ -45,5 +45,14 @@ workspace uses).
     these operations the stored default graph on a store whose default graph is the union, as
     Fuseki does, without changing an update a user wrote the same way.
 
+11. **Syntax errors say what is wrong** (#465; `src/explain.rs`, `src/parser.rs`,
+    `SparqlSyntaxErrorKind::Syntax`, `syntax_error`, `i`): after a failed parse, the query is
+    read again with a small tokenizer to name an undeclared prefix, a triple pattern without its
+    object, an unknown keyword, a string, IRI or `{` not closed, or a query sent as an update.
+    Otherwise the message names the token the parser stopped at and the keywords it expected,
+    without its character classes. The keyword rule `i` reports a mismatch where the keyword
+    starts (`quiet!` and `expected!`), not where its length ends. The error keeps the form
+    `error at LINE:COLUMN: message`.
+
 To move to a newer spargebra: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test select_star --test sparql_syntax`.
