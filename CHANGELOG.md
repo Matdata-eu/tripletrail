@@ -17,6 +17,13 @@ versions may change the store format and the API; the release notes say how to u
   the RINF data of Norway (1.7 million triples, 408 shapes): 1.3 s instead of 3.0 s, the same
   report; with their SPARQL constraints 10.4 s instead of 11.8 s. See [SHACL
   validation](docs/validation-and-reasoning.md#shacl-validation).
+
+- A row filter's hidden resources are gathered in time linear in their number of 65,536-id
+  chunks (enterprise#145): each new chunk rebuilt the filter's whole directory of chunks, so
+  hidden ids spread over 80,000 chunks (billions of term ids) took about 10 s. Now they take
+  10 to 21 ms. Chunks far apart are found through a hash map instead of a binary search.
+  Lookups are as fast as before.
+
 - Under row rules, a scan of a triple pattern the caller's filter hides nothing of reads its
   quads without testing each against the filter (enterprise #144): known from the filter (a
   hidden property while another is read) or, for a pattern of 1,024 to 262,144 quads, from its
