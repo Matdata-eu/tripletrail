@@ -787,3 +787,49 @@ fn a_kill_during_the_automatic_upgrade_is_finished_by_the_next_start() {
         before
     );
 }
+
+/// `tripletrail store compact` (#759) on each release's dataset, after a term was left dead:
+/// the same answers (spatial index, routing network and all, built again for the new
+/// checkpoint), and a dataset that takes writes.
+#[test]
+fn every_release_is_compacted_with_the_same_answers() {
+    for (version, fixture) in fixtures() {
+        let dir = tripletrail_testdir::tempdir("store-compact");
+        copy(&fixture.join("data"), &dir);
+        for update in [
+            "INSERT DATA { <http://example.org/up/gone> <http://www.w3.org/2000/01/rdf-schema#label> \"Gone before the compaction\" }",
+            "DELETE DATA { <http://example.org/up/gone> <http://www.w3.org/2000/01/rdf-schema#label> \"Gone before the compaction\" }",
+        ] {
+            let out = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+                .env_remove("TRIPLETRAIL_STORE")
+                .args([
+                    "update",
+                    "--dataset",
+                    "kg",
+                    "--update",
+                    update,
+                    "--location",
+                ])
+                .arg(&*dir)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{version}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let (ok, out, err) = store_command(&["compact"], &dir);
+        assert!(ok, "{version}: {err}");
+        assert!(out.contains("dataset kg compacted in"), "{version}: {out}");
+        let info = store_info(&dir);
+        assert_eq!(info["upToDate"], true, "{version}: {info}");
+        let served = Served::start(&dir, &version);
+        same_answers(&version, &fixture, &served);
+        served.update(
+            "INSERT DATA { <http://example.org/up/new> <http://www.w3.org/2000/01/rdf-schema#label> \"Added after the compaction\" }",
+        );
+        assert_eq!(served.csv(COUNT_NEW), "n\n1\n");
+        served.stop();
+    }
+}
