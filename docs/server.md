@@ -2554,7 +2554,8 @@ version.
   and they take at least `--auto-compact-bytes` (64M by default), it compacts the dataset
   online, as `POST /$/compact/{ds}` does: a `Compact` task in `/$/tasks`, and a line in the
   log. `--auto-compact-window 01:00-05:00` lets it start only inside that window of the day,
-  in the server's local time. One compaction runs on the server at a time. It is skipped,
+  in the server's local time. One compaction runs on the server at a time, and none starts while a write or a bulk load
+  of the dataset runs. It is skipped,
   and logged, when the disk has less free space than 1.2 times the compacted checkpoint
   (the current one less what the dead terms take); it is tried again ten minutes later, as
   after a compaction that gave up. `--auto-compact false` turns it off. `/$/stats/{name}`
