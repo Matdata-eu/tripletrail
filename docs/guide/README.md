@@ -30,6 +30,7 @@ something, each chapter links to the [reference documentation](../../README.md#d
 11. [Coming from Apache Jena Fuseki](11-fuseki.md)
 12. [Access control](12-access-control.md)
 13. [Running TripleTrail in production](13-production.md)
+14. [High availability](14-high-availability.md)
 
 ## The sample data
 
