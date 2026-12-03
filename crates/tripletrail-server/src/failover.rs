@@ -20,7 +20,8 @@
 //! **Automatic failover** (#779): with `--failover`, every member of a cluster watches the
 //! lease of each dataset it follows ([`watch`]), kept in etcd ([`etcd::EtcdLease`]); when it is
 //! free, the most advanced member that reaches enough of the others takes it and becomes the
-//! leader ([`election`]).
+//! leader ([`election`]). A leader that comes back after another member was elected
+//! rejoins as a follower of it (#781).
 
 pub(crate) mod election;
 pub mod etcd;
@@ -447,6 +448,9 @@ pub struct Cluster {
     pub timing: Timing,
     /// The other members' admin token (`--follow-token`).
     pub token: Option<String>,
+    /// How long a read of the leader's log waits for a commit (`--follow-wait`), for an old
+    /// leader that rejoins as a follower (#781).
+    pub follow_wait: Duration,
 }
 
 /// Takes part in the cluster of the dataset `name`, which this server follows (or serves as
@@ -466,13 +470,15 @@ pub fn watch(
     }
     let node = format!("{}/{name}", cluster.node_url.trim_end_matches('/'));
     let backend = (cluster.backend)(name)?;
-    let member = Arc::new(election::Member::new(
+    let mut member = election::Member::new(
         node,
         others,
         Arc::clone(&backend),
         cluster.timing,
         cluster.token.clone(),
-    ));
+    );
+    member.follow_wait = cluster.follow_wait;
+    let member = Arc::new(member);
     member.check_members()?;
     state
         .failover

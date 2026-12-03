@@ -48,8 +48,14 @@ impl Drop for Running {
 }
 
 fn member(dir: &std::path::Path, sync_timeout: Duration) -> Running {
+    member_at(dir, "127.0.0.1:0", sync_timeout)
+}
+
+/// A member listening on `address`: `127.0.0.1:0` for a new one, the old address for one that
+/// comes back.
+fn member_at(dir: &std::path::Path, address: &str, sync_timeout: Duration) -> Running {
     let server = Server::bind(
-        "127.0.0.1:0",
+        address,
         Vec::new(),
         Options {
             threads: 4,
@@ -102,6 +108,7 @@ fn cluster(shared: &TestLease, name: &str, base: &str) -> Cluster {
         node_url: base.to_owned(),
         timing: TIMING,
         token: Some(TOKEN.to_owned()),
+        follow_wait: Duration::from_millis(200),
     }
 }
 
@@ -168,7 +175,16 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 
 /// Three members: `a` serves the dataset as the first leader, `b` and `c` follow it.
 fn three(dir: &std::path::Path, test: &str, sync_timeout: Duration) -> Vec<Running> {
-    let shared = TestLease::new("-");
+    three_sharing(dir, test, sync_timeout, &TestLease::new("-"))
+}
+
+/// [`three`], with the lease kept in `shared` (when it is in memory).
+fn three_sharing(
+    dir: &std::path::Path,
+    test: &str,
+    sync_timeout: Duration,
+    shared: &TestLease,
+) -> Vec<Running> {
     let members: Vec<Running> = ["a", "b", "c"]
         .iter()
         .map(|m| member(&dir.join(m), sync_timeout))
@@ -194,7 +210,7 @@ fn three(dir: &std::path::Path, test: &str, sync_timeout: Duration) -> Vec<Runni
             &m.handle,
             "rail",
             &others,
-            &cluster(&shared, test, &m.base),
+            &cluster(shared, test, &m.base),
         )
         .unwrap();
     }
@@ -326,4 +342,183 @@ fn members_with_other_member_lists_are_refused() {
             .is_err_and(|e| e.contains("another member list")),
         "{refused:?}"
     );
+}
+
+/// The members' dataset URLs but the `i`th.
+fn others(members: &[String], i: usize) -> Vec<String> {
+    (0..members.len())
+        .filter(|j| *j != i)
+        .map(|j| format!("{}/rail", members[j]))
+        .collect()
+}
+
+/// Starts the `i`th member of three again, on its old address, as it was started: `a` (0)
+/// serves its dataset (the first leader's `--dataset`) unless it rejoined as a follower,
+/// `b` and `c` follow the others.
+fn restart(
+    dir: &std::path::Path,
+    test: &str,
+    shared: &TestLease,
+    bases: &[String],
+    i: usize,
+    sync_timeout: Duration,
+) -> Running {
+    let name = ["a", "b", "c"][i];
+    let address = bases[i].trim_start_matches("http://");
+    let m = member_at(&dir.join(name), address, sync_timeout);
+    let others = others(bases, i);
+    // As `serve` does: an old leader that rejoined as a follower follows from then on, though
+    // its command line names the dataset a --dataset.
+    let rejoined =
+        tripletrail_server::rejoined_replicas(&dir.join(name)).contains(&"rail".to_owned());
+    if i == 0 && !rejoined {
+        // Once the stopped server's last threads let go of the store.
+        let mut last = None;
+        until("a to open its dataset again", || {
+            let r = admin("POST", &format!("{}/$/datasets", m.base))
+                .query("name", "rail")
+                .query("location", dir.join("a").join("rail").to_str().unwrap())
+                .call();
+            let ok = matches!(&r, Ok(r) if r.status() == 200);
+            last = Some(format!("{r:?}"));
+            ok
+        });
+        drop(last);
+    } else {
+        let mut follow = Follow::parse(
+            &format!("rail={}", others[0]),
+            Some(TOKEN.to_owned()),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        follow.add_url(&others[1]).unwrap();
+        tripletrail_server::follow(&m.handle, &dir.join(name), follow).unwrap();
+    }
+    tripletrail_server::failover::watch(
+        &m.handle,
+        "rail",
+        &others,
+        &cluster(shared, test, &m.base),
+    )
+    .unwrap();
+    m
+}
+
+/// #781: the old leader comes back after a follower was elected, and follows it. It held no
+/// write past the point the new leader was promoted from, so it reads on from there.
+#[test]
+fn an_old_leader_that_comes_back_follows_the_new_one() {
+    let dir = tripletrail_testdir::tempdir("failover-rejoin");
+    let shared = TestLease::new("-");
+    let mut members = three_sharing(&dir, "rejoin", Duration::from_secs(20), &shared);
+    let bases: Vec<String> = members.iter().map(|m| m.base.clone()).collect();
+    until("a to be elected", || role(&bases[0]) == 200);
+    for i in 0..5 {
+        assert_eq!(write(&bases[0], i), 200, "write {i}");
+    }
+    until("b and c to hold the writes", || {
+        count(&bases[1]) == Some(5) && count(&bases[2]) == Some(5)
+    });
+    members[0].stop();
+    until("b or c to be elected", || {
+        role(&bases[1]) == 200 || role(&bases[2]) == 200
+    });
+    let leader = if role(&bases[1]) == 200 { 1 } else { 2 };
+    assert_eq!(write(&bases[leader], 5), 200);
+
+    // a comes back as it was started: serving its dataset. It sees the new leader's epoch
+    // and follows it, and takes no writes.
+    drop(members.remove(0));
+    members.insert(
+        0,
+        restart(&dir, "rejoin", &shared, &bases, 0, Duration::from_secs(20)),
+    );
+    until("a to follow the new leader", || count(&bases[0]) == Some(6));
+    // A follower now: it refuses writes of its own.
+    assert_eq!(role(&bases[0]), 503);
+    assert_eq!(write(&bases[0], 99), 405);
+    let v = replication(&bases[0]);
+    assert_eq!(v["role"], "follower", "{v}");
+    assert_eq!(v["failover"]["state"], "following", "{v}");
+    // From its own data, without a new base: the new leader was promoted where a's log
+    // ended.
+    assert!(!dir.join("a").join("rail.r1").exists());
+    let new = replication(&bases[leader]);
+    assert_eq!(v["epoch"], new["epoch"], "{v}");
+    // A write to the new leader reaches it, and it counts for --sync-replicas.
+    assert_eq!(write(&bases[leader], 6), 200);
+    until("a to hold the next write", || count(&bases[0]) == Some(7));
+    // It stays a follower: it no longer runs for leader against the members it follows.
+    std::thread::sleep(TIMING.ttl * 2);
+    assert_eq!(role(&bases[0]), 503);
+    assert_eq!(role(&bases[leader]), 200);
+    // Also when it starts again.
+    drop(members.remove(0));
+    assert_eq!(
+        tripletrail_server::rejoined_replicas(&dir.join("a")),
+        ["rail"]
+    );
+    members.insert(
+        0,
+        restart(&dir, "rejoin", &shared, &bases, 0, Duration::from_secs(20)),
+    );
+    assert_eq!(write(&bases[leader], 7), 200);
+    until("a to hold the write after its restart", || {
+        count(&bases[0]) == Some(8)
+    });
+    assert_eq!(replication(&bases[0])["role"], "follower");
+}
+
+/// #781, decision 6: an old leader that holds a write no replica held (never acknowledged)
+/// copies a new base from the new leader: nothing of its timeline past the promotion is kept.
+#[test]
+fn an_old_leader_drops_what_it_wrote_past_the_promotion() {
+    let dir = tripletrail_testdir::tempdir("failover-rejoin-ahead");
+    let shared = TestLease::new("-");
+    let sync = Duration::from_millis(800);
+    let mut members = three_sharing(&dir, "ahead", sync, &shared);
+    let bases: Vec<String> = members.iter().map(|m| m.base.clone()).collect();
+    until("a to be elected", || role(&bases[0]) == 200);
+    for i in 0..3 {
+        assert_eq!(write(&bases[0], i), 200, "write {i}");
+    }
+    until("b and c to hold the writes", || {
+        count(&bases[1]) == Some(3) && count(&bases[2]) == Some(3)
+    });
+    // The replicas go: a's next write is on its disk, but not acknowledged.
+    members[1].stop();
+    members[2].stop();
+    assert_eq!(write(&bases[0], 100), 503);
+    assert_eq!(count(&bases[0]), Some(4));
+    members.clear();
+    // b and c come back and elect one of them, without a.
+    let _b = restart(&dir, "ahead", &shared, &bases, 1, sync);
+    let _c = restart(&dir, "ahead", &shared, &bases, 2, sync);
+    until("b or c to be elected", || {
+        role(&bases[1]) == 200 || role(&bases[2]) == 200
+    });
+    let leader = if role(&bases[1]) == 200 { 1 } else { 2 };
+    assert_eq!(write(&bases[leader], 3), 200);
+
+    let _a = restart(&dir, "ahead", &shared, &bases, 0, sync);
+    let has = |base: &str, i: u64| {
+        ureq::get(&format!("{base}/rail/query"))
+            .query(
+                "query",
+                &format!("ASK {{ <http://example.com/s{i}> ?p ?o }}"),
+            )
+            .call()
+            .ok()
+            .and_then(|r| r.into_string().ok())
+            .is_some_and(|b| b.contains("true"))
+    };
+    // The new leader's four, not a's write that was never acknowledged.
+    until("a to hold the new leader's write", || has(&bases[0], 3));
+    assert_eq!(replication(&bases[0])["role"], "follower");
+    assert_eq!(count(&bases[0]), Some(4));
+    assert!(!has(&bases[0], 100));
+    let v = replication(&bases[0]);
+    assert_eq!(v["failover"]["state"], "following", "{v}");
+    // From a new base, in a directory of its own.
+    assert!(dir.join("a").join("rail.r1").join("CURRENT").is_file());
 }

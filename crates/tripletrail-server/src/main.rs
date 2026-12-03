@@ -2923,6 +2923,21 @@ fn serve(args: ServeArgs) -> Result<()> {
                 .into());
             }
         }
+        // Under --failover, an old leader that rejoined as a follower (#781) follows its
+        // dataset from then on, though the command line still names it a --dataset (the
+        // cluster's first leader's).
+        if !failover.is_empty()
+            && let Some(location) = &location
+        {
+            for name in tripletrail_server::rejoined_replicas(location) {
+                if follows.iter().any(|f| f.name == name) && datasets.contains(&name) {
+                    eprintln!(
+                        "{name}: rejoined the cluster as a follower earlier, so followed rather than served as a --dataset"
+                    );
+                    datasets.retain(|d| *d != name);
+                }
+            }
+        }
         // Replicas promoted to leaders earlier are served from their copies (#217): a
         // --dataset of the same name would open (or create) another directory.
         if let Some(location) = &location {
@@ -2972,6 +2987,7 @@ fn serve(args: ServeArgs) -> Result<()> {
             node_url,
             timing,
             token: follow_token.clone().filter(|t| !t.is_empty()),
+            follow_wait: Duration::try_from_secs_f64(follow_wait).unwrap_or(Duration::from_secs(1)),
         })
     };
     // Replicas promoted to leaders: served without a --dataset or --follow (#217).

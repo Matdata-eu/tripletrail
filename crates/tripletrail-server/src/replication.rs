@@ -756,6 +756,133 @@ pub(crate) fn take_over(state: &Arc<State>, name: &str, lease: &Arc<Lease>) -> R
     done
 }
 
+/// An old leader rejoins as a follower (#781, decision record 0012, decision 6): this server
+/// serves the dataset `name` as a leader without its lease (it takes no writes), and another
+/// member, `holder`, holds the lease at a higher epoch, `epoch`. It follows the members of the
+/// cluster (`urls`, the holder's first) from where its own data stands: on its own timeline, at
+/// the end of its log. The follower's rules decide the rest: when the holder was promoted from
+/// this timeline at exactly that position (its history says so), it reads the holder's log from
+/// there; otherwise (this server holds writes past the promotion, which were never
+/// acknowledged) it copies a new base, and nothing of its own timeline past the promotion is
+/// kept. Its copy then stays a follower through restarts ([`rejoined_replicas`]).
+pub(crate) fn rejoin(
+    state: &Arc<State>,
+    name: &str,
+    urls: &[String],
+    token: Option<String>,
+    wait: Duration,
+    epoch: Epoch,
+) -> Result<(), String> {
+    if is_follower(state, name) {
+        return Ok(());
+    }
+    let location = state
+        .options
+        .location
+        .clone()
+        .ok_or("following needs --location")?;
+    let entry = state
+        .registry
+        .read_unpoisoned()
+        .datasets
+        .get(name)
+        .cloned()
+        .ok_or_else(|| format!("no dataset {name}"))?;
+    let dir = entry
+        .location
+        .clone()
+        .ok_or_else(|| format!("{name} is not on disk"))?;
+    let dir_name = dir
+        .strip_prefix(&location)
+        .ok()
+        .and_then(|d| d.to_str())
+        .filter(|d| !d.is_empty() && !d.contains(std::path::MAIN_SEPARATOR))
+        .ok_or_else(|| {
+            format!(
+                "{name} is served from {}, not from a directory of --location: it cannot follow from its own data",
+                dir.display()
+            )
+        })?
+        .to_owned();
+    let Dataset::TripleTrail(store) = entry.engine.store() else {
+        return Err(format!("{name} is not a TripleTrail store"));
+    };
+    let own = store
+        .log_position()
+        .ok_or_else(|| format!("{name} has no write-ahead log"))?;
+    let mut follow = Follow::parse(&format!("{name}={}", urls[0]), token, wait)?;
+    for url in &urls[1..] {
+        follow.add_url(url)?;
+    }
+    // No write is taken from here on: the lease (not held) goes, and the dataset is served
+    // read-only by the follower.
+    if let Some(lease) = state.leases.lock_unpoisoned().remove(name) {
+        lease.release();
+    }
+    // A log just started (a checkpoint, at the shutdown say) holds what the end of the one
+    // before held: that is where a promotion from this server's data noted it.
+    let (generation, offset) = match own.generation.checked_sub(1) {
+        Some(before) if own.length == 0 => match store.read_log(before, 0, 1) {
+            Ok(LogRead::Bytes { end, .. }) => (before, end),
+            _ => (own.generation, 0),
+        },
+        _ => (own.generation, own.length),
+    };
+    let applied = failover::read_epoch(&dir);
+    let position = Position {
+        dir: dir_name,
+        timeline: own.timeline,
+        generation,
+        offset,
+        skip: 0,
+        promoted: false,
+        epoch: epoch.max(applied),
+        applied,
+    };
+    position
+        .write(&location, name)
+        .map_err(|e| format!("writing the position of {name}: {e}"))?;
+    eprintln!(
+        "{name}: another member holds the lease at epoch {epoch}, above this server's {applied}: rejoining as a follower of {}, from {}:{} on timeline {}",
+        follow.url(),
+        position.generation,
+        position.offset,
+        position.timeline
+    );
+    let handle = Handle {
+        state: Arc::clone(state),
+    };
+    start_following(
+        &handle,
+        &location,
+        follow,
+        Some((position, entry.engine.clone())),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// The datasets of `location` that an old leader rejoined as a follower ([`rejoin`]), or that
+/// follow a leader anyway: each `NAME.replica` there that is not promoted. Under `--failover`,
+/// a start follows them, though the command line still names one a `--dataset` (the first
+/// leader's).
+pub fn rejoined_replicas(location: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(location) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let file = e.file_name().into_string().ok()?;
+            let name = file.strip_suffix(".replica")?;
+            Position::read(location, name)
+                .is_some_and(|p| !p.promoted)
+                .then(|| name.to_owned())
+        })
+        .collect();
+    names.sort();
+    names
+}
+
 fn number(params: &Params, name: &str) -> Result<Option<u64>, HttpError> {
     params
         .get(name)
@@ -1240,6 +1367,17 @@ pub fn follow(handle: &Handle, location: &Path, follow: Follow) -> Result<(), Bo
         );
         return Ok(());
     }
+    start_following(handle, location, follow, None)
+}
+
+/// [`follow`], from `opened` (a copy already open and its position) when given, else from the
+/// copy a previous run left or a new base.
+fn start_following(
+    handle: &Handle,
+    location: &Path,
+    follow: Follow,
+    opened: Option<(Position, Engine)>,
+) -> Result<(), BoxError> {
     let status = Arc::new(Status {
         inner: Mutex::new(StatusInner {
             leader: follow.url().to_owned(),
@@ -1269,7 +1407,11 @@ pub fn follow(handle: &Handle, location: &Path, follow: Follow) -> Result<(), Bo
         .spawn(move || {
             let mut follow = follow;
             let mut backoff = Duration::from_millis(500);
+            let mut opened = opened;
             let (position, engine) = loop {
+                if let Some(opened) = opened.take() {
+                    break opened;
+                }
                 if handle.state.stopping.load(Ordering::Relaxed) {
                     return;
                 }

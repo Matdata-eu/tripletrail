@@ -122,7 +122,7 @@ mod workspace_pipeline;
 use admin::{Entry, Operation, Registry, Tasks};
 pub use admin::{Mode, open_dataset};
 #[cfg(feature = "replication")]
-pub use replication::{Follow, follow, promoted_replicas, serve_promoted};
+pub use replication::{Follow, follow, promoted_replicas, rejoined_replicas, serve_promoted};
 pub use shapes::{folder_files, pack_check};
 #[cfg(feature = "replication")]
 use tripletrail::geo::sync::LockUnpoisoned;
