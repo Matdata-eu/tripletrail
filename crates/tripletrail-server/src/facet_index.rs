@@ -535,11 +535,19 @@ impl Index {
             })
             .sum();
         use geo::CoordsIter;
+        // A geometry that several features share (#863) is held, and counted, once; each
+        // feature holds a pointer to it.
+        let mut seen: HashSet<*const Geom> = HashSet::new();
         let shapes: usize = self
             .shapes
             .values()
-            .flatten()
-            .map(|g| 64 + 16 * g.geometry.coords_count())
+            .map(|v| {
+                32 + v.capacity() * size_of::<Arc<Geom>>()
+                    + v.iter()
+                        .filter(|g| seen.insert(Arc::as_ptr(g)))
+                        .map(|g| 64 + 16 * g.geometry.coords_count())
+                        .sum::<usize>()
+            })
             .sum();
         // A drawn geometry other than a point is one of `shapes`, counted there.
         let drawn: usize = self.drawn.capacity() * size_of::<Option<Arc<Geom>>>()

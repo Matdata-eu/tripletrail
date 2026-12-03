@@ -81,4 +81,17 @@ fn features_sharing_one_geometry_hold_it_once() {
     )
     .unwrap();
     assert_eq!(facets["features"], REFERENCES, "{facets}");
+    // The index kept counts the line once too, so that it leaves room for the others.
+    let stats: serde_json::Value = serde_json::from_str(
+        &ureq::get(&format!("{base}/$/stats/kg"))
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    )
+    .unwrap();
+    let held = stats["datasets"]["/kg"]["memory"]["mapCaches"]
+        .as_u64()
+        .unwrap();
+    assert!(held < (quota / 4) as u64, "{held} of {}", quota / 4);
 }
