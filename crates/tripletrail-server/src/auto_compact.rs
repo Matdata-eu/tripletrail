@@ -205,26 +205,34 @@ pub(crate) fn run(entry: &Entry) -> Result<tripletrail::store::OnlineOutcome, tr
             );
             s.last_cutover_millis
                 .store(c.cutover_millis, Ordering::Relaxed);
-            if let Dataset::TripleTrail(store) = entry.engine.store() {
-                *s.count.lock_unpoisoned() = Some(Count {
-                    dead: DeadTerms {
-                        terms: c.terms_after,
-                        ..DeadTerms::default()
-                    },
-                    at: SystemTime::now(),
-                    dict_len: store.dictionary_len(),
-                    quads: store.len(),
-                    removed: store.removed_quads(),
-                    epoch: store.data_epoch(),
-                });
-            }
+            fresh_count(entry, c.terms_after);
         }
-        OnlineOutcome::NothingToDo(_) => {}
+        // The count was stale (terms in use again): it now says so, rather than starting
+        // the same compaction every ten intervals until a delete makes it count again.
+        OnlineOutcome::NothingToDo(c) => fresh_count(entry, c.terms_after),
         OnlineOutcome::GaveUp(_) => {
             s.gave_up.fetch_add(1, Ordering::Relaxed);
         }
     }
     Ok(outcome)
+}
+
+/// Notes that `entry` has no dead terms of its `terms` now: after a compaction, or one that
+/// found nothing to do.
+fn fresh_count(entry: &Entry, terms: u64) {
+    if let Dataset::TripleTrail(store) = entry.engine.store() {
+        *entry.compaction.count.lock_unpoisoned() = Some(Count {
+            dead: DeadTerms {
+                terms,
+                ..DeadTerms::default()
+            },
+            at: SystemTime::now(),
+            dict_len: store.dictionary_len(),
+            quads: store.len(),
+            removed: store.removed_quads(),
+            epoch: store.data_epoch(),
+        });
+    }
 }
 
 /// Starts the thread that looks at the datasets every [`Options::every`], until the server
@@ -338,21 +346,24 @@ fn look_at(state: &State, entry: &Entry) {
     let retry_later = || {
         *s.retry_after.lock_unpoisoned() = Some(Instant::now() + options.every * 10);
     };
-    if let Some((dir, bytes)) = store.checkpoint_size() {
-        let needed = bytes.saturating_sub(count.bytes()).saturating_mul(6) / 5;
-        if let Some(free) = free_bytes(&dir)
-            && free < needed
-        {
-            s.skipped.fetch_add(1, Ordering::Relaxed);
-            eprintln!(
-                "automatic compaction of dataset {} skipped: {} free on disk, it needs {}",
-                entry.name,
-                tripletrail::store::bytes_text(free),
-                tripletrail::store::bytes_text(needed),
-            );
-            retry_later();
-            return;
-        }
+    // Not while a write or a bulk load holds the writer lock: the other datasets' turn would
+    // wait for it (and a load is no idle moment).
+    let Some((dir, bytes)) = store.checkpoint_size() else {
+        return;
+    };
+    let needed = bytes.saturating_sub(count.bytes()).saturating_mul(6) / 5;
+    if let Some(free) = free_bytes(&dir)
+        && free < needed
+    {
+        s.skipped.fetch_add(1, Ordering::Relaxed);
+        eprintln!(
+            "automatic compaction of dataset {} skipped: {} free on disk, it needs {}",
+            entry.name,
+            tripletrail::store::bytes_text(free),
+            tripletrail::store::bytes_text(needed),
+        );
+        retry_later();
+        return;
     }
     let Some(_turn) = state.compaction.take() else {
         return;

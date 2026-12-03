@@ -554,9 +554,14 @@ impl Store {
     }
 
     /// The directory of an on-disk store and the bytes of its current checkpoint's files
-    /// (the log not included): what an online compaction rewrites. Waits for the writer lock.
+    /// (the log not included): what an online compaction rewrites. None for a store in
+    /// memory, and while a write or a bulk load holds the writer lock: it never waits for one.
     pub fn checkpoint_size(&self) -> Option<(std::path::PathBuf, u64)> {
-        let writer = self.inner.writer.lock_unpoisoned();
+        let writer = match self.inner.writer.try_lock() {
+            Ok(writer) => writer,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
         let disk = writer.as_ref()?;
         let (checkpoint, _) = persist::generation_paths(disk.dir(), disk.generation());
         Some((disk.dir().to_path_buf(), dir_bytes(&checkpoint)))

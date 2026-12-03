@@ -808,3 +808,22 @@ fn a_kill_during_an_online_compaction_loses_no_write() {
     }
     assert!(killed > 0, "every compaction finished before its kill");
 }
+
+/// The size of the checkpoint is read without waiting for a write (or a bulk load) that holds
+/// the writer lock: None meanwhile.
+#[test]
+fn the_checkpoint_size_never_waits_for_a_write() {
+    let dir = tripletrail_testdir::tempdir("compact-size");
+    churned(&dir, 200, 1);
+    let store = Store::open(&dir).unwrap();
+    let (at, bytes) = store.checkpoint_size().unwrap();
+    assert_eq!(at, dir.to_path_buf());
+    assert!(bytes > 0);
+    store
+        .transaction(|_| {
+            assert!(store.checkpoint_size().is_none());
+            Ok::<_, tripletrail_store::StoreError>(())
+        })
+        .unwrap();
+    assert!(Store::new().checkpoint_size().is_none());
+}
