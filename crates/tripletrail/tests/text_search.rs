@@ -1150,3 +1150,88 @@ fn qlever_text_search_reads_the_same_index() {
         assert!(err.contains(why), "{body}: {err}");
     }
 }
+
+/// An online compaction (#760) renumbers the ids the index holds: a few dead labels followed
+/// by a few live ones shift those ids by a little, which an index brought up to date by its
+/// pairs of ids would take for a small change and patch with words read from other
+/// literals. The index is built again instead, and searches answer as before.
+#[test]
+fn search_answers_the_same_after_an_online_compaction() {
+    let dir = tripletrail_testdir::tempdir("text-compact");
+    let e = Engine::open_tripletrail(&dir).unwrap();
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
+    );
+    for i in 0..400 {
+        ttl.push_str(&format!("ex:s{i} rdfs:label \"common word{i}\" .\n"));
+    }
+    e.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let count = |e: &Engine, w: &str| {
+        rows(
+            e,
+            &format!(r#"SELECT (COUNT(*) AS ?n) WHERE {{ ?s tt:search "{w}" }}"#),
+        )[0][0]
+            .clone()
+    };
+    assert!(count(&e, "common").contains("400"));
+    // Ten more, then five of them gone: dead terms near the end, live ones after them.
+    for j in 0..10 {
+        e.update(&format!(
+            "PREFIX ex: <http://example.com/> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA {{ ex:x{j} rdfs:label \"common extra{j}\" }}"
+        ))
+        .unwrap();
+    }
+    for j in (0..10).step_by(2) {
+        e.update(&format!(
+            "PREFIX ex: <http://example.com/> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> DELETE DATA {{ ex:x{j} rdfs:label \"common extra{j}\" }}"
+        ))
+        .unwrap();
+    }
+    // Vectors after the dead terms, for the vector index (its ids change too).
+    let mut vectors = String::from("@prefix ex: <http://example.com/> .\n");
+    for i in 0..300 {
+        let a = f64::from(i) * 0.37;
+        vectors.push_str(&format!(
+            "ex:v{i} ex:embedding \"[{:.3}, {:.3}, {:.3}]\"^^<http://w3id.org/tripletrail/fn#vector> .\n",
+            a.cos(),
+            a.sin(),
+            f64::from(i % 7) / 7.0
+        ));
+    }
+    e.load(RdfFormat::Turtle, vectors.as_bytes()).unwrap();
+    let nearest = |e: &Engine| {
+        rows(
+            e,
+            r#"SELECT ?s WHERE { ?s <http://example.com/embedding> ?v }
+               ORDER BY DESC(tt:cosine(?v, "[0.6, 0.8, 0.3]")) ?s LIMIT 5"#,
+        )
+    };
+    let close = nearest(&e);
+    assert_eq!(close.len(), 5);
+    let words: Vec<String> = ["common", "extra1", "extra3", "extra9", "extra2", "word399"]
+        .iter()
+        .map(|w| count(&e, w))
+        .collect();
+    let outcome = e
+        .compact(
+            &tripletrail::store::OnlineCompaction::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert!(
+        matches!(outcome, tripletrail::store::OnlineOutcome::Compacted(_)),
+        "{outcome:?}"
+    );
+    let after: Vec<String> = ["common", "extra1", "extra3", "extra9", "extra2", "word399"]
+        .iter()
+        .map(|w| count(&e, w))
+        .collect();
+    assert_eq!(after, words);
+    let indexed = e.cosine_orders_answered();
+    assert_eq!(nearest(&e), close);
+    assert_eq!(
+        e.cosine_orders_answered(),
+        indexed + 1,
+        "from the vector index"
+    );
+}

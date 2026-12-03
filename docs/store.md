@@ -560,6 +560,39 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   10.0 MB, as in a fresh load of the same quads (71.2 MB and 10.0 MB); the segments are 18 %
   larger than a fresh load's (22.0 MB against 18.7 MB), as the order of the ordinals differs.
   The compaction took 0.7 s (release build).
+- **Online compaction.** `Store::compact_online` (#760, decision record 0013 §2 and §3) compacts
+  an open store on disk while it serves; `Engine::compact` and `POST /$/compact/{ds}` run it.
+  The store's data (dictionary, quads, geometries and what is derived from them by id) sits
+  behind one `Arc`, and a `Snapshot` keeps the data it was taken from, so a query running across
+  the compaction answers from the old data. The steps:
+  1. fold the log, then build the compacted data as `store compact` does, from a snapshot, into
+     `compact-<n>/` beside the checkpoint, without any lock;
+  2. catch up by applying the transactions logged meanwhile, read from the log, until fewer than
+     1,000 transactions and 8 MB are left (three rounds at most, else it gives up);
+  3. the cutover. First, holding nothing back, wait for the reads running then to end
+     (`Store::reading`, which the engine's queries and the server's dataset requests hold) and
+     for the writer lock, 10 s at most in all (`OnlineCompaction::drain`). Then, with the
+     lock, hold new reads back while the last running ones end, 250 ms at most
+     (`OnlineCompaction::hold`); past that, let them through, let the lock go and try again,
+     four times at most (`holds`). Once none runs: apply the rest of the log, write the result
+     as the next checkpoint (linking the scratch files), replace the data, bumping the
+     generation and `Store::data_epoch`, and let reads through again.
+
+  What waits: writes wait from the moment the cutover takes the writer lock; reads of the
+  dataset (queries, and the server's requests to it) wait for 250 ms at most for the last
+  running reads, then for the rest of the cutover (applying at most 1,000 transactions or 8 MB
+  of log, linking the checkpoint, the swap). Requests that read no dataset (`/$/ping`,
+  `/$/ready`, `/$/metrics`, the web UI's files) never wait. A query running across the
+  cutover is waited for, not stopped. For the log, followers and backups this is an ordinary
+  checkpoint. It gives up, changing nothing, when writes outrun it, a bulk load or another
+  checkpoint comes in between, reads still run after 10 s (a slow client reading a large
+  answer, say) or after four holds, or the store closes. Regular checkpoints wait while it runs (unless
+  the log passes four times its limit). A `compact-*` directory that `CURRENT` doesn't name
+  is removed when the store opens, and a background merge of the replaced data is dropped.
+  Work derived from the data by id is built again: the engine drops its spatial index,
+  routing graphs, ranges and cached results at the swap, so the first queries after a
+  compaction that use them are slower, as after a restart. The text and vector indexes start
+  over when `Snapshot::data_epoch` changes. `touched_between` across the swap is `None`.
 - **Upgrades in place.** A dataset written by a release opens with every later release as it
   is. Its checkpoints carry its files over: a checkpoint links the dictionary pieces and
   segments it did not change, and adds the new terms of a write as a new dictionary piece
