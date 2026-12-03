@@ -762,7 +762,7 @@ impl Store {
         }
         // The caught-up data becomes the store's, written as the next checkpoint and then
         // mapped from it, as a checkpoint does with the data it writes.
-        let new = caught.inner.d();
+        let new = caught.inner.d_full();
         {
             let mut cquads = new.quads.read_unpoisoned().clone();
             cquads.spill = Some(Arc::clone(&disk.spill));
@@ -794,7 +794,7 @@ impl Store {
             // `Store::snapshot`).
             let old = inner.d();
             let _quads = old.quads.write_unpoisoned();
-            *inner.data.write_unpoisoned() = new;
+            inner.data.store(new);
             inner.generation.fetch_add(1, SeqCst);
             inner.epoch.store(epoch, SeqCst);
             // What commits changed is in the old ids (decision record 0013 I3).
