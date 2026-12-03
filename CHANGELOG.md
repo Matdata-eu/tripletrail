@@ -9,6 +9,15 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- SHACL validation on the tripletrail store reads the data by term ids (#711): focus nodes,
+  paths, `sh:class`, `sh:hasValue`, `sh:in`, `sh:nodeKind`, counts, `sh:equals`,
+  `sh:disjoint`, `sh:closed`, the shape-based constraints and `sh:datatype` of IRIs, strings
+  and inline numbers compare ids, and values are decoded only for the constraints that read
+  their text or value and for the results. The ERA's RINF shapes without SPARQL constraints on
+  the RINF data of Norway (1.7 million triples, 408 shapes): 1.3 s instead of 3.0 s, the same
+  report; with their SPARQL constraints 10.4 s instead of 11.8 s. See [SHACL
+  validation](docs/validation-and-reasoning.md#shacl-validation).
+
 - A count of one triple pattern under row rules keeps its shortcut (enterprise #140): it is
   read from the store's counts when the caller's row filter cannot hide any of its quads, and
   otherwise counted once per store version and filter, then kept. `SELECT (COUNT(*) AS ?n)
