@@ -39,6 +39,22 @@ stations
 instead (below). A dataset that does not exist yet is created empty, so `tripletrail serve
 --location db --dataset new` gives you an empty dataset to fill.
 
+A load that cannot read a file stops with an error that names it, and leaves the dataset as it
+was:
+
+<!-- test: run fails -->
+```sh
+tripletrail load --location db --dataset stations missing.ttl
+```
+
+<!-- test: output contains -->
+```text
+Error: missing.ttl does not exist
+```
+
+`tripletrail serve` says the same of an address it cannot listen on, such as a port another
+program has: `Error: cannot listen on 127.0.0.1:7878: address already in use`.
+
 A load that takes longer than a minute writes a line to standard error every minute, so that
 you can follow it:
 
