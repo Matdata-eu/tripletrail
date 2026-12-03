@@ -290,3 +290,34 @@ fn bumped(rows: &[String], by: u64) -> Vec<String> {
         n + by
     )]
 }
+
+/// A pattern with a variable twice and one without count apart under a row filter, in
+/// either order (enterprise #140): the count kept for one is not the other's.
+#[test]
+fn a_repeated_variable_keeps_its_own_count_through_a_row_filter() {
+    let e = engine();
+    e.set_union_default_graph(true);
+    // Every offer points to itself as well as to its vendor, and a few to another offer.
+    e.update(&format!(
+        "PREFIX ex: <{EX}> INSERT {{ GRAPH ex:graph1 {{ ?o ex:link ?o }} }} \
+         WHERE {{ ?o a ex:Offer }} ; INSERT DATA {{ GRAPH ex:graph1 {{ ex:offer1 ex:link ex:offer2 }} }}"
+    ))
+    .unwrap();
+    let loops = "SELECT (COUNT(*) AS ?n) WHERE { ?x ex:link ?x }";
+    let all = "SELECT (COUNT(*) AS ?n) WHERE { ?x ex:link ?y }";
+    for order in [[loops, all], [all, loops]] {
+        let options = QueryOptions {
+            rows: Some(hiding(&e)),
+            ..Default::default()
+        };
+        for q in order {
+            let want = rows(
+                &e,
+                &format!("#pragma tt.id-rewrites off\n{q}"),
+                options.clone(),
+            );
+            assert_eq!(rows(&e, q, options.clone()), want, "{q}");
+            assert_eq!(rows(&e, q, options.clone()), want, "{q}, again");
+        }
+    }
+}
