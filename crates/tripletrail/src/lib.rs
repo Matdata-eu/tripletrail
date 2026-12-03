@@ -53,6 +53,7 @@ pub mod ttfn;
 pub mod udf;
 mod validate;
 pub mod vector;
+pub mod why_empty;
 pub mod window;
 pub mod xfn;
 mod zero_length;
