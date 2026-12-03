@@ -53,8 +53,9 @@ after(async () => {
   server?.kill();
 });
 
-// The routes of the web UI that load without a dataset chosen, and the dataset's own pages.
-const pages = ["/$/ui/", "/$/ui/datasets", "/$/ui/server", "/$/ui/query", "/$/ui/search", "/$/ui/explore"];
+// The routes of the web UI that load without a dataset chosen, and the dataset's own pages:
+// its dialog too, on this server without --limits (#805).
+const pages = ["/$/ui/", "/$/ui/datasets", "/$/ui/datasets/ds", "/$/ui/server", "/$/ui/query", "/$/ui/search", "/$/ui/explore"];
 
 // A server still starting is shown as such, without a failed request in the console (#420):
 // the page reads /$/ready?report, which answers 200 whether ready or not.

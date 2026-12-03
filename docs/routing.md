@@ -76,6 +76,11 @@ Implemented: `pgr_dijkstra`, `pgr_dijkstraCost` (and `pgr_dijkstraCostMatrix`), 
 `pgr_chinesePostman`, `pgr_chinesePostmanCost`, `pgr_pickDeliver`, `pgr_pickDeliverEuclidean`,
 `pgr_vrpOneDepot`, `pgr_version` and `pgr_full_version`.
 
+The `*CostMatrix` forms take one set of vertices, as pgRouting's
+`pgr_dijkstraCostMatrix(edges, vids)` does: with `pgr:start_vid`s and no `pgr:end_vid`, they
+answer every ordered pair of different vertices in the set. With `pgr:end_vid`s too, they answer
+from each start to each end, as the `*Cost` forms do.
+
 Functions that return a single value bind it with `pgr:` and pgRouting's column name
 (`pgr:pgr_maxflow`, `pgr:pgr_isplanar`, ...) or a short form: `pgr:flow` (`pgr_maxFlow`),
 `pgr:cost` (`pgr_maxFlowMinCost_Cost`, `pgr_chinesePostmanCost`), `pgr:planar`,
