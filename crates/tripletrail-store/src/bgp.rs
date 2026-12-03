@@ -77,6 +77,10 @@ const MERGED: f64 = 1.0;
 /// Per row of a merge join whose scan comes sorted by the key: a seek past the blocks
 /// between two keys (#169), measured at about half a lookup.
 const SOUGHT: f64 = 20.0;
+/// The fewest quads of a pattern whose count through a row filter is kept on the filter
+/// (enterprise #140): fewer are read at once, and a join's bindings would crowd the kept
+/// counts out.
+const KEPT_FROM: usize = 1_024;
 /// Memory, in bytes, that the intermediate rows of one query's id joins may take by default
 /// (#479): 1 GiB, as before the budget became a setting.
 pub const DEFAULT_JOIN_MEMORY: usize = 1 << 30;
@@ -1421,19 +1425,21 @@ impl Snapshot {
         };
         let exact = !repeated && !column && graph != GraphSelector::AnyNamed;
         // A row filter (#202) hides quads the block index counts: then they are read, unless
-        // it hides none of the pattern's (a hidden property, when another is counted), and
-        // the count is kept on the filter for the next query on this version (enterprise
-        // #140).
+        // it hides none of the pattern's (a hidden property, when another is counted). The
+        // count of a pattern of many quads is then kept on the filter for the next query on
+        // this version (enterprise #140): only of a pattern the key tells apart (no variable
+        // twice, no table), and not of the few quads of one binding of a join, which a scan
+        // reads at once.
         let ids = [c(t.s), c(t.p), c(t.o)].map(|id| id.map(|id| id.0));
         let kept = match self.rows() {
             None if exact => return Some(self.estimate_slots(t, graph) as u64),
             Some(rows) if exact && rows.hides_none_of(ids[0], ids[1], ids[2], graph) => {
                 return Some(self.estimate_slots(t, graph) as u64);
             }
-            Some(rows) => self
+            Some(rows) if exact && self.estimate_slots(t, graph) >= KEPT_FROM => self
                 .count_version()
                 .map(|version| (rows, version, (ids, graph))),
-            None => None,
+            _ => None,
         };
         if let Some((rows, version, key)) = &kept
             && let Some(n) = rows.kept_count(*version, key)

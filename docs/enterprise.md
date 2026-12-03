@@ -175,14 +175,16 @@ feature, `row-policies` in a licence (#818).
 In the code, the open engine keeps what a query needs to apply row rules (the rules, the row
 filter the store scans with, the cache of compiled filters) and a `RowCompiler` hook;
 compiling and judging the rules is `tripletrail_enterprise::rows`, which the enterprise server
-installs at start. A count of one triple pattern under a row filter (`SELECT (COUNT(*) AS ?n)
-WHERE { ?o a ex:Offer }`) is read from the store's counts when the filter cannot hide any of the
-pattern's quads (a hidden property while another is counted, a fixed subject or object it
-does not hide); otherwise the quads are read once and the count is kept on the filter for the
-store version, so the next caller with the same filter is answered from it (enterprise #140).
-Their tests run with
+installs at start. Their tests run with
 `cargo test -p tripletrail-enterprise --features rows` and
 `cargo test -p tripletrail-server --features enterprise --lib --test auth --test license --test guide`.
+
+A count of one triple pattern under a row filter (`SELECT (COUNT(*) AS ?n) WHERE { ?o a
+ex:Offer }`) is read from the store's counts when the filter cannot hide any of the pattern's
+quads (a hidden property while another is counted, a fixed subject or object it does not
+hide). Otherwise the quads are read once, and the count of a pattern of 1,024 quads or more is
+kept on the filter for the store version, so the next caller with the same filter is answered
+from it (enterprise #140).
 
 ## Updates
 
