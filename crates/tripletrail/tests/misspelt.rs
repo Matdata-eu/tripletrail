@@ -96,3 +96,25 @@ fn an_update_with_a_misspelt_property_function_is_refused() {
     .unwrap();
     assert_eq!(rows(&e, r#"SELECT * WHERE { ?s tt:remark ?r }"#), 1);
 }
+
+/// A predicate an earlier operation of the same request writes is data by the time a later
+/// one reads it.
+#[test]
+fn a_predicate_written_earlier_in_the_request_is_data() {
+    let e = engine();
+    e.update(&format!(
+        "{PREFIXES}INSERT DATA {{ <urn:a> tt:fresh \"x\" }} ; \
+         INSERT {{ ?s rdfs:comment \"y\" }} WHERE {{ ?s tt:fresh ?r }}"
+    ))
+    .unwrap();
+    assert_eq!(
+        rows(&e, r#"SELECT * WHERE { <urn:a> rdfs:comment "y" }"#),
+        1
+    );
+    e.update(&format!(
+        "{PREFIXES}INSERT {{ ?s tt:later ?l }} WHERE {{ ?s rdfs:label ?l }} ; \
+         INSERT {{ ?s rdfs:comment \"z\" }} WHERE {{ ?s tt:later ?l }}"
+    ))
+    .unwrap();
+    assert_eq!(rows(&e, r#"SELECT * WHERE { ?s rdfs:comment "z" }"#), 1);
+}

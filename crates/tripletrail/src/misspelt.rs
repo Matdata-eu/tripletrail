@@ -133,15 +133,35 @@ pub(crate) fn check(
 
 /// [`check`] for the `WHERE` patterns of an update's operations: a misspelt property function
 /// there matched nothing, so the update wrote nothing, silently. Its templates are the data it
-/// writes, and are left alone.
+/// writes, and are left alone; a predicate an earlier operation of the same request writes
+/// counts as data.
 pub(crate) fn check_update(
     update: &spargebra::Update,
     defined: &dyn Fn(&str) -> bool,
     in_data: &dyn Fn(&str) -> bool,
 ) -> Result<(), String> {
+    use spargebra::GraphUpdateOperation as Op;
+    // What the operations before one write: their predicates are data by the time it runs.
+    let mut written = std::collections::HashSet::new();
     for operation in &update.operations {
-        if let spargebra::GraphUpdateOperation::DeleteInsert { pattern, .. } = operation {
-            check_pattern(pattern, defined, in_data)?;
+        match operation {
+            Op::InsertData { data } => {
+                written.extend(data.iter().map(|q| q.predicate.as_str().to_owned()));
+            }
+            Op::DeleteInsert {
+                insert, pattern, ..
+            } => {
+                check_pattern(pattern, defined, &|iri| {
+                    written.contains(iri) || in_data(iri)
+                })?;
+                written.extend(insert.iter().filter_map(|q| match &q.predicate {
+                    NamedNodePattern::NamedNode(n) => Some(n.as_str().to_owned()),
+                    NamedNodePattern::Variable(_) => None,
+                }));
+            }
+            // A load may write any predicate: the operations after it are not checked.
+            Op::Load { .. } => return Ok(()),
+            _ => {}
         }
     }
     Ok(())
