@@ -9,6 +9,12 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- A bulk load past `--memory-limit` adds a key the lookup threads did not find without looking
+  it up again in the dictionary's mapped files (#774): `read/add terms` 6.6 s instead of 7.1 s
+  on 25M triples with `--memory-limit 1G` (the mean of four and two runs). The lookups that grew faster than the data (#730)
+  cost the same per key at every size; there are more of them because they start once the
+  dictionary is past an eighth of the limit. See [the store](docs/store.md).
+
 - `tripletrail load` reads N-Triples and N-Quads from a pipe as fast as from a file (#775): a
   pipe gives at most 64 KB a read, and each such read cost about 2 ms, so a load from
   `zcat … |` or a named pipe took 4.5 times as long. The loader now reads into a block it zeroed
