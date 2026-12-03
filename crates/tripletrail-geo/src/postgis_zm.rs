@@ -6,7 +6,8 @@ use crate::functions::{Func, GEOF, ST, boolean, double, func, geom, integer, num
 use crate::literal::{Crs, Geom, Zm, geom_literal};
 use crate::postgis::{crs_of_srid, envelope, int, out, polygon, string};
 use crate::postgis_processing::{
-    lines_of, make_valid, map_lines, offset_curve, out_zm, polygons_of, remove_repeated,
+    lines_of, make_valid, map_lines, move_keeping_zm, offset_curve, out_zm, polygons_of,
+    remove_repeated,
 };
 use geo::line_measures::{Distance, Euclidean, Length};
 use geo::{
@@ -1575,14 +1576,13 @@ pub(crate) fn add_functions(add: &mut dyn FnMut(&str, &str, Func)) {
             let s = num(size)?;
             (s > 0.0).then_some(())?;
             let scale = 1.0 / s;
-            let snapped = g.geometry.map_coords(|c| Coord {
+            let (snapped, zm) = move_keeping_zm(&g, |c| Coord {
                 x: (c.x * scale).round() / scale,
                 y: (c.y * scale).round() / scale,
             });
-            let cleaned = map_lines(&snapped, &|pts: &[Coord<f64>], ring: bool| {
-                remove_repeated(pts, 0.0, ring)
-            });
-            out(make_valid(&cleaned)?, &g.crs)
+            // A vertex that making the result valid adds has no Z or M of its own: the result
+            // is then written without them rather than with invented ones.
+            out_zm(make_valid(&snapped)?, g.crs.clone(), zm)
         }),
     );
     add(
