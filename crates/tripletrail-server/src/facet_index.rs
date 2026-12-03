@@ -646,6 +646,7 @@ pub(crate) fn make(
     timeout: impl Fn() -> Option<Duration>,
     view: &View,
 ) -> Result<Index, HttpError> {
+    let _building = one_build(entry, &collection.id, &timeout)?;
     #[cfg(test)]
     {
         *MADE.lock().unwrap().entry(entry.id).or_default() += 1;
@@ -746,6 +747,7 @@ pub(crate) fn update(
     let tripletrail::store::Dataset::TripleTrail(store) = entry.engine.store() else {
         return Ok(None);
     };
+    let _building = one_build(entry, &collection.id, &timeout)?;
     if from.1 != now.1 || from.0 >= now.0 {
         return Ok(None);
     }
@@ -1561,6 +1563,72 @@ type Kept = (Arc<Index>, u64);
 #[derive(Default)]
 pub(crate) struct FacetIndexes {
     kept: Mutex<HashMap<Key, Kept>>,
+    /// Whether a build ([`make`], [`update`]) of the dataset runs, and the signal when it is
+    /// done (#771): one at a time.
+    building: (Mutex<bool>, std::sync::Condvar),
+    /// Builds running now, and the most that ever ran at once, for the tests.
+    #[cfg(test)]
+    pub(crate) builds: (
+        std::sync::atomic::AtomicUsize,
+        std::sync::atomic::AtomicUsize,
+    ),
+}
+
+/// The one build of a dataset's facet indexes that runs (#771), given back when dropped.
+struct Building<'a>(&'a FacetIndexes);
+
+impl Drop for Building<'_> {
+    fn drop(&mut self) {
+        // Before the slot is given back, so that the next build never counts this one.
+        #[cfg(test)]
+        self.0
+            .builds
+            .0
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        let (busy, signal) = &self.0.building;
+        *busy.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        signal.notify_one();
+    }
+}
+
+/// Waits until no other build of `entry`'s facet indexes runs, at most until `timeout` gives
+/// no more time, and makes the build the caller's (#771). Each build reads every feature of
+/// its collection, so 30 tiles over 31 collections on a cold server made 31 at once and
+/// took gigabytes; one after the other, they take what the largest takes. `503` when the
+/// time runs out first: the build is made by a later request or the background.
+fn one_build<'a>(
+    entry: &'a Entry,
+    collection: &str,
+    timeout: &impl Fn() -> Option<Duration>,
+) -> Result<Building<'a>, HttpError> {
+    let indexes = &entry.map.facets;
+    let (busy, signal) = &indexes.building;
+    let mut guard = busy.lock().unwrap_or_else(|e| e.into_inner());
+    while *guard {
+        let Some(left) = timeout() else {
+            return Err(HttpError(
+                503,
+                format!(
+                    "The facet index of {collection} waits for another of the dataset's: \
+                     ask again shortly"
+                ),
+            ));
+        };
+        // A short step, so that a deadline that `timeout` moves is seen.
+        let step = left.min(Duration::from_millis(200));
+        guard = signal
+            .wait_timeout(guard, step)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+    *guard = true;
+    #[cfg(test)]
+    {
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = indexes.builds.0.fetch_add(1, SeqCst) + 1;
+        indexes.builds.1.fetch_max(now, SeqCst);
+    }
+    Ok(Building(indexes))
 }
 
 impl FacetIndexes {
