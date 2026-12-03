@@ -302,6 +302,10 @@ fn main() -> ExitCode {
             {
                 *reason = geosparql::without_values(reason);
             }
+            // A blank node's label is new on each run: the reports keep to what stays.
+            if let Outcome::Failed(reason) = &mut outcome {
+                *reason = without_blank_labels(reason);
+            }
             if args.verbose {
                 println!("{} {}", label(&outcome), test.id);
                 if let Outcome::Failed(reason) = &outcome {
@@ -907,4 +911,37 @@ fn check_known(runs: &[Run], text: &str) -> bool {
         println!("no change against the known failures");
     }
     ok
+}
+
+/// `reason` with each generated blank node label (`_:` and 16 or more hex digits) as `_:b`,
+/// so that a failure reads the same on every run.
+fn without_blank_labels(reason: &str) -> String {
+    let mut out = String::with_capacity(reason.len());
+    let mut rest = reason;
+    while let Some(at) = rest.find("_:") {
+        out.push_str(&rest[..at + 2]);
+        rest = &rest[at + 2..];
+        let hex = rest
+            .find(|c: char| !c.is_ascii_hexdigit())
+            .unwrap_or(rest.len());
+        if hex >= 16 {
+            out.push('b');
+            rest = &rest[hex..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod blank_label_tests {
+    #[test]
+    fn generated_blank_labels_read_the_same() {
+        assert_eq!(
+            super::without_blank_labels(
+                "sh:datatype of <x> is _:8dbd504e978d1608e5468baf641986be, not _:b1 or _:"
+            ),
+            "sh:datatype of <x> is _:b, not _:b1 or _:"
+        );
+    }
 }
