@@ -801,6 +801,22 @@ impl Request {
             }
         }
         let function = function.ok_or_else(|| PgrError::Request("missing pgr:function".into()))?;
+        // A vertex parameter given only as a variable that nothing binds (#785).
+        let missing = |name: &str, alt: &[&str]| -> PgrError {
+            match outputs
+                .iter()
+                .find(|(n, _)| n == name || alt.contains(&n.as_str()))
+            {
+                Some((_, v)) => PgrError::Request(format!(
+                    "pgr:{name} ?{v} has no values: bind ?{v} in the pattern before the SERVICE \
+                     (up to {} distinct values), or inside the SERVICE with VALUES or with a \
+                     sub-select that projects ?{v}",
+                    crate::bound::MAX_VALUES,
+                    v = v.as_str()
+                )),
+                None => PgrError::Request(format!("missing pgr:{name}")),
+            }
+        };
         let edges = match (edges, network) {
             (Some(_), Some(_)) => {
                 return Err(PgrError::Request(
@@ -898,7 +914,7 @@ impl Request {
                 "pgr:via is only for pgr_dijkstraVia and pgr_trspVia".into(),
             ));
         } else if start_vids.is_empty() && !function.is_graph_analysis() {
-            return Err(PgrError::Request("missing pgr:start_vid".into()));
+            return Err(missing("start_vid", &["root_vid", "root_vertex"]));
         }
         if matches!(
             function,
@@ -916,7 +932,7 @@ impl Request {
             end_vids.clone_from(&start_vids);
         }
         if needs_ends && end_vids.is_empty() {
-            return Err(PgrError::Request("missing pgr:end_vid".into()));
+            return Err(missing("end_vid", &[]));
         }
         let k = match (function, k) {
             (PgrFunction::Ksp, None) => {

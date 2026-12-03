@@ -344,6 +344,89 @@ impl ServiceHandler for PathService {
         pattern: &GraphPattern,
         _base_iri: Option<&Iri<String>>,
     ) -> Result<QuerySolutionIter<'static>, PathError> {
+        // `path:source ?s` and `path:target ?t` with `?s`, `?t` bound by a `VALUES` block or a
+        // sub-select in the pattern (the engine's bind join puts the values of the pattern
+        // before the SERVICE there): one search from all of them, joined with their rows
+        // (#785).
+        let iris = [
+            "http://w3id.org/tripletrail/path#source",
+            "http://w3id.org/tripletrail/path#target",
+        ];
+        let parameters = tripletrail_pgr::bound::parameter_variables(pattern, &iris);
+        let (rest, bindings) = tripletrail_pgr::bound::take(pattern, &parameters);
+        if bindings.values.is_empty() && bindings.selects.is_empty() {
+            return self.answer(pattern);
+        }
+        let mut tables = bindings.values;
+        for select in &bindings.selects {
+            tables.push(self.select(select)?);
+        }
+        let table = tripletrail_pgr::bound::table(tables);
+        if table.rows.is_empty() {
+            // No values: no paths, and no search.
+            return Ok(QuerySolutionIter::new(
+                table.variables.into(),
+                std::iter::empty::<Result<QuerySolution, QueryEvaluationError>>(),
+            ));
+        }
+        let mut constants = Vec::new();
+        for (predicate, variable) in tripletrail_pgr::bound::parameter_triples(&rest, &iris) {
+            for value in table.values_of(&variable) {
+                constants.push(tripletrail_pgr::bound::triple(&predicate, value));
+            }
+        }
+        let answers = self.answer(&GraphPattern::Join {
+            left: Box::new(rest),
+            right: Box::new(GraphPattern::Bgp {
+                patterns: constants,
+            }),
+        })?;
+        let variables: Arc<[Variable]> = answers.variables().into();
+        let rows = answers
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| PathError::Input(Box::new(e)))?;
+        let (variables, rows) = tripletrail_pgr::bound::join(&variables, rows, &table);
+        Ok(QuerySolutionIter::new(
+            variables,
+            rows.into_iter().map(Ok::<_, QueryEvaluationError>),
+        ))
+    }
+}
+
+impl PathService {
+    /// A sub-select's rows.
+    fn select(&self, input: &GraphPattern) -> Result<tripletrail_pgr::bound::Table, PathError> {
+        let query = spargebra::Query::Select {
+            dataset: None,
+            pattern: input.clone(),
+            base_iri: None,
+        };
+        let QueryResults::Solutions(solutions) = self
+            .store
+            .execute_in(
+                {
+                    let mut prepared = self.sub_select_evaluator().for_query(query);
+                    if let Some(d) = &self.dataset {
+                        *prepared.dataset_mut() = d.clone();
+                    }
+                    prepared
+                },
+                self.rows.as_ref(),
+            )
+            .map_err(|e| PathError::Input(Box::new(e)))?
+        else {
+            return Err(bad("the sub-select must be a SELECT"));
+        };
+        let variables = solutions.variables().to_vec();
+        let mut rows = Vec::new();
+        for s in solutions {
+            let s = s.map_err(|e| PathError::Input(Box::new(e)))?;
+            rows.push(s.values().to_vec());
+        }
+        Ok(tripletrail_pgr::bound::Table { variables, rows })
+    }
+
+    fn answer(&self, pattern: &GraphPattern) -> Result<QuerySolutionIter<'static>, PathError> {
         let mut triples = Vec::new();
         let mut subselects = Vec::new();
         collect(pattern, &mut triples, &mut subselects, "path").map_err(PathError::Request)?;
@@ -362,6 +445,7 @@ impl ServiceHandler for PathService {
             max_paths: None,
         };
         let mut outputs: Vec<(Output, Variable)> = Vec::new();
+        let mut unbound: Vec<(String, Variable)> = Vec::new();
         for (name, value) in &params {
             let items = match value {
                 Value::One(t) => std::slice::from_ref(t),
@@ -390,6 +474,20 @@ impl ServiceHandler for PathService {
                         let term: Term = match t {
                             TermPattern::NamedNode(n) => n.clone().into(),
                             TermPattern::Literal(l) => l.clone().into(),
+                            // Bound to each path's start or end; its values came as constants
+                            // (#785), or there are none and the check below says so.
+                            TermPattern::Variable(v) => {
+                                let output = if name == "source" {
+                                    Output::Start
+                                } else {
+                                    Output::End
+                                };
+                                if !outputs.contains(&(output, v.clone())) {
+                                    outputs.push((output, v.clone()));
+                                }
+                                unbound.push((name.clone(), v.clone()));
+                                continue;
+                            }
                             _ => {
                                 return Err(bad(format!(
                                     "path:{name} takes IRIs or literals, not {t}"
@@ -475,6 +573,18 @@ impl ServiceHandler for PathService {
                     }
                     outputs.push((output, v.clone()));
                 }
+            }
+        }
+        for (name, v) in &unbound {
+            let given = if name == "source" { &sources } else { &targets };
+            if given.is_empty() {
+                return Err(bad(format!(
+                    "path:{name} ?{v} has no values: bind ?{v} in the pattern before the \
+                     SERVICE (up to {} distinct values), or inside the SERVICE with VALUES or \
+                     with a sub-select that projects ?{v}",
+                    tripletrail_pgr::bound::MAX_VALUES,
+                    v = v.as_str()
+                )));
             }
         }
         if sources.is_empty() && targets.is_empty() {

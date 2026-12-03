@@ -3,7 +3,7 @@ use crate::network::{
 };
 use crate::request::{EdgeSource, PgrFunction, Request};
 use crate::tables::{self, Row, View};
-use crate::{PGR, PGR_SERVICE, geometry, shapes, time, topology};
+use crate::{PGR, PGR_SERVICE, bound, geometry, shapes, time, topology};
 use geo::Coord;
 use oxigraph::model::{Literal, NamedNode, Term};
 use oxigraph::sparql::{
@@ -2057,6 +2057,74 @@ impl ServiceHandler for PgrService {
         pattern: &GraphPattern,
         _base_iri: Option<&Iri<String>>,
     ) -> Result<QuerySolutionIter<'static>, PgrError> {
+        let (variables, solutions) = self.answer_bound(pattern)?;
+        Ok(QuerySolutionIter::new(
+            variables,
+            solutions.into_iter().map(Ok::<_, QueryEvaluationError>),
+        ))
+    }
+}
+
+/// The vertex parameters that take a variable bound around the call (#785). Not `pgr:via`:
+/// its vertices are the route itself, in order, so a row of values has no via of its own.
+const BOUND_PARAMETERS: [&str; 4] = ["start_vid", "root_vid", "root_vertex", "end_vid"];
+
+impl PgrService {
+    /// The answers of the request in `pattern`, its vertex parameters given as variables bound
+    /// by a `VALUES` block or a sub-select in it (see [`bound`]) taken as their values: one
+    /// run for all of them, joined with the rows of values.
+    fn answer_bound(
+        &self,
+        pattern: &GraphPattern,
+    ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
+        let iris: Vec<String> = BOUND_PARAMETERS
+            .iter()
+            .map(|p| format!("{PGR}{p}"))
+            .collect();
+        let iris: Vec<&str> = iris.iter().map(String::as_str).collect();
+        let parameters = bound::parameter_variables(pattern, &iris);
+        let (rest, bindings) = bound::take(pattern, &parameters);
+        if bindings.values.is_empty() && bindings.selects.is_empty() {
+            return self.answer(pattern);
+        }
+        let mut tables = bindings.values;
+        for select in &bindings.selects {
+            let (variables, rows) = self.select(select)?;
+            tables.push(bound::Table { variables, rows });
+        }
+        let table = bound::table(tables);
+        if table.rows.is_empty() {
+            // No values: no routes, and no search.
+            return Ok((table.variables.into(), Vec::new()));
+        }
+        // A request complete without the values (its vertices given as constants, or a
+        // function that takes none): the variables are result columns, as they were before
+        // #785, and the values only keep the rows they join with.
+        if Request::parse(&rest).is_ok() {
+            let (variables, rows) = self.answer(&rest)?;
+            return Ok(bound::join(&variables, rows, &table));
+        }
+        // Each parameter variable's values as constants of the same parameter; the variable
+        // stays, as the result column that binds it to each row's vertex.
+        let mut constants = Vec::new();
+        for (predicate, variable) in bound::parameter_triples(&rest, &iris) {
+            for value in table.values_of(&variable) {
+                constants.push(bound::triple(&predicate, value));
+            }
+        }
+        let (variables, rows) = self.answer(&GraphPattern::Join {
+            left: Box::new(rest),
+            right: Box::new(GraphPattern::Bgp {
+                patterns: constants,
+            }),
+        })?;
+        Ok(bound::join(&variables, rows, &table))
+    }
+
+    fn answer(
+        &self,
+        pattern: &GraphPattern,
+    ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
         let request = Request::parse(pattern)?;
         let token = self.cancellation.clone();
         let cancelled = move || token.as_ref().is_some_and(CancellationToken::is_cancelled);
@@ -2069,11 +2137,7 @@ impl ServiceHandler for PgrService {
         if cancelled() {
             return Err(PgrError::Cancelled);
         }
-        let (variables, solutions) = ran?;
-        Ok(QuerySolutionIter::new(
-            variables,
-            solutions.into_iter().map(Ok::<_, QueryEvaluationError>),
-        ))
+        ran
     }
 }
 

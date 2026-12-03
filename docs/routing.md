@@ -41,6 +41,42 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
   in it, written as `[ ... ]` or made by a sequence path such as `ex:vendor/ex:country`, count by
   where they stand, not by name, so the same sub-select finds its graph again.
 
+### Vertices from the data
+
+`pgr:start_vid` (also `pgr:root_vid`, `pgr:root_vertex`) and `pgr:end_vid` take a variable whose
+values come from the data (#785), bound in one of three ways:
+
+- by the pattern before the `SERVICE` (`?s a ex:Station . SERVICE <…/pgr> { [] … pgr:start_vid
+  ?s … }`), also inside `OPTIONAL`: the engine evaluates that pattern first and hands its
+  distinct values of `?s` to the service, up to 10,000 of them;
+- by a `VALUES` block inside the `SERVICE` pattern;
+- by a sub-select inside the `SERVICE` pattern that projects the variable (`{ SELECT ?s WHERE {
+  ?s a ex:Station } }`), with no limit on the number of values.
+
+The search runs once for all the values, as with as many constants, so a one-to-one function
+such as `pgr_dijkstra` runs in its many-to-many form. Every answer row binds the variable to its
+own start (or end) vertex, and the answers are joined with the rows of values: the other values
+of those rows come along, and when both `pgr:start_vid` and `pgr:end_vid` are variables, each
+row is a pair, as in pgRouting's combinations form, not every start with every end. A variable
+that nothing binds, and no constant, answers 400 `pgr: pgr:start_vid ?s has no values: …` with
+the three ways to bind it. `pgr:via` keeps constants: its vertices, in order, are the route.
+
+```sparql
+SELECT ?station ?km WHERE {
+  ?station a ex:Station ; ex:region ex:Wallonia .
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ?station ; pgr:end_vid ex:LG ;
+       pgr:agg_cost ?km .
+    { SELECT ?id ?source ?target ?cost WHERE { ?id ex:from ?source ; ex:to ?target ; ex:length ?cost } }
+  }
+}
+```
+
+In an `sh:SPARQLRule`, `pgr:start_vid $this` routes from each focus node: the focus nodes,
+pre-bound by a `VALUES` block, are put inside the `SERVICE` pattern too, so a batch of focus
+nodes is one search. The network built from the edge sub-select is cached as before (its key does
+not depend on the vertices).
+
 ### Named networks
 
 Describe the edge query in the store and refer to it by IRI:
@@ -481,7 +517,8 @@ constraint (3.5 and 1.7 µs per edge on the TripleTrail store; 6.1 and 4.0 µs o
 SHACL-AF rules (`sh:rule`) derive values first: an `sh:TripleRule` makes `sh:subject
 sh:predicate sh:object` triples from node expressions (`sh:this`, constants, `[ sh:path ... ]`
 with `sh:nodes`, `[ sh:filterShape ... ]`, `sh:intersection`, `sh:union`), an `sh:SPARQLRule`
-runs a CONSTRUCT (`sh:construct`) with `$this` pre-bound. Rules run on their shape's focus
+runs a CONSTRUCT (`sh:construct`) with `$this` pre-bound (also inside a pgr or path `SERVICE`,
+for `pgr:start_vid $this`: see [vertices from the data](#vertices-from-the-data)). Rules run on their shape's focus
 nodes that conform to their `sh:condition` shapes, in `sh:order`, in passes until nothing new
 is inferred. When the `pgr:shapes` graph has rules, they run in memory before validation, so
 constraints (and compatibility rules) see the derived values; nothing is written to the
@@ -653,7 +690,7 @@ SELECT ?step ?from ?edge ?to WHERE {
 
 | Parameter | Meaning |
 |---|---|
-| `path:source`, `path:target` | Where paths start and end: IRIs or literals, given once or more (or as a list). Without a target every node reached is an end; without a source the search runs backwards from the targets. |
+| `path:source`, `path:target` | Where paths start and end: IRIs or literals, given once or more (or as a list). Without a target every node reached is an end; without a source the search runs backwards from the targets. A variable takes its values from the data as `pgr:start_vid` does ([vertices from the data](#vertices-from-the-data)), and binds each path's start (or end). |
 | `path:predicate` | The edges: predicates followed from subject to object (once or more, or a list). Or, instead, a sub-select whose first two variables are an edge's ends and an optional third its label. With neither, every triple from an IRI to an IRI, read from the indexes as the search reaches each node. |
 | `path:exceptPredicate` | Without `path:predicate` or a sub-select: predicates left out (once or more, or a list), such as `rdf:type`. |
 | `path:direction` | `"out"` (default), `"in"` (object to subject) or `"both"`. |

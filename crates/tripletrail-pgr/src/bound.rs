@@ -1,0 +1,330 @@
+//! Parameters given as variables bound around the call (#785): `pgr:start_vid ?s` where `?s`
+//! takes its values from a `VALUES` block or a sub-select inside the SERVICE pattern, or from
+//! the pattern before the SERVICE (the engine's bind join hands those over as a `VALUES`
+//! block). The service runs once for all the values, every answer row binds the variable to
+//! its own vertex, and the answers are joined with the rows of values: two variables bound
+//! together are taken as pairs, not as every combination. Shared by the pgr and path
+//! services.
+
+use oxigraph::model::Term;
+use oxigraph::sparql::{QuerySolution, Variable};
+use spargebra::algebra::GraphPattern;
+use spargebra::term::{GroundTerm, NamedNodePattern, TermPattern};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Most distinct values the engine hands over from the pattern before a SERVICE (its bind
+/// join's limit); more are taken with a sub-select inside the SERVICE.
+pub const MAX_VALUES: usize = 10_000;
+
+/// Rows of values over some variables (`None`: unbound).
+#[derive(Clone, Debug, Default)]
+pub struct Table {
+    pub variables: Vec<Variable>,
+    pub rows: Vec<Vec<Option<Term>>>,
+}
+
+impl Table {
+    /// The distinct values of `variable`, in the order they first come.
+    pub fn values_of(&self, variable: &Variable) -> Vec<Term> {
+        let Some(i) = self.variables.iter().position(|v| v == variable) else {
+            return Vec::new();
+        };
+        let mut seen = std::collections::HashSet::new();
+        self.rows
+            .iter()
+            .filter_map(|r| r[i].clone())
+            .filter(|t| seen.insert(t.clone()))
+            .collect()
+    }
+
+    /// The rows of both tables that agree on their common variables, merged.
+    fn join(self, other: Table) -> Table {
+        let mut variables = self.variables.clone();
+        for v in &other.variables {
+            if !variables.contains(v) {
+                variables.push(v.clone());
+            }
+        }
+        let place = |t: &Table, row: &[Option<Term>]| -> Vec<Option<Term>> {
+            let mut out = vec![None; variables.len()];
+            for (v, value) in t.variables.iter().zip(row) {
+                if let Some(i) = variables.iter().position(|w| w == v) {
+                    out[i].clone_from(value);
+                }
+            }
+            out
+        };
+        let mut rows = Vec::new();
+        for a in &self.rows {
+            let a = place(&self, a);
+            for b in &other.rows {
+                let b = place(&other, b);
+                if let Some(m) = merge(&a, &b) {
+                    rows.push(m);
+                }
+            }
+        }
+        Table { variables, rows }
+    }
+}
+
+/// `a` and `b` (over the same variables) merged, when they agree where both are bound.
+fn merge(a: &[Option<Term>], b: &[Option<Term>]) -> Option<Vec<Option<Term>>> {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| match (x, y) {
+            (Some(x), Some(y)) if x != y => Err(()),
+            (Some(x), _) => Ok(Some(x.clone())),
+            (None, y) => Ok(y.clone()),
+        })
+        .collect::<Result<_, ()>>()
+        .ok()
+}
+
+/// What binds the parameter variables, taken out of a SERVICE pattern.
+#[derive(Debug, Default)]
+pub struct Bindings {
+    /// `VALUES` blocks, as tables.
+    pub values: Vec<Table>,
+    /// Sub-selects that project a parameter variable, to be evaluated by the service.
+    pub selects: Vec<GraphPattern>,
+}
+
+/// The variables given as objects of `predicates` (full IRIs) in the triples of `pattern`
+/// (not inside its sub-selects).
+pub fn parameter_variables(pattern: &GraphPattern, predicates: &[&str]) -> Vec<Variable> {
+    let mut out = Vec::new();
+    walk(pattern, &mut |p| {
+        if let GraphPattern::Bgp { patterns } = p {
+            for t in patterns {
+                if let (NamedNodePattern::NamedNode(n), TermPattern::Variable(v)) =
+                    (&t.predicate, &t.object)
+                    && predicates.contains(&n.as_str())
+                    && !out.contains(v)
+                {
+                    out.push(v.clone());
+                }
+            }
+        }
+    });
+    out
+}
+
+/// The `(predicate, variable)` triples of `pattern` whose predicate is one of `predicates`.
+pub fn parameter_triples(
+    pattern: &GraphPattern,
+    predicates: &[&str],
+) -> Vec<(oxigraph::model::NamedNode, Variable)> {
+    let mut out = Vec::new();
+    walk(pattern, &mut |p| {
+        if let GraphPattern::Bgp { patterns } = p {
+            for t in patterns {
+                if let (NamedNodePattern::NamedNode(n), TermPattern::Variable(v)) =
+                    (&t.predicate, &t.object)
+                    && predicates.contains(&n.as_str())
+                {
+                    out.push((n.clone(), v.clone()));
+                }
+            }
+        }
+    });
+    out
+}
+
+/// `[] predicate value`, as the services read their parameters (a fresh subject).
+pub fn triple(
+    predicate: &oxigraph::model::NamedNode,
+    value: Term,
+) -> spargebra::term::TriplePattern {
+    let object = match value {
+        Term::NamedNode(n) => TermPattern::NamedNode(n),
+        Term::Literal(l) => TermPattern::Literal(l),
+        Term::BlankNode(b) => TermPattern::BlankNode(b),
+        #[allow(unreachable_patterns, reason = "with RDF 1.2, a term may be a triple")]
+        _ => TermPattern::Variable(Variable::new_unchecked("unsupported")),
+    };
+    spargebra::term::TriplePattern {
+        subject: TermPattern::BlankNode(spargebra::term::BlankNode::default()),
+        predicate: NamedNodePattern::NamedNode(predicate.clone()),
+        object,
+    }
+}
+
+/// Whether `pattern` gives one of `predicates` a constant (not a variable) in its triples.
+pub fn has_constant(pattern: &GraphPattern, predicates: &[&str]) -> bool {
+    let mut found = false;
+    walk(pattern, &mut |p| {
+        if let GraphPattern::Bgp { patterns } = p {
+            found |= patterns.iter().any(|t| {
+                matches!(&t.predicate, NamedNodePattern::NamedNode(n) if predicates.contains(&n.as_str()))
+                    && !matches!(t.object, TermPattern::Variable(_))
+            });
+        }
+    });
+    found
+}
+
+fn walk(pattern: &GraphPattern, f: &mut impl FnMut(&GraphPattern)) {
+    f(pattern);
+    if let GraphPattern::Join { left, right } = pattern {
+        walk(left, f);
+        walk(right, f);
+    }
+}
+
+/// `pattern` without the `VALUES` blocks and sub-selects that bind any of `parameters`, and
+/// those. Only the parts joined at the top of the pattern are looked at, as the services read
+/// them.
+pub fn take(pattern: &GraphPattern, parameters: &[Variable]) -> (GraphPattern, Bindings) {
+    let mut bindings = Bindings::default();
+    let rest = strip(pattern, parameters, &mut bindings).unwrap_or_else(|| GraphPattern::Bgp {
+        patterns: Vec::new(),
+    });
+    (rest, bindings)
+}
+
+fn strip(
+    pattern: &GraphPattern,
+    parameters: &[Variable],
+    bindings: &mut Bindings,
+) -> Option<GraphPattern> {
+    match pattern {
+        GraphPattern::Join { left, right } => {
+            match (
+                strip(left, parameters, bindings),
+                strip(right, parameters, bindings),
+            ) {
+                (Some(l), Some(r)) => Some(GraphPattern::Join {
+                    left: Box::new(l),
+                    right: Box::new(r),
+                }),
+                (l, r) => l.or(r),
+            }
+        }
+        GraphPattern::Values {
+            variables,
+            bindings: rows,
+        } if variables.iter().any(|v| parameters.contains(v)) => {
+            bindings.values.push(Table {
+                variables: variables.clone(),
+                rows: rows
+                    .iter()
+                    .map(|r| r.iter().map(|t| t.as_ref().and_then(ground)).collect())
+                    .collect(),
+            });
+            None
+        }
+        GraphPattern::Project { variables, .. }
+            if variables.iter().any(|v| parameters.contains(v)) =>
+        {
+            bindings.selects.push(pattern.clone());
+            None
+        }
+        GraphPattern::Distinct { inner }
+        | GraphPattern::Reduced { inner }
+        | GraphPattern::Slice { inner, .. }
+        | GraphPattern::OrderBy { inner, .. }
+            if projects_any(inner, parameters) =>
+        {
+            bindings.selects.push(pattern.clone());
+            None
+        }
+        other => Some(other.clone()),
+    }
+}
+
+fn projects_any(pattern: &GraphPattern, parameters: &[Variable]) -> bool {
+    match pattern {
+        GraphPattern::Project { variables, .. } => variables.iter().any(|v| parameters.contains(v)),
+        GraphPattern::Distinct { inner }
+        | GraphPattern::Reduced { inner }
+        | GraphPattern::Slice { inner, .. }
+        | GraphPattern::OrderBy { inner, .. } => projects_any(inner, parameters),
+        _ => false,
+    }
+}
+
+fn ground(t: &GroundTerm) -> Option<Term> {
+    match t {
+        GroundTerm::NamedNode(n) => Some(n.clone().into()),
+        GroundTerm::Literal(l) => Some(l.clone().into()),
+        #[allow(unreachable_patterns, reason = "with RDF 1.2, GroundTerm has triples")]
+        _ => None,
+    }
+}
+
+/// One table from the `VALUES` blocks and the evaluated sub-selects (joined, as SPARQL joins
+/// the parts of a pattern), with only the variables they bind.
+pub fn table(tables: Vec<Table>) -> Table {
+    tables.into_iter().reduce(Table::join).unwrap_or_default()
+}
+
+/// The answers of a service (`variables` and `rows`) joined with `table` on their common
+/// variables: the answers bind the parameter variables to their own vertex, and only those
+/// whose vertices come together in a row of values are kept, with that row's other values.
+pub fn join(
+    variables: &Arc<[Variable]>,
+    rows: Vec<QuerySolution>,
+    table: &Table,
+) -> (Arc<[Variable]>, Vec<QuerySolution>) {
+    let mut all: Vec<Variable> = variables.to_vec();
+    for v in &table.variables {
+        if !all.contains(v) {
+            all.push(v.clone());
+        }
+    }
+    let all: Arc<[Variable]> = all.into();
+    // The rows of values by their values of the variables the answers bind too; rows with
+    // one of those unbound join with every answer.
+    let common: Vec<(usize, usize)> = table
+        .variables
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| variables.iter().position(|w| w == v).map(|j| (i, j)))
+        .collect();
+    let mut by_key: HashMap<Vec<&Term>, Vec<usize>> = HashMap::new();
+    let mut loose = Vec::new();
+    for (n, row) in table.rows.iter().enumerate() {
+        match common
+            .iter()
+            .map(|&(i, _)| row[i].as_ref())
+            .collect::<Option<Vec<_>>>()
+        {
+            Some(key) => by_key.entry(key).or_default().push(n),
+            None => loose.push(n),
+        }
+    }
+    let mut out = Vec::new();
+    for answer in rows {
+        let values = answer.values();
+        let key: Option<Vec<&Term>> = common.iter().map(|&(_, j)| values[j].as_ref()).collect();
+        let matched = key.as_ref().and_then(|k| by_key.get(k));
+        let candidates = matched
+            .into_iter()
+            .flatten()
+            .chain(&loose)
+            .copied()
+            .collect::<Vec<_>>();
+        // An answer that leaves a common variable unbound joins with every row.
+        let candidates = if key.is_none() {
+            (0..table.rows.len()).collect()
+        } else {
+            candidates
+        };
+        let mut base: Vec<Option<Term>> = values.to_vec();
+        base.resize(all.len(), None);
+        for n in candidates {
+            let mut wide = vec![None; all.len()];
+            for (v, value) in table.variables.iter().zip(&table.rows[n]) {
+                if let Some(i) = all.iter().position(|w| w == v) {
+                    wide[i].clone_from(value);
+                }
+            }
+            if let Some(m) = merge(&base, &wide) {
+                out.push(QuerySolution::from((Arc::clone(&all), m)));
+            }
+        }
+    }
+    (all, out)
+}
