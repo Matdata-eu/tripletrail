@@ -3258,7 +3258,8 @@ The Workbench never writes to a dataset. CodeMirror 6 and Tabulator 6.3.1 (both 
 `crates/tripletrail-server/ui/vendor/codemirror/src/build.sh` rebuilds the CodeMirror bundle from its
 pinned versions.
 
-A short tour opens on the first visit and again from the **?** button; **About** has credits,
+A short tour opens on the first visit to the Datasets page, not over a page a link opened (Import,
+Records, Explore, Query) nor over a dataset's dialog, and again from the **?** button; **About** has credits,
 feedback links and **What's new**, the release notes from `crates/tripletrail-server/ui/whats-new.json`
 (add an entry with every release: a test checks that the newest one is the crate's version). A
 returning browser gets a dot on About when a release it has not seen is out.
