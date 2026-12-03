@@ -9,6 +9,12 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- `tripletrail load` reads N-Triples and N-Quads from a pipe as fast as from a file (#775): a
+  pipe gives at most 64 KB a read, and each such read cost about 2 ms, so a load from
+  `zcat … |` or a named pipe took 4.5 times as long. The loader now reads into a block it zeroed
+  once, and parses each block while it reads the next. 25M triples: 17.2 s from a named pipe,
+  16.4 s from the file. The `read/input` load step overlaps `read/parse` now.
+
 - Large SELECT answers are written faster (#722): a `LIMIT` (and `OFFSET`) without an `ORDER BY`
   over one triple pattern, the shape of an export read page by page, is answered from the ids,
   and answers on ids are written in parallel batches. 500,000 rows of `?s ?p ?o` take 2.3 times
