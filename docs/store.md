@@ -536,6 +536,25 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   key: the terms no quad uses any more, their key bytes and their saved geometries' bytes
   (`tripletrail disk-usage`'s last line, `deadTerms` in its JSON, #758). The dictionary only
   grows: a delete leaves the terms of the quads it removes.
+- **Compaction.** `Store::compact(dir)` (`tripletrail store compact`, #759, decision record 0013)
+  rewrites a closed store with only the terms its quads still use. Each live term gets as its new
+  ordinal its **rank**: the number of live terms up to and including it. The rank is read from a
+  bit per term and a count every 512 terms, so no map of every term is built. The keys keep
+  their order and are copied, skipping the dead ones, as one dictionary piece with its index. The
+  saved geometries are read by their old ordinals and copied. The quads are renumbered and every
+  permutation is sorted again by the bulk load's sorter, under the memory limit, because an
+  id's kind is in its low bits and a smaller payload can change the order of two ids. The result
+  is the next checkpoint, in the current format, written next to the current one; `CURRENT`
+  names it only once it is complete, so a crash leaves the store as it was, and the unfinished
+  checkpoint is removed at the next open. The log is folded in, as by any checkpoint.
+  **Term ids change** across a compaction: nothing outside a checkpoint holds them, and the
+  saved spatial index, keyed to its checkpoint, is built again for the new one. The namespaces
+  of compact IRI keys are kept as they are. A store without dead terms is left as it is. After
+  the churn of `examples/dict_churn.rs` (1M triples, 10 rounds each replacing a tenth, a third of
+  the terms dead), `dict*.bin` falls from 124.5 MB to 71.2 MB and `geoms*.bin` from 20.0 MB to
+  10.0 MB, as in a fresh load of the same quads (71.2 MB and 10.0 MB); the segments are 18 %
+  larger than a fresh load's (22.0 MB against 18.7 MB), as the order of the ordinals differs.
+  The compaction took 0.7 s (release build).
 - **Upgrades in place.** A dataset written by a release opens with every later release as it
   is. Its checkpoints carry its files over: a checkpoint links the dictionary pieces and
   segments it did not change, and adds the new terms of a write as a new dictionary piece
