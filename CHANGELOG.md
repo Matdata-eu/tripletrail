@@ -9,12 +9,26 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- Under row rules, a scan of a triple pattern the caller's filter hides nothing of reads its
+  quads without testing each against the filter (enterprise #144): known from the filter (a
+  hidden property while another is read) or, for a pattern of 1,024 to 262,144 quads, from its
+  count through the filter, made once per store version. labels-text on the access-cost
+  micro-benchmark under one `sg:visibleIf` rule on offers: 1.16 times the open build's time
+  instead of 1.56 (local, interleaved). See [row-level policies](docs/enterprise.md#row-level-policies).
+
 - A count of one triple pattern under row rules keeps its shortcut (enterprise #140): it is
   read from the store's counts when the caller's row filter cannot hide any of its quads, and
   otherwise counted once per store version and filter, then kept. `SELECT (COUNT(*) AS ?n)
   WHERE { ?o a ex:Offer }` over 200,000 offers: 0.06 ms with half of them hidden and 0.04 ms
   with a hidden property, instead of 4.9 and 4.2 ms (0.03 ms without rules). See [row-level
   policies](docs/enterprise.md#row-level-policies).
+
+- An "own records" row rule (`sh:hasValue sg:requestingAgent`) takes memory per agent for that
+  agent's own resources only (enterprise#139): each agent's filter kept a mask as wide as the
+  shared set of hidden targets. Now it keeps a bit per 64 targets and the words that hold its
+  own resources. With 200,000 offers and 1,000 agents, the filters take 32 MB instead of
+  1.23 GB (32 kB per agent instead of 1.23 MB), the server's memory after every agent's first
+  query is 500 MB instead of 785 MB, and queries are as fast.
 
 - `tripletrail load` reads N-Triples and N-Quads from a pipe as fast as from a file (#775): a
   pipe gives at most 64 KB a read, and each such read cost about 2 ms, so a load from
@@ -37,6 +51,7 @@ versions may change the store format and the API; the release notes say how to u
 
 - The server compacts the dictionary of a read-write dataset on disk by itself (#760, part 2): at an idle moment it counts the terms no quad uses any more, and once a quarter of them are dead and they take 64 MB or more, it compacts the dataset online as `POST /$/compact/{ds}` does, one dataset at a time, and not when the disk lacks room. `--auto-compact false` turns it off; `--auto-compact-share`, `--auto-compact-bytes` and `--auto-compact-window` (for example `01:00-05:00`, in local time) change when it runs. `/$/stats/{name}` shows the last count (`deadTerms`) and the compactions, and `/$/metrics` has `tripletrail_compactions_total` and the rest. See [the server](docs/server.md#operations).
 
+- Routing and path parameters take vertices from the data (#785): `pgr:start_vid`, `pgr:end_vid` (and `pgr:root_vid`), `path:source` and `path:target` take a variable bound by the pattern before the `SERVICE`, also in the `WHERE` of an `INSERT`/`DELETE` (up to 10,000 distinct rows of the variables the two share, handed over by the engine), by a `VALUES` block inside it, or by a sub-select inside it that projects the variable. The search runs once for all the values; every answer row binds the variable to its own vertex and joins back to the row it came from, and two variables are taken as pairs, not every combination: each start is searched with only its own ends. In an `sh:SPARQLRule`, `pgr:start_vid $this` routes from each focus node. A variable that nothing binds answers an error that says how to bind it. See [vertices from the data](docs/routing.md#vertices-from-the-data).
 - Chaos tests of automatic failover (#782, the fifth part of #14), in a CI job of their own (`chaos`): three `tripletrail serve` processes against etcd, with a TCP proxy in the test that cuts members off. A kill -9 of the leader (writes resume within 10 s, and no write answered `200` is lost), a leader cut off from the others and from etcd, or from etcd alone (it stops taking writes before another member starts), and a follower whose disk is full (the leader goes on, and the follower catches up once there is room). They run with `TRIPLETRAIL_TEST_ETCD` (and `TRIPLETRAIL_TEST_SMALL_DIR` for the full disk); see [CONTRIBUTING.md](CONTRIBUTING.md).
 - `POST /$/compact/{ds}` now also compacts the dictionary of a dataset on disk while it serves (#760, part 1): the terms no quad uses any more are dropped, as `tripletrail store compact` drops them offline. The compacted data is built from a snapshot without holding up reads or writes, caught up with the writes made meanwhile, and swapped in as the next checkpoint. At that cutover, writes wait, and queries to the dataset wait for at most 250 ms while the last running ones end plus the time the switch takes; a slow query is waited for (10 s at most, then the compaction gives up) without holding other queries back. Health probes, metrics and the web UI never wait. The spatial index, routing graphs and cached results are built again, so the first queries that use them afterwards are slower. The task's message says what it did. `Engine::compact` and `Store::compact_online` do the same for library users. See [the store](docs/store.md).
 
@@ -62,6 +77,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Changed
 
+- A SPARQL syntax error says what is wrong instead of listing the parser's character classes (#465), on `/query`, `/update`, the Query page and `tripletrail query` / `update`: `error at 1:22: unknown prefix foo: in foo:bar; declare it with PREFIX foo: <…>`, `the triple pattern ?x ?p needs an object after ?p`, `unknown keyword SELEC; a query starts with SELECT, CONSTRUCT, ASK or DESCRIBE`, `string not closed: add its closing "`, an IRI or `{` not closed, and a query sent as an update or the other way round. Otherwise it names the token the parser stopped at and the keywords it expected there, at that token's position: a keyword that does not match was reported where its length ended, so `ORDER ?x` pointed past `?x`.
 - A slow spatial join on term ids also logs when its first side was read, and which side it was reading when its timeout cut it off (`cut off while reading side ?w2`), so a timeout before both sides are read says where its time went (#340).
 - A `UNION` joined with a small `VALUES` block (at most 64 rows), such as the geometry ways of a page of features, is looked up from the block's rows instead of found over the whole store first (#746). The id rewrite leaves a part a small `VALUES` binds to the planner, and the id executor looks a union's branches and a filter's rows up from the rows joined before them, also on the right of `OPTIONAL` and `MINUS`. On 516,000 geometries, `VALUES ?f { 10 features }` joined with a way by `netReference` `UNION` a way by `hasGeometry` with `FILTER NOT EXISTS` takes 0.06 ms instead of 42.7 ms (release build). Same answers. `COUNT(*)` over a part with a `FILTER (NOT) EXISTS` joined with such a block starts from the block too (#770): 25 ms → 0.06 ms; other parts, such as a `UNION` of basic graph patterns, are still counted from the store's indexes.
 - A routing function refuses an edge row whose bound `?cost` or `?reverse_cost` is not a number (#741), as pgRouting refuses a cost column that is not numeric: the query answers 400 `pgr: ?cost of edge <iri> is not a number ("…")` for the first such row. Such rows used to be skipped silently, so a cost taken from the wrong property (a label, say) answered an empty route, which looked like "no route". Unbound costs are still skipped, and literals of every XSD numeric type, and strings that read as numbers, are costs as before. See [docs/routing.md](docs/routing.md).
@@ -91,6 +107,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Fixed
 
+- A follower that cannot read from its leader no longer logs the same error every second (#842). In a failover cluster it retries every second, so an outage of the leader flooded the log. Now a failure is logged when its error differs from the last one logged, or 30 s after that one, with the number of failures left out in between (`(29 more failures since the last one logged)`), and `reading again after N failures` is logged once when the follower reads again. The status (`/$/replication/{name}`) still shows every failure's error.
 - A replica of a `--failover` cluster (or any replica given several URLs in `--follow`) waits at most 1 s between tries to reach a leader, rather than up to 30 s (#782). After a kill -9 of the leader, a replica that had backed off to 8 s held the new leader's first writes up for as long, since a write waits for a replica to hold it.
 - A dataset's dialog in the web UI no longer logs a failed request (409 for `GET /$/limits`) on a server without `--limits` (#805). `GET /$/limits/{name}` now says whether there is a limits file to write to (`editable`), and the dialog reads that instead. See [the limits API](docs/server.md).
 - The web UI's Import page no longer shows the word `null` under the file's card when the server runs without `--schema-tools`, nor after **Add to the graph** when no file is left to import (#801).
