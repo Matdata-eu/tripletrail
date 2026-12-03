@@ -226,7 +226,7 @@ network built from one. That contract is unchanged in the target state.
 | XPath and Jena function libraries (`fn:`, `math:`, `afn:`), so Jena and Fuseki queries run unchanged | ✅ | See D.1. |
 
 A function or a triple pattern's predicate in the `tt:` or `st:` namespace that TripleTrail
-does not define is refused with a `400` before the query runs, naming the nearest name it
+does not define is refused with a `400` before the query (or the `WHERE` of an update) runs, naming the nearest name it
 defines, one that differs in case only or by two edits at most (#723): `tt:serach` gives
 "did you mean tt:search?", `tt:cosin` "did you mean tt:cosine?". A predicate in those
 namespaces that the data itself uses is left alone, and so is a user-defined function.

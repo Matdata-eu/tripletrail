@@ -78,3 +78,21 @@ fn a_tt_predicate_of_the_data_still_matches() {
     assert_eq!(rows(&e, r#"SELECT * WHERE { ?s tt:note ?n }"#), 1);
     assert_eq!(rows(&e, r#"SELECT * WHERE { ?s tt:note+ ?n }"#), 1);
 }
+
+#[test]
+fn an_update_with_a_misspelt_property_function_is_refused() {
+    let e = engine();
+    let update = format!(
+        "{PREFIXES}INSERT {{ ?s rdfs:comment \"found\" }} WHERE {{ ?s tt:serach \"abc\" }}"
+    );
+    match e.update(&update) {
+        Err(Error::Request(m)) => assert!(m.contains("did you mean tt:search?"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    // Writing a tt: predicate as data is left alone, and the right name works.
+    e.update(&format!(
+        "{PREFIXES}INSERT {{ ?s tt:remark \"x\" }} WHERE {{ ?s tt:search \"abc\" }}"
+    ))
+    .unwrap();
+    assert_eq!(rows(&e, r#"SELECT * WHERE { ?s tt:remark ?r }"#), 1);
+}

@@ -76,16 +76,25 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// The defined name nearest to the local name `local` in namespace `ns`: one that differs in
-/// case only, or by two edits at most.
-fn nearest(ns: &str, local: &str) -> Option<String> {
-    known()
-        .iter()
-        .filter_map(|n| n.strip_prefix(ns))
-        .map(|candidate| (distance(local, candidate), candidate))
+/// Of `candidates`, the one nearest to `name`: one that differs in case only, or by two edits
+/// (insertions, deletions, substitutions) at most; the fewest edits win, then the first in
+/// order. None when none is that near. For "did you mean" hints (#723, #724).
+pub fn nearest_name<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    candidates
+        .into_iter()
+        .map(|candidate| (distance(name, candidate), candidate))
         .filter(|(d, _)| *d <= 2)
         .min()
-        .map(|(_, c)| c.to_owned())
+        .map(|(_, c)| c)
+}
+
+/// The defined name nearest to the local name `local` in namespace `ns` (see
+/// [`nearest_name`]).
+fn nearest(ns: &str, local: &str) -> Option<String> {
+    nearest_name(local, known().iter().filter_map(|n| n.strip_prefix(ns))).map(str::to_owned)
 }
 
 /// The message for the undefined `iri`, used as `what` (a function, a property function).
@@ -119,6 +128,30 @@ pub(crate) fn check(
         | Query::Describe { pattern, .. }
         | Query::Construct { pattern, .. } => pattern,
     };
+    check_pattern(pattern, defined, in_data)
+}
+
+/// [`check`] for the `WHERE` patterns of an update's operations: a misspelt property function
+/// there matched nothing, so the update wrote nothing, silently. Its templates are the data it
+/// writes, and are left alone.
+pub(crate) fn check_update(
+    update: &spargebra::Update,
+    defined: &dyn Fn(&str) -> bool,
+    in_data: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
+    for operation in &update.operations {
+        if let spargebra::GraphUpdateOperation::DeleteInsert { pattern, .. } = operation {
+            check_pattern(pattern, defined, in_data)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_pattern(
+    pattern: &GraphPattern,
+    defined: &dyn Fn(&str) -> bool,
+    in_data: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
     let mut found = None;
     walk(pattern, &mut |iri, predicate| {
         if found.is_some() || defined(iri) {
@@ -250,5 +283,9 @@ mod tests {
         assert_eq!(nearest(tt, "SEARCH").as_deref(), Some("search"));
         assert_eq!(nearest(tt, "somethingelse"), None);
         assert!(message(&format!("{tt}search"), "property function").is_none());
+        let names = ["name", "label", "comment"];
+        assert_eq!(nearest_name("nmae", names), Some("name"));
+        assert_eq!(nearest_name("LABEL", names), Some("label"));
+        assert_eq!(nearest_name("description", names), None);
     }
 }
