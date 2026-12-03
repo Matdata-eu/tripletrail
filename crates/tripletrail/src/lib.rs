@@ -3964,7 +3964,7 @@ impl Engine {
             ));
         };
         let ((), applied) = store
-            .transaction_with_changes(|t| {
+            .transaction_from_leader(|t| {
                 for (insert, quad) in changes {
                     if *insert {
                         t.insert(quad.as_ref());

@@ -431,6 +431,8 @@ struct Inner {
     shipping: Option<persist::Shipping>,
     /// Opened with [`Store::open_read_only`]: every write fails.
     read_only: bool,
+    /// Set by [`Store::refuse_own_writes`]: only [`Store::transaction_from_leader`] writes.
+    own_writes_refused: std::sync::atomic::AtomicBool,
     /// The checkpoint files are memory-mapped rather than read.
     mapped: bool,
     /// Bumped by every change of the quads (see [`Store::generation`]).
@@ -646,6 +648,7 @@ impl Store {
             merge_threads: Default::default(),
             last_write: Default::default(),
             writing: Default::default(),
+            own_writes_refused: Default::default(),
             idle_watch: Default::default(),
             write_counts: Default::default(),
             checkpoint_hooks: Default::default(),
@@ -912,13 +915,43 @@ impl Store {
         dict.mapped_size() + self.inner.d().quads.read_unpoisoned().mapped_size()
     }
 
-    /// The writer lock, or [`StoreError::ReadOnly`].
+    /// The writer lock, or [`StoreError::ReadOnly`] (also while the store refuses writes of
+    /// its own, [`Store::refuse_own_writes`]).
     fn lock_writer(&self) -> Result<std::sync::MutexGuard<'_, Option<persist::Disk>>, StoreError> {
+        self.lock_writer_as(false)
+    }
+
+    /// [`Store::lock_writer`]; `from_leader` for a follower applying its leader's log.
+    fn lock_writer_as(
+        &self,
+        from_leader: bool,
+    ) -> Result<std::sync::MutexGuard<'_, Option<persist::Disk>>, StoreError> {
         if self.inner.read_only {
             return Err(StoreError::ReadOnly);
         }
         self.inner.verification.damaged()?;
-        Ok(self.inner.writer.lock_unpoisoned())
+        let writer = self.inner.writer.lock_unpoisoned();
+        // Checked under the lock: a write that took it before the store began refusing has
+        // committed by the time `refuse_own_writes` returns.
+        if !from_leader
+            && self
+                .inner
+                .own_writes_refused
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(StoreError::ReadOnly);
+        }
+        Ok(writer)
+    }
+
+    /// Refuses (`true`) every write but [`Store::transaction_from_leader`], or takes writes
+    /// again (`false`): for a leader that becomes a follower (#781). Returns once a write that
+    /// was running has committed, so that the write-ahead log does not move after it.
+    pub fn refuse_own_writes(&self, refuse: bool) {
+        let _writer = self.inner.writer.lock_unpoisoned();
+        self.inner
+            .own_writes_refused
+            .store(refuse, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Applies logged transactions read at open.
@@ -1256,9 +1289,26 @@ impl Store {
         &self,
         f: impl FnOnce(&mut Transaction<'_>) -> Result<T, E>,
     ) -> Result<(T, Changes), E> {
+        self.transaction_as(false, f)
+    }
+
+    /// [`Store::transaction_with_changes`] for a follower applying its leader's log: it writes
+    /// also while the store refuses writes of its own ([`Store::refuse_own_writes`]).
+    pub fn transaction_from_leader<T, E: From<StoreError>>(
+        &self,
+        f: impl FnOnce(&mut Transaction<'_>) -> Result<T, E>,
+    ) -> Result<(T, Changes), E> {
+        self.transaction_as(true, f)
+    }
+
+    fn transaction_as<T, E: From<StoreError>>(
+        &self,
+        from_leader: bool,
+        f: impl FnOnce(&mut Transaction<'_>) -> Result<T, E>,
+    ) -> Result<(T, Changes), E> {
         let start = std::time::Instant::now();
         let _writing = Writing::new(&self.inner.writing);
-        let mut writer = self.lock_writer()?;
+        let mut writer = self.lock_writer_as(from_leader)?;
         let locked = start.elapsed();
         let mut txn = Transaction::new(self);
         let result = f(&mut txn)?;
