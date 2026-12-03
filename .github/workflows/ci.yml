@@ -44,7 +44,7 @@ env:
   # purpose, with the regenerated page and known failures.
   RDF_TESTS_COMMIT: 202a74eb81f47bcad13bbafdd37eba69c361c1c2
   # The w3c/data-shapes commit for the SHACL suites, bumped the same way.
-  DATA_SHAPES_COMMIT: 37aca10843ae370ddb7db515957ae3873e7f560a
+  DATA_SHAPES_COMMIT: 0d4b2d0bb12fffa152a47f3a052dbef683768038
   # The OpenLinkSoftware/GeoSPARQLBenchmark commit for the GeoSPARQL benchmark (GPL test data:
   # fetched, never copied into the repository), bumped the same way.
   GEOSPARQL_BENCHMARK_COMMIT: 879e0746e74c1327f74e57366104bcf1a6d63fb1
