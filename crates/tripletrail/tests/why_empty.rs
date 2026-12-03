@@ -153,3 +153,64 @@ fn a_having_condition_names_its_aggregate() {
         "{message}"
     );
 }
+
+#[test]
+fn a_pattern_with_a_variable_predicate_is_the_cause_not_the_join() {
+    let (kind, message, _, _) = hint(
+        &engine(),
+        "SELECT ?s { ?s a ex:Station . ?s ?p \"nothing\" }",
+    );
+    assert_eq!(kind, "object-not-found");
+    assert!(message.contains("\"nothing\""), "{message}");
+}
+
+/// A probe that only adds detail and fails (a timeout on a large dataset) leaves the detail
+/// out; the finding stays.
+#[test]
+fn a_failing_detail_probe_keeps_the_finding() {
+    let engine = engine();
+    let explain_failing = |query: &str, fails: &dyn Fn(&str) -> bool| {
+        let mut run = |text: &str| -> Result<Vec<Vec<Option<_>>>, String> {
+            if fails(text) {
+                return Err("timed out".to_owned());
+            }
+            let QueryResults::Solutions(rows) = engine.query(text).map_err(|e| e.to_string())?
+            else {
+                return Err("not a SELECT".to_owned());
+            };
+            rows.map(|r| r.map(|r| r.values().to_vec()).map_err(|e| e.to_string()))
+                .collect()
+        };
+        explain(&format!("{PREFIXES}{query}"), None, &mut run)
+            .unwrap()
+            .hints
+    };
+    // The predicates probe for the nearest name.
+    let hints = explain_failing("SELECT ?s { ?s ex:maxspeed ?v }", &|t| t.contains("?q"));
+    assert_eq!(hints.len(), 1);
+    assert_eq!(
+        (hints[0].kind, &hints[0].suggestion),
+        ("predicate-unknown", &None)
+    );
+    // The literal's text scan: on to the next rule.
+    let hints = explain_failing("SELECT ?s { ?s ex:maxSpeed \"160\" }", &|t| {
+        t.contains("STR(")
+    });
+    assert_eq!(hints.len(), 1);
+    assert_eq!(hints[0].kind, "object-not-found");
+    // The examples.
+    let hints = explain_failing("SELECT ?s { ?s ex:code \"XYZ\" }", &|t| {
+        t.contains("SELECT DISTINCT ?o") && !t.contains("STR(")
+    });
+    assert_eq!(hints.len(), 1);
+    assert_eq!(
+        (hints[0].kind, hints[0].examples.len()),
+        ("object-not-found", 0)
+    );
+}
+
+#[test]
+fn a_relative_iri_needs_a_base_as_the_query_does() {
+    let mut run = |_: &str| -> Result<Vec<Vec<Option<_>>>, String> { Ok(Vec::new()) };
+    assert!(explain("SELECT ?s { ?s <p> ?o }", None, &mut run).is_err());
+}

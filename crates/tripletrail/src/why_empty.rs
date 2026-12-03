@@ -6,6 +6,12 @@
 //! swapped; two patterns that match apart but not together; a filter condition that is never
 //! true.
 //!
+//! Two groups that each match but not together across a join (a group and a `GRAPH { … }`
+//! block, or a sub-select) get no hint yet; paths, `VALUES` and `SERVICE` are left alone.
+//!
+//! A probe that only adds detail (the nearest predicate, a literal of another type, examples)
+//! and fails or runs out of time leaves that detail out; the finding stays.
+//!
 //! The probes are SPARQL queries run by the caller's own `run`, so they see what the caller's
 //! queries see (graph grants, row rules, the time budget) and nothing more. Nothing here runs
 //! unless asked: a query pays nothing.
@@ -54,11 +60,11 @@ const JOINED: usize = 16;
 /// Explains why `query` (a SELECT, ASK, CONSTRUCT or DESCRIBE, with `base`) has no
 /// results, with `run` for its probes.
 pub fn explain(query: &str, base: Option<&str>, run: &mut Run<'_>) -> Result<Explanation, String> {
-    let query = SparqlParser::new()
-        .with_base_iri(base.unwrap_or("http://example.com/"))
-        .map_err(|e| e.to_string())?
-        .parse_query(query)
-        .map_err(|e| e.to_string())?;
+    let mut parser = SparqlParser::new();
+    if let Some(base) = base {
+        parser = parser.with_base_iri(base).map_err(|e| e.to_string())?;
+    }
+    let query = parser.parse_query(query).map_err(|e| e.to_string())?;
     let (Query::Select {
         dataset,
         pattern,
@@ -197,13 +203,16 @@ impl Probes<'_, '_> {
         graph: Option<&NamedNodePattern>,
         hints: &mut Vec<Hint>,
     ) -> Result<(), String> {
-        let before = hints.len();
+        // A pattern without matches is the cause: the join step would blame the patterns
+        // around it.
+        let mut unmatched = false;
         for triple in patterns {
             if !self.any(&Self::in_graph(vec![triple.clone()], graph))? {
+                unmatched = true;
                 self.triple(triple, graph, hints)?;
             }
         }
-        if hints.len() > before {
+        if unmatched {
             return Ok(());
         }
         for k in 2..=patterns.len().min(JOINED) {
@@ -219,11 +228,13 @@ impl Probes<'_, '_> {
             let mut examples = Vec::new();
             for v in &shared {
                 for (side, part) in [("before", earlier), ("in it", std::slice::from_ref(last))] {
-                    let rows = self.rows(
-                        &Self::in_graph(part.to_vec(), graph),
-                        std::slice::from_ref(v),
-                        EXAMPLES,
-                    )?;
+                    let rows = self
+                        .rows(
+                            &Self::in_graph(part.to_vec(), graph),
+                            std::slice::from_ref(v),
+                            EXAMPLES,
+                        )
+                        .unwrap_or_default();
                     let values: Vec<String> = rows
                         .iter()
                         .filter_map(|r| r[0].as_ref())
@@ -271,6 +282,13 @@ impl Probes<'_, '_> {
     ) -> Result<(), String> {
         let (s, o) = (Variable::new_unchecked("s"), Variable::new_unchecked("o"));
         let NamedNodePattern::NamedNode(p) = &triple.predicate else {
+            hints.push(Hint {
+                kind: "object-not-found",
+                pattern: triple.to_string(),
+                message: format!("{triple} has no match: no triple of the data has these terms"),
+                suggestion: None,
+                examples: Vec::new(),
+            });
             return Ok(());
         };
         let any_use = TriplePattern {
@@ -302,7 +320,8 @@ impl Probes<'_, '_> {
                 )),
             };
             let found: Vec<Term> = self
-                .rows(&same_text, std::slice::from_ref(&o), EXAMPLES)?
+                .rows(&same_text, std::slice::from_ref(&o), EXAMPLES)
+                .unwrap_or_default()
                 .into_iter()
                 .filter_map(|mut r| r.pop().flatten())
                 .collect();
@@ -361,7 +380,8 @@ impl Probes<'_, '_> {
             o
         };
         let examples: Vec<String> = self
-            .rows(&Self::in_graph(vec![sample], graph), &[shown], EXAMPLES)?
+            .rows(&Self::in_graph(vec![sample], graph), &[shown], EXAMPLES)
+            .unwrap_or_default()
             .into_iter()
             .filter_map(|mut r| r.pop().flatten())
             .map(|t| t.to_string())
@@ -402,7 +422,8 @@ impl Probes<'_, '_> {
         if graph.is_none() {
             let elsewhere = Self::in_graph(vec![any_use], Some(&g.clone().into()));
             let graphs: Vec<String> = self
-                .rows(&elsewhere, &[g], EXAMPLES)?
+                .rows(&elsewhere, &[g], EXAMPLES)
+                .unwrap_or_default()
                 .into_iter()
                 .filter_map(|mut r| r.pop().flatten())
                 .map(|t| t.to_string())
@@ -428,7 +449,8 @@ impl Probes<'_, '_> {
             object: o.into(),
         };
         let predicates: Vec<String> = self
-            .rows(&Self::in_graph(vec![used], graph), &[q], PREDICATES)?
+            .rows(&Self::in_graph(vec![used], graph), &[q], PREDICATES)
+            .unwrap_or_default()
             .into_iter()
             .filter_map(|mut r| match r.pop().flatten() {
                 Some(Term::NamedNode(n)) => Some(n.into_string()),
