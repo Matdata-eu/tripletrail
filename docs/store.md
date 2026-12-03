@@ -881,14 +881,14 @@ the dictionary's keys (`dict.bin`) alone, on one thread, while the other files t
 3 s together. Past the memory limit, the lookups of keys already in mapped files grow faster than
 the data: 4.5 s at 25M, 10.7 s at 50M (#730). The cost of a lookup does not grow, though; the
 number of lookups does (#774). They start only once the dictionary is past an eighth of the
-limit, so of 2.4 times the time, 2.1 is twice the data with a later start: with
-`--memory-limit 1G`, 3.9M keys are looked up at 12.5M triples, 9.1M at 25M and 19.4M at 50M,
+limit, so twice the data gives more than twice the lookups: from 25M to 50M triples their number
+grows 2.1 times and their time 2.4 times. With `--memory-limit 1G`, 3.9M keys are looked up at 12.5M triples, 9.1M at 25M and 19.4M at 50M,
 and each compares 0.14 keys in the mapped files on average at every size. A lookup takes 0.55
 µs of a lookup thread's time at 12.5M and 0.61 µs at 25M; the rest of the variation is the
 lookup threads (32 or more) sharing the cores with the parse: with
 `TRIPLETRAIL_LOOKUP_THREADS=4` the 25M load took 27.4 s instead of 30.0 s (two runs each), on
 pages already cached. The threads stay many for a store on a network volume, whose reads wait
-(#437). A key the lookup did not find is added without being looked up again (#774).
+(#437).
 
 Loading from a pipe (`mkfifo`, `head -n` into it) took about 4.5 times as long, with the parsing
 thread waiting for its input: 25M triples in 103.6 s instead of 23.7 s, 83 s of it in
