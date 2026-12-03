@@ -274,7 +274,7 @@ curl -s -X POST http://localhost:7878/$/workspaces/$WS/check \
 
 <!-- test: output -->
 ```text
-{"errors":["queries/fast.rq: error at 1:26: expected one of LATERAL, SERVICE, [_]"],"path":"queries/fast.rq","valid":false}
+{"errors":["queries/fast.rq: error at 1:25: the triple pattern ?s ?p needs an object after ?p"],"path":"queries/fast.rq","valid":false}
 ```
 
 ## Take the work out

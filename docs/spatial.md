@@ -59,8 +59,10 @@ asserts one of them for a subject, the asserted value is used instead. A feature
 its default geometry's or, without one, that of one of its geometries (#526), picked in this
 order: a source geometry before one with `prov:wasDerivedFrom`, the smaller
 `geo:hasMetricSpatialAccuracy` (one without it last), the most coordinates, then the text of its
-literal and its IRI. So a feature kept in several CRSs is not answered once per CRS. The OGC API
-items keep their own choice, the most detailed geometry.
+literal and its IRI. So a feature kept in several CRSs is not answered once per CRS. The pick
+costs about 40 % more on such a query over features without a default geometry (about 1 µs per
+feature); a feature with `geo:hasDefaultGeometry` skips it. The OGC API items keep their own
+choice, the most detailed geometry.
 
 ## PostGIS (`st:`)
 

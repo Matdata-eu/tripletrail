@@ -3176,7 +3176,8 @@ impl<'a> Rewriter<'a> {
     /// with `prov:wasDerivedFrom`; then the smaller `geo:hasMetricSpatialAccuracy` (one
     /// without it last); then the one with the most coordinates; then by the text of its
     /// literal, then by its IRI. None for a blank node `node`, which a pattern of its own
-    /// would read as another node.
+    /// would read as another node. Two blank-node geometries with the same literal tie on every
+    /// key: such a feature still gives its (same) value twice.
     fn chosen(&mut self, node: &TermPattern, g: &Variable, w: &Variable) -> Option<GraphPattern> {
         let node = match node {
             TermPattern::NamedNode(n) => n.to_string(),
