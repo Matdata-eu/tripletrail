@@ -535,11 +535,19 @@ impl Index {
             })
             .sum();
         use geo::CoordsIter;
+        // A geometry that several features share (#863) is held, and counted, once; each
+        // feature holds a pointer to it.
+        let mut seen: HashSet<*const Geom> = HashSet::new();
         let shapes: usize = self
             .shapes
             .values()
-            .flatten()
-            .map(|g| 64 + 16 * g.geometry.coords_count())
+            .map(|v| {
+                32 + v.capacity() * size_of::<Arc<Geom>>()
+                    + v.iter()
+                        .filter(|g| seen.insert(Arc::as_ptr(g)))
+                        .map(|g| 64 + 16 * g.geometry.coords_count())
+                        .sum::<usize>()
+            })
             .sum();
         // A drawn geometry other than a point is one of `shapes`, counted there.
         let drawn: usize = self.drawn.capacity() * size_of::<Option<Arc<Geom>>>()
@@ -1337,8 +1345,8 @@ fn too_large(collection: &str, limit: usize) -> HttpError {
         503,
         format!(
             "The facet index of {collection} needs more than the {} the map's facet indexes \
-             have left (a quarter of the dataset's maxMemory or of --memory-limit): its facets \
-             and tiles are read with queries",
+             have left (a quarter of the dataset's maxMemory, of --memory-limit or, with neither, \
+             of the machine's memory): its facets and tiles are read with queries",
             if limit >= 10_000_000 {
                 format!("{} MB", limit / 1_000_000)
             } else {
@@ -1364,8 +1372,12 @@ type Boxes = (
 /// rank, and each geometry with how detailed its WKT is and the WKT (for ties).
 type Best = (
     crate::geometry_ways::Rank,
-    Vec<((usize, usize), Term, Arc<Geom>)>,
+    Vec<((usize, usize), Arc<Term>, Arc<Geom>)>,
 );
+
+/// A distinct WKT literal of a build, read once however many features share it (#863): the
+/// literal itself, shared with [`Best`], its detail as the tiles weigh it, and its geometry.
+type Seen = ((usize, usize), Arc<Geom>);
 
 /// [`Boxes`] of the features of `members`, or None when their query ran out of `timeout`.
 fn read_boxes(
@@ -1386,28 +1398,35 @@ fn read_boxes(
     let mut boxes: Vec<Option<Rect<f64>>> = Vec::new();
     let mut best: HashMap<u32, Best> = HashMap::new();
     let mut shapes: HashMap<u32, Vec<Arc<Geom>>> = HashMap::new();
-    let mut parsed: HashMap<Term, Arc<Geom>> = HashMap::new();
+    // Keyed by the literal, which `best` shares: features that borrow one geometry (a line's
+    // references located through the line) hold it once, not once each (#863).
+    let mut parsed: HashMap<Arc<Term>, Seen> = HashMap::new();
     let mut usable = true;
     let read = crate::ogc::try_each_row(entry, &query, Some(timeout), view, |row| {
         let (Some(Some(Term::NamedNode(f))), Some(Some(w))) = (row.first(), row.get(1)) else {
             return Ok(());
         };
         let i = features.position(f.as_str()) as usize;
-        // A row's box, its entries in `best` and `shapes`, and the WKT `best` keeps.
-        let mut bytes = 64 + term_bytes(Some(w));
-        let g = match parsed.get(w) {
-            Some(g) => Arc::clone(g),
+        // A row's box and its entries in `best` and `shapes`.
+        let mut bytes = 64;
+        let (w, detail, g) = match parsed.get_key_value(w) {
+            Some((w, (detail, g))) => (Arc::clone(w), *detail, Arc::clone(g)),
             None => {
                 let Some(g) = parse_wkt_literal_uncached(w) else {
                     return Ok(());
                 };
-                parsed.insert(w.clone(), Arc::clone(&g));
-                // The geometry, and its WKT as the key of `parsed`.
+                let detail = match w {
+                    Term::Literal(l) => crate::tiles::detail(l.value()),
+                    _ => (0, 0),
+                };
+                // The geometry, and its WKT, kept once.
                 {
                     use geo::CoordsIter;
                     bytes += 64 + 16 * g.geometry.coords_count() + term_bytes(Some(w));
                 }
-                g
+                let w = Arc::new(w.clone());
+                parsed.insert(Arc::clone(&w), (detail, Arc::clone(&g)));
+                (w, detail, g)
             }
         };
         features.take(bytes)?;
@@ -1422,19 +1441,15 @@ fn read_boxes(
             Some(Some(Term::Literal(r))) => r.value().parse().unwrap_or(0),
             _ => 0,
         };
-        let detail = match w {
-            Term::Literal(l) => crate::tiles::detail(l.value()),
-            _ => (0, 0),
-        };
         match best.get_mut(&(i as u32)) {
             Some((old_rank, all)) if *old_rank == rank => {
                 if !all.iter().any(|(_, _, h)| Arc::ptr_eq(h, &g)) {
-                    all.push((detail, w.clone(), Arc::clone(&g)));
+                    all.push((detail, w, Arc::clone(&g)));
                 }
             }
             Some((old_rank, _)) if *old_rank < rank => {}
             _ => {
-                best.insert(i as u32, (rank, vec![(detail, w.clone(), Arc::clone(&g))]));
+                best.insert(i as u32, (rank, vec![(detail, w, Arc::clone(&g))]));
             }
         }
         // Every geometry of a feature; that of a feature of one point is dropped below.
@@ -1785,16 +1800,92 @@ impl FacetIndexes {
 }
 
 /// The budget of the facet indexes of a dataset with the memory quota `max_memory` (#809,
-/// #796): a quarter of it or of the server's `--memory-limit`, the lower, `None` with neither.
+/// #796): a quarter of it or of the server's `--memory-limit`, the lower. With neither, a
+/// quarter of the machine's memory or of the process's cgroup limit, the lower (#863), so that
+/// one collection's index never takes the server down; `None` only where neither is known.
 /// The tile builds take another quarter of the quota ([`crate::tiles::Budget`]).
 pub(crate) fn budget(max_memory: Option<u64>) -> Option<usize> {
     let quota = max_memory.map(|q| usize::try_from(q).unwrap_or(usize::MAX));
     let process = tripletrail::store::Store::memory_limit();
     match (quota, process) {
         (Some(a), Some(b)) => Some(a.min(b)),
+        (None, None) => machine_memory(),
         (a, b) => a.or(b),
     }
     .map(|b| (b / 4).max(1))
+}
+
+/// The memory this process may use without a limit set: the machine's, or its cgroup's
+/// limit when that is lower (a container's), `None` where neither can be read.
+fn machine_memory() -> Option<usize> {
+    static MEMORY: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *MEMORY.get_or_init(|| {
+        let physical = physical_memory();
+        let cgroup = cgroup_memory_limit();
+        match (physical, cgroup) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    })
+}
+
+/// The machine's memory in bytes, where it can be asked.
+fn physical_memory() -> Option<usize> {
+    #[cfg(unix)]
+    {
+        // SAFETY: plain queries of system constants.
+        let (pages, size) = unsafe {
+            (
+                libc::sysconf(libc::_SC_PHYS_PAGES),
+                libc::sysconf(libc::_SC_PAGESIZE),
+            )
+        };
+        if pages > 0 && size > 0 {
+            return usize::try_from(pages)
+                .ok()?
+                .checked_mul(usize::try_from(size).ok()?);
+        }
+    }
+    None
+}
+
+/// The memory limit of the process's cgroup (v2 `memory.max`, else v1
+/// `memory.limit_in_bytes`), `None` without one.
+fn cgroup_memory_limit() -> Option<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        // v2: the process's own group, from /proc/self/cgroup ("0::/path").
+        let own = std::fs::read_to_string("/proc/self/cgroup")
+            .ok()
+            .and_then(|c| {
+                c.lines()
+                    .find_map(|l| l.strip_prefix("0::").map(str::to_owned))
+            });
+        let mut v2 = Vec::new();
+        if let Some(path) = own {
+            v2.push(format!(
+                "/sys/fs/cgroup{}/memory.max",
+                path.trim_end_matches('/')
+            ));
+        }
+        v2.push("/sys/fs/cgroup/memory.max".to_owned());
+        for file in v2
+            .iter()
+            .map(String::as_str)
+            .chain(["/sys/fs/cgroup/memory/memory.limit_in_bytes"])
+        {
+            if let Ok(text) = std::fs::read_to_string(file) {
+                // "max", or v1's "no limit" (a huge number), mean none.
+                return text
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|&b| b < 1 << 60)
+                    .and_then(|b| usize::try_from(b).ok());
+            }
+        }
+    }
+    None
 }
 
 /// Sets the budget of `entry`'s facet indexes ([`budget`]). When it shrinks below what they
@@ -1992,6 +2083,20 @@ pub(crate) fn keep(
 #[cfg(test)]
 mod tests {
     use super::predicates_of;
+
+    /// Without a quota or `--memory-limit`, the facet indexes get a quarter of the machine's
+    /// memory (or of the cgroup's limit), not no limit (#863).
+    #[test]
+    fn without_limits_the_budget_is_a_quarter_of_the_machine() {
+        if tripletrail::store::Store::memory_limit().is_some() {
+            return;
+        }
+        let machine = super::machine_memory().expect("the machine's memory, on Linux");
+        assert!(machine > 1 << 20, "{machine}");
+        assert_eq!(super::budget(None), Some(machine / 4));
+        // A quota still wins.
+        assert_eq!(super::budget(Some(4_000_000)), Some(1_000_000));
+    }
 
     /// Facet indexes of at most [`super::LIMITED_VIEWS`] limited views are kept per dataset
     /// (#583), the one used least recently going first; the default view's is not counted.

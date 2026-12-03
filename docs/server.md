@@ -227,9 +227,10 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   that runs out of time is counted without the index, a background build waits up to its
   ten minutes). The builds' queries are under `--query-memory`, as before.
   The facet indexes of a dataset, with the build running, hold at most a quarter of its
-  `maxMemory` or of `--memory-limit`, the lower (#809, #796); with neither, as much as they
-  need. A build counts what it holds as it reads (each feature's IRI and values, each
-  geometry and its WKT, roughly) and stops once the indexes kept and it would pass that,
+  `maxMemory` or of `--memory-limit`, the lower (#809, #796); with neither, a quarter of the
+  machine's memory or of the process's cgroup limit (a container's), the lower (#863). A
+  build counts what it holds as it reads (each feature's IRI and values, each distinct
+  geometry and its WKT once, however many features share it, roughly) and stops once the indexes kept and it would pass that,
   with the log line `{ds}: The facet index of C needs more than N MB the map's facet indexes
   have left (…)`; the warm-up's line lists it under `facets that failed`. That collection is
   then counted and drawn with queries, as one the warm-up had no time for, and its index is
