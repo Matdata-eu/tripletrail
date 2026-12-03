@@ -1260,6 +1260,33 @@ impl Dictionary {
 
     /// Rebuilds a dictionary from saved pieces of consecutive keys, each
     /// [`Dictionary::valid_parts`].
+    /// A dictionary of the keys at `ordinals` (ascending), numbered 1, 2, ... in that order
+    /// (#759): each key as stored, with the same namespaces, in one piece on the heap.
+    pub(crate) fn keep(&self, ordinals: &[u32]) -> Self {
+        let mut bytes = Vec::new();
+        let mut ends = Vec::with_capacity(ordinals.len() + 1);
+        ends.push(0);
+        for &o in ordinals {
+            bytes.extend_from_slice(self.raw_key(o));
+            ends.push(bytes.len() as u64);
+        }
+        let mut dict = Self {
+            pieces: vec![Piece {
+                first: 1,
+                bytes: bytes.into(),
+                ends: ends.into(),
+                index: None,
+                spilled: false,
+            }],
+            table: HashTable::new(),
+            hasher: Hasher::default(),
+            compact: self.compact,
+            ns: self.ns.clone(),
+        };
+        dict.table = build_table(&dict.hasher, &dict.ns, &dict.pieces, 0);
+        dict
+    }
+
     pub(crate) fn from_pieces(saved: Vec<SavedPiece>) -> Self {
         Self::from_saved(saved, Namespaces::default())
     }

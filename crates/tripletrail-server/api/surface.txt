@@ -365,6 +365,10 @@ cli shapes import-atlas --out
 cli shapes import-atlas --prefix [default: ]
 cli shapes import-atlas <folder>
 cli store
+cli store compact
+cli store compact --dataset [default: ds]
+cli store compact --location
+cli store compact --memory-limit [env: TRIPLETRAIL_MEMORY_LIMIT]
 cli store info
 cli store info --dataset [default: ds]
 cli store info --json

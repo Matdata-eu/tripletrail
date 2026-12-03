@@ -853,6 +853,22 @@ enum StoreCommand {
         #[arg(long, conflicts_with = "dry_run")]
         finish: bool,
     },
+    /// Rewrites a dataset on disk with only the terms its quads still use (#759), offline,
+    /// giving back the space of the terms deletes left behind. The next checkpoint holds the
+    /// live terms and every index sorted again; the answers are the same. A crash leaves the
+    /// dataset as it was. Needs room for one more checkpoint of the live data; a dataset a
+    /// server has open is refused.
+    Compact {
+        /// Directory of the on-disk datasets.
+        #[arg(long)]
+        location: PathBuf,
+        #[arg(long, default_value = "ds")]
+        dataset: String,
+        /// Memory the sort of the quads may use (e.g. 32G; suffixes K, M, G, T), as for
+        /// `load`: past it, they are sorted on disk. No limit by default.
+        #[arg(long, env = "TRIPLETRAIL_MEMORY_LIMIT", value_parser = parse_size)]
+        memory_limit: Option<usize>,
+    },
     /// Makes the restore point of the last upgrade current again (#517): the checkpoint and log
     /// of before the upgrade, so that the release that wrote them opens the dataset. Says what
     /// it drops: the transactions and checkpoints written since the upgrade. Refuses, changing
@@ -4571,6 +4587,19 @@ fn run() -> Result<()> {
                     finish,
                 },
         } => offline::store_upgrade(&location, &dataset, dry_run, finish),
+        Command::Store {
+            command:
+                StoreCommand::Compact {
+                    location,
+                    dataset,
+                    memory_limit,
+                },
+        } => {
+            if let Some(bytes) = memory_limit {
+                tripletrail::store::Store::set_memory_limit(bytes);
+            }
+            offline::store_compact(&location, &dataset)
+        }
         Command::Store {
             command:
                 StoreCommand::Rollback {
