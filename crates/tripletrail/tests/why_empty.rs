@@ -140,3 +140,16 @@ fn a_filter_that_is_never_true_is_named() {
     );
     assert!(message.contains("never all together"), "{message}");
 }
+
+#[test]
+fn a_having_condition_names_its_aggregate() {
+    let (kind, message, _, _) = hint(
+        &engine(),
+        "SELECT ?l (COUNT(?s) AS ?n) { ?s ex:line ?l } GROUP BY ?l HAVING (COUNT(?s) > 50)",
+    );
+    assert_eq!(kind, "filter-never-true");
+    assert!(
+        message.contains("HAVING") && message.contains("HAVING (COUNT(?s) >"),
+        "{message}"
+    );
+}

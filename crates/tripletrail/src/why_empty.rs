@@ -467,6 +467,20 @@ impl Probes<'_, '_> {
         if !self.any(&inner)? {
             return Ok(());
         }
+        // A HAVING condition reads its aggregates through generated variables: shown as the
+        // aggregates they stand for.
+        let mut aggregates = Vec::new();
+        aggregates_of(&inner, &mut aggregates);
+        let shown = |e: &Expression| {
+            aggregates
+                .iter()
+                .fold(e.to_string(), |text, (v, a)| text.replace(v, a))
+        };
+        let clause = if aggregates.is_empty() {
+            "FILTER"
+        } else {
+            "HAVING"
+        };
         let mut conditions = Vec::new();
         conjuncts(expr, &mut conditions);
         let mut never = Vec::new();
@@ -476,30 +490,50 @@ impl Probes<'_, '_> {
                 inner: Box::new(inner.clone()),
             };
             if !self.any(&alone)? {
-                never.push(condition.to_string());
+                never.push(shown(condition));
             }
         }
         let together = never.is_empty();
         if together {
-            never.push(expr.to_string());
+            never.push(shown(expr));
         }
         for condition in never {
             hints.push(Hint {
                 kind: "filter-never-true",
                 message: if together {
                     format!(
-                        "The patterns have rows, and each condition of FILTER {condition} is \
+                        "The patterns have rows, and each condition of {clause} {condition} is \
                          true for some, but never all together"
                     )
                 } else {
-                    format!("The patterns have rows, but FILTER {condition} is true for none")
+                    format!("The patterns have rows, but {clause} {condition} is true for none")
                 },
-                pattern: format!("FILTER {condition}"),
+                pattern: format!("{clause} {condition}"),
                 suggestion: None,
                 examples: Vec::new(),
             });
         }
         Ok(())
+    }
+}
+
+/// The aggregates of the groups in `pattern`, as (generated variable, aggregate) texts.
+fn aggregates_of(pattern: &GraphPattern, out: &mut Vec<(String, String)>) {
+    use GraphPattern as P;
+    match pattern {
+        P::Group { aggregates, .. } => {
+            out.extend(
+                aggregates
+                    .iter()
+                    .map(|(v, a)| (v.to_string(), a.to_string())),
+            );
+        }
+        P::Extend { inner, .. }
+        | P::Filter { inner, .. }
+        | P::Graph { inner, .. }
+        | P::Project { inner, .. }
+        | P::Distinct { inner } => aggregates_of(inner, out),
+        _ => {}
     }
 }
 
