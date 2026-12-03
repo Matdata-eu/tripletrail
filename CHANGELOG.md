@@ -18,8 +18,8 @@ versions may change the store format and the API; the release notes say how to u
 - Row filters hold the resources they hide in chunks of ids, 2 bytes an id or a bit each in a
   dense chunk, rather than two hash sets of 16 bytes a slot (enterprise #138), and one set
   serves for subjects and references when every resource is hidden with its references. A
-  `sg:visibleIf` rule hiding half of 200,000 offers takes 246 kB instead of 3.67 MB: 0.59 bytes
-  per resource of the data instead of 8.74.
+  `sg:visibleIf` rule hiding half of 200,000 offers takes 281 kB instead of 3.67 MB: 0.67 bytes
+  per resource of the data instead of 8.74, with queries as fast.
 
 - Large SELECT answers are written faster (#722): a `LIMIT` (and `OFFSET`) without an `ORDER BY`
   over one triple pattern, the shape of an export read page by page, is answered from the ids,
