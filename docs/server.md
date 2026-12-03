@@ -4560,6 +4560,9 @@ with one dataset). It is off by default: without `--mcp` the path is a 404.
   405. Protocol versions `2025-06-18`, `2025-03-26` and `2024-11-05`; the server answers the
   client's version when it knows it, else the newest. Methods: `initialize`, `ping`,
   `tools/list`, `tools/call`. No sessions, resources or prompts.
+- **Instructions.** The `initialize` answer's `instructions` tell the agent how to find its way
+  in a dataset it doesn't know: `dataset_summary`, then `list_shapes` and `shape`, then
+  `example_queries`, then its own `sparql_query` (#495).
 - **Tools**, all read-only:
   - `sparql_query` (`query`, `max_rows`): a SELECT, ASK, CONSTRUCT or DESCRIBE query; SPARQL
     JSON results, or Turtle for CONSTRUCT and DESCRIBE. An update is refused.
@@ -4569,6 +4572,16 @@ with one dataset). It is off by default: without `--mcp` the path is a 404.
   - `list_shapes`: the dataset's node shapes as JSON (`iri`, `label`, `targetClass`, `paths`),
     as the `describe` reader reads them: its own shapes and packs, or the generated ones.
   - `shape` (`iri`): one node shape with its property shapes, as Turtle.
+  - `dataset_summary`: what the dataset holds, as JSON: `title`, `description` and `license`
+    when the [`--catalog`](#endpoints) file gives them (on `<{ds}/void#dataset>` or
+    `<{ds}/void#dump>`), `triples`, `vocabularies` (the namespaces of its classes and
+    properties), `classes` (`iri`, `instances`) and `properties` (`iri`, `subjects`: how many
+    subjects have it), the 100 most used of each with `classCount` and `propertyCount`. For a
+    caller who reads all of the dataset, the counts are `/{ds}/void`'s, kept with the
+    indexes. For one who may read only some graphs or rows, they are counted by queries under
+    its view, with the dataset's query timeout, and there is no `triples`.
+  - `example_queries`: the dataset's example queries (`--examples`, and `--default-query`
+    first), as JSON with `title` and `query`, as the Query page lists them.
   - `list_datasets`: the datasets the caller may read, with their MCP and SPARQL endpoints.
 - **Access.** A request needs what a query of the dataset needs (an API key, a token, a
   session; 401 or 403 otherwise), and the tools read only the caller's graphs and rows. Each
