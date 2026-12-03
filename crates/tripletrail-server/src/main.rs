@@ -3283,6 +3283,13 @@ fn serve(args: ServeArgs) -> Result<()> {
     watch_license(&server);
     let handle = server.handle();
     handle.set_starting(true);
+    // Under --failover, a dataset takes no writes until it is in its cluster (#781).
+    #[cfg(feature = "replication")]
+    if cluster.is_some() {
+        for f in &follows {
+            handle.join_failover_later(&f.name);
+        }
+    }
     eprintln!(
         "listening on {}://{}/ (opening datasets; /$/ready says when they are open)",
         if https { "https" } else { "http" },

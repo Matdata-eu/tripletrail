@@ -366,6 +366,8 @@ fn restart(
     let name = ["a", "b", "c"][i];
     let address = bases[i].trim_start_matches("http://");
     let m = member_at(&dir.join(name), address, sync_timeout);
+    // As `serve --failover` does: no writes until the dataset is in its cluster.
+    m.handle.join_failover_later("rail");
     let others = others(bases, i);
     // As `serve` does: an old leader that rejoined as a follower follows from then on, though
     // its command line names the dataset a --dataset.
@@ -521,4 +523,78 @@ fn an_old_leader_drops_what_it_wrote_past_the_promotion() {
     assert_eq!(v["failover"]["state"], "following", "{v}");
     // From a new base, in a directory of its own.
     assert!(dir.join("a").join("rail.r1").join("CURRENT").is_file());
+}
+
+/// #781 review: writes sent to the old leader while it rejoins never reach its copy. The
+/// dataset turns read-only and its store refuses writes before the position it follows from
+/// is read, so none of them lands past it.
+#[test]
+fn writes_to_an_old_leader_while_it_rejoins_are_not_kept() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let dir = tripletrail_testdir::tempdir("failover-rejoin-writes");
+    let shared = TestLease::new("-");
+    let mut members = three_sharing(&dir, "writes", Duration::from_secs(20), &shared);
+    let bases: Vec<String> = members.iter().map(|m| m.base.clone()).collect();
+    until("a to be elected", || role(&bases[0]) == 200);
+    for i in 0..3 {
+        assert_eq!(write(&bases[0], i), 200, "write {i}");
+    }
+    until("b and c to hold the writes", || {
+        count(&bases[1]) == Some(3) && count(&bases[2]) == Some(3)
+    });
+    drop(members.remove(0));
+    until("b or c to be elected", || {
+        role(&bases[1]) == 200 || role(&bases[2]) == 200
+    });
+    let leader = if role(&bases[1]) == 200 { 1 } else { 2 };
+    assert_eq!(write(&bases[leader], 3), 200);
+
+    // Eight clients write to a all along its restart and rejoin.
+    let stop = Arc::new(AtomicBool::new(false));
+    let acknowledged = Arc::new(AtomicUsize::new(0));
+    let writers: Vec<_> = (0..8)
+        .map(|t| {
+            let (stop, acknowledged, base) = (
+                Arc::clone(&stop),
+                Arc::clone(&acknowledged),
+                bases[0].clone(),
+            );
+            std::thread::spawn(move || {
+                let mut i = 1000 * (t + 1);
+                while !stop.load(Ordering::SeqCst) {
+                    let answer = ureq::post(&format!("{base}/rail/update"))
+                        .set("Content-Type", "application/sparql-update")
+                        .timeout(Duration::from_secs(30))
+                        .send_string(&format!(
+                            "INSERT DATA {{ <http://example.com/s{i}> <http://example.com/p> {i} }}"
+                        ));
+                    if answer.is_ok() {
+                        acknowledged.fetch_add(1, Ordering::SeqCst);
+                    }
+                    i += 1;
+                }
+            })
+        })
+        .collect();
+    members.insert(
+        0,
+        restart(&dir, "writes", &shared, &bases, 0, Duration::from_secs(20)),
+    );
+    until("a to follow the new leader", || {
+        replication(&bases[0])["role"] == "follower"
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    stop.store(true, Ordering::SeqCst);
+    for w in writers {
+        w.join().unwrap();
+    }
+    // None was acknowledged, and a holds the new leader's data and nothing else.
+    assert_eq!(acknowledged.load(Ordering::SeqCst), 0);
+    assert_eq!(write(&bases[leader], 4), 200);
+    until("a to hold the new leader's write", || {
+        count(&bases[0]) == Some(5)
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(count(&bases[0]), count(&bases[leader]));
+    assert_eq!(count(&bases[0]), Some(5));
 }

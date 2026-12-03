@@ -529,6 +529,10 @@ fn promote(state: &Arc<State>, name: &str, at: Option<Epoch>) -> Result<Reply, H
     }
     status.stop.store(true, Ordering::SeqCst);
     state.replicas.lock_unpoisoned().remove(name);
+    // A leader that rejoined as a follower (#781) refused writes of its own.
+    if let Dataset::TripleTrail(store) = entry.engine.store() {
+        store.refuse_own_writes(false);
+    }
     state.registry.write_unpoisoned().datasets.insert(
         name.to_owned(),
         Arc::new(Entry::new(
@@ -565,7 +569,10 @@ pub(crate) fn lease(state: &State, name: &str) -> Option<Arc<Lease>> {
 pub(crate) fn check_lease(state: &State, name: &str) -> Result<(), HttpError> {
     match lease(state, name) {
         Some(l) if !l.valid() => Err(lease_lost(name)),
-        _ => Ok(()),
+        Some(_) => Ok(()),
+        // Not in its failover cluster yet (#781).
+        None if state.failover_pending.lock_unpoisoned().contains(name) => Err(lease_lost(name)),
+        None => Ok(()),
     }
 }
 
@@ -807,18 +814,31 @@ pub(crate) fn rejoin(
     let Dataset::TripleTrail(store) = entry.engine.store() else {
         return Err(format!("{name} is not a TripleTrail store"));
     };
-    let own = store
-        .log_position()
-        .ok_or_else(|| format!("{name} has no write-ahead log"))?;
     let mut follow = Follow::parse(&format!("{name}={}", urls[0]), token, wait)?;
     for url in &urls[1..] {
         follow.add_url(url)?;
     }
-    // No write is taken from here on: the lease (not held) goes, and the dataset is served
-    // read-only by the follower.
-    if let Some(lease) = state.leases.lock_unpoisoned().remove(name) {
-        lease.release();
-    }
+    // No write is taken from here on, and none still running commits after the position is
+    // read: the dataset is served read-only, then its store refuses writes but its leader's
+    // log, once a running write has committed. The lease (not held) stays until it follows.
+    let handle = Handle {
+        state: Arc::clone(state),
+    };
+    handle.attach_as(
+        name,
+        entry.engine.clone(),
+        Some(dir.clone()),
+        Mode::ReadOnly,
+    );
+    store.refuse_own_writes(true);
+    let undo = |e: String| {
+        store.refuse_own_writes(false);
+        handle.attach_as(name, entry.engine.clone(), Some(dir.clone()), entry.mode);
+        e
+    };
+    let own = store
+        .log_position()
+        .ok_or_else(|| undo(format!("{name} has no write-ahead log")))?;
     // A log just started (a checkpoint, at the shutdown say) holds what the end of the one
     // before held: that is where a promotion from this server's data noted it.
     let (generation, offset) = match own.generation.checked_sub(1) {
@@ -841,7 +861,7 @@ pub(crate) fn rejoin(
     };
     position
         .write(&location, name)
-        .map_err(|e| format!("writing the position of {name}: {e}"))?;
+        .map_err(|e| undo(format!("writing the position of {name}: {e}")))?;
     eprintln!(
         "{name}: another member holds the lease at epoch {epoch}, above this server's {applied}: rejoining as a follower of {}, from {}:{} on timeline {}",
         follow.url(),
@@ -849,16 +869,20 @@ pub(crate) fn rejoin(
         position.offset,
         position.timeline
     );
-    let handle = Handle {
-        state: Arc::clone(state),
-    };
     start_following(
         &handle,
         &location,
         follow,
         Some((position, entry.engine.clone())),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| {
+        let _ = std::fs::remove_file(Position::file(&location, name));
+        undo(e.to_string())
+    })?;
+    if let Some(lease) = state.leases.lock_unpoisoned().remove(name) {
+        lease.release();
+    }
+    Ok(())
 }
 
 /// The datasets of `location` that an old leader rejoined as a follower ([`rejoin`]), or that

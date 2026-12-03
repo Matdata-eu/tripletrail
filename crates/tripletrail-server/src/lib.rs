@@ -553,6 +553,10 @@ pub(crate) struct State {
     /// before its deadline (see [`failover`]).
     #[cfg(feature = "replication")]
     pub(crate) leases: std::sync::Mutex<std::collections::BTreeMap<String, Arc<failover::Lease>>>,
+    /// The datasets that are to take part in a failover cluster, not yet watched
+    /// ([`Handle::join_failover_later`], #781): they take no writes meanwhile.
+    #[cfg(feature = "replication")]
+    pub(crate) failover_pending: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// The datasets this server takes part in a failover cluster of (`--failover`, #779).
     #[cfg(feature = "replication")]
     pub(crate) failover:
@@ -864,6 +868,17 @@ impl Handle {
             lease.release();
         }
     }
+
+    /// The dataset `name` takes no writes (`503`) until [`failover::watch`] takes it into its
+    /// failover cluster (#781): a member that starts serves its datasets before that, and a
+    /// write taken then, with no lease, would be one the cluster does not know of.
+    #[cfg(feature = "replication")]
+    pub fn join_failover_later(&self, name: &str) {
+        self.state
+            .failover_pending
+            .lock_unpoisoned()
+            .insert(name.to_owned());
+    }
 }
 
 impl Server {
@@ -994,6 +1009,8 @@ impl Server {
                 sync_waiters: AtomicUsize::new(0),
                 #[cfg(feature = "replication")]
                 leases: std::sync::Mutex::default(),
+                #[cfg(feature = "replication")]
+                failover_pending: std::sync::Mutex::default(),
                 #[cfg(feature = "replication")]
                 failover: std::sync::Mutex::default(),
             }),

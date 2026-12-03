@@ -1736,6 +1736,8 @@ tripletrail serve --location /data --node-url http://b:7878 \
   the same on every member. `/$/replication/{name}` gives it under `failover` (`members`, and
   `membersHash`). A member that finds a member with another list refuses to start, or, when it
   finds it later, stops running for leader and says why in `failover.error`.
+- **Starting.** A member takes no writes to a `--follow` dataset (`503`) until it is in that
+  dataset's cluster: a write taken with no lease would be one the other members do not know of.
 - **The first leader.** A new cluster starts with the dataset on one member: `--dataset rail`
   beside its `--follow rail=…` (only under `--failover`). The others copy it once that member
   holds the lease. A leader takes no writes (`503`, and `/$/role` answers `503 lease-expired`)
@@ -1760,7 +1762,9 @@ tripletrail serve --location /data --node-url http://b:7878 \
 - **An old leader comes back as a follower (#781).** A member that serves the dataset without
   the lease (an old leader, started again with the same command, or one that was cut off) and
   finds another member holding it at a higher epoch takes no writes and follows that member,
-  the holder's URL first. It goes on from its own data: from the end of its log, on its own
+  the holder's URL first. The dataset is served read-only first, and its store then refuses
+  every write but the new leader's log (after a write still running has committed), so no
+  write lands past the position it follows from. It goes on from its own data: from the end of its log, on its own
   timeline. When the holder was promoted from that very position (its `HISTORY` says so), it
   reads the holder's log from there, without a new base. When it holds writes past the point
   the holder was promoted from (taken, but held by no replica, so never acknowledged), it

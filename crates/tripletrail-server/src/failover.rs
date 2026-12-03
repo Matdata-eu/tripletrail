@@ -485,6 +485,7 @@ pub fn watch(
         .lock_unpoisoned()
         .insert(name.to_owned(), Arc::clone(&member));
     crate::replication::fence_until_elected(&state, name, backend, cluster.timing);
+    state.failover_pending.lock_unpoisoned().remove(name);
     let name = name.to_owned();
     std::thread::Builder::new()
         .name(format!("failover-{name}"))
