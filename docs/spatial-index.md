@@ -365,7 +365,9 @@ A join cut off while it reads a side says which one (`cut off while reading side
 the store did not offer on term ids says so (`side ?w2 not read on term ids; joined another
 way`). A side whose intermediate rows would take more than `--query-memory` (33.4M land-use
 features at 1B triples) is joined in parts of the values of its smallest triple's subject,
-each part within that memory, rather than given up on (#340). Within `--query-memory` the join
+each part within that memory, rather than given up on (#340); a part whose join still gives up
+(a few features with two geometries take a part past what it was sized for) is read again in
+halves. Within `--query-memory` the join
 holds the side estimated smaller whole, in at most half of it, and sweeps the other against it
 in parts of a quarter of it, the pairs' rows added to one table; when the held side, a part and
 the table would pass the memory, the join stops (`past the query memory`) and the query fails
