@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.3.4",
+    "date": "2026-12-03",
+    "new": [],
+    "improved": [],
+    "fixed": [
+      "A map or OGC API request's queries share one memory limit, so a tile can no longer take several times --query-memory.",
+      "Map tiles with a text filter are drawn from the facet index, in milliseconds.",
+      "A dataset builds one facet index at a time, so a cold server no longer grows by gigabytes.",
+      "Uncached OGC API items pages answer in milliseconds on stores with a geometry path through a parent.",
+      "The all-collections tiles take a plain facet filter such as country=."
+    ]
+  },
+  {
     "version": "0.3.3",
     "date": "2026-12-01",
     "new": [],

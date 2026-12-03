@@ -7,6 +7,15 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+## 0.3.4 - 2026-12-03
+
+Fixes for map servers under load: a map tile could take several times the query memory limit, tiles with a text filter read whole collections, and a cold server built all its facet indexes at once. Uncached OGC API items pages are fast again on stores with a geometry path through a parent, and the all-collections tiles take a plain facet filter. Map servers should upgrade.
+
+### Upgrading from 0.3.3
+
+- **Store format.** Unchanged: 0.3.4 opens 0.3.3 datasets as they are, and 0.3.3 opens datasets 0.3.4 wrote.
+- **Query memory for map and OGC API requests.** The queries the server runs itself for a request (map tiles, facets, `/tiles/features`, the OGC API, REST and search) now hold the dataset's `queryMemory`, and a map or OGC API request's queries share one limit. A request past its share answers `503` where it used to grow. If a map that worked before now answers `503`, raise `queryMemory` (or `--query-memory`).
+
 ### Fixed
 
 - A dataset makes one facet index at a time (#771): the warm-up, the background and the facet requests that find none wait for the build that runs, each until its own timeout, instead of each reading a whole collection at once. A cold server asked for the facets of many collections together made all of their indexes at once and grew by gigabytes (a production map server went from 2 to 10.8 GB in about 10 s). A request that runs out of time is counted without the index, as before. See [docs/server.md](docs/server.md).
