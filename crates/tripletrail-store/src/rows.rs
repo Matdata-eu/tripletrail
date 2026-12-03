@@ -5,8 +5,9 @@
 //! touched. A view without a filter reads the store as before: the scans test one flag they
 //! already tested.
 
-use rustc_hash::FxHashSet;
-use std::sync::{Arc, OnceLock};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+use tripletrail_geo::sync::LockUnpoisoned;
 
 /// A set of resources that many filters hide, shared rather than copied: the targets of an
 /// "own records" rule (`sh:hasValue sg:requestingAgent`), which each agent's filter hides
@@ -180,7 +181,34 @@ pub struct RowFilter {
     /// store version, and each would otherwise sort and hash the whole hidden set again.
     /// Every change takes it.
     fingerprint: OnceLock<u64>,
+    /// Counts of patterns through this filter ([`RowFilter::kept_count`]).
+    counts: KeptCounts,
 }
+
+/// The counts of patterns through a filter, for one version of one store's data (enterprise
+/// #140): without a filter a pattern's count is read from the block index, but through one
+/// the hidden quads have to be read and left out, 200,000 offers in 4 ms instead of 0.03.
+/// The filter is shared by every query on a store version (#708), so its counts are too.
+/// Kept on the filter rather than by its fingerprint, so that two filters never share one.
+#[derive(Debug, Default)]
+struct KeptCounts(Mutex<(Option<CountVersion>, FxHashMap<CountKey, u64>)>);
+
+/// A copy of a filter starts with no counts.
+impl Clone for KeptCounts {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// What a kept count is of: the store's id, its write generation and its data epoch.
+pub(crate) type CountVersion = (u64, u64, u64);
+
+/// A pattern counted through a filter: its subject, predicate and object (`None`: a
+/// variable), and its graphs.
+pub(crate) type CountKey = ([Option<u64>; 3], crate::GraphSelector);
+
+/// The most counts a filter keeps; past it, it starts over.
+const KEPT_COUNTS: usize = 1_024;
 
 impl PartialEq for RowFilter {
     fn eq(&self, other: &Self) -> bool {
@@ -204,10 +232,75 @@ impl RowFilter {
         Self::default()
     }
 
+    /// Takes what was made from the filter as it was: its fingerprint and kept counts.
+    fn changed(&mut self) {
+        self.fingerprint.take();
+        *self
+            .counts
+            .0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
+    }
+
+    /// The count of `key` through this filter kept for `version`, if one is.
+    pub(crate) fn kept_count(&self, version: CountVersion, key: &CountKey) -> Option<u64> {
+        let kept = self.counts.0.lock_unpoisoned();
+        (kept.0 == Some(version)).then(|| kept.1.get(key).copied())?
+    }
+
+    /// Keeps `n` as the count of `key` through this filter for `version`, dropping the counts
+    /// kept for another version.
+    pub(crate) fn keep_count(&self, version: CountVersion, key: CountKey, n: u64) {
+        let mut kept = self.counts.0.lock_unpoisoned();
+        if kept.0 != Some(version) {
+            *kept = (Some(version), FxHashMap::default());
+        }
+        if kept.1.len() >= KEPT_COUNTS {
+            kept.1.clear();
+        }
+        kept.1.insert(key, n);
+    }
+
+    /// Whether no quad with this subject, predicate and object (any of them `None`) in
+    /// `graph` can be hidden: its count is then the store's (enterprise #140).
+    pub fn hides_none_of(
+        &self,
+        s: Option<u64>,
+        p: Option<u64>,
+        o: Option<u64>,
+        graph: crate::GraphSelector,
+    ) -> bool {
+        use crate::GraphSelector;
+        // A set hides none when it is empty, or when the position it tests is fixed to a
+        // value it doesn't hold.
+        let clear =
+            |set: &IdSet, at: Option<u64>| set.is_empty() || at.is_some_and(|id| !set.contains(id));
+        clear(&self.subjects, s)
+            && clear(self.objects(), o)
+            && (self.predicates.is_empty() || p.is_some_and(|p| !self.predicates.contains(&p)))
+            && (self.subject_predicates.is_empty()
+                || match (s, p) {
+                    (Some(s), Some(p)) => !self.subject_predicates.contains(&(s, p)),
+                    (None, Some(p)) => !self.hides_predicate_on_some(p),
+                    _ => false,
+                })
+            && self.quads.is_empty()
+            && match (&self.graphs, graph) {
+                (None, _) => true,
+                (Some(g), GraphSelector::Default) => g.contains(&0),
+                (Some(g), GraphSelector::Graph(id)) => g.contains(&id.0),
+                (Some(_), GraphSelector::All | GraphSelector::AnyNamed) => false,
+            }
+            && self.shared.iter().all(|sh| {
+                s.is_some_and(|s| !sh.hides(s))
+                    && (!sh.references || o.is_some_and(|o| !sh.hides(o)))
+            })
+    }
+
     /// Hides the quads about `resource` (as subject) and, with `references`, those that
     /// point to it (as object). A literal is never hidden: its id is never given here.
     pub fn hide_resource(&mut self, resource: crate::TermId, references: bool) {
-        self.fingerprint.take();
+        self.changed();
         if !references && !self.own_objects {
             // From now on the objects differ from the subjects.
             self.objects = self.subjects.clone();
@@ -276,7 +369,7 @@ impl RowFilter {
         shown: impl IntoIterator<Item = u64>,
         references: bool,
     ) {
-        self.fingerprint.take();
+        self.changed();
         if hidden.is_empty() {
             return;
         }
@@ -305,26 +398,26 @@ impl RowFilter {
 
     /// Hides `predicate` everywhere.
     pub fn hide_predicate(&mut self, predicate: crate::TermId) {
-        self.fingerprint.take();
+        self.changed();
         self.predicates.insert(predicate.0);
     }
 
     /// Hides `predicate` on `subject` only.
     pub fn hide_predicate_on(&mut self, subject: crate::TermId, predicate: crate::TermId) {
-        self.fingerprint.take();
+        self.changed();
         self.subject_predicates.insert((subject.0, predicate.0));
     }
 
     /// Hides the quad `[s, p, o, g]`.
     pub fn hide_quad(&mut self, quad: [u64; 4]) {
-        self.fingerprint.take();
+        self.changed();
         self.quads.insert(quad);
     }
 
     /// Hides every quad outside `graphs` (the default graph is 0), on top of what else this
     /// hides. Asked again, only the graphs in both sets are shown.
     pub fn show_only_graphs(&mut self, graphs: impl IntoIterator<Item = u64>) {
-        self.fingerprint.take();
+        self.changed();
         let graphs: FxHashSet<u64> = graphs.into_iter().collect();
         self.graphs = Some(match self.graphs.take() {
             Some(before) => before.intersection(&graphs).copied().collect(),
@@ -335,7 +428,7 @@ impl RowFilter {
     /// What this and `other` hide together.
     pub fn merged(&self, other: &RowFilter) -> RowFilter {
         let mut out = self.clone();
-        out.fingerprint.take();
+        out.changed();
         if out.own_objects || other.own_objects {
             let mut objects = out.objects().clone();
             objects.extend(other.objects());
@@ -371,7 +464,7 @@ impl RowFilter {
     /// Hides nothing more of `resources` (sorted): not as subjects, objects or subjects of a
     /// hidden predicate. For bringing a filter up to date, those resources judged again.
     pub fn forget(&mut self, resources: &[u64]) {
-        self.fingerprint.take();
+        self.changed();
         let gone = |id: &u64| resources.binary_search(id).is_ok();
         self.subjects.retain(|id| !gone(&id));
         if self.own_objects {
@@ -493,8 +586,8 @@ struct IdSet {
 
 #[derive(Clone, Debug)]
 enum Chunk {
-    /// The low 16 bits of its ids, sorted, and where each value of their top 4 bits starts
-    /// in them: a lookup searches a sixteenth of the list, found from the chunk itself.
+    /// The low 16 bits of its ids, sorted, and where each value of their top 6 bits starts
+    /// in them: a lookup searches a sixty-fourth of the list, found from the chunk itself.
     Array {
         lows: Vec<u16>,
         starts: [u16; BUCKETS + 1],
@@ -928,5 +1021,57 @@ mod tests {
                 .merged(&RowFilter::new())
                 .hides(&[1, 2, 3, 4])
         );
+    }
+
+    /// A filter hides none of a pattern's quads only when none of its parts can match them
+    /// (enterprise #140): a set tested at a variable position may always.
+    #[test]
+    fn hides_none_of_only_patterns_no_part_can_match() {
+        use crate::GraphSelector::{All, Default, Graph};
+        let mut f = RowFilter::new();
+        f.hide_resource(TermId(1), true);
+        f.hide_predicate(TermId(2));
+        f.hide_predicate_on(TermId(3), TermId(4));
+        assert!(f.hides_none_of(Some(5), Some(6), Some(7), All));
+        assert!(!f.hides_none_of(None, Some(6), Some(7), All), "subject 1");
+        assert!(
+            !f.hides_none_of(Some(5), Some(6), None, All),
+            "references to 1"
+        );
+        assert!(!f.hides_none_of(Some(5), None, Some(7), All), "predicate 2");
+        assert!(!f.hides_none_of(Some(5), Some(2), Some(7), All));
+        assert!(!f.hides_none_of(Some(3), Some(4), Some(7), All));
+        let mut g = RowFilter::new();
+        g.hide_predicate_on(TermId(3), TermId(4));
+        assert!(g.hides_none_of(None, Some(6), None, All));
+        assert!(!g.hides_none_of(None, Some(4), None, All));
+        let mut h = RowFilter::new();
+        h.show_only_graphs([0, 9]);
+        assert!(h.hides_none_of(None, None, None, Default));
+        assert!(h.hides_none_of(None, None, None, Graph(TermId(9))));
+        assert!(!h.hides_none_of(None, None, None, Graph(TermId(8))));
+        assert!(!h.hides_none_of(None, None, None, All));
+        let mut k = RowFilter::new();
+        k.hide_shared(Arc::new(SharedHidden::new([10, 11])), vec![11], false);
+        assert!(!k.hides_none_of(None, Some(6), Some(7), All));
+        assert!(k.hides_none_of(Some(11), None, None, All));
+        assert!(!k.hides_none_of(Some(10), None, None, All));
+    }
+
+    /// Kept counts are of one version, and a change of the filter drops them.
+    #[test]
+    fn kept_counts_are_of_one_version_and_filter() {
+        let mut f = RowFilter::new();
+        f.hide_resource(TermId(1), false);
+        let key = ([None, Some(2), Some(3)], crate::GraphSelector::Default);
+        f.keep_count((1, 5, 0), key, 40);
+        assert_eq!(f.kept_count((1, 5, 0), &key), Some(40));
+        assert_eq!(f.kept_count((1, 6, 0), &key), None);
+        assert_eq!(f.kept_count((2, 5, 0), &key), None);
+        assert_eq!(f.clone().kept_count((1, 5, 0), &key), None, "a copy");
+        f.keep_count((1, 6, 0), key, 41);
+        assert_eq!(f.kept_count((1, 5, 0), &key), None, "an older version");
+        f.hide_resource(TermId(4), false);
+        assert_eq!(f.kept_count((1, 6, 0), &key), None, "a change");
     }
 }

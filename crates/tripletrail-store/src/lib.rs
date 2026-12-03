@@ -4574,6 +4574,13 @@ impl Snapshot {
         self.generation
     }
 
+    /// What a count through a row filter is kept for ([`RowFilter::kept_count`]): the store,
+    /// the generation and the data epoch of the quads this view reads; `None` for a
+    /// transaction's view.
+    pub(crate) fn count_version(&self) -> Option<rows::CountVersion> {
+        Some((self.inner.id, self.generation?, self.data_epoch()))
+    }
+
     /// The [`Store::data_epoch`] of the data this view reads: ids of views of different epochs
     /// mean different terms (an online compaction renumbered them, #760). Work derived from
     /// the data by id, brought up to date from one view to the next, starts over when it
@@ -5380,7 +5387,7 @@ pub enum TripleCount {
 }
 
 /// Which graphs a pattern matches.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum GraphSelector {
     Default,
     Graph(TermId),
