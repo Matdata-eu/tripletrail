@@ -9,6 +9,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- Under row rules, a scan of a triple pattern the caller's filter hides nothing of reads its
+  quads without testing each against the filter (enterprise #144): known from the filter (a
+  hidden property while another is read) or, for a pattern of 1,024 to 262,144 quads, from its
+  count through the filter, made once per store version. labels-text on the access-cost
+  micro-benchmark under one `sg:visibleIf` rule on offers: 1.16 times the open build's time
+  instead of 1.56 (local, interleaved). See [row-level policies](docs/enterprise.md#row-level-policies).
+
 - A count of one triple pattern under row rules keeps its shortcut (enterprise #140): it is
   read from the store's counts when the caller's row filter cannot hide any of its quads, and
   otherwise counted once per store version and filter, then kept. `SELECT (COUNT(*) AS ?n)
@@ -69,6 +76,7 @@ versions may change the store format and the API; the release notes say how to u
 
 - A misspelt TripleTrail function or property function now answers `400` with the nearest name TripleTrail defines (#723): `?s tt:serach "abc"` used to match nothing and answer an empty result, and `tt:cosin(…)` failed with a `500`; both now say "did you mean tt:search?" or "did you mean tt:cosine?". This covers the `tt:` and `st:` namespaces. A predicate in them that the data itself uses still matches, as do user-defined functions. See [the function matrix](docs/function-matrix.md#d-not-in-the-plan-added-since).
 
+- A SPARQL syntax error says what is wrong instead of listing the parser's character classes (#465), on `/query`, `/update`, the Query page and `tripletrail query` / `update`: `error at 1:22: unknown prefix foo: in foo:bar; declare it with PREFIX foo: <…>`, `the triple pattern ?x ?p needs an object after ?p`, `unknown keyword SELEC; a query starts with SELECT, CONSTRUCT, ASK or DESCRIBE`, `string not closed: add its closing "`, an IRI or `{` not closed, and a query sent as an update or the other way round. Otherwise it names the token the parser stopped at and the keywords it expected there, at that token's position: a keyword that does not match was reported where its length ended, so `ORDER ?x` pointed past `?x`.
 - A slow spatial join on term ids also logs when its first side was read, and which side it was reading when its timeout cut it off (`cut off while reading side ?w2`), so a timeout before both sides are read says where its time went (#340).
 - A `UNION` joined with a small `VALUES` block (at most 64 rows), such as the geometry ways of a page of features, is looked up from the block's rows instead of found over the whole store first (#746). The id rewrite leaves a part a small `VALUES` binds to the planner, and the id executor looks a union's branches and a filter's rows up from the rows joined before them, also on the right of `OPTIONAL` and `MINUS`. On 516,000 geometries, `VALUES ?f { 10 features }` joined with a way by `netReference` `UNION` a way by `hasGeometry` with `FILTER NOT EXISTS` takes 0.06 ms instead of 42.7 ms (release build). Same answers. `COUNT(*)` over a part with a `FILTER (NOT) EXISTS` joined with such a block starts from the block too (#770): 25 ms → 0.06 ms; other parts, such as a `UNION` of basic graph patterns, are still counted from the store's indexes.
 - A routing function refuses an edge row whose bound `?cost` or `?reverse_cost` is not a number (#741), as pgRouting refuses a cost column that is not numeric: the query answers 400 `pgr: ?cost of edge <iri> is not a number ("…")` for the first such row. Such rows used to be skipped silently, so a cost taken from the wrong property (a label, say) answered an empty route, which looked like "no route". Unbound costs are still skipped, and literals of every XSD numeric type, and strings that read as numbers, are costs as before. See [docs/routing.md](docs/routing.md).

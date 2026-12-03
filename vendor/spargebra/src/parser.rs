@@ -1,6 +1,8 @@
 #![allow(clippy::ignored_unit_patterns)]
 
+// tripletrail: readable syntax errors (#465).
 use crate::algebra::*;
+use crate::explain::{Unit, explain};
 use crate::query::*;
 use crate::term::*;
 use crate::update::*;
@@ -145,7 +147,10 @@ impl SparqlParser {
         );
         #[cfg(feature = "standard-unicode-escaping")]
         let query = unescape_unicode_codepoints(query);
-        Ok(parser::QueryUnit(&query, &mut state).map_err(SparqlSyntaxErrorKind::Syntax)?)
+        match parser::QueryUnit(&query, &mut state) {
+            Ok(query) => Ok(query),
+            Err(e) => Err(syntax_error(&query, Unit::Query, &state, &e)),
+        }
     }
 
     /// Parse the given update string using the already set options.
@@ -171,8 +176,10 @@ impl SparqlParser {
         );
         #[cfg(feature = "standard-unicode-escaping")]
         let update = unescape_unicode_codepoints(update);
-        let operations =
-            parser::UpdateInit(&update, &mut state).map_err(SparqlSyntaxErrorKind::Syntax)?;
+        let operations = match parser::UpdateInit(&update, &mut state) {
+            Ok(operations) => operations,
+            Err(e) => return Err(syntax_error(&update, Unit::Update, &state, &e)),
+        };
         check_if_insert_data_are_sharing_blank_nodes(&operations)?;
         Ok(Update {
             operations,
@@ -189,6 +196,17 @@ pub struct SparqlSyntaxError {
     kind: SparqlSyntaxErrorKind,
 }
 
+// tripletrail: a message a SPARQL user can act on (#465).
+fn syntax_error(
+    text: &str,
+    unit: Unit,
+    state: &ParserState,
+    error: &peg::error::ParseError<LineCol>,
+) -> SparqlSyntaxError {
+    let (location, message) = explain(text, unit, &state.prefixes, error);
+    SparqlSyntaxErrorKind::Syntax { location, message }.into()
+}
+
 impl SparqlSyntaxError {
     pub(crate) fn from_bad_base_iri(e: IriParseError) -> Self {
         SparqlSyntaxErrorKind::InvalidBaseIri(e).into()
@@ -199,8 +217,9 @@ impl SparqlSyntaxError {
 enum SparqlSyntaxErrorKind {
     #[error("Invalid SPARQL base IRI provided: {0}")]
     InvalidBaseIri(#[from] IriParseError),
-    #[error(transparent)]
-    Syntax(#[from] peg::error::ParseError<LineCol>),
+    // tripletrail: the message names the mistake (#465, see `explain.rs`).
+    #[error("error at {location}: {message}")]
+    Syntax { location: LineCol, message: String },
     #[error("The blank node {0} cannot be shared by multiple blocks")]
     SharedBlankNode(BlankNode),
 }
@@ -2688,12 +2707,15 @@ parser! {
         //comment
         rule comment() = quiet! { ['#'] (!['\r' | '\n'] [_])* }
 
-        rule i(literal: &'static str) = input: $([_]*<{literal.len()}>) {?
+        // tripletrail: a keyword that does not match is expected where it starts, not
+        // where its length ends, so the error's position and expected keywords are right
+        // (#465).
+        rule i(literal: &'static str) = quiet! { input: $([_]*<{literal.len()}>) {?
             if input.eq_ignore_ascii_case(literal) {
                 Ok(())
             } else {
                 Err(literal)
             }
-        }
+        } } / expected!(literal)
     }
 }
