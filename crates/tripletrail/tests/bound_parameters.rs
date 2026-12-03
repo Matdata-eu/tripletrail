@@ -244,7 +244,8 @@ fn more_values_before_the_service_than_one_call_takes_is_an_error_that_names_the
         ),
     );
     assert!(
-        message.contains("up to 10000 distinct values") && message.contains("sub-select"),
+        message.contains("up to 10000 distinct rows of the variables the SERVICE shares")
+            && message.contains("sub-select"),
         "{message}"
     );
 }
@@ -261,4 +262,72 @@ fn a_variable_beside_constants_stays_a_result_column() {
            ?s ?p ?o . ?r ?q ?t }}"
     );
     assert_eq!(rows(&e, &q, &["s", "t", "c"]), strings(&[&["a", "c", "2"]]));
+}
+
+#[test]
+fn insert_where_routes_from_the_bound_variable() {
+    let e = engine();
+    e.update(&format!(
+        "{P} INSERT {{ ?s ex:toD ?c }} WHERE {{ ?s a ex:Start .
+           SERVICE <http://w3id.org/tripletrail/pgr> {{ [] pgr:function pgr:pgr_dijkstraCost ;
+           pgr:start_vid ?s ; pgr:end_vid ex:d ; pgr:agg_cost ?c . {EDGES} }} }}"
+    ))
+    .unwrap();
+    assert_eq!(
+        rows(&e, "SELECT ?s ?c { ?s ex:toD ?c }", &["s", "c"]),
+        strings(&[&["a", "3"]])
+    );
+    e.update(&format!(
+        "{P} DELETE {{ ?s ex:toD ?c }} INSERT {{ ?s ex:reaches ?end }} WHERE {{
+           ?s ex:toD ?c .
+           SERVICE <http://w3id.org/tripletrail/path> {{ [] path:source ?s ;
+             path:predicate ex:next ; path:end ?end ; path:minLength 1 }} }}"
+    ))
+    .unwrap();
+    assert_eq!(
+        rows(&e, "SELECT ?s ?o { ?s ex:reaches|ex:toD ?o }", &["s", "o"]),
+        strings(&[&["a", "b"], &["a", "c"]])
+    );
+}
+
+#[test]
+fn hundreds_of_pairs_search_each_start_only_for_its_own_ends() {
+    let e = Engine::new().unwrap();
+    let n = 160;
+    let mut data = String::new();
+    for i in 0..n {
+        data.push_str(&format!(
+            "ex:e{i} ex:from ex:n{i} ; ex:to ex:n{} ; ex:cost 1 . ex:n{i} ex:next ex:n{} .\n",
+            i + 1,
+            i + 1
+        ));
+    }
+    e.update(&format!("{P} INSERT DATA {{ {data} }}")).unwrap();
+    // Every start with the next node and the one after: 2 * 150 = 300 pairs. Taken as a
+    // cross product, each start would search 300 ends.
+    let pairs: Vec<String> = (0..150)
+        .flat_map(|i| [(i, i + 1), (i, i + 2)])
+        .map(|(s, t)| format!("(ex:n{s} ex:n{t})"))
+        .collect();
+    let mut expected: Vec<Vec<String>> = (0..150)
+        .flat_map(|i| [(i, i + 1, 1), (i, i + 2, 2)])
+        .map(|(s, t, c)| vec![format!("n{s}"), format!("n{t}"), c.to_string()])
+        .collect();
+    expected.sort();
+    let q = format!(
+        "SELECT ?s ?t ?c {{ VALUES (?s ?t) {{ {} }}
+           SERVICE <http://w3id.org/tripletrail/pgr> {{ [] pgr:function pgr:pgr_dijkstraCost ;
+           pgr:start_vid ?s ; pgr:end_vid ?t ; pgr:agg_cost ?c . {EDGES} }} }}",
+        pairs.join(" ")
+    );
+    assert_eq!(rows(&e, &q, &["s", "t", "c"]), expected);
+    let searched = e.last_routing_stats().result_rows;
+    assert!(searched <= pairs.len(), "the searches made {searched} rows");
+    let q = format!(
+        "SELECT ?s ?t ?l {{ VALUES (?s ?t) {{ {} }}
+           SERVICE <http://w3id.org/tripletrail/path> {{ [] path:source ?s ; path:target ?t ;
+           path:predicate ex:next ; path:length ?l }} }}",
+        pairs.join(" ")
+    );
+    assert_eq!(rows(&e, &q, &["s", "t", "l"]), expected);
 }

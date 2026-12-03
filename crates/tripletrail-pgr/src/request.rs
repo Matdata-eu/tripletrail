@@ -808,9 +808,10 @@ impl Request {
                 .find(|(n, _)| n == name || alt.contains(&n.as_str()))
             {
                 Some((_, v)) => PgrError::Request(format!(
-                    "pgr:{name} ?{v} has no values: bind ?{v} in the pattern before the SERVICE \
-                     (up to {} distinct values), or inside the SERVICE with VALUES or with a \
-                     sub-select that projects ?{v}",
+                    "pgr:{name} ?{v} has no values: bind ?{v} to IRIs or literals in the pattern before \
+                     the SERVICE (up to {} distinct rows of the variables the SERVICE shares \
+                     with it), or inside the SERVICE with VALUES or with a sub-select that \
+                     projects ?{v}",
                     crate::bound::MAX_VALUES,
                     v = v.as_str()
                 )),

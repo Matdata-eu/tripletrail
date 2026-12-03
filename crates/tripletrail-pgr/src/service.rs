@@ -2104,12 +2104,48 @@ impl PgrService {
             let (variables, rows) = self.answer(&rest)?;
             return Ok(bound::join(&variables, rows, &table));
         }
+        let triples = bound::parameter_triples(&rest, &iris);
+        // A start and an end variable bound together are pairs: one search per start, for its
+        // own ends only, rather than every start to every end and the pairs picked after.
+        let bound_one = |names: &[&str]| {
+            triples.iter().find(|(p, v)| {
+                names.iter().any(|n| p.as_str() == format!("{PGR}{n}"))
+                    && table.variables.contains(v)
+            })
+        };
+        if let (Some((sp, sv)), Some((ep, ev))) = (
+            bound_one(&["start_vid", "root_vid", "root_vertex"]),
+            bound_one(&["end_vid"]),
+        ) && let Some(pairs) = bound::pairs(&table, sv, ev)
+        {
+            let mut variables = None;
+            let mut all = Vec::new();
+            let mut searched = 0;
+            for (start, ends) in pairs {
+                let mut constants = vec![bound::triple(sp, start)];
+                constants.extend(ends.into_iter().map(|e| bound::triple(ep, e)));
+                let (vars, rows) = self.answer(&GraphPattern::Join {
+                    left: Box::new(rest.clone()),
+                    right: Box::new(GraphPattern::Bgp {
+                        patterns: constants,
+                    }),
+                })?;
+                searched += rows.len();
+                let (vars, rows) = bound::join(&vars, rows, &table);
+                variables = Some(vars);
+                all.extend(rows);
+            }
+            // The rows the searches made, over all starts.
+            self.stats.lock_unpoisoned().result_rows = searched;
+            let variables = variables.unwrap_or_else(|| table.variables.clone().into());
+            return Ok((variables, all));
+        }
         // Each parameter variable's values as constants of the same parameter; the variable
         // stays, as the result column that binds it to each row's vertex.
         let mut constants = Vec::new();
-        for (predicate, variable) in bound::parameter_triples(&rest, &iris) {
-            for value in table.values_of(&variable) {
-                constants.push(bound::triple(&predicate, value));
+        for (predicate, variable) in &triples {
+            for value in table.values_of(variable) {
+                constants.push(bound::triple(predicate, value));
             }
         }
         let (variables, rows) = self.answer(&GraphPattern::Join {

@@ -2447,6 +2447,34 @@ impl Engine {
         bind_join::bind_join(pattern, &binds, &mut run)
     }
 
+    /// [`Engine::bind_join`] for the `WHERE` of an update's first operation, when it is a
+    /// `DELETE`/`INSERT … WHERE`, so that an ETL step can write what it routed from vertices of
+    /// the data (#785). Only the first: the pattern before the SERVICE is read before the
+    /// update runs, and a later operation must see what the earlier ones wrote.
+    fn bind_join_update(&self, update: &mut spargebra::Update) -> Result<(), Error> {
+        let Some(spargebra::GraphUpdateOperation::DeleteInsert { using, pattern, .. }) =
+            update.operations.first_mut()
+        else {
+            return Ok(());
+        };
+        let mut query = spargebra::Query::Select {
+            dataset: using.clone(),
+            pattern: std::mem::replace(
+                &mut **pattern,
+                spargebra::algebra::GraphPattern::Bgp {
+                    patterns: Vec::new(),
+                },
+            ),
+            base_iri: update.base_iri.clone(),
+        };
+        let result = self.bind_join(&mut query, &QueryOptions::default());
+        let spargebra::Query::Select { pattern: p, .. } = query else {
+            unreachable!("a SELECT query")
+        };
+        **pattern = p;
+        result
+    }
+
     /// The spatial rewrite of a query by a caller who may read only `readable` graphs (#203),
     /// evaluated on `dataset` (theirs, narrowed): it reads a view of the index holding only
     /// the geometries of those graphs, and evaluates its own queries on `dataset`. Its other
@@ -3771,6 +3799,9 @@ impl Engine {
             None
         };
         copy_reads_before_drop(&mut update, self.union_default_graph());
+        if !limited && options.row_rules.is_none() {
+            self.bind_join_update(&mut update)?;
+        }
         // Checked here, rewritten in the table scope that runs the update.
         let update =
             self.search_rewrite_update(update, limited || options.row_rules.is_some(), false)?;

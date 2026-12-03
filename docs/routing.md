@@ -47,8 +47,10 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
 values come from the data (#785), bound in one of three ways:
 
 - by the pattern before the `SERVICE` (`?s a ex:Station . SERVICE <…/pgr> { [] … pgr:start_vid
-  ?s … }`), also inside `OPTIONAL`: the engine evaluates that pattern first and hands its
-  distinct values of `?s` to the service, up to 10,000 of them;
+  ?s … }`), also inside `OPTIONAL` and in the `WHERE` of an `INSERT`/`DELETE` (the update's
+  first operation): the engine evaluates that pattern first and hands the service its distinct
+  rows of the variables the two share, up to 10,000 rows. A variable the `SERVICE` shares with
+  the pattern but does not route on, such as a label, counts toward those rows too;
 - by a `VALUES` block inside the `SERVICE` pattern;
 - by a sub-select inside the `SERVICE` pattern that projects the variable (`{ SELECT ?s WHERE {
   ?s a ex:Station } }`), with no limit on the number of values.
@@ -56,10 +58,13 @@ values come from the data (#785), bound in one of three ways:
 The search runs once for all the values, as with as many constants, so a one-to-one function
 such as `pgr_dijkstra` runs in its many-to-many form. Every answer row binds the variable to its
 own start (or end) vertex, and the answers are joined with the rows of values: the other values
-of those rows come along, and when both `pgr:start_vid` and `pgr:end_vid` are variables, each
-row is a pair, as in pgRouting's combinations form, not every start with every end. A variable
-that nothing binds, and no constant, answers 400 `pgr: pgr:start_vid ?s has no values: …` with
-the three ways to bind it. `pgr:via` keeps constants: its vertices, in order, are the route.
+of those rows come along. When both `pgr:start_vid` and `pgr:end_vid` are variables, each row
+is a pair, as in pgRouting's combinations form, not every start with every end: the search runs
+once per start, with only that start's ends. A variable that nothing binds, and no constant,
+answers 400 `pgr: pgr:start_vid ?s has no values: …` with the three ways to bind it. Vertices
+are IRIs or literals: rows that bind the variable to a blank node are not handed over, so a
+pattern that binds only blank nodes gives the same error. `pgr:via` keeps constants: its
+vertices, in order, are the route.
 
 ```sparql
 SELECT ?station ?km WHERE {

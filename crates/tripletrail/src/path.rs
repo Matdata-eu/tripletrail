@@ -369,23 +369,59 @@ impl ServiceHandler for PathService {
                 std::iter::empty::<Result<QuerySolution, QueryEvaluationError>>(),
             ));
         }
-        let mut constants = Vec::new();
-        for (predicate, variable) in tripletrail_pgr::bound::parameter_triples(&rest, &iris) {
-            for value in table.values_of(&variable) {
-                constants.push(tripletrail_pgr::bound::triple(&predicate, value));
+        let triples = tripletrail_pgr::bound::parameter_triples(&rest, &iris);
+        let run = |constants: Vec<spargebra::term::TriplePattern>| {
+            let answers = self.answer(&GraphPattern::Join {
+                left: Box::new(rest.clone()),
+                right: Box::new(GraphPattern::Bgp {
+                    patterns: constants,
+                }),
+            })?;
+            let variables: Arc<[Variable]> = answers.variables().into();
+            let rows = answers
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| PathError::Input(Box::new(e)))?;
+            Ok::<_, PathError>(tripletrail_pgr::bound::join(&variables, rows, &table))
+        };
+        let bound_one = |name: &str| {
+            triples
+                .iter()
+                .find(|(p, v)| p.as_str() == name && table.variables.contains(v))
+        };
+        // A source and a target variable bound together are pairs: one search per source,
+        // for its own targets only.
+        let (variables, rows) = match (bound_one(iris[0]), bound_one(iris[1])) {
+            (Some((sp, sv)), Some((tp, tv)))
+                if let Some(pairs) = tripletrail_pgr::bound::pairs(&table, sv, tv) =>
+            {
+                let mut variables = None;
+                let mut all = Vec::new();
+                for (source, targets) in pairs {
+                    let mut constants = vec![tripletrail_pgr::bound::triple(sp, source)];
+                    constants.extend(
+                        targets
+                            .into_iter()
+                            .map(|t| tripletrail_pgr::bound::triple(tp, t)),
+                    );
+                    let (vars, rows) = run(constants)?;
+                    variables = Some(vars);
+                    all.extend(rows);
+                }
+                (
+                    variables.unwrap_or_else(|| table.variables.clone().into()),
+                    all,
+                )
             }
-        }
-        let answers = self.answer(&GraphPattern::Join {
-            left: Box::new(rest),
-            right: Box::new(GraphPattern::Bgp {
-                patterns: constants,
-            }),
-        })?;
-        let variables: Arc<[Variable]> = answers.variables().into();
-        let rows = answers
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| PathError::Input(Box::new(e)))?;
-        let (variables, rows) = tripletrail_pgr::bound::join(&variables, rows, &table);
+            _ => {
+                let mut constants = Vec::new();
+                for (predicate, variable) in &triples {
+                    for value in table.values_of(variable) {
+                        constants.push(tripletrail_pgr::bound::triple(predicate, value));
+                    }
+                }
+                run(constants)?
+            }
+        };
         Ok(QuerySolutionIter::new(
             variables,
             rows.into_iter().map(Ok::<_, QueryEvaluationError>),
@@ -579,9 +615,10 @@ impl PathService {
             let given = if name == "source" { &sources } else { &targets };
             if given.is_empty() {
                 return Err(bad(format!(
-                    "path:{name} ?{v} has no values: bind ?{v} in the pattern before the \
-                     SERVICE (up to {} distinct values), or inside the SERVICE with VALUES or \
-                     with a sub-select that projects ?{v}",
+                    "path:{name} ?{v} has no values: bind ?{v} to IRIs or literals in the pattern before \
+                     the SERVICE (up to {} distinct rows of the variables the SERVICE shares \
+                     with it), or inside the SERVICE with VALUES or with a sub-select that \
+                     projects ?{v}",
                     tripletrail_pgr::bound::MAX_VALUES,
                     v = v.as_str()
                 )));

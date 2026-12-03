@@ -82,6 +82,29 @@ fn merge(a: &[Option<Term>], b: &[Option<Term>]) -> Option<Vec<Option<Term>>> {
         .ok()
 }
 
+/// The rows of values as pairs of `start` and `end` (#785): each start once, in the order it
+/// first comes, with its own ends, so that a search from it looks for those only and no answer
+/// is made for a start and end that are no pair. `None` when a row leaves one of them unbound.
+pub fn pairs(table: &Table, start: &Variable, end: &Variable) -> Option<Vec<(Term, Vec<Term>)>> {
+    let i = table.variables.iter().position(|v| v == start)?;
+    let j = table.variables.iter().position(|v| v == end)?;
+    let mut out: Vec<(Term, Vec<Term>)> = Vec::new();
+    let mut at: HashMap<Term, usize> = HashMap::new();
+    for row in &table.rows {
+        let (Some(s), Some(e)) = (&row[i], &row[j]) else {
+            return None;
+        };
+        let n = *at.entry(s.clone()).or_insert_with(|| {
+            out.push((s.clone(), Vec::new()));
+            out.len() - 1
+        });
+        if !out[n].1.contains(e) {
+            out[n].1.push(e.clone());
+        }
+    }
+    Some(out)
+}
+
 /// What binds the parameter variables, taken out of a SERVICE pattern.
 #[derive(Debug, Default)]
 pub struct Bindings {
