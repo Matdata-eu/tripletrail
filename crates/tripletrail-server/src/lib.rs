@@ -877,7 +877,8 @@ impl Server {
         // (#818): before the policies are read, so that files with row rules load.
         #[cfg(feature = "enterprise")]
         tripletrail_enterprise::rows::install();
-        let listener = std::net::TcpListener::bind(address)?;
+        let listener = std::net::TcpListener::bind(address)
+            .map_err(|e| format!("cannot listen on {address}: {}", io_message(&e)))?;
         set_nodelay(&listener);
         let loopback = listener.local_addr()?.ip().is_loopback();
         #[cfg(feature = "tls")]
@@ -5305,6 +5306,20 @@ pub(crate) fn http_config() -> ureq3::config::ConfigBuilder<ureq3::typestate::Ag
     outbound::apply(ureq3::Agent::config_builder())
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
         .max_redirects(5)
+}
+
+/// An I/O error as a plain clause: "address already in use", without Rust's " (os error 98)".
+pub(crate) fn io_message(e: &std::io::Error) -> String {
+    let text = e.to_string();
+    let text = match text.rfind(" (os error ") {
+        Some(at) if text.ends_with(')') => &text[..at],
+        _ => &text,
+    };
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    }
 }
 
 #[cfg(test)]
