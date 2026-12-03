@@ -1,0 +1,254 @@
+//! Misspelt names in TripleTrail's own namespaces (#723): a function call or a triple
+//! pattern's predicate whose IRI is in `tt:` (`http://w3id.org/tripletrail/fn#`) or `st:`
+//! (`http://w3id.org/tripletrail/st#`) and that TripleTrail does not define is refused before
+//! the query runs, naming the nearest name it does define (`tt:serach` → `tt:search`). Without
+//! this, a misspelt property function matched nothing (an empty answer) and a misspelt
+//! function failed as an unsupported function. A predicate the data itself uses is left alone.
+
+use spargebra::Query;
+use spargebra::algebra::{Expression, Function, GraphPattern, PropertyPathExpression};
+use spargebra::term::NamedNodePattern;
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+
+/// The namespaces checked, with the prefix the message writes them with.
+const NAMESPACES: [(&str, &str); 2] = [
+    ("http://w3id.org/tripletrail/fn#", "tt:"),
+    ("http://w3id.org/tripletrail/st#", "st:"),
+];
+
+/// Every name TripleTrail defines in [`NAMESPACES`]: functions, aggregates, property
+/// functions, datatypes and the internal functions its rewrites call.
+fn known() -> &'static BTreeSet<String> {
+    static KNOWN: OnceLock<BTreeSet<String>> = OnceLock::new();
+    KNOWN.get_or_init(|| {
+        let names = crate::extension_functions()
+            .into_iter()
+            .chain(crate::extension_aggregates())
+            .chain(crate::propfn::property_functions())
+            .chain(crate::xfn::functions().into_iter().map(|(n, _)| n))
+            .chain(crate::ttfn::functions().into_iter().map(|(n, _)| n))
+            .chain(
+                crate::temporal::functions(Default::default())
+                    .into_iter()
+                    .map(|(n, _)| n),
+            )
+            .chain(crate::statagg::aggregates().into_iter().map(|(n, _)| n))
+            .map(|n| n.into_string());
+        let fixed = [
+            crate::text::SEARCH,
+            crate::text::NEAREST,
+            crate::statagg::ARGUMENTS,
+            crate::vector::VECTOR,
+            crate::temporal::PERIOD,
+            crate::owltime::PARTS,
+        ];
+        names
+            .chain(fixed.into_iter().map(str::to_owned))
+            .filter(|n| NAMESPACES.iter().any(|(ns, _)| n.starts_with(ns)))
+            .collect()
+    })
+}
+
+/// The namespace of `iri` among [`NAMESPACES`], and its local name.
+fn split(iri: &str) -> Option<(&'static str, &'static str, &str)> {
+    NAMESPACES
+        .iter()
+        .find_map(|&(ns, prefix)| iri.strip_prefix(ns).map(|local| (ns, prefix, local)))
+}
+
+/// Edit distance (insertions, deletions, substitutions), case-insensitive.
+fn distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.to_lowercase().chars().collect();
+    let b: Vec<char> = b.to_lowercase().chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let next = (row[j + 1] + 1)
+                .min(row[j] + 1)
+                .min(diagonal + usize::from(ca != cb));
+            diagonal = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()]
+}
+
+/// The defined name nearest to the local name `local` in namespace `ns`: one that differs in
+/// case only, or by two edits at most.
+fn nearest(ns: &str, local: &str) -> Option<String> {
+    known()
+        .iter()
+        .filter_map(|n| n.strip_prefix(ns))
+        .map(|candidate| (distance(local, candidate), candidate))
+        .filter(|(d, _)| *d <= 2)
+        .min()
+        .map(|(_, c)| c.to_owned())
+}
+
+/// The message for the undefined `iri`, used as `what` (a function, a property function).
+fn message(iri: &str, what: &str) -> Option<String> {
+    let (ns, prefix, local) = split(iri)?;
+    if known().contains(iri) {
+        return None;
+    }
+    Some(match nearest(ns, local) {
+        Some(n) => format!(
+            "TripleTrail has no {what} {prefix}{local} (<{iri}>); did you mean {prefix}{n}?"
+        ),
+        None => format!(
+            "TripleTrail has no {what} {prefix}{local} (<{iri}>); see the functions reference for the names it defines"
+        ),
+    })
+}
+
+/// Refuses `query` when it calls a function or uses a predicate in TripleTrail's namespaces
+/// that TripleTrail does not define: the message names the nearest defined one. `defined`
+/// says whether a function is the caller's own (a user-defined function), and `in_data`
+/// whether the data uses a predicate.
+pub(crate) fn check(
+    query: &Query,
+    defined: &dyn Fn(&str) -> bool,
+    in_data: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
+    let pattern = match query {
+        Query::Select { pattern, .. }
+        | Query::Ask { pattern, .. }
+        | Query::Describe { pattern, .. }
+        | Query::Construct { pattern, .. } => pattern,
+    };
+    let mut found = None;
+    walk(pattern, &mut |iri, predicate| {
+        if found.is_some() || defined(iri) {
+            return;
+        }
+        let what = if predicate {
+            "property function"
+        } else {
+            "function"
+        };
+        if let Some(m) = message(iri, what)
+            && !(predicate && in_data(iri))
+        {
+            found = Some(m);
+        }
+    });
+    found.map_or(Ok(()), Err)
+}
+
+/// Calls `f` with each function IRI (false) and predicate IRI (true) of `p`.
+fn walk(p: &GraphPattern, f: &mut dyn FnMut(&str, bool)) {
+    use GraphPattern as G;
+    match p {
+        G::Bgp { patterns } => {
+            for t in patterns {
+                if let NamedNodePattern::NamedNode(n) = &t.predicate {
+                    f(n.as_str(), true);
+                }
+            }
+        }
+        G::Path { path, .. } => path_names(path, f),
+        G::Values { .. } => {}
+        G::Join { left, right }
+        | G::Lateral { left, right }
+        | G::Union { left, right }
+        | G::Minus { left, right } => {
+            walk(left, f);
+            walk(right, f);
+        }
+        G::LeftJoin {
+            left,
+            right,
+            expression,
+        } => {
+            walk(left, f);
+            walk(right, f);
+            if let Some(e) = expression {
+                expression_names(e, f);
+            }
+        }
+        G::Filter { expr, inner } => {
+            walk(inner, f);
+            expression_names(expr, f);
+        }
+        G::Extend {
+            inner, expression, ..
+        } => {
+            walk(inner, f);
+            expression_names(expression, f);
+        }
+        G::OrderBy { inner, expression } => {
+            walk(inner, f);
+            for o in expression {
+                match o {
+                    spargebra::algebra::OrderExpression::Asc(e)
+                    | spargebra::algebra::OrderExpression::Desc(e) => expression_names(e, f),
+                }
+            }
+        }
+        G::Group {
+            inner, aggregates, ..
+        } => {
+            walk(inner, f);
+            for (_, a) in aggregates {
+                if let spargebra::algebra::AggregateExpression::FunctionCall {
+                    name, expr, ..
+                } = a
+                {
+                    if let spargebra::algebra::AggregateFunction::Custom(n) = name {
+                        f(n.as_str(), false);
+                    }
+                    expression_names(expr, f);
+                }
+            }
+        }
+        G::Graph { inner, .. }
+        | G::Project { inner, .. }
+        | G::Distinct { inner }
+        | G::Reduced { inner }
+        | G::Slice { inner, .. } => walk(inner, f),
+        // A SERVICE's patterns are in its own vocabulary (`st:function` for the
+        // set-returning `ST_*` service, say), or another endpoint's.
+        G::Service { .. } => {}
+    }
+}
+
+fn path_names(path: &PropertyPathExpression, f: &mut dyn FnMut(&str, bool)) {
+    use PropertyPathExpression as P;
+    match path {
+        P::NamedNode(n) => f(n.as_str(), true),
+        P::Reverse(p) | P::ZeroOrMore(p) | P::OneOrMore(p) | P::ZeroOrOne(p) => path_names(p, f),
+        P::Bounded { path, .. } => path_names(path, f),
+        P::Sequence(a, b) | P::Alternative(a, b) => {
+            path_names(a, f);
+            path_names(b, f);
+        }
+        P::NegatedPropertySet(_) => {}
+    }
+}
+
+fn expression_names(e: &Expression, f: &mut dyn FnMut(&str, bool)) {
+    match e {
+        Expression::FunctionCall(Function::Custom(n), _) => f(n.as_str(), false),
+        Expression::Exists(p) => walk(p, f),
+        _ => {}
+    }
+    crate::udf::expression_children_ref(e, &mut |c| expression_names(c, f));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_nearest_name_differs_in_case_or_by_two_edits() {
+        let tt = NAMESPACES[0].0;
+        assert_eq!(nearest(tt, "serach").as_deref(), Some("search"));
+        assert_eq!(nearest(tt, "cosin").as_deref(), Some("cosine"));
+        assert_eq!(nearest(tt, "SEARCH").as_deref(), Some("search"));
+        assert_eq!(nearest(tt, "somethingelse"), None);
+        assert!(message(&format!("{tt}search"), "property function").is_none());
+    }
+}

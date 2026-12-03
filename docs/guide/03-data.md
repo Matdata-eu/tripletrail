@@ -400,6 +400,21 @@ https://example.org/rail#GNT
 The query vector can also be a plain string in the same form, such as a parameter filled in
 by an application. Vectors of different lengths give no score.
 
+A misspelt name in the `tt:` namespace answers `400` with the nearest name TripleTrail
+knows, rather than an empty answer or a server error:
+
+<!-- test: run -->
+```sh
+curl -s -w ' %{http_code}\n' http://localhost:7878/rail/query --data-urlencode \
+  'query=PREFIX tt: <http://w3id.org/tripletrail/fn#> SELECT ?x WHERE { BIND(tt:cosin("[1]", "[1]") AS ?x) }' \
+  | grep -o 'did you mean tt:cosine?.*'
+```
+
+<!-- test: output -->
+```text
+did you mean tt:cosine? 400
+```
+
 On the tripletrail store this query reads a copy of the vectors kept in memory instead of
 computing every cosine, and its answer stays exact: among 100,000 vectors it takes tens of
 milliseconds, not seconds.
