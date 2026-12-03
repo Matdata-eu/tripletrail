@@ -16,6 +16,7 @@
 
 mod bgp;
 mod buf;
+mod compact;
 mod dataset;
 mod dict;
 pub mod entail;
@@ -42,6 +43,7 @@ pub use bgp::{
     BgpCount, CompiledBgp, DEFAULT_JOIN_MEMORY, IdRows, IdSlot, IdTriple, join_memory,
     memory_limit, set_join_memory, with_join_memory,
 };
+pub use compact::Compacted;
 pub use dataset::{Dataset, DatasetError, QuadIter, RowView};
 pub use dict::KindUsage;
 pub use labels::BlankNodes;
@@ -1411,6 +1413,12 @@ impl Store {
     /// memory, which is fastest when they fit.
     pub fn set_memory_limit(bytes: usize) {
         index::set_memory_limit(bytes);
+    }
+
+    /// The limit [`Store::set_memory_limit`] set, if any (`--memory-limit`): the server also
+    /// sizes the map's facet indexes from it (#809).
+    pub fn memory_limit() -> Option<usize> {
+        index::memory_limit()
     }
 
     /// Sets, for the whole process, the number of quads from which a compaction writes runs
