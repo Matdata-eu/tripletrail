@@ -3258,7 +3258,8 @@ The Workbench never writes to a dataset. CodeMirror 6 and Tabulator 6.3.1 (both 
 `crates/tripletrail-server/ui/vendor/codemirror/src/build.sh` rebuilds the CodeMirror bundle from its
 pinned versions.
 
-A short tour opens on the first visit and again from the **?** button; **About** has credits,
+A short tour opens on the first visit to the Datasets page, not over a page a link opened (Import,
+Records, Explore, Query) nor over a dataset's dialog, and again from the **?** button; **About** has credits,
 feedback links and **What's new**, the release notes from `crates/tripletrail-server/ui/whats-new.json`
 (add an entry with every release: a test checks that the newest one is the crate's version). A
 returning browser gets a dot on About when a release it has not seen is out.
@@ -4307,7 +4308,15 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   `graph=IRI`, repeated for up to 100 graphs, the features with triples in one of those named
   graphs (under a union default graph, or a caller's graphs; the filter is a `UNION` of `GRAPH <iri>` patterns, which the id executor answers, #437); `q=words`, the features with a
   literal in the [full-text index](full-text-search.md) that holds every word (up to 8, the
-  last as a prefix; case and Latin accents aside), as `/{ds}/tiles/search` matches them. A
+  last as a prefix; case and Latin accents aside), as `/{ds}/tiles/search` matches them. The
+  values of the collection's `tts:Facet-Text` facets are its text too (#820): the full-text
+  index covers the last property of each text facet's path in the dataset's own shape set or
+  shape pack (not in the shapes generated from the data), besides `--text-properties` (set again, and the index made again on the next search, when the
+  shapes change that list), and a word is found in the feature's own indexed literals or, for
+  a path of several steps such as `( ex:border ex:borderPointId )`, in that property's
+  literals at the end of the path (`text:query`), not in the other literals of the node there.
+  A text facet with a `tts:select`, or whose path ends in an inverse, alternative or repeated
+  step, is not searched by `q` (its `{key}.text=` filter still works). A
   tile with `q`, alone or beside facet filters the index answers, runs one query, the search,
   and tests the features it finds in the facet index (#771): the search's matches are held
   under the tile builds' budget (below), and the collection is not read whole. A zoomed-out

@@ -28,6 +28,11 @@ const TTL = "<https://example.org/a> <https://example.org/p> 1 .\n";
 
 let browser;
 
+// No "null" written as text under `selector` (#801): `replaceChildren` writes a null child so.
+async function noNull(page, selector) {
+  assert.doesNotMatch(await page.locator(selector).innerText(), /\bnull\b/, selector);
+}
+
 async function start(args, env = {}) {
   const child = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--dataset", "ds", ...args], {
     stdio: ["ignore", "pipe", "pipe"],
@@ -115,6 +120,8 @@ test("files go from the drop to a named graph, and the lift into a workspace", a
   assert.equal(await page.locator("#imp-ns").inputValue(), "https://data.example.org/src/stations/");
   assert.equal(await page.locator("#imp-kinds select").inputValue(), "id");
   assert.deepEqual(await ask(base, "SELECT (COUNT(*) AS ?n) { ?s ?p ?o }"), ["n", "1"], "the Turtle file loaded");
+  // Nothing where the server has no schema tools (#801).
+  await noNull(page, "#imp-work");
 
   await page.click("#imp-run");
   await page.locator("#imp-out", { hasText: "Added to urn:import:stations" }).waitFor();
@@ -157,6 +164,11 @@ test("files go from the drop to a named graph, and the lift into a workspace", a
   await page.waitForFunction(() => document.querySelector("#imp-query")?.value.includes("src:Tracks"));
   const kinds = await page.locator("#imp-kinds select").evaluateAll((s) => s.map((x) => x.dataset.kind));
   assert.deepEqual(kinds, ["network", "stations", "tracks"]);
+  // The last file added: nothing where the next one would be (#801).
+  await page.click("#imp-run");
+  await page.locator("#imp-out", { hasText: "Added to urn:import:network" }).waitFor();
+  assert.equal(await page.locator("#imp-next").count(), 0);
+  await noNull(page, "#imp-work");
 });
 
 test("a file larger than the import keeps is drafted from its first lines", async (t) => {

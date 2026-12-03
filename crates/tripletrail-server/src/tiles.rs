@@ -2616,10 +2616,39 @@ fn scope_filter(
             .map(str::to_owned)
             .collect();
         if let Some((last, rest)) = words.split_last() {
+            // The paths of the collection's text facets whose literals hang off another node
+            // (#820): a word is found in the feature's own indexed literals, the text facets'
+            // own included, or in a literal at the end of one of these.
+            // Those of the shape set the dataset was given only: their last property is in
+            // the index ([`crate::ogc::index_text_facets`]).
+            let indexed = entry.engine.text_properties();
+            let paths: Vec<(String, NamedNode)> = collection
+                .facets
+                .iter()
+                .filter_map(crate::ogc::text_facet_step)
+                .filter_map(|(before, last)| Some((before?, last)))
+                .filter(|(_, last)| indexed.contains(last))
+                .collect();
+            let word = |i: usize, w: &str| {
+                let own = format!("?f <{SEARCH}> \"{w}\" .");
+                if paths.is_empty() {
+                    return own;
+                }
+                let mut parts = vec![format!("{{ {own} }}")];
+                for (j, (before, last)) in paths.iter().enumerate() {
+                    let x = format!("?qText{i}_{j}");
+                    parts.push(format!(
+                        "{{ {x} <{TEXT_QUERY}> (<{}> \"{w}\") . ?f {before} {x} . }}",
+                        last.as_str()
+                    ));
+                }
+                parts.join(" UNION ")
+            };
             let searches: Vec<String> = rest
                 .iter()
-                .map(|w| format!("?f <{SEARCH}> \"{w}\" ."))
-                .chain([format!("?f <{SEARCH}> \"{last}*\" .")])
+                .enumerate()
+                .map(|(i, w)| word(i, w))
+                .chain([word(rest.len(), &format!("{last}*"))])
                 .collect();
             let pattern = searches.join(" ");
             let part = format!(" {{ SELECT DISTINCT ?f WHERE {{ {pattern} }} }}");
@@ -2638,6 +2667,7 @@ fn scope_filter(
 }
 
 const SEARCH: &str = "http://w3id.org/tripletrail/fn#search";
+const TEXT_QUERY: &str = "http://jena.apache.org/text#query";
 
 /// The features of `collection` an `area=layer:{id}` takes (#33): its own filters
 /// (`{id}.{key}=…`, never the bare ones), as SPARQL over `?f`, and their signature.
