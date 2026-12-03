@@ -813,6 +813,53 @@ impl Store {
         self.inner.dict.read_unpoisoned().usage()
     }
 
+    /// The dictionary's dead terms (#758): those no quad uses any more as its subject,
+    /// predicate, object or graph, which the dictionary keeps as it only grows. Read from every
+    /// quad once (a bit per term) and then every key. Terms held in their id (numbers,
+    /// booleans, dates) are never in the dictionary, so never dead. `None` once `cancelled`.
+    pub fn dead_terms(&self, cancelled: &dyn Fn() -> bool) -> Option<DeadTerms> {
+        let snapshot = self.snapshot();
+        let dict = self.inner.dict.read_unpoisoned();
+        let len = dict.len();
+        let mut used = vec![0u64; len / 64 + 1];
+        for (i, q) in snapshot
+            .quad_ids_for_pattern(None, None, None, GraphSelector::All)
+            .enumerate()
+        {
+            if i % 1_000_000 == 0 && cancelled() {
+                return None;
+            }
+            for id in q {
+                if id.is_dictionary() {
+                    let o = id.payload() as usize;
+                    if o <= len {
+                        used[o / 64] |= 1 << (o % 64);
+                    }
+                }
+            }
+        }
+        let mut out = DeadTerms {
+            terms: len as u64,
+            ..DeadTerms::default()
+        };
+        for o in 1..=len {
+            if used[o / 64] & 1 << (o % 64) != 0 {
+                continue;
+            }
+            let key = dict.raw_key(o as u32);
+            out.dead += 1;
+            out.key_bytes += key.len() as u64;
+            if key.first() == Some(&(Kind::Geometry as u8)) {
+                out.geometry_bytes += self
+                    .inner
+                    .geometries
+                    .saved_record(o as u32)
+                    .map_or(0, |r| r.len() as u64);
+            }
+        }
+        Some(out)
+    }
+
     /// Bytes of checkpoint files this store maps instead of holding on the heap.
     pub fn mapped_size(&self) -> usize {
         if !self.inner.mapped {
@@ -1561,6 +1608,8 @@ impl Store {
         // The time the parsing thread spends reading the input and waiting for the
         // dictionary to take its batches; the rest of its time is parsing.
         let (mut input, mut handing) = (steps::Busy::default(), steps::Busy::default());
+        // The parsing of N-Triples and N-Quads blocks, on their own threads (#775).
+        let mut parse = steps::Busy::default();
         let ids = if matches!(format, RdfFormat::NTriples | RdfFormat::NQuads) && threads > 1 {
             // Read a block at a time, so the text and the parsed terms of only a few blocks
             // are in memory at once. The parts of a block are parsed on every core, each into
@@ -1569,53 +1618,69 @@ impl Store {
             self.intern_pipelined(sorter, |tx| {
                 // The block grows as text comes in: a body of a few hundred bytes made a
                 // zero-filled block of 64 MB, 40 ms under the writer lock (#702).
-                let mut block: Vec<u8> = Vec::new();
-                loop {
-                    let start = block.len();
-                    let size = PARSE_BLOCK.max(start * 2);
-                    // A first piece, then, if there is more, room for the whole block at once.
-                    let first = (64 << 10).min(size - start);
-                    input.time(|| -> std::io::Result<()> {
-                        (&mut reader).take(first as u64).read_to_end(&mut block)?;
-                        if block.len() == start + first {
-                            block.reserve_exact(size - block.len());
-                            (&mut reader)
-                                .take((size - block.len()) as u64)
-                                .read_to_end(&mut block)?;
-                        }
-                        Ok(())
-                    })?;
-                    let done = block.len() < size;
-                    // Parse up to the last line end; the rest starts the next block.
-                    let end = if done {
-                        block.len()
-                    } else {
-                        match block.iter().rposition(|&b| b == b'\n') {
-                            Some(i) => i + 1,
-                            None => continue, // one line longer than the block: read more
-                        }
-                    };
-                    let batches = parser
-                        .clone()
-                        .split_slice_for_parallel_parsing(&block[..end], threads * 4)
-                        .into_par_iter()
-                        .map(|p| {
-                            let mut batch = KeyBatch::default();
-                            let mut key = Vec::new();
-                            for q in p {
-                                batch.push(q?.as_ref(), scope, &mut key);
+                // `block[..filled]` holds the text read so far; the rest is zeroed room,
+                // kept from block to block.
+                let (mut block, mut filled) = (Vec::new(), 0);
+                // Each block is parsed on its own thread while this one reads the next: a
+                // pipe holds only 64 KB, so its writer would wait for the whole parse (#775).
+                let mut spare = Vec::new();
+                std::thread::scope(|threads_scope| -> Result<(), StoreError> {
+                    let mut parsing: Option<std::thread::ScopedJoinHandle<'_, _>> = None;
+                    // Takes a parsed block's times, and its text back to read into again, and
+                    // whether the dictionary's thread took its batches.
+                    let mut finish_parsed =
+                        |parsed: Parsed| -> Result<(Vec<u8>, bool), StoreError> {
+                            parse.0 += parsed.parse;
+                            handing.0 += parsed.handing;
+                            parsed.result?;
+                            Ok((parsed.text, parsed.sent))
+                        };
+                    loop {
+                        let size = PARSE_BLOCK.max(filled * 2);
+                        input.time(|| fill_block(&mut reader, &mut block, &mut filled, size))?;
+                        let done = filled < size;
+                        // Parse up to the last line end; the rest starts the next block.
+                        let end = if done {
+                            filled
+                        } else {
+                            match block[..filled].iter().rposition(|&b| b == b'\n') {
+                                Some(i) => i + 1,
+                                None => continue, // one line longer than the block: read more
                             }
-                            Ok(batch.complete())
-                        })
-                        .collect::<Result<Vec<KeyBatch>, RdfParseError>>()?;
-                    if handing.time(|| tx.send(batches)).is_err() {
-                        return Ok(());
+                        };
+                        // Waits for the block before, so the batches stay in order.
+                        if let Some(before) = parsing.take() {
+                            let parsed = before
+                                .join()
+                                .unwrap_or_else(|e| std::panic::resume_unwind(e));
+                            let sent;
+                            (spare, sent) = finish_parsed(parsed)?;
+                            if !sent {
+                                return Ok(());
+                            }
+                        }
+                        // The rest moves to the start of the other block, which is read next.
+                        let rest = filled - end;
+                        if spare.len() < rest {
+                            spare.resize(rest, 0);
+                        }
+                        spare[..rest].copy_from_slice(&block[end..filled]);
+                        let text = std::mem::replace(&mut block, std::mem::take(&mut spare));
+                        filled = rest;
+                        if done {
+                            // The last block (and a small body's only one, #702) is parsed on
+                            // this thread: there is nothing left to read meanwhile.
+                            let parsed = parse_block(parser.clone(), text, end, threads, scope, tx);
+                            finish_parsed(parsed)?;
+                            return Ok(());
+                        }
+                        let parser = parser.clone();
+                        parsing = Some(
+                            threads_scope
+                                .spawn(move || parse_block(parser, text, end, threads, scope, tx)),
+                        );
                     }
-                    if done {
-                        return Ok(());
-                    }
-                    block.drain(..end);
-                }
+                })
             })?
         } else {
             // Turtle, RDF/XML...: this thread parses and writes each term's dictionary key,
@@ -1645,8 +1710,13 @@ impl Store {
         let steps = &self.inner.load.steps;
         steps.record("read", read);
         steps.record("read/input", input.0);
-        // Reading the input in the N-Triples path, and the parser's own reads otherwise.
-        steps.record("read/parse", read.saturating_sub(input.0 + handing.0));
+        // N-Triples and N-Quads blocks are parsed while the next is read; other formats are
+        // parsed on this thread, between its reads.
+        if parse.0.is_zero() {
+            steps.record("read/parse", read.saturating_sub(input.0 + handing.0));
+        } else {
+            steps.record("read/parse", parse.0);
+        }
         let added = self.bulk_finish(ids, &mut writer)?;
         drop(writer);
         self.entail_after_load()?;
@@ -2484,6 +2554,80 @@ impl Store {
         c.last_checkpoint_nanos.store(nanos, Relaxed);
         Ok(())
     }
+}
+
+/// A block of N-Triples or N-Quads parsed on its own thread, with its text to read into again.
+struct Parsed {
+    text: Vec<u8>,
+    result: Result<(), RdfParseError>,
+    /// Whether the dictionary's thread took the batches (it stops on an error).
+    sent: bool,
+    parse: std::time::Duration,
+    handing: std::time::Duration,
+}
+
+/// Parses `text[..end]` on every core into batches of dictionary keys, and hands them to the
+/// dictionary's thread.
+fn parse_block(
+    parser: RdfParser,
+    text: Vec<u8>,
+    end: usize,
+    threads: usize,
+    scope: Option<&labels::Scope>,
+    tx: &std::sync::mpsc::SyncSender<Vec<KeyBatch>>,
+) -> Parsed {
+    let started = std::time::Instant::now();
+    let batches = parser
+        .split_slice_for_parallel_parsing(&text[..end], threads * 4)
+        .into_par_iter()
+        .map(|p| {
+            let mut batch = KeyBatch::default();
+            let mut key = Vec::new();
+            for q in p {
+                batch.push(q?.as_ref(), scope, &mut key);
+            }
+            Ok(batch.complete())
+        })
+        .collect::<Result<Vec<KeyBatch>, RdfParseError>>();
+    let parse = started.elapsed();
+    let started = std::time::Instant::now();
+    let (result, sent) = match batches {
+        Ok(batches) => (Ok(()), tx.send(batches).is_ok()),
+        Err(e) => (Err(e), false),
+    };
+    Parsed {
+        text,
+        result,
+        sent,
+        parse,
+        handing: started.elapsed(),
+    }
+}
+
+/// Reads into `block` until `block[..filled]` holds `size` bytes or the input ends. A pipe
+/// answers each read with at most 64 KB; `take(…).read_to_end(…)` spent milliseconds per such
+/// read on the block's spare room, so a load from a pipe took four times as long as from the
+/// file (#775). The room is zeroed once, growing by doubling, and kept from block to block.
+fn fill_block(
+    reader: &mut impl std::io::Read,
+    block: &mut Vec<u8>,
+    filled: &mut usize,
+    size: usize,
+) -> std::io::Result<()> {
+    while *filled < size {
+        if block.len() == *filled {
+            // A small input stays small: the room starts at 64 KB (#702).
+            let grow = (*filled).max(64 << 10).min(size - *filled);
+            block.resize(*filled + grow, 0);
+        }
+        match reader.read(&mut block[*filled..]) {
+            Ok(0) => break,
+            Ok(n) => *filled += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// See [`Store::clean_checkpoint`].
@@ -3608,6 +3752,19 @@ pub enum MergedDefault {
     All,
     /// The merge of these graphs (the default graph is id 0), in id order.
     Graphs(Arc<[TermId]>),
+}
+
+/// What [`Store::dead_terms`] returns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeadTerms {
+    /// Terms in the dictionary.
+    pub terms: u64,
+    /// Of those, the terms no quad uses.
+    pub dead: u64,
+    /// The bytes of their keys in `dict.bin`.
+    pub key_bytes: u64,
+    /// The bytes of their saved geometries in `geoms.bin` (geometry literals).
+    pub geometry_bytes: u64,
 }
 
 /// What [`Snapshot::dataset_counts`] returns.
@@ -5277,6 +5434,51 @@ impl<'a> QueryableDataset<'a> for Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reader like a pipe: at most 64 KB per read.
+    struct Piped<'a> {
+        text: &'a [u8],
+        reads: usize,
+    }
+
+    impl std::io::Read for Piped<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reads += 1;
+            let n = buf.len().min(64 << 10).min(self.text.len());
+            buf[..n].copy_from_slice(&self.text[..n]);
+            self.text = &self.text[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_block_fills_from_a_pipe_in_few_reads() {
+        let text: Vec<u8> = (0..10 << 20).map(|i| (i % 251) as u8).collect();
+        let mut pipe = Piped {
+            text: &text,
+            reads: 0,
+        };
+        let (mut block, mut filled) = (Vec::new(), 0);
+        super::fill_block(&mut pipe, &mut block, &mut filled, 4 << 20).unwrap();
+        assert_eq!(&block[..filled], &text[..4 << 20]);
+        // One read per 64 KB, and no more room than the block.
+        assert_eq!(pipe.reads, 64);
+        assert_eq!(block.len(), 4 << 20);
+        // The rest, then the end of the input.
+        block.copy_within(1 << 20..filled, 0);
+        filled -= 1 << 20;
+        super::fill_block(&mut pipe, &mut block, &mut filled, 16 << 20).unwrap();
+        assert_eq!(&block[..filled], &text[1 << 20..]);
+        assert!(pipe.reads <= 64 + 96 + 2, "{} reads", pipe.reads);
+        // A small input makes a small block.
+        let mut pipe = Piped {
+            text: b"<a> <b> <c> .\n",
+            reads: 0,
+        };
+        let (mut block, mut filled) = (Vec::new(), 0);
+        super::fill_block(&mut pipe, &mut block, &mut filled, 64 << 20).unwrap();
+        assert_eq!((filled, block.len()), (14, 64 << 10));
+    }
 
     /// A subject, predicate or object the rows hide everywhere matches nothing in a view,
     /// and its estimates and compiled patterns say so, so join orders start there (#204).

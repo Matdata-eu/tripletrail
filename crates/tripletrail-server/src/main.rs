@@ -1984,7 +1984,8 @@ fn load_geoparquet(
         geometry_columns: None,
     };
     let started = std::time::Instant::now();
-    let stats = engine.load_geoparquet(std::fs::File::open(path)?, &mapping)?;
+    let file = std::fs::File::open(path).map_err(|e| file_error(path, e))?;
+    let stats = engine.load_geoparquet(file, &mapping)?;
     eprintln!(
         "loaded {} in {:.1} s: {} rows, {} triples{}{}",
         path.display(),
@@ -2163,7 +2164,7 @@ fn load_file_with(
     let started = std::time::Instant::now();
     match format {
         tripletrail_server::rdf_formats::Format::Rdf(format) => {
-            let file = std::fs::File::open(path)?;
+            let file = std::fs::File::open(path).map_err(|e| file_error(path, e))?;
             let size = file.metadata().map(|m| m.len()).unwrap_or(0);
             let read = std::sync::atomic::AtomicU64::new(0);
             let reader = Counted {
@@ -2180,7 +2181,7 @@ fn load_file_with(
         }
         // RDF/JSON and TriX (#831): read whole, and loaded as N-Quads.
         extra => {
-            let bytes = std::fs::read(path)?;
+            let bytes = std::fs::read(path).map_err(|e| file_error(path, e))?;
             let (format, nquads) = tripletrail_server::rdf_formats::as_oxigraph(extra, &bytes)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             engine.load(parser(format)?, &nquads[..])?;
@@ -3486,12 +3487,39 @@ fn main() -> Result<()> {
     if let Some(on) = lookup_joins_from_env() {
         tripletrail::set_lookup_joins(on);
     }
-    std::thread::Builder::new()
+    let result = std::thread::Builder::new()
         .name("main".into())
         .stack_size(tripletrail::complexity::QUERY_STACK)
         .spawn(run)?
         .join()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    // A sentence, not Rust's debug form (`Os { code: 2, … }`, a quoted string) that returning
+    // the error from `main` prints (#804).
+    if let Err(e) = result {
+        eprintln!("Error: {e}");
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// An input file's I/O error, naming the file: "x.ttl does not exist", as `lift` says it, or
+/// "x.ttl: permission denied" (#804).
+fn file_error(path: &Path, e: std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => format!("{} does not exist", path.display()),
+        _ => {
+            let text = e.to_string();
+            let text = text
+                .rfind(" (os error ")
+                .map_or(text.as_str(), |at| &text[..at]);
+            let mut chars = text.chars();
+            let text: String = chars
+                .next()
+                .map(|c| c.to_lowercase().chain(chars).collect())
+                .unwrap_or_default();
+            format!("{}: {text}", path.display())
+        }
+    }
 }
 
 /// `TRIPLETRAIL_LOOKUP_JOINS` read as `serve --lookup-joins` reads it (true/false, 1/0, yes/no,

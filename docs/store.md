@@ -532,6 +532,10 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   version of the transformations that made it; a build with another version computes them
   again. See [store formats](store-formats.md). `Store::dictionary_usage()` reads every
   key and counts keys and bytes by kind of term (`tripletrail disk-usage`, #152).
+  `Store::dead_terms()` reads every quad once, with a bit per dictionary term, and then every
+  key: the terms no quad uses any more, their key bytes and their saved geometries' bytes
+  (`tripletrail disk-usage`'s last line, `deadTerms` in its JSON, #758). The dictionary only
+  grows: a delete leaves the terms of the quads it removes.
 - **Upgrades in place.** A dataset written by a release opens with every later release as it
   is. Its checkpoints carry its files over: a checkpoint links the dictionary pieces and
   segments it did not change, and adds the new terms of a write as a new dictionary piece
@@ -814,8 +818,8 @@ A bulk load records the wall time of each of its steps and the process's peak me
 
 | Part | What a thread does in it |
 |---|---|
-| `read/input` | reads the file's next 64 MB block (N-Triples and N-Quads; other formats read as they parse) |
-| `read/parse` | the rest of the parsing thread's time: it parses each block on every core and hashes each term's key (it waits for the parsing of the block's parts) |
+| `read/input` | reads the input's next 64 MB block, while the block before is parsed (N-Triples and N-Quads; other formats read as they parse) |
+| `read/parse` | parses each block on every core and hashes each term's key (N-Triples and N-Quads; other formats: the rest of the parsing thread's time) |
 | `read/look up` | looks the keys of a block up in the dictionary's mapped files, on the lookup threads (only once the dictionary is past an eighth of `--memory-limit`) |
 | `read/add terms` | the one thread that numbers the terms: finds or adds each key in the dictionary's table |
 | `read/ids and sorted runs` | writes each triple's ids to the sorter; past half of `--memory-limit`, sorts each full chunk and writes it out as a run |
@@ -855,7 +859,12 @@ the data: 4.5 s at 25M, 10.7 s at 50M (#730).
 
 Loading from a pipe (`mkfifo`, `head -n` into it) took about 4.5 times as long, with the parsing
 thread waiting for its input: 25M triples in 103.6 s instead of 23.7 s, 83 s of it in
-`read/input`.
+`read/input`. Each read of a pipe gives at most 64 KB, and `read_to_end` spent about 2 ms on the
+block's spare room for each. Since #775 the loader reads into a block it zeroed once, and parses
+each block while it reads the next, so the pipe's writer never waits for a parse. 25M short
+triples (1.8 GB, 4 cores, two runs each): 16.4 and 17.4 s from the file, 17.2 and 17.9 s from a
+named pipe, with `read/input` 1.2 s and 4.4 s (it overlaps the parsing now). The peak memory
+grows by one block (64 MB).
 
 ### Streaming bulk load on all of RINF
 
