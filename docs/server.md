@@ -1597,7 +1597,8 @@ leader's admin token, or an API key of its `tripletrail:admin` group with `--aut
 replica first copies a base backup of the dataset into `--location` (`NAME.r1`); the dataset
 is served once it is in place, and `/$/ready` answers `503` (listing it under `copying`) until
 then. While the leader cannot be reached or has no such dataset yet (both started together,
-say), the replica retries, waiting longer each time up to 30 s, and serves its other datasets
+say), the replica retries, waiting longer each time up to 30 s (1 s when `--follow` gives several
+URLs, as in a failover cluster, so a replica finds a new leader at once), and serves its other datasets
 meanwhile. It then reads the
 leader's write-ahead log from where the base starts, waiting up to `--follow-wait` seconds
 (10) for a new commit per request, and applies each transaction in a commit of its own. Where

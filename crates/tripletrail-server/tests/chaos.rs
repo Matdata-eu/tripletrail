@@ -1,0 +1,648 @@
+//! Chaos tests of automatic failover (#782, phase 5 of #14, decision record 0012): a cluster of
+//! three `tripletrail serve` processes with the lease in etcd, under the failures failover is
+//! for. Every member reaches the others and etcd through a TCP proxy written here, so a test can
+//! cut a member off from the network without root.
+//!
+//! - **kill -9 of the leader:** writes resume within 10 s, and no write answered `200` is lost.
+//! - **a partition of the leader** from the other members and etcd: it stops taking writes before
+//!   another member takes the lease.
+//! - **disk full on a follower:** the cluster goes on taking writes (the other follower holds
+//!   them), and the follower catches up once it has room again.
+//!
+//! They need an etcd (`TRIPLETRAIL_TEST_ETCD`), and are skipped without one. CI runs them in a
+//! job of their own (`chaos` in `.github/workflows/ci.yml`), with the follower's small disk a
+//! tmpfs (`TRIPLETRAIL_TEST_SMALL_DIR`); without it the disk-full test is skipped:
+//!
+//!     docker run -d -p 2379:2379 gcr.io/etcd-development/etcd:v3.5.17 etcd \
+//!       --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://127.0.0.1:2379
+//!     sudo mkdir -p /mnt/small && sudo mount -t tmpfs -o size=64m tmpfs /mnt/small
+//!     sudo chown "$USER" /mnt/small
+//!     TRIPLETRAIL_TEST_ETCD=http://127.0.0.1:2379 TRIPLETRAIL_TEST_SMALL_DIR=/mnt/small \
+//!       cargo test -p tripletrail-server --test chaos -- --test-threads 1
+#![cfg(all(unix, feature = "replication"))]
+
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const TOKEN: &str = "chaos-s3cret";
+
+/// The etcd to keep the lease in, or `None` (the test is skipped).
+fn etcd() -> Option<String> {
+    match std::env::var("TRIPLETRAIL_TEST_ETCD") {
+        Ok(url) if !url.is_empty() => Some(url),
+        _ => {
+            assert!(
+                std::env::var_os("TRIPLETRAIL_CHAOS_REQUIRED").is_none(),
+                "TRIPLETRAIL_CHAOS_REQUIRED is set, but TRIPLETRAIL_TEST_ETCD is not"
+            );
+            eprintln!("skipped: give an etcd with TRIPLETRAIL_TEST_ETCD");
+            None
+        }
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A TCP proxy from a port of its own to `target`. Cut, it closes every connection it carries
+/// and every new one at once: the server behind it, or the one it leads to, is out of reach.
+struct Proxy {
+    port: u16,
+    cut: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Proxy {
+    fn new(target: String) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let cut = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (c, s) = (Arc::clone(&cut), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            while !s.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((inbound, _)) => {
+                        if c.load(Ordering::SeqCst) {
+                            let _ = inbound.shutdown(Shutdown::Both);
+                            continue;
+                        }
+                        let Ok(outbound) = TcpStream::connect_timeout(
+                            &target.parse().unwrap(),
+                            Duration::from_secs(2),
+                        ) else {
+                            continue;
+                        };
+                        let _ = inbound.set_nonblocking(false);
+                        pump(
+                            inbound.try_clone().unwrap(),
+                            outbound.try_clone().unwrap(),
+                            &c,
+                        );
+                        pump(outbound, inbound, &c);
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        });
+        Self { port, cut, stop }
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    fn cut(&self, cut: bool) {
+        self.cut.store(cut, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.cut(true);
+    }
+}
+
+/// Copies `from` to `to` on a thread of its own until either side closes or the proxy is cut.
+fn pump(mut from: TcpStream, mut to: TcpStream, cut: &Arc<AtomicBool>) {
+    let cut = Arc::clone(cut);
+    std::thread::spawn(move || {
+        let _ = from.set_read_timeout(Some(Duration::from_millis(50)));
+        let mut buf = [0u8; 16 << 10];
+        loop {
+            if cut.load(Ordering::SeqCst) {
+                break;
+            }
+            match from.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if to.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) => {}
+                Err(_) => break,
+            }
+        }
+        let _ = from.shutdown(Shutdown::Both);
+        let _ = to.shutdown(Shutdown::Both);
+    });
+}
+
+/// A member: a `tripletrail serve` process, the proxy the others reach it through, and the
+/// proxy it reaches etcd through.
+struct Member {
+    name: &'static str,
+    port: u16,
+    /// Where its output goes (never on the small disk).
+    log: PathBuf,
+    args: Vec<String>,
+    child: Option<Child>,
+    /// Others reach this member through it (its `--node-url`).
+    inbound: Proxy,
+    /// It reaches etcd through it.
+    to_etcd: Proxy,
+}
+
+impl Member {
+    /// This member's own address, not through its proxy: for the test's clients, which are
+    /// never cut off.
+    fn base(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    fn start(&mut self) {
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.log)
+            .unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .arg("serve")
+            .args(&self.args)
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        self.child = Some(child);
+    }
+
+    /// kill -9.
+    fn kill(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    /// Cut off from the other members and from etcd (`true`), or back.
+    fn partition(&self, cut: bool) {
+        self.inbound.cut(cut);
+        self.to_etcd.cut(cut);
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+}
+
+impl Drop for Member {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Three members of the dataset `rail`: `a` serves it first, `b` and `c` follow; `c` keeps its
+/// copy in `c_location` when given (a small disk).
+fn cluster(test: &str, dir: &Path, c_location: Option<&Path>) -> Vec<Member> {
+    let etcd = etcd().unwrap();
+    let etcd_address = etcd
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_owned();
+    let names = ["a", "b", "c"];
+    let ports: Vec<u16> = names.iter().map(|_| free_port()).collect();
+    let inbound: Vec<Proxy> = ports
+        .iter()
+        .map(|p| Proxy::new(format!("127.0.0.1:{p}")))
+        .collect();
+    let urls: Vec<String> = inbound
+        .iter()
+        .map(|p| format!("{}/rail", p.url()))
+        .collect();
+    let mut members = Vec::new();
+    for (i, (name, inbound)) in names.iter().zip(inbound).enumerate() {
+        let location = match (i, c_location) {
+            (2, Some(small)) => small.to_owned(),
+            _ => dir.join(name),
+        };
+        let to_etcd = Proxy::new(etcd_address.clone());
+        let others: Vec<&str> = (0..3)
+            .filter(|j| *j != i)
+            .map(|j| urls[j].as_str())
+            .collect();
+        let mut args: Vec<String> = [
+            "--bind",
+            &format!("127.0.0.1:{}", ports[i]),
+            "--location",
+            location.to_str().unwrap(),
+            "--node-url",
+            &inbound.url(),
+            "--follow",
+            &format!("rail={}", others.join(",")),
+            "--follow-token",
+            TOKEN,
+            "--follow-wait",
+            "1",
+            "--admin-token",
+            TOKEN,
+            "--sync-replicas",
+            "1",
+            "--sync-timeout",
+            "5",
+            "--failover",
+            &to_etcd.url(),
+            "--failover-name",
+            &format!("chaos-{test}-{}", std::process::id()),
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        if i == 0 {
+            args.extend(["--dataset".to_owned(), "rail".to_owned()]);
+        }
+        let mut m = Member {
+            name,
+            port: ports[i],
+            log: dir.join(format!("{name}.log")),
+            args,
+            child: None,
+            inbound,
+            to_etcd,
+        };
+        m.start();
+        members.push(m);
+    }
+    until("a to be elected", Duration::from_secs(60), || {
+        role(&members[0].base()) == 200
+    });
+    until(
+        "b and c to copy the dataset",
+        Duration::from_secs(60),
+        || count(&members[1].base()).is_some() && count(&members[2].base()).is_some(),
+    );
+    members
+}
+
+fn role(base: &str) -> u16 {
+    match ureq::get(&format!("{base}/$/role/rail"))
+        .timeout(Duration::from_secs(2))
+        .call()
+    {
+        Ok(r) => r.status(),
+        Err(ureq::Error::Status(code, _)) => code,
+        Err(_) => 0,
+    }
+}
+
+/// The members that answer `200` on `/$/role/rail`.
+fn leaders(members: &[Member]) -> Vec<usize> {
+    (0..members.len())
+        .filter(|i| members[*i].child.is_some() && role(&members[*i].base()) == 200)
+        .collect()
+}
+
+fn count(base: &str) -> Option<u64> {
+    let r = ureq::get(&format!("{base}/rail/query"))
+        .query("query", "SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }")
+        .timeout(Duration::from_secs(5))
+        .call()
+        .ok()?;
+    let v: Value = serde_json::from_str(&r.into_string().ok()?).ok()?;
+    v["results"]["bindings"][0]["n"]["value"]
+        .as_str()?
+        .parse()
+        .ok()
+}
+
+/// The numbers of the writes the dataset at `base` holds.
+fn held(base: &str) -> BTreeSet<u64> {
+    let r = ureq::get(&format!("{base}/rail/query"))
+        .query("query", "SELECT ?n WHERE { ?s <http://example.com/n> ?n }")
+        .timeout(Duration::from_secs(30))
+        .call()
+        .unwrap();
+    let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+    v["results"]["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|b| b["n"]["value"].as_str()?.parse().ok())
+        .collect()
+}
+
+fn replication(base: &str) -> Value {
+    ureq::get(&format!("{base}/$/replication/rail"))
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .timeout(Duration::from_secs(2))
+        .call()
+        .ok()
+        .and_then(|r| serde_json::from_str(&r.into_string().ok()?).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// Writes the triple of number `n` to `base`: its status (0 when there was no answer).
+fn write(base: &str, n: u64) -> u16 {
+    match ureq::post(&format!("{base}/rail/update"))
+        .set("Content-Type", "application/sparql-update")
+        .timeout(Duration::from_secs(15))
+        .send_string(&format!(
+            "INSERT DATA {{ <http://example.com/w{n}> <http://example.com/n> {n} }}"
+        )) {
+        Ok(r) => r.status(),
+        Err(ureq::Error::Status(code, _)) => code,
+        Err(_) => 0,
+    }
+}
+
+fn until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + limit;
+    while !done() {
+        assert!(Instant::now() < deadline, "waited {limit:?} for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A client that writes all along, to whichever member answers `200` on `/$/role/rail`, and
+/// keeps every write answered `200` and when each was answered.
+struct Writer {
+    stop: Arc<AtomicBool>,
+    acknowledged: Arc<Mutex<Vec<(u64, Instant, u16)>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Writer {
+    fn start(bases: Vec<String>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let acknowledged = Arc::new(Mutex::new(Vec::new()));
+        let next = AtomicU64::new(0);
+        let (s, a) = (Arc::clone(&stop), Arc::clone(&acknowledged));
+        let thread = std::thread::spawn(move || {
+            let mut leader = 0;
+            while !s.load(Ordering::SeqCst) {
+                let n = next.fetch_add(1, Ordering::SeqCst);
+                let base = &bases[leader];
+                if write(base, n) == 200 {
+                    a.lock().unwrap().push((n, Instant::now(), base_port(base)));
+                    continue;
+                }
+                // Find the leader again.
+                if let Some(i) = (0..bases.len()).find(|i| role(&bases[*i]) == 200) {
+                    leader = i;
+                } else {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
+        Self {
+            stop,
+            acknowledged,
+            thread: Some(thread),
+        }
+    }
+
+    fn acknowledged(&self) -> Vec<(u64, Instant, u16)> {
+        self.acknowledged.lock().unwrap().clone()
+    }
+
+    fn stop(&mut self) -> Vec<(u64, Instant, u16)> {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            t.join().unwrap();
+        }
+        self.acknowledged()
+    }
+}
+
+fn base_port(base: &str) -> u16 {
+    base.rsplit(':').next().unwrap().parse().unwrap()
+}
+
+fn logs(members: &[Member]) -> String {
+    members
+        .iter()
+        .map(|m| format!("--- {} ---\n{}", m.name, m.log()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn kill_9_of_the_leader_loses_no_acknowledged_write() {
+    if etcd().is_none() {
+        return;
+    }
+    let dir = tripletrail_testdir::tempdir("chaos-kill");
+    let mut members = cluster("kill", &dir, None);
+    let bases: Vec<String> = members.iter().map(Member::base).collect();
+    let mut writer = Writer::start(bases.clone());
+    until("200 writes", Duration::from_secs(60), || {
+        writer.acknowledged().len() >= 200
+    });
+
+    let killed = Instant::now();
+    members[0].kill();
+    // Writes resume on another member within 10 s.
+    until("a write after the kill", Duration::from_secs(30), || {
+        writer
+            .acknowledged()
+            .iter()
+            .any(|(_, at, port)| *at > killed && *port != members[0].port)
+    });
+    let resumed = writer
+        .acknowledged()
+        .iter()
+        .find(|(_, at, _)| *at > killed)
+        .map(|(_, at, _)| at.duration_since(killed))
+        .unwrap();
+    let more = writer.acknowledged().len() + 100;
+    until("100 more writes", Duration::from_secs(60), || {
+        writer.acknowledged().len() >= more
+    });
+    let acknowledged = writer.stop();
+    eprintln!("writes resumed {resumed:?} after the kill -9 of the leader");
+    assert!(
+        resumed < Duration::from_secs(10),
+        "writes resumed {resumed:?} after the kill\n{}",
+        logs(&members)
+    );
+
+    // Every write answered 200 is held by the new leader and the other replica.
+    let leader = *leaders(&members).first().expect("a leader");
+    let numbers: BTreeSet<u64> = acknowledged.iter().map(|(n, _, _)| *n).collect();
+    let on_leader = held(&bases[leader]);
+    let lost: Vec<u64> = numbers.difference(&on_leader).copied().collect();
+    assert!(
+        lost.is_empty(),
+        "{} of {} acknowledged writes lost: {lost:?}\n{}",
+        lost.len(),
+        numbers.len(),
+        logs(&members)
+    );
+    let other = 3 - leader;
+    until(
+        "the other replica to catch up",
+        Duration::from_secs(30),
+        || held(&bases[other]).is_superset(&numbers),
+    );
+
+    // The killed leader comes back and follows, with every acknowledged write.
+    members[0].start();
+    until(
+        "a to follow the new leader",
+        Duration::from_secs(60),
+        || {
+            replication(&bases[0])["role"] == "follower"
+                && count(&bases[0]).is_some_and(|n| n >= numbers.len() as u64)
+        },
+    );
+    assert!(held(&bases[0]).is_superset(&numbers));
+    assert_eq!(leaders(&members), [leader]);
+}
+
+#[test]
+fn a_partitioned_leader_stops_taking_writes_before_another_starts() {
+    if etcd().is_none() {
+        return;
+    }
+    let dir = tripletrail_testdir::tempdir("chaos-partition");
+    let members = cluster("partition", &dir, None);
+    let bases: Vec<String> = members.iter().map(Member::base).collect();
+    for n in 0..50 {
+        assert_eq!(write(&bases[0], n), 200, "write {n}");
+    }
+
+    // A client of a keeps writing to it (it is never cut off from a), and the time of each
+    // answer is kept: a's last 200 must come before the first 200 of another member.
+    let stop = Arc::new(AtomicBool::new(false));
+    let last_on_a = Arc::new(Mutex::new(None::<Instant>));
+    let on_a = {
+        let (stop, last, base) = (Arc::clone(&stop), Arc::clone(&last_on_a), bases[0].clone());
+        std::thread::spawn(move || {
+            let mut n = 1_000_000;
+            while !stop.load(Ordering::SeqCst) {
+                if write(&base, n) == 200 {
+                    *last.lock().unwrap() = Some(Instant::now());
+                }
+                n += 1;
+            }
+        })
+    };
+    let partitioned = Instant::now();
+    members[0].partition(true);
+    // Another member takes over; it answers writes from then on.
+    let mut first_elsewhere = None;
+    let mut n = 2_000_000;
+    until("a write to another member", Duration::from_secs(30), || {
+        for i in [1, 2] {
+            if role(&bases[i]) == 200 && write(&bases[i], n) == 200 {
+                first_elsewhere = Some(Instant::now());
+                return true;
+            }
+        }
+        n += 1;
+        false
+    });
+    let first_elsewhere = first_elsewhere.unwrap();
+    // Let a's client try a while longer: a takes no write any more.
+    std::thread::sleep(Duration::from_secs(3));
+    stop.store(true, Ordering::SeqCst);
+    on_a.join().unwrap();
+    let last_on_a = last_on_a.lock().unwrap().unwrap_or(partitioned);
+    assert!(
+        last_on_a < first_elsewhere,
+        "a answered a write {:?} after another member's first\n{}",
+        last_on_a.duration_since(first_elsewhere),
+        logs(&members)
+    );
+    assert_eq!(role(&bases[0]), 503);
+
+    // Healed, a follows the new leader, without the writes it took but never acknowledged.
+    members[0].partition(false);
+    let leader = leaders(&members)[0];
+    assert_ne!(leader, 0);
+    until(
+        "a to follow the new leader",
+        Duration::from_secs(60),
+        || {
+            replication(&bases[0])["role"] == "follower"
+                && count(&bases[0]) == count(&bases[leader])
+        },
+    );
+    assert_eq!(held(&bases[0]), held(&bases[leader]));
+}
+
+#[test]
+fn a_follower_with_a_full_disk_holds_up_nothing_and_catches_up() {
+    if etcd().is_none() {
+        return;
+    }
+    let Some(small) = std::env::var_os("TRIPLETRAIL_TEST_SMALL_DIR").map(PathBuf::from) else {
+        eprintln!("skipped: give a small file system with TRIPLETRAIL_TEST_SMALL_DIR");
+        return;
+    };
+    let dir = tripletrail_testdir::tempdir("chaos-disk");
+    let small = small.join(format!("chaos-{}", std::process::id()));
+    std::fs::create_dir_all(&small).unwrap();
+    let members = cluster("disk", &dir, Some(&small));
+    let bases: Vec<String> = members.iter().map(Member::base).collect();
+    for n in 0..20 {
+        assert_eq!(write(&bases[0], n), 200, "write {n}");
+    }
+    until(
+        "c to hold the first writes",
+        Duration::from_secs(30),
+        || count(&bases[2]) == Some(20),
+    );
+
+    // c's disk fills up.
+    let filler = small.join("filler");
+    {
+        let mut f = std::fs::File::create(&filler).unwrap();
+        let chunk = vec![0u8; 1 << 20];
+        while f.write_all(&chunk).is_ok() {}
+        let _ = f.sync_all();
+    }
+    // The cluster goes on: b holds every write.
+    let mut acknowledged = Vec::new();
+    for n in 20..520 {
+        let status = write(&bases[0], n);
+        assert_eq!(status, 200, "write {n}\n{}", logs(&members));
+        acknowledged.push(n);
+    }
+    assert_eq!(leaders(&members), [0]);
+    until("b to hold the writes", Duration::from_secs(30), || {
+        count(&bases[1]) == Some(520)
+    });
+    // c says it is stuck, still serves what it has, and stays a follower.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !members[2].log().contains("No space left on device") {
+        assert!(
+            Instant::now() < deadline,
+            "c never reported its full disk: {}\n{}",
+            replication(&bases[2]),
+            members[2].log()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(count(&bases[2]).is_some_and(|n| n < 520));
+    assert_eq!(role(&bases[2]), 503);
+
+    // With room again, it catches up.
+    std::fs::remove_file(&filler).unwrap();
+    until("c to catch up", Duration::from_secs(90), || {
+        count(&bases[2]) == Some(520)
+    });
+    let numbers: BTreeSet<u64> = (0..520).collect();
+    assert_eq!(held(&bases[2]), numbers);
+    drop(members);
+    let _ = std::fs::remove_dir_all(&small);
+}
