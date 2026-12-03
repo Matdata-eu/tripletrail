@@ -7,6 +7,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Performance
+
+- Large SELECT answers are written faster (#722): a `LIMIT` (and `OFFSET`) without an `ORDER BY`
+  over one triple pattern, the shape of an export read page by page, is answered from the ids,
+  and answers on ids are written in parallel batches. 500,000 rows of `?s ?p ?o` take 2.3 times
+  less time in TSV, 2.8 in CSV and 1.9 in SPARQL JSON, with the same bytes.
+
 ### Added
 
 - Automatic failover with a lease in etcd (#779, decision record 0012). `--failover http://etcd:2379`, `--failover-name` and `--node-url` make the servers of a cluster elect the leader of each `--follow` dataset themselves: when the leader goes away, a replica takes over within a few seconds. The members' lists (`--node-url` and the `--follow` URLs) must match, or a member refuses to start. A replica runs for leader only while the lease is free, when it reaches at least `members - --sync-replicas` members and none of them is further along (holds data of a newer leader, `appliedEpoch`, or of the same leader further on its timeline). It then takes the lease (an etcd key bound to an etcd lease, through etcd's JSON gateway, with the epoch kept beside it) and is promoted at that epoch. The leader gives the lease up when it stops. Under `--failover`, `--sync-replicas` must be 1 or more and writes never stop waiting for replicas: a write that too few hold within `--sync-timeout` answers `503`. A leader takes no writes, and serves no log or base, until it holds the lease; a promotion by hand answers `409`. `/$/replication/{name}` shows the member's view under `failover`, and a follower's position under `following`. The first leader of a new cluster is the member started with `--dataset NAME` beside its `--follow NAME=…`. An old leader that comes back does not follow the new one yet (#781). See [automatic failover](docs/server.md#automatic-failover).

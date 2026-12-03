@@ -177,15 +177,17 @@ fn write_csv_term_text(output: &mut String, term: TermRef<'_>) {
 
 fn write_escaped_csv_string(output: &mut String, s: &str) {
     if s.bytes().any(|c| matches!(c, b'"' | b',' | b'\n' | b'\r')) {
+        // tripletrail: the runs between quotes are copied whole, not a char at a time (#722).
         output.push('"');
-        for c in s.chars() {
-            if c == '"' {
+        let mut start = 0;
+        for (i, b) in s.bytes().enumerate() {
+            if b == b'"' {
+                output.push_str(&s[start..=i]);
                 output.push('"');
-                output.push('"');
-            } else {
-                output.push(c)
+                start = i + 1;
             }
         }
+        output.push_str(&s[start..]);
         output.push('"');
     } else {
         output.push_str(s)
@@ -361,17 +363,24 @@ pub fn write_tsv_term<'a>(output: &mut String, term: impl Into<TermRef<'a>>) {
 }
 
 fn write_tsv_quoted_str(output: &mut String, string: &str) {
+    // tripletrail: the runs between the characters escaped are copied whole, not a char at a
+    // time (#722); those characters are ASCII, so the runs end on char boundaries.
     output.push('"');
-    for c in string.chars() {
-        match c {
-            '\t' => output.push_str("\\t"),
-            '\n' => output.push_str("\\n"),
-            '\r' => output.push_str("\\r"),
-            '"' => output.push_str("\\\""),
-            '\\' => output.push_str("\\\\"),
-            _ => output.push(c),
-        }
+    let mut start = 0;
+    for (i, b) in string.bytes().enumerate() {
+        let escaped = match b {
+            b'\t' => "\\t",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            _ => continue,
+        };
+        output.push_str(&string[start..i]);
+        output.push_str(escaped);
+        start = i + 1;
     }
+    output.push_str(&string[start..]);
     output.push('"');
 }
 

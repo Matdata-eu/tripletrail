@@ -11,20 +11,66 @@ use tripletrail::oxigraph::sparql::results::{
     QueryResultsFormat, QueryResultsSerializer, write_csv_term, write_tsv_term,
 };
 
-/// Writes the rows of an [`IdSolutions`] one at a time.
-pub(crate) struct IdResultsWriter<W: Write> {
-    out: W,
-    answer: Arc<IdSolutions>,
+/// Rows of a batch written on one thread; more are written in parallel chunks.
+const PARALLEL: usize = 16_384;
+
+/// About the bytes of a batch of rows (see [`IdResultsWriter::batch`]): large enough to write
+/// in parallel, small enough that the first bytes go out while the next are written.
+const BATCH_BYTES: usize = 8 << 20;
+
+/// Terms written in one part (see [`Layout::parts`]).
+const PART_TERMS: usize = 8_192;
+
+/// The bytes of `terms[range]` in `format`, and where each ends.
+fn part(
+    terms: &[tripletrail::oxigraph::model::Term],
+    range: std::ops::Range<usize>,
     format: QueryResultsFormat,
-    /// The bytes of term `i` are `bytes[ends[i - 1]..ends[i]]`.
-    bytes: Vec<u8>,
-    ends: Vec<usize>,
-    /// JSON: `"name":` per variable.
-    names: Vec<Vec<u8>>,
+) -> (Vec<u8>, Vec<usize>) {
+    let mut bytes = Vec::new();
+    let mut ends = Vec::with_capacity(range.len());
+    let mut text = String::new();
+    for term in &terms[range] {
+        match format {
+            QueryResultsFormat::Json => {
+                #[allow(clippy::expect_used, reason = "writing to a Vec cannot fail")]
+                json_results::write_term(&mut bytes, term.as_ref()).expect("writes to memory");
+            }
+            QueryResultsFormat::Csv => {
+                text.clear();
+                write_csv_term(&mut text, term);
+                bytes.extend_from_slice(text.as_bytes());
+            }
+            _ => {
+                text.clear();
+                write_tsv_term(&mut text, term);
+                bytes.extend_from_slice(text.as_bytes());
+            }
+        }
+        ends.push(bytes.len());
+    }
+    (bytes, ends)
+}
+
+/// Writes the rows of an [`IdSolutions`].
+pub(crate) struct IdResultsWriter<W: Parts> {
+    out: W,
+    layout: Layout,
     first: bool,
 }
 
-impl<W: Write> IdResultsWriter<W> {
+/// What a row is written from: shared by the threads that write its chunks.
+struct Layout {
+    answer: Arc<IdSolutions>,
+    format: QueryResultsFormat,
+    /// The bytes of the terms, [`PART_TERMS`] terms a part: in its part, the bytes of term
+    /// `i` are `bytes[ends[i - 1]..ends[i]]`.
+    parts: Vec<(Vec<u8>, Vec<usize>)>,
+    /// JSON: `"name":` per variable.
+    names: Vec<Vec<u8>>,
+}
+
+impl<W: Parts> IdResultsWriter<W> {
     /// A writer of `answer` in `format`, with its head written; `None` for a format it
     /// doesn't write.
     pub(crate) fn start(
@@ -50,40 +96,21 @@ impl<W: Write> IdResultsWriter<W> {
             _ => return Ok(None),
         }
         let terms = answer.terms();
-        // The terms' bytes, in chunks on the query threads.
-        let parts = tripletrail::store::par::chunks(terms.len(), |range| {
-            let mut bytes = Vec::new();
-            let mut ends = Vec::with_capacity(range.len());
-            let mut text = String::new();
-            for term in &terms[range] {
-                match format {
-                    QueryResultsFormat::Json => {
-                        #[allow(clippy::expect_used, reason = "writing to a Vec cannot fail")]
-                        json_results::write_term(&mut bytes, term.as_ref())
-                            .expect("writes to memory");
-                    }
-                    QueryResultsFormat::Csv => {
-                        text.clear();
-                        write_csv_term(&mut text, term);
-                        bytes.extend_from_slice(text.as_bytes());
-                    }
-                    _ => {
-                        text.clear();
-                        write_tsv_term(&mut text, term);
-                        bytes.extend_from_slice(text.as_bytes());
-                    }
-                }
-                ends.push(bytes.len());
-            }
-            (bytes, ends)
+        // The terms' bytes, in parts of `PART_TERMS` terms written on the query threads and
+        // kept as they are (not copied into one buffer).
+        let count = terms.len().div_ceil(PART_TERMS);
+        let parts = tripletrail::store::par::chunks_sized(count, 2, 1, |parts| {
+            parts
+                .map(|p| {
+                    part(
+                        terms,
+                        p * PART_TERMS..((p + 1) * PART_TERMS).min(terms.len()),
+                        format,
+                    )
+                })
+                .collect::<Vec<_>>()
         });
-        let mut bytes = Vec::with_capacity(parts.iter().map(|(b, _)| b.len()).sum());
-        let mut ends = Vec::with_capacity(terms.len());
-        for (b, e) in parts {
-            let base = bytes.len();
-            bytes.extend_from_slice(&b);
-            ends.extend(e.into_iter().map(|end| base + end));
-        }
+        let parts: Vec<(Vec<u8>, Vec<usize>)> = parts.into_iter().flatten().collect();
         let names = variables
             .iter()
             .map(|v| {
@@ -96,42 +123,118 @@ impl<W: Write> IdResultsWriter<W> {
             .collect();
         Ok(Some(Self {
             out,
-            answer,
-            format,
-            bytes,
-            ends,
-            names,
+            layout: Layout {
+                answer,
+                format,
+                parts,
+                names,
+            },
             first: true,
         }))
     }
 
-    fn term(&self, n: u32) -> &[u8] {
-        let n = n as usize;
-        let start = if n == 0 { 0 } else { self.ends[n - 1] };
-        &self.bytes[start..self.ends[n]]
+    /// Writes row `i`.
+    #[cfg(test)]
+    pub(crate) fn row(&mut self, i: usize) -> io::Result<()> {
+        self.rows(i..i + 1)
     }
 
-    /// Writes row `i`.
-    pub(crate) fn row(&mut self, i: usize) -> io::Result<()> {
-        let answer = Arc::clone(&self.answer);
-        let cells = answer.row(i);
-        let mut line = Vec::with_capacity(64);
+    /// The rows to hand to [`IdResultsWriter::rows`] at a time: about [`BATCH_BYTES`] of them,
+    /// by the average size of the answer's terms.
+    pub(crate) fn batch(&self) -> usize {
+        let l = &self.layout;
+        let terms = l.answer.terms().len().max(1);
+        let bytes: usize = l.parts.iter().map(|(b, _)| b.len()).sum();
+        let width = l.answer.variables().len().max(1);
+        let row = (bytes / terms + 2) * width;
+        (BATCH_BYTES / row.max(1)).clamp(PARALLEL / 4, 65_536)
+    }
+
+    /// Writes rows `range`, in order: a large range in chunks serialized in parallel on the
+    /// query threads (#722).
+    pub(crate) fn rows(&mut self, range: std::ops::Range<usize>) -> io::Result<()> {
+        if range.is_empty() {
+            return Ok(());
+        }
+        let first = self.first;
+        let at = range.start;
+        let layout = &self.layout;
+        let parts =
+            tripletrail::store::par::chunks_sized(range.len(), PARALLEL, PARALLEL / 8, |r| {
+                // Sized for the rows, so that it grows (and copies) no more.
+                let size: usize = r.clone().map(|i| layout.row_size(at + i)).sum();
+                let mut out = Vec::with_capacity(size);
+                for i in r {
+                    layout.write_row(&mut out, at + i, first && i == 0);
+                }
+                out
+            });
+        for part in parts {
+            self.out.put(part)?;
+        }
+        self.first = false;
+        Ok(())
+    }
+
+    pub(crate) fn finish(mut self) -> io::Result<()> {
+        if self.layout.format == QueryResultsFormat::Json {
+            self.out.write_all(b"]}}")?;
+        }
+        self.out.flush()
+    }
+}
+
+/// Where [`IdResultsWriter`] writes: a part written whole is handed on as it is.
+pub(crate) trait Parts: Write {
+    fn put(&mut self, part: Vec<u8>) -> io::Result<()> {
+        self.write_all(&part)
+    }
+}
+
+impl Parts for &mut Vec<u8> {}
+
+impl Parts for Vec<u8> {}
+
+impl Layout {
+    /// The bytes [`Layout::write_row`] writes for row `i`, at most.
+    fn row_size(&self, i: usize) -> usize {
+        let cells = self.answer.row(i);
+        let mut size = 3 + cells.len();
+        for (name, &n) in self.names.iter().zip(cells) {
+            if n != IdSolutions::UNBOUND {
+                size += name.len() + self.term(n).len();
+            }
+        }
+        size
+    }
+
+    fn term(&self, n: u32) -> &[u8] {
+        let n = n as usize;
+        let (bytes, ends) = &self.parts[n / PART_TERMS];
+        let i = n % PART_TERMS;
+        let start = if i == 0 { 0 } else { ends[i - 1] };
+        &bytes[start..ends[i]]
+    }
+
+    /// Appends row `i` to `out`; `first`: the first row of the answer (no comma before it).
+    fn write_row(&self, out: &mut Vec<u8>, i: usize, first: bool) {
+        let cells = self.answer.row(i);
         match self.format {
             QueryResultsFormat::Json => {
-                line.extend_from_slice(if self.first { b"{" } else { b",{" });
+                out.extend_from_slice(if first { b"{" } else { b",{" });
                 let mut bound = false;
                 for (name, &n) in self.names.iter().zip(cells) {
                     if n == IdSolutions::UNBOUND {
                         continue;
                     }
                     if bound {
-                        line.push(b',');
+                        out.push(b',');
                     }
                     bound = true;
-                    line.extend_from_slice(name);
-                    line.extend_from_slice(self.term(n));
+                    out.extend_from_slice(name);
+                    out.extend_from_slice(self.term(n));
                 }
-                line.push(b'}');
+                out.push(b'}');
             }
             format => {
                 let (separator, end): (u8, &[u8]) = if format == QueryResultsFormat::Csv {
@@ -141,24 +244,15 @@ impl<W: Write> IdResultsWriter<W> {
                 };
                 for (k, &n) in cells.iter().enumerate() {
                     if k > 0 {
-                        line.push(separator);
+                        out.push(separator);
                     }
                     if n != IdSolutions::UNBOUND {
-                        line.extend_from_slice(self.term(n));
+                        out.extend_from_slice(self.term(n));
                     }
                 }
-                line.extend_from_slice(end);
+                out.extend_from_slice(end);
             }
         }
-        self.first = false;
-        self.out.write_all(&line)
-    }
-
-    pub(crate) fn finish(mut self) -> io::Result<()> {
-        if self.format == QueryResultsFormat::Json {
-            self.out.write_all(b"]}}")?;
-        }
-        self.out.flush()
     }
 }
 
@@ -221,6 +315,64 @@ ex:c ex:q "only q" .
             w.finish().unwrap();
         }
         (fast, general)
+    }
+
+    /// More terms than a part holds and more rows than one thread writes, in batches as the
+    /// server hands them over (#722): the same bytes.
+    #[test]
+    fn large_answers_in_parts_and_batches_as_the_writers_write_them() {
+        let engine = Engine::new_tripletrail();
+        let mut ttl = String::from("@prefix ex: <http://example.org/> .\n");
+        for i in 0..(PARALLEL + 3_000) {
+            ttl.push_str(&format!(
+                "ex:s{} ex:p \"value {i}, with \\\"quotes\\\"\\tand a tab\" , ex:o{} .\n",
+                i % 5_000,
+                i % 97
+            ));
+        }
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        for format in [
+            QueryResultsFormat::Json,
+            QueryResultsFormat::Csv,
+            QueryResultsFormat::Tsv,
+        ] {
+            let query = "#pragma tt.executor ids\nPREFIX ex: <http://example.org/>\nSELECT ?s ?o WHERE { ?s ex:p ?o }";
+            let QueryResults::Solutions(solutions) = engine.query(query).unwrap() else {
+                panic!("not a SELECT")
+            };
+            let answer = Arc::clone(solutions.attachment().expect("answered on ids"))
+                .downcast::<IdSolutions>()
+                .unwrap();
+            assert!(answer.terms().len() > PART_TERMS);
+            assert!(answer.len() > PARALLEL);
+            let mut fast = Vec::new();
+            let mut writer = IdResultsWriter::start(&mut fast, Arc::clone(&answer), format)
+                .unwrap()
+                .unwrap();
+            let batch = writer.batch().min(7_000);
+            for start in (0..answer.len()).step_by(batch) {
+                writer
+                    .rows(start..(start + batch).min(answer.len()))
+                    .unwrap();
+            }
+            writer.finish().unwrap();
+            let (_, general) = both(&engine, "SELECT ?s ?o WHERE { ?s ex:p ?o }", format);
+            assert!(fast == general, "{format:?}");
+        }
+    }
+
+    /// The CSV and TSV writers copy the text between the characters they escape (#722).
+    #[test]
+    fn csv_and_tsv_escape_as_before() {
+        let literal = tripletrail::oxigraph::model::Literal::new_simple_literal(
+            "a\tb\"c\\d\ne\rf, ü\u{1F600}\"",
+        );
+        let mut tsv = String::new();
+        write_tsv_term(&mut tsv, literal.as_ref());
+        assert_eq!(tsv, "\"a\\tb\\\"c\\\\d\\ne\\rf, ü\u{1F600}\\\"\"");
+        let mut csv = String::new();
+        write_csv_term(&mut csv, literal.as_ref());
+        assert_eq!(csv, "\"a\tb\"\"c\\d\ne\rf, ü\u{1F600}\"\"\"");
     }
 
     #[test]

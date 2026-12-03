@@ -356,6 +356,27 @@ impl Snapshot {
         }
     }
 
+    /// The first `n` solutions of the one triple `t` in `graph`, as rows of `width` columns,
+    /// in the order the quads are scanned (the evaluator's order): only those are read, so a
+    /// `LIMIT` without an `ORDER BY` reads no more of the index than the evaluator (#722).
+    /// `None` once `cancelled` says so.
+    pub fn scan_first(
+        &self,
+        t: &IdTriple,
+        width: usize,
+        graph: GraphSelector,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        n: usize,
+    ) -> Option<IdRows> {
+        if n == 0 {
+            return Some(IdRows {
+                width,
+                ids: Vec::new(),
+            });
+        }
+        self.scan_rows(t, width, graph, cancelled, None, n)
+    }
+
     /// The solutions of `triples` compatible with `seed`, whose rows bind the first `bound`
     /// columns (and only those): each seed row extended by the solutions with its values, as
     /// [`Snapshot::join_ids`] joins (a few seed rows look the triples up by their values
@@ -1132,7 +1153,7 @@ impl Snapshot {
                         IdSlot::Var(v) => left.iter().any(|u| u.slots().contains(&IdSlot::Var(v))),
                         IdSlot::Const(_) => false,
                     });
-                    Joined::Rows(self.scan_rows(&t, width, graph, cancelled, by)?)
+                    Joined::Rows(self.scan_rows(&t, width, graph, cancelled, by, usize::MAX)?)
                 }
                 Step::Nested => self.nested_join(&rows, &t, &bound, graph, cancelled, last)?,
                 Step::Hash => self.hash_join(&rows, &t, &bound, graph, cancelled, last)?,
@@ -1337,8 +1358,14 @@ impl Snapshot {
         graph: GraphSelector,
         cancelled: &(dyn Fn() -> bool + Sync),
         by: Option<usize>,
+        first: usize,
     ) -> Option<IdRows> {
-        let mut ids = Vec::with_capacity((self.estimate_slots(t, graph) * width).min(max_ids()));
+        let most = first.saturating_mul(width);
+        let mut ids = Vec::with_capacity(
+            (self.estimate_slots(t, graph) * width)
+                .min(max_ids())
+                .min(most),
+        );
         let slots = t.slots();
         let same = repeated_positions(&slots);
         if let Some(quads) = self.self_loops(t, graph, cancelled) {
@@ -1346,7 +1373,7 @@ impl Snapshot {
             if quads.len().saturating_mul(width) > max_ids() {
                 return None;
             }
-            for q in quads {
+            for q in quads.into_iter().take(first) {
                 let start = ids.len();
                 ids.resize(start + width, TermId(0));
                 for (i, s) in slots.iter().enumerate() {
@@ -1397,6 +1424,9 @@ impl Snapshot {
                         row[v] = TermId(q[i]);
                     }
                     ids.extend_from_slice(&row);
+                    if ids.len() >= most {
+                        return Some(IdRows { width, ids });
+                    }
                 }
             }
             Some(IdRows { width, ids })
