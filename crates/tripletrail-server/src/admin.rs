@@ -796,6 +796,10 @@ pub(crate) fn route(
                 200,
                 &json!({
                     "dataset": entry.name,
+                    // Whether there is a limits file to write the entry to (#805): without
+                    // `--limits` the entry is read-only, and the web UI says so without asking
+                    // `GET /$/limits`, which answers 409 then.
+                    "editable": state.limits.is_some(),
                     "written": written,
                     "applied": crate::limits::Limits::of(state, &entry.name).json(),
                 }),
