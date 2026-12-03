@@ -67,6 +67,13 @@ asserts one of them for a subject, the asserted value is used instead.
 `ST_Intersection`, `ST_Union`, `ST_Difference`, `ST_SymDifference`, `ST_Simplify`, `ST_Reverse`,
 `ST_ClosestPoint`, `ST_LineLocatePoint`, `ST_LineInterpolatePoint`, `ST_LineSubstring`.
 
+`ST_LineLocatePoint`, `ST_LineInterpolatePoint` and `ST_LineSubstring` also take a
+`MULTILINESTRING`, where PostGIS raises an error. They measure it as one line, as the `rail:`
+functions do: the parts in their order, with a gap between two parts adding no length. A substring
+across a gap is a `MULTILINESTRING`, one line for each run of touching parts. Parts that are out
+of order are not reordered. An empty multi-line, any geometry other than a line, and fractions
+outside 0 to 1 or in the wrong order give no value (unbound).
+
 More PostGIS functions:
 
 - Accessors: `ST_GeometryType`, `GeometryType`, `ST_SRID`, `ST_NumPoints`, `ST_PointN`,
