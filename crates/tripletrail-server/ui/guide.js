@@ -285,5 +285,18 @@
     }
     showDot(newer(latest(), store.get(NEWS_KEY) || "0"));
   });
-  if (!tourSeen()) openTour();
+  // The tour shows the Datasets page first, so it starts there, on a first visit (#806): not
+  // over a page reached by a task link (Import, Records, Explore, a describe link), nor over a
+  // dataset's dialog. A visit that starts elsewhere has it when it reaches the Datasets page.
+  function tourHere() {
+    if (tourSeen() || (tour && tour.open)) return;
+    if (document.body.dataset.page !== "datasets" || document.querySelector("dialog[open]")) return;
+    // A dataset's own link (/$/ui/datasets/{name}) opens its dialog, maybe not yet.
+    if (/\/datasets\/[^/]/.test(window.ttPath?.() ?? location.pathname)) return;
+    openTour();
+  }
+  new MutationObserver(tourHere).observe(document.body, { attributes: true, attributeFilter: ["data-page"] });
+  // A dialog closed on the Datasets page (`close` does not bubble, so it is caught on its way down).
+  document.addEventListener("close", () => setTimeout(tourHere), true);
+  tourHere();
 })();

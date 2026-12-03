@@ -994,6 +994,9 @@ pub(crate) struct OgcCaches {
     /// The number of features of each collection unfiltered, by collection and grants'
     /// fingerprint, with the data version it was counted at.
     counts: Mutex<HashMap<CountKey, (DataVersion, usize)>>,
+    /// The last properties of the map's `tts:Facet-Text` paths that the dataset's full-text
+    /// index covers for the map's search (#820), as last set.
+    text_facets: Mutex<Vec<NamedNode>>,
 }
 
 /// Extents and the data version they were made for.
@@ -1514,6 +1517,9 @@ fn make_collections(
 ) -> Result<Vec<Collection>, HttpError> {
     let shapes = crate::shapes::projected(state, entry, reader, view)?;
     let mut collections = collections_of(&shapes)?;
+    if reader == Reader::Map && view.fingerprint().is_none() {
+        index_text_facets(state, entry);
+    }
     // The later geometry ways, for the instances the earlier ones leave without (#259).
     let timeout = crate::limits::Limits::of(state, &entry.name).timeout(None);
     file_most_specific(entry, view, &shapes, &mut collections, timeout)?;
@@ -1523,6 +1529,73 @@ fn make_collections(
         }
     }
     Ok(collections)
+}
+
+/// Has the dataset's full-text index cover the last property of each `tts:Facet-Text` path of
+/// the map's collections, besides `--text-properties` (#820), so that the map's `q` finds a
+/// feature by those values too ([`text_facet_step`]). The index is made again on the next
+/// search only when that list changes: a new shape set takes effect without a restart.
+///
+/// Only the facets of the shape set the dataset was given count (its pack and its own set,
+/// [`crate::shapes::declared`]), not those of the shapes generated from the data: those come
+/// from every graph, and which properties the index holds changes its scores, also for a
+/// caller who may read only some graphs (the leak suite, #402).
+fn index_text_facets(state: &State, entry: &Entry) {
+    let declared = match crate::shapes::declared(state, entry, Reader::Map) {
+        Ok(Some(shapes)) => collections_of(&shapes).unwrap_or_default(),
+        Ok(None) | Err(_) => Vec::new(),
+    };
+    let mut wanted: Vec<NamedNode> = declared
+        .iter()
+        .flat_map(|c| c.facets.iter())
+        .filter_map(text_facet_step)
+        .map(|(_, last)| last)
+        .collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    let mut set = lock(&entry.map.ogc.text_facets);
+    // What was set last, unless the engine's properties were set again since (as a new
+    // engine for the dataset is): then it is set again.
+    let indexed = entry.engine.text_properties();
+    if *set == wanted && wanted.iter().all(|p| indexed.contains(p)) {
+        return;
+    }
+    let mut all = state.options.text_properties_of(&entry.name);
+    all.extend(wanted.iter().cloned());
+    entry.engine.set_text_properties(&all);
+    *set = wanted;
+}
+
+/// A `tts:Facet-Text` facet's path as the map's `q` searches it (#820): the path to the
+/// node that holds the literal (`None` for the feature itself) and the property of the
+/// literal, its last step. `None` for a facet that is no text facet, has a `tts:select`, or
+/// whose path does not end in a plain property (an inverse, alternative or repeated step).
+pub(crate) fn text_facet_step(facet: &Facet) -> Option<(Option<String>, NamedNode)> {
+    if !facet.text || facet.select.is_some() {
+        return None;
+    }
+    let path = facet.path.trim();
+    // The last `/` outside an IRI and outside parentheses.
+    let (mut depth, mut in_iri, mut cut) = (0usize, false, None);
+    for (i, c) in path.char_indices() {
+        match c {
+            '<' if !in_iri => in_iri = true,
+            '>' if in_iri => in_iri = false,
+            '(' if !in_iri => depth += 1,
+            ')' if !in_iri => depth = depth.saturating_sub(1),
+            '/' if !in_iri && depth == 0 => cut = Some(i),
+            _ => {}
+        }
+    }
+    let (before, last) = match cut {
+        Some(i) => (Some(path[..i].trim().to_owned()), path[i + 1..].trim()),
+        None => (None, path),
+    };
+    let iri = last.strip_prefix('<')?.strip_suffix('>')?;
+    if iri.contains(['<', '>']) || before.as_deref() == Some("") {
+        return None;
+    }
+    Some((before, NamedNode::new(iri).ok()?))
 }
 
 /// The collections `reader` would show if `files` were the dataset's own shape set: a preview

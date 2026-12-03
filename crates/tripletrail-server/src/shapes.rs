@@ -822,6 +822,34 @@ pub(crate) fn projected(
     Ok(active(state, entry, &params, view, None)?.graph)
 }
 
+/// The shapes `reader` reads of the layers the dataset was given, its pack and its own set,
+/// without the generated layer: `None` when it has neither. Unlike [`projected`], nothing in
+/// it comes from the data, so what is made of it tells nothing of graphs a caller may not
+/// read (#820).
+pub(crate) fn declared(
+    state: &State,
+    entry: &Entry,
+    reader: Reader,
+) -> Result<Option<Graph>, HttpError> {
+    let Ok(folder) = folder(state, entry) else {
+        return Ok(None);
+    };
+    let pack = match pack_files(&folder)? {
+        Some((info, files)) => Some(pack_set(&info, &files)?),
+        None => None,
+    };
+    let own = match own_files(&folder)? {
+        Some((version, files)) => Some(own_set(version, &files, None)?),
+        None => None,
+    };
+    let mut layers = pack.iter().chain(own.iter());
+    let Some(first) = layers.next() else {
+        return Ok(None);
+    };
+    let all = layers.fold(first.clone(), |all, upper| shapes::overlay(&all, upper));
+    Ok(Some(shapes::project(&all, Some(reader), &[])))
+}
+
 /// As `projected`, with `files` in place of the dataset's own shape set: what `reader` would
 /// read once they are promoted, for a preview (#146). Their errors are a 422.
 pub(crate) fn projected_with(
