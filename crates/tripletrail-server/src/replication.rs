@@ -1582,7 +1582,10 @@ fn open_or_copy(
     }
 }
 
-/// Notes a failure in the status and waits, longer each time (up to 30 s).
+/// Notes a failure in the status and waits, longer each time: up to 30 s for a follower of one
+/// leader, 1 s for one given several URLs (a standby, or a member of a failover cluster), which
+/// looks for the next leader as soon as it can (#782: after a kill -9 of the leader, a replica
+/// that had backed off to 8 s held the new leader's first writes up for as long).
 fn fail(follow: &Follow, status: &Status, error: &str, backoff: &mut Duration) {
     eprintln!("{}: following {}: {error}", follow.name, follow.url());
     status.set(|s| {
@@ -1590,7 +1593,12 @@ fn fail(follow: &Follow, status: &Status, error: &str, backoff: &mut Duration) {
         s.error = Some(error.to_owned());
     });
     std::thread::sleep(*backoff);
-    *backoff = (*backoff * 2).min(Duration::from_secs(30));
+    let most = if follow.urls.len() > 1 {
+        Duration::from_secs(1)
+    } else {
+        Duration::from_secs(30)
+    };
+    *backoff = (*backoff * 2).min(most);
 }
 
 /// Copies a base of the leader's dataset into a new directory of the location and opens it.

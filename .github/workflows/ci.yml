@@ -336,6 +336,63 @@ jobs:
         if: always()
         run: .github/scripts/check-temp-leftovers.sh
 
+  # Chaos tests of automatic failover (#782): three `tripletrail serve` processes against etcd,
+  # with a TCP proxy in the test that cuts members off. kill -9 of the leader, a partitioned
+  # leader, a follower whose disk is full (a 64 MB tmpfs). A job of its own, not part of the
+  # required `test`: it starts processes and waits out leases, so a slow runner may fail it
+  # without a bug. CHAOS_RUNS repeats it, to show it is steady (20 runs green before #782 merged).
+  chaos:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CHAOS_RUNS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Temporary folder of the job
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp"
+          echo "TMPDIR=$RUNNER_TEMP/tmp" >> "$GITHUB_ENV"
+      # `test-main`'s cache (the same key), restored only: that job saves it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          workspaces: |
+            . -> target
+            python -> target
+          save-if: false
+      - name: Build
+        run: cargo test -p tripletrail-server --test chaos --no-run
+      - name: etcd and a small disk
+        run: |
+          docker run -d --name etcd -p 127.0.0.1:2379:2379 \
+            gcr.io/etcd-development/etcd:v3.5.17@sha256:15b1882f07aeaf357a48fbbcf35a566ae3ea110395704711488ea263fa86838d \
+            etcd --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://127.0.0.1:2379
+          for i in $(seq 1 50); do curl -sf http://127.0.0.1:2379/version && break; sleep 0.2; done
+          sudo mkdir -p /mnt/small
+          sudo mount -t tmpfs -o size=64m tmpfs /mnt/small
+          sudo chown "$(id -u):$(id -g)" /mnt/small
+      - name: Chaos tests
+        env:
+          TRIPLETRAIL_TEST_ETCD: http://127.0.0.1:2379
+          TRIPLETRAIL_TEST_SMALL_DIR: /mnt/small
+          TRIPLETRAIL_CHAOS_REQUIRED: "1"
+        run: |
+          for run in $(seq 1 "$CHAOS_RUNS"); do
+            echo "::group::run $run of $CHAOS_RUNS"
+            cargo test -p tripletrail-server --test chaos -- --test-threads 1 --nocapture
+            echo "::endgroup::"
+          done
+      - name: No temporary folders left behind
+        if: always()
+        run: .github/scripts/check-temp-leftovers.sh
+
   # Known vulnerabilities in the dependencies of the workspace and of the Python binding, and
   # drift between the two lockfiles.
   audit:

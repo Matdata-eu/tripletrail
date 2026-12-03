@@ -48,6 +48,23 @@ approach; to work on an open issue, say so in a comment on it.
   engine and server tests on Oxigraph's store, `TRIPLETRAIL_STORE=oxigraph`). A small job
   named `test` passes when both did, so a failure in either blocks the merge.
 
+  The `chaos` job (#782) runs the failover chaos tests
+  (`crates/tripletrail-server/tests/chaos.rs`): three `tripletrail serve` processes against an
+  etcd container, a TCP proxy in the test that cuts members off, and a 64 MB tmpfs for the
+  follower whose disk fills up. It is not part of the required `test`. To run them locally,
+  start etcd and point the tests at it, and at a small file system you may fill:
+
+  ```sh
+  docker run -d --name etcd -p 127.0.0.1:2379:2379 gcr.io/etcd-development/etcd:v3.5.17 \
+    etcd --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://127.0.0.1:2379
+  sudo mount -t tmpfs -o size=64m tmpfs /mnt/small && sudo chown "$USER" /mnt/small
+  TRIPLETRAIL_TEST_ETCD=http://127.0.0.1:2379 TRIPLETRAIL_TEST_SMALL_DIR=/mnt/small \
+    cargo test -p tripletrail-server --test chaos -- --test-threads 1
+  ```
+
+  Without `TRIPLETRAIL_TEST_ETCD` they are skipped (`TRIPLETRAIL_CHAOS_REQUIRED=1` makes that a
+  failure, as in CI). `CHAOS_RUNS` in the job repeats them.
+
   CodeQL (`.github/workflows/codeql.yml`) scans actions, JavaScript/TypeScript and Python on
   every pull request, and Rust (about 25 minutes) only on main, weekly and by hand.
 
