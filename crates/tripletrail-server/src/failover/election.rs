@@ -258,7 +258,10 @@ pub(crate) fn round(state: &Arc<State>, name: &str, member: &Member, sync_replic
             ) {
                 Ok(()) => set("following"),
                 Err(e) => {
-                    eprintln!("{name}: rejoining as a follower of {holder} failed: {e}");
+                    // Said once, not at every look at the lease.
+                    if *member.doing.lock_unpoisoned() != "fenced" {
+                        eprintln!("{name}: rejoining as a follower of {holder} failed: {e}");
+                    }
                     set("fenced");
                 }
             }
