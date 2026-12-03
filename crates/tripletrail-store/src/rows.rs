@@ -158,9 +158,12 @@ impl Shared {
 #[derive(Clone, Debug, Default)]
 pub struct RowFilter {
     /// Quads with these subjects are hidden.
-    subjects: FxHashSet<u64>,
-    /// Quads with these objects are hidden (references to hidden resources).
-    objects: FxHashSet<u64>,
+    subjects: IdSet,
+    /// Quads with these objects are hidden (references to hidden resources), when
+    /// `own_objects`; otherwise they are `subjects`, as when every hidden resource is hidden
+    /// with its references, and this is empty.
+    objects: IdSet,
+    own_objects: bool,
     /// Quads with these predicates are hidden.
     predicates: FxHashSet<u64>,
     /// Quads with these (subject, predicate) are hidden.
@@ -182,7 +185,7 @@ pub struct RowFilter {
 impl PartialEq for RowFilter {
     fn eq(&self, other: &Self) -> bool {
         self.subjects == other.subjects
-            && self.objects == other.objects
+            && self.objects() == other.objects()
             && self.predicates == other.predicates
             && self.subject_predicates == other.subject_predicates
             && self.quads == other.quads
@@ -205,9 +208,24 @@ impl RowFilter {
     /// point to it (as object). A literal is never hidden: its id is never given here.
     pub fn hide_resource(&mut self, resource: crate::TermId, references: bool) {
         self.fingerprint.take();
+        if !references && !self.own_objects {
+            // From now on the objects differ from the subjects.
+            self.objects = self.subjects.clone();
+            self.own_objects = true;
+        }
         self.subjects.insert(resource.0);
-        if references {
+        if references && self.own_objects {
             self.objects.insert(resource.0);
+        }
+    }
+
+    /// The resources hidden as objects.
+    #[inline]
+    fn objects(&self) -> &IdSet {
+        if self.own_objects {
+            &self.objects
+        } else {
+            &self.subjects
         }
     }
 
@@ -222,7 +240,7 @@ impl RowFilter {
         loop {
             let before = hid;
             for t in terms {
-                if self.objects.contains(&t.id) {
+                if self.objects().contains(t.id) {
                     continue;
                 }
                 if (nested && t.nested) || self.hides_triple(t.subject, t.predicate, t.object) {
@@ -239,8 +257,8 @@ impl RowFilter {
     /// Whether a quad `[s, p, o, g]` would be hidden in any graph `g` for what it holds: the
     /// hidden resources, references and properties, not the copies or graphs hidden.
     fn hides_triple(&self, s: u64, p: u64, o: u64) -> bool {
-        self.subjects.contains(&s)
-            || self.objects.contains(&o)
+        self.subjects.contains(s)
+            || self.objects().contains(o)
             || self.predicates.contains(&p)
             || self.subject_predicates.contains(&(s, p))
             || self
@@ -268,7 +286,13 @@ impl RowFilter {
 
     /// Roughly the heap bytes of this filter's own sets (shared sets not counted).
     pub fn heap_size(&self) -> usize {
-        (self.subjects.capacity() + self.objects.capacity() + self.predicates.capacity()) * 16
+        self.subjects.heap_size()
+            + if self.own_objects {
+                self.objects.heap_size()
+            } else {
+                0
+            }
+            + self.predicates.capacity() * 16
             + self.subject_predicates.capacity() * 24
             + self.quads_heap_size()
             + self.graphs.as_ref().map_or(0, |g| g.capacity() * 16)
@@ -312,8 +336,13 @@ impl RowFilter {
     pub fn merged(&self, other: &RowFilter) -> RowFilter {
         let mut out = self.clone();
         out.fingerprint.take();
+        if out.own_objects || other.own_objects {
+            let mut objects = out.objects().clone();
+            objects.extend(other.objects());
+            out.objects = objects;
+            out.own_objects = true;
+        }
         out.subjects.extend(&other.subjects);
-        out.objects.extend(&other.objects);
         out.predicates.extend(&other.predicates);
         out.subject_predicates.extend(&other.subject_predicates);
         out.quads.extend(&other.quads);
@@ -344,8 +373,10 @@ impl RowFilter {
     pub fn forget(&mut self, resources: &[u64]) {
         self.fingerprint.take();
         let gone = |id: &u64| resources.binary_search(id).is_ok();
-        self.subjects.retain(|id| !gone(id));
-        self.objects.retain(|id| !gone(id));
+        self.subjects.retain(|id| !gone(&id));
+        if self.own_objects {
+            self.objects.retain(|id| !gone(&id));
+        }
         self.subject_predicates.retain(|(s, _)| !gone(s));
         if !self.quads.is_empty() {
             self.quads.retain(|q| !gone(&q[0]));
@@ -368,7 +399,7 @@ impl RowFilter {
     /// Whether this hides nothing.
     pub fn is_empty(&self) -> bool {
         self.subjects.is_empty()
-            && self.objects.is_empty()
+            && self.objects().is_empty()
             && self.predicates.is_empty()
             && self.subject_predicates.is_empty()
             && self.quads.is_empty()
@@ -380,8 +411,8 @@ impl RowFilter {
     #[inline]
     pub fn hides(&self, q: &[u64; 4]) -> bool {
         // Empty sets are skipped: a lookup in one still hashes the key.
-        (!self.subjects.is_empty() && self.subjects.contains(&q[0]))
-            || (!self.objects.is_empty() && self.objects.contains(&q[2]))
+        (!self.subjects.is_empty() && self.subjects.contains(q[0]))
+            || (!self.objects().is_empty() && self.objects().contains(q[2]))
             || (!self.predicates.is_empty() && self.predicates.contains(&q[1]))
             || (!self.subject_predicates.is_empty()
                 && self.subject_predicates.contains(&(q[0], q[1])))
@@ -397,9 +428,9 @@ impl RowFilter {
     /// Whether every quad with this subject, predicate or object (any of them `None`) is
     /// hidden: a scan with these fixed reads nothing (#204).
     pub fn hides_all(&self, s: Option<u64>, p: Option<u64>, o: Option<u64>) -> bool {
-        s.is_some_and(|s| self.subjects.contains(&s))
+        s.is_some_and(|s| self.subjects.contains(s))
             || p.is_some_and(|p| self.predicates.contains(&p))
-            || o.is_some_and(|o| self.objects.contains(&o))
+            || o.is_some_and(|o| self.objects().contains(o))
             || self.shared.iter().any(|sh| {
                 s.is_some_and(|s| sh.hides(s)) || (sh.references && o.is_some_and(|o| sh.hides(o)))
             })
@@ -407,7 +438,7 @@ impl RowFilter {
 
     /// Whether `resource` is hidden as a subject.
     pub fn hides_resource(&self, resource: crate::TermId) -> bool {
-        self.subjects.contains(&resource.0) || self.shared.iter().any(|s| s.hides(resource.0))
+        self.subjects.contains(resource.0) || self.shared.iter().any(|s| s.hides(resource.0))
     }
 
     /// A key for what this filter hides, for caches of what a view reads: two filters with
@@ -419,11 +450,11 @@ impl RowFilter {
     fn hash_all(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        for set in [&self.subjects, &self.objects, &self.predicates] {
-            let mut ids: Vec<u64> = set.iter().copied().collect();
-            ids.sort_unstable();
-            ids.hash(&mut h);
-        }
+        self.subjects.iter().collect::<Vec<_>>().hash(&mut h);
+        self.objects().iter().collect::<Vec<_>>().hash(&mut h);
+        let mut ids: Vec<u64> = self.predicates.iter().copied().collect();
+        ids.sort_unstable();
+        ids.hash(&mut h);
         let mut pairs: Vec<(u64, u64)> = self.subject_predicates.iter().copied().collect();
         pairs.sort_unstable();
         pairs.hash(&mut h);
@@ -442,6 +473,170 @@ impl RowFilter {
         h.finish()
     }
 }
+
+/// A set of term ids that a filter hides as subjects or objects, in chunks of 65,536 ids
+/// (enterprise #138): each chunk a sorted list of the low 16 bits (2 bytes an id) while it
+/// holds at most [`ARRAY_MAX`], a bitmap of 8 kB beyond. The resources a `sg:visibleIf` rule
+/// hides are numbered close together but not next to each other (their literals take the
+/// ids between), so this keeps about 2 bytes per hidden resource where a hash set took 16
+/// and more.
+#[derive(Clone, Debug, Default)]
+struct IdSet {
+    /// By the high bits of their ids (`id >> 16`), in order.
+    chunks: Vec<(u64, Chunk)>,
+    len: usize,
+}
+
+#[derive(Clone, Debug)]
+enum Chunk {
+    /// The low 16 bits of its ids, sorted.
+    Array(Vec<u16>),
+    Bits(Box<[u64; 1024]>),
+}
+
+/// Ids a chunk holds as a list at most: 8 kB as a list, the size of a bitmap.
+const ARRAY_MAX: usize = 4096;
+
+impl Chunk {
+    #[inline]
+    fn contains(&self, low: u16) -> bool {
+        match self {
+            Chunk::Array(a) => a.binary_search(&low).is_ok(),
+            Chunk::Bits(b) => b[usize::from(low / 64)] >> (low % 64) & 1 == 1,
+        }
+    }
+
+    /// Adds `low`: whether it was not there.
+    fn insert(&mut self, low: u16) -> bool {
+        match self {
+            Chunk::Array(a) => {
+                let Err(at) = a.binary_search(&low) else {
+                    return false;
+                };
+                if a.len() < ARRAY_MAX {
+                    if a.len() == a.capacity() {
+                        // A quarter more, not twice: these lists stay as built.
+                        a.reserve_exact((a.len() / 4).max(4));
+                    }
+                    a.insert(at, low);
+                    return true;
+                }
+                let mut bits = Box::new([0u64; 1024]);
+                for &l in a.iter().chain([&low]) {
+                    bits[usize::from(l / 64)] |= 1 << (l % 64);
+                }
+                *self = Chunk::Bits(bits);
+                true
+            }
+            Chunk::Bits(b) => {
+                let (w, bit) = (usize::from(low / 64), 1u64 << (low % 64));
+                let new = b[w] & bit == 0;
+                b[w] |= bit;
+                new
+            }
+        }
+    }
+
+    fn lows(&self) -> Box<dyn Iterator<Item = u16> + '_> {
+        match self {
+            Chunk::Array(a) => Box::new(a.iter().copied()),
+            Chunk::Bits(b) => Box::new(b.iter().enumerate().flat_map(|(w, &word)| {
+                (0..64u16)
+                    .filter(move |i| word >> i & 1 == 1)
+                    .map(move |i| w as u16 * 64 + i)
+            })),
+        }
+    }
+
+    fn heap_size(&self) -> usize {
+        match self {
+            Chunk::Array(a) => a.capacity() * 2,
+            Chunk::Bits(_) => 8192,
+        }
+    }
+}
+
+impl IdSet {
+    #[inline]
+    fn chunk(&self, high: u64) -> Option<&Chunk> {
+        self.chunks
+            .binary_search_by_key(&high, |(h, _)| *h)
+            .ok()
+            .map(|i| &self.chunks[i].1)
+    }
+
+    #[inline]
+    fn contains(&self, id: u64) -> bool {
+        self.len > 0 && self.chunk(id >> 16).is_some_and(|c| c.contains(id as u16))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn insert(&mut self, id: u64) {
+        let high = id >> 16;
+        let i = match self.chunks.binary_search_by_key(&high, |(h, _)| *h) {
+            Ok(i) => i,
+            Err(i) => {
+                self.chunks.insert(i, (high, Chunk::Array(Vec::new())));
+                i
+            }
+        };
+        if self.chunks[i].1.insert(id as u16) {
+            self.len += 1;
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(u64) -> bool) {
+        for (high, chunk) in &mut self.chunks {
+            let base = *high << 16;
+            let kept: Vec<u16> = chunk
+                .lows()
+                .filter(|&l| keep(base | u64::from(l)))
+                .collect();
+            let mut c = Chunk::Array(Vec::new());
+            for l in kept {
+                c.insert(l);
+            }
+            *chunk = c;
+        }
+        self.chunks
+            .retain(|(_, c)| !matches!(c, Chunk::Array(a) if a.is_empty()));
+        self.len = self.chunks.iter().map(|(_, c)| c.lows().count()).sum();
+    }
+
+    /// The ids in order.
+    fn iter(&self) -> impl Iterator<Item = u64> + '_ {
+        self.chunks
+            .iter()
+            .flat_map(|(high, c)| c.lows().map(move |l| *high << 16 | u64::from(l)))
+    }
+
+    fn extend(&mut self, other: &IdSet) {
+        for id in other.iter() {
+            self.insert(id);
+        }
+    }
+
+    /// Roughly its heap bytes.
+    fn heap_size(&self) -> usize {
+        self.chunks.capacity() * std::mem::size_of::<(u64, Chunk)>()
+            + self
+                .chunks
+                .iter()
+                .map(|(_, c)| c.heap_size())
+                .sum::<usize>()
+    }
+}
+
+impl PartialEq for IdSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len && self.iter().eq(other.iter())
+    }
+}
+
+impl Eq for IdSet {}
 
 #[cfg(test)]
 mod tests {
@@ -536,6 +731,120 @@ mod tests {
             many.forget(&[10 + step]);
             assert!(!many.hides(&[10 + step, 9, 9, 0]));
         }
+    }
+
+    /// Hidden resources kept in chunks of ids (enterprise #138) answer as a hash set of the
+    /// same ids would, in whatever order they come and however far apart; filters of the same
+    /// ids are equal, with the same fingerprint, and take about 2 bytes an id or less.
+    #[test]
+    fn dense_hidden_resources_are_bits_and_hide_the_same() {
+        let mut r = 7u64;
+        let mut next = move || {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            r
+        };
+        // Every other id of 1,000 to 21,000; then the same ids down; then shuffled.
+        let up: Vec<u64> = (0..10_000).map(|i| 1_000 + 2 * i).collect();
+        let down: Vec<u64> = up.iter().rev().copied().collect();
+        let mut shuffled = up.clone();
+        for i in (1..shuffled.len()).rev() {
+            shuffled.swap(i, (next() % (i as u64 + 1)) as usize);
+        }
+        let mut filters = Vec::new();
+        for ids in [&up, &down, &shuffled] {
+            let mut f = RowFilter::new();
+            for &id in ids {
+                f.hide_resource(TermId(id), true);
+            }
+            // One chunk of more than 4,096 ids: a bitmap of 8 kB, shared by the references.
+            assert!(f.heap_size() < 9_000, "{}", f.heap_size());
+            for id in 0..22_000 {
+                let hidden = (1_000..21_000).contains(&id) && id % 2 == 0;
+                assert_eq!(f.hides(&[id, 1, 2, 0]), hidden, "{id}");
+                assert_eq!(f.hides(&[3, 1, id, 0]), hidden, "{id}");
+                assert_eq!(f.hides_resource(TermId(id)), hidden, "{id}");
+            }
+            filters.push(f);
+        }
+        let mut few = RowFilter::new();
+        for &id in &up[..500] {
+            few.hide_resource(TermId(id), true);
+        }
+        assert!(few.heap_size() < 2 * 500 + 200, "{}", few.heap_size());
+        for f in &filters[1..] {
+            assert_eq!(f, &filters[0]);
+            assert_eq!(f.fingerprint(), filters[0].fingerprint());
+        }
+        // The same ids in a hash set (built as a merge of small filters) are equal too.
+        let mut merged = RowFilter::new();
+        for chunk in up.chunks(500) {
+            let mut part = RowFilter::new();
+            for &id in chunk {
+                part.hide_resource(TermId(id), true);
+            }
+            merged = merged.merged(&part);
+        }
+        assert_eq!(merged, filters[0]);
+        assert_eq!(merged.fingerprint(), filters[0].fingerprint());
+        // Forgetting shows them again.
+        let mut f = filters[2].clone();
+        f.forget(&[1_000, 1_002, 20_998]);
+        assert!(!f.hides(&[1_000, 1, 2, 0]) && !f.hides(&[3, 1, 20_998, 0]));
+        assert!(f.hides(&[1_004, 1, 2, 0]));
+        assert_eq!(f.subjects.len, 9_997);
+        // An id far off: a chunk of its own.
+        f.hide_resource(TermId(1 << 40), true);
+        assert!(f.hides(&[1 << 40, 1, 2, 0]) && f.hides(&[1_004, 1, 2, 0]));
+        assert!(!f.hides(&[1_000, 1, 2, 0]) && !f.hides(&[1_005, 1, 2, 0]));
+        assert_eq!(f.subjects.len, 9_998);
+        // Spread out ids (one in 40, as resources between their literals): 2 bytes each, and
+        // a quarter more at most for the lists' room to grow.
+        let mut spread = RowFilter::new();
+        for i in 0..100_000u64 {
+            spread.hide_resource(TermId(5 + 40 * i), true);
+        }
+        assert!(
+            spread.heap_size() < 250_000 + 4_096,
+            "{}",
+            spread.heap_size()
+        );
+        assert!(spread.hides(&[5 + 40 * 777, 1, 2, 0]) && !spread.hides(&[6 + 40 * 777, 1, 2, 0]));
+    }
+
+    /// Resources hidden without their references keep the objects apart from the subjects,
+    /// before or after others hidden with them; equal filters stay equal.
+    #[test]
+    fn references_are_kept_apart_when_some_are_not_hidden() {
+        let mut a = RowFilter::new();
+        a.hide_resource(TermId(1), true);
+        a.hide_resource(TermId(2), false);
+        a.hide_resource(TermId(3), true);
+        let mut b = RowFilter::new();
+        b.hide_resource(TermId(2), false);
+        b.hide_resource(TermId(3), true);
+        b.hide_resource(TermId(1), true);
+        for f in [&a, &b] {
+            for id in [1, 2, 3] {
+                assert!(f.hides(&[id, 9, 9, 0]), "{id}");
+                assert_eq!(f.hides(&[9, 9, id, 0]), id != 2, "{id}");
+            }
+        }
+        assert_eq!(a, b);
+        assert_eq!(a.fingerprint(), b.fingerprint());
+        let mut refs = RowFilter::new();
+        refs.hide_resource(TermId(1), true);
+        refs.hide_resource(TermId(3), true);
+        let mut plain = RowFilter::new();
+        plain.hide_resource(TermId(2), false);
+        assert_eq!(refs.merged(&plain), a);
+        assert_eq!(plain.merged(&refs), a);
+        assert!(refs.merged(&refs).hides(&[9, 9, 3, 0]));
+        let mut forgot = a.clone();
+        forgot.forget(&[1, 2]);
+        assert!(!forgot.hides(&[1, 9, 9, 0]) && !forgot.hides(&[9, 9, 1, 0]));
+        assert!(forgot.hides(&[9, 9, 3, 0]));
     }
 
     /// A merged filter hides what either hides, and a graph restriction hides the quads of
