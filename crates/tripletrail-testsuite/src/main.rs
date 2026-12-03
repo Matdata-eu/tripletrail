@@ -15,7 +15,7 @@ mod shacl;
 
 use clap::Parser;
 use eval::Outcome;
-use manifest::{BASE, Files, Kind, SHACL_BASE, SHACL_DIR, Test};
+use manifest::{BASE, Files, Kind, SHACL_BASE, SHACL_DIR, SHACL12_BASE, SHACL12_DIR, Test};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -134,6 +134,11 @@ const SHACL_SUITES: &[(&str, &str, &str)] = &[
     ("shacl-sparql", "SHACL-SPARQL", "sparql/manifest.ttl"),
 ];
 
+/// The SHACL 1.2 suites, with their manifest in the data-shapes SHACL 1.2 test suite (#734):
+/// Core only for now. Its failures are listed as known, as a measure of the gap to SHACL 1.2.
+const SHACL12_SUITES: &[(&str, &str, &str)] =
+    &[("shacl12-core", "SHACL 1.2 Core", "core/manifest.ttl")];
+
 /// The GeoSPARQL benchmark's repository.
 const GSB_REPO: &str = "https://github.com/OpenLinkSoftware/GeoSPARQLBenchmark";
 
@@ -156,7 +161,7 @@ struct Args {
     geosparql_tests: Option<PathBuf>,
     /// Suites to run (default: all): sparql10, sparql11-query, sparql11-update,
     /// sparql11-results, sparql11-fed, sparql11-protocol, sparql11-gsp, sparql11-sd, sparql11-entailment, sparql12, rdf11-/rdf12- ntriples, nquads,
-    /// turtle, trig and xml, shacl-core, shacl-sparql and geosparql.
+    /// turtle, trig and xml, shacl-core, shacl-sparql, shacl12-core and geosparql.
     #[arg(long = "suite")]
     suites: Vec<String>,
     /// Only tests whose IRI contains this text.
@@ -232,6 +237,15 @@ fn main() -> ExitCode {
                 title,
                 shapes_tests.clone(),
                 format!("{SHACL_BASE}{path}"),
+            )
+        }));
+        let shapes12_tests = Arc::new(Files::with_base(dir.join(SHACL12_DIR), SHACL12_BASE));
+        suites.extend(SHACL12_SUITES.iter().map(|&(name, title, path)| {
+            (
+                name,
+                title,
+                shapes12_tests.clone(),
+                format!("{SHACL12_BASE}{path}"),
             )
         }));
     }
@@ -545,7 +559,9 @@ fn markdown(
         shacl = shacl_commit
             .map(|c| format!(
                 ", the SHACL tests from [w3c/data-shapes](https://github.com/w3c/data-shapes) at \
-                 commit [`{}`](https://github.com/w3c/data-shapes/tree/{c}/{SHACL_DIR})",
+                 commit [`{}`](https://github.com/w3c/data-shapes/tree/{c}/{SHACL_DIR}) (SHACL \
+                 1.2 from [its suite](https://github.com/w3c/data-shapes/tree/{c}/{SHACL12_DIR}), \
+                 under IRIs `urn:x-shacl12-test:/…`)",
                 &c[..c.len().min(12)]
             ))
             .unwrap_or_default(),
@@ -612,7 +628,12 @@ fn markdown(
          The report must be the expected one up to blank node renaming, with the blank nodes \
          it reaches (paths, blank node shapes) and leaving out `sh:resultMessage`, as the \
          suite asks; a test that expects `sht:Failure` passes when validation fails. Test IRIs \
-         are those of the W3C SHACL implementation report (`urn:x-shacl-test:/…`).\n"
+         are those of the W3C SHACL implementation report (`urn:x-shacl-test:/…`).\n\n\
+         SHACL 1.2 Core (#734) measures how far the validator is from SHACL 1.2: its failures \
+         are known failures, each group with an issue (#725 and #852 to #859), and the 11 \
+         `sht:proposed` tests of `sh:condition` run too. The W3C names its tests like the \
+         SHACL 1.0 tests of the same name (`urn:x-shacl-test:/core/node/datatype-001`), so they \
+         are `urn:x-shacl12-test:/…` here. It is left out of the **All** row.\n"
     );
     let _ = writeln!(
         out,
@@ -652,7 +673,10 @@ fn markdown(
         let mut counts = Counts::default();
         for run in groups.iter().flat_map(|(_, r)| r) {
             counts.add(&run.outcome);
-            total.add(&run.outcome);
+            // SHACL 1.2 measures a draft, so it stays out of the total (#734).
+            if !SHACL12_SUITES.iter().any(|&(_, title, _)| title == suite) {
+                total.add(&run.outcome);
+            }
         }
         let _ = writeln!(
             out,
@@ -753,6 +777,8 @@ fn browse(test: &Test) -> String {
         format!("https://github.com/w3c/rdf-tests/blob/main/{path}")
     } else if let Some(path) = action.strip_prefix(SHACL_BASE) {
         format!("https://github.com/w3c/data-shapes/blob/gh-pages/{SHACL_DIR}/{path}")
+    } else if let Some(path) = action.strip_prefix(SHACL12_BASE) {
+        format!("https://github.com/w3c/data-shapes/blob/gh-pages/{SHACL12_DIR}/{path}")
     } else {
         test.id.clone()
     }

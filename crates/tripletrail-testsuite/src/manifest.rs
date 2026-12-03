@@ -30,6 +30,15 @@ pub const SHACL_BASE: &str = "urn:x-shacl-test:/";
 /// The SHACL test suite's directory in a checkout of w3c/data-shapes.
 pub const SHACL_DIR: &str = "data-shapes-test-suite/tests";
 
+/// The IRIs of the SHACL 1.2 test suite's files (#734). The W3C SHACL 1.2 implementation
+/// report names them `urn:x-shacl-test:/core/…` too, the same IRIs as the SHACL 1.0 tests of the
+/// same name, so they get a base of their own here: one IRI names one test in the known
+/// failures and the EARL report.
+pub const SHACL12_BASE: &str = "urn:x-shacl12-test:/";
+
+/// The SHACL 1.2 test suite's directory in a checkout of w3c/data-shapes.
+pub const SHACL12_DIR: &str = "shacl12-test-suite/tests";
+
 const SHT: &str = "http://www.w3.org/ns/shacl-test#";
 
 /// A local checkout of a test suite (w3c/rdf-tests, or the SHACL tests of w3c/data-shapes),
@@ -320,6 +329,7 @@ fn read_into(
     // without a label, go in the group of the manifest that includes them.
     let directory = manifest
         .strip_prefix(SHACL_BASE)
+        .or_else(|| manifest.strip_prefix(SHACL12_BASE))
         .and_then(|m| m.strip_suffix("/manifest.ttl"));
     let group = match (directory, string(&graph, subject, RDFS_LABEL)) {
         (Some(directory), _) => directory.to_owned(),
