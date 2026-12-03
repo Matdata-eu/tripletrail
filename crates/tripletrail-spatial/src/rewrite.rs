@@ -1404,6 +1404,16 @@ fn note_slow(start: Instant, step: impl FnOnce() -> String) {
     }
 }
 
+/// The slow-join line of a side the context did not read on term ids: cut off by the
+/// query's timeout, or not offered (too large to hold, say), when the join goes another way.
+fn side_not_read(var: &Variable, cancelled: bool) -> String {
+    if cancelled {
+        format!("cut off while reading side {var}")
+    } else {
+        format!("side {var} not read on term ids; joined another way")
+    }
+}
+
 /// How a join refines its candidate pairs (see [`sweep_lazy`]).
 struct Refine<'a> {
     /// Parses a geometry of the probe side, kept for the next pairs and queries.
@@ -2292,7 +2302,7 @@ impl<'a> Rewriter<'a> {
         // A slow join logs which side it was reading when it was cut off, and when the first
         // side was read, so that a timeout says where its time went (#340).
         let Some(side_a) = self.ctx.side_ids(pa, a) else {
-            note_slow(start, || format!("cut off while reading side {a}"));
+            note_slow(start, || side_not_read(a, self.ctx.cancelled()));
             return self.ctx.cancelled().then_some(None);
         };
         note_slow(start, || {
@@ -2303,7 +2313,7 @@ impl<'a> Rewriter<'a> {
             )
         });
         let Some(side_b) = self.ctx.side_ids(pb, b) else {
-            note_slow(start, || format!("cut off while reading side {b}"));
+            note_slow(start, || side_not_read(b, self.ctx.cancelled()));
             return self.ctx.cancelled().then_some(None);
         };
         note_slow(start, || {

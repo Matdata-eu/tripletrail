@@ -2637,6 +2637,9 @@ version.
 - **Query memory**: `--query-memory` (`TRIPLETRAIL_QUERY_MEMORY`, e.g. `256M`) bounds the
   memory of one query's intermediate rows. Joins on term ids that would pass it are
   evaluated row by row instead: slower, but in little memory and cancelled at the timeout.
+  A side of a spatial join on term ids is the exception: it is joined in parts of its
+  features instead (#340), as the join keeps its rows and boxes anyway and row by row it
+  would run far past the timeout.
   A hash join of the evaluator whose held rows would pass it fails the query with 503
   ("needs more memory than its limit"), and so do the rows `ORDER BY` sorts, the rows
   `DISTINCT` has seen, the groups of `GROUP BY` in the evaluator and the nodes a property
