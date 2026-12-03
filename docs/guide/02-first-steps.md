@@ -220,10 +220,27 @@ BXN,Brussels-North
 `Accept: application/sparql-results+json` (the default) gives JSON for programs, and
 `text/tab-separated-values` TSV.
 
+A query with a mistake is answered with status 400 and a message that says what is wrong and
+where (line and column). Here the prefix `ex:` is used without its `PREFIX` line:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/query --data-urlencode 'query=SELECT ?s WHERE { ?s a ex:Station }'
+```
+
+<!-- test: output -->
+```text
+error at 1:24: unknown prefix ex: in ex:Station; declare it with PREFIX ex: <…>
+```
+
+The same messages name a triple pattern without its object, an unknown keyword (`SELEC`), and
+a string, IRI or `{` that is not closed.
+
 ## What you learnt
 
 - `tripletrail serve --load FILE` starts a server with a file in an in-memory dataset `ds`.
 - The web UI at <http://localhost:7878/> queries, maps and describes the data.
 - `/ds/query` answers SPARQL from any client, in the format the `Accept` header asks for.
+- A query with a mistake is answered with 400 and says what is wrong, with its line and column.
 
 The data is gone when the server stops. Next, [load, change and keep data](03-data.md).
