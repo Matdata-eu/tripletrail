@@ -662,9 +662,12 @@ pub(crate) fn make(
         query_memory: None,
         ..view.clone()
     };
+    // Within what the dataset's facet indexes may hold (#809, #796), less what the others
+    // hold: not at all when it did not fit before.
+    let limit = budget_for(entry, view, &collection.id)?;
     // The pattern of its features (#448).
     let members = collection.members("?f");
-    let mut features = Features::default();
+    let mut features = Features::within(&collection.id, limit);
     let mut pairs_of: Vec<(String, Read)> = Vec::new();
     for facet in collection.facets.iter().filter(|f| !f.text) {
         let Some(t) = timeout() else {
@@ -672,6 +675,7 @@ pub(crate) fn make(
         };
         match read(entry, &members, "", facet, t, view, &mut features) {
             Ok(read) => pairs_of.push((facet.key.clone(), read)),
+            Err(e) if features.over => return Err(did_not_fit(entry, view, collection, e)),
             Err(e) if e.1 == crate::TIMED_OUT || facet.select.is_some() => continue,
             Err(e) => return Err(e),
         }
@@ -685,7 +689,14 @@ pub(crate) fn make(
             t,
             view,
             &mut features,
-        )?,
+        )
+        .map_err(|e| {
+            if features.over {
+                did_not_fit(entry, view, collection, e)
+            } else {
+                e
+            }
+        })?,
         None => None,
     };
     let boxes_cut = read.is_none();
@@ -696,7 +707,7 @@ pub(crate) fn make(
         .into_iter()
         .map(|(key, (pairs, values, numeric))| (key, Column::of(pairs, values, numeric, n)))
         .collect();
-    let Features { mut ids, names } = features;
+    let Features { mut ids, names, .. } = features;
     ids.shrink_to_fit();
     Ok(Index {
         features: ids,
@@ -939,10 +950,14 @@ pub(crate) fn update(
     let mut affected: Vec<String> = affected.into_iter().collect();
     affected.sort_unstable();
     // Their values and geometries, numbered as before; new features after the others.
+    // Within the budget as [`make`], with the features it had.
+    let limit = budget_for(entry, view, &collection.id)?;
     let mut features = Features {
         ids: before.features.clone(),
         names: before.names.clone(),
+        ..Features::within(&collection.id, limit)
     };
+    features.take(before.bytes())?;
     let mut read_of: Vec<Read> = vec![(Vec::new(), Vec::new(), true); partial.len()];
     let mut new_boxes: Vec<(u32, Rect<f64>)> = Vec::new();
     let mut new_shapes: HashMap<u32, Vec<Arc<Geom>>> = HashMap::new();
@@ -1002,6 +1017,7 @@ pub(crate) fn update(
         };
         match read(entry, &members, "", facet, t, view, &mut features) {
             Ok(read) => whole_read.push((facet.key.clone(), read)),
+            Err(e) if features.over => return Err(e),
             Err(e) if e.1 == crate::TIMED_OUT || facet.select.is_some() => continue,
             Err(e) => return Err(e),
         }
@@ -1101,7 +1117,7 @@ pub(crate) fn update(
         ties.extend(new_ties);
         (Some(boxes), shapes, drawn, ties)
     };
-    let Features { ids, names } = features;
+    let Features { ids, names, .. } = features;
     Ok(Some((
         Index {
             features: ids,
@@ -1260,14 +1276,33 @@ fn predicates_of(pattern: &str) -> Option<HashSet<String>> {
     Some(out)
 }
 
-/// The features read so far, numbered in the order they come.
+/// The features read so far, numbered in the order they come, and the bytes the build holds
+/// against its budget (#809).
 #[derive(Default)]
 struct Features {
     ids: HashMap<Arc<str>, u32>,
     names: Vec<Arc<str>>,
+    /// Bytes the build holds so far, roughly: its features, values and geometries, with the
+    /// WKT it keeps while it reads them.
+    held: usize,
+    /// The most the build may hold ([`budget_for`]), `None` for no limit.
+    limit: Option<usize>,
+    /// The collection, for the error.
+    collection: String,
+    /// Whether the build went past `limit`: it stops, whatever the facet.
+    over: bool,
 }
 
 impl Features {
+    /// A build of `collection`'s index that may hold `limit` bytes.
+    fn within(collection: &str, limit: Option<usize>) -> Self {
+        Self {
+            limit,
+            collection: collection.to_owned(),
+            ..Self::default()
+        }
+    }
+
     fn position(&mut self, iri: &str) -> u32 {
         if let Some(&i) = self.ids.get(iri) {
             return i;
@@ -1276,8 +1311,41 @@ impl Features {
         let name: Arc<str> = iri.into();
         self.names.push(Arc::clone(&name));
         self.ids.insert(name, i);
+        // Its IRI, and its entries in `ids` and `names`.
+        self.held += iri.len() + 64;
         i
     }
+
+    /// Counts `bytes` more against the budget: past it, the build stops with
+    /// [`too_large`]'s error.
+    fn take(&mut self, bytes: usize) -> Result<(), HttpError> {
+        self.held += bytes;
+        match self.limit {
+            Some(limit) if self.held > limit => {
+                self.over = true;
+                Err(too_large(&self.collection, limit))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The error of a build past its budget (#809): its facets and tiles are then read with a
+/// query each, as for a collection the warm-up had no time for.
+fn too_large(collection: &str, limit: usize) -> HttpError {
+    HttpError(
+        503,
+        format!(
+            "The facet index of {collection} needs more than the {} the map's facet indexes \
+             have left (a quarter of the dataset's maxMemory or of --memory-limit): its facets \
+             and tiles are read with queries",
+            if limit >= 10_000_000 {
+                format!("{} MB", limit / 1_000_000)
+            } else {
+                format!("{} KB", limit / 1_000)
+            }
+        ),
+    )
 }
 
 /// The box of each feature's geometries, by position, or None when one is in a space other
@@ -1320,27 +1388,35 @@ fn read_boxes(
     let mut shapes: HashMap<u32, Vec<Arc<Geom>>> = HashMap::new();
     let mut parsed: HashMap<Term, Arc<Geom>> = HashMap::new();
     let mut usable = true;
-    let read = crate::ogc::each_row(entry, &query, Some(timeout), view, |row| {
+    let read = crate::ogc::try_each_row(entry, &query, Some(timeout), view, |row| {
         let (Some(Some(Term::NamedNode(f))), Some(Some(w))) = (row.first(), row.get(1)) else {
-            return;
+            return Ok(());
         };
         let i = features.position(f.as_str()) as usize;
+        // A row's box, its entries in `best` and `shapes`, and the WKT `best` keeps.
+        let mut bytes = 64 + term_bytes(Some(w));
         let g = match parsed.get(w) {
             Some(g) => Arc::clone(g),
             None => {
                 let Some(g) = parse_wkt_literal_uncached(w) else {
-                    return;
+                    return Ok(());
                 };
                 parsed.insert(w.clone(), Arc::clone(&g));
+                // The geometry, and its WKT as the key of `parsed`.
+                {
+                    use geo::CoordsIter;
+                    bytes += 64 + 16 * g.geometry.coords_count() + term_bytes(Some(w));
+                }
                 g
             }
         };
+        features.take(bytes)?;
         if !g.crs.is_geographic() {
             usable = false;
-            return;
+            return Ok(());
         }
         let Some(r) = g.geometry.bounding_rect() else {
-            return;
+            return Ok(());
         };
         let rank = match row.get(2) {
             Some(Some(Term::Literal(r))) => r.value().parse().unwrap_or(0),
@@ -1376,6 +1452,7 @@ fn read_boxes(
             ),
             None => r,
         });
+        Ok(())
     });
     // A feature of one point is in a window exactly when its box is.
     shapes.retain(|_, g| {
@@ -1410,6 +1487,16 @@ fn read_boxes(
     }
 }
 
+/// The bytes of a term's text, roughly.
+fn term_bytes(t: Option<&Term>) -> usize {
+    match t {
+        Some(Term::NamedNode(n)) => n.as_str().len(),
+        Some(Term::Literal(l)) => l.value().len() + 16,
+        Some(_) => 32,
+        None => 0,
+    }
+}
+
 /// A literal's text, for ties between geometries of the same detail.
 fn literal_text(t: &Term) -> &str {
     match t {
@@ -1438,9 +1525,9 @@ fn read(
     let mut values: Vec<Option<Term>> = Vec::new();
     let mut ids: HashMap<Option<Term>, u32> = HashMap::new();
     let mut numeric = true;
-    crate::ogc::each_row(entry, &query, Some(timeout), view, |row| {
+    crate::ogc::try_each_row(entry, &query, Some(timeout), view, |row| {
         let Some(Some(Term::NamedNode(f))) = row.first() else {
-            return;
+            return Ok(());
         };
         let f = features.position(f.as_str());
         let value = row.get(1).cloned().flatten();
@@ -1450,11 +1537,15 @@ fn read(
             numeric = false;
         }
         let next = values.len() as u32;
+        let mut new = 0;
         let v = *ids.entry(value.clone()).or_insert_with(|| {
+            // The value, here and in `values`.
+            new = 2 * (term_bytes(value.as_ref()) + 32);
             values.push(value);
             next
         });
         pairs.push((f, v));
+        features.take(new + 8)
     })?;
     Ok((pairs, values, numeric))
 }
@@ -1563,6 +1654,13 @@ type Kept = (Arc<Index>, u64);
 #[derive(Default)]
 pub(crate) struct FacetIndexes {
     kept: Mutex<HashMap<Key, Kept>>,
+    /// The most bytes the indexes and the build running may hold together (#809, #796): a
+    /// quarter of the dataset's `maxMemory` or of `--memory-limit`, the lower; 0 for no
+    /// limit. Set by [`set_budget`] from the requests and the warm-up, which know the limits.
+    budget: std::sync::atomic::AtomicUsize,
+    /// The collections (by view) whose index did not fit, with the budget it did not fit in:
+    /// not tried again until the budget grows, as each try reads up to the budget first.
+    too_large: Mutex<HashMap<(Option<u64>, String), usize>>,
     /// Whether a build ([`make`], [`update`]) of the dataset runs, and the signal when it is
     /// done (#771): one at a time.
     building: (Mutex<bool>, std::sync::Condvar),
@@ -1667,6 +1765,16 @@ impl FacetIndexes {
         })
     }
 
+    /// Bytes the indexes hold but that of `collection` for the view `fingerprint`, which a
+    /// build of it replaces.
+    fn bytes_besides(&self, fingerprint: Option<u64>, collection: &str) -> usize {
+        self.lock()
+            .iter()
+            .filter(|(k, _)| k.0 != fingerprint || k.2 != collection)
+            .map(|(k, (i, _))| k.2.capacity() + i.bytes())
+            .sum()
+    }
+
     /// Bytes the indexes hold.
     pub(crate) fn bytes(&self) -> usize {
         self.lock()
@@ -1674,6 +1782,90 @@ impl FacetIndexes {
             .map(|(k, (i, _))| k.2.capacity() + i.bytes())
             .sum()
     }
+}
+
+/// The budget of the facet indexes of a dataset with the memory quota `max_memory` (#809,
+/// #796): a quarter of it or of the server's `--memory-limit`, the lower, `None` with neither.
+/// The tile builds take another quarter of the quota ([`crate::tiles::Budget`]).
+pub(crate) fn budget(max_memory: Option<u64>) -> Option<usize> {
+    let quota = max_memory.map(|q| usize::try_from(q).unwrap_or(usize::MAX));
+    let process = tripletrail::store::Store::memory_limit();
+    match (quota, process) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+    .map(|b| (b / 4).max(1))
+}
+
+/// Sets the budget of `entry`'s facet indexes ([`budget`]). When it shrinks below what they
+/// hold, those of limited views go, then the others, as under the memory quota; when it
+/// grows, the collections that did not fit are tried again.
+pub(crate) fn set_budget(entry: &Entry, budget: Option<usize>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let indexes = &entry.map.facets;
+    let new = budget.unwrap_or(0);
+    if indexes.budget.swap(new, Relaxed) == new {
+        return;
+    }
+    indexes
+        .too_large
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, at| new != 0 && new <= *at);
+    if let Some(budget) = budget {
+        for limited_only in [true, false] {
+            if indexes.bytes() > budget {
+                indexes.forget_views(limited_only);
+            }
+        }
+    }
+}
+
+/// What a build of `collection`'s index for `view` may hold: the budget less what the other
+/// indexes hold, `None` for no limit. The error of [`too_large`] when the collection did not
+/// fit this budget before.
+fn budget_for(entry: &Entry, view: &View, collection: &str) -> Result<Option<usize>, HttpError> {
+    let indexes = &entry.map.facets;
+    let budget = indexes.budget.load(std::sync::atomic::Ordering::Relaxed);
+    if budget == 0 {
+        return Ok(None);
+    }
+    if too_large_for(entry, view, collection) {
+        return Err(too_large(collection, budget));
+    }
+    let others = indexes.bytes_besides(view.fingerprint(), collection);
+    Ok(Some(budget.saturating_sub(others)))
+}
+
+/// Whether `collection`'s index did not fit the budget for `view` as it is now: not made in
+/// the background either (#809).
+pub(crate) fn too_large_for(entry: &Entry, view: &View, collection: &str) -> bool {
+    let indexes = &entry.map.facets;
+    let budget = indexes.budget.load(std::sync::atomic::Ordering::Relaxed);
+    budget != 0
+        && indexes
+            .too_large
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(view.fingerprint(), collection.to_owned()))
+            .is_some_and(|&at| budget <= at)
+}
+
+/// Remembers that `collection`'s index did not fit the budget for `view`, and logs it once.
+/// Answers `e`, the build's error.
+fn did_not_fit(entry: &Entry, view: &View, collection: &Collection, e: HttpError) -> HttpError {
+    let indexes = &entry.map.facets;
+    let budget = indexes.budget.load(std::sync::atomic::Ordering::Relaxed);
+    let first = indexes
+        .too_large
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((view.fingerprint(), collection.id.clone()), budget)
+        .is_none();
+    if first {
+        eprintln!("{}: {}", entry.name, e.1);
+    }
+    e
 }
 
 /// The stamp of the last use of an index.

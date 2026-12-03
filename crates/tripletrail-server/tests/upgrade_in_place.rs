@@ -787,3 +787,101 @@ fn a_kill_during_the_automatic_upgrade_is_finished_by_the_next_start() {
         before
     );
 }
+
+/// A full ordered dump of the dataset `kg` on `served`: every quad, graph by graph.
+const DUMP: &str = "SELECT ?g ?s ?p ?o WHERE { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } } ORDER BY ?g ?s ?p ?o";
+
+/// The answers to compare before and after a compaction: the four fixture queries and the
+/// full dump.
+fn answers(served: &Served) -> Vec<String> {
+    let mut queries: Vec<PathBuf> = std::fs::read_dir(upgrade_dir().join("queries"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    queries.sort();
+    let mut out: Vec<String> = queries
+        .iter()
+        .map(|q| served.csv(&std::fs::read_to_string(q).unwrap()))
+        .collect();
+    out.push(served.csv(DUMP));
+    out
+}
+
+/// `tripletrail store compact` (#759) on each release's dataset, served first (so its
+/// routing network and spatial index are saved, and its files upgraded with a restore point)
+/// and then left with about 400 early terms dead (`up/s0_0` and every label): the same
+/// answers to the fixture queries and the same full dump, caches built again for the new
+/// checkpoint, and a dataset that takes writes.
+#[test]
+fn every_release_is_compacted_with_the_same_answers() {
+    for (version, fixture) in fixtures() {
+        let dir = tripletrail_testdir::tempdir("store-compact");
+        copy(&fixture.join("data"), &dir);
+        let served = Served::start(&dir, &version);
+        served.update(
+            "DELETE WHERE { <http://example.org/up/s0_0> ?p ?o } ; \
+             DELETE WHERE { GRAPH ?g { <http://example.org/up/s0_0> ?p ?o } } ; \
+             DELETE WHERE { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l } ; \
+             DELETE WHERE { GRAPH ?g { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l } }",
+        );
+        assert_eq!(served.csv(COUNT_S0), "n\n0\n", "{version}");
+        let before = answers(&served);
+        served.stop();
+        let (ok, out, err) = store_command(&["compact"], &dir);
+        assert!(ok, "{version}: {err}");
+        let dropped: u64 = out
+            .split("compacted in ")
+            .nth(1)
+            .and_then(|rest| rest.split(": ").nth(1))
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("{version}: {out}"));
+        assert!(dropped > 100, "{version}: {out}");
+        let info = store_info(&dir);
+        assert_eq!(info["upToDate"], true, "{version}: {info}");
+        let served = Served::start(&dir, &version);
+        let after = answers(&served);
+        for (b, a) in before.iter().zip(&after) {
+            assert_eq!(a, b, "{version}: answers otherwise after the compaction");
+        }
+        served.update(
+            "INSERT DATA { <http://example.org/up/new> <http://www.w3.org/2000/01/rdf-schema#label> \"Added after the compaction\" }",
+        );
+        assert_eq!(served.csv(COUNT_NEW), "n\n1\n");
+        served.stop();
+    }
+}
+
+/// `store compact` refuses a dataset whose files are of an older version, rather than
+/// upgrading it with no restore point: `store upgrade` first, which keeps one.
+#[test]
+fn store_compact_refuses_a_dataset_not_up_to_date() {
+    let mut refused = 0;
+    for (version, fixture) in fixtures() {
+        let dir = tripletrail_testdir::tempdir("compact-refuse");
+        copy(&fixture.join("data"), &dir);
+        if store_info(&dir)["upToDate"] == true {
+            continue;
+        }
+        let before = files(&dir.join("kg"));
+        let (ok, _, err) = store_command(&["compact"], &dir);
+        assert!(!ok, "{version}: compacted a dataset not up to date");
+        assert!(
+            err.contains("is not up to date") && err.contains("store upgrade first"),
+            "{version}: {err}"
+        );
+        assert_eq!(files(&dir.join("kg")), before, "{version}: changed");
+        refused += 1;
+        // After `store upgrade`, with its restore point kept, it is compacted.
+        let (ok, _, err) = store_command(&["upgrade"], &dir);
+        assert!(ok, "{version}: {err}");
+        let (ok, out, err) = store_command(&["compact"], &dir);
+        assert!(ok, "{version}: {err}");
+        assert!(out.contains("dataset kg "), "{version}: {out}");
+        assert!(
+            !store_info(&dir)["restorePoint"].is_null(),
+            "{version}: the restore point of the upgrade"
+        );
+    }
+    assert!(refused > 0, "no release fixture is of an older version");
+}
