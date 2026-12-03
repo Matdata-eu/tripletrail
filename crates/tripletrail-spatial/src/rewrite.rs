@@ -19,6 +19,8 @@ use tripletrail_store::{IdRows, TermId};
 
 const GEO: &str = "http://www.opengis.net/ont/geosparql#";
 const AS_WKT: &str = "http://www.opengis.net/ont/geosparql#asWKT";
+const PROV: &str = "http://www.w3.org/ns/prov#";
+const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 const UOM: &str = "http://www.opengis.net/def/uom/OGC/1.0/";
 /// Fewest metres in a degree of latitude, so margins derived from it never fall short.
 const METRES_PER_DEGREE: f64 = 110_000.0;
@@ -3119,10 +3121,14 @@ impl<'a> Rewriter<'a> {
         }
     }
 
-    /// The geometry literal(s) of a feature or geometry `node`, bound to `w`.
-    fn geometry_of(&mut self, node: &TermPattern, w: &Variable) -> GraphPattern {
+    /// The geometry literal(s) of a feature or geometry `node`, bound to `w`: a geometry's
+    /// own, a feature's default geometry, or, for a feature without one, its geometries. With
+    /// `one`, only the geometry [`Self::chosen`] picks of those (#526), so that a value
+    /// computed from a feature's geometry (a virtual property) is one value, not one per CRS.
+    fn geometry_of(&mut self, node: &TermPattern, w: &Variable, one: bool) -> GraphPattern {
         let wv = TermPattern::Variable(w.clone());
-        let g = TermPattern::Variable(self.fresh());
+        let gvar = self.fresh();
+        let g = TermPattern::Variable(gvar.clone());
         let d = TermPattern::Variable(self.fresh());
         let direct = bgp(vec![triple(node.clone(), AS_WKT, wv.clone())]);
         let default = bgp(vec![
@@ -3134,6 +3140,13 @@ impl<'a> Rewriter<'a> {
             triple(node.clone(), &format!("{GEO}hasGeometry"), g.clone()),
             triple(g, AS_WKT, wv),
         ]);
+        let geometries = match one.then(|| self.chosen(node, &gvar, w)).flatten() {
+            Some(better) => GraphPattern::Filter {
+                expr: Expression::Not(Box::new(Expression::Exists(Box::new(better)))),
+                inner: Box::new(geometries),
+            },
+            None => geometries,
+        };
         let defaults = bgp(vec![triple(
             node.clone(),
             &format!("{GEO}hasDefaultGeometry"),
@@ -3155,6 +3168,55 @@ impl<'a> Rewriter<'a> {
             }
         };
         union(union(direct, default), any)
+    }
+
+    /// Another geometry of the feature `node` that comes before its geometry `g` (with the
+    /// literal `w`), the pattern a chosen geometry has none of (#526). Of a feature's
+    /// geometries, without a default geometry, the first is: a source geometry before one
+    /// with `prov:wasDerivedFrom`; then the smaller `geo:hasMetricSpatialAccuracy` (one
+    /// without it last); then the one with the most coordinates; then by the text of its
+    /// literal, then by its IRI. None for a blank node `node`, which a pattern of its own
+    /// would read as another node.
+    fn chosen(&mut self, node: &TermPattern, g: &Variable, w: &Variable) -> Option<GraphPattern> {
+        let node = match node {
+            TermPattern::NamedNode(n) => n.to_string(),
+            TermPattern::Variable(v) => v.to_string(),
+            _ => return None,
+        };
+        let (b, bw, ba, ga) = (self.fresh(), self.fresh(), self.fresh(), self.fresh());
+        let (bx, gx) = (self.fresh(), self.fresh());
+        let key = |x: &Variable, xw: &Variable, xa: &Variable, xx: &Variable| {
+            [
+                format!("IF(EXISTS {{ {x} <{PROV}wasDerivedFrom> {xx} }}, 1, 0)"),
+                format!("COALESCE(<{XSD}double>({xa}), 1e308)"),
+                format!("COALESCE(-<{ST}ST_NPoints>({xw}), 0)"),
+                format!("STR({xw})"),
+                format!("COALESCE(STR({x}), \"\")"),
+            ]
+        };
+        let (kb, kg) = (key(&b, &bw, &ba, &bx), key(g, w, &ga, &gx));
+        // (kb[0] < kg[0]) || (kb[0] = kg[0] && (… the next key …)).
+        let mut before = format!("({} < {})", kb[4], kg[4]);
+        for i in (0..4).rev() {
+            before = format!(
+                "(({b_} < {g_}) || ({b_} = {g_} && {before}))",
+                b_ = kb[i],
+                g_ = kg[i]
+            );
+        }
+        let text = format!(
+            "SELECT * WHERE {{ {node} <{GEO}hasGeometry> {b} . {b} <{AS_WKT}> {bw} . \
+             OPTIONAL {{ {b} <{GEO}hasMetricSpatialAccuracy> {ba} }} \
+             OPTIONAL {{ {g} <{GEO}hasMetricSpatialAccuracy> {ga} }} \
+             FILTER({b} != {g} && {before}) }}"
+        );
+        match spargebra::SparqlParser::new().parse_query(&text) {
+            Ok(Query::Select { pattern, .. }) => Some(match pattern {
+                GraphPattern::Project { inner, .. } => *inner,
+                other => other,
+            }),
+            _ => None,
+        }
     }
 
     fn relation_call(relation: &str, a: &Variable, b: &Variable) -> Expression {
@@ -3199,7 +3261,7 @@ impl<'a> Rewriter<'a> {
             ))),
             vec![Expression::Variable(w.clone())],
         );
-        let geometry = self.geometry_of(&t.subject, &w);
+        let geometry = self.geometry_of(&t.subject, &w, true);
         let computed = match &t.object {
             TermPattern::Variable(v) => GraphPattern::Extend {
                 inner: Box::new(geometry),
@@ -3284,8 +3346,8 @@ impl<'a> Rewriter<'a> {
             };
             asserted |= self.ctx.has_predicate(&format!("{GEO}{name}"));
             let (wa, wb) = (self.fresh(), self.fresh());
-            inner = join(inner, self.geometry_of(&t.subject, &wa));
-            inner = join(inner, self.geometry_of(&t.object, &wb));
+            inner = join(inner, self.geometry_of(&t.subject, &wa, false));
+            inner = join(inner, self.geometry_of(&t.object, &wb, false));
             let call = Self::relation_call(&name, &wa, &wb);
             test = Some(match test {
                 None => call,

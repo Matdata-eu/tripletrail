@@ -43,7 +43,8 @@ error (unbound) instead.
 
 The GeoSPARQL relation properties work as triple patterns too (the Query Rewrite Extension):
 `?a geo:sfIntersects ?b` holds between features, through their default geometry or any
-geometry if they have none, and between geometries. Asserted relation triples count as well.
+geometry if they have none, and between geometries; a feature is answered once, however many of
+its geometries match. Asserted relation triples count as well.
 They work the same in the sub-selects of TripleTrail's own services (`st:`, window, `pgr`,
 `path`), which the spatial rewrite and its index reach as they reach the main query (#857),
 and inside `FILTER EXISTS`, `FILTER NOT EXISTS`, `BIND(EXISTS { … } AS ?v)` and `HAVING(EXISTS …)` (#56),
@@ -54,7 +55,12 @@ Geometry properties are virtual too: `geo:hasMetricLength`, `hasLength`, `hasMet
 `hasArea`, `hasMetricPerimeterLength`, `hasPerimeterLength`, `hasMetricSize`, `hasSize`,
 `dimension`, `coordinateDimension`, `spatialDimension`, `isEmpty` and `isSimple` are computed
 from the geometry of a geometry or feature (`?track geo:hasMetricLength ?m`). Where the data
-asserts one of them for a subject, the asserted value is used instead.
+asserts one of them for a subject, the asserted value is used instead. A feature gives one value:
+its default geometry's or, without one, that of one of its geometries (#526), picked in this
+order: a source geometry before one with `prov:wasDerivedFrom`, the smaller
+`geo:hasMetricSpatialAccuracy` (one without it last), the most coordinates, then the text of its
+literal and its IRI. So a feature kept in several CRSs is not answered once per CRS. The OGC API
+items keep their own choice, the most detailed geometry.
 
 ## PostGIS (`st:`)
 

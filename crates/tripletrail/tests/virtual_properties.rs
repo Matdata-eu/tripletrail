@@ -114,3 +114,120 @@ fn asserted_values_win_and_constants_filter() {
         [["<http://example.org/trackGeom>"]]
     );
 }
+
+/// A feature with several geometries and no default geometry stands for one of them, so a
+/// value computed from its geometry is one value (#526): a source geometry before a derived
+/// one, then the smaller metric accuracy, then the most coordinates.
+#[test]
+fn a_feature_with_several_geometries_has_one_value() {
+    let e = Engine::new().unwrap();
+    e.load(
+        RdfFormat::Turtle,
+        r#"
+@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix ex: <http://example.org/> .
+ex:derived geo:hasGeometry ex:derived200 , ex:derived100 .
+ex:derived200 prov:wasDerivedFrom ex:derived100 ;
+    geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/25833> POLYGON((0 0, 10 0, 10 20, 0 20, 0 0))"^^geo:wktLiteral .
+ex:derived100 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/25833> POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))"^^geo:wktLiteral .
+ex:accurate geo:hasGeometry ex:accurate200 , ex:accurate100 , ex:accurate50 .
+ex:accurate200 geo:hasMetricSpatialAccuracy 0.5 ;
+    geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/25833> POLYGON((0 0, 10 0, 10 20, 0 20, 0 0))"^^geo:wktLiteral .
+ex:accurate100 geo:hasMetricSpatialAccuracy 2.0 ;
+    geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/25833> POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))"^^geo:wktLiteral .
+ex:accurate50 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/25833> POLYGON((0 0, 5 0, 5 10, 0 10, 0 0))"^^geo:wktLiteral .
+ex:detailed geo:hasGeometry ex:detailed100 , ex:detailed200 .
+ex:detailed100 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/25833> POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))"^^geo:wktLiteral .
+ex:detailed200 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/25833> POLYGON((0 0, 5 0, 10 0, 10 20, 0 20, 0 0))"^^geo:wktLiteral .
+ex:both geo:hasDefaultGeometry ex:both100 ; geo:hasGeometry ex:both100 , ex:both200 .
+ex:both100 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/25833> POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))"^^geo:wktLiteral .
+ex:both200 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/25833> POLYGON((0 0, 5 0, 10 0, 10 20, 0 20, 0 0))"^^geo:wktLiteral .
+"#
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        rows(
+            &e,
+            "SELECT ?f ?a WHERE { VALUES ?f { ex:derived ex:accurate ex:detailed ex:both } ?f geo:hasArea ?a }"
+        ),
+        [
+            ["<http://example.org/accurate>", "200"],
+            ["<http://example.org/both>", "100"],
+            ["<http://example.org/derived>", "100"],
+            ["<http://example.org/detailed>", "200"],
+        ]
+    );
+    // A constant feature, and inside EXISTS.
+    assert_eq!(
+        rows(&e, "SELECT ?a WHERE { ex:derived geo:hasArea ?a }"),
+        [["100"]]
+    );
+    assert_eq!(
+        rows(
+            &e,
+            "SELECT ?f WHERE { VALUES ?f { ex:derived ex:accurate } FILTER EXISTS { ?f geo:hasArea 100.0 } }"
+        ),
+        [["<http://example.org/derived>"]]
+    );
+}
+
+/// The same feature in two CRSs (a Lambert 72 and a CRS84 geometry, no default geometry)
+/// gives one area, and matches a relation once (#526).
+#[test]
+fn a_feature_in_two_crss_matches_once() {
+    let e = Engine::new().unwrap();
+    let lambert = rows(
+        &e,
+        "PREFIX geof: <http://www.opengis.net/def/function/geosparql/> SELECT ?w WHERE { \
+         BIND(geof:transform(\"POLYGON((4.35 50.84, 4.36 50.84, 4.36 50.85, 4.35 50.84))\"^^geo:wktLiteral, \
+         <http://www.opengis.net/def/crs/EPSG/0/31370>) AS ?w) }",
+    );
+    let lambert = &lambert[0][0];
+    e.load(
+        RdfFormat::Turtle,
+        format!(
+            r#"
+@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+@prefix ex: <http://example.org/> .
+ex:square a ex:Thing ; geo:hasGeometry ex:crs84 , ex:lambert .
+ex:crs84 geo:asWKT "POLYGON((4.35 50.84, 4.36 50.84, 4.36 50.85, 4.35 50.84))"^^geo:wktLiteral .
+ex:lambert geo:asWKT "{lambert}"^^geo:wktLiteral .
+ex:brussels a ex:Zone ; geo:hasGeometry ex:zone .
+ex:zone geo:asWKT "POLYGON((4.3 50.8, 4.4 50.8, 4.4 50.9, 4.3 50.9, 4.3 50.8))"^^geo:wktLiteral .
+"#
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        rows(
+            &e,
+            "SELECT ?f WHERE { ?f a ex:Thing ; geo:hasMetricArea ?a }"
+        ),
+        [["<http://example.org/square>"]]
+    );
+    for relation in ["sfWithin", "sfIntersects", "ehInside"] {
+        assert_eq!(
+            rows(
+                &e,
+                &format!(
+                    "SELECT ?f ?z WHERE {{ ?f a ex:Thing . ?z a ex:Zone . ?f geo:{relation} ?z }}"
+                )
+            ),
+            [[
+                "<http://example.org/square>",
+                "<http://example.org/brussels>"
+            ]],
+            "{relation}"
+        );
+    }
+    assert_eq!(
+        rows(
+            &e,
+            "SELECT ?f WHERE { ?f a ex:Thing ; geo:sfWithin ex:brussels }"
+        ),
+        [["<http://example.org/square>"]]
+    );
+}
