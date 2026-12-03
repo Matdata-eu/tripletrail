@@ -251,12 +251,21 @@ window.TripleTrailRecords = (function () {
   /** A value of the describe view as the form module takes it: an IRI with its label, or a literal's text. */
   const valueOf = (v) => (v.type === "uri" ? { value: v.value, label: v.label || null } : v.type === "bnode" ? "…" : v.value);
 
+  /** On the one-column layout the record is under the grid: brings its card into view (#803),
+   *  once as it opens and again when it is drawn, as the page may only then be long enough. */
+  function reveal(box) {
+    if (!window.matchMedia("(max-width: 1000px)").matches) return;
+    const top = box.getBoundingClientRect().top;
+    if (top < 0 || top > window.innerHeight * 0.5) box.scrollIntoView({ block: "start" });
+  }
+
   async function record(iri) {
     state.iri = iri;
     writeLink();
     const box = document.getElementById("records-record");
     if (!box) return;
     box.hidden = false;
+    reveal(box);
     box.replaceChildren(el("p", { class: "muted small" }, "Reading the record…"));
     let view;
     try { view = await ui.api("GET", base() + "/describe", { params: { iri, format: "view", reader: "forms" } }); }
@@ -287,6 +296,7 @@ window.TripleTrailRecords = (function () {
       el("p", { class: "muted small" }, (view.classes || []).map((k) => k.label || k.iri.replace(/^.*[#/]/, "")).join(", ")),
       ...(groups.length ? groups : [el("p", { class: "muted" }, "Nothing to show for this record.")]),
       el("details", { class: "records-group records-incoming", id: "records-incoming", open: true }, el("summary", {}, "Referenced by"), referencedBy(view)));
+    reveal(box);
   }
 
   /** The record `iri` (null for a new one) in the edit form of records-edit.js (#82). */
@@ -296,12 +306,13 @@ window.TripleTrailRecords = (function () {
     box.hidden = false;
     const cls = state.cls;
     const refresh = () => { if (state.table && state.cls === cls) state.table.setData(); };
-    window.TripleTrailRecordEdit.open(ui, {
+    reveal(box);
+    Promise.resolve(window.TripleTrailRecordEdit.open(ui, {
       box, ds: state.ds, cls, iri, label: label || null,
       saved: (id) => { refresh(); record(id); },
       closed: () => (iri ? record(iri) : (state.iri = null, closeRecord(), writeLink())),
       deleted: () => { state.iri = null; closeRecord(); writeLink(); refresh(); },
-    });
+    })).then(() => reveal(box));
   }
 
   /** One row of the record: its label and its values, drawn by its viewer, or a table for `sh:node` values. */
