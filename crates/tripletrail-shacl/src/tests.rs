@@ -34,7 +34,13 @@ fn conforms(shape: &str, data: &str, focus: &[&str]) -> Vec<bool> {
     let shapes = Shapes::compile_with(&shapes_graph, &[ex("S")]).unwrap();
     let id = shapes.shape(&ex("S")).unwrap();
     let v = Validator::new(&shapes, &data);
-    focus.iter().map(|f| v.conforms_to(&ex(f), id)).collect()
+    let by_terms: Vec<bool> = focus.iter().map(|f| v.conforms_to(&ex(f), id)).collect();
+    // The same on the tripletrail store, read by ids (#711).
+    let (_store, stored) = crate::tests_ids::stored(&data);
+    let v = Validator::new(&shapes, &stored);
+    let by_ids: Vec<bool> = focus.iter().map(|f| v.conforms_to(&ex(f), id)).collect();
+    assert_eq!(by_ids, by_terms, "{shape}");
+    by_terms
 }
 
 const DATA: &str = r#"
@@ -437,7 +443,7 @@ fn validation_report() {
 
 /// A flat summary of a result and its details, nested by indent: component, focus node,
 /// value, source shape.
-fn outline(r: &crate::ValidationResult<'_>, indent: usize, out: &mut Vec<String>) {
+pub(crate) fn outline(r: &crate::ValidationResult<'_>, indent: usize, out: &mut Vec<String>) {
     let short = |t: &Term| {
         t.to_string()
             .replace(['<', '>'], "")

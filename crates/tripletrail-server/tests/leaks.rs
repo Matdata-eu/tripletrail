@@ -821,6 +821,8 @@ fn compare(pair: &Pair) {
         r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"search","arguments":{"text":"geheim"}}}"#,
         r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"list_shapes","arguments":{}}}"#,
         r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_datasets","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"dataset_summary","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"example_queries","arguments":{}}}"#,
     ] {
         // A tool's answer is JSON in a string: unpacked, so that its blank nodes are numbered.
         let send = |base: &str| {

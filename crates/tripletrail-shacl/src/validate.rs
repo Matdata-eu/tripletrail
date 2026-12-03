@@ -15,13 +15,17 @@ use crate::vocab::{rdf, rdfs};
 use oxigraph::model::{NamedNode, Term};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::{Borrow, Cow};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Ordering;
 use std::rc::Rc;
+use tripletrail_store::TermId;
 
 /// How deep shapes may refer to shapes (through `sh:node`, `sh:property`, ...) for one focus
 /// node; deeper (recursive shapes) does not conform.
 const MAX_DEPTH: usize = 64;
+
+#[path = "validate_ids.rs"]
+mod ids;
 
 /// About how many results [`Validator::report`] gives as `sh:detail` of one focus node's
 /// results against one targeted shape, at every depth together: once this many are found, no
@@ -66,6 +70,12 @@ pub struct Validator<'a> {
     /// The focus nodes of SPARQL-based targets.
     targets: RefCell<FxHashMap<u32, Rc<FxHashSet<Term>>>>,
     error: RefCell<Option<ShaclError>>,
+    /// Per shape, its path and constants as ids, when the data graph is read by ids (#711).
+    id_plans: RefCell<Vec<Option<Rc<ids::IdPlan>>>>,
+    /// `(class, superclass)` ids -> whether the first is a subclass of the second.
+    id_subclass: RefCell<FxHashMap<(TermId, TermId), bool>>,
+    /// The ids of `rdf:type` and `rdfs:subClassOf`, once looked up.
+    id_vocab: [OnceCell<Option<TermId>>; 2],
 }
 
 impl<'a> Validator<'a> {
@@ -83,6 +93,9 @@ impl<'a> Validator<'a> {
             sparql_results: RefCell::default(),
             targets: RefCell::default(),
             error: RefCell::default(),
+            id_plans: RefCell::default(),
+            id_subclass: RefCell::default(),
+            id_vocab: Default::default(),
         }
     }
 
@@ -141,7 +154,7 @@ impl<'a> Validator<'a> {
 
     /// Whether `focus` conforms to `shape`, whatever the shape's targets.
     pub fn conforms_to(&self, focus: &Term, shape: ShapeId) -> bool {
-        self.check(focus, shape, 0)
+        self.check_any(focus, shape)
     }
 
     /// Whether `focus` is a target of `shape`.
@@ -428,7 +441,7 @@ impl<'a> Validator<'a> {
         self.shapes
             .targeted()
             .iter()
-            .all(|&s| !self.is_target(focus, s) || self.check(focus, s, 0))
+            .all(|&s| !self.is_target(focus, s) || self.check_any(focus, s))
     }
 
     /// The focus nodes of a shape's targets in the data graph.
@@ -483,10 +496,19 @@ impl<'a> Validator<'a> {
     pub fn validate(&self) -> Vec<(Term, ShapeId)> {
         let mut out = Vec::new();
         for &s in self.shapes.targeted() {
+            if let Some((ids, foci)) = self.focus_ids(s) {
+                self.prefetch_ids(ids, s, &foci);
+                out.extend(
+                    foci.into_iter()
+                        .filter(|&f| !self.check_id(ids, f, s, 0))
+                        .filter_map(|f| Some((ids.term_of(f)?, s))),
+                );
+                continue;
+            }
             let foci = self.focus_nodes(s);
             self.prefetch_for(s, &foci);
             for focus in foci {
-                if !self.check(&focus, s, 0) {
+                if !self.check_any(&focus, s) {
                     out.push((focus, s));
                 }
             }
@@ -506,10 +528,21 @@ impl<'a> Validator<'a> {
     /// focus node and targeted shape.
     pub fn report(&self, emit: &mut dyn FnMut(ValidationResult<'a>)) {
         for &s in self.shapes.targeted() {
+            if let Some((ids, foci)) = self.focus_ids(s) {
+                self.prefetch_ids(ids, s, &foci);
+                for f in foci {
+                    if !self.check_id(ids, f, s, 0)
+                        && let Some(focus) = ids.term_of(f)
+                    {
+                        self.explain(&focus, s, 0, &Cell::new(MAX_DETAILS), emit);
+                    }
+                }
+                continue;
+            }
             let foci = self.focus_nodes(s);
             self.prefetch_for(s, &foci);
             for focus in foci {
-                if !self.check(&focus, s, 0) {
+                if !self.check_any(&focus, s) {
                     self.explain(&focus, s, 0, &Cell::new(MAX_DETAILS), emit);
                 }
             }
@@ -524,7 +557,7 @@ impl<'a> Validator<'a> {
         shape: ShapeId,
         emit: &mut dyn FnMut(ValidationResult<'a>),
     ) {
-        if !self.check(focus, shape, 0) {
+        if !self.check_any(focus, shape) {
             self.explain(focus, shape, 0, &Cell::new(MAX_DETAILS), emit);
         }
     }
