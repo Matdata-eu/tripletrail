@@ -394,18 +394,18 @@
     const box = $("#ds-limits"), form = $("#limits-form"), note = $("#limits-note");
     let mine;
     try {
-      // Without a limits file the server answers 409: the limits are read-only here.
-      await api("GET", "/$/limits");
       mine = await api("GET", "/$/limits/" + encodeURIComponent(ds.name));
     } catch (e) {
-      if (e.status === 409) {
-        box.hidden = false;
-        form.hidden = true;
-        note.textContent = "Start the server with --limits FILE to set this dataset's limits here.";
-      }
       return;
     }
     if (!current || current.name !== ds.name) return;
+    // Without a limits file the limits are read-only here (#805).
+    if (mine.editable === false) {
+      box.hidden = false;
+      form.hidden = true;
+      note.textContent = "Start the server with --limits FILE to set this dataset's limits here.";
+      return;
+    }
     limitsWritten = mine.written || {};
     const applied = mine.applied || {};
     for (const k of LIMIT_KEYS) {

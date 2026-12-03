@@ -113,7 +113,12 @@ test("without a limits file the dialog says how to get one", async (t) => {
   t.after(() => context.close());
   const page = await context.newPage();
   await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
-  await page.goto(address + "/$/ui/datasets/ds");
+  // No failed request on the way (#805): the dialog learns from the dataset's entry that
+  // there is no file, instead of asking GET /$/limits, which answers 409 then.
+  const failed = [];
+  page.on("response", (r) => { if (r.status() >= 400) failed.push(`${r.status()} ${new URL(r.url()).pathname}`); });
+  await page.goto(address + "/$/ui/datasets/ds", { waitUntil: "networkidle" });
   await page.locator("#limits-note", { hasText: "--limits FILE" }).waitFor();
   assert.equal(await page.locator("#limits-form").isHidden(), true);
+  assert.deepEqual(failed, []);
 });

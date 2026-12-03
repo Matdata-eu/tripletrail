@@ -2820,10 +2820,11 @@ version.
 
   - `GET /$/limits`: the file. `PUT /$/limits` replaces it with the JSON body.
   - `GET /$/limits/{name}`: the dataset's entry as written (`written`) and as applied
-    (`applied`). `PUT /$/limits/{name}` sets its entry; `DELETE /$/limits/{name}` removes it.
+    (`applied`), and whether there is a file to write it to (`editable`, false without
+    `--limits`). `PUT /$/limits/{name}` sets its entry; `DELETE /$/limits/{name}` removes it.
 
   An invalid file or entry is refused with 400 and changes nothing. Without `--limits`,
-  these answer 409.
+  the others answer 409.
 
   The dialog of a dataset on the web UI's Datasets page has a **Limits** section that reads
   and sets the dataset's entry through these (#18): each field the entry's value, the applied
