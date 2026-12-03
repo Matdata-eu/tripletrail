@@ -4418,3 +4418,77 @@ fn a_leftover_feature_table_is_ignored() {
         assert_eq!(store.len(), expected.len() + 1, "{case}");
     }
 }
+
+/// A term no quad uses any more is dead in the dictionary (#758), with its key's bytes and,
+/// for a geometry, its saved geometry's; terms held in their id never are. On disk, after a
+/// checkpoint and a reopen as `tripletrail disk-usage` reads it.
+#[test]
+fn terms_no_quad_uses_count_as_dead() {
+    let dir = tripletrail_testdir::tempdir("dead-terms");
+    let ex = |s: &str| NamedNodeRef::new_unchecked(s).into_owned();
+    let s = ex("http://example.com/s");
+    let p = ex("http://example.com/p");
+    let gone = ex("http://example.com/gone");
+    let wkt = Literal::new_typed_literal(
+        "POINT(4.35 50.85)",
+        NamedNodeRef::new_unchecked("http://www.opengis.net/ont/geosparql#wktLiteral"),
+    );
+    let quads = [
+        Quad::new(
+            s.clone(),
+            p.clone(),
+            Term::from(gone.clone()),
+            GraphNameRef::DefaultGraph,
+        ),
+        Quad::new(
+            s.clone(),
+            p.clone(),
+            Literal::new_simple_literal("old"),
+            GraphNameRef::DefaultGraph,
+        ),
+        Quad::new(
+            s.clone(),
+            p.clone(),
+            wkt.clone(),
+            GraphNameRef::DefaultGraph,
+        ),
+        Quad::new(
+            s.clone(),
+            p.clone(),
+            Literal::from(42),
+            GraphNameRef::DefaultGraph,
+        ),
+        Quad::new(
+            s.clone(),
+            p.clone(),
+            Literal::new_simple_literal("kept"),
+            GraphNameRef::DefaultGraph,
+        ),
+    ];
+    {
+        let store = Store::open(&dir).unwrap();
+        for q in &quads {
+            store.insert(q.as_ref()).unwrap();
+        }
+        store.checkpoint().unwrap();
+        let none = store.dead_terms(&|| false).unwrap();
+        // s, p, gone, "old", the WKT literal and "kept": 42 is held in its id.
+        assert_eq!(
+            (none.terms, none.dead, none.key_bytes),
+            (6, 0, 0),
+            "{none:?}"
+        );
+        for q in &quads[..4] {
+            store.remove(q.as_ref()).unwrap();
+        }
+        store.checkpoint().unwrap();
+    }
+    let store = Store::open_read_only(&dir).unwrap();
+    let dead = store.dead_terms(&|| false).unwrap();
+    assert_eq!((dead.terms, dead.dead), (6, 3), "{dead:?}");
+    assert!(
+        dead.key_bytes > "http://example.com/gone".len() as u64,
+        "{dead:?}"
+    );
+    assert!(dead.geometry_bytes > 0, "{dead:?}");
+}

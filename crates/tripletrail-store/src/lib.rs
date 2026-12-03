@@ -813,6 +813,53 @@ impl Store {
         self.inner.dict.read_unpoisoned().usage()
     }
 
+    /// The dictionary's dead terms (#758): those no quad uses any more as its subject,
+    /// predicate, object or graph, which the dictionary keeps as it only grows. Read from every
+    /// quad once (a bit per term) and then every key. Terms held in their id (numbers,
+    /// booleans, dates) are never in the dictionary, so never dead. `None` once `cancelled`.
+    pub fn dead_terms(&self, cancelled: &dyn Fn() -> bool) -> Option<DeadTerms> {
+        let snapshot = self.snapshot();
+        let dict = self.inner.dict.read_unpoisoned();
+        let len = dict.len();
+        let mut used = vec![0u64; len / 64 + 1];
+        for (i, q) in snapshot
+            .quad_ids_for_pattern(None, None, None, GraphSelector::All)
+            .enumerate()
+        {
+            if i % 1_000_000 == 0 && cancelled() {
+                return None;
+            }
+            for id in q {
+                if id.is_dictionary() {
+                    let o = id.payload() as usize;
+                    if o <= len {
+                        used[o / 64] |= 1 << (o % 64);
+                    }
+                }
+            }
+        }
+        let mut out = DeadTerms {
+            terms: len as u64,
+            ..DeadTerms::default()
+        };
+        for o in 1..=len {
+            if used[o / 64] & 1 << (o % 64) != 0 {
+                continue;
+            }
+            let key = dict.raw_key(o as u32);
+            out.dead += 1;
+            out.key_bytes += key.len() as u64;
+            if key.first() == Some(&(Kind::Geometry as u8)) {
+                out.geometry_bytes += self
+                    .inner
+                    .geometries
+                    .saved_record(o as u32)
+                    .map_or(0, |r| r.len() as u64);
+            }
+        }
+        Some(out)
+    }
+
     /// Bytes of checkpoint files this store maps instead of holding on the heap.
     pub fn mapped_size(&self) -> usize {
         if !self.inner.mapped {
@@ -3602,6 +3649,19 @@ pub enum MergedDefault {
     All,
     /// The merge of these graphs (the default graph is id 0), in id order.
     Graphs(Arc<[TermId]>),
+}
+
+/// What [`Store::dead_terms`] returns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeadTerms {
+    /// Terms in the dictionary.
+    pub terms: u64,
+    /// Of those, the terms no quad uses.
+    pub dead: u64,
+    /// The bytes of their keys in `dict.bin`.
+    pub key_bytes: u64,
+    /// The bytes of their saved geometries in `geoms.bin` (geometry literals).
+    pub geometry_bytes: u64,
 }
 
 /// What [`Snapshot::dataset_counts`] returns.
