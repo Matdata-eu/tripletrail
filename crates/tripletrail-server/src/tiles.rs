@@ -5902,6 +5902,12 @@ mod tests {
                 .any(|k| k.2 == v && k.3 == "\u{0}answer:Station?" && (k.4, k.5, k.6) == (z, x, y))
         };
         assert!(answered(now, 4.4, 50.8) && !answered(now, 10.0, 45.0));
+        // The planted answers are not gzip: taken out before a request could be answered with
+        // one. A tile request starts making the collections again on a thread, and once that
+        // is done before the request reads them, the answer kept for `now` is used.
+        lock(&entry.map.tiles.cache)
+            .tiles
+            .retain(|k, _| k.3 != "\u{0}answer:Station?");
         // Meanwhile, the kept tile answers: marked here, to tell it from one made again.
         {
             let (x, y) = tile_of(z, 4.4, 50.8);
