@@ -315,6 +315,26 @@ impl ReadableGraphs {
 /// path search reads, then come from the caller's dataset (#203).
 const SCOPED_SERVICES: [&str; 4] = [ST_SERVICE, WINDOW_SERVICE, PATH_SERVICE, PGR_SERVICE];
 
+/// The parameters of the pgr or path service at `iri` that take a variable bound by the
+/// pattern before the SERVICE (#785), as full IRIs, by the vertices they give (starts, ends).
+fn bound_parameters(iri: &str) -> Option<[&'static [&'static str]; 2]> {
+    match iri {
+        PGR_SERVICE => Some([
+            &[
+                "http://w3id.org/tripletrail/pgr#start_vid",
+                "http://w3id.org/tripletrail/pgr#root_vid",
+                "http://w3id.org/tripletrail/pgr#root_vertex",
+            ],
+            &["http://w3id.org/tripletrail/pgr#end_vid"],
+        ]),
+        PATH_SERVICE => Some([
+            &["http://w3id.org/tripletrail/path#source"],
+            &["http://w3id.org/tripletrail/path#target"],
+        ]),
+        _ => None,
+    }
+}
+
 /// How [`scoped_services_only`] names the limit of a caller who reads only some graphs.
 const SOME_GRAPHS: &str = "with access to only some graphs";
 
@@ -2335,8 +2355,8 @@ impl Engine {
         bind_join::virtual_graphs(pattern, &self.fx_graphs);
     }
 
-    /// Sends the values a remote SERVICE or a Facade-X database source joins on along with
-    /// it (see [`bind_join::bind_join`]).
+    /// Sends the values a remote SERVICE, a Facade-X database source, or a vertex parameter
+    /// of the pgr and path services joins on along with it (see [`bind_join::bind_join`]).
     fn bind_join(&self, query: &mut spargebra::Query, options: &QueryOptions) -> Result<(), Error> {
         let fx = self.fx.as_ref().filter(|fx| fx.has_databases());
         if let Some(fx) = fx {
@@ -2352,15 +2372,23 @@ impl Engine {
         }
         #[cfg(feature = "remote-service")]
         let remote = self.remote.as_ref();
-        #[cfg(not(feature = "remote-service"))]
-        let remote: Option<&()> = None;
-        if fx.is_none() && remote.is_none() {
-            return Ok(());
-        }
         let binds = |iri: &str,
                      inner: &spargebra::algebra::GraphPattern,
                      shared: &[Variable]|
          -> Option<usize> {
+            // A routing or path parameter given as a variable of the pattern before (#785):
+            // all its values in one call, since one search serves them all.
+            // Not for a parameter also given constants: its variable is then a result column,
+            // which joins with the pattern as any other.
+            if let Some(groups) = bound_parameters(iri) {
+                let takes = groups.iter().any(|group| {
+                    !tripletrail_pgr::bound::has_constant(inner, group)
+                        && tripletrail_pgr::bound::parameter_variables(inner, group)
+                            .iter()
+                            .any(|v| shared.contains(v))
+                });
+                return takes.then_some(usize::MAX);
+            }
             #[cfg(feature = "remote-service")]
             if remote.is_some_and(|r| r.allows(iri)) {
                 return Some(bind_join::BIND_JOIN_BATCH);
@@ -2417,6 +2445,34 @@ impl Engine {
             Ok(Some(rows))
         };
         bind_join::bind_join(pattern, &binds, &mut run)
+    }
+
+    /// [`Engine::bind_join`] for the `WHERE` of an update's first operation, when it is a
+    /// `DELETE`/`INSERT … WHERE`, so that an ETL step can write what it routed from vertices of
+    /// the data (#785). Only the first: the pattern before the SERVICE is read before the
+    /// update runs, and a later operation must see what the earlier ones wrote.
+    fn bind_join_update(&self, update: &mut spargebra::Update) -> Result<(), Error> {
+        let Some(spargebra::GraphUpdateOperation::DeleteInsert { using, pattern, .. }) =
+            update.operations.first_mut()
+        else {
+            return Ok(());
+        };
+        let mut query = spargebra::Query::Select {
+            dataset: using.clone(),
+            pattern: std::mem::replace(
+                &mut **pattern,
+                spargebra::algebra::GraphPattern::Bgp {
+                    patterns: Vec::new(),
+                },
+            ),
+            base_iri: update.base_iri.clone(),
+        };
+        let result = self.bind_join(&mut query, &QueryOptions::default());
+        let spargebra::Query::Select { pattern: p, .. } = query else {
+            unreachable!("a SELECT query")
+        };
+        **pattern = p;
+        result
     }
 
     /// The spatial rewrite of a query by a caller who may read only `readable` graphs (#203),
@@ -3743,6 +3799,9 @@ impl Engine {
             None
         };
         copy_reads_before_drop(&mut update, self.union_default_graph());
+        if !limited && options.row_rules.is_none() {
+            self.bind_join_update(&mut update)?;
+        }
         // Checked here, rewritten in the table scope that runs the update.
         let update =
             self.search_rewrite_update(update, limited || options.row_rules.is_some(), false)?;
