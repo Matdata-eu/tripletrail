@@ -31,6 +31,7 @@ mod idstring;
 mod idtree;
 mod idvalue;
 mod measures;
+mod misspelt;
 mod owltime;
 pub use measures::warmed as measures_warmed;
 pub mod path;
@@ -2108,6 +2109,14 @@ impl Engine {
         mut query: spargebra::Query,
         mut options: QueryOptions,
     ) -> Result<(QueryResults<'static>, CacheStatus), Error> {
+        // A misspelt TripleTrail function or property function is refused, naming the
+        // nearest one (#723), rather than matching nothing or failing as unsupported.
+        misspelt::check(
+            &query,
+            &|iri| self.udf.iter().any(|f| f.iri.as_str() == iri),
+            &|iri| self.has_predicate(iri),
+        )
+        .map_err(Error::Request)?;
         // A user-defined function that is not inlined reads the store from its own query,
         // which the result cache cannot see: such queries are not cached.
         let calls_functions = self.inline_functions(&mut query);

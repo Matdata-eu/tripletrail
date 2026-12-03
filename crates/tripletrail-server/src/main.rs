@@ -1552,6 +1552,46 @@ struct ServeOpsArgs {
     /// checkpoints its datasets and exits.
     #[arg(long, env = "TRIPLETRAIL_SHUTDOWN_GRACE", default_value_t = 30.0)]
     shutdown_grace: f64,
+    /// Compact the dictionary of a read-write dataset on disk by itself, at an idle moment,
+    /// once the terms no quad uses any more pass --auto-compact-share and
+    /// --auto-compact-bytes (#760). On by default; `--auto-compact false` leaves it to
+    /// `POST /$/compact/{ds}`. Takes true/false, 1/0, yes/no or on/off.
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_AUTO_COMPACT",
+        default_value_t = true,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        value_parser = clap::builder::BoolishValueParser::new(),
+        action = clap::ArgAction::Set
+    )]
+    auto_compact: bool,
+    /// The share of the dictionary's terms, in percent, that must be dead before
+    /// --auto-compact compacts a dataset.
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_AUTO_COMPACT_SHARE",
+        default_value_t = 25.0,
+        value_name = "PERCENT"
+    )]
+    auto_compact_share: f64,
+    /// And the bytes the dead terms must take at least, as 64M or 1G.
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_AUTO_COMPACT_BYTES",
+        default_value = "64M",
+        value_parser = parse_size
+    )]
+    auto_compact_bytes: usize,
+    /// Compact by itself only inside this window of the day, in the server's local time:
+    /// HH:MM-HH:MM, as 01:00-05:00 (or 22:00-04:00 across midnight). Without it, at any
+    /// idle moment.
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_AUTO_COMPACT_WINDOW",
+        value_name = "HH:MM-HH:MM"
+    )]
+    auto_compact_window: Option<String>,
     /// Linked Data: the IRIs under PREFIX (e.g. https://data.example.org/) dereference to
     /// their description in DATASET, with content negotiation (Turtle, JSON-LD, N-Triples,
     /// RDF/XML, HTML; also by .ttl/.jsonld/.nt/.rdf/.html suffix): DATASET=PREFIX. Repeat for
@@ -2699,6 +2739,10 @@ fn serve(args: ServeArgs) -> Result<()> {
             ServeOpsArgs {
                 log_requests,
                 shutdown_grace,
+                auto_compact,
+                auto_compact_share,
+                auto_compact_bytes,
+                auto_compact_window,
                 base_iris,
                 see_other,
                 base_path,
@@ -3209,6 +3253,21 @@ fn serve(args: ServeArgs) -> Result<()> {
             log_requests,
             shutdown_grace: Duration::try_from_secs_f64(shutdown_grace)
                 .map_err(|_| "--shutdown-grace takes a positive number of seconds")?,
+            auto_compact: tripletrail_server::auto_compact::Options {
+                enabled: auto_compact,
+                min_share: if (0.0..=100.0).contains(&auto_compact_share) {
+                    auto_compact_share / 100.0
+                } else {
+                    return Err("--auto-compact-share takes a percentage from 0 to 100".into());
+                },
+                min_bytes: auto_compact_bytes as u64,
+                window: auto_compact_window
+                    .as_deref()
+                    .map(tripletrail_server::auto_compact::Window::parse)
+                    .transpose()
+                    .map_err(|e| format!("--auto-compact-window: {e}"))?,
+                ..Default::default()
+            },
             base_iris: base_iri_pairs,
             see_other,
             base_path: read_base_path(base_path.as_deref())?,

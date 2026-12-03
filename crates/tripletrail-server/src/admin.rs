@@ -165,6 +165,8 @@ pub(crate) struct Entry {
     /// The [`crate::auth::Auth::loads`] whose shared row rules were computed for the dataset
     /// (enterprise #110).
     pub(crate) rules_warmed: std::sync::atomic::AtomicU64,
+    /// Its compactions and its last count of dead terms (#760).
+    pub(crate) compaction: crate::auto_compact::DatasetState,
 }
 
 impl Entry {
@@ -175,6 +177,7 @@ impl Entry {
             id,
             map: crate::map_state::MapState::default(),
             rules_warmed: std::sync::atomic::AtomicU64::new(0),
+            compaction: crate::auto_compact::DatasetState::default(),
             name,
             engine,
             location,
@@ -260,7 +263,7 @@ pub(crate) struct Tasks {
 const TASKS_KEPT: usize = 200;
 
 impl Tasks {
-    fn start(&self, kind: &'static str, dataset: &str) -> Arc<Task> {
+    pub(crate) fn start(&self, kind: &'static str, dataset: &str) -> Arc<Task> {
         let task = Arc::new(Task {
             id: self.next.fetch_add(1, Ordering::Relaxed) + 1,
             kind,
@@ -550,6 +553,19 @@ fn stats_json(state: &State, registry: &Registry, entry: &Entry) -> Value {
                 .collect::<serde_json::Map<_, _>>()
         }),
         "limits": crate::limits::Limits::of(state, &entry.name).json(),
+        "deadTerms": entry.compaction.count.lock_unpoisoned().as_ref().map(|c| json!({
+            "terms": c.dead.terms,
+            "dead": c.dead.dead,
+            "share": (c.share() * 1000.0).round() / 1000.0,
+            "bytes": c.bytes(),
+            "counted": rfc3339(c.at),
+        })),
+        "compactions": {
+            "runs": n(&entry.compaction.runs),
+            "gaveUp": n(&entry.compaction.gave_up),
+            "skipped": n(&entry.compaction.skipped),
+            "bytesFreed": n(&entry.compaction.bytes_freed),
+        },
     })
 }
 
@@ -2052,41 +2068,52 @@ fn compact(state: &State, name: &str) -> Result<Reply, HttpError> {
     let entry = resolve(state, name)?;
     let task = state.tasks.start("Compact", &entry.name);
     let worker = Arc::clone(&task);
+    let running = state.compaction.clone();
     thread::spawn(move || {
         let mut message = None;
         let done: Result<u64, BoxError> = (|| {
             if let Dataset::TripleTrail(store) = entry.engine.store() {
                 store.checkpoint_if_changed()?;
                 if store.is_persistent() && !store.is_read_only() {
-                    message = Some(compact_message(
-                        &entry.name,
-                        entry.engine.compact(
-                            &tripletrail::store::OnlineCompaction::default(),
-                            &mut |line| eprintln!("compact {}: {line}", entry.name),
-                        )?,
-                    ));
+                    // One compaction per server at a time (decision record 0013 §5).
+                    message = Some(match running.take() {
+                        Some(_turn) => {
+                            compact_message(&entry.name, crate::auto_compact::run(&entry)?)
+                        }
+                        None => format!(
+                            "compaction of dataset {} gave up: another compaction is running on this server",
+                            entry.name
+                        ),
+                    });
                 }
             }
             Ok(entry.engine.store().len()? as u64)
         })();
-        let mut s = worker.state.lock_unpoisoned();
         match done {
-            Ok(n) => {
-                s.quads = n;
-                s.success = Some(true);
-                s.message = message;
-            }
-            Err(e) => {
-                s.success = Some(false);
-                s.message = Some(e.to_string());
-            }
+            Ok(n) => finish_task(&worker, true, message, Some(n)),
+            Err(e) => finish_task(&worker, false, Some(e.to_string()), None),
         }
-        s.finished = Some(SystemTime::now());
     });
     Ok(json_reply(
         202,
         &json!({"taskId": task.id.to_string(), "requestId": task.id}),
     ))
+}
+
+/// Marks `task` finished, with its outcome.
+pub(crate) fn finish_task(
+    task: &Task,
+    success: bool,
+    message: impl Into<Option<String>>,
+    quads: Option<u64>,
+) {
+    let mut s = task.state.lock_unpoisoned();
+    s.success = Some(success);
+    s.message = message.into();
+    if let Some(n) = quads {
+        s.quads = n;
+    }
+    s.finished = Some(SystemTime::now());
 }
 
 /// What an online compaction of dataset `name` did, in a line.
