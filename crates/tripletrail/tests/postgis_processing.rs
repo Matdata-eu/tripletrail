@@ -526,3 +526,67 @@ fn aggregates() {
         "GEOMETRYCOLLECTION(POINT(0 0),POINT(2 1))"
     );
 }
+
+/// `ST_SnapToGrid` and `ST_ReducePrecision` move X and Y and keep Z and M, for every member of
+/// a collection (#783).
+#[test]
+fn snapping_keeps_z_and_m() {
+    let e = Engine::new().unwrap();
+    let utm = "<http://www.opengis.net/def/crs/EPSG/0/25832> ";
+    for f in ["ST_SnapToGrid", "ST_ReducePrecision"] {
+        check(
+            &e,
+            &[
+                // 2D.
+                (
+                    format!("st:{f}({}, 0.001)", wkt("LINESTRING(1.12345 2, 3 4.00049)")),
+                    Some("LINESTRING(1.123 2,3 4)"),
+                ),
+                // Z, in a projected CRS and in CRS84.
+                (
+                    format!(
+                        "st:{f}({}, 0.001)",
+                        wkt(&format!(
+                            "{utm}LINESTRING Z(597000.12345 6643000 1.5, 597100 6643000 2.5)"
+                        ))
+                    ),
+                    Some(
+                        "<http://www.opengis.net/def/crs/EPSG/0/25832> \
+                         LINESTRING Z(597000.123 6643000 1.5,597100 6643000 2.5)",
+                    ),
+                ),
+                (
+                    format!(
+                        "st:{f}({}, 0.00000001)",
+                        wkt("LINESTRING Z(10.734629822 59.913063647 1.5, \
+                             10.736417144 59.913040116 2.5)")
+                    ),
+                    Some("LINESTRING Z(10.73462982 59.91306365 1.5,10.73641714 59.91304012 2.5)"),
+                ),
+                // A point and a line in a collection: the point is snapped and keeps its Z.
+                (
+                    format!(
+                        "st:{f}({}, 0.001)",
+                        wkt(&format!(
+                            "{utm}GEOMETRYCOLLECTION Z(LINESTRING Z(597000 6643000 1, \
+                             597100 6643000 2), POINT Z(597000.12345 6643000 3))"
+                        ))
+                    ),
+                    Some(
+                        "<http://www.opengis.net/def/crs/EPSG/0/25832> GEOMETRYCOLLECTION Z(\
+                         LINESTRING Z(597000 6643000 1,597100 6643000 2),\
+                         POINT Z(597000.123 6643000 3))",
+                    ),
+                ),
+                // M, and a repeated point after snapping keeps the first one's ordinates.
+                (
+                    format!(
+                        "st:{f}({}, 0.5)",
+                        wkt("LINESTRING ZM(0 0 1 10, 0.1 0 2 20, 2.2 0 3 30)")
+                    ),
+                    Some("LINESTRING ZM(0 0 1 10,2 0 3 30)"),
+                ),
+            ],
+        );
+    }
+}
