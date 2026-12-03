@@ -257,6 +257,13 @@ pub fn prebind(query: Query, variables: Vec<Variable>, values: Vec<Term>) -> Que
 /// such as `{ FILTER NOT EXISTS { $this ex:p ?v } }`, which SPARQL evaluates before joining
 /// it, must see the focus node too; joining the same values on both sides of a join keeps
 /// its answers otherwise.
+/// The engine's services that take vertex parameters bound by a `VALUES` block in their own
+/// pattern (#785): pgr and path.
+const BOUND_SERVICES: [&str; 2] = [
+    "http://w3id.org/tripletrail/pgr",
+    "http://w3id.org/tripletrail/path",
+];
+
 fn inject(pattern: GraphPattern, values: GraphPattern, top: bool) -> GraphPattern {
     let b = |p: Box<GraphPattern>, values, top| Box::new(inject(*p, values, top));
     // A nested group, with `values` joined in when it uses one of their variables. A
@@ -347,6 +354,25 @@ fn inject(pattern: GraphPattern, values: GraphPattern, top: bool) -> GraphPatter
             name,
             inner: b(inner, values, false),
         },
+        // The routing and path services read `$this` as a vertex parameter (`pgr:start_vid
+        // $this`) from a `VALUES` block in their own pattern (#785): it goes in there too.
+        GraphPattern::Service {
+            name: spargebra::term::NamedNodePattern::NamedNode(name),
+            inner,
+            silent,
+        } if BOUND_SERVICES.contains(&name.as_str()) && uses_any(&inner, &values) => {
+            GraphPattern::Join {
+                left: Box::new(values.clone()),
+                right: Box::new(GraphPattern::Service {
+                    name: spargebra::term::NamedNodePattern::NamedNode(name),
+                    inner: Box::new(GraphPattern::Join {
+                        left: Box::new(values),
+                        right: inner,
+                    }),
+                    silent,
+                }),
+            }
+        }
         other => GraphPattern::Join {
             left: Box::new(values),
             right: Box::new(other),
