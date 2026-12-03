@@ -652,6 +652,48 @@ fn with_points_splits_edges() {
     );
 }
 
+/// The cost-matrix functions take one vertex set, as pgRouting's `pgr_dijkstraCostMatrix(edges,
+/// vids)` does (#817): with only `pgr:start_vid`s, every ordered pair of distinct vertices, the
+/// same rows as with the same vertices given as `pgr:end_vid` too.
+#[test]
+fn cost_matrices_take_one_vertex_set() {
+    let e = engine();
+    let out = "pgr:start_vid ?s ; pgr:end_vid ?t ; pgr:agg_cost ?agg";
+    for (function, extra, vids) in [
+        ("dijkstraCostMatrix", "", "ex:a, ex:b, ex:c, ex:d"),
+        ("bdDijkstraCostMatrix", "", "ex:a, ex:b, ex:c, ex:d"),
+        ("withPointsCostMatrix", POINTS, "ex:p1, ex:p2, ex:a, ex:d"),
+    ] {
+        let run = |ends: &str| {
+            let mut rows = pgr(
+                &e,
+                function,
+                &format!(
+                    "pgr:start_vid {vids} {ends}; {out} . {extra} [] pgr:function pgr:pgr_{function}"
+                ),
+                "?s ?t ?agg",
+            );
+            rows.sort();
+            rows
+        };
+        let one = run("");
+        let two = run(&format!("; pgr:end_vid {vids} "));
+        assert!(one.len() >= 3, "{function}: {one:?}");
+        assert!(one.iter().all(|r| r[0] != r[1]), "{function}: {one:?}");
+        assert_eq!(one, two, "{function}");
+    }
+    // A cost function that is not a matrix still needs its ends.
+    let message = error(
+        &e,
+        &format!(
+            r#"SELECT ?agg WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+                [] pgr:function pgr:pgr_dijkstraCost ; pgr:start_vid ex:a ; pgr:agg_cost ?agg .
+                {EDGES} }} }}"#
+        ),
+    );
+    assert!(message.contains("missing pgr:end_vid"), "{message}");
+}
+
 #[test]
 fn contraction_hierarchy_engine_gives_the_same_routes() {
     let e = engine();
