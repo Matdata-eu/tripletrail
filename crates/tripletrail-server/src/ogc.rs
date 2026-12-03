@@ -990,7 +990,7 @@ pub(crate) struct OgcCaches {
     /// The collections per reader, with the data version they were made for.
     collections: Mutex<HashMap<Reader, (DataVersion, Collections)>>,
     /// The readers whose collections are being made again in the background.
-    rebuilding: Mutex<HashSet<Reader>>,
+    pub(crate) rebuilding: Mutex<HashSet<Reader>>,
     /// The number of features of each collection unfiltered, by collection and grants'
     /// fingerprint, with the data version it was counted at.
     counts: Mutex<HashMap<CountKey, (DataVersion, usize)>>,

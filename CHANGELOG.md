@@ -61,6 +61,10 @@ versions may change the store format and the API; the release notes say how to u
   over one triple pattern, the shape of an export read page by page, is answered from the ids,
   and answers on ids are written in parallel batches. 500,000 rows of `?s ?p ?o` take 2.3 times
   less time in TSV, 2.8 in CSV and 1.9 in SPARQL JSON, with the same bytes.
+- Map tiles stay quick right after a write (#870, part 1): while the map is made again, a
+  tile is drawn from the facet index of the data before the write instead of with a query per
+  layer, and tiles drawn once the index is up to date are kept, filtered ones too. The write
+  shows in the tiles a few seconds late, once the index is brought up to date.
 
 ### Added
 

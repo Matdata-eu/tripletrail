@@ -113,7 +113,9 @@ minute after one, and logs `ds: after a change, map ready: …`; a load of many 
 made again once, after its last batch. The map tiles away from what a write changed are kept
 for the new data as soon as the server knows what changed, at the start of that work, so
 panning elsewhere stays quick; the log line says how many (`keeping N map tiles away from
-what the writes changed`). A visitor who comes before that gets the counts from
+what the writes changed`). Until then a tile is drawn from what the server kept of the data
+before the write, so the write itself shows in the tiles a few seconds late while the map stays
+quick. A visitor who comes before that gets the counts from
 before the write at once, marked `"stale": true`, the unfiltered ones and those of a box
 alike, and the server starts making the map again right away; the panel then shows the new
 counts on its next request. Under other filters, the features they keep are found on the new
