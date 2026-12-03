@@ -9,6 +9,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- A count of one triple pattern under row rules keeps its shortcut (enterprise #140): it is
+  read from the store's counts when the caller's row filter cannot hide any of its quads, and
+  otherwise counted once per store version and filter, then kept. `SELECT (COUNT(*) AS ?n)
+  WHERE { ?o a ex:Offer }` over 200,000 offers: 0.06 ms with half of them hidden and 0.04 ms
+  with a hidden property, instead of 4.9 and 4.2 ms (0.03 ms without rules). See [row-level
+  policies](docs/enterprise.md#row-level-policies).
+
 - `tripletrail load` reads N-Triples and N-Quads from a pipe as fast as from a file (#775): a
   pipe gives at most 64 KB a read, and each such read cost about 2 ms, so a load from
   `zcat … |` or a named pipe took 4.5 times as long. The loader now reads into a block it zeroed
