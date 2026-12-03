@@ -206,6 +206,46 @@ Mechelen,20
 Leuven,30
 ```
 
+## Distances between several stations
+
+`pgr_dijkstraCostMatrix` gives the cost between every pair of a set of vertices, such as the
+matrix a tour planner needs. As in pgRouting, it takes one set: here three stations given as
+`pgr:start_vid`, with no `pgr:end_vid`:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+SELECT ?from ?to ?km WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] pgr:function pgr:pgr_dijkstraCostMatrix ;
+       pgr:start_vid ex:OTN, ex:NAM, ex:LG ; pgr:directed false ;
+       pgr:start_vid ?s ; pgr:end_vid ?e ; pgr:agg_cost ?km .
+    { SELECT ?id ?source ?target ?cost WHERE {
+        ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost .
+    } }
+  }
+  ?s ex:code ?from . ?e ex:code ?to .
+}
+ORDER BY ?from ?to
+```
+
+<!-- test: output -->
+```text
+from,to,km
+LG,NAM,60
+LG,OTN,93
+NAM,LG,60
+NAM,OTN,33
+OTN,LG,93
+OTN,NAM,33
+```
+
+Each ordered pair of different stations has a row. To ask for the costs from some vertices to
+others, give the others as `pgr:end_vid`. The other `*CostMatrix` functions
+(`pgr_aStarCostMatrix`, `pgr_bdDijkstraCostMatrix`, `pgr_withPointsCostMatrix`, ...) work the
+same way.
+
 ## The route on a map
 
 When the edge query also projects `?geom`, a section's line, the route can be returned as
@@ -352,6 +392,7 @@ named once in the data and used by its IRI (`pgr:network`); see
 - Routing functions run in `SERVICE <http://w3id.org/tripletrail/pgr>` with pgRouting's names,
   on an edge sub-select projecting `?id ?source ?target ?cost`.
 - The cost decides what "best" means: length, time, or anything you can compute.
+- `pgr_dijkstraCostMatrix` with one set of `pgr:start_vid`s gives the cost between every pair.
 - `pgr:constraint` on `?c_…` columns keeps a route to the edges a train may use.
 - `rail:routeGeometry` returns the route as a line for a map.
 - Bounded paths such as `{1,2}` and the `path:` SERVICE count steps over any links.

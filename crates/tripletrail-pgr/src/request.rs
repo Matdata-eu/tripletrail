@@ -540,6 +540,8 @@ impl Request {
 
         let mut function = None;
         let mut with_points = false;
+        // A `*CostMatrix` form, which takes one vertex set (#817).
+        let mut one_set = false;
         let mut network = None;
         let mut start_vids = Vec::new();
         let mut end_vids = Vec::new();
@@ -664,6 +666,7 @@ impl Request {
                         })?;
                         function = Some(f);
                         with_points = points;
+                        one_set = n.as_str().ends_with("CostMatrix");
                     }
                     "network" => network = Some(n),
                     "shapes" => shapes = Some(n),
@@ -905,6 +908,12 @@ impl Request {
             return Err(PgrError::Request(
                 "the driving distance functions need pgr:distance".into(),
             ));
+        }
+        // pgRouting's `pgr_dijkstraCostMatrix(edges, vids)` takes one set of vertices and
+        // answers every ordered pair among them (#817): without `pgr:end_vid`, the ends are
+        // the starts.
+        if one_set && end_vids.is_empty() {
+            end_vids.clone_from(&start_vids);
         }
         if needs_ends && end_vids.is_empty() {
             return Err(PgrError::Request("missing pgr:end_vid".into()));
