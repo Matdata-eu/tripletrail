@@ -51,7 +51,7 @@ mod sparql;
 mod validate;
 mod value;
 
-pub use graph::{DataGraph, Edited, StoreGraph, Triple3, Union};
+pub use graph::{DataGraph, Edited, IdGraph, StoreGraph, Triple3, Union};
 pub use inferred::Inferred;
 pub use path::Path;
 pub use report::{
@@ -246,5 +246,7 @@ pub mod vocab {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ids;
 #[cfg(test)]
 mod tests_sparql;

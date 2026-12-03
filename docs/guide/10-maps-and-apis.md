@@ -1381,17 +1381,39 @@ curl -s http://localhost:7878/ds/mcp -H 'Content-Type: application/json' \
 "name":"search"
 "name":"list_shapes"
 "name":"shape"
+"name":"dataset_summary"
+"name":"example_queries"
 "name":"list_datasets"
 ```
 
-`list_shapes` and `shape` tell the agent what the data looks like (the dataset's shapes, or the
+The server's instructions, which the client gets when it connects, tell the agent where to
+start on a dataset it doesn't know: `dataset_summary` says what the dataset holds, its classes
+with their instance counts and its properties, most used first:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/mcp -H 'Content-Type: application/json' -d '{
+  "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+  "params": {"name": "dataset_summary", "arguments": {}}}' \
+  | grep -o '\\"instances\\":[0-9]*,\\"iri\\":\\"[^\\]*'
+```
+
+<!-- test: output -->
+```text
+\"instances\":12,\"iri\":\"https://example.org/rail#Section
+\"instances\":10,\"iri\":\"https://example.org/rail#Station
+```
+
+`example_queries` gives the queries you put on the Query page
+([`--examples`](../server.md#branding)), for the agent to start from. `list_shapes` and
+`shape` tell the agent what the data looks like (the dataset's shapes, or the
 ones TripleTrail generated), `search` finds resources by their labels, `describe` gives the
 triples about one resource, and `sparql_query` runs a query:
 
 <!-- test: run -->
 ```sh
 curl -s http://localhost:7878/ds/mcp -H 'Content-Type: application/json' -d '{
-  "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "sparql_query",
+  "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "sparql_query",
   "arguments": {"query": "PREFIX ex: <https://example.org/rail#> SELECT ?code { ?s ex:code ?code } ORDER BY ?code LIMIT 2"}}}' \
   | grep -o '\\"value\\":\\"[A-Z]*\\"'
 ```

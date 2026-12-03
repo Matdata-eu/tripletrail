@@ -4011,6 +4011,11 @@ thread_local! {
 }
 
 impl SnapshotReader<'_> {
+    /// The view this reader reads.
+    pub fn snapshot(&self) -> &Snapshot {
+        self.snapshot
+    }
+
     /// Whether a language string of the dictionary has language tag `tag` (as `LANG` gives
     /// it, without a base direction), from its key: the term is not decoded. `None` for any
     /// other id.
@@ -4692,6 +4697,12 @@ impl Snapshot {
                 graph_name: None,
             })
         })
+    }
+
+    /// Whether an id means the same term in this view and in `other`: both are views of the
+    /// same store's data (a compaction gives the store new data and new ids).
+    pub fn shares_ids_with(&self, other: &Snapshot) -> bool {
+        Arc::ptr_eq(&self.data, &other.data)
     }
 
     /// Locks the dictionary for a batch of lookups (see [`SnapshotReader`]).

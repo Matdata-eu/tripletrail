@@ -3035,6 +3035,7 @@ fn route(
                 state,
                 context,
                 entry: &entry,
+                asked,
                 engine,
                 origin: public_origin(state, request),
                 ran: std::cell::RefCell::new(None),
