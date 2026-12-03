@@ -496,6 +496,8 @@ struct WriteCounts {
     checkpoints: std::sync::atomic::AtomicU64,
     checkpoint_nanos: std::sync::atomic::AtomicU64,
     last_checkpoint_nanos: std::sync::atomic::AtomicU64,
+    /// Quads removed (see [`Store::removed_quads`]).
+    removed: std::sync::atomic::AtomicU64,
 }
 
 /// What a store wrote since it opened (#220: for metrics): transactions that changed
@@ -1380,6 +1382,8 @@ impl Store {
             use std::sync::atomic::Ordering::Relaxed;
             let c = &self.inner.write_counts;
             c.commits.fetch_add(1, Relaxed);
+            let removed = pending.iter().filter(|(_, present)| !present).count();
+            c.removed.fetch_add(removed as u64, Relaxed);
             c.commit_nanos
                 .fetch_add(u64::try_from(total.as_nanos()).unwrap_or(u64::MAX), Relaxed);
             if total >= SLOW_COMMIT {

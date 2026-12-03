@@ -593,6 +593,10 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   routing graphs, ranges and cached results at the swap, so the first queries after a
   compaction that use them are slower, as after a restart. The text and vector indexes start
   over when `Snapshot::data_epoch` changes. `touched_between` across the swap is `None`.
+  The server runs it by itself once enough terms are dead (`serve --auto-compact`, see
+  [the server](server.md#operations)); `Store::idle_for`, `Store::removed_quads`,
+  `Store::dictionary_len` and `Store::checkpoint_size` are what it decides by, and
+  `Compacted::cutover_millis` says how long writes waited.
 - **Upgrades in place.** A dataset written by a release opens with every later release as it
   is. Its checkpoints carry its files over: a checkpoint links the dictionary pieces and
   segments it did not change, and adds the new terms of a write as a new dictionary piece

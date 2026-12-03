@@ -640,7 +640,13 @@ For a dataset on disk, it then drops the terms that deletes left in the dictiona
 dataset goes on answering. Unlike `tdb2.tdbcompact`, you don't need to stop the server: only
 at the very end, while the new data is switched in, do writes and queries to the dataset
 wait, usually for well under a second, and the first map or spatial queries afterwards
-rebuild their indexes. The
+rebuild their indexes.
+
+You don't have to call it from cron at all: the server also compacts a dataset by itself
+once a quarter of its terms are dead and they take 64 MB or more, at a moment it is not being
+written to. Set `--auto-compact-window 01:00-05:00` to keep that to the night, or
+`--auto-compact false` to leave it to your script. `/$/stats/kg` shows the last count under
+`deadTerms`. The
 task's `message` in `/$/tasks` says how many terms it dropped. The
 syntax checks the Fuseki UI calls are there too, under `/$/validate/` (`query`, `update`,
 `data`, `iri` and `langtag`):
