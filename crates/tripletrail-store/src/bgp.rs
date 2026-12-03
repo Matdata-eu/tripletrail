@@ -1125,9 +1125,10 @@ impl Snapshot {
         seed: Option<(IdRows, usize)>,
     ) -> Option<Joined> {
         // A pattern that only reads a result table's columns: its rows, read straight off the
-        // table instead of a nested loop per column.
+        // table instead of a nested loop per column. A table is in the default graph, also
+        // when that is the union of all graphs (#784).
         if seed.is_none()
-            && graph == GraphSelector::Default
+            && matches!(graph, GraphSelector::Default | GraphSelector::All)
             && let Some(rows) = crate::table::whole_rows(&self.tables, triples, width, count_last)
         {
             return Some(match rows {

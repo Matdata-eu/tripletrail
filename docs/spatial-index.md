@@ -156,7 +156,11 @@ answered without the evaluator and without decoding a term:
 
 1. each side is joined on term ids by the store (`Snapshot::join_ids`: triples from the
    smallest, each by a hash join over one scan of its permutation or an index nested loop,
-   whichever costs less);
+   whichever costs less). The FILTER's tests of one side's variables alone that the id kernels
+   evaluate (`STRSTARTS(STR(?w), "<http://www.opengis.net/def/crs/EPSG/0/25832>")`, which keeps
+   one of the CRSs a feature has its geometry in) drop that side's rows as it is read (#784), so
+   the literals they leave out are neither swept nor tested; the FILTER still tests them. Under
+   the union default graph a side reads every graph, each triple once (#784);
 2. the distinct geometry ids of each side are looked up in the store's parsed geometries, the
    constant tests left to the FILTER drop those that fail them, and the two sets are swept with
    the test's margin on the side with fewer geometries;
@@ -169,8 +173,13 @@ There is no pair cap: the table holds up to 128 M term ids (1 GB), beyond which 
 back to the `VALUES` path. Tables are registered on the thread that rewrites the query and taken
 by the snapshots of its evaluation; they are dropped when the query (or update) ends. The
 explain output shows the decision as `join ?a (n rows) x ?b (m rows) on term ids: ...`. With
-the sweep join turned off, or on Oxigraph's store, inside `GRAPH`, with a query dataset or a
-union default graph, joins go the `VALUES` way described above.
+the sweep join turned off, or on Oxigraph's store, inside `GRAPH` or with a query dataset,
+joins go the `VALUES` way described above. On a synthetic graph of 90 multipolygons of up to
+10,000 vertices (147,000 characters of WKT) and 11,000 lines, each in three CRSs, in 30 named graphs read as the union
+default graph (`cargo run --release -p tripletrail --example contains_join`, with
+`GRAPHS=30`), the `sfContains` join of the EPSG:25832 literals took 0.45 s on 4 cores, where it
+ran out of 16 GB of memory before #784 (5 s in the default graph, pairing all nine CRS
+combinations), and the same count as a box filter plus a test per pair in a `BIND` (26 s).
 
 Aggregates over a plain basic graph pattern (`SUM(geof:metricLength(?w))` over every linear
 element) are evaluated the same way: the pattern is joined on ids and the functions read each
@@ -561,8 +570,8 @@ The index is patched by writes and saved with the store's checkpoint (#491). Sti
 
 - Open the saved index on a store opened read-only too.
 
-- Joins on term ids on Oxigraph's store, inside `GRAPH` and with a union default graph; sides
-  that are not plain basic graph patterns (`OPTIONAL`, `FILTER` on a side).
+- Joins on term ids on Oxigraph's store and inside `GRAPH`; sides that are not plain basic
+  graph patterns (`OPTIONAL`, or a `FILTER` the id kernels do not evaluate).
 - Stream the result table instead of materialising it, for joins beyond 1 GB of ids.
 - Sweep join: an interval tree on the active sets (each opening box is tested against the
   whole active set of the other side, fine while boxes are short along the sweep axis), and an
