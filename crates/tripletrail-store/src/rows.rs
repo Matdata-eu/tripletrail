@@ -611,21 +611,20 @@ fn dense(span: u64, chunks: usize) -> bool {
 
 #[derive(Clone, Debug)]
 enum Chunk {
-    /// The low 16 bits of its ids, sorted. Past [`SMALL`] ids, also where each value of their
-    /// top 6 bits starts in them: a lookup then searches a sixty-fourth of the list, found
-    /// from the chunk itself. A short list is searched whole, so a lone id does not pay for
-    /// the 130 bytes of that index.
+    /// The low 16 bits of its ids, sorted, and where each value of their top 6 bits starts
+    /// in them: a lookup searches a sixty-fourth of the list, found from the chunk itself.
+    /// A lone id pays for that index too (130 bytes, in the chunk's entry): the index in the
+    /// list's own allocation, or a third kind of chunk for short lists searched whole, made
+    /// every lookup 0.5 to 1.5 ns (7 to 20 %) slower (enterprise #145).
     Array {
         lows: Vec<u16>,
-        starts: Option<Box<[u16; BUCKETS + 1]>>,
+        starts: [u16; BUCKETS + 1],
     },
     Bits(Box<[u64; 1024]>),
 }
 
 /// Ids a chunk holds as a list at most: 8 kB as a list, the size of a bitmap.
 const ARRAY_MAX: usize = 4096;
-/// Ids a list holds before it gets its index.
-const SMALL: usize = 64;
 /// A list's index: where each value of its ids' top bits starts.
 const BUCKET_SHIFT: u16 = 10;
 const BUCKETS: usize = 1 << (16 - BUCKET_SHIFT);
@@ -634,23 +633,19 @@ impl Chunk {
     fn empty() -> Self {
         Chunk::Array {
             lows: Vec::new(),
-            starts: None,
+            starts: [0; BUCKETS + 1],
         }
     }
 
     #[inline]
     fn contains(&self, low: u16) -> bool {
         match self {
-            Chunk::Array {
-                lows,
-                starts: Some(starts),
-            } => {
+            Chunk::Array { lows, starts } => {
                 let b = usize::from(low >> BUCKET_SHIFT);
                 lows[usize::from(starts[b])..usize::from(starts[b + 1])]
                     .binary_search(&low)
                     .is_ok()
             }
-            Chunk::Array { lows, starts: None } => lows.binary_search(&low).is_ok(),
             Chunk::Bits(b) => b[usize::from(low / 64)] >> (low % 64) & 1 == 1,
         }
     }
@@ -668,23 +663,8 @@ impl Chunk {
                         lows.reserve_exact((lows.len() / 4).max(4));
                     }
                     lows.insert(at, low);
-                    match starts {
-                        Some(starts) => {
-                            for s in &mut starts[usize::from(low >> BUCKET_SHIFT) + 1..] {
-                                *s += 1;
-                            }
-                        }
-                        None if lows.len() > SMALL => {
-                            let mut index = Box::new([0u16; BUCKETS + 1]);
-                            for &l in lows.iter() {
-                                index[usize::from(l >> BUCKET_SHIFT) + 1] += 1;
-                            }
-                            for b in 0..BUCKETS {
-                                index[b + 1] += index[b];
-                            }
-                            *starts = Some(index);
-                        }
-                        None => {}
+                    for s in &mut starts[usize::from(low >> BUCKET_SHIFT) + 1..] {
+                        *s += 1;
                     }
                     return true;
                 }
@@ -721,9 +701,7 @@ impl Chunk {
 
     fn heap_size(&self) -> usize {
         match self {
-            Chunk::Array { lows, starts } => {
-                lows.capacity() * 2 + starts.as_ref().map_or(0, |_| 2 * (BUCKETS + 1))
-            }
+            Chunk::Array { lows, .. } => lows.capacity() * 2,
             Chunk::Bits(_) => 8192,
         }
     }
@@ -733,12 +711,15 @@ impl IdSet {
     /// Where the chunk of `high` is in `chunks`.
     #[inline]
     fn position(&self, high: u64) -> Option<usize> {
+        if let Find::Dir { first, slots } = &self.find
+            && !slots.is_empty()
+        {
+            let at = *slots.get(usize::try_from(high.wrapping_sub(*first)).ok()?)?;
+            return (at != u32::MAX).then_some(at as usize);
+        }
         match &self.find {
-            Find::Dir { first, slots } => {
-                let at = *slots.get(usize::try_from(high.wrapping_sub(*first)).ok()?)?;
-                (at != u32::MAX).then_some(at as usize)
-            }
             Find::Map(map) => map.get(&high).map(|&at| at as usize),
+            Find::Dir { .. } => None,
         }
     }
 
@@ -1000,8 +981,7 @@ mod tests {
 
     /// A set of ids over many chunks is built in time linear in its chunks, in any order and
     /// whether its chunks are close together (a directory) or far apart (a map), finds every
-    /// id it holds and none other, and lists them in order (enterprise #145). A lone id costs
-    /// little.
+    /// id it holds and none other, and lists them in order (enterprise #145).
     #[test]
     fn a_set_over_many_chunks_builds_in_linear_time() {
         let mut r = 11u64;
@@ -1042,11 +1022,12 @@ mod tests {
             }
             assert!(sets[1] == sets[0] && sets[2] == sets[0]);
         }
+        // A lone id: the chunk's entry with its index (see `Chunk::Array`), room for 4 ids,
+        // and two slots; about 287 bytes before.
         let mut lone = IdSet::default();
         lone.insert(5 << 16 | 77);
         assert!(lone.contains(5 << 16 | 77) && !lone.contains(77));
-        // The chunk's entry (40 bytes), its list (4 ids of room) and two slots.
-        assert!(lone.heap_size() < 64, "{}", lone.heap_size());
+        assert!(lone.heap_size() < 192, "{}", lone.heap_size());
     }
 
     /// Hidden resources kept in chunks of ids (enterprise #138) answer as a hash set of the
