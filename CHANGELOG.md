@@ -9,6 +9,17 @@ versions may change the store format and the API; the release notes say how to u
 
 Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.x`.
 
+### Added
+
+- Automatic failover on Kubernetes (#780): `--failover kubernetes` keeps each dataset's lease in
+  a `coordination.k8s.io/v1` `Lease` (`NAME-DATASET` in the pod's namespace, the epoch in its
+  `leaseTransitions`, every change a compare-and-swap on its `resourceVersion`), and the leader
+  labels its pod `tripletrail.eu/leader-DATASET`. The Helm chart's `failover.enabled` runs three
+  members in a StatefulSet, with a Service per dataset that reaches its leader and the RBAC for
+  the `Lease`. Under `--failover`, `--follow` may list the member's own URL, which it skips, so
+  every member can be given the same list. See [the lease in
+  Kubernetes](docs/server.md#the-lease-in-kubernetes).
+
 ## 0.4.0 - not yet released (branch `release/0.4.x`)
 
 ### Performance
@@ -213,15 +224,6 @@ Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.
 - A newer TripleTrail upgrades a dataset of an older one as `serve` opens it, and `tripletrail store rollback` goes back (#517). When `store info` would list steps for a read-write dataset, the server keeps a restore point, runs the steps of `store upgrade`, then serves the dataset, with `upgrade:` lines on standard error; a crash or a kill meanwhile leaves a dataset that opens, and the next start finishes the upgrade. The restore point is the dataset's checkpoint and log of before the upgrade, hard-linked into `pre-upgrade-<version>/` in its directory, so it takes almost no disk until later checkpoints replace those files; `store upgrade` and the admin upgrade task keep one too, and `store info` shows it (`restorePoint` in JSON). `store rollback` makes it current again, so that the older release opens the dataset; it says how many logged transactions and checkpoints written since the upgrade that drops, and changes nothing without `--force` when that is any. `store upgrade --finish` removes the restore point; the next upgrade replaces it. `serve --upgrade refuse` (`TRIPLETRAIL_UPGRADE`) stops instead and changes nothing, and `--upgrade manual` serves such a dataset as it is, as before. Read-only datasets and the other commands open datasets as they are. The Upgrade forward workflow now also has the latest release open its own dataset after this build upgraded it and rolled it back. See [upgrading and rolling back](docs/guide/13-production.md#upgrading-and-rolling-back) and [upgrading TripleTrail](docs/server.md#upgrading-tripletrail).
 
 - The server compacts the dictionary of a read-write dataset on disk by itself (#760, part 2): at an idle moment it counts the terms no quad uses any more, and once a quarter of them are dead and they take 64 MB or more, it compacts the dataset online as `POST /$/compact/{ds}` does, one dataset at a time, and not when the disk lacks room. `--auto-compact false` turns it off; `--auto-compact-share`, `--auto-compact-bytes` and `--auto-compact-window` (for example `01:00-05:00`, in local time) change when it runs. `/$/stats/{name}` shows the last count (`deadTerms`) and the compactions, and `/$/metrics` has `tripletrail_compactions_total` and the rest. See [the server](docs/server.md#operations).
-
-- Automatic failover on Kubernetes (#780): `--failover kubernetes` keeps each dataset's lease in
-  a `coordination.k8s.io/v1` `Lease` (`NAME-DATASET` in the pod's namespace, the epoch in its
-  `leaseTransitions`, every change a compare-and-swap on its `resourceVersion`), and the leader
-  labels its pod `tripletrail.eu/leader-DATASET`. The Helm chart's `failover.enabled` runs three
-  members in a StatefulSet, with a Service per dataset that reaches its leader and the RBAC for
-  the `Lease`. Under `--failover`, `--follow` may list the member's own URL, which it skips, so
-  every member can be given the same list. See [the lease in
-  Kubernetes](docs/server.md#the-lease-in-kubernetes).
 
 ### Changed
 
