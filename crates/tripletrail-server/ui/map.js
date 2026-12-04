@@ -59,6 +59,36 @@ window.TripleTrailMap = (function () {
   /** Tile URL template `tiles` with filter query `q`: after its own query (its `?v=`, #869), if
    *  it has one. */
   const withQuery = (tiles, q) => (q ? tiles + (tiles.includes("?") ? "&" : "?") + q : tiles);
+  // The tile version the map's tiles are asked with (#869): their URLs name the data they show,
+  // so the browser and a CDN keep them; on a new one (a write, a restart) the map moves to it.
+  let tileVersion = null;
+  let versionCheck = null; // the timer that asks /{ds}/tiles/version while the page is visible
+  /** Tile URL `url` with the current tile version, when it names one. */
+  const withVersion = (url) => (tileVersion ? url.replace(/([?&]v=)[0-9a-f]+/, "$1" + tileVersion) : url);
+  /** Tile version `v`, seen in a style, a header or the version's answer: a new one moves the tiles. */
+  function takeVersion(v) {
+    if (!v || v === tileVersion) return;
+    const before = tileVersion;
+    tileVersion = v;
+    const source = before && map && map.getSource("tripletrail");
+    if (source && source.tiles) source.setTiles(source.tiles.map(withVersion));
+  }
+  /** Asks the dataset's tile version, every 30 s while the page is visible and when it shows again. */
+  function followVersion(ds) {
+    const check = () => {
+      if (document.visibilityState !== "visible" || shown !== ds || preview) return;
+      getJson(service(ds, "tiles/version")).then((out) => { if (shown === ds) takeVersion(out.tileVersion); }, () => {});
+    };
+    stopVersion();
+    versionCheck = { timer: setInterval(check, 30000), check };
+    document.addEventListener("visibilitychange", check);
+  }
+  function stopVersion() {
+    if (!versionCheck) return;
+    clearInterval(versionCheck.timer);
+    document.removeEventListener("visibilitychange", versionCheck.check);
+    versionCheck = null;
+  }
   /** A path under the dataset's tiles, or under the preview's. */
   const tilesPath = (rest) => (preview ? "tiles/preview/" + preview + "/" : "tiles/") + rest;
   const page = () => document.getElementById("page-map");
@@ -95,6 +125,8 @@ window.TripleTrailMap = (function () {
   const headers = () => ui.viewAs.headers();
   async function getJson(url) {
     const r = await fetch(url, { headers: { Accept: "application/json", ...headers() } });
+    // The map's style, facets and search say the tile version on the way (#869).
+    if (r.ok && map && !preview) takeVersion(r.headers.get("TripleTrail-Tile-Version"));
     if (!r.ok) {
       // The OGC API's errors are problems (RFC 9457, #659): their detail says what is wrong.
       const text = (await r.text()).trim();
@@ -165,6 +197,8 @@ window.TripleTrailMap = (function () {
     }
     if (shown !== name) return;
     const collections = (style.metadata && style.metadata["tripletrail:collections"]) || [];
+    tileVersion = (style.metadata && style.metadata["tripletrail:tileVersion"]) || null;
+    if (tileVersion) followVersion(name);
     drawn = collections;
     labelStrip = null;
     try {
@@ -185,7 +219,7 @@ window.TripleTrailMap = (function () {
     useBasemap(style, basemapNow);
     const tiles = style.sources.tripletrail.tiles[0];
     const q = filterQuery(state.chosen, state.colors, state.area);
-    if (q) style.sources.tripletrail.tiles = [withQuery(tiles, q)];
+    if (q) style.sources.tripletrail.tiles = [withQuery(withVersion(tiles), q)];
     for (const l of style.layers) {
       if (l.source === "tripletrail" && state.hidden.has(l["source-layer"])) l.layout = { ...(l.layout || {}), visibility: "none" };
     }
@@ -237,7 +271,7 @@ window.TripleTrailMap = (function () {
         }
       }
       const q = filterQuery(state.chosen, state.colors, state.area);
-      map.getSource("tripletrail").setTiles([withQuery(tiles, q)]);
+      map.getSource("tripletrail").setTiles([withQuery(withVersion(tiles), q)]);
       writeState(state);
       legend(layers, collections, name, tiles, state);
     };
@@ -684,7 +718,7 @@ window.TripleTrailMap = (function () {
     const refilter = () => {
       const q = filterQuery(chosen, colors, state.area);
       const source = map && map.getSource("tripletrail");
-      if (source) source.setTiles([withQuery(tiles, q)]);
+      if (source) source.setTiles([withQuery(withVersion(tiles), q)]);
       writeState(state);
       recount();
     };
@@ -1242,6 +1276,8 @@ window.TripleTrailMap = (function () {
   function leave() {
     // Removing the map removes its controls, the tools' key listener with them.
     if (map) { map.remove(); map = null; }
+    stopVersion();
+    tileVersion = null;
     tools = null;
     shown = null;
   }
