@@ -26,6 +26,9 @@ failover:
   # --failover-name; the release's full name when empty.
   name: ""
   syncReplicas: 1
+  # The type of the Service of each dataset's leader (`<release>-tripletrail-leader-<dataset>`):
+  # ClusterIP, so that an Ingress or a port-forward reaches it; a LoadBalancer is one per dataset.
+  leaderServiceType: ClusterIP
 
 # Datasets created under /data on first start (TRIPLETRAIL_DATASETS), served at /<name>/...
 datasets:

@@ -117,6 +117,7 @@ failover:
   members: 3        # pods of the StatefulSet
   syncReplicas: 1   # a write answers 200 once this many other members hold it
   name: ""          # --failover-name: the Leases are named NAME-DATASET (the release's full name)
+  leaderServiceType: ClusterIP   # of each dataset's leader Service
 ```
 
 It creates, instead of the Deployment and its PersistentVolumeClaim:
@@ -136,9 +137,9 @@ It creates, instead of the Deployment and its PersistentVolumeClaim:
   (the chart's other modes do not).
 
 It needs `adminToken` (the members read each other with it) and dataset names of lower-case
-letters, digits and `-`. `attach`, `aliases` and `readOnly` are not for a failover cluster.
-Losing write availability is the price of never losing an answered write: with three members
-and `syncReplicas: 1`, the cluster takes writes while two members reach each other.
+letters, digits and `-` (at most 56). `attach`, `aliases` and `readOnly` are not for a failover
+cluster. Losing write availability is the price of never losing an answered write: with three
+members and `syncReplicas: 1`, the cluster takes writes while two members reach each other.
 
 ## Other settings
 

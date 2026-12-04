@@ -81,8 +81,10 @@ jobs:
           grep -q '"t-tripletrail-2"' failover.yaml
           grep -q 'value: "rail=http://t-tripletrail-0.t-tripletrail-members.default.svc:7878/rail,http://t-tripletrail-1.t-tripletrail-members.default.svc:7878/rail,http://t-tripletrail-2.t-tripletrail-members.default.svc:7878/rail,roads=' failover.yaml
           grep -q 'automountServiceAccountToken: true' failover.yaml
+          ! grep -q 'type: LoadBalancer' failover.yaml
           for wrong in "--set adminToken.value=" "--set failover.members=1" "--set failover.syncReplicas=3" \
-              "--set datasets={Rail}" "--set attach[0]=a=/data/a"; do
+              "--set datasets={Rail}" "--set attach[0]=a=/data/a" \
+              "--set datasets={a-dataset-name-that-is-far-too-long-for-a-kubernetes-label-x}"; do
             # shellcheck disable=SC2086
             if helm template t deploy/helm/tripletrail --set updateToken.value=y --set adminToken.value=x \
                 --set failover.enabled=true $wrong > out.yaml 2> err.txt; then

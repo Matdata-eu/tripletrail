@@ -1762,8 +1762,8 @@ triples come with its transactions.
 
 With `--failover` (#779), the servers of a cluster elect the leader themselves and keep it in
 etcd, or in a Kubernetes `Lease` (#780): when the leader goes away, a replica takes over within
-a few seconds, and no write that was acknowledged is lost. Every member runs with the same options but its own `--node-url`;
-`--follow` lists the other members:
+a few seconds, and no write that was acknowledged is lost. Every member runs with the same
+options but its own `--node-url`; `--follow` lists the other members:
 
 ```sh
 tripletrail serve --location /data --dataset rail --node-url http://a:7878 \
@@ -1782,18 +1782,19 @@ tripletrail serve --location /data --node-url http://b:7878 \
 | `--node-url URL` | this server's own URL as the other members reach it (`http://a:7878`; `TRIPLETRAIL_NODE_URL`) |
 
 - **The members.** A member's list is its `--node-url` and its `--follow` URLs, which must be
-  the same on every member. `--follow` may list the member's own URL too (`{node-url}/NAME`):
-  a member skips it, so that every member can be given the same `--follow` (#780). `/$/replication/{name}` gives it under `failover` (`members`, and
-  `membersHash`). A member that finds a member with another list refuses to start, or, when it
-  finds it later, stops running for leader and says why in `failover.error`.
+  the same on every member. `--follow` may list the member's own URL too (`{node-url}/NAME`): a
+  member skips it, so that every member can be given the same `--follow` (#780).
+  `/$/replication/{name}` gives it under `failover` (`members`, and `membersHash`). A member
+  that finds a member with another list refuses to start, or, when it finds it later, stops
+  running for leader and says why in `failover.error`.
 - **Starting.** A member takes no writes to a `--follow` dataset (`503`) until it is in that
   dataset's cluster: a write taken with no lease would be one the other members do not know of.
 - **The first leader.** A new cluster starts with the dataset on one member: `--dataset rail`
   beside its `--follow rail=…` (only under `--failover`). The others copy it once that member
-  holds the lease. Every member may be started with `--dataset rail` (the pods of a
-  StatefulSet share one environment): one is elected, and the others, whose copies are new and
-  empty, follow it as an old leader does. A leader takes no writes (`503`, and `/$/role` answers `503 lease-expired`)
-  until it holds the lease, and its log and base answer `503` meanwhile.
+  holds the lease. Every member may be started with `--dataset rail` (the pods of a StatefulSet
+  share one environment): one is elected, and the others, whose copies are new and empty, follow
+  it as an old leader does. A leader takes no writes (`503`, and `/$/role` answers `503
+  lease-expired`) until it holds the lease, and its log and base answer `503` meanwhile.
 - **The lease.** The leader keeps a key in etcd, bound to an etcd lease of 6 s that it renews
   every 2 s, and takes writes only before its deadline (see the fencing above). The epoch is
   kept in etcd too, and never goes back. When the leader stops, it gives the lease up at once.
@@ -1860,14 +1861,15 @@ token read again for each call), directly and never through `--outbound-proxy`.
   since the member first saw it has run out. The members' wall clocks do not matter; a member
   that just started waits one time to live before it takes a lease someone holds. A leader that
   stops clears `holderIdentity`, and the lease is free at once.
-- While it holds the lease, the leader labels its own pod `tripletrail.eu/leader-DATASET: "true"`
-  (the pod named by `POD_NAME`, or its host name), and takes the label off once it no longer
-  does, also at start after a crash. A `Service` that selects the label reaches the leader. A
-  member cut off from the API server keeps a stale label until it reaches it again, but it takes
-  no writes past its lease's deadline: a write it gets answers `503`.
+- While it holds the lease, the leader labels its own pod `tripletrail.eu/leader-DATASET:
+  "true"` (the pod named by `POD_NAME`, or its host name), and takes the label off once it no
+  longer does, also at start after a crash. A `Service` that selects the label reaches the
+  leader. A member cut off from the API server keeps a stale label until it reaches it again,
+  but it takes no writes past its lease's deadline: a write it gets answers `503`.
 - The service account needs `create` on `leases`, `get` and `update` on its `Lease`s, and
-  `patch` on the members' pods. The [Helm chart](../deploy/helm/tripletrail/README.md#automatic-failover)
-  sets this up, with a StatefulSet of three members.
+  `patch` on the members' pods. The [Helm
+  chart](../deploy/helm/tripletrail/README.md#automatic-failover) sets this up, with a
+  StatefulSet of three members.
 - Outside a pod, `--failover kubernetes+http://127.0.0.1:8001/NAMESPACE` reaches the API through
   `kubectl proxy`, which adds the credentials (the tests use it, against a kind cluster).
 

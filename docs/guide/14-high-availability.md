@@ -143,8 +143,8 @@ it again does no harm (`DELETE`/`INSERT` of the same values, rather than adding 
 
 ## On Kubernetes
 
-On Kubernetes, the members keep the lease in a Kubernetes `Lease` instead of etcd
-(`--failover kubernetes`), and the [Helm chart](../../deploy/helm/tripletrail/README.md#automatic-failover)
+On Kubernetes, the members keep the lease in a Kubernetes `Lease` instead of etcd (`--failover
+kubernetes`), and the [Helm chart](../../deploy/helm/tripletrail/README.md#automatic-failover)
 sets the cluster up: three pods of a StatefulSet, a volume each, and the permissions they need.
 
 ```sh

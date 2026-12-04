@@ -90,7 +90,11 @@ instead of a pod in CrashLoopBackOff.
 {{/* The Service that reaches the leader of the dataset given as `name`. */}}
 {{- define "tripletrail.leaderService" -}}
 {{- $root := index . 0 }}{{- $dataset := index . 1 }}
-{{- printf "%s-leader-%s" (include "tripletrail.fullname" $root) $dataset | trunc 63 | trimSuffix "-" }}
+{{- $name := printf "%s-leader-%s" (include "tripletrail.fullname" $root) $dataset }}
+{{- if gt (len $name) 63 }}
+{{- fail (printf "failover.enabled: the Service of %s's leader would be named %s, longer than Kubernetes allows (63): shorten the release's name or the dataset's" $dataset $name) }}
+{{- end }}
+{{- $name }}
 {{- end }}
 
 {{/*
@@ -133,8 +137,8 @@ its own included (a member skips its own), as NAME=URL0,URL1,...,NAME2=URL0,...
 {{- fail "failover.syncReplicas: at least 1, and fewer than failover.members" -}}
 {{- end -}}
 {{- range .Values.datasets -}}
-{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .) -}}
-{{- fail (printf "failover.enabled: the dataset %q needs a name of lower-case letters, digits and '-' (Kubernetes names its Lease and Service after it)" .) -}}
+{{- if or (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .)) (gt (len .) 56) -}}
+{{- fail (printf "failover.enabled: the dataset %q needs a name of at most 56 lower-case letters, digits and '-' (Kubernetes names its Lease, Service and label after it)" .) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
