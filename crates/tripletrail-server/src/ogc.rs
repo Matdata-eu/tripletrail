@@ -1455,6 +1455,17 @@ fn rebuilding(entry: &Entry, reader: Reader) -> bool {
     lock(&entry.map.ogc.rebuilding).contains(&reader)
 }
 
+/// Marks the collections of `reader` as being made again, or no longer, for the tests: the
+/// kept ones then answer, as while a rebuild runs.
+#[cfg(test)]
+pub(crate) fn set_rebuilding(entry: &Entry, reader: Reader, on: bool) {
+    if on {
+        lock(&entry.map.ogc.rebuilding).insert(reader);
+    } else {
+        lock(&entry.map.ogc.rebuilding).remove(&reader);
+    }
+}
+
 /// Keeps `collections` made for `version`, unless newer ones (of a later store generation
 /// with the same shapes) are kept already.
 fn keep_collections(

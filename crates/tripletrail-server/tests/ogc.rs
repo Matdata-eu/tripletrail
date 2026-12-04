@@ -771,7 +771,8 @@ fn vector_tiles_from_the_shapes() {
     // Elsewhere, an empty tile.
     let (status, empty) = tile(&format!("{tiles}/all/10/0/0.mvt"));
     assert_eq!((status, empty.len()), (200, 0));
-    // A write shows in the next tile, cached or not.
+    // A write shows in the tiles, cached or not, once the map's facet index is brought up to
+    // date: until then a tile is drawn from the index before the write (#870).
     assert_eq!(
         tile(&format!("{tiles}/Station/0/0/0.mvt")).1,
         tile(&format!("{tiles}/Station/0/0/0.mvt")).1
@@ -784,10 +785,18 @@ fn vector_tiles_from_the_shapes() {
              ex:g2 geo:asWKT \"POINT(-70 -30)\"^^geo:wktLiteral }",
         )
         .unwrap();
-    assert!(holds(
-        &tile(&format!("{tiles}/Station/0/0/0.mvt")).1,
-        "http://example.com/s2"
-    ));
+    let mut shown = false;
+    for _ in 0..500 {
+        if holds(
+            &tile(&format!("{tiles}/Station/0/0/0.mvt")).1,
+            "http://example.com/s2",
+        ) {
+            shown = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(shown);
 
     assert_eq!(tile(&format!("{tiles}/Operator/0/0/0.mvt")).0, 404);
     assert_eq!(tile(&format!("{tiles}/all/1/2/0.mvt")).0, 404);
