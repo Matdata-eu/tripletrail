@@ -63,6 +63,11 @@ So that a code such as `272000-1` costs little, words are matched in this order:
 - Several searches of the same subject in one group (`?f tt:search "272000" . ?f tt:search
   "1*"`), none with a limit, are run rarest first, and each next one only among the subjects
   the ones before found, in whatever order they are written.
+- A search of a variable that a `VALUES` table of IRIs in the same group binds (`VALUES ?f {
+  ex:a ex:b } ?f tt:search "tr*"`) only looks at the texts of those resources.
+- When several short prefixes are all required (`+1* +2*`, or two joined searches), the one
+  held by fewer texts is looked up, as a whole word if it is still a common one, and the others
+  only checked among its matches as prefixes: which one that is depends on the data.
 
 ## `tt:search`
 

@@ -1342,6 +1342,33 @@ fn a_search_matching_more_texts_than_the_query_memory_holds_is_refused() {
             "{q}"
         );
     }
+    // And a search of resources a VALUES table names: only their texts are looked at, as a
+    // map's search tests each next word among the features the rarest found.
+    assert_eq!(
+        count(
+            &small,
+            r#"VALUES ?s { <http://example.com/r7> <http://example.com/r8> <http://example.com/nowhere> } ?s tt:search "com*""#
+        )
+        .unwrap(),
+        "\"2\"^^<http://www.w3.org/2001/XMLSchema#integer>"
+    );
+    assert_eq!(
+        count(
+            &small,
+            r#"VALUES ?s { <http://example.com/r7> } { ?s tt:search "common" } UNION { ?s tt:search "item*" }"#
+        )
+        .unwrap(),
+        "\"2\"^^<http://www.w3.org/2001/XMLSchema#integer>"
+    );
+    // Not through an OPTIONAL, whose rows without the search keep their other subjects.
+    assert!(
+        count(
+            &small,
+            r#"VALUES ?s { <http://example.com/r7> } OPTIONAL { ?s tt:search "common" }"#
+        )
+        .unwrap_err()
+        .contains(r#""common" matches"#)
+    );
     assert_eq!(
         count(&e, r#"?s tt:search "item1*" . ?s tt:search "common""#).unwrap(),
         "\"1111\"^^<http://www.w3.org/2001/XMLSchema#integer>"

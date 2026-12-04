@@ -568,7 +568,8 @@ impl TextIndex {
     ///   only scores (or, required, filters) the documents it found: the matches are never
     ///   more than the rarest required word's.
     /// - Without, each clause that may match is looked up, except a prefix shorter than
-    ///   [`MIN_PREFIX`] that many texts hold ([`TextIndex::narrowed`]) next to longer words, which only scores the documents they match
+    ///   [`MIN_PREFIX`] that many texts hold ([`TextIndex::narrowed`]) next to longer
+    ///   words, which only scores the documents they match
     ///   (`272000 1*` finds the texts with `272000` and ranks first those with a word starting
     ///   with `1`). A query of such prefixes alone matches them as whole words.
     /// - Excluded clauses take documents out of those found.
@@ -1643,11 +1644,43 @@ const MAX_QUERY_STRINGS: usize = 1000;
 struct Rewrite<'c, C> {
     ctx: &'c C,
     dataset: Option<&'c spargebra::algebra::QueryDataset>,
+    /// The subjects a `VALUES` table of resources joined with the pattern being rewritten
+    /// allows a variable (#934): a search of that variable runs among them only. Kept through
+    /// joins, unions and filters, where a row with another subject is dropped by the join
+    /// anyway; cleared in any other pattern.
+    known: std::cell::RefCell<Vec<(Variable, Arc<HashSet<TermId>>)>>,
 }
 
 impl<'c, C: SearchContext> Rewrite<'c, C> {
     fn new(ctx: &'c C, dataset: Option<&'c spargebra::algebra::QueryDataset>) -> Self {
-        Self { ctx, dataset }
+        Self {
+            ctx,
+            dataset,
+            known: std::cell::RefCell::default(),
+        }
+    }
+
+    /// The variable and the resources of a `VALUES` table of one variable whose every value is
+    /// an IRI: those the store does not know are left out, as no triple has them.
+    fn values_subjects(&self, p: &GraphPattern) -> Option<(Variable, Arc<HashSet<TermId>>)> {
+        let GraphPattern::Values {
+            variables,
+            bindings,
+        } = p
+        else {
+            return None;
+        };
+        let [variable] = variables.as_slice() else {
+            return None;
+        };
+        let mut subjects = HashSet::with_capacity(bindings.len());
+        for row in bindings {
+            let [Some(spargebra::term::GroundTerm::NamedNode(n))] = row.as_slice() else {
+                return None;
+            };
+            subjects.extend(self.ctx.term_id(n.as_ref().into()));
+        }
+        Some((variable.clone(), Arc::new(subjects)))
     }
 
     /// `outer` is what `p` is joined with (empty unless `p` has a call with a variable query
@@ -1663,6 +1696,17 @@ impl<'c, C: SearchContext> Rewrite<'c, C> {
             o
         };
         let r = |b: Box<GraphPattern>, o: &[GraphPattern]| self.pattern(*b, o).map(Box::new);
+        // Subjects a `VALUES` table allows stay known only through joins, unions and filters.
+        if !matches!(
+            p,
+            G::Bgp { .. } | G::Join { .. } | G::Union { .. } | G::Filter { .. }
+        ) && !self.known.borrow().is_empty()
+        {
+            let known = std::mem::take(&mut *self.known.borrow_mut());
+            let out = self.pattern(p, outer);
+            *self.known.borrow_mut() = known;
+            return out;
+        }
         Ok(match p {
             G::Bgp { patterns } if patterns.iter().any(|t| is_search(t) || is_option(t)) => {
                 self.bgp(patterns, outer)?
@@ -1694,10 +1738,25 @@ impl<'c, C: SearchContext> Rewrite<'c, C> {
             G::Join { left, right } => {
                 let lo = with(&right, &left);
                 let ro = with(&left, &right);
-                G::Join {
-                    left: r(left, &lo)?,
-                    right: r(right, &ro)?,
+                // A table of resources on one side: searches of its variable on the other run
+                // among them only (#934).
+                let allowed = self
+                    .values_subjects(&left)
+                    .or_else(|| self.values_subjects(&right));
+                let pushed = allowed.is_some();
+                if let Some(a) = allowed {
+                    self.known.borrow_mut().push(a);
                 }
+                let out = (|| -> Result<GraphPattern, Error> {
+                    Ok(G::Join {
+                        left: r(left, &lo)?,
+                        right: r(right, &ro)?,
+                    })
+                })();
+                if pushed {
+                    self.known.borrow_mut().pop();
+                }
+                out?
             }
             // The right side sees the left's rows, as Jena evaluates OPTIONAL and LATERAL.
             G::Lateral { left, right } => {
@@ -1915,10 +1974,15 @@ impl<'c, C: SearchContext> Rewrite<'c, C> {
         for call in calls {
             let table = match (&call.query_var, &call.subject) {
                 (None, TermPattern::Variable(v)) if joinable(&call) => {
+                    // The subjects found by the searches before, or else those a joined
+                    // `VALUES` table allows.
+                    let known = self.known.borrow();
+                    let allowed = known.iter().rev().find(|(var, _)| var == v);
                     let among = found
                         .as_ref()
                         .filter(|(var, _)| var == v)
-                        .map(|(_, subjects)| subjects);
+                        .map(|(_, subjects)| subjects)
+                        .or(allowed.map(|(_, subjects)| &**subjects));
                     let (table, subjects) = table_among(&call, &index, self.ctx, among)?;
                     found = Some((v.clone(), subjects));
                     table
