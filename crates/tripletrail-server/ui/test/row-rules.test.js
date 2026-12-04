@@ -37,6 +37,35 @@ test("the data says whether a value is an IRI or text", () => {
   assert.ok(t.includes("sh:in ( <urn:a> <urn:b> )"), t);
 });
 
+test("a code the data keeps as text stays text, a number stays a number (#901)", () => {
+  const XSD = "http://www.w3.org/2001/XMLSchema#";
+  const props = [
+    { path: EX + "line", kind: "literal", datatype: XSD + "string" },
+    { path: EX + "speed", kind: "literal", datatype: XSD + "integer" },
+    { path: EX + "mixed", kind: "literal" },
+    { path: EX + "owner", kind: "iri" },
+  ];
+  const kinds = (p) => rows.valueKind(props.find((x) => x.path === p[p.length - 1]));
+  assert.strictEqual(kinds([EX + "line"]), "string");
+  assert.strictEqual(kinds([EX + "speed"]), "literal");
+  assert.strictEqual(kinds([EX + "mixed"]), "literal");
+  assert.strictEqual(kinds([EX + "owner"]), "iri");
+  assert.strictEqual(kinds([EX + "unknown"]), undefined);
+  const t = rows.turtle({ kind: "visibleIf", id: EX + "S", target: EX + "Section",
+    conditions: [
+      { path: [EX + "line"], op: "equals", value: "25" },
+      { path: [EX + "line"], op: "in", value: "25, 36, true" },
+      { path: [EX + "speed"], op: "equals", value: "120" },
+    ] }, kinds);
+  assert.ok(t.includes('sh:path <http://example.org/line> ; sh:hasValue "25" ]'), t);
+  assert.ok(t.includes('sh:in ( "25" "36" "true" )'), t);
+  assert.ok(t.includes("sh:path <http://example.org/speed> ; sh:hasValue 120 ]"), t);
+  // As the server reads a saved shape back: "string" wins over the data's word.
+  const back = rows.turtle({ kind: "visibleIf", id: EX + "S", target: EX + "Section",
+    conditions: [{ path: [EX + "speed"], op: "equals", value: "25", valueKind: "string" }] }, kinds);
+  assert.ok(back.includes('sh:hasValue "25" ]'), back);
+});
+
 test("hidden properties, on a class or everywhere", () => {
   const t = rows.turtle({ kind: "hideProperties", id: EX + "NoPhones", target: "", properties: [EX + "phone", EX + "email"] });
   assert.ok(!t.includes("targetClass"), t);

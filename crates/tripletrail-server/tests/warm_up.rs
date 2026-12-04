@@ -87,10 +87,11 @@ fn the_map_is_made_before_its_first_request() {
     assert!(memory["stringRanks"].as_u64().unwrap() > 0, "{s}");
     let sum: u64 = memory.values().map(|v| v.as_u64().unwrap()).sum();
     assert_eq!(sum, s["memoryBytes"].as_u64().unwrap(), "{s}");
-    // A filtered request is counted.
+    // A box is counted from the facet index the warm-up made, and the collection's features
+    // and those without a geometry are the kept counts: no query either (#887).
     let hubs = get("facets/Station?bbox=0.5,0.5,1.5,1.5");
     assert_eq!(hubs["features"], 1, "{hubs}");
-    assert!(asked() > before);
+    assert_eq!(asked(), before);
     // A write makes the kept counts stale: the next request is answered them, marked so,
     // while the map is warmed again in the background (#438); then the new counts.
     store

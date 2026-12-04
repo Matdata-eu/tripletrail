@@ -415,6 +415,23 @@ curl -s -w ' %{http_code}\n' http://localhost:7878/rail/query --data-urlencode \
 did you mean tt:cosine? 400
 ```
 
+A function TripleTrail does not know in another namespace is an error for each row, as in
+Fuseki: the query answers `200`, the value stays unbound and a `FILTER` on it keeps no row.
+The server's log says so once for each query, with the nearest name it knows
+(`unknown function <…/geosparql/sfIntersect> evaluated as an error (its value unbound); did
+you mean <…/geosparql/sfIntersects>?`):
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:7878/rail/query --data-urlencode \
+  'query=PREFIX geof: <http://www.opengis.net/def/function/geosparql/> SELECT ?x WHERE { BIND(geof:sfIntersect("POINT(0 0)", "POINT(0 0)") AS ?x) }'
+```
+
+<!-- test: output -->
+```text
+200
+```
+
 On the tripletrail store this query reads a copy of the vectors kept in memory instead of
 computing every cosine, and its answer stays exact: among 100,000 vectors it takes tens of
 milliseconds, not seconds.

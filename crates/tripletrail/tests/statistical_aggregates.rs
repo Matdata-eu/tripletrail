@@ -132,12 +132,19 @@ fn a_regular_function_may_not_take_arguments_as_an_aggregate() {
         e.query("PREFIX tt: <http://w3id.org/tripletrail/fn#> SELECT (COUNT(?x, 1) AS ?n) WHERE { ?x ?p ?o }")
             .is_err()
     );
-    assert!(
-        e.query(
-            "PREFIX ex: <http://example.com/> SELECT (ex:nope(?x, 1) AS ?n) WHERE { ?x ?p ?o }"
-        )
-        .is_err()
-    );
+    // Nor an unknown one, which is no aggregate either: it is an error for each row, its value
+    // unbound, as in Jena (#897), and the rows are not grouped.
+    let rows = |q: &str| -> Vec<_> {
+        let QueryResults::Solutions(s) = e.query(q).unwrap() else {
+            panic!()
+        };
+        s.map(|r| r.unwrap()).collect()
+    };
+    let unknown =
+        rows("PREFIX ex: <http://example.com/> SELECT (ex:nope(?x, 1) AS ?n) WHERE { ?x ?p ?o }");
+    assert!(unknown.iter().all(|r| r.get("n").is_none()));
+    assert_eq!(unknown.len(), rows("SELECT ?x WHERE { ?x ?p ?o }").len());
+    assert!(unknown.len() > 1);
 }
 
 #[test]

@@ -9,6 +9,34 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- The map's facets under an `area` given as a geometry (WKT or an IRI) are counted in the
+  collection's facet index, from the features' boxes and geometries, with no query (#879), and
+  under any other filter (`q`, a facet's) the features without a geometry are read once for the
+  data version rather than for each request. RINF's eight countries (warmed map, 4 cores):
+  operational points in a polygon 4 ms instead of 3.4 s, running tracks within 2 km of a point
+  10 ms instead of 8.9 s, `q=brussel` on the running tracks 23 ms instead of 1.6 s, with the
+  same answers. See [vector tiles](docs/server.md#vector-tiles).
+
+
+- OGC API Features items with a CQL2 spatial filter on a literal geometry
+  (`S_INTERSECTS(geometry, BBOX(…))`, `S_WITHIN(geometry, POLYGON(…))`, …, but not
+  `S_DISJOINT`), or with `area=` WKT and a `rel` other than `disjoint` and `dwithin`, read
+  their candidates from the spatial index as `bbox` does and test the relation on those
+  (#881). On RINF's eight countries, running tracks in a box: CQL2 from 4 s to 0.03 s,
+  `area=…&rel=within` from 8.6 s to 0.06 s, as quick as `bbox`, with the same features. See
+  [OGC API – Features](docs/server.md).
+- A map tile drawn from the facet index no longer runs the exact intersection test for a
+  feature whose box lies inside the tile (#871): every such feature meets it. On RINF's eight
+  countries (4 cores, warmed, uncached), z5 to z7 tiles took 5 to 10 % less on average, with
+  the same bytes.
+
+- OGC API Features items pages without filters are as quick deep in a collection as at its
+  start (#882): from `offset=1000` on, a page is a slice of the collection's features in the
+  store's order, read once per data version and kept, rather than skipping to the offset.
+  `running-track` items at `offset=250000` on RINF's eight countries went from 1.7 s to
+  0.06 s, so following `next` links through a whole collection no longer takes quadratic
+  time. Collections of more than 1,000,000 features page as before. See
+  [OGC API – Features](docs/server.md).
 - Row rules (TripleTrail Enterprise) no longer slow down queries that do not touch what they
   hide (#889). A query under row rules is answered by the id executor, as one without them
   is; the counts of each predicate are the store's less the hidden quads, and those of each
@@ -67,6 +95,13 @@ versions may change the store format and the API; the release notes say how to u
   same pixels are found by their coordinates instead of their text. On RINF's eight countries
   (4 cores, warmed, uncached), the heaviest z5 and z6 tiles took 24 to 33 ms instead of 32 to
   46 ms, with the same bytes.
+
+- A map's tiles share their request's facet filters (#871): a tile request made the filters of
+  each layer again, about 0.4 ms of a light tile on RINF's 31 collections. They are now kept
+  for the next tiles of the same query (16 queries), unless they read the tile or the data
+  (`area`, `bbox`, `q`) or the caller is limited to some graphs or rows. On RINF's eight
+  countries (4 cores, warmed, uncached), the median tile took 0.2 to 0.6 ms less at most
+  zooms, with the same bytes.
 
 - SHACL validation on the tripletrail store reads the data by term ids (#711): focus nodes,
   paths, `sh:class`, `sh:hasValue`, `sh:in`, `sh:nodeKind`, counts, `sh:equals`,
@@ -195,6 +230,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Fixed
 
+- The row rule builder on the **Access** page writes a code the data keeps as text as text
+  (#901). "line is 25" became the number `25`, which never matches the text `"25"`, so the rule
+  hid every resource of its class. The builder now learns the datatype of each property's
+  values, and a shape with `sh:hasValue "25"` or `sh:in ( "25" "36" )` opens in it, so its
+  **Edit** is offered and saving it unchanged gives the same graph. See [access
+  control](docs/guide/12-access-control.md).
+
 - An idle server no longer runs out of memory while it warms up the map when many features share one large geometry, such as references located through the line they are on (#863). The facet index's build kept a copy of the geometry's WKT for each feature, and its size counted the geometry once per feature. It now keeps and counts each distinct geometry once. On the bench `large` dataset (10.5M triples, 368k line references on 176 lines) with default settings, the warm-up builds all 9 collections in 90 s and peaks at 1.8 GB, where it was killed past 13 GB. Without a dataset `maxMemory` or `--memory-limit`, the facet indexes now hold at most a quarter of the machine's memory or of the process's cgroup limit, the lower, so one collection can no longer take the server down: a larger one is read with queries, with the usual `needs more than` log line. See [vector tiles](docs/server.md#vector-tiles).
 - A follower that cannot read from its leader no longer logs the same error every second (#842). In a failover cluster it retries every second, so an outage of the leader flooded the log. Now a failure is logged when its error differs from the last one logged, or 30 s after that one, with the number of failures left out in between (`(29 more failures since the last one logged)`), and `reading again after N failures` is logged once when the follower reads again. The status (`/$/replication/{name}`) still shows every failure's error.
 - A replica of a `--failover` cluster (or any replica given several URLs in `--follow`) waits at most 1 s between tries to reach a leader, rather than up to 30 s (#782). After a kill -9 of the leader, a replica that had backed off to 8 s held the new leader's first writes up for as long, since a write waits for a replica to hold it.
@@ -238,6 +280,22 @@ versions may change the store format and the API; the release notes say how to u
 - The map beside the Map page's feature panel uses the base map the page has (grey, or none,
   which then fetches no OpenStreetMap tiles) and follows a change of it, and draws the feature in
   its layer's colour (#742).
+- The facets of a map box no longer count the whole collection's features and those without a
+  geometry after a start (#887): two queries over the collection, which the answer does not
+  show, and which a write had left out until the next start. On RINF's eight countries, the
+  facets of the running tracks in a box take about 20 ms instead of 1.5 s, with the same
+  answer. A box counted with queries (a collection without boxes in its facet index, or a box
+  with other filters over many features) runs the same queries as before. The `map ready` log
+  line names the collections whose facet index has no boxes (geometries not all in CRS84),
+  whose box filters and tiles take a query each.
+- A function TripleTrail does not know outside `tt:` and `st:`, such as `geof:sfIntersect` or a
+  misspelt full IRI, is an error for each row, as in Fuseki (#897): the query answers `200`
+  with the value unbound, and a `FILTER` on it keeps no row. It used to answer `500`, which
+  reads as a server fault. An update that calls one succeeds too, and writes no triple that
+  needs its value (a `DELETE` filtered by it deletes nothing). The log says so once for each
+  query or update, with the nearest name TripleTrail knows (`did you mean
+  <…/geosparql/sfIntersects>?`). `tt:` and `st:` keep #723's `400`. See [the function
+  matrix](docs/function-matrix.md#d-not-in-the-plan-added-since).
 
 ## 0.3.4 - 2026-12-03
 
