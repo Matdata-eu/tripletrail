@@ -4002,7 +4002,16 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
 - **Paging.** `limit` and `offset` page the items. A filtered page (`bbox`, properties,
   `datetime`, `area`, `filter`) is in the order of the features' IRIs, so paging with `offset`
   gives each matching feature once (#592). A page without filters keeps the store's order,
-  which is the same from page to page.
+  which is the same from page to page. From `offset=1000` on, a page without filters is a
+  slice of the collection's features in that order, read once per data version and kept
+  (#882): a page deep in the collection no longer skips the features before it one by one.
+  On RINF's eight countries, `running-track` items at `offset=250000` went from 1.7 s to
+  0.06 s (0.04 s at `offset=1000`), so following `next` links through a whole collection
+  takes time in proportion to its size. The first deep page of a version reads the whole
+  order (2 s for those 289,000 tracks). A collection of more than 1,000,000 features, or
+  orders of more than 2,000,000 features together, are not kept and page with `OFFSET` as
+  before; the kept orders count in the dataset's `mapCaches` and go first under memory
+  pressure, after the tiles and feature lists (`ogcItemOrders` in the log).
 - **`/{ds}/ogc/api`** is an OpenAPI 3.0 definition with a path per collection, and
   `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
   and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,

@@ -5223,3 +5223,60 @@ fn errors_are_problem_details_and_every_status_is_documented() {
     }
     assert!(walked > 4, "{walked}");
 }
+
+/// The ids of a collection's items, following `next` links from `url`.
+fn all_items(url: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut next = Some(url.to_owned());
+    while let Some(url) = next {
+        let (status, _, page) = get(&url);
+        assert_eq!(status, 200, "{url}: {page}");
+        for f in page["features"].as_array().unwrap() {
+            ids.push(f["id"].as_str().unwrap().to_owned());
+        }
+        next = href(&page["links"], "next");
+    }
+    ids
+}
+
+/// #882: pages deep in a collection come from its features' order, kept for the data version,
+/// rather than skipping to their offset; following `next` links gives every feature once, also
+/// after a write adds one.
+#[test]
+fn following_next_links_gives_every_feature_once() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..1234 {
+        ttl.push_str(&format!(
+            "ex:s{i} a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT({} {})\"^^geo:wktLiteral ] .\n",
+            i % 100,
+            i / 100
+        ));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine);
+    let items = format!("{base}/kg/ogc/collections/Station/items?f=json&limit=100");
+    let check = |n: usize| {
+        let ids = all_items(&items);
+        let unique: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!((ids.len(), unique.len()), (n, n));
+        // A deep page counts the features from the kept order.
+        let (_, _, page) = get(&format!("{items}&offset=1100"));
+        assert_eq!(page["numberMatched"], n, "{page}");
+        ids
+    };
+    let before = check(1234);
+    ureq::post(&format!("{base}/kg/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(
+            "PREFIX ex: <http://example.com/> PREFIX geo: <http://www.opengis.net/ont/geosparql#> \
+             INSERT DATA { ex:new a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(50 50)\"^^geo:wktLiteral ] }",
+        )
+        .unwrap();
+    let after = check(1235);
+    assert!(after.iter().any(|f| f == "http://example.com/new"));
+    assert!(before.iter().all(|f| after.contains(f)));
+}

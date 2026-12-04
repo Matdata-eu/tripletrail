@@ -9,6 +9,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- OGC API Features items pages without filters are as quick deep in a collection as at its
+  start (#882): from `offset=1000` on, a page is a slice of the collection's features in the
+  store's order, read once per data version and kept, rather than skipping to the offset.
+  `running-track` items at `offset=250000` on RINF's eight countries went from 1.7 s to
+  0.06 s, so following `next` links through a whole collection no longer takes quadratic
+  time. Collections of more than 1,000,000 features page as before. See
+  [OGC API – Features](docs/server.md).
 - An online compaction (`POST /$/compact/{ds}`, and the automatic one) sorts its quads within
   a quarter of the dataset's `maxMemory`, of `--memory-limit`, or of the machine's memory
   without either, and on disk past it (#888). It sorted every quad in memory when no
