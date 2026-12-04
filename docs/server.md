@@ -2441,15 +2441,17 @@ the API the access pages use:
 - Row rule shapes (enterprise#8, TripleTrail Enterprise): `GET /$/access/datasets/{name}/shapes`
   lists the node shapes of the dataset's policy files, each as Turtle with the policies whose
   rules use it (`usedBy`) and the row rule builder's fields for it (`form`, enterprise#119:
-  `{target, conditions, anyOf, properties}`, the conditions as `{path, op, value, valueKind}`
-  and `anyOf` as one list of conditions per `sh:or`; `null` for a shape the builder could not
+  `{target, conditions, anyOf, properties}`, the conditions as `{path, op, value, valueKind}`,
+  where `valueKind` is `iri`, `literal`, or `string` for text that reads as a number or
+  boolean, such as `"25"` (#901), and `anyOf` as one list of conditions per `sh:or`; `null` for a shape the builder could not
   write back as it is, such as one with a label, `sh:minCount 2` or a language-tagged value),
   the policy terms only TripleTrail enforces, not the sparql-guard proxy (`nativeTerms`,
   enterprise#120: `[{term, label, reason}]`, the write terms `sg:editableIf`, `sg:writeAllGraphs`
   and `sg:writeGraph`, kept in `crates/tripletrail-server/ui/native-terms.json`, which the Access
   page marks "TripleTrail only"), and the classes of the data with their instances (at most 200); with
-  `?class=IRI` also that class's properties, most used first, with a sample value and whether
-  values are IRIs or literals. `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
+  `?class=IRI` also that class's properties, most used first, with a sample value, whether
+  values are IRIs or literals (`kind`), and the datatype of the literals when they all have the
+  same one (`datatype`, #901). `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
   Turtle may use the file's prefixes and must describe only that shape and its blank nodes,
   and is written again from its triples (`sh:` and `sg:` prefixes are added when missing).
   `DELETE …/shapes?id=IRI` removes one; a shape a rule still uses cannot be removed (422,

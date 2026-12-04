@@ -815,7 +815,7 @@ fn shapes(
                  (IF(COUNT(DISTINCT ?dt) = 1, SAMPLE(?dt), \"\") AS ?datatype) WHERE {{ \
                  ?s a {class} ; ?p ?o \
                  BIND(IF(isIRI(?o), \"iri\", IF(isLiteral(?o), \"literal\", \"blank\")) AS ?k) \
-                 OPTIONAL {{ FILTER(isLiteral(?o)) BIND(DATATYPE(?o) AS ?dt) }} }} \
+                 BIND(DATATYPE(?o) AS ?dt) }} \
                  GROUP BY ?p ORDER BY DESC(?n) ?p LIMIT {CLASSES}"
             ),
             None,
