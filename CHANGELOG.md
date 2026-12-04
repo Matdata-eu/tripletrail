@@ -200,6 +200,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Fixed
 
+- The row rule builder on the **Access** page writes a code the data keeps as text as text
+  (#901). "line is 25" became the number `25`, which never matches the text `"25"`, so the rule
+  hid every resource of its class. The builder now learns the datatype of each property's
+  values, and a shape with `sh:hasValue "25"` or `sh:in ( "25" "36" )` opens in it, so its
+  **Edit** is offered and saving it unchanged gives the same graph. See [access
+  control](docs/guide/12-access-control.md).
+
 - An idle server no longer runs out of memory while it warms up the map when many features share one large geometry, such as references located through the line they are on (#863). The facet index's build kept a copy of the geometry's WKT for each feature, and its size counted the geometry once per feature. It now keeps and counts each distinct geometry once. On the bench `large` dataset (10.5M triples, 368k line references on 176 lines) with default settings, the warm-up builds all 9 collections in 90 s and peaks at 1.8 GB, where it was killed past 13 GB. Without a dataset `maxMemory` or `--memory-limit`, the facet indexes now hold at most a quarter of the machine's memory or of the process's cgroup limit, the lower, so one collection can no longer take the server down: a larger one is read with queries, with the usual `needs more than` log line. See [vector tiles](docs/server.md#vector-tiles).
 - A follower that cannot read from its leader no longer logs the same error every second (#842). In a failover cluster it retries every second, so an outage of the leader flooded the log. Now a failure is logged when its error differs from the last one logged, or 30 s after that one, with the number of failures left out in between (`(29 more failures since the last one logged)`), and `reading again after N failures` is logged once when the follower reads again. The status (`/$/replication/{name}`) still shows every failure's error.
 - A replica of a `--failover` cluster (or any replica given several URLs in `--follow`) waits at most 1 s between tries to reach a leader, rather than up to 30 s (#782). After a kill -9 of the leader, a replica that had backed off to 8 s held the new leader's first writes up for as long, since a write waits for a replica to hold it.
