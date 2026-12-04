@@ -117,8 +117,8 @@ made again once, after its last batch. The map tiles away from what a write chan
 for the new data as soon as the server knows what changed, at the start of that work, so
 panning elsewhere stays quick; the log line says how many (`keeping N map tiles away from
 what the writes changed`). Until then a tile is drawn from what the server kept of the data
-before the write, so the write itself shows in the tiles a few seconds late while the map stays
-quick. A visitor who comes before that gets the counts from
+before the write, so a small write shows in the tiles a few seconds late (a large one or a
+schema change, once the map is made again) while the map stays quick. A visitor who comes before that gets the counts from
 before the write at once, marked `"stale": true`, the unfiltered ones and those of a box
 alike, and the server starts making the map again right away; the panel then shows the new
 counts on its next request. Under other filters, the features they keep are found on the new
@@ -796,7 +796,10 @@ They combine with each other and with facet filters, and a tile asked with them
 (`/ds/tiles/all/8/131/86.mvt?q=brussels`) draws only those features. A tile with `q` alone,
 or with facet filters too, runs one search for the words and draws the features it finds
 from the collection's facet index, as a tile without a filter is drawn: a zoomed-out tile
-then reads the matches, not every feature of the collection.
+then reads the matches, not every feature of the collection. A tile with `graph` or `bbox`
+(with or without `q` and facet filters) runs no query at all once the map is warmed: the
+facet index also holds the named graphs of each feature and tests the box itself. A tile
+with `area` or `datetime` is still read with a query.
 
 A map request (a tile, facets, `/tiles/features`) or an OGC API request reads a whole
 collection when no facet index answers it, for example while the warm-up still makes the

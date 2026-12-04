@@ -32,12 +32,19 @@ const SCHEMA: [&str; 8] = [
     "http://www.w3.org/2002/07/owl#sameAs",
 ];
 
+/// The key of the column of the named graphs each feature has a triple in, as its subject
+/// (#868): a `graph=` filter tests it as a facet. No facet has it (a key has no NUL).
+pub(crate) const GRAPHS: &str = "\0graph";
+/// The pattern that binds `?v` to the named graphs of `?f`, as `graph=` reads them.
+const GRAPHS_BIND: &str = " GRAPH ?v { ?f ?graphP ?graphO }";
+
 /// A collection's facet values by feature.
 pub(crate) struct Index {
     /// The features of the class, by IRI, and their IRIs by position.
     features: HashMap<Arc<str>, u32>,
     pub(crate) names: Vec<Arc<str>>,
-    /// The facets whose values were all read, by key.
+    /// The facets whose values were all read, by key, and [`GRAPHS`] when the named graphs of
+    /// the features were read (an index of every graph only).
     columns: HashMap<String, Column>,
     /// The box (CRS84) around each feature's geometries, by position, when all of them are in
     /// CRS84 (or EPSG:4326) and were read.
@@ -98,6 +105,28 @@ fn meet(r: &Rect<f64>, w: &Rect<f64>) -> bool {
         && w.min().x <= r.max().x
         && r.min().y <= w.max().y
         && w.min().y <= r.max().y
+}
+
+/// An area (CRS84) that features are tested against, with the boxes of its parts.
+pub(crate) struct Window {
+    area: Arc<Geom>,
+    rects: Vec<Rect<f64>>,
+}
+
+impl Window {
+    /// The window of `wkt` (CRS84 WKT), None when it does not parse.
+    pub(crate) fn of(wkt: &str) -> Option<Self> {
+        let area = parse_wkt_literal_uncached(
+            &Literal::new_typed_literal(wkt, NamedNode::new_unchecked(WKT)).into(),
+        )?;
+        let rects: Vec<Rect<f64>> = match &area.geometry {
+            geo::Geometry::MultiPolygon(m) => {
+                m.0.iter().filter_map(|p| p.bounding_rect()).collect()
+            }
+            g => g.bounding_rect().into_iter().collect(),
+        };
+        Some(Self { area, rects })
+    }
 }
 
 /// One facet's values: those of feature `i` are `values[ids[offsets[i]..offsets[i + 1]]]`,
@@ -241,20 +270,28 @@ impl Index {
     /// geometry in another space.
     pub(crate) fn in_window(&self, window: &str) -> Option<Vec<u32>> {
         let boxes = self.boxes.as_ref()?;
-        let area = parse_wkt_literal_uncached(
-            &Literal::new_typed_literal(window, NamedNode::new_unchecked(WKT)).into(),
-        )?;
-        let rects: Vec<Rect<f64>> = match &area.geometry {
-            geo::Geometry::MultiPolygon(m) => {
-                m.0.iter().filter_map(|p| p.bounding_rect()).collect()
+        let window = Window::of(window)?;
+        let mut kept = Vec::new();
+        for i in 0..boxes.len() as u32 {
+            if self.meets(i, &window)? {
+                kept.push(i);
             }
-            g => g.bounding_rect().into_iter().collect(),
-        };
-        let meets = |r: &Rect<f64>, w: &Rect<f64>| {
-            r.min().x <= w.max().x
-                && w.min().x <= r.max().x
-                && r.min().y <= w.max().y
-                && w.min().y <= r.max().y
+        }
+        Some(kept)
+    }
+
+    /// Whether the feature at `position` has a geometry that meets `window`, as
+    /// [`Index::in_window`] keeps it (#868); None without boxes, or when the test cannot be
+    /// made.
+    pub(crate) fn meets(&self, position: u32, window: &Window) -> Option<bool> {
+        let Some(r) = self
+            .boxes
+            .as_ref()?
+            .get(position as usize)
+            .copied()
+            .flatten()
+        else {
+            return Some(false);
         };
         let inside = |r: &Rect<f64>, w: &Rect<f64>| {
             w.min().x <= r.min().x
@@ -262,33 +299,26 @@ impl Index {
                 && w.min().y <= r.min().y
                 && r.max().y <= w.max().y
         };
+        if window.rects.iter().any(|w| inside(&r, w)) {
+            return Some(true);
+        }
+        if !window.rects.iter().any(|w| meet(&r, w)) {
+            return Some(false);
+        }
+        // On the edge: never a feature of one point, whose box is the point.
+        let Some(shapes) = self.shapes.get(&position) else {
+            return Some(false);
+        };
         let test = tripletrail::geo::geom_predicate(SF_INTERSECTS)?;
-        let mut kept = Vec::new();
-        for (i, r) in boxes.iter().enumerate() {
-            let Some(r) = r else {
-                continue;
-            };
-            if rects.iter().any(|w| inside(r, w)) {
-                kept.push(i as u32);
-            } else if rects.iter().any(|w| meets(r, w)) {
-                // On the edge: never a feature of one point, whose box is the point.
-                let Some(shapes) = self.shapes.get(&(i as u32)) else {
-                    continue;
-                };
-                let mut met = false;
-                for g in shapes {
-                    match test(g, &area, &[]) {
-                        Some(v) if v > 0.5 => met = true,
-                        Some(_) => {}
-                        None => return None,
-                    }
-                }
-                if met {
-                    kept.push(i as u32);
-                }
+        let mut met = false;
+        for g in shapes {
+            match test(g, &window.area, &[]) {
+                Some(v) if v > 0.5 => met = true,
+                Some(_) => {}
+                None => return None,
             }
         }
-        Some(kept)
+        Some(met)
     }
 
     /// The grid of the boxes (#557), made on the first call: empty without boxes.
@@ -691,14 +721,22 @@ pub(crate) fn make(
         let Some(t) = timeout() else {
             break;
         };
-        match read(entry, &members, "", facet, t, view, &mut features) {
+        match read(
+            entry,
+            &members,
+            "",
+            &facet.bind("?f", "?v"),
+            t,
+            view,
+            &mut features,
+        ) {
             Ok(read) => pairs_of.push((facet.key.clone(), read)),
             Err(e) if features.over => return Err(did_not_fit(entry, view, collection, e)),
             Err(e) if e.1 == crate::TIMED_OUT || facet.select.is_some() => continue,
             Err(e) => return Err(e),
         }
     }
-    let read = match timeout() {
+    let boxes_read = match timeout() {
         Some(t) => read_boxes(
             entry,
             &members,
@@ -717,9 +755,22 @@ pub(crate) fn make(
         })?,
         None => None,
     };
-    let boxes_cut = read.is_none();
+    let boxes_cut = boxes_read.is_none();
+    // The named graphs of each feature, which a tile with `graph=` tests (#868), after the
+    // boxes the tiles need first: for a caller who reads every graph only, as a caller who
+    // reads some keeps the query.
+    if view.fingerprint().is_none()
+        && let Some(t) = timeout()
+    {
+        match read(entry, &members, "", GRAPHS_BIND, t, view, &mut features) {
+            Ok(read) => pairs_of.push((GRAPHS.to_owned(), read)),
+            Err(e) if features.over => return Err(did_not_fit(entry, view, collection, e)),
+            Err(e) if e.1 == crate::TIMED_OUT => {}
+            Err(e) => return Err(e),
+        }
+    }
     let (boxes, shapes, drawn, ties) =
-        read.unwrap_or_else(|| (None, HashMap::new(), Vec::new(), HashMap::new()));
+        boxes_read.unwrap_or_else(|| (None, HashMap::new(), Vec::new(), HashMap::new()));
     let n = features.names.len();
     let columns = pairs_of
         .into_iter()
@@ -847,14 +898,16 @@ pub(crate) fn update(
             }
         }
     };
-    let (mut partial, mut whole): (Vec<&Facet>, Vec<&Facet>) = (Vec::new(), Vec::new());
+    // Those read again for the changed features by key, with the pattern that binds `?v`.
+    let mut partial: Vec<(String, String)> = Vec::new();
+    let mut whole: Vec<&Facet> = Vec::new();
     for facet in collection.facets.iter().filter(|f| !f.text) {
         if !before.columns.contains_key(&facet.key) {
             continue;
         }
         let pattern = facet.bind("?f", "?v");
         if untouched(&pattern) {
-            partial.push(facet);
+            partial.push((facet.key.clone(), pattern));
             continue;
         }
         let Some(reaches) = crate::facet_reach::reaches(&pattern, "?f") else {
@@ -862,7 +915,12 @@ pub(crate) fn update(
             continue;
         };
         follow(reaches);
-        partial.push(facet);
+        partial.push((facet.key.clone(), pattern));
+    }
+    // The named graphs of a feature change only with a quad of its own, whose subject it is
+    // (#868): among the touched.
+    if before.columns.contains_key(GRAPHS) {
+        partial.push((GRAPHS.to_owned(), GRAPHS_BIND.to_owned()));
     }
     let mut prefixes: Vec<String> = Vec::new();
     // The geometry's ways as the shapes give them, not narrowed to the instances that the
@@ -985,11 +1043,11 @@ pub(crate) fn update(
     let mut boxes_usable = true;
     for chunk in affected.chunks(NAMED_CHUNK) {
         let only = format!("VALUES ?f {{ {} }} ", names(chunk));
-        for (facet, into) in partial.iter().zip(read_of.iter_mut()) {
+        for ((_, bind), into) in partial.iter().zip(read_of.iter_mut()) {
             let Some(t) = timeout() else {
                 return Ok(None);
             };
-            match read(entry, &members, &only, facet, t, view, &mut features) {
+            match read(entry, &members, &only, bind, t, view, &mut features) {
                 Ok((pairs, values, numeric)) => {
                     // Numbered in this chunk's own values: renumbered into the facet's.
                     let base = into.1.len() as u32;
@@ -1034,7 +1092,15 @@ pub(crate) fn update(
         let Some(t) = timeout() else {
             return Ok(None);
         };
-        match read(entry, &members, "", facet, t, view, &mut features) {
+        match read(
+            entry,
+            &members,
+            "",
+            &facet.bind("?f", "?v"),
+            t,
+            view,
+            &mut features,
+        ) {
             Ok(read) => whole_read.push((facet.key.clone(), read)),
             Err(e) if features.over => return Err(e),
             Err(e) if e.1 == crate::TIMED_OUT || facet.select.is_some() => continue,
@@ -1058,8 +1124,8 @@ pub(crate) fn update(
         .filter_map(|iri| features.ids.get(iri.as_str()).copied())
         .collect();
     let mut columns: HashMap<String, Column> = HashMap::new();
-    for (facet, (new_pairs, new_values, _)) in partial.iter().zip(read_of) {
-        let old = &before.columns[&facet.key];
+    for ((key, _), (new_pairs, new_values, _)) in partial.iter().zip(read_of) {
+        let old = &before.columns[key];
         // The values kept, then the new ones, each once; those no feature has now left out.
         let mut values: Vec<Option<Term>> = Vec::new();
         let mut id_of: HashMap<Option<Term>, u32> = HashMap::new();
@@ -1089,7 +1155,7 @@ pub(crate) fn update(
             Some(Term::Literal(l)) => is_numeric(l.datatype().as_str()),
             _ => true,
         });
-        columns.insert(facet.key.clone(), Column::of(pairs, values, numeric, n));
+        columns.insert(key.clone(), Column::of(pairs, values, numeric, n));
     }
     for (key, (pairs, values, numeric)) in whole_read {
         columns.insert(key, Column::of(pairs, values, numeric, n));
@@ -1535,19 +1601,18 @@ fn literal_text(t: &Term) -> &str {
 /// One facet's (feature, value) pairs, its values, and whether its literals are all numbers.
 type Read = (Vec<(u32, u32)>, Vec<Option<Term>>, bool);
 
+/// Reads the (feature, value) pairs of the pattern `bind`, which binds `?v` for `?f`: a
+/// facet's, or [`GRAPHS_BIND`].
 fn read(
     entry: &Entry,
     members: &str,
     only: &str,
-    facet: &Facet,
+    bind: &str,
     timeout: Duration,
     view: &View,
     features: &mut Features,
 ) -> Result<Read, HttpError> {
-    let query = format!(
-        "SELECT DISTINCT ?f ?v WHERE {{ {only}{members}{} }}",
-        facet.bind("?f", "?v")
-    );
+    let query = format!("SELECT DISTINCT ?f ?v WHERE {{ {only}{members}{bind} }}");
     let mut pairs = Vec::new();
     let mut values: Vec<Option<Term>> = Vec::new();
     let mut ids: HashMap<Option<Term>, u32> = HashMap::new();
