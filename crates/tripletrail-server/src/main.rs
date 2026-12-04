@@ -1375,17 +1375,19 @@ struct ServeQueryArgs {
     #[cfg(feature = "replication")]
     #[arg(long, env = "TRIPLETRAIL_FOLLOW_WAIT", default_value_t = 10.0)]
     follow_wait: f64,
-    /// Automatic failover (#779): etcd's client URL (http://etcd:2379; comma-separated for
-    /// several), where the members of a cluster keep the lease of each --follow dataset. Every
-    /// member runs with the same --follow URLs (the other members) and its own --node-url;
+    /// Automatic failover (#779): where the members of a cluster keep the lease of each
+    /// --follow dataset: etcd's client URL (http://etcd:2379; comma-separated for several), or
+    /// `kubernetes` for a Lease in the pod's namespace (#780; kubernetes+http://HOST:PORT/NS
+    /// through kubectl proxy). Every member runs with the same --follow URLs (the members; its
+    /// own is skipped) and its own --node-url;
     /// when the leader goes away, the most advanced member that reaches enough others takes
     /// the lease and becomes the leader. Needs --sync-replicas 1 or more: a write no replica
     /// holds within --sync-timeout answers 503.
     #[cfg(feature = "replication")]
     #[arg(long, env = "TRIPLETRAIL_FAILOVER", value_delimiter = ',')]
     failover: Vec<String>,
-    /// The cluster's name in etcd, for --failover: its keys are under
-    /// /tripletrail/failover/NAME/.
+    /// The cluster's name, for --failover: its keys in etcd are under
+    /// /tripletrail/failover/NAME/, its Kubernetes Leases are named NAME-DATASET.
     #[cfg(feature = "replication")]
     #[arg(long, env = "TRIPLETRAIL_FAILOVER_NAME", default_value = "tripletrail")]
     failover_name: String,
@@ -2965,7 +2967,7 @@ fn serve(args: ServeArgs) -> Result<()> {
     #[cfg(not(feature = "replication"))]
     let (sync_replicas, sync_timeout) = (0, Duration::from_secs(10));
     #[cfg(feature = "replication")]
-    let follows = {
+    let mut follows = {
         let wait = Duration::try_from_secs_f64(follow_wait)
             .map_err(|_| "--follow-wait takes a positive number of seconds")?;
         // `NAME=URL` starts a dataset; a bare URL after it (`kg=URL1,URL2`), or the same
@@ -3058,21 +3060,48 @@ fn serve(args: ServeArgs) -> Result<()> {
         if sync_replicas == 0 {
             return Err("--failover needs --sync-replicas 1 or more: a write no replica holds would be lost with the leader".into());
         }
+        // Every member may be given the same --follow list, its own URL in it (the pods of a
+        // StatefulSet share one environment, #780): a member does not follow itself.
+        for f in &mut follows {
+            let own = format!("{}/{}", node_url.trim_end_matches('/'), f.name);
+            f.urls.retain(|u| *u != own);
+            if f.urls.is_empty() {
+                return Err(format!(
+                    "--follow {}: give the other members' URLs, not only this one's ({own})",
+                    f.name
+                )
+                .into());
+            }
+        }
         let timing = tripletrail_server::failover::Timing::default();
+        use tripletrail_server::failover::kubernetes;
+        let kubernetes = failover.iter().any(|f| kubernetes::is_kubernetes(f));
+        if kubernetes && failover.len() > 1 {
+            return Err("--failover kubernetes takes no other URL".into());
+        }
         let (endpoints, name, node) = (failover.clone(), failover_name.clone(), node_url.clone());
         Some(tripletrail_server::failover::Cluster {
             backend: std::sync::Arc::new(move |dataset: &str| {
-                let lease = tripletrail_server::failover::etcd::EtcdLease::new(
-                    &endpoints,
-                    &name,
-                    dataset,
-                    &format!("{}/{dataset}", node.trim_end_matches('/')),
-                    timing.renew_every / 2,
-                )?;
-                Ok(std::sync::Arc::new(lease)
-                    as std::sync::Arc<
-                        dyn tripletrail_server::failover::LeaseBackend,
-                    >)
+                let node = format!("{}/{dataset}", node.trim_end_matches('/'));
+                let lease: std::sync::Arc<dyn tripletrail_server::failover::LeaseBackend> =
+                    if kubernetes {
+                        std::sync::Arc::new(kubernetes::KubernetesLease::new(
+                            &endpoints[0],
+                            &name,
+                            dataset,
+                            &node,
+                            timing.renew_every / 2,
+                        )?)
+                    } else {
+                        std::sync::Arc::new(tripletrail_server::failover::etcd::EtcdLease::new(
+                            &endpoints,
+                            &name,
+                            dataset,
+                            &node,
+                            timing.renew_every / 2,
+                        )?)
+                    };
+                Ok(lease)
             }),
             node_url,
             timing,

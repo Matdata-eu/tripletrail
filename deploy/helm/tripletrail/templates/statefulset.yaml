@@ -1,0 +1,194 @@
+{{- if .Values.failover.enabled }}
+{{- include "tripletrail.checkFailover" . }}
+{{- include "tripletrail.checkOpen" . }}
+# Automatic failover (#780): the members of the cluster. Each keeps its own copy of the datasets
+# on its own volume; the leader of each dataset is elected through a Kubernetes Lease, labels
+# its pod tripletrail.eu/leader-DATASET=true, and the Service FULLNAME-leader-DATASET sends to
+# it.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "tripletrail.fullname" . }}
+  labels:
+    {{- include "tripletrail.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.failover.members }}
+  serviceName: {{ include "tripletrail.membersService" . }}
+  # All members start at once: a member is elected only when it reaches enough of the others.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "tripletrail.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tripletrail.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ printf "%s%s" (toJson .Values.authConfig) (toJson .Values.limits) | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "tripletrail.serviceAccountName" . }}
+      # The members keep their Lease and label their pod through the API server.
+      automountServiceAccountToken: true
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      containers:
+        - name: tripletrail
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [serve]
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: TRIPLETRAIL_BIND
+              value: "0.0.0.0:{{ .Values.service.port }}"
+            - name: TRIPLETRAIL_LOCATION
+              value: /data
+            - name: TRIPLETRAIL_BACKUP_DIR
+              value: {{ .Values.backupDir | quote }}
+            - name: TRIPLETRAIL_SHUTDOWN_GRACE
+              value: {{ .Values.shutdownGrace | quote }}
+            - name: TRIPLETRAIL_LOG_REQUESTS
+              value: {{ .Values.logRequests | quote }}
+            # Every member starts with the datasets: one is elected, and the others drop their
+            # empty copies and follow it.
+            - name: TRIPLETRAIL_DATASETS
+              value: {{ join "," .Values.datasets | quote }}
+            - name: TRIPLETRAIL_FAILOVER
+              value: kubernetes
+            - name: TRIPLETRAIL_FAILOVER_NAME
+              value: {{ include "tripletrail.failoverName" . | quote }}
+            - name: TRIPLETRAIL_SYNC_REPLICAS
+              value: {{ .Values.failover.syncReplicas | quote }}
+            - name: TRIPLETRAIL_NODE_URL
+              value: "http://$(POD_NAME).{{ include "tripletrail.membersService" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}"
+            - name: TRIPLETRAIL_FOLLOW
+              value: {{ include "tripletrail.failoverFollow" . | quote }}
+            {{- if .Values.open }}
+            - name: TRIPLETRAIL_OPEN
+              value: "true"
+            {{- end }}
+            {{- include "tripletrail.tokenEnv" (list .Values.adminToken "TRIPLETRAIL_ADMIN_TOKEN" .) | nindent 12 }}
+            {{- include "tripletrail.tokenEnv" (list .Values.adminToken "TRIPLETRAIL_FOLLOW_TOKEN" .) | nindent 12 }}
+            {{- include "tripletrail.tokenEnv" (list .Values.updateToken "TRIPLETRAIL_UPDATE_TOKEN" .) | nindent 12 }}
+            {{- if .Values.authConfig.enabled }}
+            - name: TRIPLETRAIL_AUTH_CONFIG
+              value: /etc/tripletrail/auth/{{ .Values.authConfig.key }}
+            {{- end }}
+            {{- if .Values.limits.enabled }}
+            - name: TRIPLETRAIL_LIMITS
+              value: /etc/tripletrail/limits/limits.json
+            {{- end }}
+            {{- range $name, $value := .Values.env }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+          startupProbe:
+            httpGet: { path: /$/ping, port: http }
+            {{- toYaml .Values.probes.startup | nindent 12 }}
+          readinessProbe:
+            httpGet: { path: /$/ready, port: http }
+            {{- toYaml .Values.probes.readiness | nindent 12 }}
+          livenessProbe:
+            httpGet: { path: /$/ping, port: http }
+            {{- toYaml .Values.probes.liveness | nindent 12 }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.authConfig.enabled }}
+            - name: auth
+              mountPath: /etc/tripletrail/auth
+              readOnly: true
+            {{- end }}
+            {{- if .Values.limits.enabled }}
+            - name: limits
+              mountPath: /etc/tripletrail/limits
+              readOnly: true
+            {{- end }}
+      volumes:
+        {{- if not .Values.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.authConfig.enabled }}
+        - name: auth
+          secret:
+            secretName: {{ .Values.authConfig.existingSecret | default (printf "%s-auth" (include "tripletrail.fullname" .)) }}
+        {{- end }}
+        {{- if .Values.limits.enabled }}
+        - name: limits
+          configMap:
+            name: {{ include "tripletrail.fullname" . }}-limits
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        {{- if .Values.affinity }}
+        {{- toYaml .Values.affinity | nindent 8 }}
+        {{- else }}
+        # The members on different nodes where the cluster has enough: a node that goes away
+        # then takes one member, not the leader and its replica together.
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "tripletrail.selectorLabels" . | nindent 20 }}
+        {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- if .Values.persistence.enabled }}
+  # A volume per member (persistence.existingClaim is not used: each member needs its own).
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        {{- with .Values.persistence.annotations }}
+        annotations:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+      spec:
+        accessModes:
+          {{- toYaml .Values.persistence.accessModes | nindent 10 }}
+        {{- with .Values.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.persistence.size | quote }}
+  {{- end }}
+{{- end }}
