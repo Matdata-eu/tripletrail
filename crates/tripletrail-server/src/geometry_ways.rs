@@ -185,7 +185,10 @@ impl Ways {
                     earlier.bind("?f", &format!("?x{j}"), j)
                 ));
             }
-            query.push_str(&format!(" }} LIMIT {}", MAX_LEFT + 1));
+            // In order: the id executor reads the instances left then, where under a limit
+            // alone the evaluator tests each instance (#889: 1.5 s instead of 0.1 for the
+            // 406,000 net relations of the bench's `large` dataset, which none are left of).
+            query.push_str(&format!(" }} ORDER BY ?f LIMIT {}", MAX_LEFT + 1));
             let Ok(rows) = crate::ogc::run(entry, &query, timeout, view) else {
                 ways.push(way.clone());
                 continue;

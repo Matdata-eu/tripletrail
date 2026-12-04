@@ -3762,13 +3762,15 @@ fn counted_facets(
         None => count(&none, "")?,
     };
     // Distinct: a feature typed in several graphs is one feature, as the counts have it.
+    // In order: the id executor reads the few without one then, where under a limit alone the
+    // evaluator tests each feature (#889: 0.05 s instead of 0.3 for 313,280 signals).
     let undrawn = match kept_counts {
         // Not named: `drawn` keeps its test, for the facets still counted with queries.
         Some(_) => Vec::new(),
         None => run(
             entry,
             &format!(
-                "SELECT DISTINCT ?f WHERE {{ {members} FILTER NOT EXISTS {{ {} }} }} LIMIT {}",
+                "SELECT DISTINCT ?f WHERE {{ {members} FILTER NOT EXISTS {{ {} }} }} ORDER BY ?f LIMIT {}",
                 collection.geometry.pattern("?f", "?w"),
                 UNDRAWN_NAMED + 1
             ),

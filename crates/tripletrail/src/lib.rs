@@ -981,6 +981,14 @@ pub struct Engine {
     service_rows: Option<tripletrail_store::RowView>,
 }
 
+/// What [`Engine::view_shortcuts`] makes of a query: the query rewritten for the evaluator,
+/// or its whole answer from the id executor. Made once a query: its size does not matter.
+#[allow(clippy::large_enum_variant)]
+enum Viewed {
+    Query(spargebra::Query),
+    Answer(QueryResults<'static>),
+}
+
 /// What a view of [`Engine::view_shortcuts`] shows: the store version, the graphs (`None` for
 /// all of them) and the fingerprint of the rows row rules hide (0 for none).
 type ViewKey = (u64, Option<Vec<u64>>, u64);
@@ -2315,7 +2323,13 @@ impl Engine {
                         // Zero-length paths from terms the caller's graphs don't hold first,
                         // as under row rules: the shortcuts follow paths from nodes only.
                         query = zero_length::rewrite(query, &snapshot, Some(dataset));
-                        query = self.view_shortcuts(query, &snapshot, None, Some(dataset));
+                        query = match self.view_shortcuts(query, &snapshot, None, Some(dataset)) {
+                            Viewed::Query(query) => query,
+                            Viewed::Answer(answer) => {
+                                self.check_cancelled()?;
+                                return Ok(answer);
+                            }
+                        };
                         set_dataset(&mut query, marker);
                     }
                     self.run_query_scoped(query, Some(dataset), options.substitutions, false)
@@ -2940,10 +2954,10 @@ impl Engine {
         base: &Snapshot,
         rows: Option<&Arc<tripletrail_store::RowFilter>>,
         dataset: Option<&QueryDataset>,
-    ) -> spargebra::Query {
+    ) -> Viewed {
         use oxigraph::model::GraphName;
         if has_own_dataset(&query) {
-            return query;
+            return Viewed::Query(query);
         }
         // The view below holds the caller's graphs for the default graph only: a `GRAPH`
         // pattern would read the other named graphs of the store through it. The evaluator
@@ -2954,7 +2968,7 @@ impl Engine {
             | spargebra::Query::Describe { pattern, .. }
             | spargebra::Query::Ask { pattern, .. }) = &query;
             if graph_use::graph_use(pattern, "").graph {
-                return query;
+                return Viewed::Query(query);
             }
         }
         let cancelled = || self.is_cancelled();
@@ -2966,12 +2980,12 @@ impl Engine {
             None => (rows.cloned(), GraphSelector::Default),
             Some(None) => {
                 let Some(scan) = union_scan(&query, base) else {
-                    return query;
+                    return Viewed::Query(query);
                 };
                 let Some(filter) = self.view_filter(base, None, rows, || {
                     base.union_copies(scan, &cancelled).map(merge)
                 }) else {
-                    return query;
+                    return Viewed::Query(query);
                 };
                 (filter, GraphSelector::All)
             }
@@ -2994,14 +3008,14 @@ impl Engine {
                     [g] => (rows.cloned(), GraphSelector::Graph(*g)),
                     _ => {
                         let Some(scan) = union_scan(&query, base) else {
-                            return query;
+                            return Viewed::Query(query);
                         };
                         let key = ids.iter().map(|g| g.0).collect();
                         let Some(filter) = self.view_filter(base, Some(key), rows, || {
                             base.copies_within(&ids, scan, &cancelled)
                                 .map(|within| merge(Some(within)))
                         }) else {
-                            return query;
+                            return Viewed::Query(query);
                         };
                         (filter, GraphSelector::All)
                     }
@@ -3010,10 +3024,27 @@ impl Engine {
         };
         let view = base.clone().with_rows(filter);
         let (query, counted) = count::rewrite(query, &view, graph, &cancelled, None, None);
+        // The id executor (#11), as for a caller who sees everything: the whole query from
+        // tables of ids read through the view, when they cover it (#889).
+        if executor_ids() && !Hints::current().id_rewrites_off {
+            let tabled = view.clone().with_pending_tables();
+            let eval = idtree::Eval {
+                snapshot: &tabled,
+                cancelled: &cancelled,
+                graph,
+                columns: None,
+                named: None,
+            };
+            if let Some(answer) = direct::answer(&query, &eval) {
+                self.view_shortcuts
+                    .fetch_add(counted as u64 + 1, Ordering::Relaxed);
+                return Viewed::Answer(direct::results(Arc::new(answer)));
+            }
+        }
         let (query, read) = rows::rewrite(query, &view, graph, &cancelled);
         self.view_shortcuts
             .fetch_add((counted + read) as u64, Ordering::Relaxed);
-        query
+        Viewed::Query(query)
     }
 
     /// The filter of a view of [`Engine::view_shortcuts`] showing `graphs` (`None` for all)
@@ -3127,7 +3158,13 @@ impl Engine {
             // Substituted variables are bound when evaluation starts: the shortcuts would not
             // see them.
             let query = if options.substitutions.is_empty() {
-                self.view_shortcuts(query, &base, Some(&rows), dataset.as_ref())
+                match self.view_shortcuts(query, &base, Some(&rows), dataset.as_ref()) {
+                    Viewed::Query(query) => query,
+                    Viewed::Answer(answer) => {
+                        self.check_cancelled()?;
+                        return Ok(answer);
+                    }
+                }
             } else {
                 query
             };
