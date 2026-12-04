@@ -14,6 +14,13 @@ versions may change the store format and the API; the release notes say how to u
   countries (4 cores, warmed, uncached), z5 to z7 tiles took 5 to 10 % less on average, with
   the same bytes.
 
+- OGC API Features items pages without filters are as quick deep in a collection as at its
+  start (#882): from `offset=1000` on, a page is a slice of the collection's features in the
+  store's order, read once per data version and kept, rather than skipping to the offset.
+  `running-track` items at `offset=250000` on RINF's eight countries went from 1.7 s to
+  0.06 s, so following `next` links through a whole collection no longer takes quadratic
+  time. Collections of more than 1,000,000 features page as before. See
+  [OGC API – Features](docs/server.md).
 - REST API pages and GraphQL lists read their records' keys with a few patterns rather than
   one per key (#883): the keys of one predicate from all of a record's predicates at once, the
   keys of two predicates once per first predicate, and the other keys each on their own.

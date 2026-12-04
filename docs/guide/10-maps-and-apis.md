@@ -547,7 +547,9 @@ longitudes and latitudes to 7 decimals, about a centimetre. `geometries=all` giv
 them as a `GeometryCollection`.
 
 A page says how many features match in all, so a client can show "1–2 of 5" before it pages
-on:
+on. Its `next` link leads to the following page, and a client that follows them all, as
+QGIS does to load a layer, gets each feature once; deep pages are as quick as the first,
+since TripleTrail keeps each collection's order rather than skipping to the page:
 
 <!-- test: run -->
 ```sh
