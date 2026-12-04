@@ -98,6 +98,25 @@ pub(crate) struct TileCaches {
     failed: Mutex<HashMap<FailedKey, HttpError>>,
     /// Instances of classes (#558).
     class_sizes: Mutex<ClassSizes>,
+    /// The facet filters of the last tile requests, for the next tiles of the same query
+    /// (#871), most recently made last.
+    filters: Mutex<VecDeque<KeptFilters>>,
+}
+
+/// Tile requests whose facet filters [`TileCaches`] keeps.
+const KEPT_FILTERS: usize = 16;
+
+/// A tile request's facet filters by collection (only those with one), kept for the next
+/// tiles of the same query (#871): building them for each tile took about 0.4 ms on RINF's 31
+/// collections, a quarter of a light tile.
+struct KeptFilters {
+    /// The collections they were made from. Held weakly: while it is held, no other
+    /// collections can be made at the same address.
+    collections: std::sync::Weak<Vec<Collection>>,
+    /// The answer's layer and parameters (`answer` of the tile request), and the collections
+    /// shown at the tile's zoom.
+    query: String,
+    filters: Arc<HashMap<String, Filter>>,
 }
 
 impl Default for TileCaches {
@@ -113,6 +132,7 @@ impl Default for TileCaches {
             previous: Mutex::default(),
             failed: Mutex::default(),
             class_sizes: Mutex::default(),
+            filters: Mutex::default(),
         }
     }
 }
@@ -297,6 +317,7 @@ impl TileCaches {
         lock(&self.unfiltered).clear();
         lock(&self.measured).clear();
         lock(&self.labelled).clear();
+        lock(&self.filters).clear();
     }
 }
 
@@ -1384,6 +1405,17 @@ pub(crate) fn route(
     // or rows gets a tag of the answer's bytes instead, made once they are: the data version
     // would tell it when hidden data changed (#203).
     let answer = format!("\u{0}answer:{layer}?{}", canonical(params));
+    // The facet filters are the same for every tile of a query, and kept for the next tiles (#871), unless
+    // they read the tile or the data: an area joined within the tile, a box or words found
+    // in the store's indexes; or a caller limited to some graphs or rows.
+    let reused = grants.is_none()
+        && ["area", "bbox", "q"]
+            .iter()
+            .all(|k| params.get(k).is_none());
+    let query = reused.then(|| {
+        let ids: Vec<&str> = shown.iter().map(|c| c.id.as_str()).collect();
+        format!("{answer}\u{0}{}", ids.join("\u{0}"))
+    });
     let building_tag = version.map(|v| answer_tag(entry, grants, v, &answer, z, x, y));
     let tag = building_tag.clone().filter(|_| grants.is_none());
     let matched = |tag: &str| {
@@ -1452,25 +1484,51 @@ pub(crate) fn route(
     // Facet filters of the collections, and with them the cache key's layer name: a bare
     // `{key}=value` on each collection with the facet, `all` tiles too, as `/tiles/features`
     // and the facets take it (#733).
-    let mut filters: HashMap<&str, Filter> = HashMap::new();
-    // An area of another layer is joined only within the tile.
-    let window = tile_window(z, x, y);
-    for c in &shown {
-        let scope = scope_filter(
-            entry,
-            view,
-            c,
-            &collections,
-            Some(&window),
-            params,
-            false,
-            timeout,
-        )?;
-        let filter = facet_filter(c, params, true, None, &scope)?;
-        if !filter.sparql.is_empty() || filter.color.is_some() || !filter.props.is_empty() {
-            filters.insert(&c.id, filter);
+    let kept = query.as_ref().and_then(|query| {
+        lock(&entry.map.tiles.filters)
+            .iter()
+            .find(|k| {
+                std::ptr::eq(k.collections.as_ptr(), Arc::as_ptr(&collections)) && k.query == *query
+            })
+            .map(|k| Arc::clone(&k.filters))
+    });
+    let filters: Arc<HashMap<String, Filter>> = match kept {
+        Some(kept) => kept,
+        None => {
+            let mut filters = HashMap::new();
+            // An area of another layer is joined only within the tile.
+            let window = tile_window(z, x, y);
+            for c in &shown {
+                let scope = scope_filter(
+                    entry,
+                    view,
+                    c,
+                    &collections,
+                    Some(&window),
+                    params,
+                    false,
+                    timeout,
+                )?;
+                let filter = facet_filter(c, params, true, None, &scope)?;
+                if !filter.sparql.is_empty() || filter.color.is_some() || !filter.props.is_empty() {
+                    filters.insert(c.id.clone(), filter);
+                }
+            }
+            let filters = Arc::new(filters);
+            if let Some(query) = query {
+                let mut kept = lock(&entry.map.tiles.filters);
+                if kept.len() == KEPT_FILTERS {
+                    kept.pop_front();
+                }
+                kept.push_back(KeptFilters {
+                    collections: Arc::downgrade(&collections),
+                    query,
+                    filters: Arc::clone(&filters),
+                });
+            }
+            filters
         }
-    }
+    };
     // While the collections are made again after a write that kept the shapes, the data
     // version as it is.
     let rewarming = match (version, made_for) {
@@ -4947,7 +5005,7 @@ const KEPT_NAMED_IN_GRAPHS: usize = 50_000;
 fn make_tiles(
     entry: &Entry,
     collections: &[&Collection],
-    filters: &HashMap<&str, Filter>,
+    filters: &HashMap<String, Filter>,
     candidates: &HashMap<&str, Vec<String>>,
     z: u32,
     x: u32,
@@ -6518,6 +6576,65 @@ mod tests {
             feature_number("http://data.europa.eu/949/tunnel/0fc55bc6a3"),
             154_522_281_420
         );
+    }
+
+    /// The facet filters of a tile request are kept for the next tiles of the same query
+    /// (#871), and made again for another query, other collections, or a filter that reads
+    /// the tile or the data.
+    #[test]
+    fn tiles_of_one_query_share_its_facet_filters() {
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:a a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(4.4 50.8)\"^^geo:wktLiteral ] .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let get = |path: &str| {
+            let r = ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap();
+            assert_eq!(r.status(), 200, "{path}");
+        };
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let kept = || {
+            lock(&entry.map.tiles.filters)
+                .iter()
+                .map(|k| (k.query.clone(), Arc::as_ptr(&k.filters)))
+                .collect::<Vec<_>>()
+        };
+        get("all/3/4/2.mvt?collection=Station");
+        let first = kept();
+        assert_eq!(first.len(), 1);
+        // Another tile of the query, at the same zoom: the same filters.
+        get("all/3/4/3.mvt?collection=Station");
+        assert_eq!(kept(), first);
+        // Another query: its own.
+        get("all/3/4/2.mvt?collection=Station&datetime=2020-01-01/..");
+        assert_eq!(kept().len(), 2);
+        // A box reads the store's indexes: not kept.
+        get("all/3/4/2.mvt?collection=Station&bbox=4,50,5,51");
+        assert_eq!(kept().len(), 2);
+        // Dropped with the other tile caches.
+        entry.map.tiles.clear();
+        assert!(kept().is_empty());
     }
 
     /// Deleting a dataset frees its map caches with it (#584): they are its entry's, not a
