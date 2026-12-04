@@ -4628,6 +4628,14 @@ impl Snapshot {
         touched
     }
 
+    /// Works out what reads through the view's row filter use, for this version of the data:
+    /// the quads it hides by predicate ([`Snapshot::touched_predicates`]). For a server to do
+    /// before the first read under the filter asks for it (#889: 0.1 s for 160,000 hidden
+    /// resources).
+    pub fn prepare_rows(&self) {
+        self.touched_predicates();
+    }
+
     fn read_touched(&self, rows: &RowFilter) -> Option<rows::Hidden> {
         let (subjects, objects, pairs, quads) = rows.touched_from()?;
         if subjects.len() + objects.len() + pairs.len() > MAX_TOUCHED_FROM {

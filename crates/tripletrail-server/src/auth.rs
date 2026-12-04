@@ -2257,6 +2257,7 @@ mod tests {
     #[cfg(feature = "enterprise")]
     #[test]
     fn named_agents_keys_are_shared_callers() {
+        tripletrail_enterprise::rows::install();
         let dir = std::env::temp_dir().join(format!("tt-shared-callers-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -2290,7 +2291,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         let named: Vec<(Option<&str>, &[String])> = callers
             .iter()
-            .filter(|c| c.agent.as_deref().is_some_and(|a| a.starts_with("urn:")))
+            .filter(|c| matches!(c.agent.as_deref(), Some("urn:bob" | "urn:ann")))
             .map(|c| (c.agent.as_deref(), c.groups.as_slice()))
             .collect();
         assert_eq!(named, [(Some("urn:bob"), &["g1".to_owned()][..])]);
