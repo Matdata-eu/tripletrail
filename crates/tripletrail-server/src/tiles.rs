@@ -18,6 +18,7 @@ use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
 use tripletrail::shapes::Reader;
 
 pub(crate) mod features;
+pub(crate) mod matches;
 
 const GEOF: &str = "http://www.opengis.net/def/function/geosparql/";
 const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
@@ -1704,12 +1705,27 @@ pub(crate) fn route(
     let budget = Budget::of(state, entry);
     // The features of a text filter, found once for the layers it filters (#771): it finds
     // those the text index matches, which a layer's facet index then tests as its facets.
-    let mut searched: HashMap<&str, (HashSet<Arc<str>>, Taken)> = HashMap::new();
+    // Found once for the data as it is, for every tile, feature list and facet count that
+    // asks (#935); a tile finds its own when they are more than may be kept, or the data has
+    // no version.
+    let searched_in = version.or(rewarming);
+    let mut searched: HashMap<&str, (Arc<HashSet<Arc<str>>>, Option<Taken>)> = HashMap::new();
     for c in &from_index {
         if let Some(pattern) = filters.get(c.id.as_str()).and_then(|f| f.search.as_deref())
             && !searched.contains_key(pattern)
         {
-            let found = text_matches(entry, pattern, timeout, view, &budget, &c.id, (z, x, y))?;
+            let shared = match searched_in {
+                Some(v) => matches::shared(entry, view, v, pattern, timeout)?,
+                None => None,
+            };
+            let found = match shared {
+                Some(found) => (found, None),
+                None => {
+                    let (found, taken) =
+                        text_matches(entry, pattern, timeout, view, &budget, &c.id, (z, x, y))?;
+                    (Arc::new(found), Some(taken))
+                }
+            };
             searched.insert(pattern, found);
         }
     }
@@ -1719,7 +1735,7 @@ pub(crate) fn route(
         let among = filter
             .and_then(|f| f.search.as_deref())
             .and_then(|p| searched.get(p))
-            .map(|(m, _)| m);
+            .map(|(m, _)| m.as_ref());
         if let Some(tile) = index_tile(c, index, positions, filter, among, z, x, y, &budget)? {
             made.push((c.id.clone(), tile));
         }
@@ -4013,7 +4029,30 @@ fn counted_facets(
         (Some(index), _) => located_in(index, &scope, deadline)?,
         _ => None,
     };
+    // A text filter's features, found once for the data as it is and shared by the
+    // collections, tiles and lists that ask (#935), tested in the index with the other
+    // filters: its query per collection searched the text index again each time. Over the
+    // features the map draws, or those the box meets.
+    let shared_search: Option<Arc<matches::Matches>> =
+        match (&index, all.search.as_deref(), version.or(stale_for)) {
+            (Some(index), Some(pattern), Some(v))
+                if index.has_boxes() && all.answered_by(index) =>
+            {
+                matches::shared(entry, view, v, pattern, timeout)?
+            }
+            _ => None,
+        };
+    let searched_base: Option<Vec<u32>> = match (&index, &shared_search, &located) {
+        (Some(_), Some(_), Some((Some(met), _))) => Some(met.clone()),
+        (Some(index), Some(_), None) => Some(index.drawn_positions()),
+        _ => None,
+    };
+    let searched_kept: Option<Vec<u32>> = match (&index, &shared_search, &searched_base) {
+        (Some(index), Some(found), Some(base)) => kept_in_index(index, base, found, &all),
+        _ => None,
+    };
     let windowed: Option<Vec<u32>> = match (&index, located) {
+        _ if searched_kept.is_some() => searched_kept,
         (Some(index), Some((met, part))) => match met {
             Some(met) if all.sparql.len() == part.len() => Some(met),
             Some(met) if met.is_empty() => Some(met),
@@ -4108,12 +4147,37 @@ fn counted_facets(
     } else {
         None
     };
-    let unlocated_apart = (!scope.located && unlocated.is_none()).then(|| match &undrawn_named {
-        Some(named) => format!(" VALUES ?f {{ {} }}", named.join(" ")),
-        None => format!(
-            " FILTER NOT EXISTS {{ {} }}",
-            collection.geometry.pattern("?f", "?w")
+    // With a shared text search (#935), those of the features without a geometry it found,
+    // tested on the other filters without searching again.
+    let searched_undrawn: Option<Vec<String>> = match (&shared_search, &undrawn_named) {
+        (Some(found), Some(named)) if unlocated.is_none() && !scope.located => Some(
+            named
+                .iter()
+                .filter(|n| found.contains(n.trim_start_matches('<').trim_end_matches('>')))
+                .cloned()
+                .collect(),
         ),
+        _ => None,
+    };
+    if searched_undrawn.as_ref().is_some_and(Vec::is_empty) {
+        unlocated = Some(0);
+    }
+    let unsearched = match (&searched_undrawn, &scope.search) {
+        (Some(_), Some((_, part))) => Some(Filter {
+            sparql: all.sparql.replacen(part.as_str(), "", 1),
+            computed: all.computed,
+            ..Filter::default()
+        }),
+        _ => None,
+    };
+    let unlocated_apart = (!scope.located && unlocated.is_none()).then(|| {
+        match searched_undrawn.as_ref().or(undrawn_named.as_ref()) {
+            Some(named) => format!(" VALUES ?f {{ {} }}", named.join(" ")),
+            None => format!(
+                " FILTER NOT EXISTS {{ {} }}",
+                collection.geometry.pattern("?f", "?w")
+            ),
+        }
     });
     let kept_values = kept
         .as_ref()
@@ -4165,6 +4229,21 @@ fn counted_facets(
                 facet,
                 index,
                 positions,
+                bins,
+                all.color_key.as_deref() == Some(facet.key.as_str()),
+            )
+        {
+            return Some(out);
+        }
+        // A facet with filters of its own under a shared text search (#935): its other
+        // filters, the search's among them, tested in the index too.
+        if let (Some(index), Some(found), Some(base)) = (&index, &shared_search, &searched_base)
+            && other.search.is_some()
+            && let Some(kept) = kept_in_index(index, base, found, other)
+            && let Some(out) = indexed_facet(
+                facet,
+                index,
+                &kept,
                 bins,
                 all.color_key.as_deref() == Some(facet.key.as_str()),
             )
@@ -4370,7 +4449,7 @@ fn counted_facets(
     let apart = std::thread::scope(|scope| {
         let apart = unlocated_apart
             .as_deref()
-            .map(|undrawn| scope.spawn(|| count(&all, undrawn)));
+            .map(|undrawn| scope.spawn(|| count(unsearched.as_ref().unwrap_or(&all), undrawn)));
         for _ in 0..workers {
             scope.spawn(|| {
                 loop {
@@ -5558,6 +5637,33 @@ fn text_matches(
     )?;
     taken.grow(budget, pending, id, z, x, y)?;
     Ok((found, taken))
+}
+
+/// The features at `base` in `index` that a text search found (`found`, shared, #935) and
+/// that pass `filter`'s other tests there, as a tile tests them ([`index_tile`]). None when
+/// the index cannot test `filter`.
+fn kept_in_index(
+    index: &crate::facet_index::Index,
+    base: &[u32],
+    found: &HashSet<Arc<str>>,
+    filter: &Filter,
+) -> Option<Vec<u32>> {
+    let tests = filter.tests.as_deref()?;
+    if !filter.answered_by(index) {
+        return None;
+    }
+    Some(
+        base.iter()
+            .copied()
+            .filter(|&i| {
+                found.contains(index.iri(i))
+                    && tests.iter().all(|test| {
+                        let values = index.values_at(test.key(), i).unwrap_or_default();
+                        test.passes(&values)
+                    })
+            })
+            .collect(),
+    )
 }
 
 /// The layer of `collection` drawn from its facet index (#599): the features at `positions`
@@ -8323,5 +8429,125 @@ mod tests {
         let past = std::time::Instant::now();
         let error = index.related(&test, Some(past)).unwrap_err();
         assert_eq!((error.0, error.1.as_str()), (503, crate::TIMED_OUT));
+    }
+
+    /// A text filter's features are found once for the data version and shared by the
+    /// collections, the facets, the feature list and the tiles that ask (#935), with the same
+    /// answers as their queries before the warm-up: also under a facet filter, a box, and for
+    /// the features without a geometry.
+    #[test]
+    fn a_text_search_is_shared_by_the_facets_list_and_tiles() {
+        use std::sync::atomic::Ordering;
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-shared-search");
+        let ttl = "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             ex:t1 a ex:Track ; rdfs:label \"Old line\" ; ex:kind \"a\" ; geo:hasGeometry [ geo:asWKT \"POINT(4.0 50.0)\"^^geo:wktLiteral ] .\n\
+             ex:t2 a ex:Track ; rdfs:label \"New line\" ; ex:kind \"b\" ; geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .\n\
+             ex:t3 a ex:Track ; rdfs:label \"Line three\" ; ex:kind \"a\" ; geo:hasGeometry [ geo:asWKT \"LINESTRING(4.1 50.1, 4.2 50.2)\"^^geo:wktLiteral ] .\n\
+             ex:t4 a ex:Track ; rdfs:label \"Other\" ; ex:kind \"b\" ; geo:hasGeometry [ geo:asWKT \"POINT(4.05 50.05)\"^^geo:wktLiteral ] .\n\
+             ex:t5 a ex:Track ; rdfs:label \"Line five\" ; ex:kind \"c\" .\n\
+             ex:t6 a ex:Track ; ex:kind \"c\" .\n\
+             ex:s1 a ex:Site ; rdfs:label \"Line site\" ; geo:hasGeometry [ geo:asWKT \"POINT(4.06 50.06)\"^^geo:wktLiteral ] .\n\
+             ex:s2 a ex:Site ; rdfs:label \"Depot\" ; geo:hasGeometry [ geo:asWKT \"POINT(4.07 50.07)\"^^geo:wktLiteral ] .\n";
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let shapes = "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map .\n\
+             <urn:my:track> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+               sh:property [ sh:path ex:kind ; tts:key \"kind\" ; tts:facet tts:Facet-Values ] .\n\
+             <urn:my:site> a sh:NodeShape ; sh:targetClass ex:Site ; tts:key \"site\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] .\n";
+        let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(shapes)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let get = |path: &str| -> Vec<u8> {
+            let r = ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut r.into_reader(), &mut bytes).unwrap();
+            bytes
+        };
+        let json = |path: &str| -> serde_json::Value {
+            let mut out: serde_json::Value = serde_json::from_slice(&get(path)).unwrap();
+            for c in out["collections"].as_array_mut().into_iter().flatten() {
+                c.as_object_mut().unwrap().remove("query");
+            }
+            out
+        };
+        let both = "collection=track&collection=site";
+        let cases = [
+            "q=line",
+            "q=line&track.kind=a",
+            "q=line&track.kind=c",
+            "q=old",
+            "q=nothing",
+            "q=line&bbox=3.9,49.9,4.15,50.15",
+            "q=line&track.kind=b&bbox=3.9,49.9,4.6,50.6",
+        ];
+        let answers = |q: &str| {
+            (
+                json(&format!("facets?{both}&{q}")),
+                json(&format!("features?{both}&{q}")),
+                get(&format!("all/5/16/10.mvt?{both}&{q}")),
+            )
+        };
+        let by_queries: Vec<_> = cases.iter().map(|q| answers(q)).collect();
+        assert_eq!(by_queries[0].0["features"], 4, "{}", by_queries[0].0);
+        assert_eq!(by_queries[0].1["total"], 5, "{}", by_queries[0].1);
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let _slot = warm_slot(&entry).expect("no warm-up runs");
+        for (q, before) in cases.iter().zip(&by_queries) {
+            let after = answers(q);
+            assert_eq!(after.0, before.0, "facets {q}");
+            assert_eq!(after.1, before.1, "features {q}");
+            assert_eq!(after.2, before.2, "tile {q}");
+        }
+        // Each search was found once, for both collections and all three: kept.
+        assert_eq!(entry.map.matches.len(), 3);
+        // Again, with other filters: no search, the facets counted in the index.
+        let ran = || entry.stats.own_queries.load(Ordering::Relaxed);
+        let ran_by = |path: &str| {
+            let before = ran();
+            get(path);
+            ran() - before
+        };
+        let plain = ran_by(&format!("facets?{both}&track.kind=b"));
+        let searched = ran_by(&format!("facets?{both}&q=line&track.kind=b"));
+        assert!(
+            searched <= plain,
+            "{searched} queries with q, {plain} without"
+        );
+        // Only t5, the one feature without a geometry the search found, is tested.
+        assert_eq!(ran_by(&format!("features?{both}&q=line&track.kind=b")), 1);
+        assert_eq!(
+            ran_by(&format!("all/4/8/5.mvt?{both}&q=line&track.kind=b")),
+            0
+        );
+        assert_eq!(entry.map.matches.len(), 3);
     }
 }
