@@ -1330,4 +1330,20 @@ fn a_search_matching_more_texts_than_the_query_memory_holds_is_refused() {
         count(&small, r#"?s text:query "+common +item7""#).unwrap(),
         "\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>"
     );
+    // So are searches of one subject, joined, whatever order they are written in: the next
+    // ones only among the subjects the rarest found.
+    for q in [
+        r#"?s tt:search "common" . ?s tt:search "item7""#,
+        r#"?s tt:search "item7" . ?s tt:search "com*""#,
+    ] {
+        assert_eq!(
+            count(&small, q).unwrap(),
+            "\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>",
+            "{q}"
+        );
+    }
+    assert_eq!(
+        count(&e, r#"?s tt:search "item1*" . ?s tt:search "common""#).unwrap(),
+        "\"1111\"^^<http://www.w3.org/2001/XMLSchema#integer>"
+    );
 }

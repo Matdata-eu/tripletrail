@@ -248,7 +248,8 @@ versions may change the store format and the API; the release notes say how to u
 - A full-text search with a short or numeric last word, such as the map's `q=272000-1`, no
   longer takes memory past the query memory (#934, part of #932). A prefix of one or two
   characters held by more than 10,000 texts only ranks what the other words match, or alone
-  matches as a whole word; required words are looked up rarest first; and the texts a search
+  matches as a whole word; required words, and searches of one subject joined in a group, are
+  looked up rarest first; and the texts a search
   matches count against the query memory before they are made, so a search past it answers
   400 naming the word instead of growing until the host runs out of memory. See
   [full-text search](docs/full-text-search.md#short-prefixes-and-memory).

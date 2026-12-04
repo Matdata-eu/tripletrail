@@ -521,8 +521,25 @@ impl TextIndex {
         keep: impl Fn(TermId, TermId) -> bool,
         text: &dyn Fn(TermId) -> Option<String>,
     ) -> Result<Vec<Hit>, Error> {
+        self.search_among(query, None, limit, keep, text)
+    }
+
+    /// As [`TextIndex::search_query`], among the texts of `subjects` only when given: the
+    /// index is then not looked up, and the matches are never more than those texts (#934).
+    /// For a search joined with another's matches on the same subject.
+    pub fn search_among(
+        &self,
+        query: &TextQuery,
+        subjects: Option<&HashSet<TermId>>,
+        limit: Option<usize>,
+        keep: impl Fn(TermId, TermId) -> bool,
+        text: &dyn Fn(TermId) -> Option<String>,
+    ) -> Result<Vec<Hit>, Error> {
         let mut budget = Budget::new(tripletrail_store::memory_limit());
-        let scores = self.matches(query, text, &mut budget)?;
+        let scores = match subjects {
+            None => self.matches(query, text, &mut budget)?,
+            Some(subjects) => self.matches_among(query, subjects, text, &mut budget)?,
+        };
         let mut hits: Vec<(Doc, f64)> = scores
             .into_iter()
             .map(|(d, score)| (self.docs[d as usize], score))
@@ -613,6 +630,98 @@ impl TextIndex {
             scores.retain(|d, _| !found.contains_key(d));
         }
         Ok(scores)
+    }
+
+    /// As [`TextIndex::matches`], among the live documents of `subjects`: each clause only
+    /// filters or scores them, as the clauses after the first do there.
+    fn matches_among(
+        &self,
+        query: &TextQuery,
+        subjects: &HashSet<TermId>,
+        text: &dyn Fn(TermId) -> Option<String>,
+        budget: &mut Budget,
+    ) -> Result<HashMap<u32, f64>, Error> {
+        let of = |s: TermId| {
+            let start = self.pairs.partition_point(|p| p.0.0 < s);
+            let end = self.pairs.partition_point(|p| p.0.0 <= s);
+            self.pairs[start..end]
+                .iter()
+                .map(|p| p.1)
+                .filter(|&n| n != NOT_TEXT && self.docs[n as usize].live)
+        };
+        let count: usize = subjects.iter().map(|&s| of(s).count()).sum();
+        budget.charge(count, "", false)?;
+        let mut candidates: HashMap<u32, f64> = HashMap::with_capacity(count);
+        for &s in subjects {
+            candidates.extend(of(s).map(|n| (n, 0.0)));
+        }
+        let clauses = |occur: Occur| query.clauses.iter().filter(move |c| c.occur == occur);
+        let must: Vec<&Clause> = clauses(Occur::Must).collect();
+        let should: Vec<&Clause> = clauses(Occur::Should).collect();
+        let mut scores = if must.is_empty() {
+            let (short, long): (Vec<&Clause>, Vec<&Clause>) =
+                should.iter().partition(|c| self.narrowed(c));
+            let seeds = if long.is_empty() { &short } else { &long };
+            let mut found: HashMap<u32, f64> = HashMap::new();
+            for c in seeds {
+                for (d, s) in self.filter(c, text, &candidates) {
+                    *found.entry(d).or_default() += s;
+                }
+            }
+            if !long.is_empty() {
+                for c in short {
+                    for (d, s) in self.filter(c, text, &found) {
+                        if let Some(score) = found.get_mut(&d) {
+                            *score += s;
+                        }
+                    }
+                }
+            }
+            found
+        } else {
+            for c in must {
+                let found = self.filter(c, text, &candidates);
+                candidates.retain(|d, score| match found.get(d) {
+                    Some(s) => {
+                        *score += s;
+                        true
+                    }
+                    None => false,
+                });
+            }
+            for c in should {
+                for (d, s) in self.filter(c, text, &candidates) {
+                    if let Some(score) = candidates.get_mut(&d) {
+                        *score += s;
+                    }
+                }
+            }
+            candidates
+        };
+        for c in clauses(Occur::MustNot) {
+            if scores.is_empty() {
+                break;
+            }
+            let found = self.filter(c, text, &scores);
+            scores.retain(|d, _| !found.contains_key(d));
+        }
+        Ok(scores)
+    }
+
+    /// About how many documents a search for `query` looks up in the index, to search the
+    /// rarest of several first (#934).
+    pub(crate) fn estimate(&self, query: &TextQuery) -> usize {
+        let sizes = |occur: Occur| {
+            query
+                .clauses
+                .iter()
+                .filter(move |c| c.occur == occur)
+                .map(|c| self.clause_size(c))
+        };
+        match sizes(Occur::Must).min() {
+            Some(n) => n,
+            None => sizes(Occur::Should).sum(),
+        }
     }
 
     /// The postings of `word`, or with `prefix` of each word it starts.
@@ -882,7 +991,9 @@ impl Budget {
             .saturating_add(matches.saturating_mul(MATCH_BYTES));
         match self.limit {
             Some(limit) if self.used > limit => {
-                let what = if prefix {
+                let what = if word.is_empty() {
+                    "the matches of the search it is joined with hold".to_owned()
+                } else if prefix {
                     format!("the words starting with \"{word}\" match")
                 } else {
                     format!("the word \"{word}\" matches")
@@ -1772,10 +1883,48 @@ impl<'c, C: SearchContext> Rewrite<'c, C> {
         } else {
             Arc::default()
         };
+        // Searches of the same subject variable, all of whose matches are kept, are joined:
+        // the rarest is looked up in the index, each next one only among the subjects the
+        // ones before found (#934), so that `?f tt:search "272000" . ?f tt:search "1*"` takes
+        // no more than the matches of `272000`.
+        let joinable = |c: &Call| {
+            c.query_var.is_none()
+                && c.nearest.is_none()
+                && c.limit.is_none()
+                && c.skip == 0
+                && !c.per_literal
+                && c.rank.is_none()
+                && matches!(c.subject, TermPattern::Variable(_))
+        };
+        let mut calls = calls;
+        calls.sort_by_cached_key(|c| {
+            (
+                !joinable(c),
+                match &c.subject {
+                    TermPattern::Variable(v) if joinable(c) => Some(v.clone()),
+                    _ => None,
+                },
+                if joinable(c) {
+                    index.estimate(&c.query)
+                } else {
+                    0
+                },
+            )
+        });
+        let mut found: Option<(Variable, HashSet<TermId>)> = None;
         for call in calls {
-            let table = match &call.query_var {
-                None => table(&call, &index, self.ctx)?,
-                Some(var) => self.lateral_table(&call, var, &index, outer, &rest)?,
+            let table = match (&call.query_var, &call.subject) {
+                (None, TermPattern::Variable(v)) if joinable(&call) => {
+                    let among = found
+                        .as_ref()
+                        .filter(|(var, _)| var == v)
+                        .map(|(_, subjects)| subjects);
+                    let (table, subjects) = table_among(&call, &index, self.ctx, among)?;
+                    found = Some((v.clone(), subjects));
+                    table
+                }
+                (None, _) => table(&call, &index, self.ctx)?,
+                (Some(var), _) => self.lateral_table(&call, var, &index, outer, &rest)?,
             };
             out = GraphPattern::Join {
                 left: Box::new(out),
@@ -3039,8 +3188,19 @@ fn lucene(query: &str) -> Result<TextQuery, String> {
 static HIGHLIGHTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn table(call: &Call, index: &TextIndex, ctx: &impl SearchContext) -> Result<GraphPattern, Error> {
+    table_among(call, index, ctx, None).map(|(table, _)| table)
+}
+
+/// [`table`], among the texts of `among` when given ([`TextIndex::search_among`]), with the
+/// subjects of its rows.
+fn table_among(
+    call: &Call,
+    index: &TextIndex,
+    ctx: &impl SearchContext,
+    among: Option<&HashSet<TermId>>,
+) -> Result<(GraphPattern, HashSet<TermId>), Error> {
     if let Some((property, vector)) = &call.nearest {
-        return nearest_table(call, property, vector, ctx);
+        return Ok((nearest_table(call, property, vector, ctx)?, HashSet::new()));
     }
     let function = call.function;
     // A constant subject keeps its own matches, before the limit; a blank node is a variable
@@ -3073,8 +3233,9 @@ fn table(call: &Call, index: &TextIndex, ctx: &impl SearchContext) -> Result<Gra
     // One row per literal: the limit counts literals, after the best score of each is kept.
     let after = call.per_literal || call.skip > 0;
     let limit = if after { None } else { call.limit };
-    let hits = index.search_query(
+    let hits = index.search_among(
         query,
+        among,
         limit,
         |s, l| {
             wanted.is_none_or(|w| w == Some(s))
@@ -3101,6 +3262,7 @@ fn table(call: &Call, index: &TextIndex, ctx: &impl SearchContext) -> Result<Gra
             )
             .collect()
     };
+    let subjects: HashSet<TermId> = hits.iter().map(|h| h.subject).collect();
     // Highlighted literals are new terms: the rows carry the literal matched, in a variable
     // of their own, joined to a table of it and its highlighted form.
     let highlight = match (&call.highlight, &call.literal) {
@@ -3183,26 +3345,32 @@ fn table(call: &Call, index: &TextIndex, ctx: &impl SearchContext) -> Result<Gra
     }
     if variables.is_empty() {
         // Nothing to bind: one empty row if anything matched, none otherwise.
-        return Ok(GraphPattern::Values {
-            variables: Vec::new(),
-            bindings: if matched == 0 {
-                Vec::new()
-            } else {
-                vec![Vec::new()]
+        return Ok((
+            GraphPattern::Values {
+                variables: Vec::new(),
+                bindings: if matched == 0 {
+                    Vec::new()
+                } else {
+                    vec![Vec::new()]
+                },
             },
-        });
+            subjects,
+        ));
     }
     let width = variables.len();
     if ids.is_empty() {
-        return Ok(GraphPattern::Values {
-            variables,
-            bindings: Vec::new(),
-        });
+        return Ok((
+            GraphPattern::Values {
+                variables,
+                bindings: Vec::new(),
+            },
+            subjects,
+        ));
     }
     let rows = ctx
         .table(&variables, IdRows { width, ids })
         .ok_or_else(|| Error::Request(format!("{function}: too many matches for one table")))?;
-    Ok(match highlight {
+    let table = match highlight {
         Some((_, literal, hidden)) => GraphPattern::Join {
             left: Box::new(rows),
             right: Box::new(GraphPattern::Values {
@@ -3211,7 +3379,8 @@ fn table(call: &Call, index: &TextIndex, ctx: &impl SearchContext) -> Result<Gra
             }),
         },
         None => rows,
-    })
+    };
+    Ok((table, subjects))
 }
 
 #[cfg(test)]

@@ -140,18 +140,27 @@ fn a_text_filtered_tile_is_drawn_from_the_index_and_held_to_the_query_memory() {
     assert!(tracks_in(&none).is_empty());
 
     // The sites are read with their query: past 64 KiB, a 503, not more memory; the same
-    // tile of the dataset without a limit is drawn.
-    let site_tile = |dataset: &str| get(&format!("{base}/{dataset}/tiles/{SITE}&q=site"));
-    let (status, body) = site_tile("small");
+    // tile of the dataset without a limit is drawn. `site 12` searches `12*` first, the
+    // rarer, and `site` only among what it found (#934), so the search fits.
+    let site_tile = |dataset: &str, q: &str| get(&format!("{base}/{dataset}/tiles/{SITE}&q={q}"));
+    let (status, body) = site_tile("small", "site%2012");
     let message = String::from_utf8_lossy(&body);
     assert_eq!(status, 503, "{message}");
     assert!(message.contains("memory"), "{message}");
-    let (status, body) = site_tile("big");
+    let (status, body) = site_tile("big", "site");
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
-    // The search of a text filter is held to it too: a search that finds every site is
-    // stopped there, and one that finds a few is not.
-    let (status, _) = get(&format!("{base}/small/tiles/{BOTH}&q=site"));
-    assert_eq!(status, 503);
+    // The search of a text filter is held to it too (#934): a search that finds every site
+    // is refused with 400, naming the word, before its matches are made; one that finds a
+    // few is not.
+    for tile in [SITE, BOTH] {
+        let (status, body) = get(&format!("{base}/small/tiles/{tile}&q=site"));
+        let message = String::from_utf8_lossy(&body);
+        assert_eq!(status, 400, "{message}");
+        assert!(
+            message.contains(r#""site" match"#) && message.contains("query memory"),
+            "{message}"
+        );
+    }
     let (status, _) = get(&format!("{base}/small/tiles/{TRACK}&q=special"));
     assert_eq!(status, 200);
 }

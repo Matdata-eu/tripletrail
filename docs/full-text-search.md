@@ -60,6 +60,9 @@ So that a code such as `272000-1` costs little, words are matched in this order:
 - Required words (`+word`, `AND`, `bds:matchAllTerms`) are looked up rarest first; the other
   words, required, optional or excluded, are only checked in the texts those match. A common
   required word then costs no more than the rarest one.
+- Several searches of the same subject in one group (`?f tt:search "272000" . ?f tt:search
+  "1*"`), none with a limit, are run rarest first, and each next one only among the subjects
+  the ones before found, in whatever order they are written.
 
 ## `tt:search`
 
