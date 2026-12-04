@@ -230,6 +230,95 @@ fn top_values_through_a_filter_leave_the_hidden_out() {
     }
 }
 
+/// The spatial index a filtered view reads (#925) leaves out only the geometries of quads
+/// the filter hides that no shown quad has: a geometry of a hidden subject alone is not found,
+/// one a shown subject has too is, and so are those held through a geometry node.
+#[test]
+fn spatial_reads_through_a_filter_answer_as_without_the_hidden_quads() {
+    use std::sync::Arc;
+    use tripletrail::oxigraph::model::{NamedNode, Quad};
+    use tripletrail::oxigraph::sparql::QueryResults;
+    use tripletrail::{Engine, QueryOptions};
+    let data = r#"
+        @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+        <urn:hidden> geo:asWKT "POINT(1 1)"^^geo:wktLiteral ;
+            geo:hasGeometry <urn:g1> .
+        <urn:shown> geo:asWKT "POINT(2 2)"^^geo:wktLiteral .
+        <urn:both> geo:asWKT "POINT(3 3)"^^geo:wktLiteral .
+        <urn:hidden2> geo:asWKT "POINT(3 3)"^^geo:wktLiteral .
+        <urn:g1> geo:asWKT "POINT(4 4)"^^geo:wktLiteral .
+        <urn:far> geo:asWKT "POINT(50 50)"^^geo:wktLiteral .
+    "#;
+    let hidden = ["urn:hidden", "urn:hidden2"];
+    let filtered = Engine::new_tripletrail();
+    filtered
+        .load(
+            tripletrail::oxigraph::io::RdfFormat::Turtle,
+            data.as_bytes(),
+        )
+        .unwrap();
+    let quads: Vec<Quad> = filtered
+        .store()
+        .quads_for_pattern(None, None, None, None)
+        .map(|q| q.unwrap())
+        .collect();
+    let visible = Engine::new_tripletrail();
+    visible
+        .load_quads(
+            quads
+                .iter()
+                .filter(|q| {
+                    !hidden
+                        .iter()
+                        .any(|h| q.subject.to_string() == format!("<{h}>"))
+                })
+                .cloned(),
+        )
+        .unwrap();
+    let resources: Vec<_> = hidden
+        .iter()
+        .map(|h| NamedNode::new_unchecked(*h).into())
+        .collect();
+    let rows = Arc::new(filtered.row_filter(&resources, true, &[], &[]).unwrap());
+    let answer = |engine: &Engine, options: QueryOptions, query: &str| -> Vec<String> {
+        let Ok(QueryResults::Solutions(solutions)) = engine.query_with_options(query, options)
+        else {
+            panic!("solutions")
+        };
+        let mut out: Vec<String> = solutions
+            .map(|s| {
+                let s = s.unwrap();
+                s.iter()
+                    .map(|(_, t)| t.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    for query in [
+        "PREFIX geo: <http://www.opengis.net/ont/geosparql#> \
+         PREFIX geof: <http://www.opengis.net/def/function/geosparql/> \
+         SELECT ?s WHERE { ?s geo:asWKT ?g \
+           FILTER(geof:sfIntersects(?g, \"POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))\"^^geo:wktLiteral)) }",
+        "PREFIX geo: <http://www.opengis.net/ont/geosparql#> \
+         PREFIX geof: <http://www.opengis.net/def/function/geosparql/> \
+         SELECT (COUNT(*) AS ?n) WHERE { ?s geo:asWKT ?g \
+           FILTER(geof:sfWithin(?g, \"POLYGON((0 0, 10 0, 10 10, 0 10, 0 0))\"^^geo:wktLiteral)) }",
+    ] {
+        let options = QueryOptions {
+            rows: Some(Arc::clone(&rows)),
+            ..QueryOptions::default()
+        };
+        assert_eq!(
+            answer(&filtered, options, query),
+            answer(&visible, QueryOptions::default(), query),
+            "{query}"
+        );
+    }
+}
+
 /// Row rules are an enterprise feature (#818): without its compiler, a query under row rules
 /// is refused, never answered unfiltered, and the shapes of row rules are refused too.
 #[test]

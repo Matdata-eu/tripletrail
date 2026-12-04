@@ -204,7 +204,10 @@ through the filter, and the data profile a restricted caller's map and shapes ar
 counts its classes on ids. An `ORDER BY ?v LIMIT k` over a numeric predicate reads the
 predicate's value-ordered column (#924), which holds the values of hidden quads too: the rows
 are joined from the best values through the filter, and more values are taken while too few
-rows are seen, so a hidden row never shows. The filters of the anonymous caller, of each group of a policy with
+rows are seen, so a hidden row never shows. The spatial index such a caller's spatial
+filters read leaves out the geometries that only hidden quads have (#925); they are found from
+the filter's hidden quads, and when there are none the shared index is read. The filters of
+the anonymous caller, of each group of a policy with
 row rules and of the API keys of each agent such a policy names are computed in the
 background at start and after a write, with what is worked out by predicate, so that their
 first reads do not wait for them.

@@ -4628,6 +4628,22 @@ impl Snapshot {
         touched
     }
 
+    /// The geometry literals that quads the view's row filter hides have as their object
+    /// (#925): a geometry no other list keeps out is the object of a quad the view shows.
+    /// `None` when they are not worked out ([`Snapshot::touched_predicates`]) or the filter
+    /// hides whole predicates.
+    pub fn hidden_geometries(&self) -> Option<Vec<TermId>> {
+        let hidden = self.touched_predicates()?;
+        Some(
+            hidden
+                .geometries
+                .as_ref()?
+                .iter()
+                .map(|&g| TermId(g))
+                .collect(),
+        )
+    }
+
     /// Works out what reads through the view's row filter use, for this version of the data:
     /// the quads it hides by predicate ([`Snapshot::touched_predicates`]). For a server to do
     /// before the first read under the filter asks for it (#889: 0.1 s for 160,000 hidden
@@ -4642,6 +4658,7 @@ impl Snapshot {
             return None;
         }
         let mut counts: rustc_hash::FxHashMap<u64, u64> = rustc_hash::FxHashMap::default();
+        let mut geometries: Vec<u64> = Vec::new();
         let mut chunk = Vec::new();
         // Each hidden quad is counted where it is first found: with its subject, else with its
         // object, else with its subject and predicate.
@@ -4655,6 +4672,9 @@ impl Snapshot {
                 for q in &chunk {
                     if !rows.hides_predicate(q[1]) && counted(q) {
                         *counts.entry(q[1]).or_default() += 1;
+                        if TermId(q[2]).kind() == Kind::Geometry {
+                            geometries.push(q[2]);
+                        }
                     }
                 }
             }
@@ -4682,7 +4702,14 @@ impl Snapshot {
         for p in quads {
             counts.entry(p).or_default();
         }
-        Some(rows::Hidden { counts, exact })
+        geometries.sort_unstable();
+        geometries.dedup();
+        let geometries = (!rows.hides_some_predicate()).then_some(geometries);
+        Some(rows::Hidden {
+            counts,
+            exact,
+            geometries,
+        })
     }
 
     /// The instances of each class of this view (#889): its `rdf:type` quads counted by
