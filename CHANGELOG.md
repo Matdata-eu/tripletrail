@@ -254,9 +254,11 @@ versions may change the store format and the API; the release notes say how to u
 - A function TripleTrail does not know outside `tt:` and `st:`, such as `geof:sfIntersect` or a
   misspelt full IRI, is an error for each row, as in Fuseki (#897): the query answers `200`
   with the value unbound, and a `FILTER` on it keeps no row. It used to answer `500`, which
-  reads as a server fault. The log says so once for each query, with the nearest name
-  TripleTrail knows (`did you mean <…/geosparql/sfIntersects>?`). `tt:` and `st:` keep #723's
-  `400`. See [the function matrix](docs/function-matrix.md#d-not-in-the-plan-added-since).
+  reads as a server fault. An update that calls one succeeds too, and writes no triple that
+  needs its value (a `DELETE` filtered by it deletes nothing). The log says so once for each
+  query or update, with the nearest name TripleTrail knows (`did you mean
+  <…/geosparql/sfIntersects>?`). `tt:` and `st:` keep #723's `400`. See [the function
+  matrix](docs/function-matrix.md#d-not-in-the-plan-added-since).
 
 ## 0.3.4 - 2026-12-03
 

@@ -124,3 +124,44 @@ fn a_misspelt_full_iri_leaves_its_value_unbound_on_every_row() {
         "{body:?}"
     );
 }
+
+/// An update runs its `WHERE` with the same evaluator: it succeeds, and writes no triple that
+/// needs the unknown function's value, nor deletes one a `FILTER` on it would keep. Before,
+/// both failed. Only the log tells of the typo.
+#[test]
+fn an_update_with_an_unknown_function_succeeds_and_writes_nothing_that_needs_it() {
+    let base = start();
+    let update = |u: &str| {
+        ureq::post(&format!("{base}/ds/update"))
+            .set("Content-Type", "application/sparql-update")
+            .send_string(u)
+            .map(|r| r.status())
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
+    let count = |pattern: &str| {
+        let (_, rows) = ask(&base, &format!("SELECT (COUNT(*) AS ?n) {{ {pattern} }}"));
+        rows[0]["n"]["value"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    assert_eq!(
+        update(
+            "INSERT { ?s <http://example.com/q> ?x ; <http://example.com/seen> true } \
+             WHERE { ?s <http://example.com/p> ?o BIND(<http://example.com/fn#nope>(?o) AS ?x) }"
+        ),
+        200
+    );
+    // The triples with the unbound value are left out; the others are written.
+    assert_eq!(count("?s <http://example.com/q> ?x"), 0);
+    assert_eq!(count("?s <http://example.com/seen> true"), 2);
+    assert_eq!(
+        update(
+            "DELETE { ?s <http://example.com/p> ?o } \
+             WHERE { ?s <http://example.com/p> ?o FILTER(<http://example.com/fn#nope>(?o)) }"
+        ),
+        200
+    );
+    assert_eq!(count("?s <http://example.com/p> ?o"), 2);
+}

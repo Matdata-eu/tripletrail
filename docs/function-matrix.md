@@ -233,10 +233,13 @@ namespaces that the data itself uses is left alone, and so is a user-defined fun
 A function TripleTrail does not know in another namespace (`geof:sfIntersect`, a misspelt
 full IRI) is an error for each row, as in Jena and Fuseki (#897): the query answers `200`, a
 `BIND` leaves its variable unbound and a `FILTER` on it keeps no row. It used to fail the query
-with a `500`. The server logs `unknown function <IRI> evaluated as an error (its value
-unbound)` once for each query that calls it, ending `; did you mean <IRI>?` with the nearest
-name it knows in the same namespace (case only, or two edits at most). An unknown aggregate
-still fails the query.
+with a `500`. An update's `WHERE` is evaluated the same way, so the update succeeds: it writes
+no triple that needs the value, and a `DELETE` whose `FILTER` calls it deletes nothing. The
+server, and `tripletrail query` / `update` on stderr, log `unknown function <IRI> evaluated as
+an error (its value unbound)` once for each query or update that calls it, ending `; did you
+mean <IRI>?` with the nearest name it knows in the same namespace (case only, or two edits at
+most): for a run of updates, that line is the only sign of a typo. An unknown aggregate still
+fails the query.
 
 ### D.1 XPath and Jena functions (#231)
 
