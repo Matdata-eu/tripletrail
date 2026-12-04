@@ -197,6 +197,19 @@ fn replication(base: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Waits until a replica reads `base`'s log on its timeline, so that it acknowledges the next
+/// write at once (#976). Just after an election the replicas may still wait to retry a read
+/// the new leader refused before it held the lease (up to 1 s), longer than a short
+/// `--sync-timeout`: the write would answer 503, as it should when no replica holds it.
+fn until_followed(base: &str) {
+    until("a replica to read the leader's log", || {
+        let v = replication(base);
+        v["sync"]["followers"]
+            .as_array()
+            .is_some_and(|f| f.iter().any(|f| f["timeline"] == v["timeline"]))
+    });
+}
+
 /// Waits up to 30 s for `done`.
 fn until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -514,6 +527,7 @@ fn an_old_leader_drops_what_it_wrote_past_the_promotion() {
     let mut members = three_sharing(&dir, "ahead", sync, &shared);
     let bases: Vec<String> = members.iter().map(|m| m.base.clone()).collect();
     until("a to be elected", || role(&bases[0]) == 200);
+    until_followed(&bases[0]);
     for i in 0..3 {
         assert_eq!(write(&bases[0], i), 200, "write {i}");
     }
@@ -533,6 +547,7 @@ fn an_old_leader_drops_what_it_wrote_past_the_promotion() {
         role(&bases[1]) == 200 || role(&bases[2]) == 200
     });
     let leader = if role(&bases[1]) == 200 { 1 } else { 2 };
+    until_followed(&bases[leader]);
     assert_eq!(write(&bases[leader], 3), 200);
 
     let _a = restart(&dir, "ahead", &shared, &bases, 0, sync);
