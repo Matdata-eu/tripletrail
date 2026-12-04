@@ -6472,6 +6472,9 @@ pub struct CancellationToken {
     /// tripletrail (#874): the bytes the operators of one query hold together, counted against
     /// the limit as one total. Fresh for each query ([`CancellationToken::for_query`]).
     held: Arc<atomic::AtomicUsize>,
+    /// tripletrail (#878): the flags of the tokens this one was made from
+    /// ([`CancellationToken::child`]): cancelling any of them cancels this one too.
+    parents: Arc<[Arc<AtomicBool>]>,
 }
 
 impl CancellationToken {
@@ -6481,6 +6484,25 @@ impl CancellationToken {
             value: Arc::new(AtomicBool::new(false)),
             memory: 0,
             held: Arc::default(),
+            parents: Arc::new([]),
+        }
+    }
+
+    /// tripletrail (#878): a token of its own, with the same memory limit, that is cancelled
+    /// with this one too: for a query of a request, with a timeout of its own, that stops when
+    /// the request does.
+    #[must_use]
+    pub fn child(&self) -> Self {
+        Self {
+            value: Arc::new(AtomicBool::new(false)),
+            memory: self.memory,
+            held: Arc::default(),
+            parents: self
+                .parents
+                .iter()
+                .cloned()
+                .chain(once(Arc::clone(&self.value)))
+                .collect(),
         }
     }
 
@@ -6516,6 +6538,10 @@ impl CancellationToken {
     #[inline]
     pub fn is_cancelled(&self) -> bool {
         self.value.load(atomic::Ordering::Relaxed)
+            || self
+                .parents
+                .iter()
+                .any(|p| p.load(atomic::Ordering::Relaxed))
     }
 
     fn ensure_alive(&self) -> Result<(), QueryEvaluationError> {
@@ -6746,7 +6772,7 @@ mod order_is_total {
             zoo.push(NamedNode::new_unchecked(format!("http://e/{v}")).into());
             zoo.push(BlankNode::new_unchecked(format!("b{}", v.len())).into());
         }
-        let e: Vec<Option<ExpressionTerm>> = std::iter::once(None)
+        let e: Vec<Option<ExpressionTerm>> = once(None)
             .chain(zoo.iter().cloned().map(|t| Some(ExpressionTerm::from(t))))
             .collect();
         let n = e.len();

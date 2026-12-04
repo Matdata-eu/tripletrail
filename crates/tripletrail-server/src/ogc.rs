@@ -1062,10 +1062,11 @@ fn extents(
         }
     };
     if started {
+        // Filled in the background for every request: not stopped with this one (#878).
+        let view = view.detached();
         let engine = view.engine(&entry.engine);
         let collections = Arc::clone(collections);
         let filling = Arc::clone(&extents);
-        let view = view.clone();
         std::thread::spawn(move || {
             for collection in collections.iter() {
                 if filling.stale.load(Ordering::Acquire) {
@@ -1283,6 +1284,9 @@ pub(crate) fn visible(
         view,
         make_collections(state, entry, reader, view)?,
     ));
+    // A collection whose test failed as the request was stopped is not left out for good
+    // (#878).
+    view.check()?;
     if let Some(version) = version {
         let mut cache = lock(&entry.map.ogc.visible);
         if cache.len() >= VISIBLE_KEPT {
@@ -2251,12 +2255,15 @@ pub(crate) fn run(
     timeout: Option<Duration>,
     view: &View,
 ) -> Result<Vec<Vec<Option<Term>>>, HttpError> {
+    // A request that was stopped runs no more queries, and what its queries failed with is
+    // its end (#878).
+    view.check()?;
     entry
         .stats
         .own_queries
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (engine, _deadline) = crate::with_deadline(&view.engine(&entry.engine), timeout);
-    rows_of(&engine, query, view)
+    rows_of(&engine, query, view).map_err(|e| view.stopped_or(e))
 }
 
 /// The rows of `query`, as [`run`] gives them, one at a time to `each` rather than all kept:
@@ -2277,6 +2284,18 @@ pub(crate) fn each_row(
 /// Like [`each_row`], but `each` can stop the query with an error, which is the answer: a
 /// tile build past its memory budget stops reading rows at once (#633).
 pub(crate) fn try_each_row(
+    entry: &Entry,
+    query: &str,
+    timeout: Option<Duration>,
+    view: &View,
+    each: impl FnMut(&[Option<Term>]) -> Result<(), HttpError>,
+) -> Result<(), HttpError> {
+    // As [`run`] (#878).
+    view.check()?;
+    read_each_row(entry, query, timeout, view, each).map_err(|e| view.stopped_or(e))
+}
+
+fn read_each_row(
     entry: &Entry,
     query: &str,
     timeout: Option<Duration>,
@@ -2560,7 +2579,11 @@ fn items(
     // [`COUNT_WAIT`] after the page began, or the page's own end if later.
     let known =
         all.or_else(|| (!more && (offset == 0 || !order.is_empty())).then(|| offset + order.len()));
-    let stop = CancellationToken::new();
+    // Stopped with the request too (#878).
+    let stop = view
+        .stop
+        .as_ref()
+        .map_or_else(CancellationToken::new, |s| s.token().child());
     let (send, receive) = std::sync::mpsc::channel();
     // The request's query memory, shared by the count and the page (#771).
     let view = &view.share(if known.is_none() { 2 } else { 1 });
