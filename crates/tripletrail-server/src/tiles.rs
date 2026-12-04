@@ -5451,6 +5451,68 @@ fn merge_below(collection: &Collection) -> u32 {
     collection.merge_below.unwrap_or(MERGE_BELOW)
 }
 
+/// The shape of a tile geometry as numbers, equal for two geometries exactly when they are
+/// (the same kinds of parts, with the same coordinates), to find the features drawn on the same
+/// pixels without writing each out as text (#871).
+fn shape_key(g: &geo::Geometry<f64>) -> Vec<u64> {
+    use geo::{Coord, Geometry, LineString, Polygon};
+    fn line(l: &LineString<f64>, key: &mut Vec<u64>) {
+        key.push(l.0.len() as u64);
+        for c in &l.0 {
+            coord(*c, key);
+        }
+    }
+    fn coord(c: Coord<f64>, key: &mut Vec<u64>) {
+        key.extend([c.x.to_bits(), c.y.to_bits()]);
+    }
+    fn polygon(p: &Polygon<f64>, key: &mut Vec<u64>) {
+        line(p.exterior(), key);
+        key.push(p.interiors().len() as u64);
+        for r in p.interiors() {
+            line(r, key);
+        }
+    }
+    let mut key = Vec::new();
+    match g {
+        Geometry::Point(p) => {
+            key.push(0);
+            coord(p.0, &mut key);
+        }
+        Geometry::MultiPoint(m) => {
+            key.extend([1, m.0.len() as u64]);
+            for p in &m.0 {
+                coord(p.0, &mut key);
+            }
+        }
+        Geometry::LineString(l) => {
+            key.push(2);
+            line(l, &mut key);
+        }
+        Geometry::MultiLineString(m) => {
+            key.extend([3, m.0.len() as u64]);
+            for l in &m.0 {
+                line(l, &mut key);
+            }
+        }
+        Geometry::Polygon(p) => {
+            key.push(4);
+            polygon(p, &mut key);
+        }
+        Geometry::MultiPolygon(m) => {
+            key.extend([5, m.0.len() as u64]);
+            for p in &m.0 {
+                polygon(p, &mut key);
+            }
+        }
+        // Not in a tile: their text, as before.
+        other => {
+            key.push(6);
+            key.extend(format!("{other:?}").bytes().map(u64::from));
+        }
+    }
+    key
+}
+
 /// The layer `id` of tile `z`/`x`/`y` with `order`'s features; below zoom `merge_below`, one
 /// feature smaller than a pixel per pixel (#597).
 fn encode_layer(
@@ -5492,7 +5554,7 @@ fn encode_layer(
     let mut features = Vec::with_capacity(order.len());
     // At low zooms, the index in `features` of the feature at each position, so a later one
     // there replaces it.
-    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut at: HashMap<Vec<u64>, usize> = HashMap::new();
     // Below MERGE_BELOW, the index in `features` of the small feature in each pixel.
     let mut in_pixel: HashMap<(i64, i64), usize> = HashMap::new();
     for f in &order {
@@ -5515,7 +5577,7 @@ fn encode_layer(
         let small = merge && rect.is_some_and(|r| r.width() < PIXEL && r.height() < PIXEL);
         let replaces = if low {
             // In whole tile units already: equal shapes are drawn on the same pixels.
-            let key = format!("{geometry:?}");
+            let key = shape_key(&geometry);
             match at.get(&key) {
                 Some(i) => Some(*i),
                 None => {
@@ -7525,5 +7587,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn shape_keys_are_equal_for_the_same_shape_only() {
+        use geo::{Geometry, LineString, MultiPoint, Point};
+        let line = |c: &[(f64, f64)]| Geometry::LineString(LineString::from(c.to_vec()));
+        let a = line(&[(1.0, 2.0), (3.0, 4.0)]);
+        assert_eq!(shape_key(&a), shape_key(&a.clone()));
+        assert_ne!(shape_key(&a), shape_key(&line(&[(1.0, 2.0), (3.0, 5.0)])));
+        assert_ne!(shape_key(&a), shape_key(&line(&[(3.0, 4.0), (1.0, 2.0)])));
+        // A point and a multipoint of it are drawn alike but were never the same key.
+        let p = Geometry::Point(Point::new(1.0, 2.0));
+        let m = Geometry::MultiPoint(MultiPoint(vec![Point::new(1.0, 2.0)]));
+        assert_ne!(shape_key(&p), shape_key(&m));
+        assert_ne!(shape_key(&p), shape_key(&line(&[(1.0, 2.0)])));
     }
 }

@@ -441,6 +441,20 @@ pub fn transform(g: &Geometry<f64>, from: &Crs, to: &Crs) -> Option<Geometry<f64
     ok.get().then_some(out)
 }
 
+/// What [`transform`] does to each coordinate from `from` to `to`, and whether it refuses a
+/// geometry for a coordinate that is not finite after (it does not when the two are the same).
+pub(crate) fn coord_transform(
+    from: &Crs,
+    to: &Crs,
+) -> Option<(impl Fn(Coord<f64>) -> Coord<f64> + Copy + use<>, bool)> {
+    let (p, q) = (projection(from)?, projection(to)?);
+    let same = p == q;
+    Some((
+        move |c| if same { c } else { forward(q, inverse(p, c)) },
+        !same,
+    ))
+}
+
 /// [`transform`] for a parsed geometry, keeping its Z and M ordinates.
 pub fn transform_geom(g: &Geom, to: &Crs) -> Option<Geom> {
     transform_geom_rounded(g, to, None)

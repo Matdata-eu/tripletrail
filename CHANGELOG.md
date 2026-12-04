@@ -9,6 +9,12 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- Low-zoom map tiles cost less CPU (#871): a feature's geometry is moved to Web Mercator in the
+  same pass that maps it to tile units, with no copy in between, and the features drawn on the
+  same pixels are found by their coordinates instead of their text. On RINF's eight countries
+  (4 cores, warmed, uncached), the heaviest z5 and z6 tiles took 24 to 33 ms instead of 32 to
+  46 ms, with the same bytes.
+
 - The map's "select by location" (`area=layer:{id}`) is joined in the server (#877): both
   layers' geometries are read, each way of their shapes on its own, the other layer's boxes
   (widened by `dist`) go into a grid, and the exact test runs on the pairs whose boxes meet.
