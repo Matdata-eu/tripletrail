@@ -2,8 +2,10 @@
 //! dataset, and when the leader goes away, the most advanced member that reaches enough of the
 //! others takes the lease and becomes the leader.
 //!
-//! The lease is in memory (`TestLease`), or in etcd when `TRIPLETRAIL_TEST_ETCD` gives its URL
-//! (CI starts one):
+//! The lease is in memory (`TestLease`), in a Kubernetes `Lease` when
+//! `TRIPLETRAIL_TEST_KUBERNETES` gives the API as `kubectl proxy` serves it
+//! (`http://127.0.0.1:8001/default`, #780), or in etcd when `TRIPLETRAIL_TEST_ETCD` gives its URL
+//! (CI starts both):
 //!
 //!     docker run -d -p 2379:2379 gcr.io/etcd-development/etcd:v3.5.17 etcd \
 //!       --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://127.0.0.1:2379
@@ -13,6 +15,7 @@
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tripletrail_server::failover::kubernetes::KubernetesLease;
 use tripletrail_server::failover::{Cluster, LeaseBackend, TestLease, Timing, etcd::EtcdLease};
 use tripletrail_server::{Follow, Options, Server};
 
@@ -114,8 +117,21 @@ fn start(server: Server) -> Running {
 /// (under a cluster name of the test's own), else in memory.
 fn cluster(shared: &TestLease, name: &str, base: &str) -> Cluster {
     let node = base.to_owned();
+    let kubernetes = std::env::var("TRIPLETRAIL_TEST_KUBERNETES").unwrap_or_default();
     let backend: tripletrail_server::failover::Backends =
         match std::env::var("TRIPLETRAIL_TEST_ETCD") {
+            _ if !kubernetes.is_empty() => {
+                let name = format!("{name}-{}", std::process::id());
+                Arc::new(move |dataset: &str| {
+                    Ok(Arc::new(KubernetesLease::new(
+                        &format!("kubernetes+{kubernetes}"),
+                        &name,
+                        dataset,
+                        &format!("{node}/{dataset}"),
+                        Duration::from_millis(500),
+                    )?) as Arc<dyn LeaseBackend>)
+                })
+            }
             Ok(etcd) if !etcd.is_empty() => {
                 let name = format!("{name}-{}", std::process::id());
                 Arc::new(move |dataset: &str| {
@@ -630,4 +646,44 @@ fn writes_to_an_old_leader_while_it_rejoins_are_not_kept() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(count(&bases[0]), count(&bases[leader]));
     assert_eq!(count(&bases[0]), Some(5));
+}
+
+/// Three members that all start with the dataset (as the pods of a StatefulSet, which share
+/// one environment, do): one is elected, and the two others drop their empty copies and follow
+/// it.
+#[test]
+fn members_that_all_serve_the_dataset_elect_one_leader() {
+    let dir = tripletrail_testdir::tempdir("failover-all-seed");
+    let shared = TestLease::new("-");
+    let members: Vec<Running> = ["a", "b", "c"]
+        .iter()
+        .map(|m| member(&dir.join(m), Duration::from_secs(20)))
+        .collect();
+    let url = |i: usize| format!("{}/rail", members[i].base);
+    for m in &members {
+        let r = admin("POST", &format!("{}/$/datasets", m.base))
+            .send_form(&[("dbName", "rail"), ("dbType", "disk")])
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    }
+    for (i, m) in members.iter().enumerate() {
+        let others: Vec<String> = (0..3).filter(|j| *j != i).map(url).collect();
+        tripletrail_server::failover::watch(
+            &m.handle,
+            "rail",
+            &others,
+            &cluster(&shared, "all-seed", &m.base),
+        )
+        .unwrap();
+    }
+    let leader = || (0..3).find(|i| role(&members[*i].base) == 200);
+    until("one member to be elected", || leader().is_some());
+    let l = leader().unwrap();
+    for i in 0..3 {
+        assert_eq!(write(&members[l].base, i), 200, "write {i}");
+    }
+    until("the others to hold the writes", || {
+        (0..3).all(|i| count(&members[i].base) == Some(3))
+    });
+    assert_eq!((0..3).filter(|i| role(&members[*i].base) == 200).count(), 1);
 }

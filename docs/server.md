@@ -1775,9 +1775,9 @@ triples come with its transactions.
 ### Automatic failover
 
 With `--failover` (#779), the servers of a cluster elect the leader themselves and keep it in
-etcd: when the leader goes away, a replica takes over within a few seconds, and no write that
-was acknowledged is lost. Every member runs with the same options but its own `--node-url`;
-`--follow` lists the other members:
+etcd, or in a Kubernetes `Lease` (#780): when the leader goes away, a replica takes over within
+a few seconds, and no write that was acknowledged is lost. Every member runs with the same
+options but its own `--node-url`; `--follow` lists the other members:
 
 ```sh
 tripletrail serve --location /data --dataset rail --node-url http://a:7878 \
@@ -1791,20 +1791,24 @@ tripletrail serve --location /data --node-url http://b:7878 \
 
 | Option | Does |
 |---|---|
-| `--failover URL` | etcd's client URL (comma-separated for several; `TRIPLETRAIL_FAILOVER`): where the members keep the lease of each `--follow` dataset, under `/tripletrail/failover/NAME/DATASET/` |
-| `--failover-name NAME` | the cluster's name in etcd (default `tripletrail`; `TRIPLETRAIL_FAILOVER_NAME`), so that several clusters share one etcd |
+| `--failover URL` | where the members keep the lease of each `--follow` dataset (`TRIPLETRAIL_FAILOVER`): etcd's client URL (comma-separated for several), under `/tripletrail/failover/NAME/DATASET/`; or `kubernetes`, a `Lease` named `NAME-DATASET` in the pod's namespace ([Kubernetes](#the-lease-in-kubernetes)) |
+| `--failover-name NAME` | the cluster's name (default `tripletrail`; `TRIPLETRAIL_FAILOVER_NAME`), so that several clusters share one etcd or one namespace |
 | `--node-url URL` | this server's own URL as the other members reach it (`http://a:7878`; `TRIPLETRAIL_NODE_URL`) |
 
 - **The members.** A member's list is its `--node-url` and its `--follow` URLs, which must be
-  the same on every member. `/$/replication/{name}` gives it under `failover` (`members`, and
-  `membersHash`). A member that finds a member with another list refuses to start, or, when it
-  finds it later, stops running for leader and says why in `failover.error`.
+  the same on every member. `--follow` may list the member's own URL too (`{node-url}/NAME`): a
+  member skips it, so that every member can be given the same `--follow` (#780).
+  `/$/replication/{name}` gives it under `failover` (`members`, and `membersHash`). A member
+  that finds a member with another list refuses to start, or, when it finds it later, stops
+  running for leader and says why in `failover.error`.
 - **Starting.** A member takes no writes to a `--follow` dataset (`503`) until it is in that
   dataset's cluster: a write taken with no lease would be one the other members do not know of.
 - **The first leader.** A new cluster starts with the dataset on one member: `--dataset rail`
   beside its `--follow rail=…` (only under `--failover`). The others copy it once that member
-  holds the lease. A leader takes no writes (`503`, and `/$/role` answers `503 lease-expired`)
-  until it holds the lease, and its log and base answer `503` meanwhile.
+  holds the lease. Every member may be started with `--dataset rail` (the pods of a StatefulSet
+  share one environment): one is elected, and the others, whose copies are new and empty, follow
+  it as an old leader does. A leader takes no writes (`503`, and `/$/role` answers `503
+  lease-expired`) until it holds the lease, and its log and base answer `503` meanwhile.
 - **The lease.** The leader keeps a key in etcd, bound to an etcd lease of 6 s that it renews
   every 2 s, and takes writes only before its deadline (see the fencing above). The epoch is
   kept in etcd too, and never goes back. When the leader stops, it gives the lease up at once.
@@ -1853,8 +1857,38 @@ tripletrail serve --location /data --node-url http://b:7878 \
 TripleTrail reaches etcd without authentication or client certificates for now (`--failover`
 takes URLs only): keep etcd on a private network that only the members reach.
 
+#### The lease in Kubernetes
+
+With `--failover kubernetes` (#780), the members keep the lease in a `coordination.k8s.io/v1`
+`Lease` named `NAME-DATASET` (`--failover-name`, which must then be a valid Kubernetes name, as
+must the dataset's) in the namespace of their pod. They reach the API server as their pod's
+service account (the token and CA under `/var/run/secrets/kubernetes.io/serviceaccount/`, the
+token read again for each call), directly and never through `--outbound-proxy`.
+
+- `spec.holderIdentity` is the leader's URL of the dataset, `spec.leaseDurationSeconds` the
+  time to live (6 s), and **`spec.leaseTransitions` the epoch**: raised on every acquire, also
+  when the same member takes the lease again, and never lowered (a `Lease` deleted and made
+  again goes on from the members' own epochs). Every change is a compare-and-swap on the
+  `Lease`'s `resourceVersion`.
+- Kubernetes does not let a lease run out: a member judges it by its own clock, as Kubernetes'
+  own leader election does. A lease whose `resourceVersion` has not changed for its time to live
+  since the member first saw it has run out. The members' wall clocks do not matter; a member
+  that just started waits one time to live before it takes a lease someone holds. A leader that
+  stops clears `holderIdentity`, and the lease is free at once.
+- While it holds the lease, the leader labels its own pod `tripletrail.eu/leader-DATASET:
+  "true"` (the pod named by `POD_NAME`, or its host name), and takes the label off once it no
+  longer does, also at start after a crash. A `Service` that selects the label reaches the
+  leader. A member cut off from the API server keeps a stale label until it reaches it again,
+  but it takes no writes past its lease's deadline: a write it gets answers `503`.
+- The service account needs `create` on `leases`, `get` and `update` on its `Lease`s, and
+  `patch` on the members' pods. The [Helm
+  chart](../deploy/helm/tripletrail/README.md#automatic-failover) sets this up, with a
+  StatefulSet of three members.
+- Outside a pod, `--failover kubernetes+http://127.0.0.1:8001/NAMESPACE` reaches the API through
+  `kubectl proxy`, which adds the credentials (the tests use it, against a kind cluster).
+
 The guide's [high availability](guide/14-high-availability.md) chapter sets up a cluster of three
-with Docker Compose. The Kubernetes `Lease` backend comes in 1.1 (#780).
+with Docker Compose, and on Kubernetes with the Helm chart.
 
 ## Running it in production
 
@@ -2660,7 +2694,23 @@ version.
 - **Slow query log**: `--slow-query-ms 2000` writes each query or update that took at least
   that long to standard error, as a JSON line with its full text, dataset, status,
   milliseconds and query hash (the hash of the request log, to match the two). Off by
-  default, since query text can hold data.
+  default, since query text can hold data. A map (`/{ds}/tiles/…`), OGC API
+  (`/{ds}/ogc/…`), REST (`/{ds}/api/…`), GraphQL (`/{ds}/graphql`) or search (`/{ds}/search/…`)
+  request that took that long writes a `slow_request` line instead (#885): its `method`,
+  `path`, `params` (the query string's parameters; one given more than once has a list),
+  `dataset`, `status`, `ms`, and `steps`, where its time went, in the order the steps ended:
+  - `query`: each query the request ran inside, with its `ms` and `query_hash`. Its text only
+    with `--slow-query-texts` (`TRIPLETRAIL_SLOW_QUERY_TEXTS`), since the queries hold the
+    request's filters. Past 50 steps, the further queries are one `query` step with `n`.
+  - `count facets` and `measure` (`/tiles/facets/…`), `facet index` (facets read from a
+    collection's facet index), `facet index build` (an index the request had to make or
+    bring up to date), `draw from index` (a tile drawn and encoded from the index) and
+    `encode` (a tile layer drawn from a query's rows). A step that ran more than once has its
+    times summed and `n`. A step's time includes the queries it ran, listed before it.
+
+  ```json
+  {"time":"2026-12-04T20:59:35.364Z","event":"slow_request","dataset":"ds","method":"GET","path":"/ds/tiles/facets/Station","params":{"q":"brussels"},"status":200,"ms":4.16,"steps":[{"step":"query","ms":1.32,"query_hash":"aed8518b2311ff07"},{"step":"query","ms":1.66,"query_hash":"f1733c103edc1c9f"},{"step":"count facets","ms":3.66}]}
+  ```
 - **Audit log** (TripleTrail Enterprise, #207): `--audit-log FILE` (`TRIPLETRAIL_AUDIT_LOG`)
   appends a JSON line for each request that changes something and for each refused attempt
   at one: SPARQL updates, Graph Store Protocol and RDF4J writes, loads, and every change under
@@ -3092,7 +3142,9 @@ The Helm chart in [`deploy/helm/tripletrail`](../deploy/helm/tripletrail/README.
 - datasets on a persistent volume;
 - the admin token and auth config from Secrets, and the limits file from a ConfigMap;
 - probes, an optional Ingress and a ServiceMonitor;
-- `helm test`.
+- `helm test`;
+- with `failover.enabled`, a cluster of three members with [automatic
+  failover](#the-lease-in-kubernetes) instead of one server (#780).
 
 By hand, the essentials are:
 

@@ -2354,6 +2354,7 @@ mod tests {
             rows: None,
             query_memory: None,
             stop: None,
+            steps: None,
         };
         let version = (1, None);
         keep(&entry, &View::default(), version, "c", empty());
