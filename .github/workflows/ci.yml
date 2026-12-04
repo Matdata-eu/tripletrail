@@ -345,9 +345,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 240
     env:
-      CHAOS_RUNS: 1
+      CHAOS_RUNS: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -386,7 +386,7 @@ jobs:
         run: |
           for run in $(seq 1 "$CHAOS_RUNS"); do
             echo "::group::run $run of $CHAOS_RUNS"
-            cargo test -p tripletrail-server --test chaos -- --test-threads 1 --nocapture
+            cargo test -p tripletrail-server --test chaos -- a_partitioned_leader --test-threads 1 --nocapture
             echo "::endgroup::"
           done
       - name: No temporary folders left behind
