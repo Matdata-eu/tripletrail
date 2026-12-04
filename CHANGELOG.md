@@ -37,6 +37,12 @@ versions may change the store format and the API; the release notes say how to u
   0.06 s, so following `next` links through a whole collection no longer takes quadratic
   time. Collections of more than 1,000,000 features page as before. See
   [OGC API – Features](docs/server.md).
+- `ORDER BY ?v LIMIT k` over a numeric predicate under row rules reads the predicate's
+  value-ordered column, as it does for a caller without them (#924): the rows are joined from
+  the best values through the caller's view, and more values are taken while too few rows
+  are seen. On the bench `large` dataset, the top 10 net linear elements by length took
+  0.3 ms for a caller under row rules (was 19.5 ms; 0.6 ms without rules), with the same rows. See
+  [row rules](docs/enterprise.md).
 - Row rules (TripleTrail Enterprise) no longer slow down queries that do not touch what they
   hide (#889). A query under row rules is answered by the id executor, as one without them
   is; the counts of each predicate are the store's less the hidden quads, and those of each

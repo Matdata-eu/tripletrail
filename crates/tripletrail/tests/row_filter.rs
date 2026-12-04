@@ -152,6 +152,84 @@ fn class_counts_through_a_filter() {
     assert_eq!(classes(store.snapshot()), None);
 }
 
+/// A top-k through a filter (#924) reads the predicate's value column, which holds the hidden
+/// subjects' values too: the rows it gives are the first visible ones, also when the best
+/// values are all hidden, on the default graph and on the union of all graphs.
+#[test]
+fn top_values_through_a_filter_leave_the_hidden_out() {
+    use std::sync::Arc;
+    use tripletrail::oxigraph::model::{GraphName, Literal, NamedNode, Quad};
+    use tripletrail::oxigraph::sparql::QueryResults;
+    use tripletrail::{Engine, QueryOptions};
+    let iri = |i: usize| NamedNode::new_unchecked(format!("urn:s{i}"));
+    let len = NamedNode::new_unchecked("urn:len");
+    let quads: Vec<Quad> = (0..2_000)
+        .map(|i| {
+            Quad::new(
+                iri(i),
+                len.clone(),
+                Literal::from((i % 997) as i64),
+                GraphName::DefaultGraph,
+            )
+        })
+        .collect();
+    // The subjects of the 60 best values, and every third one besides.
+    let hidden = |i: usize| i % 997 >= 937 || i.is_multiple_of(3);
+    for union in [false, true] {
+        let filtered = Engine::new_tripletrail();
+        filtered.load_quads(quads.clone()).unwrap();
+        filtered.set_union_default_graph(union);
+        let visible = Engine::new_tripletrail();
+        visible
+            .load_quads(
+                quads
+                    .iter()
+                    .filter(|q| {
+                        let s = q.subject.to_string();
+                        !hidden(s[6..s.len() - 1].parse().unwrap())
+                    })
+                    .cloned(),
+            )
+            .unwrap();
+        let resources: Vec<_> = (0..2_000)
+            .filter(|&i| hidden(i))
+            .map(|i| iri(i).into())
+            .collect();
+        let rows = Arc::new(filtered.row_filter(&resources, true, &[], &[]).unwrap());
+        let answer = |engine: &Engine, options: QueryOptions, query: &str| -> Vec<String> {
+            let Ok(QueryResults::Solutions(solutions)) = engine.query_with_options(query, options)
+            else {
+                panic!("solutions")
+            };
+            solutions
+                .map(|s| {
+                    let s = s.unwrap();
+                    s.iter()
+                        .map(|(_, t)| t.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect()
+        };
+        for query in [
+            "SELECT ?len WHERE { ?s <urn:len> ?len } ORDER BY DESC(?len) LIMIT 10",
+            "SELECT ?s ?len WHERE { ?s <urn:len> ?len } ORDER BY ?len ?s LIMIT 10",
+        ] {
+            let options = QueryOptions {
+                rows: Some(Arc::clone(&rows)),
+                ..QueryOptions::default()
+            };
+            let seen = answer(&filtered, options, query);
+            assert_eq!(
+                seen,
+                answer(&visible, QueryOptions::default(), query),
+                "{query}, union {union}"
+            );
+            assert_eq!(seen.len(), 10);
+        }
+    }
+}
+
 /// Row rules are an enterprise feature (#818): without its compiler, a query under row rules
 /// is refused, never answered unfiltered, and the shapes of row rules are refused too.
 #[test]
