@@ -27,7 +27,7 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -62,6 +62,8 @@ struct Proxy {
     port: u16,
     cut: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    /// The copying threads running ([`pump`]).
+    pumps: Arc<AtomicUsize>,
 }
 
 impl Proxy {
@@ -71,7 +73,8 @@ impl Proxy {
         listener.set_nonblocking(true).unwrap();
         let cut = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
-        let (c, s) = (Arc::clone(&cut), Arc::clone(&stop));
+        let pumps = Arc::new(AtomicUsize::new(0));
+        let (c, s, p) = (Arc::clone(&cut), Arc::clone(&stop), Arc::clone(&pumps));
         std::thread::spawn(move || {
             while !s.load(Ordering::SeqCst) {
                 match listener.accept() {
@@ -91,22 +94,37 @@ impl Proxy {
                             inbound.try_clone().unwrap(),
                             outbound.try_clone().unwrap(),
                             &c,
+                            &p,
                         );
-                        pump(outbound, inbound, &c);
+                        pump(outbound, inbound, &c, &p);
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(5)),
                 }
             }
         });
-        Self { port, cut, stop }
+        Self {
+            port,
+            cut,
+            stop,
+            pumps,
+        }
     }
 
     fn url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
 
+    /// Cut, it returns once no connection it carried copies anything more (#904): bytes read
+    /// just before the cut would otherwise still reach the other side, such as a write the
+    /// leader takes right after it is cut off, sent on to a follower that waits for it.
     fn cut(&self, cut: bool) {
         self.cut.store(cut, Ordering::SeqCst);
+        if cut {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while self.pumps.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 }
 
@@ -117,9 +135,11 @@ impl Drop for Proxy {
     }
 }
 
-/// Copies `from` to `to` on a thread of its own until either side closes or the proxy is cut.
-fn pump(mut from: TcpStream, mut to: TcpStream, cut: &Arc<AtomicBool>) {
-    let cut = Arc::clone(cut);
+/// Copies `from` to `to` on a thread of its own until either side closes or the proxy is cut,
+/// counted in `pumps` while it runs.
+fn pump(mut from: TcpStream, mut to: TcpStream, cut: &Arc<AtomicBool>, pumps: &Arc<AtomicUsize>) {
+    let (cut, pumps) = (Arc::clone(cut), Arc::clone(pumps));
+    pumps.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
         let _ = from.set_read_timeout(Some(Duration::from_millis(50)));
         let mut buf = [0u8; 16 << 10];
@@ -129,8 +149,9 @@ fn pump(mut from: TcpStream, mut to: TcpStream, cut: &Arc<AtomicBool>) {
             }
             match from.read(&mut buf) {
                 Ok(0) => break,
+                // Nothing read once the proxy is cut goes on.
                 Ok(n) => {
-                    if to.write_all(&buf[..n]).is_err() {
+                    if cut.load(Ordering::SeqCst) || to.write_all(&buf[..n]).is_err() {
                         break;
                     }
                 }
@@ -144,6 +165,7 @@ fn pump(mut from: TcpStream, mut to: TcpStream, cut: &Arc<AtomicBool>) {
         }
         let _ = from.shutdown(Shutdown::Both);
         let _ = to.shutdown(Shutdown::Both);
+        pumps.fetch_sub(1, Ordering::SeqCst);
     });
 }
 
@@ -282,14 +304,26 @@ fn cluster(test: &str, dir: &Path, c_location: Option<&Path>) -> Vec<Member> {
         m.start();
         members.push(m);
     }
-    until("a to be elected", Duration::from_secs(60), || {
-        role(&members[0].base()) == 200
-    });
-    until(
-        "b and c to copy the dataset",
-        Duration::from_secs(60),
-        || count(&members[1].base()).is_some() && count(&members[2].base()).is_some(),
-    );
+    // With the members' logs when it takes too long (#904: once in 50 runs, b and c had not
+    // copied the dataset after 60 s).
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while role(&members[0].base()) != 200 {
+        assert!(
+            Instant::now() < deadline,
+            "waited 60 s for a to be elected\n{}",
+            logs(&members)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while count(&members[1].base()).is_none() || count(&members[2].base()).is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "waited 60 s for b and c to copy the dataset\n{}",
+            logs(&members)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     members
 }
 
@@ -326,18 +360,24 @@ fn count(base: &str) -> Option<u64> {
 
 /// The numbers of the writes the dataset at `base` holds.
 fn held(base: &str) -> BTreeSet<u64> {
+    held_now(base).unwrap()
+}
+
+/// [`held`], or `None` when `base` gives no answer (while it copies the dataset, say).
+fn held_now(base: &str) -> Option<BTreeSet<u64>> {
     let r = ureq::get(&format!("{base}/rail/query"))
         .query("query", "SELECT ?n WHERE { ?s <http://example.com/n> ?n }")
         .timeout(Duration::from_secs(30))
         .call()
-        .unwrap();
-    let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
-    v["results"]["bindings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|b| b["n"]["value"].as_str()?.parse().ok())
-        .collect()
+        .ok()?;
+    let v: Value = serde_json::from_str(&r.into_string().ok()?).ok()?;
+    Some(
+        v["results"]["bindings"]
+            .as_array()?
+            .iter()
+            .filter_map(|b| b["n"]["value"].as_str()?.parse().ok())
+            .collect(),
+    )
 }
 
 fn replication(base: &str) -> Value {
@@ -510,19 +550,41 @@ fn kill_9_of_the_leader_loses_no_acknowledged_write() {
 
 #[test]
 fn a_partitioned_leader_stops_taking_writes_before_another_starts() {
-    leader_cut_off("partition", Member::partition);
+    leader_cut_off("partition", Member::partition, Writes::AllAlong);
 }
 
 /// Cut off from etcd only, the leader still reaches its replicas, so they would acknowledge its
 /// writes: only its lease's deadline stops it before another member takes the lease.
 #[test]
 fn a_leader_cut_off_from_etcd_stops_taking_writes_before_another_starts() {
-    leader_cut_off("etcd", |m: &Member, cut| m.to_etcd.cut(cut));
+    leader_cut_off(
+        "etcd",
+        |m: &Member, cut| m.to_etcd.cut(cut),
+        Writes::AllAlong,
+    );
 }
 
-/// Cuts the leader `a` off with `cut`, while a client of `a` keeps writing to it: `a`'s last
-/// `200` must come before the first `200` of another member. Healed, `a` follows the new leader.
-fn leader_cut_off(test: &str, cut: impl Fn(&Member, bool)) {
+/// One write on each side of the partition (#904): a holds one it never acknowledged, the new
+/// leader one of its own, so both hold as many writes when a comes back, and a must still drop
+/// its own and take the leader's.
+#[test]
+fn a_partitioned_leader_drops_the_write_it_never_acknowledged() {
+    leader_cut_off("partition-one", Member::partition, Writes::OneEachSide);
+}
+
+/// How the clients write while the leader is cut off.
+#[derive(Clone, Copy, PartialEq)]
+enum Writes {
+    /// A client of the old leader writes to it all along, and the new leader takes one.
+    AllAlong,
+    /// One write to the old leader right after the cut, and one to the new leader.
+    OneEachSide,
+}
+
+/// Cuts the leader `a` off with `cut`, while a client of `a` writes to it (as `writes` says):
+/// `a`'s last `200` must come before the first `200` of another member. Healed, `a` follows the
+/// new leader and holds the same writes.
+fn leader_cut_off(test: &str, cut: impl Fn(&Member, bool), writes: Writes) {
     if etcd().is_none() {
         return;
     }
@@ -533,25 +595,35 @@ fn leader_cut_off(test: &str, cut: impl Fn(&Member, bool)) {
         assert_eq!(write(&bases[0], n), 200, "write {n}");
     }
 
-    // A client of a keeps writing to it (it is never cut off from a), and the time of each
-    // answer is kept: a's last 200 must come before the first 200 of another member.
+    // A client of a writes to it (it is never cut off from a), and the time of each answer is
+    // kept: a's last 200 must come before the first 200 of another member. With one write on
+    // each side, it writes once, right after the cut, while a still holds the lease: a applies
+    // the write but no replica can acknowledge it.
     let stop = Arc::new(AtomicBool::new(false));
     let last_on_a = Arc::new(Mutex::new(None::<Instant>));
-    let on_a = {
-        let (stop, last, base) = (Arc::clone(&stop), Arc::clone(&last_on_a), bases[0].clone());
+    let client_of_a = |stop: &Arc<AtomicBool>, last: &Arc<Mutex<Option<Instant>>>| {
+        let (stop, last, base) = (Arc::clone(stop), Arc::clone(last), bases[0].clone());
         std::thread::spawn(move || {
             let mut n = 1_000_000;
-            while !stop.load(Ordering::SeqCst) {
+            loop {
                 if write(&base, n) == 200 {
                     *last.lock().unwrap() = Some(Instant::now());
                 }
                 n += 1;
+                if writes == Writes::OneEachSide || stop.load(Ordering::SeqCst) {
+                    break;
+                }
             }
         })
     };
+    let mut on_a = (writes == Writes::AllAlong).then(|| client_of_a(&stop, &last_on_a));
     let partitioned = Instant::now();
     cut(&members[0], true);
-    // Another member takes over; it answers writes from then on.
+    if writes == Writes::OneEachSide {
+        on_a = Some(client_of_a(&stop, &last_on_a));
+    }
+    // Another member takes over; it answers writes from then on. The first it answers is the
+    // only one it gets.
     let mut first_elsewhere = None;
     let mut n = 2_000_000;
     until("a write to another member", Duration::from_secs(30), || {
@@ -565,10 +637,12 @@ fn leader_cut_off(test: &str, cut: impl Fn(&Member, bool)) {
         false
     });
     let first_elsewhere = first_elsewhere.unwrap();
-    // Let a's client try a while longer: a takes no write any more.
-    std::thread::sleep(Duration::from_secs(3));
+    if writes == Writes::AllAlong {
+        // Let a's client try a while longer: a takes no write any more.
+        std::thread::sleep(Duration::from_secs(3));
+    }
     stop.store(true, Ordering::SeqCst);
-    on_a.join().unwrap();
+    on_a.unwrap().join().unwrap();
     let last_on_a = last_on_a.lock().unwrap().unwrap_or(partitioned);
     assert!(
         last_on_a < first_elsewhere,
@@ -577,20 +651,48 @@ fn leader_cut_off(test: &str, cut: impl Fn(&Member, bool)) {
         logs(&members)
     );
     assert_eq!(role(&bases[0]), 503);
+    if writes == Writes::OneEachSide {
+        eprintln!(
+            "a holds the write it never acknowledged before it is healed: {}",
+            held(&bases[0]).contains(&1_000_000)
+        );
+    }
 
-    // Healed, a follows the new leader, without the writes it took but never acknowledged.
+    // Healed, a follows the new leader, without the writes it took but never acknowledged: the
+    // same writes, not only as many (#904: equal counts can come before a has dropped its own).
     cut(&members[0], false);
     let leader = leaders(&members)[0];
     assert_ne!(leader, 0);
-    until(
-        "a to follow the new leader",
-        Duration::from_secs(60),
-        || {
-            replication(&bases[0])["role"] == "follower"
-                && count(&bases[0]) == count(&bases[leader])
-        },
-    );
-    assert_eq!(held(&bases[0]), held(&bases[leader]));
+    let mut seen = (None, None);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if replication(&bases[0])["role"] == "follower" {
+            seen = (held_now(&bases[0]), held_now(&bases[leader]));
+            if seen.0.is_some() && seen.0 == seen.1 {
+                break;
+            }
+        }
+        if Instant::now() >= deadline {
+            let (on_a, on_leader) = (seen.0.unwrap_or_default(), seen.1.unwrap_or_default());
+            panic!(
+                "waited 60 s for a to hold the new leader's writes: a holds {:?} that it does \
+                 not, it holds {:?} that a does not\n{}",
+                on_a.difference(&on_leader).collect::<Vec<_>>(),
+                on_leader.difference(&on_a).collect::<Vec<_>>(),
+                logs(&members)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if writes == Writes::OneEachSide {
+        let on_a = held(&bases[0]);
+        assert_eq!(
+            on_a.len(),
+            51,
+            "the first 50 writes and the new leader's one: {on_a:?}"
+        );
+        assert!(!on_a.contains(&1_000_000));
+    }
 }
 
 #[test]
