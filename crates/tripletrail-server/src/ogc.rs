@@ -990,7 +990,7 @@ pub(crate) struct OgcCaches {
     /// The collections per reader, with the data version they were made for.
     collections: Mutex<HashMap<Reader, (DataVersion, Collections)>>,
     /// The readers whose collections are being made again in the background.
-    pub(crate) rebuilding: Mutex<HashSet<Reader>>,
+    rebuilding: Mutex<HashSet<Reader>>,
     /// The number of features of each collection unfiltered, by collection and grants'
     /// fingerprint, with the data version it was counted at.
     counts: Mutex<HashMap<CountKey, (DataVersion, usize)>>,
@@ -1453,6 +1453,17 @@ pub(crate) fn kept_collections(
 
 fn rebuilding(entry: &Entry, reader: Reader) -> bool {
     lock(&entry.map.ogc.rebuilding).contains(&reader)
+}
+
+/// Marks the collections of `reader` as being made again, or no longer, for the tests: the
+/// kept ones then answer, as while a rebuild runs.
+#[cfg(test)]
+pub(crate) fn set_rebuilding(entry: &Entry, reader: Reader, on: bool) {
+    if on {
+        lock(&entry.map.ogc.rebuilding).insert(reader);
+    } else {
+        lock(&entry.map.ogc.rebuilding).remove(&reader);
+    }
 }
 
 /// Keeps `collections` made for `version`, unless newer ones (of a later store generation

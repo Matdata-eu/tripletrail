@@ -4075,8 +4075,12 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   data), so a class a write adds shows up a moment later. Until the warm-up after a write
   has brought a collection's facet index up to date, its tiles are drawn from the index of
   the data before the write, with no query (#870), when the collection reads what it read
-  then: the write shows in the tiles a few seconds late, rather than every layer of every
-  tile taking a query. The first such tile starts that warm-up. Such an answer is not kept
+  then: the write shows in the tiles a few seconds late after a small write, rather than
+  every layer of every tile taking a query, and only once the warm-up ends after a write the
+  index cannot follow (a bulk load, `rdfs:subClassOf` and the like) or one whose index would
+  pass the indexes' memory budget. The first such tile starts that warm-up. A limited
+  caller's tiles (graph grants, row policies) are never drawn from the index before a write:
+  the warm-up brings only the default view's up to date. Such an answer is not kept
   and has no `ETag`. Once the index is up to date, tiles are drawn from it and kept for the
   new data, filtered, coloured or with `prop.` too, also before the collections are made
   again; the extents follow the collections they were made for. A write leaves the tiles it

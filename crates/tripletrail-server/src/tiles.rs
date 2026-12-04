@@ -1382,9 +1382,10 @@ pub(crate) fn route(
     // are made again after a write, that is the index the warm-up brought up to date from the
     // one before (#508), with these collections, and its tiles are kept for the data as it is
     // too, where they were thrown away. Until it is, the last index before the write, when it
-    // was made from a collection that reads the same: its tiles show the data before the
-    // write, a few seconds late, rather than each layer taking a query, and are kept for no
-    // version (nor tagged with one); the warm-up that brings the index up to date is started.
+    // was made from a collection that reads the same, for the default view: its tiles show
+    // the data before the write, until the warm-up brings the index up to date (a few seconds
+    // after a small write), rather than each layer taking a query, and are kept for no version
+    // (nor tagged with one); that warm-up is started.
     let mut indexes: HashMap<
         &str,
         (
@@ -1400,6 +1401,12 @@ pub(crate) fn route(
         let drawn_from = crate::facet_index::of(entry, view, now, &c.id)
             .map(|i| (i, Some(now)))
             .or_else(|| {
+                // The default view's alone: the warm-up brings no limited view's index up to
+                // date, so a limited reader's last one would answer until it ends, also with
+                // features a write took out of its view.
+                if view.fingerprint().is_some() {
+                    return None;
+                }
                 let (_, last) = crate::facet_index::before(entry, view, now, &c.id)?;
                 last.made_from(c).then_some((last, None))
             });
@@ -6139,7 +6146,7 @@ mod tests {
             "Station"
         ));
         // As while the warm-up after a write makes the collections again: the kept ones answer.
-        lock(&entry.map.ogc.rebuilding).insert(Reader::Map);
+        crate::ogc::set_rebuilding(&entry, Reader::Map, true);
         let r = ureq::post(&format!("{base}/kg/update"))
             .set("Authorization", "Bearer t")
             .set("Content-Type", "application/sparql-update")
@@ -6170,7 +6177,7 @@ mod tests {
         let (body, _) = tile();
         assert!(!shows(&body), "drawn from the index of the data as it is");
         assert!(kept(now));
-        lock(&entry.map.ogc.rebuilding).remove(&Reader::Map);
+        crate::ogc::set_rebuilding(&entry, Reader::Map, false);
         warm(&state, &entry, Duration::from_secs(60)).unwrap();
         let (body, tagged) = tile();
         assert!(!shows(&body) && tagged);

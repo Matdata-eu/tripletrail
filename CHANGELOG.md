@@ -74,7 +74,8 @@ versions may change the store format and the API; the release notes say how to u
   collection's facet index up to date, its tiles are drawn from the index of the data before
   the write instead of with a query per layer (not kept, no `ETag`), and tiles drawn once the
   index is up to date are kept, filtered ones too, also before the collections are made
-  again. The write shows in the tiles a few seconds late.
+  again, for callers who read every graph. A small write shows in the tiles a few seconds
+  late; one the index cannot follow, once the warm-up ends.
 
 ### Added
 
