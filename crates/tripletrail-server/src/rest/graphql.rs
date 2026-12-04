@@ -734,7 +734,7 @@ fn mutate(
                 });
                 ctx.ctx.add_error(error.into_server_error(ctx.ctx.item.pos));
             }
-            let mut found = fetch(r, set, &[iri])?;
+            let mut found = fetch(r, set, &[iri], None)?;
             expand(r, &set.fields, &ctx.ctx.field(), &mut found, 0)?;
             Ok(found.pop().map(FieldValue::owned_any))
         }
@@ -1007,11 +1007,23 @@ fn list_records(
             .collect::<Result<_, _>>()?;
         params.push(("bbox".to_owned(), numbers.join(",")));
     }
+    // Only the keys the query selects are read (#883).
+    let field = ctx.ctx.field();
+    let mut shown = Vec::new();
+    for wanted in field.selection_set() {
+        match wanted.name() {
+            "nodes" => shown.push(wanted),
+            "edges" => shown.extend(wanted.selection_set().filter(|s| s.name() == "node")),
+            _ => {}
+        }
+    }
+    let only = selected(&set.fields, shown);
     let page = list(
         &r.entry,
         &r.sets,
         set,
         &Params(params),
+        Some(&only),
         &r.base,
         r.timeout()?,
         &r.view,
@@ -1028,7 +1040,6 @@ fn list_records(
     };
     r.spend(nodes.iter().map(size).sum())?;
     // The nodes' references the query follows, one batch per level.
-    let field = ctx.ctx.field();
     for wanted in field.selection_set() {
         match wanted.name() {
             "nodes" => expand(r, &set.fields, &wanted, &mut nodes, 0)?,
@@ -1065,7 +1076,8 @@ fn one_record(
     let Ok(iri) = NamedNode::new(id) else {
         return Err(format!("id is not an IRI: {id}").into());
     };
-    let mut found = fetch(r, set, &[iri])?;
+    let only = selected(&set.fields, [ctx.ctx.field()]);
+    let mut found = fetch(r, set, &[iri], Some(&only))?;
     if found.is_empty() {
         return Ok(None);
     }
@@ -1073,11 +1085,29 @@ fn one_record(
     Ok(found.pop().map(FieldValue::owned_any))
 }
 
+/// The keys of `fields` that these selections ask for.
+fn selected<'a>(
+    fields: &[Field],
+    selections: impl IntoIterator<Item = SelectionField<'a>>,
+) -> HashSet<String> {
+    let named = named(fields);
+    let mut keys = HashSet::new();
+    for selection in selections {
+        for wanted in selection.selection_set() {
+            if let Some((_, field)) = named.iter().find(|(n, _)| n == wanted.name()) {
+                keys.insert(field.key.clone());
+            }
+        }
+    }
+    keys
+}
+
 /// The records of `set` with these IRIs (those that are its records), in that order.
 fn fetch(
     r: &Request,
     set: &ApiSet,
     iris: &[NamedNode],
+    only: Option<&HashSet<String>>,
 ) -> Result<Vec<Value>, async_graphql::Error> {
     let mut known = Vec::new();
     for chunk in iris.chunks(1_000) {
@@ -1101,7 +1131,8 @@ fn fetch(
         .filter(|i| known.contains(*i))
         .cloned()
         .collect();
-    let found = records(&r.entry, &r.sets, set, &order, r.timeout()?, &r.view).map_err(failed)?;
+    let found =
+        records(&r.entry, &r.sets, set, &order, only, r.timeout()?, &r.view).map_err(failed)?;
     r.spend(found.iter().map(size).sum())?;
     Ok(found)
 }
@@ -1149,7 +1180,8 @@ fn expand(
                         }
                     }
                 }
-                let mut read = fetch(r, target, &iris)?;
+                let only = selected(&target.fields, [wanted]);
+                let mut read = fetch(r, target, &iris, Some(&only))?;
                 expand(r, &target.fields, &wanted, &mut read, depth + 1)?;
                 let by_id: HashMap<String, (Value, usize)> = read
                     .into_iter()
