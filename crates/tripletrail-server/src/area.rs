@@ -182,9 +182,20 @@ pub(crate) fn area_filter(
         Rel::DWithin => format!("<{GEOF}distance>(?areaW, {area_term}, <{METRE}>) <= {dist:?}"),
         _ => format!("<{GEOF}{}>(?areaW, {area_term})", rel.function()),
     };
+    // The candidates' geometries meet the window: beside each way, so that the spatial index
+    // finds them, as for `bbox` (#881: `rel=within` read every feature's geometries, 50 times
+    // slower). Not for disjoint, whose geometries need not meet it, nor for dwithin, whose
+    // widened box stops at the antimeridian.
+    let near = match rel {
+        Rel::Disjoint | Rel::DWithin => String::new(),
+        _ => format!(
+            "FILTER(<{GEOF}sfIntersects>(?areaW, {}))",
+            Literal::new_typed_literal(&window, NamedNode::new_unchecked(WKT))
+        ),
+    };
     let meeting = format!(
         "SELECT DISTINCT ?f WHERE {{ {} FILTER({test}) }}",
-        ways.pattern("?f", "?areaW")
+        ways.filtered("?f", "?areaW", &near)
     );
     // Disjoint: the features that meet the area taken away, all at once for many features,
     // or tested on each of a few (a tile's, a page's: 10 to 50 times faster there). The

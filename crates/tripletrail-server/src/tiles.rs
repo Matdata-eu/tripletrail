@@ -3637,18 +3637,23 @@ fn measure_answer(
 /// on every filter change, and would otherwise wait the whole time again each time.
 /// `warming`: called by [`warm`], whose counts under a graph filter alone are kept for the
 /// data version (#478); a request's are not.
+/// The features a box or an area keeps (None when the index cannot tell), and that filter's
+/// part of the scope's SPARQL.
+type Located = (Option<Vec<u32>>, String);
+
 /// The features of the scope's box, or else of its area of a geometry (#879), as `index` finds
 /// them (None when it cannot), with that filter's part of the scope's SPARQL; None without
-/// either filter.
+/// either filter. An area's test ends at `deadline` (#879).
 fn located_in(
     index: &crate::facet_index::Index,
     scope: &Scope,
-) -> Option<(Option<Vec<u32>>, String)> {
-    match (&scope.window, &scope.area) {
+    deadline: Option<std::time::Instant>,
+) -> Result<Option<Located>, HttpError> {
+    Ok(match (&scope.window, &scope.area) {
         (Some((window, part)), _) => Some((index.in_window(window), part.clone())),
-        (None, Some((test, part))) => Some((index.related(test), part.clone())),
+        (None, Some((test, part))) => Some((index.related(test, deadline)?, part.clone())),
         _ => None,
-    }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3838,14 +3843,21 @@ fn counted_facets(
     // An area of a geometry the same way, from the boxes and the geometries the index holds
     // (#879): its query took 3 s for a polygon over RINF's operational points, and 7 s for
     // the tracks within 2 km of a point. With the part of the scope's SPARQL it answers.
-    let located_met: Option<(Arc<crate::facet_index::Index>, Vec<u32>, String)> = (|| {
-        let index = crate::facet_index::of(entry, view, version?, &collection.id)
-            .filter(|i| i.has_boxes() && i.covers(collection))?;
-        let (met, part) = located_in(&index, &scope)?;
-        let met = met?;
-        (all.sparql.len() == part.len() || met.len() <= KEPT_INDEXED_WINDOW)
-            .then_some((index, met, part))
-    })();
+    let deadline = timeout.map(|t| std::time::Instant::now() + t);
+    let current = version
+        .and_then(|v| crate::facet_index::of(entry, view, v, &collection.id))
+        .filter(|i| i.has_boxes() && i.covers(collection));
+    let located_met: Option<(Arc<crate::facet_index::Index>, Vec<u32>, String)> = match current {
+        Some(index) => match located_in(&index, &scope, deadline)? {
+            Some((Some(met), part))
+                if all.sparql.len() == part.len() || met.len() <= KEPT_INDEXED_WINDOW =>
+            {
+                Some((index, met, part))
+            }
+            _ => None,
+        },
+        None => None,
+    };
     // The features and those without a geometry, too, are the kept counts' (#880): their two
     // queries took 2 s on RINF's running tracks. Under a box (or an area, #879) the facet index
     // answers, they are not counted (#887): the answer does not show them, and their queries made every box's
@@ -3994,9 +4006,9 @@ fn counted_facets(
     // A window's features found from their boxes in the index (#483): its query took 0.2 to
     // 0.4 s a collection on RINF's Norway, a geometry test per way. The other filters (a
     // graph, the facets') are then tested on those features only.
-    let located: Option<(Option<Vec<u32>>, String)> = match (&index, located_met) {
+    let located: Option<Located> = match (&index, located_met) {
         (Some(index), Some((i, met, part))) if Arc::ptr_eq(&i, index) => Some((Some(met), part)),
-        (Some(index), _) => located_in(index, &scope),
+        (Some(index), _) => located_in(index, &scope, deadline)?,
         _ => None,
     };
     let windowed: Option<Vec<u32>> = match (&index, located) {
@@ -8236,5 +8248,76 @@ mod tests {
         let ran_before = ran();
         assert_eq!(facets(&both)["features"], 1, "t3");
         assert!(ran() > ran_before, "the facet filter's query");
+    }
+
+    /// An area's exact test in the facet index ends at the request's deadline (#879), with
+    /// the `503` of a query's timeout: an exact distance to a long line can take tens of
+    /// milliseconds a feature, and a large area meets many.
+    #[test]
+    fn an_area_in_the_facet_index_ends_at_the_deadline() {
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("facets-area-deadline");
+        let mut ttl = String::from(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+        );
+        for i in 0..200 {
+            let x = 4.0 + f64::from(i) * 0.001;
+            ttl.push_str(&format!(
+                "ex:t{i} a ex:Track ; geo:hasGeometry [ geo:asWKT \
+                 \"LINESTRING({x} 50.0, {x} 50.01)\"^^geo:wktLiteral ] .\n"
+            ));
+        }
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let shapes = "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map .\n\
+             <urn:my:track> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] .\n";
+        let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(shapes)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let (_, version) = crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        let index =
+            crate::facet_index::of(&entry, &View::default(), version.unwrap(), "track").unwrap();
+        let test = crate::area::AreaTest {
+            wkt: "LINESTRING(4.0 50.005, 4.3 50.005)".to_owned(),
+            window: "POLYGON((3.9 49.9, 4.4 49.9, 4.4 50.1, 3.9 50.1, 3.9 49.9))".to_owned(),
+            function: "http://www.opengis.net/def/function/geosparql/distance".to_owned(),
+            dist: Some(1000.0),
+            disjoint: false,
+        };
+        let all = index
+            .related(&test, None)
+            .unwrap()
+            .expect("tested in the index");
+        assert_eq!(all.len(), 200);
+        let far = std::time::Instant::now() + Duration::from_secs(600);
+        assert_eq!(index.related(&test, Some(far)).unwrap(), Some(all));
+        let past = std::time::Instant::now();
+        let error = index.related(&test, Some(past)).unwrap_err();
+        assert_eq!((error.0, error.1.as_str()), (503, crate::TIMED_OUT));
     }
 }

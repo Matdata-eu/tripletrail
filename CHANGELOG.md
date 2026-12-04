@@ -17,6 +17,14 @@ versions may change the store format and the API; the release notes say how to u
   10 ms instead of 8.9 s, `q=brussel` on the running tracks 23 ms instead of 1.6 s, with the
   same answers. See [vector tiles](docs/server.md#vector-tiles).
 
+
+- OGC API Features items with a CQL2 spatial filter on a literal geometry
+  (`S_INTERSECTS(geometry, BBOX(…))`, `S_WITHIN(geometry, POLYGON(…))`, …, but not
+  `S_DISJOINT`), or with `area=` WKT and a `rel` other than `disjoint` and `dwithin`, read
+  their candidates from the spatial index as `bbox` does and test the relation on those
+  (#881). On RINF's eight countries, running tracks in a box: CQL2 from 4 s to 0.03 s,
+  `area=…&rel=within` from 8.6 s to 0.06 s, as quick as `bbox`, with the same features. See
+  [OGC API – Features](docs/server.md).
 - A map tile drawn from the facet index no longer runs the exact intersection test for a
   feature whose box lies inside the tile (#871): every such feature meets it. On RINF's eight
   countries (4 cores, warmed, uncached), z5 to z7 tiles took 5 to 10 % less on average, with
@@ -207,6 +215,13 @@ versions may change the store format and the API; the release notes say how to u
 - A transitive path whose two ends the rows bind, such as `VALUES (?s ?o) { (ex:a ex:b) } ?s ex:partOf+ ?o` or a hierarchy check after a join, stops at each row's end instead of walking the whole closure and joining on the end afterwards (#729). The pairs are searched level by level, on ids, from the side with fewer distinct values. A start is dropped once all its ends are reached. A pair the search cannot settle within its share of the lookups is searched again from its end, which settles an end that cannot be reached from the start, such as a chain's first node. Pairs too far apart both ways get the closure from their starts, read once, as before. `*` (equal ends), cycles and named graphs give the evaluator's rows. Measured on a 300,000-edge chain (release build, 4 cores, best of 5): `VALUES (?s ?o) {(ex:n0 ex:n5)} ?s ex:next+ ?o` takes 0.06 ms instead of 94 ms, two pairs take 0.10 ms instead of 104 ms, and the issue's join (`?s ex:side ?x . ?s ex:next/ex:next ?o . ?s ex:next+ ?o` from three starts) takes 0.09 ms instead of 140 ms. A pair the chain does not link, `(ex:n5 ex:n0)`, takes 8 ms instead of 66 ms. A pair 5,000 steps apart takes 66 ms, as before, and so does a join that binds both ends in many rows (15,000 starts: 583 ms against 571 ms), which keeps the closure from its starts. For `*`, a constant start matches itself even when it is no node of the graph, as in the evaluator.
 
 ### Fixed
+
+- The row rule builder on the **Access** page writes a code the data keeps as text as text
+  (#901). "line is 25" became the number `25`, which never matches the text `"25"`, so the rule
+  hid every resource of its class. The builder now learns the datatype of each property's
+  values, and a shape with `sh:hasValue "25"` or `sh:in ( "25" "36" )` opens in it, so its
+  **Edit** is offered and saving it unchanged gives the same graph. See [access
+  control](docs/guide/12-access-control.md).
 
 - An idle server no longer runs out of memory while it warms up the map when many features share one large geometry, such as references located through the line they are on (#863). The facet index's build kept a copy of the geometry's WKT for each feature, and its size counted the geometry once per feature. It now keeps and counts each distinct geometry once. On the bench `large` dataset (10.5M triples, 368k line references on 176 lines) with default settings, the warm-up builds all 9 collections in 90 s and peaks at 1.8 GB, where it was killed past 13 GB. Without a dataset `maxMemory` or `--memory-limit`, the facet indexes now hold at most a quarter of the machine's memory or of the process's cgroup limit, the lower, so one collection can no longer take the server down: a larger one is read with queries, with the usual `needs more than` log line. See [vector tiles](docs/server.md#vector-tiles).
 - A follower that cannot read from its leader no longer logs the same error every second (#842). In a failover cluster it retries every second, so an outage of the leader flooded the log. Now a failure is logged when its error differs from the last one logged, or 30 s after that one, with the number of failures left out in between (`(29 more failures since the last one logged)`), and `reading again after N failures` is logged once when the follower reads again. The status (`/$/replication/{name}`) still shows every failure's error.

@@ -217,6 +217,7 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   An `area` given as a geometry (WKT or an IRI, not `layer:`) is answered from the index the
   same way (#879): the features whose boxes meet the area's box (widened by `dist`) are
   candidates, and the relation is tested on their geometries in memory, as its SPARQL tests it.
+  The tests end at the request's timeout with `503`, as the query does.
   The facets of RINF's operational points in a polygon took 4 ms instead of 3.4 s, and those of
   its running tracks within 2 km of a point 10 ms instead of 8.9 s. Under the other filters
   (`q`, a facet's), the features without a geometry, which the facet queries leave out by name,
@@ -2455,15 +2456,17 @@ the API the access pages use:
 - Row rule shapes (enterprise#8, TripleTrail Enterprise): `GET /$/access/datasets/{name}/shapes`
   lists the node shapes of the dataset's policy files, each as Turtle with the policies whose
   rules use it (`usedBy`) and the row rule builder's fields for it (`form`, enterprise#119:
-  `{target, conditions, anyOf, properties}`, the conditions as `{path, op, value, valueKind}`
-  and `anyOf` as one list of conditions per `sh:or`; `null` for a shape the builder could not
+  `{target, conditions, anyOf, properties}`, the conditions as `{path, op, value, valueKind}`,
+  where `valueKind` is `iri`, `literal`, or `string` for text that reads as a number or
+  boolean, such as `"25"` (#901), and `anyOf` as one list of conditions per `sh:or`; `null` for a shape the builder could not
   write back as it is, such as one with a label, `sh:minCount 2` or a language-tagged value),
   the policy terms only TripleTrail enforces, not the sparql-guard proxy (`nativeTerms`,
   enterprise#120: `[{term, label, reason}]`, the write terms `sg:editableIf`, `sg:writeAllGraphs`
   and `sg:writeGraph`, kept in `crates/tripletrail-server/ui/native-terms.json`, which the Access
   page marks "TripleTrail only"), and the classes of the data with their instances (at most 200); with
-  `?class=IRI` also that class's properties, most used first, with a sample value and whether
-  values are IRIs or literals. `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
+  `?class=IRI` also that class's properties, most used first, with a sample value, whether
+  values are IRIs or literals (`kind`), and the datatype of the literals when they all have the
+  same one (`datatype`, #901). `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
   Turtle may use the file's prefixes and must describe only that shape and its blank nodes,
   and is written again from its triples (`sh:` and `sg:` prefixes are added when missing).
   `DELETE …/shapes?id=IRI` removes one; a shape a rule still uses cannot be removed (422,
@@ -3952,7 +3955,14 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   `T_STARTEDBY` and `T_STARTS` on instants (a property, `TIMESTAMP`, `DATE`) and
   `INTERVAL`s (`..` for an open end); as for `datetime`, a date covers its day and a value
   without a timezone is UTC. For `T_MEETS` and `T_METBY`, which ask whether two ends touch, a
-  date ends at the next midnight, so `INTERVAL('2026-02-01', '2026-02-28')` meets 1 March. Not read, and refused with `400`: arithmetic, the array
+  date ends at the next midnight, so `INTERVAL('2026-02-01', '2026-02-28')` meets 1 March.
+  A spatial function other than `S_DISJOINT` on `geometry` and a `BBOX` or WKT, that the whole
+  filter needs (not under `OR` or `NOT`), reads its candidates from the spatial index as
+  `bbox` does, and tests the function on those (#881), when `filter-crs` is CRS84 (the
+  default). On RINF's eight countries, the 878 running tracks in a box around Mechelen took
+  4 s with `S_INTERSECTS(geometry, BBOX(…))` and now 0.03 s, as with `bbox`. The same goes for
+  `area=` with WKT and any `rel` but `disjoint` and `dwithin`: `area=POLYGON(…)&rel=within`
+  went from 8.6 s to 0.06 s there. Not read, and refused with `400`: arithmetic, the array
   (`A_*`) functions, `ACCENTI`, and other functions. A property is compared the way the value asks: as text against a string, as a
   number against a number, as an `xsd:dateTime` against a `TIMESTAMP`, and by its date part
   against a `DATE`. A property `IN` a list of strings matches a value by its text, whether it is
