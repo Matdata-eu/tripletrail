@@ -1416,3 +1416,133 @@ fn row_rules_hide_rows_from_every_reader() {
 fn row_rules_hide_rows_from_every_reader_under_a_union_default_graph() {
     compare(&row_rules(true, "rows-union"));
 }
+
+/// The `Cache-Control` of a tile answer to `path` on `base` with API key `key` (none:
+/// anonymous).
+fn tile_cache_control(base: &str, path: &str, key: Option<&str>) -> String {
+    let mut request = ureq::get(&format!("{base}{path}"));
+    if let Some(key) = key {
+        request = request.set("X-API-Key", key);
+    }
+    let r = request.call().unwrap_or_else(|e| panic!("{path}: {e}"));
+    assert_eq!(r.status(), 200, "{path}");
+    r.header("Cache-Control").unwrap_or_default().to_owned()
+}
+
+/// The tile version of `ds` on `base`, asked with `key`.
+fn tile_version(base: &str, key: &str) -> String {
+    let r = ureq::get(&format!("{base}/ds/tiles/version"))
+        .set("X-API-Key", key)
+        .call()
+        .unwrap();
+    let body: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+    body["tileVersion"].as_str().unwrap().to_owned()
+}
+
+/// Tiles a browser or a shared cache may keep without asking again (#869, DR 0014): only those
+/// asked with the current tile version by a caller who reads everything, `public` for an
+/// anonymous one and `private` for one signed in; a caller limited to some graphs never gets
+/// one, nor does anyone after a reload limits anonymous access.
+#[test]
+fn only_tiles_of_callers_who_read_everything_are_kept_by_caches() {
+    let dir = tripletrail_testdir::tempdir("leaks-tile-cache");
+    let policies = |anonymous_reads_all: bool| {
+        let anonymous = if anonymous_reads_all {
+            "sg:readAllGraphs true"
+        } else {
+            "sg:readGraph <urn:release>"
+        };
+        format!(
+            "@prefix sg: <https://matdata.eu/ns/sparql-guard#> .
+             @prefix ex: <https://example.org/policies/> .
+             ex:C a sg:Policy ; sg:group \"contractor\" ; sg:readGraph <urn:release> .
+             ex:E a sg:Policy ; sg:group \"everyone\" ; sg:readAllGraphs true .
+             ex:A a sg:Policy ; sg:agent sg:Anyone ; {anonymous} ."
+        )
+    };
+    std::fs::write(dir.join("ds.ttl"), policies(true)).unwrap();
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"anonymous": true, "apiKeys": [{{"sha256": "{}", "agent": "https://example.org/people/c", "groups": ["contractor"]}},
+                                       {{"sha256": "{}", "agent": "https://example.org/people/e", "groups": ["everyone"]}}]}},
+                "datasets": {{"ds": {{"policies": ["ds.ttl"]}}}}}}"#,
+            to_hex(&sha256(b"c")),
+            to_hex(&sha256(b"e"))
+        ),
+    )
+    .unwrap();
+    let engine = Engine::new_tripletrail();
+    for trig in [release(), hidden()] {
+        engine.load(RdfFormat::TriG, trig.as_bytes()).unwrap();
+    }
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("ds".to_owned(), engine)],
+        Options {
+            threads: 2,
+            auth_config: Some(dir.join("guard.json")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    // Anyone reads every graph, the contractor too, until the reload below.
+    let token = tile_version(&base, "e");
+    let tile = |v: &str| format!("/ds/tiles/all/0/0/0.mvt?v={v}");
+    // Anonymous, reading everything: shared caches may keep it.
+    assert_eq!(
+        tile_cache_control(&base, &tile(&token), None),
+        "public, max-age=3600, immutable"
+    );
+    // Signed in, reading everything: the browser alone.
+    assert_eq!(
+        tile_cache_control(&base, &tile(&token), Some("e")),
+        "private, max-age=3600, immutable"
+    );
+    // Without a version, or with another one, asked again each time.
+    assert_eq!(
+        tile_cache_control(&base, "/ds/tiles/all/0/0/0.mvt", None),
+        "no-cache"
+    );
+    assert_eq!(
+        tile_cache_control(&base, &tile("0123456789abcdef"), None),
+        "no-cache"
+    );
+    // A reload that limits anonymous callers (and the contractor) to the release graph gives
+    // a new version at once (within the configuration's check, a second): the old one's tiles
+    // are no longer kept.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(dir.join("ds.ttl"), policies(false)).unwrap();
+    let mut new = token.clone();
+    for _ in 0..50 {
+        new = tile_version(&base, "e");
+        if new != token {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_ne!(new, token, "no new tile version after the reload");
+    assert_eq!(
+        tile_cache_control(&base, &tile(&token), None),
+        "private, no-cache"
+    );
+    // Limited to some graphs: asked again each time, never kept by a shared cache, with the
+    // current version or without.
+    assert_eq!(tile_version(&base, "c"), new);
+    for path in [tile(&new), "/ds/tiles/all/0/0/0.mvt".to_owned()] {
+        assert_eq!(tile_cache_control(&base, &path, None), "private, no-cache");
+        let control = tile_cache_control(&base, &path, Some("c"));
+        assert_eq!(control, "private, no-cache", "{path}");
+    }
+    // Those who read everything are kept again, with the new version only.
+    assert_eq!(
+        tile_cache_control(&base, &tile(&new), Some("e")),
+        "private, max-age=3600, immutable"
+    );
+    assert_eq!(
+        tile_cache_control(&base, &tile(&token), Some("e")),
+        "no-cache"
+    );
+}
