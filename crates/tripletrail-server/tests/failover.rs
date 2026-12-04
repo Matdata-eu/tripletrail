@@ -47,14 +47,44 @@ impl Drop for Running {
     }
 }
 
+/// A new member, on a free port below the ephemeral range (#893): a port that `127.0.0.1:0`
+/// gave could be taken, once its member stopped, by another test's server or by the local end
+/// of an outgoing connection, so that the member could not come back on it.
 fn member(dir: &std::path::Path, sync_timeout: Duration) -> Running {
-    member_at(dir, "127.0.0.1:0", sync_timeout)
+    use std::hash::{BuildHasher, RandomState};
+    let random = RandomState::new();
+    for attempt in 0u32.. {
+        let port = 20_000 + random.hash_one(attempt) % 12_000;
+        match bind(dir, &format!("127.0.0.1:{port}"), sync_timeout) {
+            Ok(server) => return start(server),
+            Err(e) if attempt < 100 && e.to_lowercase().contains("address already in use") => {
+                continue;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+    unreachable!()
 }
 
-/// A member listening on `address`: `127.0.0.1:0` for a new one, the old address for one that
-/// comes back.
+/// A member that comes back on its old address: once the stopped one's listener is closed.
 fn member_at(dir: &std::path::Path, address: &str, sync_timeout: Duration) -> Running {
-    let server = Server::bind(
+    let start_at = Instant::now();
+    loop {
+        match bind(dir, address, sync_timeout) {
+            Ok(server) => return start(server),
+            Err(e)
+                if start_at.elapsed() < Duration::from_secs(10)
+                    && e.to_lowercase().contains("address already in use") =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+fn bind(dir: &std::path::Path, address: &str, sync_timeout: Duration) -> Result<Server, String> {
+    Server::bind(
         address,
         Vec::new(),
         Options {
@@ -66,7 +96,10 @@ fn member_at(dir: &std::path::Path, address: &str, sync_timeout: Duration) -> Ru
             ..Options::default()
         },
     )
-    .unwrap();
+    .map_err(|e| e.to_string())
+}
+
+fn start(server: Server) -> Running {
     let base = format!("http://{}", server.address());
     let handle = server.handle();
     let thread = std::thread::spawn(move || server.run_until_stopped());
