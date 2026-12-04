@@ -81,7 +81,7 @@ fn main() {
         for q in [
             "bahnhof", "berlin", "hbf", "tunnel", "strecke", "gleis 1", "brücke",
         ] {
-            let hits = index.search(q, None, |_, _| true);
+            let hits = index.search(q, None, |_, _| true).unwrap();
             let sum: f64 = hits.iter().map(|h| h.score).sum();
             let first: Vec<_> = hits
                 .iter()
