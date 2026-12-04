@@ -48,12 +48,17 @@ fn etcd() -> Option<String> {
     }
 }
 
+/// A free port for a member, below the ephemeral range (#912, as #893 did for the failover
+/// tests): a port that `127.0.0.1:0` gave is free again once it is returned, and the proxies
+/// this test then binds to `127.0.0.1:0`, or the local end of an outgoing connection, could
+/// take it before the member binds it, so that the member never started.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    use std::hash::{BuildHasher, RandomState};
+    let random = RandomState::new();
+    (0u32..1000)
+        .map(|attempt| 20_000 + (random.hash_one(attempt) % 12_000) as u16)
+        .find(|&port| TcpListener::bind(("127.0.0.1", port)).is_ok())
+        .expect("a free port below the ephemeral range")
 }
 
 /// A TCP proxy from a port of its own to `target`. Cut, it closes every connection it carries
@@ -192,6 +197,11 @@ impl Member {
     }
 
     fn start(&mut self) {
+        // A member that comes back waits for its port, which the closed one may still hold.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while TcpListener::bind(("127.0.0.1", self.port)).is_err() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
