@@ -9,6 +9,11 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- A map tile drawn from the facet index no longer runs the exact intersection test for a
+  feature whose box lies inside the tile (#871): every such feature meets it. On RINF's eight
+  countries (4 cores, warmed, uncached), z5 to z7 tiles took 5 to 10 % less on average, with
+  the same bytes.
+
 - REST API pages and GraphQL lists read their records' keys with a few patterns rather than
   one per key (#883): the keys of one predicate from all of a record's predicates at once, the
   keys of two predicates once per first predicate, and the other keys each on their own.
