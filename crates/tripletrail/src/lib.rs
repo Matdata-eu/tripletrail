@@ -2990,6 +2990,9 @@ impl Engine {
         };
         let (filter, graph) = match dataset.map(QueryDataset::default_graph_graphs) {
             None => (rows.cloned(), GraphSelector::Default),
+            // Without named graphs the union is the default graph (#924): read as it, with
+            // the default graph's value columns.
+            Some(None) if !base.has_named_graphs() => (rows.cloned(), GraphSelector::Default),
             Some(None) => {
                 let Some(scan) = union_scan(&query, base) else {
                     return Viewed::Query(query);
@@ -3035,7 +3038,17 @@ impl Engine {
             }
         };
         let view = base.clone().with_rows(filter);
-        let (query, counted) = count::rewrite(query, &view, graph, &cancelled, None, None);
+        // The value-ordered columns of the default graph's predicates (#297) for a top-k
+        // (#924): they hold every value, those of hidden quads too, but the rows are joined
+        // from the best values through the view, and more values taken while too few are
+        // seen, so the rows it hides are never given. Not for the graphs of a grant.
+        let column = |p: &NamedNode, g: Option<&NamedNode>| {
+            self.spatial.ranges.column(self, p, g, Some(base))
+        };
+        let columns: Option<&idtree::Columns> = (graph == GraphSelector::Default
+            && dataset.is_none_or(|d| d.default_graph_graphs().is_none()))
+        .then_some(&column);
+        let (query, counted) = count::rewrite(query, &view, graph, &cancelled, columns, None);
         // The id executor (#11), as for a caller who sees everything: the whole query from
         // tables of ids read through the view, when they cover it (#889).
         if executor_ids() && !Hints::current().id_rewrites_off {
@@ -3044,7 +3057,7 @@ impl Engine {
                 snapshot: &tabled,
                 cancelled: &cancelled,
                 graph,
-                columns: None,
+                columns,
                 named: None,
             };
             if let Some(answer) = direct::answer(&query, &eval) {

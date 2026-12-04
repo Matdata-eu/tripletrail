@@ -200,7 +200,10 @@ filter (a star join over a class no rule targets), and the count of each predica
 through the filter, and are kept on the filter for the store version, as the counts above.
 A query under row rules is answered by the id executor as one without them is, reading
 through the filter, and the data profile a restricted caller's map and shapes are made from
-counts its classes on ids. The filters of the anonymous caller, of each group of a policy with
+counts its classes on ids. An `ORDER BY ?v LIMIT k` over a numeric predicate reads the
+predicate's value-ordered column (#924), which holds the values of hidden quads too: the rows
+are joined from the best values through the filter, and more values are taken while too few
+rows are seen, so a hidden row never shows. The filters of the anonymous caller, of each group of a policy with
 row rules and of the API keys of each agent such a policy names are computed in the
 background at start and after a write, with what is worked out by predicate, so that their
 first reads do not wait for them.
