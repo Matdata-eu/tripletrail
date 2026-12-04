@@ -186,6 +186,42 @@ fn same_answers(version: &str, fixture: &Path, served: &Served) {
     }
 }
 
+/// `version` in an order that semver agrees with: the release numbers, then a release above
+/// any pre-release of it (`0.4.0-dev` < `0.4.0`).
+fn version_order(version: &str) -> (Vec<u64>, bool) {
+    let (release, pre) = version
+        .split_once('-')
+        .map_or((version, None), |(r, p)| (r, Some(p)));
+    let numbers = release
+        .split('.')
+        .map(|n| {
+            n.parse()
+                .unwrap_or_else(|_| panic!("{version:?} is not a version"))
+        })
+        .collect();
+    (numbers, pre.is_none())
+}
+
+/// A build says it is at least as new as every release before it (#900): main moves to the
+/// next minor's `-dev` once a minor is cut, so its `--version` is never an older release's.
+#[test]
+fn this_build_is_newer_than_every_release_before_it() {
+    let this = env!("CARGO_PKG_VERSION");
+    for (release, _) in formats() {
+        assert!(
+            version_order(this) >= version_order(&release),
+            "this build says {this}, older than the release {release}: set the workspace version \
+             (CONTRIBUTING.md, \"Releasing\")"
+        );
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    let shown = String::from_utf8(out.stdout).unwrap();
+    assert!(shown.starts_with(&format!("tripletrail {this}")), "{shown}");
+}
+
 const COUNT_NEW: &str = "SELECT (COUNT(*) AS ?n) WHERE { <http://example.org/up/new> ?p ?o }";
 const COUNT_S0: &str = "SELECT (COUNT(*) AS ?n) WHERE { <http://example.org/up/s0_0> ?p ?o }";
 

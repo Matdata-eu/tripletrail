@@ -6,6 +6,8 @@
 #   - CHANGELOG.md has a "## $1" (or "## [$1]") section;
 #   - the newest entry of crates/tripletrail-server/ui/whats-new.json is for $1;
 #   - python/Cargo.toml and clients/js/package.json have version $1 (PyPI and npm).
+# A development version such as 0.4.0-dev (main between releases) has no CHANGELOG section and
+# no What's new entry yet, so --check skips those two for it.
 set -euo pipefail
 
 check=false
@@ -37,13 +39,15 @@ if $check; then
     echo "(the tag must be v$cargo_version, or set that version in Cargo.toml first)" >&2
     status=1
   fi
-  if [ -z "$(section | tr -d '[:space:]')" ]; then
+  dev=false
+  case $version in *-dev) dev=true ;; esac
+  if ! $dev && [ -z "$(section | tr -d '[:space:]')" ]; then
     echo "CHANGELOG.md has no section \"## $version\" (rename \"## [Unreleased]\")" >&2
     status=1
   fi
   news=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["version"])' \
     crates/tripletrail-server/ui/whats-new.json)
-  if [ "$news" != "$version" ]; then
+  if ! $dev && [ "$news" != "$version" ]; then
     echo "whats-new.json starts with $news, not $version" >&2
     status=1
   fi
