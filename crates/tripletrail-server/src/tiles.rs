@@ -1709,7 +1709,7 @@ pub(crate) fn route(
     // asks (#935); a tile finds its own when they are more than may be kept, or the data has
     // no version.
     let searched_in = version.or(rewarming);
-    let mut searched: HashMap<&str, (Arc<HashSet<Arc<str>>>, Option<Taken>)> = HashMap::new();
+    let mut searched: HashMap<&str, (Arc<matches::Matches>, Option<Taken>)> = HashMap::new();
     for c in &from_index {
         if let Some(pattern) = filters.get(c.id.as_str()).and_then(|f| f.search.as_deref())
             && !searched.contains_key(pattern)
@@ -2914,12 +2914,14 @@ fn scope_filter(
         }
     }
     if let Some(q) = params.get("q") {
-        // Words only, as the search box takes them: the index's own syntax stays out.
+        // Words only, as the search box takes them: the index's own syntax stays out. In
+        // lower case, as the index finds them: one search, kept and shared, for `Line` and
+        // `line` (#935).
         let words: Vec<String> = q
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
             .take(SCOPE_WORDS)
-            .map(str::to_owned)
+            .map(str::to_lowercase)
             .collect();
         if let Some((last, rest)) = words.split_last() {
             // The paths of the collection's text facets whose literals hang off another node
@@ -7773,10 +7775,14 @@ mod tests {
             get(&format!("all/10/524/343.mvt?{q}"));
         }
         assert_eq!(queries(), before, "a filtered tile ran a query");
+        // A search once for its words, then shared by the next tiles (#935).
+        let mut searched = HashSet::new();
         for q in cases.iter().filter(|q| has_q(q)) {
             let before = queries();
             get(&format!("all/10/524/343.mvt?{q}"));
-            assert_eq!(queries(), before + 1, "{q}: its search alone");
+            let words = q.split('&').find(|kv| kv.starts_with("q=")).unwrap();
+            let new = u64::from(searched.insert(words.to_lowercase()));
+            assert_eq!(queries(), before + new, "{q}: its search alone, once");
         }
         let before = queries();
         let text = "Track.note.text=old";
