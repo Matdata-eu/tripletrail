@@ -321,6 +321,72 @@ impl Index {
         Some(met)
     }
 
+    /// The features with a geometry in the relation of `test` to its area (`area=` of the map,
+    /// #879), by position, in order: the candidates from the boxes (those that meet the
+    /// area's box, widened by `dist`; every feature for `disjoint`), then the exact test on
+    /// each of their geometries, as the filter's SPARQL makes it. None without boxes, or when
+    /// a test cannot be made here.
+    pub(crate) fn related(&self, test: &crate::area::AreaTest) -> Option<Vec<u32>> {
+        let boxes = self.boxes.as_ref()?;
+        let area = parse_wkt_literal_uncached(
+            &Literal::new_typed_literal(&test.wkt, NamedNode::new_unchecked(WKT)).into(),
+        )?;
+        let function = tripletrail::geo::geom_predicate(&test.function)?;
+        let candidates: Vec<u32> = if test.disjoint {
+            (0..boxes.len() as u32)
+                .filter(|&i| boxes[i as usize].is_some())
+                .collect()
+        } else {
+            let window = Window::of(&test.window)?;
+            let mut found: Vec<u32> = Vec::new();
+            for r in &window.rects {
+                found.extend(self.near(r, usize::MAX)?);
+            }
+            found.sort_unstable();
+            found.dedup();
+            found
+        };
+        let holds = |g: &Geom| -> Option<bool> {
+            let v = function(g, &area, &[])?;
+            Some(match test.dist {
+                Some(d) => v <= d,
+                None => v > 0.5,
+            })
+        };
+        let mut out = Vec::new();
+        let mut point;
+        for i in candidates {
+            // A feature of one point has no shapes: its box is the point.
+            let geometries: &[Arc<Geom>] = match self.shapes.get(&i) {
+                Some(all) => all,
+                None => {
+                    let r = boxes[i as usize]?;
+                    let at = r.min();
+                    point = [parse_wkt_literal_uncached(
+                        &Literal::new_typed_literal(
+                            format!("POINT({:?} {:?})", at.x, at.y),
+                            NamedNode::new_unchecked(WKT),
+                        )
+                        .into(),
+                    )?];
+                    &point
+                }
+            };
+            let mut any = false;
+            for g in geometries {
+                if holds(g)? {
+                    any = true;
+                    break;
+                }
+            }
+            // Disjoint: none of them meets the area (the test is `sfIntersects`).
+            if any != test.disjoint {
+                out.push(i);
+            }
+        }
+        Some(out)
+    }
+
     /// The grid of the boxes (#557), made on the first call: empty without boxes.
     fn grid(&self) -> &Grid {
         let boxes: &[Option<Rect<f64>>] = self.boxes.as_deref().unwrap_or(&[]);
