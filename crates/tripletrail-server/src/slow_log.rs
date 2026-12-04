@@ -14,7 +14,7 @@ pub(crate) struct Steps(Arc<Mutex<Recorded>>);
 #[derive(Debug, Default)]
 struct Recorded {
     steps: Vec<Step>,
-    /// Keep the text of each query (`--slow-query-internal-text`).
+    /// Keep the text of each query (`--slow-query-texts`).
     texts: bool,
 }
 
