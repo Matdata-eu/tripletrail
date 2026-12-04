@@ -1781,6 +1781,17 @@ impl<'a> Reads<'a> {
                     }
                 }
                 Component::Sparql(i) => self.query(&shapes.checks[*i as usize].query.query)?,
+                Component::MemberShape(x) => {
+                    self.add(rdf::FIRST.as_str());
+                    self.add(rdf::REST.as_str());
+                    self.shape(*x)?
+                }
+                Component::MinListLength(_)
+                | Component::MaxListLength(_)
+                | Component::UniqueMembers => {
+                    self.add(rdf::FIRST.as_str());
+                    self.add(rdf::REST.as_str());
+                }
                 _ => {}
             }
         }

@@ -28,6 +28,17 @@ as results, and stop at about 1,000 per focus node and targeted shape. The serve
 (`/$/datasets/NAME/validate`) give them as `details`. SHACL-AF rules of the shapes graph run
 first, in memory.
 
+The SHACL 1.2 list constraints (#725) check values that are RDF lists: `sh:minListLength` and
+`sh:maxListLength` bound the number of members, `sh:uniqueMembers true` forbids a member twice,
+and `sh:memberShape` checks every member against a node shape. Each gives one result per value
+node that fails, with the list as `sh:value` (`sh:MinListLengthConstraintComponent`,
+`sh:MaxListLengthConstraintComponent`, `sh:UniqueMembersConstraintComponent`,
+`sh:MemberShapeConstraintComponent`). Only a well-formed list passes: `rdf:nil`, or a node with
+exactly one `rdf:first` and one `rdf:rest` whose rest is a well-formed list, without a loop
+(other properties of the list nodes are allowed). So a shapes graph can be checked against the
+SHACL 1.2 draft's [SHACL-for-SHACL](https://www.w3.org/ns/shacl-shacl) shapes, which use them:
+`tripletrail validate --data my-shapes.ttl --shapes shacl-shacl.ttl`.
+
 ```sh
 tripletrail validate --data kg.ttl --shapes shapes.ttl --report report.ttl   # in memory
 tripletrail validate --location /data/tripletrail --dataset kg --shapes-graph https://example.com/shapes
@@ -52,7 +63,7 @@ On the tripletrail store, validation reads the data by term ids (#711): focus no
 `sh:and`, `sh:or`, `sh:xone` and qualified shapes compare ids, and `sh:datatype` does for
 IRIs, blank nodes, strings and the numbers and booleans stored in their id. A value is decoded
 only for the constraints that read its text or value (ranges, lengths, patterns, languages,
-other datatypes, SPARQL) and for the results of a failing focus node. Ids are the same term
+other datatypes, lists, SPARQL) and for the results of a failing focus node. Ids are the same term
 when equal, so the report is the same as read by terms. The ERA's RINF shapes without their
 SPARQL constraints on the RINF data of Norway (1.7 million triples with the ERA vocabulary
 and code lists, 408 shapes, 3 million focus node checks) validate in 1.3 s instead of 3.0 s

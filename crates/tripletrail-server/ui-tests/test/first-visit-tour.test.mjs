@@ -1,5 +1,5 @@
 // The first-visit tour (#806), in a fresh browser: it is about the Datasets page, so it shows
-// there and nowhere else. The guide's drop → Add → Add to the graph flow and pages opened by a
+// there and nowhere else, and MatGUI's own does not open over the Query page (#899). The guide's drop → Add → Add to the graph flow and pages opened by a
 // link (Records, Explore, Import, Query) show none; a visit that starts on another page has it
 // when it reaches Datasets, once. `TRIPLETRAIL_BIN` names the `tripletrail` binary
 // (`target/debug/tripletrail` of the workspace by default).
@@ -107,6 +107,12 @@ for (const width of [390, 1440]) {
       await page.locator("body[data-page]").waitFor({ state: "attached" });
       assert.equal(await tourShows(page), false, path);
     }
+    // Nor MatGUI's own tour over the query editor (#899): the Run button takes the first click.
+    await page.locator(".yasgui-runButton").waitFor();
+    await page.waitForTimeout(1000);
+    assert.equal(await page.locator(".yasgui-quickStart:visible").count(), 0, "MatGUI's tour");
+    await page.click(".yasgui-runButton", { timeout: 5000 });
+    await page.locator(".yasr .tabulator-row").first().waitFor();
   });
 
   test(`a first visit at ${width} px: the tour shows on the Datasets page, once`, async (t) => {

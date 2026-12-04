@@ -40,6 +40,32 @@ pub(crate) fn list(g: &dyn DataGraph, head: &Term) -> Result<Vec<Term>, ShaclErr
     Ok(out)
 }
 
+/// The members of `head` when it is a well-formed SHACL list (SHACL 1.2): `rdf:nil`, or a node
+/// with exactly one `rdf:first` and one `rdf:rest`, whose rest is a well-formed list, with no
+/// node twice; other properties of the list nodes are allowed. `None` for any other node.
+pub(crate) fn well_formed_list(g: &dyn DataGraph, head: &Term) -> Option<Vec<Term>> {
+    let mut out = Vec::new();
+    let mut node = head.clone();
+    let mut seen = FxHashSet::default();
+    let mut buf = Vec::new();
+    let mut one = |node: &Term, p| {
+        buf.clear();
+        g.objects(node, p, &mut buf);
+        match buf.as_slice() {
+            [t] => Some(t.clone()),
+            _ => None,
+        }
+    };
+    while node.as_ref() != rdf::NIL.into() {
+        if matches!(node, Term::Literal(_)) || !seen.insert(node.clone()) {
+            return None;
+        }
+        out.push(one(&node, rdf::FIRST)?);
+        node = one(&node, rdf::REST)?;
+    }
+    Some(out)
+}
+
 impl Path {
     /// Reads the path whose node is `node` in the shapes graph.
     pub fn parse(g: &dyn DataGraph, node: &Term) -> Result<Self, ShaclError> {
