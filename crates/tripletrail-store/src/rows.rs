@@ -243,6 +243,39 @@ pub struct RowFilter {
     fingerprint: OnceLock<u64>,
     /// Counts of patterns through this filter ([`RowFilter::kept_count`]).
     counts: KeptCounts,
+    /// The predicates of the quads this filter can hide, per version of the data
+    /// ([`RowFilter::kept_touched`]).
+    touched: KeptTouched,
+    /// Counts of each value of patterns through this filter ([`RowFilter::kept_groups`]).
+    groups: KeptGroups,
+}
+
+/// The predicates of the quads a filter hides, for one version of one store's data (#889):
+/// a scan of a predicate none of them has needs no filter, as the star joins over classes no
+/// rule targets, and a count per predicate is the store's less the hidden. `None` within:
+/// not worked out (too many hidden resources, shared sets or a graph restriction).
+#[derive(Debug, Default)]
+struct KeptTouched(Mutex<Option<(CountVersion, Touched)>>);
+
+/// See [`KeptTouched`].
+pub(crate) type Touched = Option<Arc<Hidden>>;
+
+/// The quads a filter hides, by predicate ([`KeptTouched`]).
+#[derive(Debug, Default)]
+pub(crate) struct Hidden {
+    /// How many quads of each predicate are hidden, each quad once. Every predicate of a
+    /// hidden quad is a key, but for those the filter hides wholly.
+    pub(crate) counts: FxHashMap<u64, u64>,
+    /// Whether the counts are exact: not when some quads are hidden one by one (the copies of
+    /// a triple in several graphs), whose predicates are keys without being counted.
+    pub(crate) exact: bool,
+}
+
+/// A copy of a filter starts without them.
+impl Clone for KeptTouched {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 /// The counts of patterns through a filter, for one version of one store's data (enterprise
@@ -259,6 +292,29 @@ impl Clone for KeptCounts {
         Self::default()
     }
 }
+
+/// The counts of each value of patterns through a filter ([`crate::Snapshot::value_counts`]),
+/// for one version of one store's data, as [`KeptCounts`] (#889): through a filter every quad
+/// of the pattern is read, 80 ms for the classes of 10 million quads instead of 1.
+#[derive(Debug, Default)]
+struct KeptGroups(Mutex<KeptGroupsInner>);
+
+type KeptGroupsInner = (
+    Option<CountVersion>,
+    FxHashMap<(CountKey, usize), Arc<[(crate::TermId, u64)]>>,
+    usize,
+);
+
+/// A copy of a filter starts with none.
+impl Clone for KeptGroups {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// The most values a filter keeps the counts of ([`KeptGroups`]), all patterns together;
+/// past it, it starts over. The counts of a pattern with more values are not kept.
+const KEPT_GROUP_VALUES: usize = 65_536;
 
 /// What a kept count is of: the store's id, its write generation and its data epoch.
 pub(crate) type CountVersion = (u64, u64, u64);
@@ -296,6 +352,16 @@ impl RowFilter {
     fn changed(&mut self) {
         self.fingerprint.take();
         *self
+            .touched
+            .0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .groups
+            .0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
+        *self
             .counts
             .0
             .get_mut()
@@ -319,6 +385,103 @@ impl RowFilter {
             kept.1.clear();
         }
         kept.1.insert(key, n);
+    }
+
+    /// The counts of each value at `by` of `key` through this filter kept for `version`, if
+    /// they are.
+    pub(crate) fn kept_groups(
+        &self,
+        version: CountVersion,
+        key: &CountKey,
+        by: usize,
+    ) -> Option<Arc<[(crate::TermId, u64)]>> {
+        let kept = self.groups.0.lock_unpoisoned();
+        (kept.0 == Some(version)).then(|| kept.1.get(&(*key, by)).cloned())?
+    }
+
+    /// Keeps `groups` as the counts of each value at `by` of `key` through this filter for
+    /// `version`, dropping those kept for another version.
+    pub(crate) fn keep_groups(
+        &self,
+        version: CountVersion,
+        key: CountKey,
+        by: usize,
+        groups: Arc<[(crate::TermId, u64)]>,
+    ) {
+        if groups.len() > KEPT_GROUP_VALUES {
+            return;
+        }
+        let mut kept = self.groups.0.lock_unpoisoned();
+        if kept.0 != Some(version) || kept.2 + groups.len() > KEPT_GROUP_VALUES {
+            *kept = (Some(version), FxHashMap::default(), 0);
+        }
+        kept.2 += groups.len();
+        if let Some(old) = kept.1.insert((key, by), groups) {
+            kept.2 -= old.len();
+        }
+    }
+
+    /// The predicates of the quads this filter can hide, kept for `version`, if they are.
+    pub(crate) fn kept_touched(&self, version: CountVersion) -> Option<Touched> {
+        match &*self.touched.0.lock_unpoisoned() {
+            Some((at, touched)) if *at == version => Some(touched.clone()),
+            _ => None,
+        }
+    }
+
+    /// Keeps `touched` as the predicates of the quads this filter can hide in `version`.
+    pub(crate) fn keep_touched(&self, version: CountVersion, touched: Touched) {
+        *self.touched.0.lock_unpoisoned() = Some((version, touched));
+    }
+
+    /// What the quads this filter hides are found from ([`Hidden`]): the hidden subjects,
+    /// the hidden references (objects), the predicates hidden on some subjects, and the
+    /// predicates of the quads hidden one by one. None when it has shared sets (each agent's
+    /// filter would read all of their targets) or a graph restriction.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn touched_from(&self) -> Option<(Vec<u64>, Vec<u64>, Vec<(u64, u64)>, Vec<u64>)> {
+        if !self.shared.is_empty() || self.graphs.is_some() {
+            return None;
+        }
+        let subjects: Vec<u64> = self.subjects.iter().collect();
+        let objects: Vec<u64> = if self.own_objects {
+            self.objects.iter().collect()
+        } else {
+            subjects.clone()
+        };
+        let pairs: Vec<(u64, u64)> = self.subject_predicates.iter().copied().collect();
+        let quads: Vec<u64> = self.quads.iter().map(|q| q[1]).collect();
+        Some((subjects, objects, pairs, quads))
+    }
+
+    /// Whether quads with subject `s` are hidden, as a hidden resource.
+    pub(crate) fn hides_subject(&self, s: u64) -> bool {
+        self.subjects.contains(s)
+    }
+
+    /// Whether quads with object `o` are hidden, as a reference to a hidden resource.
+    pub(crate) fn hides_object(&self, o: u64) -> bool {
+        self.objects().contains(o)
+    }
+
+    /// Whether `predicate` is hidden on every subject.
+    pub(crate) fn hides_predicate(&self, predicate: u64) -> bool {
+        self.predicates.contains(&predicate)
+    }
+
+    /// Whether no quad of predicate `predicate` in `graph` can be hidden, given `touched`,
+    /// the predicates of the quads the hidden resources are in ([`RowFilter::touched_from`]).
+    pub(crate) fn hides_none_on(
+        &self,
+        predicate: u64,
+        graph: crate::GraphSelector,
+        touched: &Hidden,
+    ) -> bool {
+        !touched.counts.contains_key(&predicate)
+            && !self.predicates.contains(&predicate)
+            && self.shared.is_empty()
+            && self.graphs.is_none()
+            && !matches!(graph, crate::GraphSelector::AnyNamed)
     }
 
     /// Whether no quad with this subject, predicate and object (any of them `None`) in

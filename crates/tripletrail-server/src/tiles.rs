@@ -3915,11 +3915,13 @@ fn counted_facets(
         // Not named: `drawn` keeps its test, for the facets still counted with queries.
         (Some(_), _) => None,
         (None, Some(kept)) => kept.as_ref().clone(),
+        // In order: the id executor reads the few without one then, where under a limit alone
+        // the evaluator tests each feature (#889: 0.05 s instead of 0.3 for 313,280 signals).
         (None, None) => {
             let undrawn = run(
                 entry,
                 &format!(
-                    "SELECT DISTINCT ?f WHERE {{ {members} FILTER NOT EXISTS {{ {} }} }} LIMIT {}",
+                    "SELECT DISTINCT ?f WHERE {{ {members} FILTER NOT EXISTS {{ {} }} }} ORDER BY ?f LIMIT {}",
                     collection.geometry.pattern("?f", "?w"),
                     UNDRAWN_NAMED + 1
                 ),

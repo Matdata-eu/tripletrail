@@ -4612,6 +4612,132 @@ impl Snapshot {
         Some((self.inner.id, self.generation?, self.data_epoch()))
     }
 
+    /// The quads the view's row filter hides in this version of the data, by predicate
+    /// (#889), worked out once per version: the quads of each hidden subject, those that
+    /// refer to a hidden resource, and those of a predicate hidden on some subjects. None when
+    /// the filter's are not worked out ([`RowFilter::touched_from`]), or it hides more than
+    /// [`MAX_TOUCHED_FROM`] resources.
+    pub(crate) fn touched_predicates(&self) -> rows::Touched {
+        let rows = self.rows()?;
+        let version = self.count_version()?;
+        if let Some(touched) = rows.kept_touched(version) {
+            return touched;
+        }
+        let touched = self.read_touched(rows).map(Arc::new);
+        rows.keep_touched(version, touched.clone());
+        touched
+    }
+
+    /// Works out what reads through the view's row filter use, for this version of the data:
+    /// the quads it hides by predicate ([`Snapshot::touched_predicates`]). For a server to do
+    /// before the first read under the filter asks for it (#889: 0.1 s for 160,000 hidden
+    /// resources).
+    pub fn prepare_rows(&self) {
+        self.touched_predicates();
+    }
+
+    fn read_touched(&self, rows: &RowFilter) -> Option<rows::Hidden> {
+        let (subjects, objects, pairs, quads) = rows.touched_from()?;
+        if subjects.len() + objects.len() + pairs.len() > MAX_TOUCHED_FROM {
+            return None;
+        }
+        let mut counts: rustc_hash::FxHashMap<u64, u64> = rustc_hash::FxHashMap::default();
+        let mut chunk = Vec::new();
+        // Each hidden quad is counted where it is first found: with its subject, else with its
+        // object, else with its subject and predicate.
+        let mut read = |pattern: Pattern, counted: &dyn Fn(&[u64; 4]) -> bool| {
+            let mut scan = self.quads.scan_sorted(pattern, None);
+            loop {
+                chunk.clear();
+                if !scan.next_chunk(&mut chunk) {
+                    break;
+                }
+                for q in &chunk {
+                    if !rows.hides_predicate(q[1]) && counted(q) {
+                        *counts.entry(q[1]).or_default() += 1;
+                    }
+                }
+            }
+        };
+        for s in subjects {
+            read(
+                Pattern::of_ids(Some(TermId(s)), None, None, GraphSelector::All),
+                &|_| true,
+            );
+        }
+        for o in objects {
+            read(
+                Pattern::of_ids(None, None, Some(TermId(o)), GraphSelector::All),
+                &|q| !rows.hides_subject(q[0]),
+            );
+        }
+        for (s, p) in pairs {
+            let pattern =
+                Pattern::of_ids(Some(TermId(s)), Some(TermId(p)), None, GraphSelector::All);
+            read(pattern, &|q| {
+                !rows.hides_subject(q[0]) && !rows.hides_object(q[2])
+            });
+        }
+        let exact = quads.is_empty();
+        for p in quads {
+            counts.entry(p).or_default();
+        }
+        Some(rows::Hidden { counts, exact })
+    }
+
+    /// The instances of each class of this view (#889): its `rdf:type` quads counted by
+    /// object ([`Snapshot::value_counts`]), so through a row filter what it leaves. `None`
+    /// when a named graph has quads (a subject typed in two graphs would count twice), as for
+    /// [`Snapshot::predicate_counts`], past `max` classes, or once `cancelled`.
+    pub fn class_counts(
+        &self,
+        max: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Vec<(TermId, u64)>> {
+        let graphs = self.quads.stats(crate::index::GSPO)?;
+        if graphs.groups.as_ref()?.iter().any(|g| g.key != 0) {
+            return None;
+        }
+        let Some(rdf_type) = self.term_id(oxigraph::model::vocab::rdf::TYPE.into()) else {
+            return Some(Vec::new());
+        };
+        self.value_counts(
+            None,
+            Some(rdf_type),
+            None,
+            GraphSelector::All,
+            2,
+            max,
+            cancelled,
+        )
+    }
+
+    /// The number of quads of each predicate of this view (#889), as
+    /// [`Snapshot::predicate_counts`] gives them, and through a row filter the store's less
+    /// those it hides ([`Snapshot::touched_predicates`]). Predicates with none are left out.
+    pub fn predicate_rows(&self) -> Option<Vec<(TermId, u64)>> {
+        let Some(rows) = self.rows() else {
+            return Some(
+                self.predicate_counts()?
+                    .into_iter()
+                    .map(|(p, n, _, _)| (p, n))
+                    .collect(),
+            );
+        };
+        let hidden = self.touched_predicates()?;
+        if !hidden.exact {
+            return None;
+        }
+        let all = self.clone().with_rows(None).predicate_counts()?;
+        Some(
+            all.into_iter()
+                .filter(|(p, ..)| !rows.hides_predicate(p.0))
+                .map(|(p, n, _, _)| (p, n - hidden.counts.get(&p.0).copied().unwrap_or(0).min(n)))
+                .filter(|&(_, n)| n > 0)
+                .collect(),
+        )
+    }
+
     /// The [`Store::data_epoch`] of the data this view reads: ids of views of different epochs
     /// mean different terms (an online compaction renumbered them, #760). Work derived from
     /// the data by id, brought up to date from one view to the next, starts over when it
@@ -4932,7 +5058,8 @@ impl Snapshot {
     /// 1 predicate, 2 object), as `(value, quads)` in id order: `?f a ?c GROUP BY ?c` with
     /// `COUNT(*)`. A value's quads are read until there are [`RUN`] of them; the rest are
     /// counted from the block index (as [`Snapshot::estimate_ids`] does) and skipped by a
-    /// seek, so a value with millions of quads costs a few blocks. `None` when no permutation
+    /// seek, so a value with millions of quads costs a few blocks. Through a row filter every
+    /// quad is read and those it hides are left out (#889). `None` when no permutation
     /// gives the order, for [`GraphSelector::AnyNamed`] (whose estimates are not exact), or
     /// past `max` values, or once `cancelled`.
     #[allow(clippy::too_many_arguments)]
@@ -4948,12 +5075,24 @@ impl Snapshot {
     ) -> Option<Vec<(TermId, u64)>> {
         /// Quads of one value read before its count is taken from the block index.
         const RUN: u64 = 256;
-        if by > 2
-            || matches!(graph, GraphSelector::AnyNamed)
-            || [s, p, o][by].is_some()
-            || self.rows.is_some()
-        {
+        if by > 2 || matches!(graph, GraphSelector::AnyNamed) || [s, p, o][by].is_some() {
             return None;
+        }
+        // Through a row filter (#889) each quad is tested and counted: the block index counts
+        // the hidden ones too.
+        let rows = self.rows.as_deref();
+        if rows.is_some_and(|r| p.is_some_and(|p| r.hides_all(None, Some(p.0), None))) {
+            return Some(Vec::new());
+        }
+        // Kept per version of the data, as the counts through a filter.
+        let kept = rows.zip(self.count_version()).map(|(rows, version)| {
+            let key: rows::CountKey = ([s.map(|s| s.0), p.map(|p| p.0), o.map(|o| o.0)], graph);
+            (rows, version, key)
+        });
+        if let Some((rows, version, key)) = &kept
+            && let Some(groups) = rows.kept_groups(*version, key, by)
+        {
+            return (groups.len() <= max).then(|| groups.to_vec());
         }
         let pattern = Pattern::of_ids(s, p, o, graph);
         let mut scan = self.quads.scan_sorted(pattern, Some(by));
@@ -4967,12 +5106,15 @@ impl Snapshot {
             if read.is_multiple_of(65_536) && cancelled() {
                 return None;
             }
+            if rows.is_some_and(|r| r.hides(&q)) {
+                continue;
+            }
             let v = q[by];
             let full = out.len() >= max;
             match out.last_mut() {
                 Some((last, n)) if last.0 == v => {
                     *n += 1;
-                    if *n == RUN {
+                    if *n == RUN && rows.is_none() {
                         let mut bound = [s, p, o];
                         bound[by] = Some(TermId(v));
                         let [s, p, o] = bound;
@@ -4990,6 +5132,9 @@ impl Snapshot {
                 _ if full => return None,
                 _ => out.push((TermId(v), 1)),
             }
+        }
+        if let Some((rows, version, key)) = kept {
+            rows.keep_groups(version, key, by, out.as_slice().into());
         }
         Some(out)
     }
@@ -6204,3 +6349,7 @@ impl Drop for LoadGuard<'_> {
         self.0.phase.store(LoadPhase::Idle as u8, Relaxed);
     }
 }
+
+/// The most hidden resources whose quads [`Snapshot::touched_predicates`] reads: past it, every
+/// scan of a view goes through its filter.
+const MAX_TOUCHED_FROM: usize = 4_000_000;

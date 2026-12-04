@@ -191,6 +191,20 @@ filter is its count in the store (the products, under a rule on offers), its lat
 that version read it without the filter (enterprise #144): learned once per store version for
 a pattern of 1,024 to 262,144 quads.
 
+What a filter hides is also worked out once per store version by predicate (#889): the quads
+of each hidden resource, of the references to one, and of the properties hidden on some
+resources. A scan of 1,024 quads or more of a predicate none of them has reads without the
+filter (a star join over a class no rule targets), and the count of each predicate
+(`?s ?p ?o GROUP BY ?p`) is the store's less the hidden quads. The counts of each class
+(`?s a ?c GROUP BY ?c`) and of each value of another pattern read the pattern's quads once
+through the filter, and are kept on the filter for the store version, as the counts above.
+A query under row rules is answered by the id executor as one without them is, reading
+through the filter, and the data profile a restricted caller's map and shapes are made from
+counts its classes on ids. The filters of the anonymous caller, of each group of a policy with
+row rules and of the API keys of each agent such a policy names are computed in the
+background at start and after a write, with what is worked out by predicate, so that their
+first reads do not wait for them.
+
 ## Updates
 
 - Releases are versioned (`vX.Y.Z`) and built from the same tag in both editions.

@@ -1648,6 +1648,16 @@ impl Snapshot {
         let repeated = (0..3)
             .any(|i| matches!(slots[i], IdSlot::Var(v) if slots[..i].contains(&IdSlot::Var(v))));
         let column = matches!(t.p, IdSlot::Const(p) if p.kind() == crate::Kind::Column);
+        // A predicate that no hidden resource has, as subject or as a hidden reference (#889):
+        // the joins over classes no rule targets read their quads without a test each.
+        // Worked out once per version, and only for a pattern worth it.
+        if let (Some(p), false) = (ids[1], column)
+            && self.estimate_slots(t, graph) >= KEPT_FROM
+            && let Some(touched) = self.touched_predicates()
+            && rows.hides_none_on(p, graph, &touched)
+        {
+            return None;
+        }
         if repeated || column || graph == GraphSelector::AnyNamed {
             return Some(rows);
         }

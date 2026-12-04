@@ -37,6 +37,20 @@ versions may change the store format and the API; the release notes say how to u
   0.06 s, so following `next` links through a whole collection no longer takes quadratic
   time. Collections of more than 1,000,000 features page as before. See
   [OGC API – Features](docs/server.md).
+- Row rules (TripleTrail Enterprise) no longer slow down queries that do not touch what they
+  hide (#889). A query under row rules is answered by the id executor, as one without them
+  is; the counts of each predicate are the store's less the hidden quads, and those of each
+  class are kept per store version; a restricted caller's data profile, which its map is made
+  from, counts the classes on ids instead of reading every `rdf:type` quad; and the row rules
+  of the API keys a policy with row rules names are computed at start, as those of groups
+  are. The map's queries for features without a geometry, and for the instances a later
+  geometry path is needed for, are ordered, so the id executor answers them (0.1 s instead of
+  1.5 s on 406,000 net relations), for every caller. On the bench `large` dataset (10.5
+  million triples) with a caller who may not see half of the signals and some tracks, a star
+  join over 406,000 net relations takes as long as for a caller without rules (0.34 s, was
+  2.0 s), the counts by class and by predicate take under 1 ms (were 130 and 550 ms), and
+  that caller's first `tiles/facets/Signal` request after a start takes 0.42 s (was 4.2 s).
+  See [row rules](docs/enterprise.md).
 - REST API pages and GraphQL lists read their records' keys with a few patterns rather than
   one per key (#883): the keys of one predicate from all of a record's predicates at once, the
   keys of two predicates once per first predicate, and the other keys each on their own.
