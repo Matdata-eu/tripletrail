@@ -597,6 +597,18 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   [the server](server.md#operations)); `Store::idle_for`, `Store::removed_quads`,
   `Store::dictionary_len` and `Store::checkpoint_size` are what it decides by, and
   `Compacted::cutover_millis` says how long writes waited.
+
+  **Memory** (#888). Sorting the renumbered quads in memory builds every permutation at once,
+  about three times their 32 bytes each: 2.5 GB more heap for RINF's eight countries (27
+  million quads). `OnlineCompaction::sort_memory` bounds it: past a third of it in quads, they
+  are sorted on disk in runs, as a bulk load past the memory limit (`runs/`, given back after),
+  and the derived permutations share the same memory. The server gives each compaction a
+  quarter of the dataset's `maxMemory` or of `--memory-limit`, the lower, or with neither a
+  quarter of the machine's memory or of its cgroup limit (the default the map's facet indexes
+  take too). On RINF's eight countries under `--memory-limit 2G` (512 MB for the
+  compaction) it took 334 MB more heap and 16.5 s, against 2.5 GB in memory; without a limit
+  on a 16 GB machine (4 GB for it) the quads are still sorted in memory. `store compact`, on
+  a closed store, sorts under the memory limit as before.
 - **Upgrades in place.** A dataset written by a release opens with every later release as it
   is. Its checkpoints carry its files over: a checkpoint links the dictionary pieces and
   segments it did not change, and adds the new terms of a write as a new dictionary piece
@@ -874,7 +886,8 @@ limit a block), but cost 10 to 15% of the load time, so the blocks stay 64 MB.
 
 A bulk load records the wall time of each of its steps and the process's peak memory
 (`VmHWM`) at the end of each, and the time a thread was busy with each part of a step.
-`tripletrail load` writes them as `load step` lines when a file is loaded, and
+`tripletrail load` writes them as `load step` lines when a file is loaded (other commands
+that load files, such as `serve --load`, only when the file took 10 s or more), and
 `Store::load_steps()` gives them to code. The parts:
 
 | Part | What a thread does in it |

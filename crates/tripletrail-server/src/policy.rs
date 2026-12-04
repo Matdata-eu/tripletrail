@@ -118,6 +118,14 @@ impl Policy {
         &self.groups
     }
 
+    /// The agents the policy names by IRI.
+    pub fn agent_iris(&self) -> impl Iterator<Item = &str> {
+        self.agents.iter().filter_map(|a| match a {
+            Agent::Iri(iri) => Some(iri.as_str()),
+            _ => None,
+        })
+    }
+
     /// Whether the policy applies to a caller with this agent (`None` for anonymous) and these
     /// groups.
     pub fn applies_to(&self, agent: Option<&str>, groups: &[String]) -> bool {

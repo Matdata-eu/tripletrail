@@ -468,7 +468,7 @@ window.TripleTrailAccess = (function () {
     // shape opened in the builder, which saving rewrites; "" for a new shape.
     const state = { policy: (policies.find((p) => p.id) || {}).id || "", kind: "visibleIf", target: "", conditions: [], anyOf: [], properties: [], existing: "", editing: "", turtle: "", edited: false, open: false };
     let props = [];
-    const kindOf = (path) => (props.find((p) => p.path === path[path.length - 1]) || {}).kind;
+    const kindOf = (path) => RULES().valueKind(props.find((p) => p.path === path[path.length - 1]));
     const loadProps = async () => {
       props = [];
       if (!state.target) return;

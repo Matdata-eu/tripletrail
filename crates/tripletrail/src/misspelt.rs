@@ -88,6 +88,26 @@ fn nearest(ns: &str, local: &str) -> Option<String> {
         .map(|(_, c)| c.to_owned())
 }
 
+/// The warning for a call of `iri`, a function outside [`NAMESPACES`] that none of `known`
+/// is (#897): it is evaluated as an error, as in Jena. Names the one of `known` in the same
+/// namespace that is nearest, as [`nearest`] does.
+pub(crate) fn unknown_function<'a>(iri: &str, known: impl Iterator<Item = &'a str>) -> String {
+    let split_at = iri.rfind(['#', '/']).map_or(0, |i| i + 1);
+    let (ns, local) = iri.split_at(split_at);
+    let near = known
+        .filter_map(|n| n.strip_prefix(ns).filter(|_| !ns.is_empty()))
+        .map(|candidate| (distance(local, candidate), candidate))
+        .filter(|(d, _)| *d <= 2)
+        .min()
+        .map(|(_, c)| c);
+    match near {
+        Some(n) => format!(
+            "unknown function <{iri}> evaluated as an error (its value unbound); did you mean <{ns}{n}>?"
+        ),
+        None => format!("unknown function <{iri}> evaluated as an error (its value unbound)"),
+    }
+}
+
 /// The message for the undefined `iri`, used as `what` (a function, a property function).
 fn message(iri: &str, what: &str) -> Option<String> {
     let (ns, prefix, local) = split(iri)?;
@@ -241,6 +261,26 @@ fn expression_names(e: &Expression, f: &mut dyn FnMut(&str, bool)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_function_s_warning_names_the_nearest_in_its_namespace() {
+        let geof = "http://www.opengis.net/def/function/geosparql/";
+        let known = [format!("{geof}sfIntersects"), format!("{geof}sfWithin")];
+        let names = || known.iter().map(String::as_str);
+        assert_eq!(
+            unknown_function(&format!("{geof}sfIntersect"), names()),
+            format!(
+                "unknown function <{geof}sfIntersect> evaluated as an error (its value \
+                 unbound); did you mean <{geof}sfIntersects>?"
+            )
+        );
+        // Another namespace's name is not offered, however near.
+        assert_eq!(
+            unknown_function("http://example.com/fn#sfIntersect", names()),
+            "unknown function <http://example.com/fn#sfIntersect> evaluated as an error (its \
+             value unbound)"
+        );
+    }
 
     #[test]
     fn the_nearest_name_differs_in_case_or_by_two_edits() {

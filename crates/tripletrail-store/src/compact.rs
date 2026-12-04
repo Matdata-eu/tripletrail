@@ -203,7 +203,8 @@ impl Store {
         quads.spill = Some(Arc::clone(&disk.spill));
         quads.compact();
         let dict = data.dict.read_unpoisoned();
-        let Some(renumbered) = renumber(&dict, &quads, &disk.spill, bytes_before, progress)? else {
+        let Some(renumbered) = renumber(&dict, &quads, &disk.spill, bytes_before, None, progress)?
+        else {
             let report = counted(&dict, &quads, bytes_before);
             drop(dict);
             writer.take();
@@ -262,12 +263,14 @@ fn counted(dict: &Dictionary, quads: &QuadIndex, bytes: u64) -> Compacted {
 
 /// The live terms of `dict` (those `quads` use) renumbered by rank, the kept keys streamed
 /// to `spill`, and the quads renumbered and sorted again into every permutation under the
-/// memory limit: decision record 0013 §1. `None` when no term is dead.
+/// memory limit, or within `sort_memory` when given: decision record 0013 §1. `None` when no
+/// term is dead.
 fn renumber(
     dict: &Dictionary,
     quads: &QuadIndex,
     spill: &Arc<persist::Spill>,
     bytes_before: u64,
+    sort_memory: Option<usize>,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Option<Renumbered>, StoreError> {
     let terms = dict.len();
@@ -299,7 +302,20 @@ fn renumber(
         (1..=terms).filter(|&o| ranks.is_live(o)).map(|o| o as u32),
         spill,
     )?;
-    let mut sorter = Sorter::new(Some(Arc::clone(spill)));
+    let mut sorter = match sort_memory {
+        // The quads sorted in memory make every permutation at once, about three times the
+        // bytes of the quads themselves (#888): so those that fit in a third of it.
+        Some(bytes) => Sorter::with_cap(
+            Some(Arc::clone(spill)),
+            bytes / IN_MEMORY_FACTOR / std::mem::size_of::<Key>(),
+        ),
+        None => Sorter::new(Some(Arc::clone(spill))),
+    };
+    if sort_memory.is_some_and(|b| {
+        (count as usize).saturating_mul(IN_MEMORY_FACTOR * std::mem::size_of::<Key>()) > b
+    }) {
+        progress("sorting the quads on disk, within the compaction's memory");
+    }
     for q in quads.iter() {
         let k: Key = q.map(|id| ranks.id(id));
         sorter.push(k);
@@ -321,6 +337,10 @@ fn renumber(
         },
     }))
 }
+
+/// How many times the bytes of the quads (32 each) sorting them in memory into every
+/// permutation takes, roughly: 2.3 GB more heap for 28 million quads (#888).
+const IN_MEMORY_FACTOR: usize = 3;
 
 /// Reads that must not see a compaction replace the data under them (#760, decision record
 /// 0013 §3): a snapshot keeps the data it was taken from, but work derived from the data
@@ -473,6 +493,10 @@ pub struct OnlineCompaction {
     pub tail_bytes: u64,
     /// Rounds of catching up without the lock before it gives up (writes outran it).
     pub rounds: usize,
+    /// The memory the renumbered quads may take while they are sorted again (#888): past it
+    /// they are sorted on disk, as a bulk load past the memory limit is. `None`: the memory
+    /// limit's share, as a bulk load (`--memory-limit`), or all in memory without one.
+    pub sort_memory: Option<usize>,
 }
 
 impl Default for OnlineCompaction {
@@ -484,6 +508,7 @@ impl Default for OnlineCompaction {
             tail_transactions: 1_000,
             tail_bytes: 8 << 20,
             rounds: 3,
+            sort_memory: None,
         }
     }
 }
@@ -554,9 +579,14 @@ impl Store {
     }
 
     /// The directory of an on-disk store and the bytes of its current checkpoint's files
-    /// (the log not included): what an online compaction rewrites. Waits for the writer lock.
+    /// (the log not included): what an online compaction rewrites. None for a store in
+    /// memory, and while a write or a bulk load holds the writer lock: it never waits for one.
     pub fn checkpoint_size(&self) -> Option<(std::path::PathBuf, u64)> {
-        let writer = self.inner.writer.lock_unpoisoned();
+        let writer = match self.inner.writer.try_lock() {
+            Ok(writer) => writer,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
         let disk = writer.as_ref()?;
         let (checkpoint, _) = persist::generation_paths(disk.dir(), disk.generation());
         Some((disk.dir().to_path_buf(), dir_bytes(&checkpoint)))
@@ -659,8 +689,15 @@ impl Store {
         // add terms to it). Its keys are mapped, so the copy is cheap.
         let dict = data.dict.read_unpoisoned().clone();
         let render_wkt = self.render_wkt();
-        let Some(renumbered) =
-            renumber(&dict, &quads, &spill, bytes_before, progress).map_err(Err)?
+        let Some(renumbered) = renumber(
+            &dict,
+            &quads,
+            &spill,
+            bytes_before,
+            options.sort_memory,
+            progress,
+        )
+        .map_err(Err)?
         else {
             return Ok(OnlineOutcome::NothingToDo(counted(
                 &dict,
@@ -762,7 +799,7 @@ impl Store {
         }
         // The caught-up data becomes the store's, written as the next checkpoint and then
         // mapped from it, as a checkpoint does with the data it writes.
-        let new = caught.inner.d();
+        let new = caught.inner.d_full();
         {
             let mut cquads = new.quads.read_unpoisoned().clone();
             cquads.spill = Some(Arc::clone(&disk.spill));
@@ -794,7 +831,7 @@ impl Store {
             // `Store::snapshot`).
             let old = inner.d();
             let _quads = old.quads.write_unpoisoned();
-            *inner.data.write_unpoisoned() = new;
+            inner.data.store(new);
             inner.generation.fetch_add(1, SeqCst);
             inner.epoch.store(epoch, SeqCst);
             // What commits changed is in the old ids (decision record 0013 I3).

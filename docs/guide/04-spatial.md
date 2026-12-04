@@ -373,7 +373,8 @@ postgis,rail,km
 `st:ST_LineLocatePoint` is PostGIS's, and measures in degrees as PostGIS does on a geometry.
 `rail:intrinsicAt` measures along the Earth, so its position matches the metres, and the
 kilometre comes from that. Only the `st:` names work: PostGIS's own IRIs, such as
-`<http://postgis.net/ST_LineLocatePoint>`, are unknown functions.
+`<http://postgis.net/ST_LineLocatePoint>`, are unknown functions: their value is unbound,
+and the server's log names them.
 
 The other way, the point at kilometre 50. `rail:intrinsicAtKm` gives its position,
 `rail:locate` the point there, and `st:ST_LineInterpolatePoint` the same point (on a line of two

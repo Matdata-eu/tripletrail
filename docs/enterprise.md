@@ -15,6 +15,7 @@ Matdata and for customers' operators.
 | Build | `cargo build -p tripletrail-server` | `cargo build -p tripletrail-server --features enterprise` |
 | Image | `ghcr.io/matdata-eu/tripletrail` | `docker build --build-arg EDITION=enterprise .`, published as `ghcr.io/matdata-eu/tripletrail-enterprise` |
 | Binary | `tripletrail` | `tripletrail` (the same name, so scripts do not change) |
+| Downloads | [releases](https://github.com/Matdata-eu/tripletrail/releases) of this repository | [releases](https://github.com/Matdata-eu/tripletrail-enterprise-releases/releases) of `Matdata-eu/tripletrail-enterprise-releases` |
 | `tripletrail --version` | `0.3.1` | `0.3.1 (enterprise)` |
 | `GET /$/server` | `"edition": "open"` | `"edition": "enterprise"` |
 
@@ -191,6 +192,26 @@ filter is its count in the store (the products, under a rule on offers), its lat
 that version read it without the filter (enterprise #144): learned once per store version for
 a pattern of 1,024 to 262,144 quads.
 
+What a filter hides is also worked out once per store version by predicate (#889): the quads
+of each hidden resource, of the references to one, and of the properties hidden on some
+resources. A scan of 1,024 quads or more of a predicate none of them has reads without the
+filter (a star join over a class no rule targets), and the count of each predicate
+(`?s ?p ?o GROUP BY ?p`) is the store's less the hidden quads. The counts of each class
+(`?s a ?c GROUP BY ?c`) and of each value of another pattern read the pattern's quads once
+through the filter, and are kept on the filter for the store version, as the counts above.
+A query under row rules is answered by the id executor as one without them is, reading
+through the filter, and the data profile a restricted caller's map and shapes are made from
+counts its classes on ids. An `ORDER BY ?v LIMIT k` over a numeric predicate reads the
+predicate's value-ordered column (#924), which holds the values of hidden quads too: the rows
+are joined from the best values through the filter, and more values are taken while too few
+rows are seen, so a hidden row never shows. The spatial index such a caller's spatial
+filters read leaves out the geometries that only hidden quads have (#925); they are found from
+the filter's hidden quads, and when there are none the shared index is read. The filters of
+the anonymous caller, of each group of a policy with
+row rules and of the API keys of each agent such a policy names are computed in the
+background at start and after a write, with what is worked out by predicate, so that their
+first reads do not wait for them.
+
 ## Updates
 
 - Releases are versioned (`vX.Y.Z`) and built from the same tag in both editions.
@@ -200,5 +221,20 @@ a pattern of 1,024 to 262,144 quads.
   working for a 30-day grace period, after which the enterprise features turn off and the open
   features keep working (see [what happens when a licence
   expires](#what-happens-when-a-licence-expires)).
+- Releases after 0.3.4 also come as standalone binaries, published as the
+  [releases](https://github.com/Matdata-eu/tripletrail-enterprise-releases/releases) of the public repository
+  `Matdata-eu/tripletrail-enterprise-releases`: `tripletrail-enterprise-<version>-<target>.tar.gz`
+  (Windows `.zip`) for Linux (x86_64, aarch64; glibc 2.36 or later), macOS (aarch64, x86_64)
+  and Windows (x86_64). Each archive holds `tripletrail` (`tripletrail.exe`), the enterprise
+  licence, this repository's `LICENSE` and `NOTICE`, and the third-party licences. Like the
+  image, a binary without a licence runs as the open edition. Every file and `SHA256SUMS` has a
+  cosign signature beside it (`<file>.sigstore.json`), made by the enterprise release workflow:
+
+  ```sh
+  cosign verify-blob tripletrail-enterprise-0.4.0-x86_64-unknown-linux-gnu.tar.gz \
+    --bundle tripletrail-enterprise-0.4.0-x86_64-unknown-linux-gnu.tar.gz.sigstore.json \
+    --certificate-identity https://github.com/Matdata-eu/tripletrail-enterprise/.github/workflows/release.yml@refs/tags/v0.4.0 \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  ```
 - From 1.0, an LTS branch (`release/N.x`) gets security and data-loss fixes for 24 months for
   Enterprise contracts.

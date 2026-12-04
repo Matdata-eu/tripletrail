@@ -55,6 +55,13 @@ const MAX_LIMIT: usize = 10_000;
 const MAX_VALUES: usize = 1_000;
 /// Values one answer gives at most; a page that has more is refused (413).
 const MAX_PAGE_VALUES: u64 = 200_000;
+/// The records whose values are counted first (#884): when they have so many that the page
+/// would have more than one and a half times [`MAX_PAGE_VALUES`] at the same rate, it is
+/// refused at once.
+const SAMPLE_RECORDS: usize = 100;
+/// The records counted at a time after the sample, so a page past the cap is refused once
+/// its values counted pass it, not after all of them are counted.
+const COUNT_CHUNK: usize = 1_000;
 /// Parameters of a list of records; any other is a key to filter on.
 const LIST_PARAMS: &[&str] = &["f", "limit", "offset", "q", "bbox", "timeout"];
 /// Keys a record uses itself: a property shape with one of them gets a `_` after it.
@@ -218,7 +225,7 @@ pub(crate) fn route(
             let mut allowed = LIST_PARAMS.to_vec();
             allowed.extend(set.fields.iter().map(|f| f.key.as_str()));
             only(&allowed)?;
-            let mut body = list(entry, &sets, set, params, base, timeout, view, linked)?;
+            let mut body = list(entry, &sets, set, params, None, base, timeout, view, linked)?;
             match format {
                 Format::LinkedData | Format::Json => Ok(reply(linked, &body)),
                 Format::GeoJson => {
@@ -270,7 +277,7 @@ pub(crate) fn route(
                     format!("No record {} in {slug}", iri.as_str()),
                 ));
             }
-            let mut records = records(entry, &sets, set, &[iri], timeout, view)?;
+            let mut records = records(entry, &sets, set, &[iri], None, timeout, view)?;
             match format {
                 Format::GeoJson => {
                     let feature = features(entry, set, records, timeout, view)?
@@ -946,6 +953,7 @@ fn list(
     sets: &[ApiSet],
     set: &ApiSet,
     params: &Params,
+    only: Option<&HashSet<String>>,
     base: &str,
     timeout: Option<Duration>,
     view: &View,
@@ -1008,7 +1016,7 @@ fn list(
             _ => None,
         })
         .collect();
-    let records = records(entry, sets, set, &order, timeout, view)?;
+    let records = records(entry, sets, set, &order, only, timeout, view)?;
     let url = format!("{base}/v1/{}", set.slug);
     let page = |offset: usize| {
         let mut query = form_urlencoded::Serializer::new(String::new());
@@ -1050,92 +1058,141 @@ fn records(
     sets: &[ApiSet],
     set: &ApiSet,
     order: &[NamedNode],
+    only: Option<&HashSet<String>>,
     timeout: Option<Duration>,
     view: &View,
 ) -> Result<Vec<Value>, HttpError> {
     let mut found: HashMap<(NamedNode, usize), Vec<Term>> = HashMap::new();
     // How many values a key has, where it has more than are given.
     let mut cut: HashMap<(NamedNode, usize), u64> = HashMap::new();
-    if !order.is_empty() && !set.fields.is_empty() {
-        let union = |fields: &[(usize, Vec<&NamedNode>)]| -> String {
-            fields
-                .iter()
-                .map(|(i, records)| {
-                    let records: Vec<String> = records.iter().map(|f| f.to_string()).collect();
-                    format!(
-                        "{{ VALUES ?f {{ {} }} ?f {} ?v BIND({i} AS ?k) }}",
-                        records.join(" "),
-                        set.fields[*i].path
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" UNION ")
-        };
+    let plan = Plan::of(&set.fields, only);
+    if !order.is_empty() && !plan.is_empty() {
         // First how many values each key has, so that no record's key brings more than
-        // MAX_VALUES values into memory, and no page more than MAX_PAGE_VALUES.
-        let all: Vec<(usize, Vec<&NamedNode>)> = (0..set.fields.len())
-            .map(|i| (i, order.iter().collect()))
-            .collect();
-        let counts = format!(
-            "SELECT ?f ?k (COUNT(*) AS ?n) WHERE {{ {} }} GROUP BY ?f ?k",
-            union(&all)
-        );
-        let mut big: Vec<(NamedNode, usize, u64)> = Vec::new();
+        // MAX_VALUES values into memory, and no page more than MAX_PAGE_VALUES. Counted a
+        // chunk of records at a time (#884): a page past the cap is refused once the values
+        // counted pass it, or at once when the first records have so many that the page
+        // would have more than 1.5 times the cap at their rate.
+        let mut big: HashSet<(NamedNode, usize)> = HashSet::new();
+        let mut big_counts: Vec<(NamedNode, usize, u64)> = Vec::new();
+        // Records with a predicate of more than MAX_VALUES values, wanted or not: their keys
+        // are read one by one, not with all of their predicates (#883).
+        let mut heavy: HashSet<NamedNode> = HashSet::new();
         let mut total: u64 = 0;
-        for row in run(entry, &counts, timeout, view)? {
-            let (Some(Term::NamedNode(f)), Some(Term::Literal(k)), Some(Term::Literal(n))) =
-                (&row[0], &row[1], &row[2])
-            else {
-                continue;
+        let mut counted = 0;
+        while counted < order.len() {
+            let size = if counted == 0 {
+                SAMPLE_RECORDS
+            } else {
+                COUNT_CHUNK
             };
-            let (Ok(k), Ok(n)) = (k.value().parse::<usize>(), n.value().parse::<u64>()) else {
-                continue;
+            let chunk: Vec<&NamedNode> = order[counted..(counted + size).min(order.len())]
+                .iter()
+                .collect();
+            let counts = plan.union(set, &chunk, &[], &|_, _| true).map(|union| {
+                format!("SELECT ?f ?k ?p (COUNT(*) AS ?n) WHERE {{ {union} }} GROUP BY ?f ?k ?p")
+            });
+            let rows = match counts {
+                Some(counts) => run(entry, &counts, timeout, view)?,
+                None => Vec::new(),
             };
-            total += n.min(MAX_VALUES as u64);
-            if n > MAX_VALUES as u64 {
-                big.push((f.clone(), k, n));
-            }
-        }
-        if total > MAX_PAGE_VALUES {
-            return Err(HttpError(
-                413,
-                format!(
-                    "These records have {total} values: more than {MAX_PAGE_VALUES} in one answer. Ask for fewer (limit)."
-                ),
-            ));
-        }
-        let small: Vec<(usize, Vec<&NamedNode>)> = (0..set.fields.len())
-            .map(|i| {
-                let records = order
-                    .iter()
-                    .filter(|f| !big.iter().any(|(b, k, _)| b == *f && *k == i))
-                    .collect();
-                (i, records)
-            })
-            .filter(|(_, records): &(usize, Vec<&NamedNode>)| !records.is_empty())
-            .collect();
-        let mut read = |query: &str| -> Result<(), HttpError> {
-            for row in run(entry, query, timeout, view)? {
-                let (Some(Term::NamedNode(f)), Some(Term::Literal(k)), Some(v)) =
-                    (&row[0], &row[1], &row[2])
+            for row in rows {
+                let (Some(Term::NamedNode(f)), Some(Term::Literal(k)), Some(Term::Literal(n))) =
+                    (&row[0], &row[1], &row[3])
                 else {
                     continue;
                 };
-                if let Ok(k) = k.value().parse::<usize>() {
-                    found.entry((f.clone(), k)).or_default().push(v.clone());
+                let (Ok(k), Ok(n)) = (k.value().parse::<i64>(), n.value().parse::<u64>()) else {
+                    continue;
+                };
+                let p = match &row[2] {
+                    Some(Term::NamedNode(p)) => Some(p),
+                    _ => None,
+                };
+                if n > MAX_VALUES as u64 && k < 0 {
+                    heavy.insert(f.clone());
+                }
+                for &i in plan.keys(k, p) {
+                    total += n.min(MAX_VALUES as u64);
+                    if n > MAX_VALUES as u64 {
+                        big.insert((f.clone(), i));
+                        big_counts.push((f.clone(), i, n));
+                    }
                 }
             }
-            Ok(())
-        };
-        if !small.is_empty() {
-            read(&format!("SELECT ?f ?k ?v WHERE {{ {} }}", union(&small)))?;
+            counted += chunk.len();
+            let fit = (MAX_PAGE_VALUES * counted as u64 / total.max(1)).max(1);
+            if total > MAX_PAGE_VALUES {
+                let have = if counted < order.len() {
+                    format!("The first {counted} of these records have {total} values")
+                } else {
+                    format!("These records have {total} values")
+                };
+                return Err(HttpError(
+                    413,
+                    format!(
+                        "{have}: more than {MAX_PAGE_VALUES} in one answer. Ask for fewer (limit={}).",
+                        fit.min(order.len() as u64)
+                    ),
+                ));
+            }
+            let about = total * order.len() as u64 / counted as u64;
+            if counted < order.len() && about > MAX_PAGE_VALUES * 3 / 2 {
+                return Err(HttpError(
+                    413,
+                    format!(
+                        "The first {counted} of these {} records have {total} values, about {about} for all of them: more than {MAX_PAGE_VALUES} in one answer. Ask for fewer (limit={}).",
+                        order.len(),
+                        // Below their rate: the first records may have fewer than the rest.
+                        (fit * 2 / 3).max(1)
+                    ),
+                ));
+            }
+        }
+        // Then the values, a chunk of records at a time, as they come: rows of predicates no
+        // key wants are dropped.
+        for chunk in order.chunks(COUNT_CHUNK) {
+            let light: Vec<&NamedNode> = chunk.iter().filter(|f| !heavy.contains(*f)).collect();
+            let one_by_one: Vec<&NamedNode> = chunk.iter().filter(|f| heavy.contains(*f)).collect();
+            let keep = |f: &NamedNode, i: usize| !big.contains(&(f.clone(), i));
+            let Some(union) = plan.union(set, &light, &one_by_one, &keep) else {
+                continue;
+            };
+            let query = format!("SELECT ?f ?k ?p ?v WHERE {{ {union} }}");
+            crate::ogc::each_row(entry, &query, timeout, view, |row| {
+                let (Some(Term::NamedNode(f)), Some(Term::Literal(k)), Some(v)) =
+                    (&row[0], &row[1], &row[3])
+                else {
+                    return;
+                };
+                let Ok(k) = k.value().parse::<i64>() else {
+                    return;
+                };
+                let p = match &row[2] {
+                    Some(Term::NamedNode(p)) => Some(p),
+                    _ => None,
+                };
+                for &i in plan.keys(k, p) {
+                    found.entry((f.clone(), i)).or_default().push(v.clone());
+                }
+            })?;
         }
         // A key with too many values gives the first MAX_VALUES, in SPARQL's order.
-        for (f, k, n) in big {
-            read(&format!(
-                "SELECT ?f ?k ?v WHERE {{ VALUES ?f {{ {f} }} ?f {} ?v BIND({k} AS ?k) }} ORDER BY ?v LIMIT {MAX_VALUES}",
-                set.fields[k].path
-            ))?;
+        for (f, k, n) in big_counts {
+            let mut read = Vec::new();
+            for row in run(
+                entry,
+                &format!(
+                    "SELECT ?v WHERE {{ VALUES ?f {{ {f} }} ?f {} ?v }} ORDER BY ?v LIMIT {MAX_VALUES}",
+                    set.fields[k].path
+                ),
+                timeout,
+                view,
+            )? {
+                if let Some(v) = row.into_iter().next().flatten() {
+                    read.push(v);
+                }
+            }
+            found.insert((f.clone(), k), read);
             cut.insert((f, k), n);
         }
     }
@@ -1205,6 +1262,133 @@ fn records(
             Value::Object(record)
         })
         .collect())
+}
+
+/// How a page reads its records' keys (#883). A key whose path is one predicate comes from
+/// one pattern over all of a record's predicates, and a key whose path is two predicates
+/// from one pattern per first predicate, rather than one pattern each: a pattern costs about
+/// the same whether it reads one predicate or all of them, and a dataset can have a hundred
+/// keys and more. Other paths are read one by one. `?k` tells the parts apart: a key's own
+/// pattern binds its index, [`DIRECT`] the predicates, `-2 - j` the `j`-th first step.
+struct Plan {
+    /// The keys whose path is one predicate, by that predicate.
+    direct: HashMap<NamedNode, Vec<usize>>,
+    /// The keys whose path is two predicates: per first predicate, by the second.
+    steps: Vec<(NamedNode, HashMap<NamedNode, Vec<usize>>)>,
+    /// The other keys, each read by its own path.
+    paths: Vec<usize>,
+    /// Every key's index, to give one key as a slice.
+    all: Vec<usize>,
+}
+
+const DIRECT: i64 = -1;
+
+impl Plan {
+    /// The plan of `fields`, or of those of them whose key is in `only`.
+    fn of(fields: &[Field], only: Option<&HashSet<String>>) -> Self {
+        let mut plan = Plan {
+            direct: HashMap::new(),
+            steps: Vec::new(),
+            paths: Vec::new(),
+            all: (0..fields.len()).collect(),
+        };
+        for (i, field) in fields.iter().enumerate() {
+            if only.is_some_and(|only| !only.contains(&field.key)) {
+                continue;
+            }
+            let iris: Option<Vec<NamedNode>> = field
+                .path
+                .strip_prefix('<')
+                .and_then(|p| p.strip_suffix('>'))
+                .map(|p| p.split(">/<").map(NamedNode::new).collect::<Result<_, _>>())
+                .and_then(Result::ok)
+                .filter(|iris: &Vec<NamedNode>| {
+                    iris.iter().all(|n| !n.as_str().contains(['<', '>']))
+                });
+            match iris.as_deref() {
+                Some([p]) => plan.direct.entry(p.clone()).or_default().push(i),
+                Some([first, second]) => {
+                    let j = match plan.steps.iter().position(|(f, _)| f == first) {
+                        Some(j) => j,
+                        None => {
+                            plan.steps.push((first.clone(), HashMap::new()));
+                            plan.steps.len() - 1
+                        }
+                    };
+                    plan.steps[j].1.entry(second.clone()).or_default().push(i);
+                }
+                _ => plan.paths.push(i),
+            }
+        }
+        plan
+    }
+
+    fn is_empty(&self) -> bool {
+        self.direct.is_empty() && self.steps.is_empty() && self.paths.is_empty()
+    }
+
+    /// The keys a row with `?k` and `?p` gives a value of.
+    fn keys(&self, k: i64, p: Option<&NamedNode>) -> &[usize] {
+        let by = match k {
+            DIRECT => &self.direct,
+            k if k < DIRECT => match self.steps.get((DIRECT - k - 1) as usize) {
+                Some((_, by)) => by,
+                None => return &[],
+            },
+            k => return self.all.get(k as usize..=k as usize).unwrap_or(&[]),
+        };
+        p.and_then(|p| by.get(p)).map_or(&[], Vec::as_slice)
+    }
+
+    /// The patterns that bind `?f ?k ?p ?v` for the keys of the `light` records, all of
+    /// whose predicates are read, and of the `one_by_one` records, whose keys are read one
+    /// by one; `keep` says which of a record's keys. None when there is nothing to read.
+    fn union(
+        &self,
+        set: &ApiSet,
+        light: &[&NamedNode],
+        one_by_one: &[&NamedNode],
+        keep: &dyn Fn(&NamedNode, usize) -> bool,
+    ) -> Option<String> {
+        let values = |records: &[&NamedNode]| -> String {
+            let records: Vec<String> = records.iter().map(|f| f.to_string()).collect();
+            format!("VALUES ?f {{ {} }}", records.join(" "))
+        };
+        let mut branches = Vec::new();
+        if !light.is_empty() {
+            let light = values(light);
+            if !self.direct.is_empty() {
+                branches.push(format!("{{ {light} ?f ?p ?v BIND({DIRECT} AS ?k) }}"));
+            }
+            for (j, (first, _)) in self.steps.iter().enumerate() {
+                branches.push(format!(
+                    "{{ {light} ?f {first} ?m . ?m ?p ?v BIND({} AS ?k) }}",
+                    DIRECT - 1 - j as i64
+                ));
+            }
+        }
+        let grouped = self
+            .direct
+            .values()
+            .chain(self.steps.iter().flat_map(|(_, by)| by.values()))
+            .flatten();
+        let own = |i: usize, records: &[&NamedNode]| -> Option<String> {
+            let records: Vec<&NamedNode> = records.iter().copied().filter(|f| keep(f, i)).collect();
+            (!records.is_empty()).then(|| {
+                format!(
+                    "{{ {} ?f {} ?v BIND({i} AS ?k) }}",
+                    values(&records),
+                    set.fields[i].path
+                )
+            })
+        };
+        let mut sorted: Vec<usize> = grouped.copied().collect();
+        sorted.sort_unstable();
+        branches.extend(sorted.into_iter().filter_map(|i| own(i, one_by_one)));
+        let all: Vec<&NamedNode> = light.iter().chain(one_by_one).copied().collect();
+        branches.extend(self.paths.iter().filter_map(|&i| own(i, &all)));
+        (!branches.is_empty()).then(|| branches.join(" UNION "))
+    }
 }
 
 /// The labels of the records that the values of `pairs` refer to, by their dataset's label
@@ -1816,5 +2000,62 @@ mod tests {
         let pattern = super::accent_free("Köln (Hbf)");
         assert!(pattern.starts_with("[kķ][oòóôõö"), "{pattern}");
         assert!(pattern.ends_with(" \\([hĥħ]bf\\)"), "{pattern}");
+    }
+
+    /// A page reads its records' keys with a few patterns whatever their number (#883): one
+    /// for the keys of one predicate, one per first predicate of the keys of two, and one per
+    /// other key; and only the keys asked for.
+    #[test]
+    fn a_page_reads_its_keys_in_a_few_patterns() {
+        use super::{DIRECT, Plan, make_sets};
+        use std::collections::HashSet;
+        use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
+        use tripletrail::oxigraph::model::{Graph, NamedNode, Triple};
+        let shapes = r#"
+            @prefix sh: <http://www.w3.org/ns/shacl#> .
+            @prefix ex: <http://example.org/> .
+            ex:TrackShape a sh:NodeShape ; sh:targetClass ex:Track ;
+              sh:property [ sh:path ex:name ] , [ sh:path ex:length ] , [ sh:path ex:gauge ] ,
+                [ sh:path ( ex:system ex:voltage ) ] , [ sh:path ( ex:system ex:current ) ] ,
+                [ sh:path [ sh:inversePath ex:track ] ] ,
+                [ sh:path [ sh:alternativePath ( ex:a ex:b ) ] ] .
+        "#;
+        let mut graph = Graph::new();
+        for quad in RdfParser::from_format(RdfFormat::Turtle).for_slice(shapes.as_bytes()) {
+            graph.insert(&Triple::from(quad.unwrap()));
+        }
+        let sets = make_sets(&graph);
+        let set = &sets[0];
+        let key = |path: &str| {
+            let path = path.replace("ex:", "http://example.org/");
+            set.fields
+                .iter()
+                .position(|f| f.path.contains(&path))
+                .unwrap()
+        };
+        let ex = |l: &str| NamedNode::new_unchecked(format!("http://example.org/{l}"));
+        let records = [ex("t1"), ex("t2")];
+        let records: Vec<&NamedNode> = records.iter().collect();
+        let plan = Plan::of(&set.fields, None);
+        let union = plan.union(set, &records, &[], &|_, _| true).unwrap();
+        assert_eq!(union.matches(" UNION ").count() + 1, 4, "{union}");
+        assert_eq!(plan.keys(DIRECT, Some(&ex("gauge"))), [key("ex:gauge")]);
+        assert_eq!(
+            plan.keys(DIRECT - 1, Some(&ex("current"))),
+            [key("ex:current")]
+        );
+        assert!(plan.keys(DIRECT, Some(&ex("other"))).is_empty());
+        assert_eq!(plan.keys(key("^") as i64, None), [key("^")]);
+        // A record read key by key, without the key it has too many values of.
+        let union = plan
+            .union(set, &[], &records[..1], &|_, k| k != key("ex:name"))
+            .unwrap();
+        assert_eq!(union.matches(" UNION ").count() + 1, 6, "{union}");
+        // Only the keys asked for.
+        let only: HashSet<String> = [set.fields[key("ex:name")].key.clone()].into();
+        let plan = Plan::of(&set.fields, Some(&only));
+        let union = plan.union(set, &records, &[], &|_, _| true).unwrap();
+        assert_eq!(union.matches(" UNION ").count(), 0, "{union}");
+        assert!(Plan::of(&set.fields, Some(&HashSet::new())).is_empty());
     }
 }

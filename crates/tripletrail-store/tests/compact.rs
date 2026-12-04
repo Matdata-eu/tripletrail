@@ -808,3 +808,60 @@ fn a_kill_during_an_online_compaction_loses_no_write() {
     }
     assert!(killed > 0, "every compaction finished before its kill");
 }
+
+/// The size of the checkpoint is read without waiting for a write (or a bulk load) that holds
+/// the writer lock: None meanwhile.
+#[test]
+fn the_checkpoint_size_never_waits_for_a_write() {
+    let dir = tripletrail_testdir::tempdir("compact-size");
+    churned(&dir, 200, 1);
+    let store = Store::open(&dir).unwrap();
+    let (at, bytes) = store.checkpoint_size().unwrap();
+    assert_eq!(at, dir.to_path_buf());
+    assert!(bytes > 0);
+    store
+        .transaction(|_| {
+            assert!(store.checkpoint_size().is_none());
+            Ok::<_, tripletrail_store::StoreError>(())
+        })
+        .unwrap();
+    assert!(Store::new().checkpoint_size().is_none());
+}
+
+/// An online compaction with little memory for its sort sorts the renumbered quads on disk
+/// (#888), in runs of a few thousand quads, and gives the same data as one in memory.
+#[test]
+fn an_online_compaction_sorts_on_disk_past_its_memory() {
+    use tripletrail_store::{OnlineCompaction, OnlineOutcome};
+    let dir = tripletrail_testdir::tempdir("compact-online-on-disk");
+    churned(&dir, 20_000, 10);
+    let store = Store::open(&dir).unwrap();
+    let expected = answers(&store);
+    assert!(store.len() > 3 * 4096, "more quads than one run holds");
+    let mut lines = Vec::new();
+    let outcome = store
+        .compact_online(
+            &OnlineCompaction {
+                sort_memory: Some(64 << 10),
+                ..OnlineCompaction::default()
+            },
+            &mut |l| lines.push(l.to_owned()),
+            &mut || {},
+        )
+        .unwrap();
+    let OnlineOutcome::Compacted(report) = outcome else {
+        panic!("{outcome:?} {lines:?}");
+    };
+    assert!(report.dropped() > 0, "{report:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("sorting the quads on disk")),
+        "{lines:?}"
+    );
+    assert_eq!(answers(&store), expected);
+    drop(store);
+    let store = Store::open(&dir).unwrap();
+    assert_eq!(answers(&store), expected);
+    assert_eq!(store.dead_terms(&|| false).unwrap().dead, 0);
+}

@@ -211,8 +211,33 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   #501), and the counts are made in memory, four collections at a time. On RINF's eight countries this takes the warm-up from about 4 to 6.5
   minutes and the server's memory after it from 1.35 GB (before #478) to 2.3 GB, and the facets
   of all 31 collections in a new box from 1.1 to 6.8 s to 43 to 95 ms (over 40 random boxes,
-  38 ms at the median and 52 ms at p95). A collection whose facet index the five minutes ran
-  out before, or ran out while reading its boxes, is indexed right after, in the background, one
+  38 ms at the median and 52 ms at p95).
+  A box the facet index answers no longer counts the whole collection's features and those
+  without a geometry, two queries over the collection that its answer does not show (#887).
+  An `area` given as a geometry (WKT or an IRI, not `layer:`) is answered from the index the
+  same way (#879): the features whose boxes meet the area's box (widened by `dist`) are
+  candidates, and the relation is tested on their geometries in memory, as its SPARQL tests it.
+  The tests end at the request's timeout with `503`, as the query does.
+  The facets of RINF's operational points in a polygon took 4 ms instead of 3.4 s, and those of
+  its running tracks within 2 km of a point 10 ms instead of 8.9 s. Under the other filters
+  (`q`, a facet's), the features without a geometry, which the facet queries leave out by name,
+  are read once for the data version, not for each request: `q=brussel` on the running tracks
+  took 23 ms instead of 1.6 s. A
+  collection whose geometries are not all in CRS84 gets no boxes in its index, so its box
+  filters and tiles take a query each; the `map ready` line then ends `; no boxes in the facet
+  index of C (geometries not all in CRS84)`.
+  The collections a first screen of the whole network
+  draws (`tts:minZoom` 5 or lower, or none) get their index first, lowest zoom first, before
+  any facet is counted (#870), so that their tiles leave the query path earlier. The warm-up
+  starts no new one of these after a minute (shapes with no `tts:minZoom` put every
+  collection here), and the time they take is added to the five minutes of the counts. The log
+  then says
+  `{ds}: map tiles up to zoom 5 drawn from facet indexes: N of M collections ready in S s`,
+  ending `, the others after the facet counts` when the minute ran out before all of them.
+  N counts those a tile request indexed meanwhile. The others follow after the counts, lowest
+  `tts:minZoom` first. A collection whose facet index
+  the five minutes ran out before, or ran out while reading its boxes, is indexed right after,
+  in the background, one
   collection at a time and each in at most ten minutes (#643); the log line then ends `; out
   of time for the facet index of C, which is made in the background`, and logs
   `{ds}: facet index of C made in S s` when it is. A tile that finds a collection without its
@@ -227,9 +252,10 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   that runs out of time is counted without the index, a background build waits up to its
   ten minutes). The builds' queries are under `--query-memory`, as before.
   The facet indexes of a dataset, with the build running, hold at most a quarter of its
-  `maxMemory` or of `--memory-limit`, the lower (#809, #796); with neither, as much as they
-  need. A build counts what it holds as it reads (each feature's IRI and values, each
-  geometry and its WKT, roughly) and stops once the indexes kept and it would pass that,
+  `maxMemory` or of `--memory-limit`, the lower (#809, #796); with neither, a quarter of the
+  machine's memory or of the process's cgroup limit (a container's), the lower (#863). A
+  build counts what it holds as it reads (each feature's IRI and values, each distinct
+  geometry and its WKT once, however many features share it, roughly) and stops once the indexes kept and it would pass that,
   with the log line `{ds}: The facet index of C needs more than N MB the map's facet indexes
   have left (…)`; the warm-up's line lists it under `facets that failed`. That collection is
   then counted and drawn with queries, as one the warm-up had no time for, and its index is
@@ -377,7 +403,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 - When a file is loaded, `tripletrail load` writes a `load step` line for each step of the
   load (`read`, `sort`, `write`, `entail`) with its wall time and the process's peak memory so
   far, each followed by the time its parts kept a thread busy (`read/parse`,
-  `read/add terms`, `sort/posg`, `write/dict-0.bin`...) (#730).
+  `read/add terms`, `sort/posg`, `write/dict-0.bin`...) (#730). The other commands that load
+  files (`serve --load`, `validate --data`, ...) write them only for a file that took 10 s or
+  more (#898).
   `Store::load_steps()` gives them to code that loads through the store. See
   [store.md](store.md#where-a-bulk-load-spends-its-time-730).
 - `tripletrail load` makes a new dataset that keeps a WKT literal only in binary form when
@@ -2430,15 +2458,17 @@ the API the access pages use:
 - Row rule shapes (enterprise#8, TripleTrail Enterprise): `GET /$/access/datasets/{name}/shapes`
   lists the node shapes of the dataset's policy files, each as Turtle with the policies whose
   rules use it (`usedBy`) and the row rule builder's fields for it (`form`, enterprise#119:
-  `{target, conditions, anyOf, properties}`, the conditions as `{path, op, value, valueKind}`
-  and `anyOf` as one list of conditions per `sh:or`; `null` for a shape the builder could not
+  `{target, conditions, anyOf, properties}`, the conditions as `{path, op, value, valueKind}`,
+  where `valueKind` is `iri`, `literal`, or `string` for text that reads as a number or
+  boolean, such as `"25"` (#901), and `anyOf` as one list of conditions per `sh:or`; `null` for a shape the builder could not
   write back as it is, such as one with a label, `sh:minCount 2` or a language-tagged value),
   the policy terms only TripleTrail enforces, not the sparql-guard proxy (`nativeTerms`,
   enterprise#120: `[{term, label, reason}]`, the write terms `sg:editableIf`, `sg:writeAllGraphs`
   and `sg:writeGraph`, kept in `crates/tripletrail-server/ui/native-terms.json`, which the Access
   page marks "TripleTrail only"), and the classes of the data with their instances (at most 200); with
-  `?class=IRI` also that class's properties, most used first, with a sample value and whether
-  values are IRIs or literals. `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
+  `?class=IRI` also that class's properties, most used first, with a sample value, whether
+  values are IRIs or literals (`kind`), and the datatype of the literals when they all have the
+  same one (`datatype`, #901). `PUT …/shapes` with `{"id", "turtle"}` writes a shape: the
   Turtle may use the file's prefixes and must describe only that shape and its blank nodes,
   and is written again from its triples (`sh:` and `sg:` prefixes are added when missing).
   `DELETE …/shapes?id=IRI` removes one; a shape a rule still uses cannot be removed (422,
@@ -2533,7 +2563,8 @@ version.
 - **Readiness and health**: `/$/ready` for load balancers and Kubernetes readiness probes,
   `/$/ping` for liveness. The Docker image has a `HEALTHCHECK` (`tripletrail health`, no curl
   needed).
-- **Shutdown**: on SIGTERM (or Ctrl-C) the server stops taking requests, `/$/ready` answers
+- **Shutdown**: on SIGTERM (or Ctrl-C) the server stops taking requests and closes its port at
+  once (#878), so a server started in its place can listen while the old one finishes, `/$/ready` answers
   503, running requests get `--shutdown-grace` seconds (30 by default) to finish, and read-write
   datasets written to since their last checkpoint are checkpointed, so the next start replays
   no log (a dataset that was not written to keeps its checkpoint as it is). Read replicas
@@ -2554,12 +2585,16 @@ version.
   and they take at least `--auto-compact-bytes` (64M by default), it compacts the dataset
   online, as `POST /$/compact/{ds}` does: a `Compact` task in `/$/tasks`, and a line in the
   log. `--auto-compact-window 01:00-05:00` lets it start only inside that window of the day,
-  in the server's local time. One compaction runs on the server at a time. It is skipped,
+  in the server's local time. One compaction runs on the server at a time, and none starts while a write or a bulk load
+  of the dataset runs. It is skipped,
   and logged, when the disk has less free space than 1.2 times the compacted checkpoint
   (the current one less what the dead terms take); it is tried again ten minutes later, as
   after a compaction that gave up. `--auto-compact false` turns it off. `/$/stats/{name}`
   shows the last count (`deadTerms`: `terms`, `dead`, `share`, `bytes`, `counted`) and the
-  compactions (`compactions`: `runs`, `gaveUp`, `skipped`, `bytesFreed`). Read replicas and
+  compactions (`compactions`: `runs`, `gaveUp`, `skipped`, `bytesFreed`). A compaction,
+  automatic or asked for, sorts the data within a quarter of the dataset's `maxMemory` or of
+  `--memory-limit`, the lower, or of the machine's memory (or cgroup limit) with neither, and
+  on disk past it (#888, see [the store](store.md)). Read replicas and
   in-memory datasets are never compacted. In the configuration file the options are
   `auto-compact`, `auto-compact-share`, `auto-compact-bytes` and `auto-compact-window`.
 - **Request log**: `--log-requests` (on in the Docker image) writes one JSON line per request
@@ -2811,8 +2846,8 @@ version.
     or numeric range FILTER builds an index that stays. The next write that finds the
     dataset over its memory quota first drops the map's caches of it (#583), which the map
     makes again on request, in this order until it is under: the kept tiles, facet counts
-    and labels, the kept feature lists, the facet indexes of callers who see some graphs or
-    rows, then the facet index of the full view. The facet indexes never hold more than a
+    and labels, the kept text searches of the map (#935), the kept feature lists, the facet
+    indexes of callers who see some graphs or rows, then the facet index of the full view. The facet indexes never hold more than a
     quarter of `maxMemory` (#796): a collection whose index would pass it is counted and drawn
     with queries. Only then go the indexes and caches
     queries built (#18), largest first: the full-text, spatial, vector and range indexes
@@ -3923,7 +3958,14 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   `T_STARTEDBY` and `T_STARTS` on instants (a property, `TIMESTAMP`, `DATE`) and
   `INTERVAL`s (`..` for an open end); as for `datetime`, a date covers its day and a value
   without a timezone is UTC. For `T_MEETS` and `T_METBY`, which ask whether two ends touch, a
-  date ends at the next midnight, so `INTERVAL('2026-02-01', '2026-02-28')` meets 1 March. Not read, and refused with `400`: arithmetic, the array
+  date ends at the next midnight, so `INTERVAL('2026-02-01', '2026-02-28')` meets 1 March.
+  A spatial function other than `S_DISJOINT` on `geometry` and a `BBOX` or WKT, that the whole
+  filter needs (not under `OR` or `NOT`), reads its candidates from the spatial index as
+  `bbox` does, and tests the function on those (#881), when `filter-crs` is CRS84 (the
+  default). On RINF's eight countries, the 878 running tracks in a box around Mechelen took
+  4 s with `S_INTERSECTS(geometry, BBOX(…))` and now 0.03 s, as with `bbox`. The same goes for
+  `area=` with WKT and any `rel` but `disjoint` and `dwithin`: `area=POLYGON(…)&rel=within`
+  went from 8.6 s to 0.06 s there. Not read, and refused with `400`: arithmetic, the array
   (`A_*`) functions, `ACCENTI`, and other functions. A property is compared the way the value asks: as text against a string, as a
   number against a number, as an `xsd:dateTime` against a `TIMESTAMP`, and by its date part
   against a `DATE`. A property `IN` a list of strings matches a value by its text, whether it is
@@ -3987,7 +4029,16 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
 - **Paging.** `limit` and `offset` page the items. A filtered page (`bbox`, properties,
   `datetime`, `area`, `filter`) is in the order of the features' IRIs, so paging with `offset`
   gives each matching feature once (#592). A page without filters keeps the store's order,
-  which is the same from page to page.
+  which is the same from page to page. From `offset=1000` on, a page without filters is a
+  slice of the collection's features in that order, read once per data version and kept
+  (#882): a page deep in the collection no longer skips the features before it one by one.
+  On RINF's eight countries, `running-track` items at `offset=250000` went from 1.7 s to
+  0.06 s (0.04 s at `offset=1000`), so following `next` links through a whole collection
+  takes time in proportion to its size. The first deep page of a version reads the whole
+  order (2 s for those 289,000 tracks). A collection of more than 1,000,000 features is not
+  kept and pages with `OFFSET` as before, and a new order that would bring the kept ones past
+  2,000,000 features together takes their place; the kept orders count in the dataset's `mapCaches` and go first under memory
+  pressure, after the tiles and feature lists (`ogcItemOrders` in the log).
 - **`/{ds}/ogc/api`** is an OpenAPI 3.0 definition with a path per collection, and
   `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
   and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,
@@ -4017,6 +4068,21 @@ named by the collection's id; `all` instead of a collection gives a layer per co
 https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
 ```
 
+- A request of the map (`/{ds}/tiles/…`, tiles, facets, feature lists, search) or of the OGC
+  API (`/{ds}/ogc/…`) runs for at most `--map-timeout` seconds (`TRIPLETRAIL_MAP_TIMEOUT`, 60 by
+  default, 0 for no limit), all its queries together, and, on Linux, stops as soon as its
+  client closes the connection (#878): it then answers `503` (`The request ran past the map's time limit`),
+  and nothing it counted is kept, so the next request counts it again. `--timeout` still bounds
+  each of its queries. Every connection is watched, also under the server's own TLS
+  (`--tls-cert`), whose relay closes the server's side when the client leaves; behind a reverse
+  proxy, the request stops when the proxy closes its connection to the server, which nginx and
+  Caddy do when their client leaves. A client that closes only its sending side and still waits
+  for the answer is taken for one that left, as nginx does; browsers, curl and QGIS do not do
+  that. On other systems only the time limit applies. A facet index such a request makes, or
+  waits for while another request makes it, is not stopped with it: it is made for every
+  request, within its own time (`--timeout`, or 60 seconds), and the request holds its worker
+  thread until it is ready, also after its client left. Before, a slow request ran to its end
+  with no client left, and a few reloads of a slow map page took every worker thread.
 - The layers are the collections the `map` reader reads (`?reader=map` on the shapes), as for
   the OGC API but with the map's choices: a collection with `tts:minZoom` is left out of
   tiles below that zoom (generated shapes give 10 from 5,000 instances and 12 from 50,000).
@@ -4065,14 +4131,22 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   (the spatial index is asked once per tile), and those queries run on up to four threads.
 - Tiles are kept in memory, 256 MiB at most per dataset (least recently used out first,
   #595; a layer tile over 4 MiB is not kept), with each gzipped answer as it was sent, so a
-  repeat gzipped request is a lookup too. They are kept per store generation and version of
-  the dataset's shapes: the
-  first write or shapes change after a tile was made gives a new one. The collections are
-  kept the same way, so a cached tile is a lookup; after a write, the collections made
-  before it are used while new ones are made in the background (making them profiles the
-  data), so a class a write adds shows up a moment later. Tiles made meanwhile are not kept,
-  and the extents follow the collections they were made for. A write leaves the tiles it
-  did not change (#596): once the warm-up has brought a collection's facet index up to date
+  repeat gzipped request is a lookup too. They are kept per store generation and version of the
+  dataset's shapes: the first write or shapes change after a tile was made gives a new one. The
+  collections are kept the same way, so a cached tile is a lookup; after a write, the
+  collections made before it are used while new ones are made in the background (making them
+  profiles the data), so a class a write adds shows up a moment later. Until the warm-up after a
+  write has brought a collection's facet index up to date, its tiles are drawn from the index of
+  the data before the write, with no query (#870), when the collection reads what it read then:
+  the write shows in the tiles a few seconds late after a small write, rather than every layer
+  of every tile taking a query, and only once the warm-up ends after a write the index cannot
+  follow (a bulk load, `rdfs:subClassOf` and the like) or one whose index would pass the
+  indexes' memory budget. Such an answer is not kept and has no `ETag`, and the first one starts
+  that warm-up. A limited caller's tiles (graph grants, row policies) are never drawn from the
+  index before a write: the warm-up brings only the default view's up to date. Once the index is
+  up to date, tiles are drawn from it and kept for the new data, filtered, coloured or with
+  `prop.` too, also before the collections are made again; the extents follow the collections
+  they were made for. A write leaves the tiles it did not change (#596): once the warm-up has brought a collection's facet index up to date
   from it, the collection's unfiltered tiles whose box meets none of the features the write
   changed (their boxes before and after it) are carried over to the new data, with the
   gzipped answer of that layer alone, and answer while the collections are made again and
@@ -4104,7 +4178,8 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   the data version would tell it when hidden data changed: its `304` comes after the tiles are
   taken from the cache, and saves the sending. After a write the tag changes
   (and while the collections are made again the tiles have none). A restart or a new server
-  version gives new tags too.
+  version gives new tags too. A tile drawn again, after a restart or on another server of the
+  same version and data, has the same bytes (#911).
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
@@ -4224,7 +4299,8 @@ contain (generated for other plain and language-tagged strings, such as names):
   `classes` are those the map colours by (its `tts:colorClasses` when they are 2 to 8, else up
   to 8 of one round width over `min` to `max`) and each has a `count`: the features drawn in
   that class under all the filters, its own too, each by its highest number, as the tiles
-  colour it (#92). A text facet has `text: true` and no
+  colour it (#92). Once the map is warmed, a colour or `bins=` without a filter is counted in
+  the collection's facet index, from the counts kept for the data, with no query (#880). A text facet has `text: true` and no
   counts: it is searched, `{key}.text=…` keeping the features with a value that contains the
   text, whatever its case. `query` is a SPARQL query of the same features, each once with one
   of its geometries (`?f ?geometry`, at most 1,000 features), which the Map page opens in the
@@ -4345,9 +4421,31 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   A text facet with a `tts:select`, or whose path ends in an inverse, alternative or repeated
   step, is not searched by `q` (its `{key}.text=` filter still works). A
   tile with `q`, alone or beside facet filters the index answers, runs one query, the search,
-  and tests the features it finds in the facet index (#771): the search's matches are held
-  under the tile builds' budget (below), and the collection is not read whole. A zoomed-out
-  tile with `q` read every feature of the collection with its query before. A
+  and tests the features it finds in the facet index (#771), and the collection is not read
+  whole. A zoomed-out tile with `q` read every feature of the collection with its query before.
+  A `q` of several words is searched one word at a time (#939): the words are counted in the
+  text index, the rarest is searched (in the features' own texts and at the end of the text
+  facets' paths), and each next word is tested only among the features found so far, named
+  2,000 at a time (past 50,000 features, the word is read whole and the features found in
+  both kept). The features found are the same as with one query of every word, which held
+  every feature of the commonest word.
+  The search is made once for the caller's view and the data version and shared (#935): by
+  the tiles, by `/tiles/facets`, whose collections count the features it found in their facet
+  indexes (those without a geometry it found are tested with one query that does not search
+  again), and by `/tiles/features`. Requests for the same search at once wait for the one
+  that makes it. The features found are kept within their own budget, 256 MiB or a quarter of
+  the facet indexes' budget when that is less, least recently used going first, and dropped
+  when the warm-up of a newer data version ends; a search that finds more than that is made by
+  each request, a tile's matches then held under the tile builds' budget (below). A caller
+  limited to some graphs or rows never gets another view's matches. A tile with
+  `graph` or `bbox`, alone, together, or beside `q` and facet filters the index answers, is
+  drawn from the facet index with no query too (#868): the index holds the named graphs each
+  feature is the subject of a triple in (read by the warm-up after the boxes, and brought up
+  to date after a write with the rest), and a box is tested on the features' boxes and, on its
+  edge, their geometries, as a box's facets are. Such a tile ran a query per layer before (on
+  RINF's eight countries, a z6 tile with one `graph` took 61 ms at the median and up to 2 s).
+  `area`, `rel`, `dist` and `datetime` keep the query, as do a caller limited to some graphs or
+  rows and a collection whose index has not been made. A
   bad box or graph IRI is `400`. A facet named `bbox`, `graph` or `q` is no longer filtered by
   that bare name: use `{collection}.{key}`. The facet counts of one named graph that the
   warm-up made (above) are kept until the next write, as the unfiltered ones are, and after a
@@ -4371,11 +4469,18 @@ same error at once. Other failures (a memory limit) are tried again on the next 
     area, read as the caller sees the data. Or it is `layer:{id}`, "select by location": the
     features of collection `{id}` with a geometry, as that collection's own filters keep them
     (`{id}.{key}=…`, `.min`, `.max`, `.text`; never the bare ones), each feature taken
-    against every one of them but itself. The two geometries meet in a spatial join, worked
-out once per request: a tile joins its own features with all of the other layer's, and
-`disjoint` takes the matching features away all at once. The other layer's filters still
-run over that whole layer for each tile (about 130 ms a tile with 5,000 areas and 60,000
-points), so a large layer is best narrowed by its filters. The
+    against every one of them but itself. The join is worked out once per request, for every
+    relation: both layers' geometries are read (through any geometry path of their shapes,
+    alternatives too), the other layer's boxes (widened by `dist`) go into a grid, and the
+    exact test runs only on the pairs whose boxes meet (#877). A tile joins its own features
+    with all of the other layer's, and `disjoint` takes the matching features away all at
+    once. The matching features are kept (32 joins, 64 MB) for the store's version and the
+    caller's view, so the map's tiles and facets that ask again read them. Past 500,000
+    geometries on a side, 256 MB of their terms on a side (or half of the request's query
+    memory, when less), 200,000 matching features, or features that are blank nodes, the join
+    runs as one SPARQL spatial join instead. The join ends at the request's timeout with `503`,
+    as a query does. Boxes are not split at the antimeridian: a feature across it gets a box
+    almost as wide as the world, which costs exact tests but changes no answer. The
     OGC API's items take that collection's `{id}.{key}` filters too; an unknown collection is
     `400`.
   - `rel` is one of `intersects` (the default), `within`, `contains`, `touches`, `crosses`,
@@ -4430,6 +4535,18 @@ curl http://localhost:7878/kg/api/openapi.json
   below that, and blank nodes with no node shape, are left out. A key gives at most 1,000 values (the first in SPARQL order);
   a record whose keys have more says how many under `truncated` (`{"platform": 300000}`), and an
   answer that would hold more than 200,000 values is refused (413: ask for a smaller `limit`).
+  The values are counted for the first 100 records, then 1,000 at a time (#884): the page is
+  refused as soon as the count passes the cap, or after the first 100 when at their rate it
+  would hold more than 1.5 times the cap. The answer says how many values it counted and
+  suggests a `limit` (two thirds of what fits at that rate). On RINF's eight countries,
+  `running-track?limit=10000` (about 40 values a record) is refused in 0.9 s instead of 54 s;
+  a page just past the cap is still counted until it passes it.
+  A page reads its records' keys with a few patterns, whatever the number of keys (#883): one
+  over all of a record's predicates for the keys of one predicate, one per first predicate for
+  the keys of two (`ex:system/ex:voltage`), and one per other key (an inverse or alternative
+  path); a record with more than 1,000 values of one predicate, wanted or not, has its keys
+  read one by one. On RINF's eight countries (about 195 keys a running track),
+  `running-track?limit=100` went from 1.2 s to 0.14 s and `limit=1000` from 10 s to 0.44 s.
 - **JSON-LD.** Answers are `application/ld+json` with an `@context` that maps each key to its
   predicate (`@reverse` for an inverse path; keys over longer paths are not in it; an
   embedding key has a scoped `@context` for its objects' keys), so a JSON-LD
@@ -4537,7 +4654,9 @@ generated shapes unless the dataset has its own), and writes them with mutations
   `sh:maxCount 1` is one value, others a list. A reference to another dataset's records is an
   object of that type, and an embedded object (a blank node, or a value with a node shape and
   no dataset) a nested type (`StationAddress`) or its class's type. References are read one
-  batch per level the query follows, not one query per record.
+  batch per level the query follows, not one query per record. Only the keys the query selects
+  are read, of a list's records and of the records it refers to (#883): `runningTracks(first:
+  1000) { nodes { id label } }` on RINF takes 0.06 s instead of 10 s.
 - **Limits.** A query is at most 16 levels deep and selects at most 10,000 fields (aliases
   and introspection counted). A request reads at most 500,000 values in all (each object,
   list, text and number, over every root field and level; a record that several places refer

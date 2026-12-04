@@ -37,6 +37,9 @@ pub struct ClientConnection {
 
     // tripletrail (#549): closes the connection, after a response that failed half way
     closer: std::sync::Arc<dyn Fn() + Send + Sync>,
+
+    // tripletrail (#878): see `Request::socket_fd`
+    socket: Option<i32>,
 }
 
 /// Error that can happen when reading a request.
@@ -58,6 +61,7 @@ impl ClientConnection {
         let remote_addr = read_socket.peer_addr();
         let secure = read_socket.secure();
         let closer = write_socket.closer();
+        let socket = write_socket.socket_fd();
 
         let mut source = SequentialReaderBuilder::new(BufReader::with_capacity(1024, read_socket));
         let first_header = source.next().unwrap();
@@ -70,6 +74,7 @@ impl ClientConnection {
             no_more_requests: false,
             secure,
             closer,
+            socket,
         }
     }
 
@@ -170,7 +175,9 @@ impl ClientConnection {
         })?;
 
         // return the request
-        Ok(request.with_closer(self.closer.clone()))
+        Ok(request
+            .with_closer(self.closer.clone())
+            .with_socket(self.socket))
     }
 }
 

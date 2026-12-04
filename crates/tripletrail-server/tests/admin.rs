@@ -372,6 +372,7 @@ fn create_backup_restore_snapshot_and_stats() {
     assert!(all["datasets"]["/frozen"]["mappedBytes"].as_u64().unwrap() > 0);
     let server = s.get_json("/$/server");
     assert_eq!(server["adminToken"], true);
+    assert_eq!(server["version"], env!("CARGO_PKG_VERSION"));
 }
 
 impl Running {
@@ -1879,7 +1880,11 @@ fn the_web_ui_and_its_embedded_matgui() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(notes[0]["version"], env!("CARGO_PKG_VERSION"));
+    // A release's newest entry is its own; main's `-dev` version (#900) has none yet.
+    let version = env!("CARGO_PKG_VERSION");
+    if !version.ends_with("-dev") {
+        assert_eq!(notes[0]["version"], version);
+    }
     // ureq asks for gzip and decodes it: the script arrives whole.
     let js = get(&base, "/$/ui/vendor/matgui/yasgui.min.js").unwrap();
     assert_eq!(js.content_type(), "text/javascript");

@@ -1349,7 +1349,19 @@ impl Pass<'_> {
                 _ => None,
             })
             .collect::<Option<_>>()?;
-        let counts = self.snapshot.predicate_counts()?;
+        // Through a row filter only the rows of each predicate are known (#889).
+        let counts = if self.snapshot.rows().is_some() {
+            if picks.iter().any(|&i| i == 1 || i == 2) {
+                return None;
+            }
+            self.snapshot
+                .predicate_rows()?
+                .into_iter()
+                .map(|(p, n)| (p, n, 0, 0))
+                .collect()
+        } else {
+            self.snapshot.predicate_counts()?
+        };
         Some(
             counts
                 .into_iter()

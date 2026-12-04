@@ -321,6 +321,57 @@ pub(super) fn to_sparql(
     Ok(out)
 }
 
+/// The window a filter keeps its features in (#881): the literal geometry (CRS84) of a spatial
+/// predicate on the features' own geometry, other than `S_DISJOINT`, that the whole filter
+/// needs (a top-level conjunct). Every such relation implies that the geometries intersect, so
+/// the page reads the features near it from the spatial index, as `bbox` does, and tests the
+/// relation itself on those. None when there is none, or the filter does not parse (the error
+/// comes from [`to_sparql`]).
+pub(super) fn window(filter: &str, lang: Lang, crs: OutCrs) -> Option<String> {
+    if filter.len() > MAX_LENGTH || crs != OutCrs::Crs84 {
+        return None;
+    }
+    let expr = match lang {
+        Lang::Text => Text::new(filter).parse().ok()?,
+        Lang::Json => json_expr(&serde_json::from_str(filter).ok()?).ok()?,
+    };
+    let conjuncts = match expr {
+        Expr::And(parts) => parts,
+        other => vec![other],
+    };
+    conjuncts.iter().find_map(|part| match part {
+        Expr::Spatial(relation, a, b) if *relation != "sfDisjoint" => {
+            let literal = match (a, b) {
+                (Geom::Prop(p), other) | (other, Geom::Prop(p)) if p == GEOMETRY => other,
+                _ => return None,
+            };
+            match literal {
+                Geom::Bbox(numbers) => {
+                    let text: Vec<String> = numbers.iter().map(f64::to_string).collect();
+                    bbox(&text.join(","), crs).ok()
+                }
+                // Only a geometry the filter's own compiling takes: it goes into the query as
+                // a literal.
+                Geom::Wkt(wkt)
+                    if !wkt.to_ascii_uppercase().contains("EMPTY")
+                        && !wkt.contains(['"', '\\'])
+                        && wkt.matches([',', '(']).count() <= MAX_VERTICES =>
+                {
+                    let literal = tripletrail::oxigraph::model::Literal::new_typed_literal(
+                        wkt.clone(),
+                        tripletrail::oxigraph::model::NamedNode::new_unchecked(WKT),
+                    );
+                    tripletrail::geo::parse_wkt_literal_uncached(&literal.into())
+                        .is_some()
+                        .then(|| wkt.clone())
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    })
+}
+
 // ---------------------------------------------------------------------------------------
 // CQL2 text
 
@@ -1422,6 +1473,52 @@ fn push_literal(out: &mut String, c: char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #881: a filter's spatial predicate on a literal geometry gives the page its window.
+    #[test]
+    fn a_spatial_filter_on_a_literal_gives_a_window() {
+        let w = |f: &str| window(f, Lang::Text, OutCrs::Crs84);
+        assert!(
+            w("S_INTERSECTS(geometry, BBOX(4.3,50.95,4.6,51.3))")
+                .unwrap()
+                .starts_with("POLYGON")
+        );
+        let polygon = "POLYGON((0 0, 1 0, 1 1, 0 0))";
+        assert_eq!(
+            w(&format!("S_WITHIN(geometry, {polygon}) AND name = 'A'")).as_deref(),
+            Some(polygon)
+        );
+        assert_eq!(
+            w(&format!("S_CONTAINS({polygon}, geometry)")).as_deref(),
+            Some(polygon)
+        );
+        // Not when the features may lie elsewhere, nor in another CRS.
+        assert_eq!(w(&format!("S_DISJOINT(geometry, {polygon})")), None);
+        assert_eq!(
+            w(&format!("S_WITHIN(geometry, {polygon}) OR name = 'A'")),
+            None
+        );
+        assert_eq!(w(&format!("NOT S_WITHIN(geometry, {polygon})")), None);
+        assert_eq!(w(&format!("S_WITHIN(other, {polygon})")), None);
+        assert_eq!(w("S_WITHIN(geometry, POLYGON EMPTY)"), None);
+        assert_eq!(
+            window(
+                "S_INTERSECTS(geometry, BBOX(4,50,5,51))",
+                Lang::Text,
+                OutCrs::of(
+                    &crate::Params(vec![(
+                        "filter-crs".into(),
+                        "http://www.opengis.net/def/crs/EPSG/0/4326".into()
+                    )]),
+                    "filter-crs"
+                )
+                .unwrap()
+            ),
+            None
+        );
+        let json = r#"{"op":"s_intersects","args":[{"property":"geometry"},{"bbox":[4,50,5,51]}]}"#;
+        assert!(window(json, Lang::Json, OutCrs::Crs84).is_some());
+    }
 
     fn props() -> Vec<(String, String)> {
         vec![
