@@ -1739,14 +1739,19 @@ pub(crate) fn route(
             searched.insert(search.pattern.as_str(), found);
         }
     }
-    for c in &from_index {
+    let draw = |c: &Collection| {
         let (index, positions) = &found[c.id.as_str()];
         let filter = filters.get(c.id.as_str());
         let among = filter
             .and_then(|f| f.search.as_ref())
             .and_then(|s| searched.get(s.pattern.as_str()))
             .map(|(m, _)| m.as_ref());
-        if let Some(tile) = index_tile(c, index, positions, filter, among, z, x, y, &budget)? {
+        index_tile(c, index, positions, filter, among, z, x, y, &budget)
+    };
+    let near = |c: &&Collection| found[c.id.as_str()].1.len();
+    let drawn = drawn_in_parallel(&from_index, near, |c| draw(c));
+    for (c, tile) in from_index.iter().zip(drawn) {
+        if let Some(tile) = tile? {
             made.push((c.id.clone(), tile));
         }
     }
@@ -5290,6 +5295,48 @@ const KEPT_INDEXED_WINDOW: usize = 50_000;
 /// [`KEPT_NAMED`] when the only filter is `graph` (#478).
 const KEPT_NAMED_IN_GRAPHS: usize = 50_000;
 
+/// Features near a tile from which its layers drawn from their facet indexes are drawn on
+/// several threads (#922): below it, starting them costs more than it saves.
+const DRAWN_IN_PARALLEL: usize = 5_000;
+
+/// `draw` of each of `layers`, in their order: on up to [`PARALLEL`] threads of the query
+/// pool when they hold at least [`DRAWN_IN_PARALLEL`] features `near` the tile (#922), the
+/// largest layers first, else here one after another. `--query-threads 1` keeps them here.
+fn drawn_in_parallel<L: Sync, T: Send>(
+    layers: &[L],
+    near: impl Fn(&L) -> usize,
+    draw: impl Fn(&L) -> T + Sync,
+) -> Vec<T> {
+    let sizes: Vec<usize> = layers.iter().map(near).collect();
+    if layers.len() < 2 || sizes.iter().sum::<usize>() < DRAWN_IN_PARALLEL {
+        return layers.iter().map(draw).collect();
+    }
+    let mut order: Vec<usize> = (0..layers.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(sizes[i]));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<T>>> = layers.iter().map(|_| Mutex::new(None)).collect();
+    tripletrail::store::par::workers(PARALLEL.min(layers.len()), || {
+        loop {
+            let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(&i) = order.get(n) else { break };
+            let drawn = draw(&layers[i]);
+            *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(drawn);
+        }
+    });
+    #[allow(
+        clippy::expect_used,
+        reason = "the caller's thread takes every layer left"
+    )]
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+                .expect("every layer is drawn")
+        })
+        .collect()
+}
+
 /// The layer tiles of `collections`, by collection id. Collections that read their geometry
 /// through the same path share one query (with `VALUES` over their classes), so the spatial
 /// index is asked once; those groups run on up to [`PARALLEL`] threads.
@@ -7292,6 +7339,33 @@ mod tests {
             entry.map.tiles.bytes() < all,
             "measured answers not counted"
         );
+    }
+
+    #[test]
+    fn layers_drawn_in_parallel_come_back_in_their_order() {
+        // Few features: drawn here, in order.
+        let here = std::thread::current().id();
+        let small = drawn_in_parallel(
+            &[1, 2, 3],
+            |_| 10,
+            |n| (*n * 2, std::thread::current().id()),
+        );
+        assert_eq!(small.iter().map(|d| d.0).collect::<Vec<_>>(), [2, 4, 6]);
+        assert!(small.iter().all(|d| d.1 == here));
+        // Many: each layer once, in the layers' order whichever thread drew it.
+        let layers: Vec<usize> = (0..31).collect();
+        let drawn = drawn_in_parallel(
+            &layers,
+            |n| DRAWN_IN_PARALLEL / 10 * (n % 4),
+            |n| {
+                std::thread::sleep(Duration::from_millis(2));
+                *n * 3
+            },
+        );
+        assert_eq!(drawn, layers.iter().map(|n| n * 3).collect::<Vec<_>>());
+        // One layer, however large, is drawn here.
+        let one = drawn_in_parallel(&[7], |_| usize::MAX / 2, |_| std::thread::current().id());
+        assert_eq!(one, [here]);
     }
 
     #[test]
