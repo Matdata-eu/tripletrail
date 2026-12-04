@@ -11,6 +11,12 @@ Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.
 
 ### Added
 
+- SHACL 1.2 list constraints (#725): `sh:memberShape`, `sh:minListLength`, `sh:maxListLength`
+  and `sh:uniqueMembers` check values that are RDF lists, and only a well-formed list passes
+  them. Shapes graphs can now be checked against the SHACL 1.2 draft's SHACL-for-SHACL shapes,
+  and ten more W3C SHACL 1.2 tests pass (124 of 173). See
+  [SHACL validation](docs/validation-and-reasoning.md#shacl-validation) and the guide's
+  [Check lists](docs/guide/06-validation-and-reasoning.md#check-lists).
 - `/{ds}/why-empty` says why a query has no results (#724): a predicate that is not in the data (with the nearest one that is) or only in a named graph, a literal of another datatype or language, subject and object swapped, patterns that match apart but not together, a `FILTER` or `HAVING` condition that is never true. It runs only when asked, and its probes see only what the caller may read. The rules are `tripletrail::why_empty::explain` in the library.
 
 ### Changed
