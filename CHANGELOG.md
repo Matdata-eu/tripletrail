@@ -9,6 +9,11 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- A map tile drawn from the facet index no longer runs the exact intersection test for a
+  feature whose box lies inside the tile (#871): every such feature meets it. On RINF's eight
+  countries (4 cores, warmed, uncached), z5 to z7 tiles took 5 to 10 % less on average, with
+  the same bytes.
+
 - OGC API Features items pages without filters are as quick deep in a collection as at its
   start (#882): from `offset=1000` on, a page is a slice of the collection's features in the
   store's order, read once per data version and kept, rather than skipping to the offset.
