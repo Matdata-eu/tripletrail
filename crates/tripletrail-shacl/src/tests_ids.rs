@@ -186,3 +186,32 @@ fn graphs_of_two_stores_are_not_read_by_ids_together() {
     assert!(Union(vec![&a, &b]).ids().is_none());
     assert!(Union(vec![&a]).ids().is_some());
 }
+
+#[test]
+fn lists_of_datatypes_kinds_and_classes_are_any_of() {
+    // SHACL 1.2 (#852): a list for sh:datatype, sh:nodeKind or sh:class; ex:Missing is a
+    // class the data never names, and xsd:date is a datatype not held in the id alone.
+    let shapes = Shapes::compile(&ttl(r#"
+        ex:S a sh:NodeShape ; sh:targetClass ex:Thing ;
+            sh:property [ sh:path ex:value ; sh:datatype ( xsd:integer xsd:date rdf:langString ) ] ;
+            sh:property [ sh:path ex:link ; sh:nodeKind ( sh:BlankNode sh:IRI ) ] ;
+            sh:property [ sh:path ex:kind ; sh:class ( ex:Missing ex:A ex:B ) ] ;
+            sh:property [ sh:path ex:none ; sh:class () ] .
+        "#))
+    .unwrap();
+    let data = ttl(r#"
+        ex:C rdfs:subClassOf ex:B .
+        ex:a1 a ex:A . ex:c1 a ex:C . ex:d1 a ex:D .
+        ex:ok a ex:Thing ; ex:value 1, "2020-01-01"^^xsd:date, "x"@en ;
+            ex:link ex:a1, [] ; ex:kind ex:a1, ex:c1 .
+        ex:bad1 a ex:Thing ; ex:value "x" . ex:bad2 a ex:Thing ; ex:value 1.5 .
+        ex:bad3 a ex:Thing ; ex:link "x" . ex:bad4 a ex:Thing ; ex:kind ex:d1, "x" .
+        ex:bad5 a ex:Thing ; ex:none ex:a1 .
+        "#);
+    let by_terms = report(&shapes, &data, None);
+    let failing: Vec<&String> = by_terms.iter().filter(|l| l.starts_with("fails")).collect();
+    assert_eq!(failing.len(), 5, "{by_terms:#?}");
+    assert!(failing.iter().all(|l| l.contains("bad")), "{by_terms:#?}");
+    let (_ds, stored) = stored(&data);
+    assert_eq!(report(&shapes, &stored, None), by_terms);
+}

@@ -1758,7 +1758,7 @@ impl<'a> Reads<'a> {
         self.targets(id)?;
         for c in &s.components {
             match c {
-                Component::Class(c) => self.class(c),
+                Component::Class(classes) => classes.iter().for_each(|c| self.class(c)),
                 Component::Equals(p)
                 | Component::Disjoint(p)
                 | Component::LessThan(p)

@@ -180,6 +180,9 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Added
 
+- `sh:datatype`, `sh:nodeKind` and `sh:class` take a list too, as in SHACL 1.2: a value then
+  needs one of the datatypes, node kinds or classes (#852). Four more SHACL 1.2 Core tests
+  pass (118 of 173). See [validation](docs/validation-and-reasoning.md#shacl-validation).
 - TripleTrail Enterprise comes as standalone binaries too, for Linux (x86_64, aarch64), macOS (aarch64, x86_64) and Windows (x86_64), next to its image (enterprise#151). Each enterprise release is published in the public repository [tripletrail-enterprise-releases](https://github.com/Matdata-eu/tripletrail-enterprise-releases/releases), with `SHA256SUMS` and a cosign signature for every file. Without a licence a binary runs as the open edition, as the image does. See [updates](docs/enterprise.md#updates).
 
 - MCP discovery (#495): `dataset_summary` (title, description and licence from the catalog, triple count, vocabularies, classes and properties with their counts, under the caller's graphs and rows) and `example_queries` (the dataset's `--examples`) tools, and `initialize` instructions that tell an agent where to start on a dataset it doesn't know. The six existing tools are unchanged.

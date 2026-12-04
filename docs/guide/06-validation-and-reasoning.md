@@ -105,6 +105,47 @@ holds the shapes: `tripletrail validate --location db --dataset rail --shapes-gr
 https://example.org/graph/shapes`. A running server validates too:
 `/$/datasets/rail/validate?shapes=<graph>` answers the results as JSON.
 
+### One of several datatypes, kinds or classes
+
+`sh:datatype`, `sh:nodeKind` and `sh:class` also take a list, as SHACL 1.2 allows: a value then
+needs only one of them. Save this as `names.ttl`, shapes and data in one file: a station's name
+is a plain or a language-tagged string, and it is run by a company or an agency:
+
+<!-- test: file names.ttl -->
+```turtle
+@prefix ex:  <https://example.org/rail#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix sh:  <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex:StationShape a sh:NodeShape ;
+  sh:targetClass ex:Station ;
+  sh:property [ sh:path ex:name ; sh:datatype ( xsd:string rdf:langString ) ] ;
+  sh:property [ sh:path ex:operator ; sh:class ( ex:Company ex:Agency ) ] .
+
+ex:Brussels a ex:Station ; ex:name "Bruxelles-Midi"@fr, "Brussel-Zuid"@nl ;
+  ex:operator ex:NMBS .
+ex:Antwerp a ex:Station ; ex:name 42 ; ex:operator ex:Infrabel .
+ex:NMBS a ex:Company .
+ex:Infrabel a ex:Agency .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data names.ttl --shapes names.ttl
+```
+
+Both operators pass, one as a company and one as an agency, and the only result is the name
+that is a number:
+
+<!-- test: output contains -->
+```text
+sh:focusNode <https://example.org/rail#Antwerp> ;
+sh:resultPath <https://example.org/rail#name> ;
+sh:value 42 ;
+sh:sourceConstraintComponent sh:DatatypeConstraintComponent ;
+```
+
 ### Why a nested shape fails
 
 A shape can hand a value to another shape with `sh:node` (or to several with `sh:and`, `sh:or`
