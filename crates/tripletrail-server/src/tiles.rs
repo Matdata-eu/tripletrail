@@ -258,6 +258,25 @@ impl TileCaches {
         moving.iter().filter(|k| k.3 == collection).count()
     }
 
+    /// Drops the tiles of `collection` kept for `version`, filtered or not: drawn from a facet
+    /// index that is forgotten, as the collection made again for `version` differs from the
+    /// one it was made with (#870).
+    pub(crate) fn forget_collection(&self, version: crate::ogc::DataVersion, collection: &str) {
+        let mut cache = lock(&self.cache);
+        let filtered = format!("{collection}?");
+        let going: Vec<Key> = cache
+            .tiles
+            .keys()
+            .filter(|k| k.2 == version && (k.3 == collection || k.3.starts_with(&filtered)))
+            .cloned()
+            .collect();
+        for key in going {
+            if let Some((tile, _)) = cache.tiles.remove(&key) {
+                cache.bytes -= cost(&key, &tile);
+            }
+        }
+    }
+
     /// Drops the unfiltered counts kept for data versions before `than` (an older store
     /// generation, or the same with other shapes), which `previous` answers stale after a
     /// write: once the warm-up for `than` is over, a collection it could not count is counted
@@ -501,7 +520,7 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
 /// The work of [`warm`].
 fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed, HttpError> {
     facet_budget(state, entry);
-    let deadline = std::time::Instant::now() + within;
+    let mut deadline = std::time::Instant::now() + within;
     let limit = crate::limits::Limits::of(state, &entry.name).timeout(None);
     let mut out = Warmed {
         collections: 0,
@@ -550,6 +569,8 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
                 .is_none_or(|c| crate::facet_index::signature(c) != *signature)
         {
             crate::facet_index::forget(entry, &View::default(), version, id);
+            // With the tiles drawn from it while the collections were made (#870).
+            entry.map.tiles.forget_collection(version, id);
             out.updated -= 1;
             out.indexed -= 1;
         }
@@ -558,6 +579,48 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
     if let Some(version) = version {
         update_indexes(entry, &collections, version, deadline, limit, &mut out);
     }
+    // After a start, the indexes of the collections a first screen of the whole network draws
+    // (`tts:minZoom` up to FIRST_ZOOM, or none), lowest zoom first, before the counts below
+    // (#870): until each is made, every tile of it takes a query. For at most FIRST_LIMIT, as
+    // shapes with no `tts:minZoom` put every collection here, and the time it takes is added
+    // to the deadline, so the counts keep theirs.
+    if let Some(version) = version {
+        let started = std::time::Instant::now();
+        let mut first: Vec<&Collection> = collections
+            .iter()
+            .filter(|c| c.min_zoom.unwrap_or(0) <= FIRST_ZOOM)
+            .filter(|c| !crate::facet_index::has(entry, &View::default(), version, &c.id))
+            .collect();
+        first.sort_by_key(|c| c.min_zoom.unwrap_or(0));
+        for c in &first {
+            if started.elapsed() >= FIRST_LIMIT
+                || !make_index(entry, c, version, deadline, limit, &mut out)
+            {
+                break;
+            }
+        }
+        if !first.is_empty() {
+            // Those a tile asked for meanwhile were made by its request: count them too.
+            let ready = first
+                .iter()
+                .filter(|c| crate::facet_index::has(entry, &View::default(), version, &c.id))
+                .count();
+            let rest = if ready < first.len() {
+                ", the others after the facet counts"
+            } else {
+                ""
+            };
+            eprintln!(
+                "{}: map tiles up to zoom {FIRST_ZOOM} drawn from facet indexes: {} of {} \
+                 collections ready in {:.1} s{rest}",
+                entry.name,
+                ready,
+                first.len(),
+                started.elapsed().as_secs_f64()
+            );
+        }
+        deadline += started.elapsed();
+    }
     // The boxes of the lines that collections draw between two ends, read in the background
     // while the facets are counted and waited for below: a window's first request would
     // otherwise make every line (#479).
@@ -565,6 +628,8 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
         c.geometry
             .read_line_boxes(entry, &View::default(), std::time::Instant::now());
     }
+    #[cfg(test)]
+    warmed_step(entry, "(counts)");
     for c in collections.iter() {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
@@ -636,31 +701,13 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
     // below) count in, rather than a query per facet.
     if let Some(version) = version {
         let view = View::default();
-        for c in collections.iter() {
-            if crate::facet_index::has(entry, &view, version, &c.id) {
-                continue;
-            }
-            let timeout = || {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                (!left.is_zero()).then(|| limit.map_or(left, |t| t.min(left)))
-            };
-            if timeout().is_none() {
+        // Those drawn at the lowest zooms first, then by name (#870): a collection a tile
+        // asked for meanwhile is made by [`index_later`], one build at a time with these.
+        let mut order: Vec<&Collection> = collections.iter().collect();
+        order.sort_by_key(|c| c.min_zoom.unwrap_or(0));
+        for c in order {
+            if !make_index(entry, c, version, deadline, limit, &mut out) {
                 break;
-            }
-            // Not while a request makes it (#628): its index is then kept, or made here after.
-            let Some(_making) = crate::facet_index::to_make(entry, &view, version, &c.id, timeout)
-            else {
-                continue;
-            };
-            match crate::facet_index::make(entry, c, timeout, &view) {
-                Ok(index) => {
-                    if index.boxes_cut() {
-                        out.unindexed.push(c.id.clone());
-                    }
-                    crate::facet_index::keep(entry, &view, version, &c.id, index);
-                    out.indexed += 1;
-                }
-                Err(e) => out.failed.push(format!("{} values: {}", c.id, e.1)),
             }
         }
         // Those the time ran out before (the last of RINF's 31 collections on its 101
@@ -748,6 +795,71 @@ fn update_indexes(
     }
     updated
 }
+
+/// Makes the facet index of `collection` for `version` in the warm-up, unless it has one, within
+/// `deadline`. False once the time is out.
+fn make_index(
+    entry: &Entry,
+    collection: &Collection,
+    version: crate::ogc::DataVersion,
+    deadline: std::time::Instant,
+    limit: Option<Duration>,
+    out: &mut Warmed,
+) -> bool {
+    let view = View::default();
+    if crate::facet_index::has(entry, &view, version, &collection.id) {
+        return true;
+    }
+    let timeout = || {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        (!left.is_zero()).then(|| limit.map_or(left, |t| t.min(left)))
+    };
+    if timeout().is_none() {
+        return false;
+    }
+    // Not while a request makes it (#628): its index is then kept, or made here after.
+    let Some(_making) = crate::facet_index::to_make(entry, &view, version, &collection.id, timeout)
+    else {
+        return true;
+    };
+    #[cfg(test)]
+    warmed_step(entry, &collection.id);
+    match crate::facet_index::make(entry, collection, timeout, &view) {
+        Ok(index) => {
+            if index.boxes_cut() {
+                out.unindexed.push(collection.id.clone());
+            }
+            crate::facet_index::keep(entry, &view, version, &collection.id, index);
+            out.indexed += 1;
+        }
+        Err(e) => out
+            .failed
+            .push(format!("{} values: {}", collection.id, e.1)),
+    }
+    true
+}
+
+/// The steps of each dataset's warm-ups, for the tests: the collections whose facet index it
+/// made, and `(counts)` where it starts counting facets.
+#[cfg(test)]
+static WARM_STEPS: LazyLock<Mutex<HashMap<u64, Vec<String>>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+fn warmed_step(entry: &Entry, step: &str) {
+    lock(&WARM_STEPS)
+        .entry(entry.id)
+        .or_default()
+        .push(step.to_owned());
+}
+
+/// The highest zoom whose collections the warm-up makes the facet indexes of before it counts
+/// any facet (#870): a first screen of the whole network is then drawn from them, with no
+/// query, minutes before the warm-up ends.
+const FIRST_ZOOM: u32 = 5;
+
+/// The time after which the warm-up starts no more of those first indexes (#870); one it has
+/// started is finished. The rest are made after the counts, with the others.
+const FIRST_LIMIT: Duration = Duration::from_secs(60);
 
 /// The right to warm the map of one dataset again, held while it is warmed: two warm-ups of
 /// the same data at once count everything twice and slow each other and the requests down,
@@ -1344,28 +1456,87 @@ pub(crate) fn route(
     // An area of another layer is joined only within the tile.
     let window = tile_window(z, x, y);
     for c in &shown {
-        let scope = scope_filter(entry, view, c, &collections, Some(&window), params, false)?;
+        let scope = scope_filter(
+            entry,
+            view,
+            c,
+            &collections,
+            Some(&window),
+            params,
+            false,
+            timeout,
+        )?;
         let filter = facet_filter(c, params, true, None, &scope)?;
         if !filter.sparql.is_empty() || filter.color.is_some() || !filter.props.is_empty() {
             filters.insert(&c.id, filter);
         }
     }
+    // While the collections are made again after a write that kept the shapes, the data
+    // version as it is.
+    let rewarming = match (version, made_for) {
+        (None, Some(made_for)) => data_version(state, entry).filter(|now| now.1 == made_for.1),
+        _ => None,
+    };
+    // The facet index each collection's tile is drawn from (#870), and the data version its
+    // tile is kept for. The index of the data as it is, kept for it; while the collections
+    // are made again after a write, that is the index the warm-up brought up to date from the
+    // one before (#508), with these collections, and its tiles are kept for the data as it is
+    // too, where they were thrown away. Until it is, the last index before the write, when it
+    // was made from a collection that reads the same, for the default view: its tiles show
+    // the data before the write, until the warm-up brings the index up to date (a few seconds
+    // after a small write), rather than each layer taking a query, and are kept for no version
+    // (nor tagged with one); that warm-up is started.
+    let mut indexes: HashMap<
+        &str,
+        (
+            Arc<crate::facet_index::Index>,
+            Option<crate::ogc::DataVersion>,
+        ),
+    > = HashMap::new();
+    let mut last_used = false;
+    for c in &shown {
+        let Some(now) = version.or(rewarming.filter(|_| previewed.is_none())) else {
+            continue;
+        };
+        let drawn_from = crate::facet_index::of(entry, view, now, &c.id)
+            .map(|i| (i, Some(now)))
+            .or_else(|| {
+                // The default view's alone: the warm-up brings no limited view's index up to
+                // date, so a limited reader's last one would answer until it ends, also with
+                // features a write took out of its view.
+                if view.fingerprint().is_some() {
+                    return None;
+                }
+                let (_, last) = crate::facet_index::before(entry, view, now, &c.id)?;
+                last.made_from(c).then_some((last, None))
+            });
+        if let Some(drawn_from) = drawn_from {
+            last_used |= drawn_from.1.is_none();
+            indexes.insert(&c.id, drawn_from);
+        }
+    }
+    if last_used {
+        warm_in_background(state, entry);
+        // Nor is the answer tagged or kept as that of the data as it is.
+        headers.retain(|(name, _)| *name != "ETag");
+    }
+    // The data version a collection's tile is kept for: see `indexes`; that of the request's
+    // collections when it is read with its query.
+    let kept_for = |c: &Collection| match indexes.get(c.id.as_str()) {
+        Some((_, v)) => *v,
+        None => version,
+    };
     let key = |c: &Collection| {
         let name = match filters.get(c.id.as_str()) {
             Some(f) => format!("{}?{}", c.id, f.signature),
             None => c.id.clone(),
         };
-        version.map(|v| (entry.id, grants, v, name, z, x, y))
+        kept_for(c).map(|v| (entry.id, grants, v, name, z, x, y))
     };
     // While the collections are made again after a write, the unfiltered tiles that the write
     // left as they were, carried over to the data as it is once the facet index was brought up
     // to date (#596), answer too: they were drawn from the same features.
-    let carried = match (version, made_for) {
-        (None, Some(made_for)) if grants.is_none() => {
-            data_version(state, entry).filter(|now| now.1 == made_for.1)
-        }
-        _ => None,
-    };
+    let carried = rewarming.filter(|_| grants.is_none());
     let mut tiles: HashMap<&str, Arc<Vec<u8>>> = HashMap::new();
     {
         let mut cache = entry
@@ -1398,10 +1569,9 @@ pub(crate) fn route(
     let mut found: HashMap<&str, (Arc<crate::facet_index::Index>, Vec<u32>)> = HashMap::new();
     let (empty, missing): (Vec<&Collection>, Vec<&Collection>) =
         missing.into_iter().partition(|c| {
-            let Some((index, positions)) = version.and_then(|v| {
-                let index = crate::facet_index::of(entry, view, v, &c.id)?;
+            let Some((index, positions)) = indexes.get(c.id.as_str()).and_then(|(index, _)| {
                 let positions = index.near(&near, THIN_FROM)?;
-                Some((index, positions))
+                Some((Arc::clone(index), positions))
             }) else {
                 return false;
             };
@@ -1434,10 +1604,13 @@ pub(crate) fn route(
     }
     // A query names the features near the tile only when it may draw them all: more are
     // read from the window, as an index that found too many did before (#597).
+    // A query names them only from the index of the data as it is: the last one before a
+    // write misses what the write added.
+    let current = |id: &str| indexes.get(id).is_some_and(|(_, v)| v.is_some());
     let candidates: HashMap<&str, Vec<String>> = found
         .iter()
         .filter(|(id, (_, positions))| {
-            positions.len() <= MAX_FEATURES && missing.iter().any(|c| c.id == **id)
+            current(id) && positions.len() <= MAX_FEATURES && missing.iter().any(|c| c.id == **id)
         })
         .map(|(id, (index, positions))| (*id, positions.iter().map(|i| index.name(*i)).collect()))
         .collect();
@@ -1478,7 +1651,7 @@ pub(crate) fn route(
         .into_iter()
         .chain(read.iter().filter_map(|c| {
             let (index, positions) = &found[c.id.as_str()];
-            (positions.len() <= MAX_FEATURES).then(|| {
+            (current(&c.id) && positions.len() <= MAX_FEATURES).then(|| {
                 (
                     c.id.as_str(),
                     positions.iter().map(|i| index.name(*i)).collect(),
@@ -1523,7 +1696,7 @@ pub(crate) fn route(
             body.extend_from_slice(tile);
         }
     }
-    if grants.is_some() && version.is_some() {
+    if grants.is_some() && version.is_some() && !last_used {
         let tag = content_tag(&body);
         headers.push(("ETag", tag.clone()));
         if matched(&tag) {
@@ -1546,7 +1719,7 @@ pub(crate) fn route(
     }
     if gzip && let Some(zipped) = crate::gzip(&body) {
         let zipped = Arc::new(zipped);
-        if let Some(key) = answer_key {
+        if let Some(key) = answer_key.filter(|_| !last_used) {
             entry
                 .map
                 .tiles
@@ -2544,6 +2717,7 @@ const SCOPE_GRAPHS: usize = 100;
 ///
 /// `window`: the tile's area (CRS84 WKT), which bounds the join of an `area=layer:{id}`.
 /// `many`: for counts over the whole collection rather than a tile's features.
+#[allow(clippy::too_many_arguments)]
 fn scope_filter(
     entry: &Entry,
     view: &View,
@@ -2552,6 +2726,7 @@ fn scope_filter(
     window: Option<&str>,
     params: &Params,
     many: bool,
+    timeout: Option<Duration>,
 ) -> Result<Scope, HttpError> {
     let mut out = Scope::default();
     let mut out_located = false;
@@ -2583,9 +2758,9 @@ fn scope_filter(
         out_located = true;
         other = true;
     }
-    if let Some(area) =
-        crate::area::area_filter(entry, view, collection, layers, window, params, many)?
-    {
+    if let Some(area) = crate::area::area_filter(
+        entry, view, collection, layers, window, params, many, timeout,
+    )? {
         sparql.push_str(&area.sparql);
         sign(area.signature);
         out_located = true;
@@ -3054,7 +3229,7 @@ fn measure_facets(
     stale_for: Option<crate::ogc::DataVersion>,
 ) -> Result<(), HttpError> {
     let members = collection.members("?f");
-    let scope = scope_filter(entry, view, collection, layers, None, params, true)?;
+    let scope = scope_filter(entry, view, collection, layers, None, params, true, timeout)?;
     let all = facet_filter(collection, params, true, None, &scope)?;
     // Unfiltered (or under a graph alone), as the counts themselves are kept: kept for the
     // data version. Measuring RINF's 289,389 running tracks takes about 0.2 s.
@@ -3393,7 +3568,7 @@ fn counted_facets(
         " FILTER EXISTS {{ {} }}",
         collection.geometry.pattern("?f", "?w")
     );
-    let scope = scope_filter(entry, view, collection, layers, None, params, true)?;
+    let scope = scope_filter(entry, view, collection, layers, None, params, true, timeout)?;
     let all = facet_filter(collection, params, true, None, &scope)?;
     // Even classes with counts for the range facets without `tts:colorClasses` (#590).
     let bins = match params.get("bins") {
@@ -6103,6 +6278,211 @@ mod tests {
         assert!(!kept(later, 4.4, 50.8));
     }
 
+    /// After a write, a tile is drawn from the facet index before the write, not kept, until
+    /// the index is brought up to date; then from that one, and kept for the data as it is
+    /// (#870).
+    #[test]
+    fn after_a_write_tiles_are_drawn_from_the_last_index_until_the_new_one_is_made() {
+        use super::{Arc, Duration, lock, warm};
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-last-index");
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:a a ex:Station ; geo:hasGeometry ex:ga . ex:ga geo:asWKT \"POINT(4.4 50.8)\"^^geo:wktLiteral .\n\
+                 ex:b a ex:Station ; geo:hasGeometry ex:gb . ex:gb geo:asWKT \"POINT(10.0 45.0)\"^^geo:wktLiteral .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let z = MERGE_BELOW;
+        let (x, y) = tile_of(z, 10.0, 45.0);
+        // The tile over b, and whether it came with a tag.
+        let tile = || -> (Vec<u8>, bool) {
+            let r = ureq::get(&format!("{base}/kg/tiles/Station/{z}/{x}/{y}.mvt"))
+                .call()
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            let tagged = r.header("ETag").is_some();
+            let mut body = Vec::new();
+            std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
+            (body, tagged)
+        };
+        let kept = |v| {
+            lock(&entry.map.tiles.cache)
+                .tiles
+                .keys()
+                .any(|k| k.2 == v && k.3 == "Station" && (k.4, k.5, k.6) == (z, x, y))
+        };
+        let b = "http://example.com/b";
+        let shows = |body: &[u8]| body.windows(b.len()).any(|w| w == b.as_bytes());
+        let before = crate::ogc::data_version(&state, &entry).unwrap();
+        assert!(crate::facet_index::has(
+            &entry,
+            &View::default(),
+            before,
+            "Station"
+        ));
+        // As while the warm-up after a write makes the collections again: the kept ones answer.
+        crate::ogc::set_rebuilding(&entry, Reader::Map, true);
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", "Bearer t")
+            .set("Content-Type", "application/sparql-update")
+            .send_string("DELETE WHERE { <http://example.com/b> ?p ?o }")
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let now = crate::ogc::data_version(&state, &entry).unwrap();
+        assert_ne!(now, before);
+        // Drawn from the index before the write: b, which the write removed, is still there;
+        // neither kept nor tagged. The request starts the warm-up that brings the index up to
+        // date.
+        let (body, tagged) = tile();
+        assert!(shows(&body), "drawn from the last index");
+        assert!(!tagged);
+        assert!(!kept(now) && !kept(before));
+        let up_to_date = |v| {
+            for _ in 0..3000 {
+                if crate::facet_index::has(&entry, &View::default(), v, "Station") {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no index for {v:?}");
+        };
+        up_to_date(now);
+        // Then the removed feature is gone, and the tile is kept for the data as it is, also
+        // while the collections from before the write answer.
+        let (body, _) = tile();
+        assert!(!shows(&body), "drawn from the index of the data as it is");
+        assert!(kept(now));
+        crate::ogc::set_rebuilding(&entry, Reader::Map, false);
+        // Once the warm-up the first tile started has ended: one still running would leave
+        // the next tile none to start, and nothing would bring the index up to date.
+        drop(loop {
+            if let Some(slot) = super::warm_slot(&entry) {
+                break slot;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        });
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let (body, tagged) = tile();
+        assert!(!shows(&body) && tagged);
+        // Collections made again at once, before the index: the last index draws too.
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", "Bearer t")
+            .set("Content-Type", "application/sparql-update")
+            .send_string(
+                "PREFIX geo: <http://www.opengis.net/ont/geosparql#> \
+                 INSERT DATA { <http://example.com/b> a <http://example.com/Station> ; \
+                 geo:hasGeometry <http://example.com/gb> . <http://example.com/gb> geo:asWKT \
+                 \"POINT(10.0 45.0)\"^^geo:wktLiteral }",
+            )
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let later = crate::ogc::data_version(&state, &entry).unwrap();
+        let (_, made_for) = crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        assert_eq!(made_for, Some(later));
+        let (body, tagged) = tile();
+        assert!(!shows(&body) && !tagged, "drawn from the last index");
+        assert!(!kept(later));
+        up_to_date(later);
+        let (body, _) = tile();
+        assert!(
+            shows(&body),
+            "the added feature, once the index is up to date"
+        );
+        assert!(kept(later));
+    }
+
+    /// After a start, the warm-up makes the facet indexes of the collections drawn at the
+    /// lowest zooms before it counts facets, and the others after, lowest zoom first (#870).
+    #[test]
+    fn the_warm_up_indexes_what_the_lowest_zooms_draw_first() {
+        use super::{Arc, Duration, WARM_STEPS, lock, warm};
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-first-zooms");
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:a a ex:Apple ; geo:hasGeometry ex:ga . ex:ga geo:asWKT \"POINT(4.4 50.8)\"^^geo:wktLiteral .\n\
+                 ex:m a ex:Mango ; geo:hasGeometry ex:gm . ex:gm geo:asWKT \"POINT(4.5 50.8)\"^^geo:wktLiteral .\n\
+                 ex:z a ex:Zebra ; geo:hasGeometry ex:gz . ex:gz geo:asWKT \"POINT(10.0 45.0)\"^^geo:wktLiteral .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        // Apples from zoom 12 on, mangos from zoom 9, zebras at every zoom.
+        let shapes = |method: &str, path: &str| {
+            ureq::request(method, &format!("{base}/$/datasets/kg/shapes{path}"))
+                .set("Authorization", "Bearer t")
+        };
+        shapes("POST", "/customise").call().unwrap();
+        for (class, zoom) in [("Apple", 12), ("Mango", 9)] {
+            let file = shapes("GET", &format!("/files/{class}.ttl"))
+                .call()
+                .unwrap()
+                .into_string()
+                .unwrap();
+            let edited = file.replacen(
+                "tts:color",
+                &format!("tts:minZoom {zoom} ;\n    tts:color"),
+                1,
+            );
+            assert_ne!(edited, file);
+            shapes("PUT", &format!("/files/{class}.ttl"))
+                .send_string(&edited)
+                .unwrap();
+        }
+        // Once no other warm-up of it runs (the server's own after its start, say).
+        let _slot = loop {
+            if let Some(slot) = super::warm_slot(&entry) {
+                break slot;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        lock(&WARM_STEPS).remove(&entry.id);
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let steps = lock(&WARM_STEPS).remove(&entry.id).unwrap_or_default();
+        assert_eq!(steps, ["Zebra", "(counts)", "Mango", "Apple"]);
+    }
+
     #[test]
     fn one_warm_up_of_a_dataset_at_a_time() {
         let entry = |name: &str| {
@@ -6920,6 +7300,7 @@ mod tests {
                     Some(&window),
                     &params,
                     false,
+                    None,
                 )
                 .unwrap();
                 let filter = facet_filter(track, &params, false, None, &scope).unwrap();
@@ -7001,7 +7382,17 @@ mod tests {
         let before = queries();
         let text = "Track.note.text=old";
         let params = params_of(text);
-        let scope = scope_filter(&entry, &view, track, &collections, None, &params, false).unwrap();
+        let scope = scope_filter(
+            &entry,
+            &view,
+            track,
+            &collections,
+            None,
+            &params,
+            false,
+            None,
+        )
+        .unwrap();
         assert!(
             !facet_filter(track, &params, false, None, &scope)
                 .unwrap()
@@ -7042,7 +7433,17 @@ mod tests {
         );
         let params = params_of("graph=http://example.com/g2");
         let (z, x, y) = (10, 524, 343);
-        let scope = scope_filter(&entry, &view, track, &collections, None, &params, false).unwrap();
+        let scope = scope_filter(
+            &entry,
+            &view,
+            track,
+            &collections,
+            None,
+            &params,
+            false,
+            None,
+        )
+        .unwrap();
         let filter = facet_filter(track, &params, false, None, &scope).unwrap();
         assert!(filter.answered_by(&index));
         let positions = index.near(&tile_rect(z, x, y), MAX_FEATURES).unwrap();
