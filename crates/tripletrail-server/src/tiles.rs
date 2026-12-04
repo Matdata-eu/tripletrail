@@ -579,6 +579,36 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
     if let Some(version) = version {
         update_indexes(entry, &collections, version, deadline, limit, &mut out);
     }
+    // After a start, the indexes of the collections a first screen of the whole network draws
+    // (`tts:minZoom` up to FIRST_ZOOM, or none), lowest zoom first, before the counts below
+    // (#870): until each is made, every tile of it takes a query.
+    if let Some(version) = version {
+        let started = std::time::Instant::now();
+        let mut first: Vec<&Collection> = collections
+            .iter()
+            .filter(|c| c.min_zoom.unwrap_or(0) <= FIRST_ZOOM)
+            .filter(|c| !crate::facet_index::has(entry, &View::default(), version, &c.id))
+            .collect();
+        first.sort_by_key(|c| c.min_zoom.unwrap_or(0));
+        let made = out.indexed;
+        let mut done = true;
+        for c in &first {
+            if !make_index(entry, c, version, deadline, limit, &mut out) {
+                done = false;
+                break;
+            }
+        }
+        if !first.is_empty() && done {
+            eprintln!(
+                "{}: map tiles up to zoom {FIRST_ZOOM} drawn from facet indexes: {} of {} \
+                 collections made in {:.1} s",
+                entry.name,
+                out.indexed - made,
+                first.len(),
+                started.elapsed().as_secs_f64()
+            );
+        }
+    }
     // The boxes of the lines that collections draw between two ends, read in the background
     // while the facets are counted and waited for below: a window's first request would
     // otherwise make every line (#479).
@@ -586,6 +616,8 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
         c.geometry
             .read_line_boxes(entry, &View::default(), std::time::Instant::now());
     }
+    #[cfg(test)]
+    warmed_step(entry, "(counts)");
     for c in collections.iter() {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
@@ -657,31 +689,13 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
     // below) count in, rather than a query per facet.
     if let Some(version) = version {
         let view = View::default();
-        for c in collections.iter() {
-            if crate::facet_index::has(entry, &view, version, &c.id) {
-                continue;
-            }
-            let timeout = || {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                (!left.is_zero()).then(|| limit.map_or(left, |t| t.min(left)))
-            };
-            if timeout().is_none() {
+        // Those drawn at the lowest zooms first, then by name (#870): a collection a tile
+        // asked for meanwhile is made by [`index_later`], one build at a time with these.
+        let mut order: Vec<&Collection> = collections.iter().collect();
+        order.sort_by_key(|c| c.min_zoom.unwrap_or(0));
+        for c in order {
+            if !make_index(entry, c, version, deadline, limit, &mut out) {
                 break;
-            }
-            // Not while a request makes it (#628): its index is then kept, or made here after.
-            let Some(_making) = crate::facet_index::to_make(entry, &view, version, &c.id, timeout)
-            else {
-                continue;
-            };
-            match crate::facet_index::make(entry, c, timeout, &view) {
-                Ok(index) => {
-                    if index.boxes_cut() {
-                        out.unindexed.push(c.id.clone());
-                    }
-                    crate::facet_index::keep(entry, &view, version, &c.id, index);
-                    out.indexed += 1;
-                }
-                Err(e) => out.failed.push(format!("{} values: {}", c.id, e.1)),
             }
         }
         // Those the time ran out before (the last of RINF's 31 collections on its 101
@@ -769,6 +783,67 @@ fn update_indexes(
     }
     updated
 }
+
+/// Makes the facet index of `collection` for `version` in the warm-up, unless it has one, within
+/// `deadline`. False once the time is out.
+fn make_index(
+    entry: &Entry,
+    collection: &Collection,
+    version: crate::ogc::DataVersion,
+    deadline: std::time::Instant,
+    limit: Option<Duration>,
+    out: &mut Warmed,
+) -> bool {
+    let view = View::default();
+    if crate::facet_index::has(entry, &view, version, &collection.id) {
+        return true;
+    }
+    let timeout = || {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        (!left.is_zero()).then(|| limit.map_or(left, |t| t.min(left)))
+    };
+    if timeout().is_none() {
+        return false;
+    }
+    // Not while a request makes it (#628): its index is then kept, or made here after.
+    let Some(_making) = crate::facet_index::to_make(entry, &view, version, &collection.id, timeout)
+    else {
+        return true;
+    };
+    #[cfg(test)]
+    warmed_step(entry, &collection.id);
+    match crate::facet_index::make(entry, collection, timeout, &view) {
+        Ok(index) => {
+            if index.boxes_cut() {
+                out.unindexed.push(collection.id.clone());
+            }
+            crate::facet_index::keep(entry, &view, version, &collection.id, index);
+            out.indexed += 1;
+        }
+        Err(e) => out
+            .failed
+            .push(format!("{} values: {}", collection.id, e.1)),
+    }
+    true
+}
+
+/// The steps of each dataset's warm-ups, for the tests: the collections whose facet index it
+/// made, and `(counts)` where it starts counting facets.
+#[cfg(test)]
+static WARM_STEPS: LazyLock<Mutex<HashMap<u64, Vec<String>>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+fn warmed_step(entry: &Entry, step: &str) {
+    lock(&WARM_STEPS)
+        .entry(entry.id)
+        .or_default()
+        .push(step.to_owned());
+}
+
+/// The highest zoom whose collections the warm-up makes the facet indexes of before it counts
+/// any facet (#870): a first screen of the whole network is then drawn from them, with no
+/// query, minutes before the warm-up ends.
+const FIRST_ZOOM: u32 = 5;
 
 /// The right to warm the map of one dataset again, held while it is warmed: two warm-ups of
 /// the same data at once count everything twice and slow each other and the requests down,
@@ -6158,6 +6233,76 @@ mod tests {
             "the added feature, once the index is up to date"
         );
         assert!(kept(later));
+    }
+
+    /// After a start, the warm-up makes the facet indexes of the collections drawn at the
+    /// lowest zooms before it counts facets, and the others after, lowest zoom first (#870).
+    #[test]
+    fn the_warm_up_indexes_what_the_lowest_zooms_draw_first() {
+        use super::{Arc, Duration, WARM_STEPS, lock, warm};
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-first-zooms");
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:a a ex:Apple ; geo:hasGeometry ex:ga . ex:ga geo:asWKT \"POINT(4.4 50.8)\"^^geo:wktLiteral .\n\
+                 ex:m a ex:Mango ; geo:hasGeometry ex:gm . ex:gm geo:asWKT \"POINT(4.5 50.8)\"^^geo:wktLiteral .\n\
+                 ex:z a ex:Zebra ; geo:hasGeometry ex:gz . ex:gz geo:asWKT \"POINT(10.0 45.0)\"^^geo:wktLiteral .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        // Apples from zoom 12 on, mangos from zoom 9, zebras at every zoom.
+        let shapes = |method: &str, path: &str| {
+            ureq::request(method, &format!("{base}/$/datasets/kg/shapes{path}"))
+                .set("Authorization", "Bearer t")
+        };
+        shapes("POST", "/customise").call().unwrap();
+        for (class, zoom) in [("Apple", 12), ("Mango", 9)] {
+            let file = shapes("GET", &format!("/files/{class}.ttl"))
+                .call()
+                .unwrap()
+                .into_string()
+                .unwrap();
+            let edited = file.replacen(
+                "tts:color",
+                &format!("tts:minZoom {zoom} ;\n    tts:color"),
+                1,
+            );
+            assert_ne!(edited, file);
+            shapes("PUT", &format!("/files/{class}.ttl"))
+                .send_string(&edited)
+                .unwrap();
+        }
+        // Once no other warm-up of it runs (the server's own after its start, say).
+        let _slot = loop {
+            if let Some(slot) = super::warm_slot(&entry) {
+                break slot;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        lock(&WARM_STEPS).remove(&entry.id);
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let steps = lock(&WARM_STEPS).remove(&entry.id).unwrap_or_default();
+        assert_eq!(steps, ["Zebra", "(counts)", "Mango", "Apple"]);
     }
 
     #[test]
