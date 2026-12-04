@@ -43,7 +43,9 @@ second terminal for the commands below.
 
 ## Look around in the web UI
 
-Open <http://localhost:7878/> in a browser.
+Open <http://localhost:7878/> in a browser. On the first visit a short tour of the server opens
+on the **Datasets** page; close it, or page through it. It is the only one: the **Query** page's
+editor, MatGUI, keeps its own tour in its help menu.
 
 The top bar holds a tab for each page. When the window is too narrow for all of them, the
 last ones go into a **More** menu at the end of the row; when you are on one of those pages, the

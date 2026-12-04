@@ -3335,7 +3335,9 @@ The Workbench never writes to a dataset. CodeMirror 6 and Tabulator 6.3.1 (both 
 pinned versions.
 
 A short tour opens on the first visit to the Datasets page, not over a page a link opened (Import,
-Records, Explore, Query) nor over a dataset's dialog, and again from the **?** button; **About** has credits,
+Records, Explore, Query) nor over a dataset's dialog, and again from the **?** button. It
+covers the Query page too, so MatGUI's own tour ("How MatGUI works") does not open there by
+itself (#899): it is in MatGUI's help menu; **About** has credits,
 feedback links and **What's new**, the release notes from `crates/tripletrail-server/ui/whats-new.json`
 (add an entry with every release: a test checks that the newest one is the crate's version). A
 returning browser gets a dot on About when a release it has not seen is out.
@@ -4754,12 +4756,24 @@ with one dataset). It is off by default: without `--mcp` the path is a 404.
   - `example_queries`: the dataset's example queries (`--examples`, and `--default-query`
     first), as JSON with `title` and `query`, as the Query page lists them.
   - `list_datasets`: the datasets the caller may read, with their MCP and SPARQL endpoints.
+  - `result_rows` (`handle`, `offset`, `limit`): more rows of a large `sparql_query` SELECT
+    answer, as SPARQL JSON results (see **Paging**).
 - **Access.** A request needs what a query of the dataset needs (an API key, a token, a
   session; 401 or 403 otherwise), and the tools read only the caller's graphs and rows. Each
   call has the dataset's query timeout. An answer holds at most 1,000 rows (and `--max-rows`
   when lower), and ends with a note when there were more. A tool's failure (a syntax error, a
   timeout) is a result with `isError`, which the agent sees; a wrong method or tool is a
   JSON-RPC error.
+- **Paging** (#495). A SELECT answer with more rows than `max_rows` ends with a note that
+  gives a handle: `result_rows` with that handle and an `offset` (counted from the answer's
+  first row, so the first call is at `max_rows`) reads the next rows, at most `limit` (1,000)
+  at a time, and says the offset of the ones after. The rows are those of the query when it
+  ran, kept on the server for 10 minutes, for the same caller on the same dataset only: at most
+  100,000 rows or 16 MB of one answer (and `--max-rows` in all), and 64 answers or 64 MB for
+  all callers, the oldest dropped first. Rows past that, or after the query's timeout, are not
+  kept, and the last page says so. So a SELECT over `max_rows` reads up to 100,000 rows before
+  its first page comes back, where it stopped at `max_rows` before: a `LIMIT` avoids that. A
+  CONSTRUCT or DESCRIBE answer is cut as before.
 - **Records.** The query a tool runs (the query of `sparql_query`, and the `DESCRIBE` or
   `tt:search` query that `describe` and `search` make) is recorded as a query to
   `/{ds}/sparql` is: operation `query`, with its text in the slow-query log

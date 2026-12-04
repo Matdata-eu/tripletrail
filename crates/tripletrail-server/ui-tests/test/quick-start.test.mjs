@@ -125,10 +125,13 @@ test("a new user opens the web UI, runs the README's query and sees the stations
   await skipTour(page);
 
   // Query: the README's query, run with the Run button, gives the three stations, nearest first.
+  // Nothing opens over the editor first (#899): Run is clicked as the page shows it.
   await page.goto(base + "/$/ui/query/ds?query=" + encodeURIComponent(readme.sparql));
   await page.locator(".yasgui-runButton").waitFor();
-  await skipTour(page);
-  await page.click(".yasgui-runButton");
+  // MatGUI opened its own tour 300 ms after it started; give it more than that.
+  await page.waitForTimeout(1000);
+  assert.equal(await page.locator("[role=dialog]:visible, dialog[open]").count(), 0, "a dialog over the query editor");
+  await page.click(".yasgui-runButton", { timeout: 5000 });
   const first = await page.waitForFunction(() => {
     const rows = document.querySelectorAll(".yasr .tabulator-row");
     return rows.length === 3 && [...rows].map((r) => r.innerText).join("\n");

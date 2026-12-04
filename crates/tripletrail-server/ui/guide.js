@@ -104,7 +104,7 @@
     ] },
     { title: "Query", items: [
       { art: ART.query, title: "MatGUI",
-        text: "Query opens MatGUI on the dataset you pick. Its tabs, prefixes and history are kept in this browser." },
+        text: "Query opens MatGUI, the query editor, on the dataset you pick. Its tabs, prefixes and history are kept in this browser, and its help menu has a tour of its own." },
       { art: ART.views, title: "Table, map, chart and graph",
         text: "Results show as a table, and geometries on a map. Charts and a graph view are one click away." },
       { art: ART.explain, title: "Explain",
