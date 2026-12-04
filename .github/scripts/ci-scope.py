@@ -8,7 +8,8 @@ prints two lines:
 - `code=true` when the `test` job must run: some file can change what the tests build or
   read. `code=false` when every changed file is one of
   - documentation: Markdown at the top level, `docs/` (but not `docs/conformance.md`, which
-    the conformance step compares), `bench/`, `LICENSE`, `NOTICE`;
+    the conformance step compares), `bench/`, `LICENSE`, `NOTICE`, and the CHANGELOG entries
+    in `changelog.d/` (which the `changes` job checks itself);
   - a chapter of the user guide, `docs/guide/*.md`, whose tested examples (the code blocks
     after a `<!-- test: … -->` comment, which `cargo test --test guide` runs) stay the same;
     its sample data, `docs/guide/data/`, is code;
@@ -42,6 +43,8 @@ GITHUB_CODE = (".github/workflows/ci.yml", ".github/spectral.yaml")
 def is_docs(path):
     """Changes nothing that CI builds, tests or reads."""
     if path in ("LICENSE", "NOTICE") or ("/" not in path and path.endswith(".md")):
+        return True
+    if path.startswith("changelog.d/") and path.endswith(".md"):
         return True
     if path.startswith("docs/"):
         return not (path.startswith("docs/guide/") or path == "docs/conformance.md")

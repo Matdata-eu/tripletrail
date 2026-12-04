@@ -6,8 +6,9 @@ name: Release
 #
 # Pushing a tag `v1.2.3` runs all of it and creates the release; a release made on GitHub's
 # Releases page with a new tag pushes that tag too, and gets the files and notes. Before tagging: set the
-# workspace version in Cargo.toml, rename "## [Unreleased]" in CHANGELOG.md to "## 1.2.3" and
-# add the release's entry at the top of crates/tripletrail-server/ui/whats-new.json; the check
+# workspace version in Cargo.toml, gather changelog.d/ into CHANGELOG.md as "## 1.2.3"
+# (.github/scripts/changelog.py release 1.2.3; on a release branch without changelog.d/, rename
+# "## [Unreleased]" to "## 1.2.3") and add the release's entry at the top of crates/tripletrail-server/ui/whats-new.json; the check
 # job refuses the release otherwise (.github/scripts/release-notes.sh --check).
 #
 # Started by hand it is a dry run: it builds and packages everything and keeps the result as

@@ -7,11 +7,9 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
-Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.x`.
-
-### Changed
-
-- A misspelt TripleTrail function or property function in the `WHERE` of an update answers `400` with the nearest name too (#723), as in queries since 0.4.0: such a name made the update write nothing. See [the function matrix](docs/function-matrix.md#d-not-in-the-plan-added-since).
+Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.x`. Until the
+release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
+`.github/scripts/changelog.py show` prints them as they will stand here.
 
 ## 0.4.0 - not yet released (branch `release/0.4.x`)
 

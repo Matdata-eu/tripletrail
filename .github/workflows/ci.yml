@@ -72,9 +72,13 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Tests of the scope script
+      - name: Tests of the scope and CHANGELOG scripts
         if: github.event_name == 'pull_request'
         run: python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
+      # The CHANGELOG entries in changelog.d/ (#967) are well formed, as the release gathers them.
+      - name: CHANGELOG fragments
+        if: github.event_name == 'pull_request'
+        run: python3 -I .github/scripts/changelog.py check
       - id: diff
         run: |
           if [ "${{ github.event_name }}" = pull_request ]; then

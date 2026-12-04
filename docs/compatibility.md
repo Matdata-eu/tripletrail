@@ -80,7 +80,8 @@ performance lands before it.
 ## For contributors
 
 A pull request that removes or changes public API deprecates it first, as above: a
-`Deprecated` CHANGELOG entry, the warning or `Deprecation` header, and the docs. The pull
+`Deprecated` CHANGELOG entry (a `<issue>-<slug>.deprecated.md` file in
+[`changelog.d/`](../changelog.d/README.md)), the warning or `Deprecation` header, and the docs. The pull
 request template asks for it.
 
 CI checks part of this. [`crates/tripletrail-server/api/surface.txt`](../crates/tripletrail-server/api/surface.txt)
