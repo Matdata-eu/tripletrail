@@ -59,16 +59,25 @@ fn split(iri: &str) -> Option<(&'static str, &'static str, &str)> {
 
 use tripletrail_store::names::distance;
 
-/// The defined name nearest to the local name `local` in namespace `ns`: one that differs in
-/// case only, or by two edits at most.
-fn nearest(ns: &str, local: &str) -> Option<String> {
-    known()
-        .iter()
-        .filter_map(|n| n.strip_prefix(ns))
-        .map(|candidate| (distance(local, candidate), candidate))
+/// Of `candidates`, the one nearest to `name`: one that differs in case only, or by two edits
+/// (insertions, deletions, substitutions) at most; the fewest edits win, then the first in
+/// order. None when none is that near. For "did you mean" hints (#723, #724).
+pub fn nearest_name<'a>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    candidates
+        .into_iter()
+        .map(|candidate| (distance(name, candidate), candidate))
         .filter(|(d, _)| *d <= 2)
         .min()
-        .map(|(_, c)| c.to_owned())
+        .map(|(_, c)| c)
+}
+
+/// The defined name nearest to the local name `local` in namespace `ns` (see
+/// [`nearest_name`]).
+fn nearest(ns: &str, local: &str) -> Option<String> {
+    nearest_name(local, known().iter().filter_map(|n| n.strip_prefix(ns))).map(str::to_owned)
 }
 
 /// The warning for a call of `iri`, a function outside [`NAMESPACES`] that none of `known`
@@ -122,6 +131,50 @@ pub(crate) fn check(
         | Query::Describe { pattern, .. }
         | Query::Construct { pattern, .. } => pattern,
     };
+    check_pattern(pattern, defined, in_data)
+}
+
+/// [`check`] for the `WHERE` patterns of an update's operations: a misspelt property function
+/// there matched nothing, so the update wrote nothing, silently. Its templates are the data it
+/// writes, and are left alone; a predicate an earlier operation of the same request writes
+/// counts as data.
+pub(crate) fn check_update(
+    update: &spargebra::Update,
+    defined: &dyn Fn(&str) -> bool,
+    in_data: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
+    use spargebra::GraphUpdateOperation as Op;
+    // What the operations before one write: their predicates are data by the time it runs.
+    let mut written = std::collections::HashSet::new();
+    for operation in &update.operations {
+        match operation {
+            Op::InsertData { data } => {
+                written.extend(data.iter().map(|q| q.predicate.as_str().to_owned()));
+            }
+            Op::DeleteInsert {
+                insert, pattern, ..
+            } => {
+                check_pattern(pattern, defined, &|iri| {
+                    written.contains(iri) || in_data(iri)
+                })?;
+                written.extend(insert.iter().filter_map(|q| match &q.predicate {
+                    NamedNodePattern::NamedNode(n) => Some(n.as_str().to_owned()),
+                    NamedNodePattern::Variable(_) => None,
+                }));
+            }
+            // A load may write any predicate: the operations after it are not checked.
+            Op::Load { .. } => return Ok(()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn check_pattern(
+    pattern: &GraphPattern,
+    defined: &dyn Fn(&str) -> bool,
+    in_data: &dyn Fn(&str) -> bool,
+) -> Result<(), String> {
     let mut found = None;
     walk(pattern, &mut |iri, predicate| {
         if found.is_some() || defined(iri) {
@@ -273,5 +326,9 @@ mod tests {
         assert_eq!(nearest(tt, "SEARCH").as_deref(), Some("search"));
         assert_eq!(nearest(tt, "somethingelse"), None);
         assert!(message(&format!("{tt}search"), "property function").is_none());
+        let names = ["name", "label", "comment"];
+        assert_eq!(nearest_name("nmae", names), Some("name"));
+        assert_eq!(nearest_name("LABEL", names), Some("label"));
+        assert_eq!(nearest_name("description", names), None);
     }
 }

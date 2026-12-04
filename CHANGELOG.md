@@ -16,6 +16,7 @@ Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.
   vertex were wrong; it now says `unknown parameter pgr:start_vd; did you mean
   pgr:start_vid?`. A misspelt result column names the nearest column too. See
   [routing](docs/routing.md).
+- A misspelt TripleTrail function or property function in the `WHERE` of an update answers `400` with the nearest name too (#723), as in queries since 0.4.0: such a name made the update write nothing. See [the function matrix](docs/function-matrix.md#d-not-in-the-plan-added-since).
 
 ## 0.4.0 - not yet released (branch `release/0.4.x`)
 
