@@ -1980,6 +1980,11 @@ impl FacetIndexes {
         freed
     }
 
+    /// The budget [`set_budget`] set last: 0 for no limit.
+    pub(crate) fn budget(&self) -> usize {
+        self.budget.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Drops the indexes made for data versions before `than`, whatever the grants and
     /// collection: once the warm-up for `than` is over, a window of a collection it could not
     /// index is counted on the data (#511), and the index of a collection the shapes no longer

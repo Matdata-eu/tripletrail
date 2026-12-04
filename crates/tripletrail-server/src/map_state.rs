@@ -16,6 +16,8 @@ pub(crate) struct MapState {
     pub(crate) facets: crate::facet_index::FacetIndexes,
     /// The feature lists of `/tiles/features`, by view, data version and filters.
     pub(crate) features: crate::tiles::features::FeatureLists,
+    /// The features of the map's text searches (`q=`), by view, data version and search (#935).
+    pub(crate) matches: crate::tiles::matches::SearchMatches,
     /// The boxes of the collections' line ways (`geometry_ways.rs`), by view, store
     /// generation and way.
     pub(crate) boxes: crate::geometry_ways::SharedBoxes,
@@ -27,16 +29,18 @@ impl MapState {
     pub(crate) fn on_new_version(&self, version: DataVersion) {
         self.facets.forget_older(version);
         self.tiles.forget_older(version);
+        self.matches.forget_older(version);
     }
 
     /// Drops the dataset's map caches until they hold at most `target` bytes, under its memory
     /// quota and before the engine's indexes (#583), cheapest to make again first: the kept
-    /// tiles and facet counts, the kept feature lists and items orders, the facet indexes of limited views, then
-    /// the default view's. Answers what went, by its name in the log. The OGC API's
+    /// tiles and facet counts, the kept text search matches (#935), the kept feature lists and
+    /// items orders, the facet indexes of limited views, then the default view's. Answers what went, by its name in the log. The OGC API's
     /// collections stay: every request reads them.
     pub(crate) fn shrink(&self, target: usize) -> Vec<&'static str> {
-        let steps: [(&'static str, &dyn Fn()); 5] = [
+        let steps: [(&'static str, &dyn Fn()); 6] = [
             ("mapTiles", &|| self.tiles.clear()),
+            ("mapSearchMatches", &|| self.matches.forget()),
             ("mapFeatureLists", &|| self.features.forget()),
             ("ogcItemOrders", &|| self.ogc.forget_orders()),
             ("facetIndexesOfLimitedViews", &|| {
@@ -62,6 +66,10 @@ impl MapState {
 
     /// The bytes the dataset's map caches hold (`mapCaches` in `/$/stats` and `/$/metrics`).
     pub(crate) fn bytes(&self) -> usize {
-        self.tiles.bytes() + self.features.bytes() + self.facets.bytes() + self.ogc.bytes()
+        self.tiles.bytes()
+            + self.matches.bytes()
+            + self.features.bytes()
+            + self.facets.bytes()
+            + self.ogc.bytes()
     }
 }

@@ -316,6 +316,16 @@ versions may change the store format and the API; the release notes say how to u
   `--map-timeout` (60 seconds by default) for all its queries together, answering 503 and
   keeping nothing it had half counted; before, a reloaded page left the old request running
   and could tie up every worker thread. A stopped server also frees its port at once (#878).
+- A map text search (`q=`) is made once for the data and shared by every tile, facet count
+  and feature list that filters by it (#935, part of #932). Each tile, and each collection of
+  `/tiles/facets` and `/tiles/features`, searched the text index again: one search of 31
+  collections over a screen of tiles ran dozens of times. The features a search finds are now
+  kept for the caller's view and the data version, within their own budget (256 MiB, or a
+  quarter of the facet indexes' budget when that is less), and the facets and feature lists
+  test them in the facet index, as the tiles do. Requests for the same search at once wait for
+  one. A caller who sees some graphs or rows has their own. A search that finds more than the
+  budget is made by each request, as before. Under the memory quota the kept searches go first
+  after the kept tiles. See [vector tiles](docs/server.md#vector-tiles).
 
 ## 0.3.4 - 2026-12-03
 

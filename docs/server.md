@@ -2846,8 +2846,8 @@ version.
     or numeric range FILTER builds an index that stays. The next write that finds the
     dataset over its memory quota first drops the map's caches of it (#583), which the map
     makes again on request, in this order until it is under: the kept tiles, facet counts
-    and labels, the kept feature lists, the facet indexes of callers who see some graphs or
-    rows, then the facet index of the full view. The facet indexes never hold more than a
+    and labels, the kept text searches of the map (#935), the kept feature lists, the facet
+    indexes of callers who see some graphs or rows, then the facet index of the full view. The facet indexes never hold more than a
     quarter of `maxMemory` (#796): a collection whose index would pass it is counted and drawn
     with queries. Only then go the indexes and caches
     queries built (#18), largest first: the full-text, spatial, vector and range indexes
@@ -4421,9 +4421,17 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   A text facet with a `tts:select`, or whose path ends in an inverse, alternative or repeated
   step, is not searched by `q` (its `{key}.text=` filter still works). A
   tile with `q`, alone or beside facet filters the index answers, runs one query, the search,
-  and tests the features it finds in the facet index (#771): the search's matches are held
-  under the tile builds' budget (below), and the collection is not read whole. A zoomed-out
-  tile with `q` read every feature of the collection with its query before. A tile with
+  and tests the features it finds in the facet index (#771), and the collection is not read
+  whole. A zoomed-out tile with `q` read every feature of the collection with its query before.
+  The search is made once for the caller's view and the data version and shared (#935): by
+  the tiles, by `/tiles/facets`, whose collections count the features it found in their facet
+  indexes (those without a geometry it found are tested with one query that does not search
+  again), and by `/tiles/features`. Requests for the same search at once wait for the one
+  that makes it. The features found are kept within their own budget, 256 MiB or a quarter of
+  the facet indexes' budget when that is less, least recently used going first, and dropped
+  when the warm-up of a newer data version ends; a search that finds more than that is made by
+  each request, a tile's matches then held under the tile builds' budget (below). A caller
+  limited to some graphs or rows never gets another view's matches. A tile with
   `graph` or `bbox`, alone, together, or beside `q` and facet filters the index answers, is
   drawn from the facet index with no query too (#868): the index holds the named graphs each
   feature is the subject of a triple in (read by the warm-up after the boxes, and brought up
