@@ -368,19 +368,31 @@ impl TripleTermIds {
 /// a hash slot each); past them the union is left to the evaluator's merge.
 pub const MAX_UNION_COPIES: usize = 4_000_000;
 
+/// `T` on cache lines of its own: what many threads write (a lock's count of readers, say) does
+/// not share a line with what they only read.
+#[repr(align(128))]
+struct Padded<T>(T);
+
+impl<T> std::ops::Deref for Padded<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 /// The data of a store: its dictionary, quads and geometries, and what is derived from them
 /// by id. Replaced as a whole by an online compaction (#760, decision record 0013 §3), which
 /// renumbers the ids: a snapshot holds the data it was taken from, never the live one.
 struct Data {
-    dict: RwLock<Dictionary>,
+    dict: Padded<RwLock<Dictionary>>,
     /// The dictionary's number of keys as its last writer left it, set before that writer
     /// releases its lock ([`Data::dict_write`]), so a view reads it under the quads' lock
     /// without taking the dictionary's (#11).
     dict_len: std::sync::atomic::AtomicUsize,
-    quads: RwLock<QuadIndex>,
+    quads: Padded<RwLock<QuadIndex>>,
     /// Geometry literals parsed so far, by ordinal (`None`: not valid). Parsed on first use, so
     /// loads don't pay for geometries no query looks at.
-    geometries: geoms::Geometries,
+    geometries: Padded<geoms::Geometries>,
     /// Built on first use (see [`Snapshot::string_ranks`]).
     ranks: Mutex<Option<Arc<StringRanks>>>,
     /// Whether [`Snapshot::string_ranks_in_background`] is building them now.
@@ -402,9 +414,9 @@ impl Data {
         Self {
             epoch: Default::default(),
             dict_len: std::sync::atomic::AtomicUsize::new(dict.len()),
-            dict: RwLock::new(dict),
-            quads: RwLock::new(quads),
-            geometries: geoms::Geometries::with_saved(saved),
+            dict: Padded(RwLock::new(dict)),
+            quads: Padded(RwLock::new(quads)),
+            geometries: Padded(geoms::Geometries::with_saved(saved)),
             ranks: Default::default(),
             ranks_building: Default::default(),
             union_copies: Default::default(),
@@ -414,17 +426,25 @@ impl Data {
 }
 
 impl Inner {
-    /// The data now. A caller that reads it more than once in a step holds on to one `Arc`:
-    /// a compaction may replace it in between (unless the writer lock is held).
-    fn d(&self) -> Arc<Data> {
-        Arc::clone(&self.data.read_unpoisoned())
+    /// The data now. A caller that reads it more than once in a step holds on to one guard:
+    /// a compaction may replace it in between (unless the writer lock is held). A plain load
+    /// that writes no shared cache line (#874): parallel workers look up terms and geometries
+    /// through it per row, and a lock and a reference count shared by all of them made spatial
+    /// joins up to twice as slow. Use [`Inner::d_full`] for an `Arc` to keep.
+    fn d(&self) -> arc_swap::Guard<Arc<Data>> {
+        self.data.load()
+    }
+
+    /// The data now, as an `Arc` to keep (in a snapshot, say).
+    fn d_full(&self) -> Arc<Data> {
+        self.data.load_full()
     }
 }
 
 struct Inner {
     /// The data, replaced as a whole by an online compaction (see [`Data`]): read it through
     /// [`Inner::d`].
-    data: RwLock<Arc<Data>>,
+    data: Padded<arc_swap::ArcSwap<Data>>,
     /// Held by the one writer at a time; holds the write-ahead log of an on-disk store.
     writer: Mutex<Option<persist::Disk>>,
     /// What followers read of the write-ahead logs (#217), on a writable on-disk store.
@@ -631,7 +651,9 @@ impl Store {
         mapped: bool,
     ) -> Self {
         Self::with_inner(Inner {
-            data: RwLock::new(Arc::new(Data::new(dict, quads, saved))),
+            data: Padded(arc_swap::ArcSwap::from_pointee(Data::new(
+                dict, quads, saved,
+            ))),
             shipping: disk.as_ref().map(persist::Disk::shipping),
             writer: Mutex::new(disk),
             read_only,
@@ -1183,14 +1205,14 @@ impl Store {
     pub fn snapshot(&self) -> Snapshot {
         use std::sync::atomic::Ordering;
         loop {
-            let data = self.inner.d();
+            let data = self.inner.d_full();
             let quads = data.quads.read_unpoisoned();
             // Read under the quads' lock, which every change of the generation holds.
             let generation = self.inner.generation.load(Ordering::SeqCst);
             // A compaction replaces the data, then bumps the generation, both under the old
             // data's quads lock: a generation read under it is that data's only if the data
             // is still the store's.
-            if !Arc::ptr_eq(&data, &self.inner.data.read_unpoisoned()) {
+            if !Arc::ptr_eq(&data, &self.inner.data.load()) {
                 continue;
             }
             // Read under the quads' lock too: a writer adds its terms (and publishes the
@@ -3637,7 +3659,7 @@ impl<'a> Transaction<'a> {
         Snapshot {
             inner: Arc::clone(&self.store().inner),
             // The writer lock the transaction holds keeps the data.
-            data: self.store().inner.d(),
+            data: self.store().inner.d_full(),
             quads: self.base.clone(),
             ephemeral: Arc::default(),
             stored_default: Arc::default(),
@@ -3662,7 +3684,7 @@ impl<'a> Transaction<'a> {
         Snapshot {
             inner: Arc::clone(&self.store().inner),
             // The writer lock the transaction holds keeps the data.
-            data: self.store().inner.d(),
+            data: self.store().inner.d_full(),
             quads,
             ephemeral: Arc::default(),
             stored_default: Arc::default(),

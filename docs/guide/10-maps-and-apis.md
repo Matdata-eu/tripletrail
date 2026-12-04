@@ -103,8 +103,9 @@ time for is made right after, in the background, one layer at a time, and the lo
 those layers (`out of time for the facet index of tunnel, which is made in the background`).
 Until a layer's is made, its tiles are read with a query each, which can take seconds on a
 large dataset. These indexes hold each feature of a layer, with its geometry, so on a large
-dataset they take memory: with `--memory-limit` or a dataset's `maxMemory`, they hold at most
-a quarter of it, and a layer whose index would not fit is read with queries (the log says
+dataset they take memory: they hold at most a quarter of `--memory-limit` or of a dataset's
+`maxMemory`, or with neither a quarter of the machine's memory, and a layer whose index would
+not fit is read with queries (the log says
 `The facet index of building needs more than … MB`). Before the map it sorts the
 dataset's IRIs and strings once, for queries with `MIN`, `MAX` or `ORDER BY` on them (the
 log line `ds: string ranks of N terms`). A load, an update or new shapes make the counts
