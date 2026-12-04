@@ -2196,7 +2196,8 @@ fn send_reply(
         // Headers a page on that origin may read (#223: the JavaScript client's `incomplete`).
         headers.extend(header(
             "Access-Control-Expose-Headers",
-            "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations",
+            "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations, \
+             TripleTrail-Tile-Version",
         ));
         if *request.method() == Method::Options {
             headers.extend(header(
