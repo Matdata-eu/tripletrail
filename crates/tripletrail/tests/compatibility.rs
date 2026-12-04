@@ -534,6 +534,97 @@ fn rinf_profile_blocks_incompatible_lines() {
     assert_eq!(rinf_route(&e, "diesel19t", "A", "D"), ["AC", "CD"]);
 }
 
+/// The report validator on the RINF profile (#951): which track fails which rule, with the
+/// vehicle's values and a message; the tracks it reports are those the filter leaves out.
+#[test]
+fn rinf_profile_reports_why() {
+    use tripletrail::oxigraph::io::RdfParser;
+    use tripletrail::oxigraph::model::{Graph, Triple};
+    use tripletrail::shacl::{Shapes, Validator, compat};
+    let parse = |ttl: &str| -> Graph {
+        RdfParser::from_format(RdfFormat::Turtle)
+            .for_slice(ttl.as_bytes())
+            .map(|q| Triple::from(q.unwrap()))
+            .collect()
+    };
+    let rules = parse(include_str!("../../../profiles/rinf-compatibility.ttl"));
+    let data = parse(RINF);
+    let tracks: Vec<Term> = ["AB-1", "BC-1", "CD-1", "AC-1", "CE-1"]
+        .iter()
+        .map(|t| graph_iri(t).into())
+        .collect();
+    let local = |t: &Term| match t {
+        Term::NamedNode(n) => n.as_str().rsplit(['/', '#']).next().unwrap().to_owned(),
+        Term::Literal(l) => l.value().to_owned(),
+        t => t.to_string(),
+    };
+    let report = |vehicle: &str| -> Vec<String> {
+        let c = compat::compile(&rules, &data, &graph_iri(vehicle).into(), None).unwrap();
+        let s = Shapes::compile_with(&c.graph, std::slice::from_ref(&c.shape)).unwrap();
+        let id = s.shape(&c.shape).unwrap();
+        let v = Validator::new(&s, &data);
+        let mut rows = Vec::new();
+        v.report_foci(&tracks, id, &mut |r| {
+            let source = c.source_of(&r).expect("every result names its rule");
+            let values: Vec<String> = source.vehicle_values.iter().map(local).collect();
+            rows.push(format!(
+                "{} {} [{}] {}",
+                local(&r.focus_node),
+                local(&source.rule),
+                values.join(" "),
+                compat::Compiled::message_of(&r).unwrap()
+            ));
+        });
+        // The report names exactly the tracks the conform-only check rejects.
+        for t in &tracks {
+            let named = rows
+                .iter()
+                .any(|r| r.starts_with(&format!("{} ", local(t))));
+            assert_eq!(named, !v.conforms_to(t, id), "{vehicle} on {t}");
+        }
+        rows.sort();
+        rows
+    };
+    let energy = |track: &str, value: &str| {
+        format!(
+            "{track} energySupplySystem [{value}] vehicle energySupplySystem {value} not among \
+             edge contactLineSystem/energySupplySystem, or the edge has none"
+        )
+    };
+    let gauge = |track: &str, value: &str| {
+        format!(
+            "{track} wheelSetGauge [{value}] vehicle wheelSetGauge {value} not among edge wheelSetGauge"
+        )
+    };
+    // 3 kV drawing 400 A: no 3 kV on AB, BC and CD, 300 A on AC, standard gauge not on CE.
+    assert_eq!(
+        report("dcHungry"),
+        [
+            energy("AB-1", "DC3kV"),
+            "AC-1 maxTrainCurrent [400] vehicle configDependentParameter/catenaryMaxRatedCurrent \
+             400 > edge contactLineSystem/maxTrainCurrent"
+                .to_owned(),
+            energy("BC-1", "DC3kV"),
+            energy("CD-1", "DC3kV"),
+            gauge("CE-1", "1435"),
+        ]
+    );
+    // A D4 vehicle: the line category record of AC (C2) is too low.
+    assert_eq!(
+        report("dieselD4"),
+        [
+            "AC-1 loadCapability [90] no edge trackLoadCapability record passes for vehicle 90"
+                .to_owned(),
+            gauge("CE-1", "1435"),
+        ]
+    );
+    // An Iberian vehicle fails gauge (and 3 kV) everywhere but CE.
+    let iberian = report("iberian");
+    assert_eq!(iberian.len(), 7, "{iberian:#?}");
+    assert!(iberian.iter().all(|r| !r.starts_with("CE-1")));
+    assert!(iberian.contains(&gauge("AC-1", "1668")));
+}
+
 // ---- performance ----
 
 /// Validation time per edge and cached query time on a generated road grid, for the report
