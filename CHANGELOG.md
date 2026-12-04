@@ -22,6 +22,10 @@ Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.
   [routing](docs/routing.md).
 - A misspelt TripleTrail function or property function in the `WHERE` of an update answers `400` with the nearest name too (#723), as in queries since 0.4.0: such a name made the update write nothing. See [the function matrix](docs/function-matrix.md#d-not-in-the-plan-added-since).
 
+- A first visit gets one tour, the server's (#899). MatGUI's own five-page tour no longer opens
+  over the Query page's editor and its **Run** button; the server's tour covers that page, and
+  MatGUI's stays in its help menu ("How MatGUI works"). See [the web UI](docs/server.md).
+
 ## 0.4.0 - not yet released (branch `release/0.4.x`)
 
 ### Performance
