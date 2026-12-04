@@ -674,7 +674,7 @@ impl Request {
                     "rules" => rules = Some(n),
                     "data_graph" => data_graph = Some(n),
                     "fine_network" => fine_network = Some(n),
-                    _ => return Err(PgrError::Request(format!("unexpected IRI for pgr:{name}"))),
+                    _ => return Err(unknown_or(&name, "unexpected IRI for")),
                 },
                 TermPattern::Literal(l) => {
                     let value = l.value();
@@ -721,18 +721,10 @@ impl Request {
                                 }
                             }
                         }
-                        _ => {
-                            return Err(PgrError::Request(format!(
-                                "unexpected literal for pgr:{name}"
-                            )));
-                        }
+                        _ => return Err(unknown_or(&name, "unexpected literal for")),
                     }
                 }
-                _ => {
-                    return Err(PgrError::Request(format!(
-                        "unsupported object for pgr:{name}"
-                    )));
-                }
+                _ => return Err(unknown_or(&name, "unsupported object for")),
             }
         }
 
@@ -1233,4 +1225,73 @@ fn projected(pattern: &GraphPattern) -> Vec<Variable> {
         | GraphPattern::OrderBy { inner, .. } => projected(inner),
         _ => Vec::new(),
     }
+}
+
+/// The names of the parameters a routing call takes (`pgr:name value`), any function's.
+pub(crate) const PARAMETERS: [&str; 52] = [
+    "K",
+    "U_turn_on_edge",
+    "cap",
+    "concavity",
+    "constraint",
+    "contraction_order",
+    "criteria",
+    "criterion",
+    "cycles",
+    "data_graph",
+    "departure",
+    "departure_time",
+    "depot",
+    "depot_id",
+    "directed",
+    "distance",
+    "end_id",
+    "end_vid",
+    "engine",
+    "factor",
+    "fine_end_vid",
+    "fine_network",
+    "fine_start_vid",
+    "focus",
+    "forbidden",
+    "forbidden_vertices",
+    "function",
+    "heap_paths",
+    "heuristic",
+    "initial_sol",
+    "k",
+    "max_cost",
+    "max_cycles",
+    "max_depth",
+    "max_paths",
+    "methods",
+    "network",
+    "point",
+    "root_vertex",
+    "root_vid",
+    "rules",
+    "shape",
+    "shapes",
+    "start_id",
+    "start_vid",
+    "stop_on_first",
+    "strict",
+    "tolerance",
+    "u_turn_on_edge",
+    "vehicle",
+    "via",
+    "wait",
+];
+
+/// The error for `pgr:name` with a value it does not take (#467): a name no routing call takes
+/// is named as unknown, with the nearest parameter when one is near; a known one gets
+/// `otherwise` ("unexpected IRI for", …).
+fn unknown_or(name: &str, otherwise: &str) -> PgrError {
+    if PARAMETERS.contains(&name) {
+        return PgrError::Request(format!("{otherwise} pgr:{name}"));
+    }
+    PgrError::Request(match tripletrail_store::names::nearest(name, PARAMETERS) {
+        Some(near) => format!("unknown parameter pgr:{name}; did you mean pgr:{near}?"),
+        None => format!("unknown parameter pgr:{name}"),
+    })
 }

@@ -57,24 +57,7 @@ fn split(iri: &str) -> Option<(&'static str, &'static str, &str)> {
         .find_map(|&(ns, prefix)| iri.strip_prefix(ns).map(|local| (ns, prefix, local)))
 }
 
-/// Edit distance (insertions, deletions, substitutions), case-insensitive.
-fn distance(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.to_lowercase().chars().collect();
-    let b: Vec<char> = b.to_lowercase().chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let next = (row[j + 1] + 1)
-                .min(row[j] + 1)
-                .min(diagonal + usize::from(ca != cb));
-            diagonal = row[j + 1];
-            row[j + 1] = next;
-        }
-    }
-    row[b.len()]
-}
+use tripletrail_store::names::distance;
 
 /// Of `candidates`, the one nearest to `name`: one that differs in case only, or by two edits
 /// (insertions, deletions, substitutions) at most; the fewest edits win, then the first in
