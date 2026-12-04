@@ -125,7 +125,9 @@ approach; to work on an open issue, say so in a comment on it.
   or page of the web UI) updates the [user guide](docs/guide/README.md) where it shows that
   part, or adds to it, and the reference page in `docs/` that describes it, and adds its
   CHANGELOG entry as a file of its own in [`changelog.d/`](changelog.d/README.md) (not in
-  `CHANGELOG.md`, so that pull requests don't conflict on it). The guide's examples
+  `CHANGELOG.md`, so that pull requests don't conflict on it). A fix for a release branch
+  edits that branch's `CHANGELOG.md`, and until v0.4.0 is tagged a v0.4.0 item's pull request
+  on main edits main's `## 0.4.0` section directly, with no fragment. The guide's examples
   run in CI (`cargo test -p tripletrail-server --test guide`), so a change that alters an answer
   the guide shows fails until the guide follows; see the guide's README for how its blocks are
   tested.

@@ -35,4 +35,6 @@ ordered by issue number. Check the files, and see the next release's entries, wi
 ```
 
 A fix backported to a release branch (`release/0.4.x`) edits that branch's `CHANGELOG.md`
-directly, as before.
+directly, as before. Until v0.4.0 is tagged, a v0.4.0 item's pull request on main also edits
+main's `## 0.4.0` section of `CHANGELOG.md` directly, with no file here: those entries belong
+to 0.4.0, not to the next release from main.
