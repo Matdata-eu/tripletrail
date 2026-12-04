@@ -76,10 +76,10 @@ versions may change the store format and the API; the release notes say how to u
   index is up to date are kept, filtered ones too, also before the collections are made
   again, for callers who read every graph. A small write shows in the tiles a few seconds
   late; one the index cannot follow, once the warm-up ends.
-- After a start, the map's first screens leave the query path early (#870): the warm-up makes
-  the facet indexes of the collections drawn up to zoom 5 before it counts any facet, lowest
-  `tts:minZoom` first, logs when they are ready, and makes the others after the counts in the
-  same order rather than by name.
+- After a start, the warm-up makes the facet indexes of the collections drawn up to zoom 5
+  first, for at most a minute, before it counts facets (#870), and the others after the counts
+  lowest `tts:minZoom` first rather than by name. Tiles of those collections asked in the
+  first minutes of a start take fewer queries.
 
 ### Added
 

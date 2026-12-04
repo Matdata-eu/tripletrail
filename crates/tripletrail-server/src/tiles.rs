@@ -520,7 +520,7 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
 /// The work of [`warm`].
 fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed, HttpError> {
     facet_budget(state, entry);
-    let deadline = std::time::Instant::now() + within;
+    let mut deadline = std::time::Instant::now() + within;
     let limit = crate::limits::Limits::of(state, &entry.name).timeout(None);
     let mut out = Warmed {
         collections: 0,
@@ -581,7 +581,9 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
     }
     // After a start, the indexes of the collections a first screen of the whole network draws
     // (`tts:minZoom` up to FIRST_ZOOM, or none), lowest zoom first, before the counts below
-    // (#870): until each is made, every tile of it takes a query.
+    // (#870): until each is made, every tile of it takes a query. For at most FIRST_LIMIT, as
+    // shapes with no `tts:minZoom` put every collection here, and the time it takes is added
+    // to the deadline, so the counts keep theirs.
     if let Some(version) = version {
         let started = std::time::Instant::now();
         let mut first: Vec<&Collection> = collections
@@ -590,28 +592,34 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
             .filter(|c| !crate::facet_index::has(entry, &View::default(), version, &c.id))
             .collect();
         first.sort_by_key(|c| c.min_zoom.unwrap_or(0));
-        let mut done = true;
         for c in &first {
-            if !make_index(entry, c, version, deadline, limit, &mut out) {
-                done = false;
+            if started.elapsed() >= FIRST_LIMIT
+                || !make_index(entry, c, version, deadline, limit, &mut out)
+            {
                 break;
             }
         }
-        if !first.is_empty() && done {
+        if !first.is_empty() {
             // Those a tile asked for meanwhile were made by its request: count them too.
             let ready = first
                 .iter()
                 .filter(|c| crate::facet_index::has(entry, &View::default(), version, &c.id))
                 .count();
+            let rest = if ready < first.len() {
+                ", the others after the facet counts"
+            } else {
+                ""
+            };
             eprintln!(
                 "{}: map tiles up to zoom {FIRST_ZOOM} drawn from facet indexes: {} of {} \
-                 collections ready in {:.1} s",
+                 collections ready in {:.1} s{rest}",
                 entry.name,
                 ready,
                 first.len(),
                 started.elapsed().as_secs_f64()
             );
         }
+        deadline += started.elapsed();
     }
     // The boxes of the lines that collections draw between two ends, read in the background
     // while the facets are counted and waited for below: a window's first request would
@@ -848,6 +856,10 @@ fn warmed_step(entry: &Entry, step: &str) {
 /// any facet (#870): a first screen of the whole network is then drawn from them, with no
 /// query, minutes before the warm-up ends.
 const FIRST_ZOOM: u32 = 5;
+
+/// The time after which the warm-up starts no more of those first indexes (#870); one it has
+/// started is finished. The rest are made after the counts, with the others.
+const FIRST_LIMIT: Duration = Duration::from_secs(60);
 
 /// The right to warm the map of one dataset again, held while it is warmed: two warm-ups of
 /// the same data at once count everything twice and slow each other and the requests down,
