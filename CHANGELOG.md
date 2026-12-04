@@ -14,6 +14,14 @@ versions may change the store format and the API; the release notes say how to u
   countries (4 cores, warmed, uncached), z5 to z7 tiles took 5 to 10 % less on average, with
   the same bytes.
 
+- REST API pages and GraphQL lists read their records' keys with a few patterns rather than
+  one per key (#883): the keys of one predicate from all of a record's predicates at once, the
+  keys of two predicates once per first predicate, and the other keys each on their own.
+  GraphQL reads only the keys a query selects. On RINF's eight countries (about 195 keys a
+  running track), `running-track?limit=100` went from 1.2 s to 0.14 s, `limit=1000` from
+  10 s to 0.44 s, and `operational-point?f=csv&limit=2000` takes 0.2 s; the GraphQL list of
+  1,000 running tracks with `id label` went from 10 s to 0.06 s. The answers are unchanged.
+  See [the REST API](docs/server.md).
 - An online compaction (`POST /$/compact/{ds}`, and the automatic one) sorts its quads within
   a quarter of the dataset's `maxMemory`, of `--memory-limit`, or of the machine's memory
   without either, and on disk past it (#888). It sorted every quad in memory when no
