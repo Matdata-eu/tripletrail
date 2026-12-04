@@ -5255,6 +5255,13 @@ fn following_next_links_gives_every_feature_once() {
             i / 100
         ));
     }
+    // Members that are blank nodes take a place in the order but are no item (#916 review):
+    // shallow and deep pages count them alike.
+    for i in 0..30 {
+        ttl.push_str(&format!(
+            "[] a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT({i} 70)\"^^geo:wktLiteral ] .\n"
+        ));
+    }
     let engine = Engine::new_tripletrail();
     engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
     let base = start(engine);
@@ -5263,9 +5270,11 @@ fn following_next_links_gives_every_feature_once() {
         let ids = all_items(&items);
         let unique: std::collections::HashSet<&String> = ids.iter().collect();
         assert_eq!((ids.len(), unique.len()), (n, n));
-        // A deep page counts the features from the kept order.
-        let (_, _, page) = get(&format!("{items}&offset=1100"));
-        assert_eq!(page["numberMatched"], n, "{page}");
+        // A shallow page and a deep one, from the kept order, count the members alike.
+        let (_, _, shallow) = get(&format!("{items}&offset=100"));
+        let (_, _, deep) = get(&format!("{items}&offset=1100"));
+        assert_eq!(shallow["numberMatched"], n + 30, "{shallow}");
+        assert_eq!(deep["numberMatched"], n + 30, "{deep}");
         ids
     };
     let before = check(1234);

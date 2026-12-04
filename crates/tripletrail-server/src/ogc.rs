@@ -1006,7 +1006,7 @@ pub(crate) struct OgcCaches {
 /// Extents and the data version they were made for.
 type KeptExtents = (DataVersion, Arc<Extents>);
 /// A collection's features in items order, and the data version they were read at.
-type KeptOrder = (DataVersion, Arc<Vec<NamedNode>>);
+type KeptOrder = (DataVersion, Arc<Vec<Option<NamedNode>>>);
 /// A collection's id and a set of grants' fingerprint.
 type CountKey = (String, Option<u64>);
 
@@ -1366,7 +1366,10 @@ impl OgcCaches {
                 KEPT + k.0.capacity()
                     + order
                         .iter()
-                        .map(|f| size_of::<NamedNode>() + f.as_str().len())
+                        .map(|f| {
+                            size_of::<Option<NamedNode>>()
+                                + f.as_ref().map_or(0, |f| f.as_str().len())
+                        })
                         .sum::<usize>()
             })
             .sum::<usize>();
@@ -2522,7 +2525,12 @@ fn items(
     let (more, order) = match kept {
         Some(all) => (
             all.len() > offset + limit,
-            all.iter().skip(offset).take(limit).cloned().collect(),
+            all.iter()
+                .skip(offset)
+                .take(limit)
+                .flatten()
+                .cloned()
+                .collect(),
         ),
         None => {
             let rows = run(entry, &query, timeout, view)?;
@@ -2722,7 +2730,11 @@ const MAX_ORDERS: usize = 2_000_000;
 
 /// The features of `collection` unfiltered (`pattern`), in the order its items pages give
 /// them: kept for the data version, and read now when `read` (a deep page) and the
-/// collection is not known to have more than [`MAX_ORDER`]. None when not at hand.
+/// collection is not known to have more than [`MAX_ORDER`]. None when not at hand. A member
+/// that is a blank node keeps its place as `None`, as it takes a row of an `OFFSET` page
+/// that leaves it out, so that an offset is the same position on either kind of page and the
+/// order's length is the count of the members. Two deep pages that come together before the
+/// order is kept both read it.
 fn item_order(
     entry: &Entry,
     collection: &Collection,
@@ -2731,7 +2743,7 @@ fn item_order(
     version: Option<DataVersion>,
     timeout: Option<Duration>,
     view: &View,
-) -> Result<Option<Arc<Vec<NamedNode>>>, HttpError> {
+) -> Result<Option<Arc<Vec<Option<NamedNode>>>>, HttpError> {
     let Some(version) = version else {
         return Ok(None);
     };
@@ -2756,9 +2768,10 @@ fn item_order(
     );
     let mut order = Vec::new();
     each_row(entry, &query, timeout, view, |row| {
-        if let Some(Term::NamedNode(f)) = row.first().cloned().flatten() {
-            order.push(f);
-        }
+        order.push(match row.first().cloned().flatten() {
+            Some(Term::NamedNode(f)) => Some(f),
+            _ => None,
+        });
     })?;
     if order.len() > MAX_ORDER {
         return Ok(None);
