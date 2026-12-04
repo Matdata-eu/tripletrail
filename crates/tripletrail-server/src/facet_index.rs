@@ -32,12 +32,19 @@ const SCHEMA: [&str; 8] = [
     "http://www.w3.org/2002/07/owl#sameAs",
 ];
 
+/// The key of the column of the named graphs each feature has a triple in, as its subject
+/// (#868): a `graph=` filter tests it as a facet. No facet has it (a key has no NUL).
+pub(crate) const GRAPHS: &str = "\0graph";
+/// The pattern that binds `?v` to the named graphs of `?f`, as `graph=` reads them.
+const GRAPHS_BIND: &str = " GRAPH ?v { ?f ?graphP ?graphO }";
+
 /// A collection's facet values by feature.
 pub(crate) struct Index {
     /// The features of the class, by IRI, and their IRIs by position.
     features: HashMap<Arc<str>, u32>,
     pub(crate) names: Vec<Arc<str>>,
-    /// The facets whose values were all read, by key.
+    /// The facets whose values were all read, by key, and [`GRAPHS`] when the named graphs of
+    /// the features were read (an index of every graph only).
     columns: HashMap<String, Column>,
     /// The box (CRS84) around each feature's geometries, by position, when all of them are in
     /// CRS84 (or EPSG:4326) and were read.
@@ -65,6 +72,10 @@ pub(crate) struct Index {
     /// Whether `boxes` is None because their query ran out of time, not because a geometry
     /// is outside CRS84: the index is then worth making again with more time (#643).
     boxes_cut: bool,
+    /// The [`signature`] of the collection it was made from: an index of the data before a
+    /// write draws the tiles of a collection made again after it only when that one reads the
+    /// same (#870).
+    signature: String,
 }
 
 /// The features whose boxes meet each cell of [`CELL`] degrees, by position, and those
@@ -94,6 +105,28 @@ fn meet(r: &Rect<f64>, w: &Rect<f64>) -> bool {
         && w.min().x <= r.max().x
         && r.min().y <= w.max().y
         && w.min().y <= r.max().y
+}
+
+/// An area (CRS84) that features are tested against, with the boxes of its parts.
+pub(crate) struct Window {
+    area: Arc<Geom>,
+    rects: Vec<Rect<f64>>,
+}
+
+impl Window {
+    /// The window of `wkt` (CRS84 WKT), None when it does not parse.
+    pub(crate) fn of(wkt: &str) -> Option<Self> {
+        let area = parse_wkt_literal_uncached(
+            &Literal::new_typed_literal(wkt, NamedNode::new_unchecked(WKT)).into(),
+        )?;
+        let rects: Vec<Rect<f64>> = match &area.geometry {
+            geo::Geometry::MultiPolygon(m) => {
+                m.0.iter().filter_map(|p| p.bounding_rect()).collect()
+            }
+            g => g.bounding_rect().into_iter().collect(),
+        };
+        Some(Self { area, rects })
+    }
 }
 
 /// One facet's values: those of feature `i` are `values[ids[offsets[i]..offsets[i + 1]]]`,
@@ -128,6 +161,12 @@ pub(crate) struct Span {
 }
 
 impl Index {
+    /// Whether it was made from a collection that reads what `collection` reads (see
+    /// [`signature`]).
+    pub(crate) fn made_from(&self, collection: &Collection) -> bool {
+        self.signature == signature(collection)
+    }
+
     /// The positions of `iris` (the features a filter keeps, each `<iri>` or bare), leaving out
     /// those the index does not have (none, when it was made for the same data).
     pub(crate) fn positions<'a>(&self, iris: impl IntoIterator<Item = &'a str>) -> Vec<u32> {
@@ -231,20 +270,28 @@ impl Index {
     /// geometry in another space.
     pub(crate) fn in_window(&self, window: &str) -> Option<Vec<u32>> {
         let boxes = self.boxes.as_ref()?;
-        let area = parse_wkt_literal_uncached(
-            &Literal::new_typed_literal(window, NamedNode::new_unchecked(WKT)).into(),
-        )?;
-        let rects: Vec<Rect<f64>> = match &area.geometry {
-            geo::Geometry::MultiPolygon(m) => {
-                m.0.iter().filter_map(|p| p.bounding_rect()).collect()
+        let window = Window::of(window)?;
+        let mut kept = Vec::new();
+        for i in 0..boxes.len() as u32 {
+            if self.meets(i, &window)? {
+                kept.push(i);
             }
-            g => g.bounding_rect().into_iter().collect(),
-        };
-        let meets = |r: &Rect<f64>, w: &Rect<f64>| {
-            r.min().x <= w.max().x
-                && w.min().x <= r.max().x
-                && r.min().y <= w.max().y
-                && w.min().y <= r.max().y
+        }
+        Some(kept)
+    }
+
+    /// Whether the feature at `position` has a geometry that meets `window`, as
+    /// [`Index::in_window`] keeps it (#868); None without boxes, or when the test cannot be
+    /// made.
+    pub(crate) fn meets(&self, position: u32, window: &Window) -> Option<bool> {
+        let Some(r) = self
+            .boxes
+            .as_ref()?
+            .get(position as usize)
+            .copied()
+            .flatten()
+        else {
+            return Some(false);
         };
         let inside = |r: &Rect<f64>, w: &Rect<f64>| {
             w.min().x <= r.min().x
@@ -252,33 +299,26 @@ impl Index {
                 && w.min().y <= r.min().y
                 && r.max().y <= w.max().y
         };
+        if window.rects.iter().any(|w| inside(&r, w)) {
+            return Some(true);
+        }
+        if !window.rects.iter().any(|w| meet(&r, w)) {
+            return Some(false);
+        }
+        // On the edge: never a feature of one point, whose box is the point.
+        let Some(shapes) = self.shapes.get(&position) else {
+            return Some(false);
+        };
         let test = tripletrail::geo::geom_predicate(SF_INTERSECTS)?;
-        let mut kept = Vec::new();
-        for (i, r) in boxes.iter().enumerate() {
-            let Some(r) = r else {
-                continue;
-            };
-            if rects.iter().any(|w| inside(r, w)) {
-                kept.push(i as u32);
-            } else if rects.iter().any(|w| meets(r, w)) {
-                // On the edge: never a feature of one point, whose box is the point.
-                let Some(shapes) = self.shapes.get(&(i as u32)) else {
-                    continue;
-                };
-                let mut met = false;
-                for g in shapes {
-                    match test(g, &area, &[]) {
-                        Some(v) if v > 0.5 => met = true,
-                        Some(_) => {}
-                        None => return None,
-                    }
-                }
-                if met {
-                    kept.push(i as u32);
-                }
+        let mut met = false;
+        for g in shapes {
+            match test(g, &window.area, &[]) {
+                Some(v) if v > 0.5 => met = true,
+                Some(_) => {}
+                None => return None,
             }
         }
-        Some(kept)
+        Some(met)
     }
 
     /// The grid of the boxes (#557), made on the first call: empty without boxes.
@@ -550,11 +590,19 @@ impl Index {
             })
             .sum();
         use geo::CoordsIter;
+        // A geometry that several features share (#863) is held, and counted, once; each
+        // feature holds a pointer to it.
+        let mut seen: HashSet<*const Geom> = HashSet::new();
         let shapes: usize = self
             .shapes
             .values()
-            .flatten()
-            .map(|g| 64 + 16 * g.geometry.coords_count())
+            .map(|v| {
+                32 + v.capacity() * size_of::<Arc<Geom>>()
+                    + v.iter()
+                        .filter(|g| seen.insert(Arc::as_ptr(g)))
+                        .map(|g| 64 + 16 * g.geometry.coords_count())
+                        .sum::<usize>()
+            })
             .sum();
         // A drawn geometry other than a point is one of `shapes`, counted there.
         let drawn: usize = self.drawn.capacity() * size_of::<Option<Arc<Geom>>>()
@@ -688,14 +736,22 @@ pub(crate) fn make(
         let Some(t) = timeout() else {
             break;
         };
-        match read(entry, &members, "", facet, t, view, &mut features) {
+        match read(
+            entry,
+            &members,
+            "",
+            &facet.bind("?f", "?v"),
+            t,
+            view,
+            &mut features,
+        ) {
             Ok(read) => pairs_of.push((facet.key.clone(), read)),
             Err(e) if features.over => return Err(did_not_fit(entry, view, collection, e)),
             Err(e) if e.1 == crate::TIMED_OUT || facet.select.is_some() => continue,
             Err(e) => return Err(e),
         }
     }
-    let read = match timeout() {
+    let boxes_read = match timeout() {
         Some(t) => read_boxes(
             entry,
             &members,
@@ -714,9 +770,22 @@ pub(crate) fn make(
         })?,
         None => None,
     };
-    let boxes_cut = read.is_none();
+    let boxes_cut = boxes_read.is_none();
+    // The named graphs of each feature, which a tile with `graph=` tests (#868), after the
+    // boxes the tiles need first: for a caller who reads every graph only, as a caller who
+    // reads some keeps the query.
+    if view.fingerprint().is_none()
+        && let Some(t) = timeout()
+    {
+        match read(entry, &members, "", GRAPHS_BIND, t, view, &mut features) {
+            Ok(read) => pairs_of.push((GRAPHS.to_owned(), read)),
+            Err(e) if features.over => return Err(did_not_fit(entry, view, collection, e)),
+            Err(e) if e.1 == crate::TIMED_OUT => {}
+            Err(e) => return Err(e),
+        }
+    }
     let (boxes, shapes, drawn, ties) =
-        read.unwrap_or_else(|| (None, HashMap::new(), Vec::new(), HashMap::new()));
+        boxes_read.unwrap_or_else(|| (None, HashMap::new(), Vec::new(), HashMap::new()));
     let n = features.names.len();
     let columns = pairs_of
         .into_iter()
@@ -735,6 +804,7 @@ pub(crate) fn make(
         ties,
         grid: Default::default(),
         boxes_cut,
+        signature: signature(collection),
     })
 }
 
@@ -843,14 +913,16 @@ pub(crate) fn update(
             }
         }
     };
-    let (mut partial, mut whole): (Vec<&Facet>, Vec<&Facet>) = (Vec::new(), Vec::new());
+    // Those read again for the changed features by key, with the pattern that binds `?v`.
+    let mut partial: Vec<(String, String)> = Vec::new();
+    let mut whole: Vec<&Facet> = Vec::new();
     for facet in collection.facets.iter().filter(|f| !f.text) {
         if !before.columns.contains_key(&facet.key) {
             continue;
         }
         let pattern = facet.bind("?f", "?v");
         if untouched(&pattern) {
-            partial.push(facet);
+            partial.push((facet.key.clone(), pattern));
             continue;
         }
         let Some(reaches) = crate::facet_reach::reaches(&pattern, "?f") else {
@@ -858,7 +930,12 @@ pub(crate) fn update(
             continue;
         };
         follow(reaches);
-        partial.push(facet);
+        partial.push((facet.key.clone(), pattern));
+    }
+    // The named graphs of a feature change only with a quad of its own, whose subject it is
+    // (#868): among the touched.
+    if before.columns.contains_key(GRAPHS) {
+        partial.push((GRAPHS.to_owned(), GRAPHS_BIND.to_owned()));
     }
     let mut prefixes: Vec<String> = Vec::new();
     // The geometry's ways as the shapes give them, not narrowed to the instances that the
@@ -981,11 +1058,11 @@ pub(crate) fn update(
     let mut boxes_usable = true;
     for chunk in affected.chunks(NAMED_CHUNK) {
         let only = format!("VALUES ?f {{ {} }} ", names(chunk));
-        for (facet, into) in partial.iter().zip(read_of.iter_mut()) {
+        for ((_, bind), into) in partial.iter().zip(read_of.iter_mut()) {
             let Some(t) = timeout() else {
                 return Ok(None);
             };
-            match read(entry, &members, &only, facet, t, view, &mut features) {
+            match read(entry, &members, &only, bind, t, view, &mut features) {
                 Ok((pairs, values, numeric)) => {
                     // Numbered in this chunk's own values: renumbered into the facet's.
                     let base = into.1.len() as u32;
@@ -1030,7 +1107,15 @@ pub(crate) fn update(
         let Some(t) = timeout() else {
             return Ok(None);
         };
-        match read(entry, &members, "", facet, t, view, &mut features) {
+        match read(
+            entry,
+            &members,
+            "",
+            &facet.bind("?f", "?v"),
+            t,
+            view,
+            &mut features,
+        ) {
             Ok(read) => whole_read.push((facet.key.clone(), read)),
             Err(e) if features.over => return Err(e),
             Err(e) if e.1 == crate::TIMED_OUT || facet.select.is_some() => continue,
@@ -1054,8 +1139,8 @@ pub(crate) fn update(
         .filter_map(|iri| features.ids.get(iri.as_str()).copied())
         .collect();
     let mut columns: HashMap<String, Column> = HashMap::new();
-    for (facet, (new_pairs, new_values, _)) in partial.iter().zip(read_of) {
-        let old = &before.columns[&facet.key];
+    for ((key, _), (new_pairs, new_values, _)) in partial.iter().zip(read_of) {
+        let old = &before.columns[key];
         // The values kept, then the new ones, each once; those no feature has now left out.
         let mut values: Vec<Option<Term>> = Vec::new();
         let mut id_of: HashMap<Option<Term>, u32> = HashMap::new();
@@ -1085,7 +1170,7 @@ pub(crate) fn update(
             Some(Term::Literal(l)) => is_numeric(l.datatype().as_str()),
             _ => true,
         });
-        columns.insert(facet.key.clone(), Column::of(pairs, values, numeric, n));
+        columns.insert(key.clone(), Column::of(pairs, values, numeric, n));
     }
     for (key, (pairs, values, numeric)) in whole_read {
         columns.insert(key, Column::of(pairs, values, numeric, n));
@@ -1145,6 +1230,7 @@ pub(crate) fn update(
             ties,
             grid: Default::default(),
             boxes_cut: before.boxes_cut,
+            signature: signature(collection),
         },
         changed,
     )))
@@ -1352,8 +1438,8 @@ fn too_large(collection: &str, limit: usize) -> HttpError {
         503,
         format!(
             "The facet index of {collection} needs more than the {} the map's facet indexes \
-             have left (a quarter of the dataset's maxMemory or of --memory-limit): its facets \
-             and tiles are read with queries",
+             have left (a quarter of the dataset's maxMemory, of --memory-limit or, with neither, \
+             of the machine's memory): its facets and tiles are read with queries",
             if limit >= 10_000_000 {
                 format!("{} MB", limit / 1_000_000)
             } else {
@@ -1379,8 +1465,12 @@ type Boxes = (
 /// rank, and each geometry with how detailed its WKT is and the WKT (for ties).
 type Best = (
     crate::geometry_ways::Rank,
-    Vec<((usize, usize), Term, Arc<Geom>)>,
+    Vec<((usize, usize), Arc<Term>, Arc<Geom>)>,
 );
+
+/// A distinct WKT literal of a build, read once however many features share it (#863): the
+/// literal itself, shared with [`Best`], its detail as the tiles weigh it, and its geometry.
+type Seen = ((usize, usize), Arc<Geom>);
 
 /// [`Boxes`] of the features of `members`, or None when their query ran out of `timeout`.
 fn read_boxes(
@@ -1401,28 +1491,35 @@ fn read_boxes(
     let mut boxes: Vec<Option<Rect<f64>>> = Vec::new();
     let mut best: HashMap<u32, Best> = HashMap::new();
     let mut shapes: HashMap<u32, Vec<Arc<Geom>>> = HashMap::new();
-    let mut parsed: HashMap<Term, Arc<Geom>> = HashMap::new();
+    // Keyed by the literal, which `best` shares: features that borrow one geometry (a line's
+    // references located through the line) hold it once, not once each (#863).
+    let mut parsed: HashMap<Arc<Term>, Seen> = HashMap::new();
     let mut usable = true;
     let read = crate::ogc::try_each_row(entry, &query, Some(timeout), view, |row| {
         let (Some(Some(Term::NamedNode(f))), Some(Some(w))) = (row.first(), row.get(1)) else {
             return Ok(());
         };
         let i = features.position(f.as_str()) as usize;
-        // A row's box, its entries in `best` and `shapes`, and the WKT `best` keeps.
-        let mut bytes = 64 + term_bytes(Some(w));
-        let g = match parsed.get(w) {
-            Some(g) => Arc::clone(g),
+        // A row's box and its entries in `best` and `shapes`.
+        let mut bytes = 64;
+        let (w, detail, g) = match parsed.get_key_value(w) {
+            Some((w, (detail, g))) => (Arc::clone(w), *detail, Arc::clone(g)),
             None => {
                 let Some(g) = parse_wkt_literal_uncached(w) else {
                     return Ok(());
                 };
-                parsed.insert(w.clone(), Arc::clone(&g));
-                // The geometry, and its WKT as the key of `parsed`.
+                let detail = match w {
+                    Term::Literal(l) => crate::tiles::detail(l.value()),
+                    _ => (0, 0),
+                };
+                // The geometry, and its WKT, kept once.
                 {
                     use geo::CoordsIter;
                     bytes += 64 + 16 * g.geometry.coords_count() + term_bytes(Some(w));
                 }
-                g
+                let w = Arc::new(w.clone());
+                parsed.insert(Arc::clone(&w), (detail, Arc::clone(&g)));
+                (w, detail, g)
             }
         };
         features.take(bytes)?;
@@ -1437,19 +1534,15 @@ fn read_boxes(
             Some(Some(Term::Literal(r))) => r.value().parse().unwrap_or(0),
             _ => 0,
         };
-        let detail = match w {
-            Term::Literal(l) => crate::tiles::detail(l.value()),
-            _ => (0, 0),
-        };
         match best.get_mut(&(i as u32)) {
             Some((old_rank, all)) if *old_rank == rank => {
                 if !all.iter().any(|(_, _, h)| Arc::ptr_eq(h, &g)) {
-                    all.push((detail, w.clone(), Arc::clone(&g)));
+                    all.push((detail, w, Arc::clone(&g)));
                 }
             }
             Some((old_rank, _)) if *old_rank < rank => {}
             _ => {
-                best.insert(i as u32, (rank, vec![(detail, w.clone(), Arc::clone(&g))]));
+                best.insert(i as u32, (rank, vec![(detail, w, Arc::clone(&g))]));
             }
         }
         // Every geometry of a feature; that of a feature of one point is dropped below.
@@ -1540,19 +1633,18 @@ fn literal_text(t: &Term) -> &str {
 /// One facet's (feature, value) pairs, its values, and whether its literals are all numbers.
 type Read = (Vec<(u32, u32)>, Vec<Option<Term>>, bool);
 
+/// Reads the (feature, value) pairs of the pattern `bind`, which binds `?v` for `?f`: a
+/// facet's, or [`GRAPHS_BIND`].
 fn read(
     entry: &Entry,
     members: &str,
     only: &str,
-    facet: &Facet,
+    bind: &str,
     timeout: Duration,
     view: &View,
     features: &mut Features,
 ) -> Result<Read, HttpError> {
-    let query = format!(
-        "SELECT DISTINCT ?f ?v WHERE {{ {only}{members}{} }}",
-        facet.bind("?f", "?v")
-    );
+    let query = format!("SELECT DISTINCT ?f ?v WHERE {{ {only}{members}{bind} }}");
     let mut pairs = Vec::new();
     let mut values: Vec<Option<Term>> = Vec::new();
     let mut ids: HashMap<Option<Term>, u32> = HashMap::new();
@@ -1817,16 +1909,92 @@ impl FacetIndexes {
 }
 
 /// The budget of the facet indexes of a dataset with the memory quota `max_memory` (#809,
-/// #796): a quarter of it or of the server's `--memory-limit`, the lower, `None` with neither.
+/// #796): a quarter of it or of the server's `--memory-limit`, the lower. With neither, a
+/// quarter of the machine's memory or of the process's cgroup limit, the lower (#863), so that
+/// one collection's index never takes the server down; `None` only where neither is known.
 /// The tile builds take another quarter of the quota ([`crate::tiles::Budget`]).
 pub(crate) fn budget(max_memory: Option<u64>) -> Option<usize> {
     let quota = max_memory.map(|q| usize::try_from(q).unwrap_or(usize::MAX));
     let process = tripletrail::store::Store::memory_limit();
     match (quota, process) {
         (Some(a), Some(b)) => Some(a.min(b)),
+        (None, None) => machine_memory(),
         (a, b) => a.or(b),
     }
     .map(|b| (b / 4).max(1))
+}
+
+/// The memory this process may use without a limit set: the machine's, or its cgroup's
+/// limit when that is lower (a container's), `None` where neither can be read.
+fn machine_memory() -> Option<usize> {
+    static MEMORY: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *MEMORY.get_or_init(|| {
+        let physical = physical_memory();
+        let cgroup = cgroup_memory_limit();
+        match (physical, cgroup) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    })
+}
+
+/// The machine's memory in bytes, where it can be asked.
+fn physical_memory() -> Option<usize> {
+    #[cfg(unix)]
+    {
+        // SAFETY: plain queries of system constants.
+        let (pages, size) = unsafe {
+            (
+                libc::sysconf(libc::_SC_PHYS_PAGES),
+                libc::sysconf(libc::_SC_PAGESIZE),
+            )
+        };
+        if pages > 0 && size > 0 {
+            return usize::try_from(pages)
+                .ok()?
+                .checked_mul(usize::try_from(size).ok()?);
+        }
+    }
+    None
+}
+
+/// The memory limit of the process's cgroup (v2 `memory.max`, else v1
+/// `memory.limit_in_bytes`), `None` without one.
+fn cgroup_memory_limit() -> Option<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        // v2: the process's own group, from /proc/self/cgroup ("0::/path").
+        let own = std::fs::read_to_string("/proc/self/cgroup")
+            .ok()
+            .and_then(|c| {
+                c.lines()
+                    .find_map(|l| l.strip_prefix("0::").map(str::to_owned))
+            });
+        let mut v2 = Vec::new();
+        if let Some(path) = own {
+            v2.push(format!(
+                "/sys/fs/cgroup{}/memory.max",
+                path.trim_end_matches('/')
+            ));
+        }
+        v2.push("/sys/fs/cgroup/memory.max".to_owned());
+        for file in v2
+            .iter()
+            .map(String::as_str)
+            .chain(["/sys/fs/cgroup/memory/memory.limit_in_bytes"])
+        {
+            if let Ok(text) = std::fs::read_to_string(file) {
+                // "max", or v1's "no limit" (a huge number), mean none.
+                return text
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|&b| b < 1 << 60)
+                    .and_then(|b| usize::try_from(b).ok());
+            }
+        }
+    }
+    None
 }
 
 /// Sets the budget of `entry`'s facet indexes ([`budget`]). When it shrinks below what they
@@ -2025,6 +2193,20 @@ pub(crate) fn keep(
 mod tests {
     use super::predicates_of;
 
+    /// Without a quota or `--memory-limit`, the facet indexes get a quarter of the machine's
+    /// memory (or of the cgroup's limit), not no limit (#863).
+    #[test]
+    fn without_limits_the_budget_is_a_quarter_of_the_machine() {
+        if tripletrail::store::Store::memory_limit().is_some() {
+            return;
+        }
+        let machine = super::machine_memory().expect("the machine's memory, on Linux");
+        assert!(machine > 1 << 20, "{machine}");
+        assert_eq!(super::budget(None), Some(machine / 4));
+        // A quota still wins.
+        assert_eq!(super::budget(Some(4_000_000)), Some(1_000_000));
+    }
+
     /// Facet indexes of at most [`super::LIMITED_VIEWS`] limited views are kept per dataset
     /// (#583), the one used least recently going first; the default view's is not counted.
     #[test]
@@ -2047,6 +2229,7 @@ mod tests {
             ties: Default::default(),
             boxes_cut: false,
             grid: Default::default(),
+            signature: String::new(),
         };
         let view = |i: usize| View {
             graphs: Some(tripletrail::ReadableGraphs {

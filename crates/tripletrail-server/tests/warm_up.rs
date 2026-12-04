@@ -774,6 +774,28 @@ fn after_a_write_the_facet_index_is_brought_up_to_date_as_a_new_one_would_be_mad
         "facets?collection=Station&bbox=-10,-10,10,10",
         "facets?collection=Station&bbox=0,0,3,3&graph=http%3A%2F%2Fexample.com%2Fg2",
     ];
+    // Tiles with `graph=` and `bbox=`, drawn from the index brought up to date (#868), and
+    // read with their queries on a server that was not warmed.
+    let g = |g: &str| format!("graph=http%3A%2F%2Fexample.com%2F{g}");
+    let tiles = [
+        format!("all/6/32/31.mvt?{}", g("g1")),
+        format!("all/6/32/31.mvt?{}&{}&color=status", g("g2"), g("g3")),
+        format!("all/6/32/31.mvt?{}&bbox=0.2,0.2,2.8,2.8", g("g1")),
+        "all/6/32/31.mvt?bbox=1.6,1.6,4.9,4.9&prop=status".to_owned(),
+        format!("all/6/32/31.mvt?{}", g("none")),
+    ];
+    let tile = |base: &str, path: &str| -> Vec<u8> {
+        let r = ureq::get(&format!("{base}/kg/tiles/{path}"))
+            .call()
+            .unwrap();
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
+        body
+    };
+    assert!(
+        tile(&base, &tiles[0]).len() > 100,
+        "the tile draws stations"
+    );
     let get = |base: &str, path: &str| -> serde_json::Value {
         serde_json::from_str(
             &ureq::get(&format!("{base}/kg/tiles/{path}"))
@@ -805,6 +827,9 @@ fn after_a_write_the_facet_index_is_brought_up_to_date_as_a_new_one_would_be_mad
             let now = get(&base, path);
             assert!(now["stale"].is_null(), "{what}: {now}");
             assert_eq!(now, get(&cold, path), "{what}: {path}");
+        }
+        for path in &tiles {
+            assert_eq!(tile(&base, path), tile(&cold, path), "{what}: {path}");
         }
     };
     // One graph replaced: a station's status changed, one gone, one new, one moved by its

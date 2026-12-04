@@ -102,9 +102,12 @@ What it keeps in memory to draw each layer's tiles (its facet index) is the exce
 time for is made right after, in the background, one layer at a time, and the log line names
 those layers (`out of time for the facet index of tunnel, which is made in the background`).
 Until a layer's is made, its tiles are read with a query each, which can take seconds on a
-large dataset. These indexes hold each feature of a layer, with its geometry, so on a large
-dataset they take memory: with `--memory-limit` or a dataset's `maxMemory`, they hold at most
-a quarter of it, and a layer whose index would not fit is read with queries (the log says
+large dataset, so the layers shown when zoomed out (a `tts:minZoom` of 5 or less, or none) get
+theirs first, for at most a minute, before any facet is counted, and the log says when
+(`ds: map tiles up to zoom 5 drawn from facet indexes`). These indexes hold each feature of a layer, with its geometry, so on a large
+dataset they take memory: they hold at most a quarter of `--memory-limit` or of a dataset's
+`maxMemory`, or with neither a quarter of the machine's memory, and a layer whose index would
+not fit is read with queries (the log says
 `The facet index of building needs more than … MB`). Before the map it sorts the
 dataset's IRIs and strings once, for queries with `MIN`, `MAX` or `ORDER BY` on them (the
 log line `ds: string ranks of N terms`). A load, an update or new shapes make the counts
@@ -113,7 +116,9 @@ minute after one, and logs `ds: after a change, map ready: …`; a load of many 
 made again once, after its last batch. The map tiles away from what a write changed are kept
 for the new data as soon as the server knows what changed, at the start of that work, so
 panning elsewhere stays quick; the log line says how many (`keeping N map tiles away from
-what the writes changed`). A visitor who comes before that gets the counts from
+what the writes changed`). Until then a tile is drawn from what the server kept of the data
+before the write, so a small write shows in the tiles a few seconds late (a large one or a
+schema change, once the map is made again) while the map stays quick. A visitor who comes before that gets the counts from
 before the write at once, marked `"stale": true`, the unfiltered ones and those of a box
 alike, and the server starts making the map again right away; the panel then shows the new
 counts on its next request. Under other filters, the features they keep are found on the new
@@ -791,7 +796,10 @@ They combine with each other and with facet filters, and a tile asked with them
 (`/ds/tiles/all/8/131/86.mvt?q=brussels`) draws only those features. A tile with `q` alone,
 or with facet filters too, runs one search for the words and draws the features it finds
 from the collection's facet index, as a tile without a filter is drawn: a zoomed-out tile
-then reads the matches, not every feature of the collection.
+then reads the matches, not every feature of the collection. A tile with `graph` or `bbox`
+(with or without `q` and facet filters) runs no query at all once the map is warmed: the
+facet index also holds the named graphs of each feature and tests the box itself. A tile
+with `area` or `datetime` is still read with a query.
 
 A map request (a tile, facets, `/tiles/features`) or an OGC API request reads a whole
 collection when no facet index answers it, for example while the warm-up still makes the
@@ -1123,7 +1131,9 @@ https://example.org/rail#BXN,https://example.org/rail#Station,,Brussels-North,BX
 ```
 
 `q` searches the labels, `?code=LV` filters on a property, `bbox` on the geometry, and
-`limit` and `offset` page through the records.
+`limit` and `offset` page through the records. A page holds at most 200,000 values: one with
+more answers `413` with a `limit` that fits, and it says so quickly, after counting the
+values of the first records, rather than after reading the whole page.
 
 To try the API in a browser, open its docs page,
 [http://localhost:7878/$/ui/api/ds](http://localhost:7878/$/ui/api/ds). It shows every list

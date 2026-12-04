@@ -9,6 +9,33 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- The REST API refuses a page with more than 200,000 values early (#884): it counts the
+  values of the first 100 records, then 1,000 at a time, and answers `413` once the count
+  passes the cap or the first records show the page would hold more than 1.5 times it, with a
+  `limit` that fits. `running-track?limit=10000` on RINF's eight countries is refused in 0.9 s
+  instead of 54 s. See [the REST API](docs/server.md).
+
+- The map's "select by location" (`area=layer:{id}`) is joined in the server (#877): both
+  layers' geometries are read, each way of their shapes on its own, the other layer's boxes
+  (widened by `dist`) go into a grid, and the exact test runs on the pairs whose boxes meet.
+  One spatial join in SPARQL tested every pair when the geometry paths have alternatives, as a
+  shape pack's do, and did not finish on RINF. The facets of RINF's operational points within
+  500 m of a tunnel (8 countries): 0.86 s after a start and 0.23 s again, the same 1,872
+  features. The matching features are kept for the store's version. The join ends at the
+  request's timeout with `503`, and a side holds at most 256 MB of terms (or half of the
+  request's query memory); past that the SPARQL join runs. See [vector
+  tiles](docs/server.md#vector-tiles).
+
+- A map coloured by a facet (`color=`) and `bins=`, without a filter, are counted in the collection's facet index once the map is warmed (#880). Only the facets they give classes to are counted again, and the rest comes from the counts kept for the data, so no query runs. Their queries over a large collection ran out of query memory and answered `503`. On RINF's eight countries (289,389 running tracks, 4 cores): `running-track?color=maximumPermittedSpeed` answers in 10 ms (p95 37 ms) instead of `503` after 6.6 s; `?bins=6` in 94 ms (p95 115 ms) instead of `503` after 7.2 s; `section-of-line?color=lengthOfSectionOfLine` in 4 ms instead of 10.6 s; `operational-point?color=opType` in 1 ms instead of 268 ms. Answers are unchanged. With a filter, the features it keeps are found with their query, as before. See [vector tiles](docs/server.md#vector-tiles).
+- Map tiles with `graph=` or `bbox=` (alone, together, or beside `q` and facet filters) are
+  drawn from the warmed facet index with no query (#868): the index also holds the named graphs
+  each feature has triples in, kept up to date after writes, and tests a box on the features'
+  boxes and geometries. On RINF's eight countries (4 cores, first request), tiles with one
+  `graph` took 2.0 / 12.6 ms (p50 / p95) at z6 and 2.2 / 4.0 ms at z12, instead of 61 / 931 ms
+  and 21 / 115 ms, with the same bytes; the warm-up took as long as before (242 s). `area`,
+  `datetime` and callers limited to some graphs keep the query. See
+  [vector tiles](docs/server.md).
+
 - SHACL validation on the tripletrail store reads the data by term ids (#711): focus nodes,
   paths, `sh:class`, `sh:hasValue`, `sh:in`, `sh:nodeKind`, counts, `sh:equals`,
   `sh:disjoint`, `sh:closed`, the shape-based constraints and `sh:datatype` of IRIs, strings
@@ -61,6 +88,16 @@ versions may change the store format and the API; the release notes say how to u
   over one triple pattern, the shape of an export read page by page, is answered from the ids,
   and answers on ids are written in parallel batches. 500,000 rows of `?s ?p ?o` take 2.3 times
   less time in TSV, 2.8 in CSV and 1.9 in SPARQL JSON, with the same bytes.
+- Map tiles stay quick right after a write (#870, part 1): until the warm-up has brought a
+  collection's facet index up to date, its tiles are drawn from the index of the data before
+  the write instead of with a query per layer (not kept, no `ETag`), and tiles drawn once the
+  index is up to date are kept, filtered ones too, also before the collections are made
+  again, for callers who read every graph. A small write shows in the tiles a few seconds
+  late; one the index cannot follow, once the warm-up ends.
+- After a start, the warm-up makes the facet indexes of the collections drawn up to zoom 5
+  first, for at most a minute, before it counts facets (#870), and the others after the counts
+  lowest `tts:minZoom` first rather than by name. Tiles of those collections asked in the
+  first minutes of a start take fewer queries.
 
 ### Added
 
@@ -126,6 +163,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Fixed
 
+- An idle server no longer runs out of memory while it warms up the map when many features share one large geometry, such as references located through the line they are on (#863). The facet index's build kept a copy of the geometry's WKT for each feature, and its size counted the geometry once per feature. It now keeps and counts each distinct geometry once. On the bench `large` dataset (10.5M triples, 368k line references on 176 lines) with default settings, the warm-up builds all 9 collections in 90 s and peaks at 1.8 GB, where it was killed past 13 GB. Without a dataset `maxMemory` or `--memory-limit`, the facet indexes now hold at most a quarter of the machine's memory or of the process's cgroup limit, the lower, so one collection can no longer take the server down: a larger one is read with queries, with the usual `needs more than` log line. See [vector tiles](docs/server.md#vector-tiles).
 - A follower that cannot read from its leader no longer logs the same error every second (#842). In a failover cluster it retries every second, so an outage of the leader flooded the log. Now a failure is logged when its error differs from the last one logged, or 30 s after that one, with the number of failures left out in between (`(29 more failures since the last one logged)`), and `reading again after N failures` is logged once when the follower reads again. The status (`/$/replication/{name}`) still shows every failure's error.
 - A replica of a `--failover` cluster (or any replica given several URLs in `--follow`) waits at most 1 s between tries to reach a leader, rather than up to 30 s (#782). After a kill -9 of the leader, a replica that had backed off to 8 s held the new leader's first writes up for as long, since a write waits for a replica to hold it.
 - A dataset's dialog in the web UI no longer logs a failed request (409 for `GET /$/limits`) on a server without `--limits` (#805). `GET /$/limits/{name}` now says whether there is a limits file to write to (`editable`), and the dialog reads that instead. See [the limits API](docs/server.md).
