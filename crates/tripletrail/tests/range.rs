@@ -75,6 +75,12 @@ fn range_filters_give_the_same_rows() {
         "SELECT ?lr ?km WHERE { ?lr ex:km ?km . FILTER(?km >= 199 && ?km <= \"INF\"^^xsd:double && isLiteral(?km)) }",
         "SELECT (COUNT(*) AS ?n) WHERE { ?lr ex:km ?km . FILTER(?km >= 10 && ?km <= 11) }",
         "SELECT ?lr WHERE { ?lr ex:km ?km . OPTIONAL { ?lr ex:line ?l } FILTER(?km >= 10 && ?km <= 11) }",
+        // Bounds computed from constants (#965), and a division by zero that no value passes.
+        "SELECT ?s ?km WHERE { ?lr ex:km ?km FILTER(?km >= 100 && ?km <= 100+2.5) ?s ex:ref ?lr ; a ex:Signal }",
+        "SELECT ?lr WHERE { ?lr ex:km ?km . FILTER(?km > -(-50) * 2 - 0.5 && ?km < 303 / 3 && ?km != +100.5) }",
+        "SELECT ?lr WHERE { ?lr ex:km ?km . FILTER(?km >= \"1e2\"^^xsd:double + 1 && ?km <= 102) }",
+        "SELECT ?lr WHERE { ?lr ex:km ?km . FILTER(?km >= 100 && ?km <= 102 / 0) }",
+        "SELECT ?lr WHERE { ?lr ex:km ?km . FILTER(?km >= 100 && ?km <= 1.0e0 / 0) }",
     ];
     for q in queries {
         let q = format!("{P}{q}");
@@ -110,6 +116,14 @@ fn explain_says_what_was_decided() {
         .explain(&format!("{P}SELECT ?s WHERE {{ ?s ex:ref ?lr . ?lr ex:km ?km . FILTER(?km >= 0 && ?km <= 150) }}"))
         .unwrap();
     assert!(wide.contains(": filter"), "{wide}");
+    // A bound computed from constants, as a client builds one from a parameter (#965).
+    let sum = engine
+        .explain(&format!("{P}SELECT ?s WHERE {{ ?lr ex:km ?km FILTER(?km >= 100 && ?km <= 100+0.5) ?s ex:ref ?lr }}"))
+        .unwrap();
+    assert!(
+        sum.contains("range ?km in [100, 100.5]") && sum.contains(": inject"),
+        "{sum}"
+    );
     // Inside GRAPH ?g, and with FROM, no column applies.
     let graph = engine
         .explain(&format!("{P}SELECT ?s WHERE {{ GRAPH ?g {{ ?s ex:km ?km }} FILTER(?km >= 100 && ?km <= 100.5) }}"))

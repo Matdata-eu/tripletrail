@@ -544,14 +544,36 @@ fn value(space: Space, l: &Literal) -> Option<f64> {
     )
 }
 
-/// A numeric, date or date-time constant of an expression, with its space.
+/// A numeric, date or date-time constant of an expression, with its space. Arithmetic on
+/// numeric constants counts as one (`?l <= 1000 + 5`, as a client builds a bound from a
+/// parameter, #965): its value is computed in `f64`, which the widened bounds cover.
 fn constant(e: &Expression) -> Option<(Space, f64)> {
-    let Expression::Literal(l) = e else {
-        return None;
+    let number = |e: &Expression| match constant(e)? {
+        (Space::Number, v) => Some(v),
+        _ => None,
     };
-    [Space::Number, Space::Date, Space::DateTime]
-        .into_iter()
-        .find_map(|s| Some((s, value(s, l).filter(|v| !v.is_nan())?)))
+    let v = match e {
+        Expression::Literal(l) => {
+            return [Space::Number, Space::Date, Space::DateTime]
+                .into_iter()
+                .find_map(|s| Some((s, value(s, l).filter(|v| !v.is_nan())?)));
+        }
+        Expression::Add(a, b) => number(a)? + number(b)?,
+        Expression::Subtract(a, b) => number(a)? - number(b)?,
+        Expression::Multiply(a, b) => number(a)? * number(b)?,
+        // A division by zero is an error, which no value passes: left to the FILTER.
+        Expression::Divide(a, b) => {
+            let d = number(b)?;
+            if d == 0.0 {
+                return None;
+            }
+            number(a)? / d
+        }
+        Expression::UnaryPlus(a) => number(a)?,
+        Expression::UnaryMinus(a) => -number(a)?,
+        _ => return None,
+    };
+    (!v.is_nan()).then_some((Space::Number, v))
 }
 
 /// What the conjuncts of a FILTER bound a variable to: `(space, low, high)`, or `None` when
