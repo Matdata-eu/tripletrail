@@ -37,6 +37,12 @@ versions may change the store format and the API; the release notes say how to u
   0.06 s, so following `next` links through a whole collection no longer takes quadratic
   time. Collections of more than 1,000,000 features page as before. See
   [OGC API – Features](docs/server.md).
+- The spatial index a caller under row rules reads is the shared one when the rules hide no
+  geometry that only hidden quads have, and otherwise leaves out only those (#925): the
+  geometries the filter can lose are known from its hidden quads, instead of each geometry in
+  the index being looked up again. On the bench `large` dataset (712,000 geometries), a
+  restricted caller's first OGC API items request with a `bbox` takes 0.40 to 0.45 s after a start
+  (was 1.8 s). See [row rules](docs/enterprise.md).
 - `ORDER BY ?v LIMIT k` over a numeric predicate under row rules reads the predicate's
   value-ordered column, as it does for a caller without them (#924): the rows are joined from
   the best values through the caller's view, and more values are taken while too few rows

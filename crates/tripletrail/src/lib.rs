@@ -4776,14 +4776,41 @@ impl Engine {
                 .chain(r.default_graph.then_some(Some(GraphNameRef::DefaultGraph)))
                 .collect(),
         };
-        let view = Arc::new(index.retain(&|_, literal| {
+        let shown = |literal: &oxigraph::model::Literal| {
             graphs.iter().any(|g| {
                 filtered
                     .quads_for_pattern(None, None, Some(literal.as_ref().into()), *g)
                     .next()
                     .is_some()
             })
-        }));
+        };
+        // Under row rules alone (#925): only the geometries of quads the filter hides can
+        // be lost, and the filter's are known; every other geometry in the index is the
+        // object of a quad the view shows. Looking each one up took 1.8 s for 712,000.
+        let lost: Option<std::collections::HashSet<tripletrail_store::TermId>> = readable
+            .is_none()
+            .then(|| filtered.hidden_geometries())
+            .flatten()
+            .map(|candidates| {
+                candidates
+                    .into_iter()
+                    .filter(|&id| {
+                        filtered
+                            .term(id)
+                            .ok()
+                            .is_none_or(|t| !matches!(t, Term::Literal(l) if shown(&l)))
+                    })
+                    .collect()
+            });
+        let view = match &lost {
+            // Nothing lost: the index itself, shared.
+            Some(lost) if lost.is_empty() => Arc::clone(&index),
+            Some(lost) => Arc::new(index.retain(&|id, literal| match id {
+                Some(id) if id.kind() == tripletrail_store::Kind::Geometry => !lost.contains(&id),
+                _ => shown(literal),
+            })),
+            None => Arc::new(index.retain(&|_, literal| shown(literal))),
+        };
         if self.spatial.generation.load(Ordering::SeqCst) == built_on {
             let mut views = self.spatial.views.lock_unpoisoned();
             views.retain(|(_, g, _, _)| *g == generation);

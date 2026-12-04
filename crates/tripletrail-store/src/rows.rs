@@ -269,6 +269,10 @@ pub(crate) struct Hidden {
     /// Whether the counts are exact: not when some quads are hidden one by one (the copies of
     /// a triple in several graphs), whose predicates are keys without being counted.
     pub(crate) exact: bool,
+    /// The geometry literals that hidden quads have as their object, sorted, each once: the
+    /// only ones a view through the filter can lose (#925). `None` when the filter hides
+    /// whole predicates, whose quads are not read.
+    pub(crate) geometries: Option<Vec<u64>>,
 }
 
 /// A copy of a filter starts without them.
@@ -467,6 +471,11 @@ impl RowFilter {
     /// Whether `predicate` is hidden on every subject.
     pub(crate) fn hides_predicate(&self, predicate: u64) -> bool {
         self.predicates.contains(&predicate)
+    }
+
+    /// Whether some predicate is hidden on every subject.
+    pub(crate) fn hides_some_predicate(&self) -> bool {
+        !self.predicates.is_empty()
     }
 
     /// Whether no quad of predicate `predicate` in `graph` can be hidden, given `touched`,
