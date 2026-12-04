@@ -790,12 +790,22 @@ impl Sorter {
         }
     }
 
-    /// A sorter that keeps `1/parts` of the quads [`Sorter::new`] would in memory, for
-    /// `parts` sorters at work at once.
-    pub(crate) fn with_share(spill: Option<Arc<crate::persist::Spill>>, parts: usize) -> Self {
+    /// A sorter that keeps at most `cap` quads in memory (at least 4,096) before it writes
+    /// them out, whatever the memory limit, when it has a file to write to (#888).
+    pub(crate) fn with_cap(spill: Option<Arc<crate::persist::Spill>>, cap: usize) -> Self {
         let mut sorter = Self::new(spill);
         if sorter.cap != usize::MAX {
-            sorter.cap = (sorter.cap / parts.max(1)).max(4096);
+            sorter.cap = cap.max(4096);
+        }
+        sorter
+    }
+
+    /// A sorter that keeps `1/parts` of the quads `self` does in memory, for `parts` sorters
+    /// at work at once.
+    fn share(&self, parts: usize) -> Self {
+        let mut sorter = Self::new(self.spill.clone());
+        if self.cap != usize::MAX {
+            sorter.cap = (self.cap / parts.max(1)).max(4096);
         }
         sorter
     }
@@ -969,6 +979,8 @@ impl QuadIndex {
             }
         };
         let spill = sorter.spill.clone();
+        // The sorters of the other permutations share the memory of this one.
+        let parent = Sorter::with_cap(spill.clone(), sorter.cap);
         if !sorter.spilled() {
             let mut quads = sorter.into_vec();
             if let Some(current) = current {
@@ -1004,7 +1016,7 @@ impl QuadIndex {
                     .map(|&(perm, _)| {
                         let started = std::time::Instant::now();
                         let order = &ORDERS[perm];
-                        let mut sorter = Sorter::with_share(spill.clone(), orders.len());
+                        let mut sorter = parent.share(orders.len());
                         for k in spog.iter() {
                             sorter.push(permute(&k, order));
                         }

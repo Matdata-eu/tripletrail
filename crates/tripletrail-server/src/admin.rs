@@ -2069,6 +2069,8 @@ fn compact(state: &State, name: &str) -> Result<Reply, HttpError> {
     let task = state.tasks.start("Compact", &entry.name);
     let worker = Arc::clone(&task);
     let running = state.compaction.clone();
+    let sort_memory =
+        crate::auto_compact::sort_memory(crate::limits::Limits::of(state, &entry.name).max_memory);
     thread::spawn(move || {
         let mut message = None;
         let done: Result<u64, BoxError> = (|| {
@@ -2077,9 +2079,10 @@ fn compact(state: &State, name: &str) -> Result<Reply, HttpError> {
                 if store.is_persistent() && !store.is_read_only() {
                     // One compaction per server at a time (decision record 0013 §5).
                     message = Some(match running.take() {
-                        Some(_turn) => {
-                            compact_message(&entry.name, crate::auto_compact::run(&entry)?)
-                        }
+                        Some(_turn) => compact_message(
+                            &entry.name,
+                            crate::auto_compact::run(&entry, sort_memory)?,
+                        ),
                         None => format!(
                             "compaction of dataset {} gave up: another compaction is running on this server",
                             entry.name
