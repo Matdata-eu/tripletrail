@@ -106,6 +106,7 @@ mod shapes_git;
 #[cfg(all(feature = "enterprise", feature = "git"))]
 mod shapes_review;
 mod similar;
+mod slow_log;
 #[cfg(feature = "enterprise")]
 mod sso;
 mod stop;
@@ -307,6 +308,9 @@ pub struct Options {
     /// Write a JSON line with the full text of each query or update that takes at least this
     /// long (body included) to standard error. Off when `None`: query text can hold data.
     pub slow_query: Option<Duration>,
+    /// With `slow_query`: also write the text of each query a slow map, OGC, REST or GraphQL
+    /// request ran inside, not only its hash (#885).
+    pub slow_query_texts: bool,
     /// OpenTelemetry traces (#220): sent when an endpoint is set.
     #[cfg(feature = "otel")]
     pub otlp: otel::OtlpOptions,
@@ -448,6 +452,7 @@ impl Default for Options {
             see_other: false,
             catalog: None,
             slow_query: None,
+            slow_query_texts: false,
             #[cfg(feature = "otel")]
             otlp: otel::OtlpOptions::default(),
             max_rows: None,
@@ -1556,6 +1561,9 @@ struct Context {
     /// The query hints of the text (`#pragma tt.…`, #238), logged so that the queries the
     /// planner gets wrong are found.
     hints: Option<tripletrail::Hints>,
+    /// The steps of a map, OGC, REST, GraphQL or search request, for the slow query log
+    /// (#885): kept only with `--slow-query-ms`.
+    steps: Option<slow_log::Steps>,
     /// Who is calling, when authentication is configured.
     caller: Option<auth::Caller>,
     /// With `X-TripleTrail-View-As`, the admin who sent the request: `caller` is then the one
@@ -2299,6 +2307,26 @@ fn send_reply(
         let mut err = std::io::stderr().lock();
         let _ = writeln!(err, "{line}");
     }
+    // A slow map, OGC, REST, GraphQL or search request, with where its time went (#885).
+    if let (Some(limit), Some(steps)) = (state.options.slow_query, &context.steps)
+        && context.text.is_none()
+        && elapsed >= limit
+    {
+        let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
+        let line = serde_json::json!({
+            "time": admin::rfc3339(SystemTime::now()),
+            "event": "slow_request",
+            "dataset": context.dataset.as_ref().map(|e| e.name.clone()),
+            "method": method,
+            "path": path,
+            "params": slow_log::params(query),
+            "status": status,
+            "ms": (elapsed.as_secs_f64() * 1e5).round() / 100.0,
+            "steps": steps.json(),
+        });
+        let mut err = std::io::stderr().lock();
+        let _ = writeln!(err, "{line}");
+    }
     if state.options.log_requests {
         let path = url.split_once('?').map_or(url.as_str(), |(p, _)| p);
         let mut line = serde_json::json!({
@@ -2863,6 +2891,12 @@ fn route(
             service,
             "describe" | "get" | "ogc" | "tiles" | "api" | "search"
         ) && reads);
+    // The steps of the requests the slow query log lists them for (#885).
+    if state.options.slow_query.is_some()
+        && matches!(service, "tiles" | "ogc" | "api" | "graphql" | "search")
+    {
+        context.steps = Some(slow_log::Steps::new(state.options.slow_query_texts));
+    }
     warm_row_rules(state, &entry);
     check_access(
         state,
@@ -4003,6 +4037,9 @@ pub(crate) struct View {
     /// The end of the request the view reads for (#878): its queries stop with it, when it
     /// runs past `--map-timeout` or its client goes away. Not part of [`View::fingerprint`].
     pub(crate) stop: Option<Arc<stop::Stop>>,
+    /// Where the request's time goes, for the slow query log (#885): its queries and steps
+    /// are added here. Not part of [`View::fingerprint`].
+    pub(crate) steps: Option<slow_log::Steps>,
 }
 
 impl View {
@@ -4013,6 +4050,7 @@ impl View {
             rows: context.row_rules.clone(),
             query_memory: context.limits.query_memory(None),
             stop: None,
+            steps: context.steps.clone(),
         }
     }
 
@@ -4047,6 +4085,7 @@ impl View {
     pub(crate) fn detached(&self) -> Self {
         Self {
             stop: None,
+            steps: None,
             ..self.clone()
         }
     }
@@ -4055,6 +4094,22 @@ impl View {
     /// failed with then is the request's end, not a timeout of the query's own (#878).
     pub(crate) fn stopped_or(&self, e: HttpError) -> HttpError {
         self.stop.as_ref().and_then(|s| s.error()).unwrap_or(e)
+    }
+
+    /// Runs `f` as the step `name` of the request, for the slow query log (#885).
+    pub(crate) fn step<T>(&self, name: &'static str, f: impl FnOnce() -> T) -> T {
+        match &self.steps {
+            Some(steps) => steps.time(name, f),
+            None => f(),
+        }
+    }
+
+    /// Runs `f`, the request's own query `text`, as a step of it (#885).
+    pub(crate) fn query_step<T>(&self, text: &str, f: impl FnOnce() -> T) -> T {
+        match &self.steps {
+            Some(steps) => steps.query(text, f),
+            None => f(),
+        }
     }
 
     /// The request's end as an error, when it was stopped (#878).
