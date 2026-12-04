@@ -22,6 +22,7 @@ imbl = "7"
 geo.workspace = true
 memmap2 = "0.9"
 crc32fast = "1.5"
+arc-swap = "1.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

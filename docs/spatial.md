@@ -43,7 +43,8 @@ error (unbound) instead.
 
 The GeoSPARQL relation properties work as triple patterns too (the Query Rewrite Extension):
 `?a geo:sfIntersects ?b` holds between features, through their default geometry or any
-geometry if they have none, and between geometries. Asserted relation triples count as well.
+geometry if they have none, and between geometries; a feature is answered once, however many of
+its geometries match. Asserted relation triples count as well.
 They work the same in the sub-selects of TripleTrail's own services (`st:`, window, `pgr`,
 `path`), which the spatial rewrite and its index reach as they reach the main query (#857),
 and inside `FILTER EXISTS`, `FILTER NOT EXISTS`, `BIND(EXISTS { … } AS ?v)` and `HAVING(EXISTS …)` (#56),
@@ -54,7 +55,14 @@ Geometry properties are virtual too: `geo:hasMetricLength`, `hasLength`, `hasMet
 `hasArea`, `hasMetricPerimeterLength`, `hasPerimeterLength`, `hasMetricSize`, `hasSize`,
 `dimension`, `coordinateDimension`, `spatialDimension`, `isEmpty` and `isSimple` are computed
 from the geometry of a geometry or feature (`?track geo:hasMetricLength ?m`). Where the data
-asserts one of them for a subject, the asserted value is used instead.
+asserts one of them for a subject, the asserted value is used instead. A feature gives one value:
+its default geometry's or, without one, that of one of its geometries (#526), picked in this
+order: a source geometry before one with `prov:wasDerivedFrom`, the smaller
+`geo:hasMetricSpatialAccuracy` (one without it last), the most coordinates, then the text of its
+literal and its IRI. So a feature kept in several CRSs is not answered once per CRS. The pick
+costs about 40 % more on such a query over features without a default geometry (about 1 µs per
+feature); a feature with `geo:hasDefaultGeometry` skips it. The OGC API items keep their own
+choice, the most detailed geometry.
 
 ## PostGIS (`st:`)
 
@@ -111,7 +119,8 @@ More PostGIS functions:
   `ST_RemoveRepeatedPoints`, `ST_SnapToGrid` (X and Y, keeping Z and M, for every member of a
   collection), `ST_Snap` (to vertices, else to segments),
   `ST_Affine` (the 2-D part of the 3-D form), `ST_TransScale`, `ST_ShiftLongitude`.
-- Validation and processing: `ST_MakeValid`, `ST_SimplifyPreserveTopology` (Douglas-Peucker,
+- Validation and processing: `ST_MakeValid` (its rings start at their least vertex, by x then
+  y, and its polygons come in that order, so the same input gives the same answer, #911), `ST_SimplifyPreserveTopology` (Douglas-Peucker,
   keeping a part as it is where simplifying would make it invalid), `ST_OrientedEnvelope`,
   `ST_DelaunayTriangles`, `ST_VoronoiPolygons`, `ST_VoronoiLines`, `ST_OffsetCurve` (mitred
   joins; loops on the inner side of bends tighter than the offset are not removed),

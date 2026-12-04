@@ -165,6 +165,14 @@ approach; to work on an open issue, say so in a comment on it.
    to create and approve pull requests" (Settings → Actions → General); without it, run
    `make-fixture.sh 1.2.3 path/to/tripletrail-1.2.3` yourself and open the pull request. See
    [docs/store.md](docs/store.md) ("Upgrades in place").
+6. After a minor release (`1.2.0`) is tagged on main, move main to the next minor's development
+   version, `1.3.0-dev`: in `[workspace.package]` of `Cargo.toml`, `python/Cargo.toml` and
+   `clients/js/package.json`, then `cargo update -w` for `Cargo.lock`, `python/Cargo.lock` and
+   `fuzz/Cargo.lock`. A build from main then says it is newer than every release, and a test
+   fails when it says an older one (#900). Patch releases (`1.2.1`) are cut from the
+   `release/1.2.x` branch and leave main's version as it is. `release-notes.sh --check` asks a
+   `-dev` version for no CHANGELOG section or What's new entry, and the "Release" workflow
+   refuses a `-dev` tag: a release sets its own version first (step 1).
 
 The "Release" workflow then builds `tripletrail` for Linux (x86_64, aarch64), macOS (x86_64,
 arm64) and Windows (x86_64). Each archive holds `LICENSE`, `NOTICE` and

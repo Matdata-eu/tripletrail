@@ -14,7 +14,7 @@ use tripletrail::Engine;
 use tripletrail::geo::sync::RwLockUnpoisoned;
 use tripletrail::oxigraph::io::{RdfFormat, RdfSerializer};
 use tripletrail::oxigraph::model::vocab::rdf;
-use tripletrail::oxigraph::model::{Graph, NamedNode, NamedOrBlankNodeRef, TermRef};
+use tripletrail::oxigraph::model::{Graph, NamedNode, NamedOrBlankNodeRef, Term, TermRef};
 use tripletrail::oxigraph::sparql::QueryResults;
 use tripletrail::oxigraph::sparql::results::{QueryResultsFormat, QueryResultsSerializer};
 
@@ -32,6 +32,8 @@ pub(crate) struct Call<'a> {
     pub(crate) state: &'a State,
     pub(crate) context: &'a Context,
     pub(crate) entry: &'a Entry,
+    /// The dataset's name as the caller asked for it: an alias, or [`Entry::name`].
+    pub(crate) asked: &'a str,
     pub(crate) engine: &'a Engine,
     /// The server's origin (`https://host`), for the endpoints of other datasets.
     pub(crate) origin: String,
@@ -99,10 +101,14 @@ fn initialize(call: &Call<'_>, params: &Value) -> Value {
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "TripleTrail", "version": env!("CARGO_PKG_VERSION") },
         "instructions": format!(
-            "The RDF dataset {}. Read it with SPARQL (sparql_query); see what its data looks \
-             like with list_shapes and shape; find resources by their labels with search; \
-             describe one resource with describe. Answers hold at most {MAX_ROWS} rows.",
-            call.entry.name
+            "The RDF dataset {name}, read with SPARQL. To find your way in it: \
+             1. dataset_summary: what it holds (counts, classes, properties, vocabularies, \
+             licence). 2. list_shapes, then shape: what its resources look like, when it has \
+             SHACL shapes. 3. example_queries: queries that work on it, to start from. \
+             4. sparql_query: your own query, with the prefixes and properties found above. \
+             search finds resources by their labels and describe shows one resource. \
+             Answers hold at most {MAX_ROWS} rows: add a LIMIT, or aggregate.",
+            name = call.entry.name
         ),
     })
 }
@@ -164,6 +170,22 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true },
         },
         {
+            "name": "dataset_summary",
+            "description": "What the dataset holds, as JSON: its title, description and \
+                licence when the server's catalog gives them, its triple count, its \
+                vocabularies, and its classes (with their instance counts) and properties \
+                (with the number of subjects that have them), most used first. Start here.",
+            "inputSchema": object(json!({}), &[]),
+            "annotations": { "readOnlyHint": true },
+        },
+        {
+            "name": "example_queries",
+            "description": "Example SPARQL queries of the dataset, each with a title, as \
+                JSON: queries known to work on it, to adapt.",
+            "inputSchema": object(json!({}), &[]),
+            "annotations": { "readOnlyHint": true },
+        },
+        {
             "name": "list_datasets",
             "description": "The datasets of this server the caller may read, with the URL of \
                 each one's MCP endpoint.",
@@ -222,6 +244,8 @@ fn tool_call(call: &Call<'_>, params: &Value) -> Result<Value, (i64, String)> {
             shape(&shapes(call)?, &iri)
         }),
         "list_datasets" => Ok(list_datasets(call).to_string()),
+        "dataset_summary" => summary(call).map(|v| v.to_string()),
+        "example_queries" => Ok(examples(call)),
         _ => return Err((-32602, format!("Unknown tool {name}"))),
     };
     Ok(match outcome {
@@ -415,4 +439,216 @@ fn list_datasets(call: &Call<'_>) -> Value {
         })
         .collect();
     Value::Array(datasets)
+}
+
+/// How many classes and properties `dataset_summary` lists, most used first.
+const SUMMARY_TERMS: usize = 100;
+
+const DCT: &str = "http://purl.org/dc/terms/";
+
+/// `dataset_summary`: what the dataset holds. For a caller who reads all of it, the counts
+/// kept with the indexes (as `/{ds}/void` gives them). For one who reads only some graphs
+/// or rows, the same counts from queries under its view: the kept counts would tell about
+/// the rest.
+fn summary(call: &Call<'_>) -> Result<Value, String> {
+    let name = &call.entry.name;
+    let mut out = json!({
+        "dataset": name,
+        "sparql": format!("{}/{name}/sparql", call.origin),
+    });
+    for (key, value) in catalog(call) {
+        out[key] = Value::String(value);
+    }
+    let (classes, properties, triples) = if call.context.readable.is_none()
+        && call.context.row_rules.is_none()
+    {
+        let stats = call
+            .engine
+            .dataset_statistics()
+            .map_err(|e| e.to_string())?;
+        let classes: Vec<(String, u64)> = stats
+            .classes
+            .iter()
+            .map(|(c, n)| (c.as_str().to_owned(), *n))
+            .collect();
+        let properties: Option<Vec<(String, u64)>> = stats.properties.as_ref().map(|ps| {
+            let mut ps: Vec<(String, u64)> = ps
+                .iter()
+                .map(|p| (p.property.as_str().to_owned(), p.distinct_subjects))
+                .collect();
+            ps.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            ps
+        });
+        (classes, properties, Some(stats.triples))
+    } else {
+        out["note"] = json!("Counts of the graphs and rows you may read.");
+        let counted = |query: &str| -> Result<Vec<(String, u64)>, String> {
+            Ok(rows(call, query)?
+                .into_iter()
+                .filter_map(|row| match (&row[0], &row[1]) {
+                    (Some(Term::NamedNode(n)), Some(Term::Literal(l))) => {
+                        Some((n.as_str().to_owned(), l.value().parse().ok()?))
+                    }
+                    _ => None,
+                })
+                .collect())
+        };
+        // Distinct subjects, so that a triple seen in a graph and in the default graph
+        // (a union default graph) counts once.
+        let classes = counted(
+            "SELECT ?t (COUNT(DISTINCT ?s) AS ?n) { { ?s a ?t } UNION { GRAPH ?g { ?s a ?t } } } \
+                 GROUP BY ?t ORDER BY DESC(?n) ?t",
+        )?;
+        let properties = counted(
+            "SELECT ?t (COUNT(DISTINCT ?s) AS ?n) { { ?s ?t ?o } UNION { GRAPH ?g { ?s ?t ?o } } } \
+                 GROUP BY ?t ORDER BY DESC(?n) ?t",
+        )?;
+        (classes, Some(properties), None)
+    };
+    if let Some(triples) = triples {
+        out["triples"] = json!(triples);
+    }
+    let mut vocabularies: Vec<&str> = classes
+        .iter()
+        .chain(properties.iter().flatten())
+        .filter_map(|(iri, _)| namespace(iri))
+        .collect();
+    vocabularies.sort_unstable();
+    vocabularies.dedup();
+    out["vocabularies"] = json!(vocabularies);
+    let list = |terms: &[(String, u64)], count: &str| -> Value {
+        terms
+            .iter()
+            .take(SUMMARY_TERMS)
+            .map(|(iri, n)| json!({ "iri": iri, count: n }))
+            .collect()
+    };
+    out["classCount"] = json!(classes.len());
+    out["classes"] = list(&classes, "instances");
+    match &properties {
+        Some(properties) => {
+            out["propertyCount"] = json!(properties.len());
+            out["properties"] = list(properties, "subjects");
+        }
+        // Over 4,096 properties, the store keeps no count per property.
+        None => {
+            out["properties"] = json!("Too many to list: query them with sparql_query.");
+        }
+    }
+    if classes.len() > SUMMARY_TERMS || properties.as_ref().is_some_and(|p| p.len() > SUMMARY_TERMS)
+    {
+        out["more"] = json!(format!(
+            "Only the {SUMMARY_TERMS} most used classes and properties are listed."
+        ));
+    }
+    Ok(out)
+}
+
+/// The namespace of an IRI: up to its last `#` or `/`.
+fn namespace(iri: &str) -> Option<&str> {
+    let end = iri.rfind(['#', '/'])?;
+    (end + 1 < iri.len()).then(|| &iri[..=end])
+}
+
+/// The dataset's title, description and licence from the `--catalog` file, where it gives
+/// them (on the dataset or its dump), as `/.well-known/dcat` shows them.
+fn catalog(call: &Call<'_>) -> Vec<(&'static str, String)> {
+    if call.state.options.catalog.is_none() {
+        return Vec::new();
+    }
+    let registry = call.state.registry.read_unpoisoned();
+    let mut all: Vec<&str> = registry
+        .datasets
+        .values()
+        .map(|e| e.name.as_str())
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    let aliases: Vec<(&str, &str)> = registry
+        .aliases
+        .iter()
+        .map(|(alias, a)| (alias.as_str(), a.target.as_str()))
+        .collect();
+    let name = call.entry.name.as_str();
+    let Ok(triples) = crate::dcat::describe(
+        &call.origin,
+        &[name],
+        &all,
+        &aliases,
+        call.state.options.catalog.as_deref(),
+        call.state.options.branding.name.as_deref(),
+        call.state.options.branding.contact_email.as_deref(),
+    ) else {
+        return Vec::new();
+    };
+    let dataset = crate::void::dataset_iri(&call.origin, name);
+    let dump = format!("{}/{name}/void#dump", call.origin);
+    let mut out = Vec::new();
+    for (key, predicate) in [
+        ("title", "title"),
+        ("description", "description"),
+        ("license", "license"),
+    ] {
+        let predicate = format!("{DCT}{predicate}");
+        let found = [&dataset, &dump].into_iter().find_map(|subject| {
+            triples.iter().find_map(|t| match (&t.subject, &t.object) {
+                (tripletrail::oxigraph::model::NamedOrBlankNode::NamedNode(s), object)
+                    if s.as_str() == subject.as_str() && t.predicate.as_str() == predicate =>
+                {
+                    match object {
+                        Term::NamedNode(n) => Some(n.as_str().to_owned()),
+                        Term::Literal(l) => Some(l.value().to_owned()),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+        });
+        // The catalog titles a dataset without one by its name: nothing to tell.
+        if let Some(found) = found.filter(|f| !(key == "title" && f == name)) {
+            out.push((key, found));
+        }
+    }
+    out
+}
+
+/// `example_queries`: the operator's example queries of the dataset (`--examples`), as the
+/// Query page shows them.
+fn examples(call: &Call<'_>) -> String {
+    let answer = call
+        .state
+        .options
+        .examples
+        .answer(&[call.asked, call.entry.name.as_str()]);
+    let mut examples = answer["examples"].as_array().cloned().unwrap_or_default();
+    if let Some(default) = answer["defaultQuery"].as_str() {
+        examples.insert(0, json!({ "title": "Default query", "query": default }));
+    }
+    if examples.is_empty() {
+        return "No example queries for this dataset. dataset_summary and list_shapes show \
+                its classes and properties to query."
+            .to_owned();
+    }
+    Value::Array(examples).to_string()
+}
+
+/// The rows of a SELECT query run as the caller (its view, time budget and `--max-rows`).
+fn rows(call: &Call<'_>, text: &str) -> Result<Vec<Vec<Option<Term>>>, String> {
+    *call.ran.borrow_mut() = Some(text.to_owned());
+    let timeout: Option<Duration> = call.context.limits.timeout(None);
+    let (engine, _deadline) = with_deadline(call.engine, timeout);
+    let QueryResults::Solutions(solutions) = engine
+        .query_with_options(text, View::of(call.context).options())
+        .map_err(|e| e.to_string())?
+    else {
+        return Err("not a SELECT query".to_owned());
+    };
+    let max = call.context.limits.max_rows.unwrap_or(usize::MAX);
+    solutions
+        .take(max)
+        .map(|row| {
+            let row = row.map_err(|e| e.to_string())?;
+            Ok(row.values().to_vec())
+        })
+        .collect()
 }

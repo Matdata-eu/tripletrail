@@ -994,6 +994,10 @@ pub(crate) struct OgcCaches {
     /// The number of features of each collection unfiltered, by collection and grants'
     /// fingerprint, with the data version it was counted at.
     counts: Mutex<HashMap<CountKey, (DataVersion, usize)>>,
+    /// The features of each collection unfiltered, in the order its items pages give them, by
+    /// collection and grants' fingerprint, with the data version they were read at (#882): a
+    /// page deep in a collection starts at its position rather than skipping to it.
+    orders: Mutex<HashMap<CountKey, KeptOrder>>,
     /// The last properties of the map's `tts:Facet-Text` paths that the dataset's full-text
     /// index covers for the map's search (#820), as last set.
     text_facets: Mutex<Vec<NamedNode>>,
@@ -1001,6 +1005,8 @@ pub(crate) struct OgcCaches {
 
 /// Extents and the data version they were made for.
 type KeptExtents = (DataVersion, Arc<Extents>);
+/// A collection's features in items order, and the data version they were read at.
+type KeptOrder = (DataVersion, Arc<Vec<Option<NamedNode>>>);
 /// A collection's id and a set of grants' fingerprint.
 type CountKey = (String, Option<u64>);
 
@@ -1056,10 +1062,11 @@ fn extents(
         }
     };
     if started {
+        // Filled in the background for every request: not stopped with this one (#878).
+        let view = view.detached();
         let engine = view.engine(&entry.engine);
         let collections = Arc::clone(collections);
         let filling = Arc::clone(&extents);
-        let view = view.clone();
         std::thread::spawn(move || {
             for collection in collections.iter() {
                 if filling.stale.load(Ordering::Acquire) {
@@ -1277,6 +1284,9 @@ pub(crate) fn visible(
         view,
         make_collections(state, entry, reader, view)?,
     ));
+    // A collection whose test failed as the request was stopped is not left out for good
+    // (#878).
+    view.check()?;
     if let Some(version) = version {
         let mut cache = lock(&entry.map.ogc.visible);
         if cache.len() >= VISIBLE_KEPT {
@@ -1330,6 +1340,12 @@ type Collections = Arc<Vec<Collection>>;
 /// Store generation and shapes version: see [`data_version`].
 pub(crate) type DataVersion = (u64, Option<u64>);
 impl OgcCaches {
+    /// Drops the kept orders of the items pages (#882), under memory pressure: the next deep
+    /// page reads its collection's order again.
+    pub(crate) fn forget_orders(&self) {
+        lock(&self.orders).clear();
+    }
+
     /// The bytes the OGC API's and the map's collections, extents and counts of the dataset
     /// hold (#392); collections shared between the caches counted once.
     pub(crate) fn bytes(&self) -> usize {
@@ -1347,6 +1363,19 @@ impl OgcCaches {
         bytes += lock(&self.counts)
             .keys()
             .map(|k| KEPT + k.0.capacity())
+            .sum::<usize>();
+        bytes += lock(&self.orders)
+            .iter()
+            .map(|(k, (_, order))| {
+                KEPT + k.0.capacity()
+                    + order
+                        .iter()
+                        .map(|f| {
+                            size_of::<Option<NamedNode>>()
+                                + f.as_ref().map_or(0, |f| f.as_str().len())
+                        })
+                        .sum::<usize>()
+            })
             .sum::<usize>();
         for (_, extents) in lock(&self.extents).values() {
             bytes += lock(&extents.by_collection)
@@ -1453,6 +1482,17 @@ pub(crate) fn kept_collections(
 
 fn rebuilding(entry: &Entry, reader: Reader) -> bool {
     lock(&entry.map.ogc.rebuilding).contains(&reader)
+}
+
+/// Marks the collections of `reader` as being made again, or no longer, for the tests: the
+/// kept ones then answer, as while a rebuild runs.
+#[cfg(test)]
+pub(crate) fn set_rebuilding(entry: &Entry, reader: Reader, on: bool) {
+    if on {
+        lock(&entry.map.ogc.rebuilding).insert(reader);
+    } else {
+        lock(&entry.map.ogc.rebuilding).remove(&reader);
+    }
 }
 
 /// Keeps `collections` made for `version`, unless newer ones (of a later store generation
@@ -2215,12 +2255,15 @@ pub(crate) fn run(
     timeout: Option<Duration>,
     view: &View,
 ) -> Result<Vec<Vec<Option<Term>>>, HttpError> {
+    // A request that was stopped runs no more queries, and what its queries failed with is
+    // its end (#878).
+    view.check()?;
     entry
         .stats
         .own_queries
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (engine, _deadline) = crate::with_deadline(&view.engine(&entry.engine), timeout);
-    rows_of(&engine, query, view)
+    rows_of(&engine, query, view).map_err(|e| view.stopped_or(e))
 }
 
 /// The rows of `query`, as [`run`] gives them, one at a time to `each` rather than all kept:
@@ -2241,6 +2284,18 @@ pub(crate) fn each_row(
 /// Like [`each_row`], but `each` can stop the query with an error, which is the answer: a
 /// tile build past its memory budget stops reading rows at once (#633).
 pub(crate) fn try_each_row(
+    entry: &Entry,
+    query: &str,
+    timeout: Option<Duration>,
+    view: &View,
+    each: impl FnMut(&[Option<Term>]) -> Result<(), HttpError>,
+) -> Result<(), HttpError> {
+    // As [`run`] (#878).
+    view.check()?;
+    read_each_row(entry, query, timeout, view, each).map_err(|e| view.stopped_or(e))
+}
+
+fn read_each_row(
     entry: &Entry,
     query: &str,
     timeout: Option<Duration>,
@@ -2386,7 +2441,16 @@ fn items(
     let offset = number(params, "offset", 0, 0)?;
     let bbox_crs = OutCrs::of(params, "bbox-crs")?;
     let crs = OutCrs::of(params, "crs")?;
-    let window = params.get("bbox").map(|b| bbox(b, bbox_crs)).transpose()?;
+    let window = match params.get("bbox") {
+        Some(b) => Some(bbox(b, bbox_crs)?),
+        // A CQL2 spatial filter on a literal geometry reads its features near it from the
+        // spatial index, as a box does, and tests the relation on those (#881).
+        None => params.get("filter").and_then(|cql| {
+            let lang = cql2::Lang::of(params.get("filter-lang")).ok()?;
+            let crs = OutCrs::of(params, "filter-crs").ok()?;
+            cql2::window(cql, lang, crs)
+        }),
+    };
     // The window beside each way to the geometry, so each uses the spatial index (as the
     // tiles do): a count of the tracks in a box around Brussels took 6.6 s with it after
     // them all, 32 ms beside each (#317).
@@ -2422,9 +2486,9 @@ fn items(
     if let Some(datetime) = params.get("datetime") {
         filter.push_str(&time_filter(&collection.time, datetime)?);
     }
-    if let Some(area) =
-        crate::area::area_filter(entry, view, collection, layers, None, params, false)?
-    {
+    if let Some(area) = crate::area::area_filter(
+        entry, view, collection, layers, None, params, false, timeout,
+    )? {
         filter.push_str(&area.sparql);
     }
     if let Some(cql) = params.get("filter") {
@@ -2469,21 +2533,57 @@ fn items(
         if filtered { "ORDER BY ?f " } else { "" },
         limit + 1,
     );
-    let rows = run(entry, &query, timeout, view)?;
-    let more = rows.len() > limit;
-    let order: Vec<NamedNode> = rows
-        .into_iter()
-        .take(limit)
-        .filter_map(|row| match row.into_iter().next().flatten() {
-            Some(Term::NamedNode(f)) => Some(f),
-            _ => None,
-        })
-        .collect();
+    // Unfiltered, a page deep in the collection is a slice of its features' order, read once
+    // per data version (#882): `OFFSET` skipped the features before it one by one, 1.6 s at
+    // 250,000 on RINF's running tracks.
+    let kept = if filtered {
+        None
+    } else {
+        item_order(
+            entry,
+            collection,
+            &pattern,
+            offset >= DEEP_OFFSET,
+            version,
+            timeout,
+            view,
+        )?
+    };
+    let all = kept.as_ref().map(|all| all.len());
+    let (more, order) = match kept {
+        Some(all) => (
+            all.len() > offset + limit,
+            all.iter()
+                .skip(offset)
+                .take(limit)
+                .flatten()
+                .cloned()
+                .collect(),
+        ),
+        None => {
+            let rows = run(entry, &query, timeout, view)?;
+            let more = rows.len() > limit;
+            let order: Vec<NamedNode> = rows
+                .into_iter()
+                .take(limit)
+                .filter_map(|row| match row.into_iter().next().flatten() {
+                    Some(Term::NamedNode(f)) => Some(f),
+                    _ => None,
+                })
+                .collect();
+            (more, order)
+        }
+    };
     // The last page tells the number itself; otherwise it is counted beside the page's
     // geometries and properties (#317), and a filtered count is waited for only until
     // [`COUNT_WAIT`] after the page began, or the page's own end if later.
-    let known = (!more && (offset == 0 || !order.is_empty())).then(|| offset + order.len());
-    let stop = CancellationToken::new();
+    let known =
+        all.or_else(|| (!more && (offset == 0 || !order.is_empty())).then(|| offset + order.len()));
+    // Stopped with the request too (#878).
+    let stop = view
+        .stop
+        .as_ref()
+        .map_or_else(CancellationToken::new, |s| s.token().child());
     let (send, receive) = std::sync::mpsc::channel();
     // The request's query memory, shared by the count and the page (#771).
     let view = &view.share(if known.is_none() { 2 } else { 1 });
@@ -2652,6 +2752,72 @@ fn page_of(
 /// own end) the page goes without `numberMatched`, which OGC API Features lets a server leave
 /// out (#317).
 const COUNT_WAIT: Duration = Duration::from_secs(1);
+
+/// The offset from which an unfiltered items page reads its collection's order (#882).
+const DEEP_OFFSET: usize = 1_000;
+/// The most features of one collection whose order is kept, and of all kept orders together:
+/// a larger collection's deep pages skip with `OFFSET`, as before.
+const MAX_ORDER: usize = 1_000_000;
+const MAX_ORDERS: usize = 2_000_000;
+
+/// The features of `collection` unfiltered (`pattern`), in the order its items pages give
+/// them: kept for the data version, and read now when `read` (a deep page) and the
+/// collection is not known to have more than [`MAX_ORDER`]. None when not at hand. A member
+/// that is a blank node keeps its place as `None`, as it takes a row of an `OFFSET` page
+/// that leaves it out, so that an offset is the same position on either kind of page and the
+/// order's length is the count of the members. Two deep pages that come together before the
+/// order is kept both read it.
+fn item_order(
+    entry: &Entry,
+    collection: &Collection,
+    pattern: &str,
+    read: bool,
+    version: Option<DataVersion>,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Option<Arc<Vec<Option<NamedNode>>>>, HttpError> {
+    let Some(version) = version else {
+        return Ok(None);
+    };
+    let key = (collection.id.clone(), view.fingerprint());
+    let caches = &entry.map.ogc;
+    if let Some((at, order)) = lock(&caches.orders).get(&key)
+        && *at == version
+    {
+        return Ok(Some(Arc::clone(order)));
+    }
+    let counted = match lock(&caches.counts).get(&key) {
+        Some((at, n)) if *at == version => Some(*n),
+        _ => None,
+    };
+    if !read || counted.is_some_and(|n| n > MAX_ORDER) {
+        return Ok(None);
+    }
+    // The same query as a page's, without its LIMIT and OFFSET: the same order.
+    let query = format!(
+        "SELECT DISTINCT ?f WHERE {{ {pattern} }} LIMIT {}",
+        MAX_ORDER + 1
+    );
+    let mut order = Vec::new();
+    each_row(entry, &query, timeout, view, |row| {
+        order.push(match row.first().cloned().flatten() {
+            Some(Term::NamedNode(f)) => Some(f),
+            _ => None,
+        });
+    })?;
+    if order.len() > MAX_ORDER {
+        return Ok(None);
+    }
+    let order = Arc::new(order);
+    let mut kept = lock(&caches.orders);
+    kept.retain(|_, (at, _)| *at == version);
+    let held: usize = kept.values().map(|(_, o)| o.len()).sum();
+    if held + order.len() > MAX_ORDERS {
+        kept.clear();
+    }
+    kept.insert(key, (version, Arc::clone(&order)));
+    Ok(Some(order))
+}
 
 /// Counts kept, per dataset.
 const COUNTS_KEPT: usize = 4096;

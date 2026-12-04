@@ -20,7 +20,7 @@ pub use crate::dataset::{decimal_divide, decimal_lexical, decimal_literal, decim
 pub use crate::error::QueryEvaluationError;
 pub use crate::eval::{
     CancellationToken, cmp_terms, cmp_values_as_jena, custom_function_call_cancelled,
-    set_build_memory, set_lookup_joins,
+    set_build_memory, set_lookup_joins, set_unknown_function_handler, UnknownFunctionHandler,
 };
 use crate::eval::{EvalNodeWithStats, SimpleEvaluator, Timer};
 pub use crate::expression::{cast, regex_replace};

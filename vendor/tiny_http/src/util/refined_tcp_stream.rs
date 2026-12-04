@@ -122,6 +122,18 @@ impl RefinedTcpStream {
         self.stream.peer_addr()
     }
 
+    /// tripletrail (#878): the descriptor of the socket (Unix, plain connections only).
+    pub(crate) fn socket_fd(&self) -> Option<i32> {
+        match &self.stream {
+            #[cfg(unix)]
+            Stream::Http(connection) => Some(connection.raw_fd()),
+            #[cfg(not(unix))]
+            Stream::Http(_) => None,
+            #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
+            Stream::Https(_) => None,
+        }
+    }
+
     /// tripletrail (#549): closes the connection both ways, from another handle on it.
     pub(crate) fn closer(&self) -> std::sync::Arc<dyn Fn() + Send + Sync> {
         let stream = std::sync::Mutex::new(self.stream.clone());

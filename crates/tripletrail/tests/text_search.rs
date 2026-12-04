@@ -313,8 +313,8 @@ fn same_as_built(e: &Engine, queries: &[&str]) -> usize {
     assert_eq!(patched.len(), built.len());
     for q in queries {
         assert_eq!(
-            patched.search(q, None, |_, _| true),
-            built.search(q, None, |_, _| true),
+            patched.search(q, None, |_, _| true).unwrap(),
+            built.search(q, None, |_, _| true).unwrap(),
             "{q}"
         );
     }
@@ -1233,5 +1233,144 @@ fn search_answers_the_same_after_an_online_compaction() {
         e.cosine_orders_answered(),
         indexed + 1,
         "from the vector index"
+    );
+}
+
+/// A prefix shorter than three characters whose words many texts hold is never expanded over
+/// the index (#934): alone it matches a whole word, and next to longer words it only ranks the
+/// texts they match. Held by few texts, it is a prefix as any other.
+#[test]
+fn short_prefixes_match_whole_words_or_rank_the_other_words_matches() {
+    let e = Engine::new_tripletrail();
+    let label = |s: &str, l: &str| {
+        format!("<http://example.com/{s}> <http://www.w3.org/2000/01/rdf-schema#label> \"{l}\" .\n")
+    };
+    let mut data = label("a", "272000-1") + &label("b", "272000-2") + &label("c", "1");
+    data += &label("d", "12 West");
+    data += &label("e", "100 East");
+    data += &label("f", "1000 North");
+    // More texts than SHORT_PREFIX_MATCHES with a word starting with 1, none with 12.
+    for i in 0..10_050 {
+        data += &label(&format!("km{i}"), &format!("Km 13{i}"));
+    }
+    e.load(RdfFormat::NTriples, data.as_bytes()).unwrap();
+    let search = |q: &str| -> Vec<String> {
+        rows(
+            &e,
+            &format!(
+                r#"SELECT ?s WHERE {{ ?s tt:search ("{q}" ?score) }} ORDER BY DESC(?score) ?s"#
+            ),
+        )
+        .into_iter()
+        .map(|r| {
+            r[0].trim_start_matches("<http://example.com/")
+                .trim_end_matches('>')
+                .to_owned()
+        })
+        .collect()
+    };
+    // `272000-1` as the map's search box sends it: the texts with 272000, those with a word
+    // starting with 1 first; not the 10,000 others with such a word.
+    assert_eq!(search("272000 1*"), ["a", "b"]);
+    // Alone, a short prefix many texts hold is a whole word.
+    assert_eq!(search("1*"), ["c", "a"]);
+    // Held by few texts, it stays a prefix; three characters and more always are.
+    assert_eq!(search("12*"), ["d"]);
+    assert_eq!(search("we*"), ["d"]);
+    assert_eq!(search("100*"), ["e", "f"]);
+    // Required words, rarest first; a short prefix filters what they match.
+    assert_eq!(subjects(&e, r#""+272000 +1*""#), ["a"]);
+    assert_eq!(subjects(&e, r#""+272000 -1*""#), ["b"]);
+    assert_eq!(subjects(&e, r#""+west +1*""#), ["d"]);
+}
+
+/// The matches a search ranks count against the query memory (#934): past it the search is
+/// refused, naming the word, before the matches are made; required words are looked up
+/// rarest first, so that a common one costs no more than the rarest one's matches.
+#[test]
+fn a_search_matching_more_texts_than_the_query_memory_holds_is_refused() {
+    let e = Engine::new_tripletrail();
+    let data: String = (0..3000)
+        .map(|i| {
+            format!(
+                "<http://example.com/r{i}> <http://www.w3.org/2000/01/rdf-schema#label> \"common item{i}\" .\n"
+            )
+        })
+        .collect();
+    e.load(RdfFormat::NTriples, data.as_bytes()).unwrap();
+    let count = |e: &Engine, q: &str| {
+        let query = format!(
+            "{PREFIXES}PREFIX text: <http://jena.apache.org/text#> SELECT (COUNT(*) AS ?n) WHERE {{ {q} }}"
+        );
+        match e.query(&query) {
+            Ok(QueryResults::Solutions(mut s)) => {
+                Ok(s.next().unwrap().unwrap().get("n").unwrap().to_string())
+            }
+            Ok(_) => panic!(),
+            Err(err) => Err(err.to_string()),
+        }
+    };
+    assert_eq!(
+        count(&e, r#"?s tt:search "common""#).unwrap(),
+        "\"3000\"^^<http://www.w3.org/2001/XMLSchema#integer>"
+    );
+    let small = e.with_query_memory(64 << 10);
+    let error = count(&small, r#"?s tt:search "common""#).unwrap_err();
+    assert!(
+        error.contains(r#"the word "common" matches 3000 texts"#) && error.contains("query memory"),
+        "{error}"
+    );
+    let error = count(&small, r#"?s tt:search "item*""#).unwrap_err();
+    assert!(
+        error.contains(r#"the words starting with "item" match"#),
+        "{error}"
+    );
+    // The rarest required word first: one match, whatever the common one holds.
+    assert_eq!(
+        count(&small, r#"?s text:query "+common +item7""#).unwrap(),
+        "\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>"
+    );
+    // So are searches of one subject, joined, whatever order they are written in: the next
+    // ones only among the subjects the rarest found.
+    for q in [
+        r#"?s tt:search "common" . ?s tt:search "item7""#,
+        r#"?s tt:search "item7" . ?s tt:search "com*""#,
+    ] {
+        assert_eq!(
+            count(&small, q).unwrap(),
+            "\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>",
+            "{q}"
+        );
+    }
+    // And a search of resources a VALUES table names: only their texts are looked at, as a
+    // map's search tests each next word among the features the rarest found.
+    assert_eq!(
+        count(
+            &small,
+            r#"VALUES ?s { <http://example.com/r7> <http://example.com/r8> <http://example.com/nowhere> } ?s tt:search "com*""#
+        )
+        .unwrap(),
+        "\"2\"^^<http://www.w3.org/2001/XMLSchema#integer>"
+    );
+    assert_eq!(
+        count(
+            &small,
+            r#"VALUES ?s { <http://example.com/r7> } { ?s tt:search "common" } UNION { ?s tt:search "item*" }"#
+        )
+        .unwrap(),
+        "\"2\"^^<http://www.w3.org/2001/XMLSchema#integer>"
+    );
+    // Not through an OPTIONAL, whose rows without the search keep their other subjects.
+    assert!(
+        count(
+            &small,
+            r#"VALUES ?s { <http://example.com/r7> } OPTIONAL { ?s tt:search "common" }"#
+        )
+        .unwrap_err()
+        .contains(r#""common" matches"#)
+    );
+    assert_eq!(
+        count(&e, r#"?s tt:search "item1*" . ?s tt:search "common""#).unwrap(),
+        "\"1111\"^^<http://www.w3.org/2001/XMLSchema#integer>"
     );
 }

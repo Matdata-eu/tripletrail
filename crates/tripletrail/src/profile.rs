@@ -165,6 +165,10 @@ pub(crate) struct Cache {
 /// Profiles of sets of readable graphs kept.
 const VIEWS_KEPT: usize = 16;
 
+/// The most classes counted on ids for a view under row rules; past it they are read as
+/// terms.
+const MAX_COUNTED_CLASSES: usize = 1 << 20;
+
 impl Engine {
     /// The dataset's profile. On the tripletrail store it is kept until the data changes (or
     /// other options are asked for).
@@ -264,6 +268,24 @@ impl Engine {
         readable: Option<&ReadableGraphs>,
         view: Option<&Snapshot>,
     ) -> Result<Vec<(NamedNode, u64)>, Error> {
+        // Through row rules alone: the view's `rdf:type` quads counted by class on ids (#889),
+        // rather than each read as terms (2 to 4 s for a million instances).
+        if let (None, Some(view)) = (readable, view)
+            && let Some(counts) = view.class_counts(MAX_COUNTED_CLASSES, &|| self.is_cancelled())
+        {
+            self.check_cancelled()?;
+            let mut classes = Vec::with_capacity(counts.len());
+            for (class, n) in counts {
+                if let Term::NamedNode(class) = view
+                    .term(class)
+                    .map_err(tripletrail_store::DatasetError::from)?
+                {
+                    classes.push((class, n));
+                }
+            }
+            classes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            return Ok(classes);
+        }
         let graphs: Vec<Option<GraphNameRef<'_>>> = match readable {
             None => vec![None],
             Some(readable) => readable

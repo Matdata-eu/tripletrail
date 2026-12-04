@@ -102,9 +102,16 @@ What it keeps in memory to draw each layer's tiles (its facet index) is the exce
 time for is made right after, in the background, one layer at a time, and the log line names
 those layers (`out of time for the facet index of tunnel, which is made in the background`).
 Until a layer's is made, its tiles are read with a query each, which can take seconds on a
-large dataset. These indexes hold each feature of a layer, with its geometry, so on a large
-dataset they take memory: with `--memory-limit` or a dataset's `maxMemory`, they hold at most
-a quarter of it, and a layer whose index would not fit is read with queries (the log says
+large dataset, so the layers shown when zoomed out (a `tts:minZoom` of 5 or less, or none) get
+theirs first, for at most a minute, before any facet is counted, and the log says when
+(`ds: map tiles up to zoom 5 drawn from facet indexes`).
+A layer whose geometries are not all in longitude and latitude (CRS84) gets no boxes in its
+index, so its tiles and box filters take a query each, and the log names it (`no boxes in the
+facet index of …`).
+These indexes hold each feature of a layer, with its geometry, so on a large
+dataset they take memory: they hold at most a quarter of `--memory-limit` or of a dataset's
+`maxMemory`, or with neither a quarter of the machine's memory, and a layer whose index would
+not fit is read with queries (the log says
 `The facet index of building needs more than … MB`). Before the map it sorts the
 dataset's IRIs and strings once, for queries with `MIN`, `MAX` or `ORDER BY` on them (the
 log line `ds: string ranks of N terms`). A load, an update or new shapes make the counts
@@ -113,7 +120,9 @@ minute after one, and logs `ds: after a change, map ready: …`; a load of many 
 made again once, after its last batch. The map tiles away from what a write changed are kept
 for the new data as soon as the server knows what changed, at the start of that work, so
 panning elsewhere stays quick; the log line says how many (`keeping N map tiles away from
-what the writes changed`). A visitor who comes before that gets the counts from
+what the writes changed`). Until then a tile is drawn from what the server kept of the data
+before the write, so a small write shows in the tiles a few seconds late (a large one or a
+schema change, once the map is made again) while the map stays quick. A visitor who comes before that gets the counts from
 before the write at once, marked `"stale": true`, the unfiltered ones and those of a box
 alike, and the server starts making the map again right away; the panel then shows the new
 counts on its next request. Under other filters, the features they keep are found on the new
@@ -542,7 +551,9 @@ longitudes and latitudes to 7 decimals, about a centimetre. `geometries=all` giv
 them as a `GeometryCollection`.
 
 A page says how many features match in all, so a client can show "1–2 of 5" before it pages
-on:
+on. Its `next` link leads to the following page, and a client that follows them all, as
+QGIS does to load a layer, gets each feature once; deep pages are as quick as the first,
+since TripleTrail keeps each collection's order rather than skipping to the page:
 
 <!-- test: run -->
 ```sh
@@ -770,6 +781,10 @@ work on the facets and on the tiles alike, for an application that draws its own
   `tts:Facet-Text` facets in the dataset's own shape set or shape pack count as its text too, also at the end of a longer path such as
   `( era:referenceBorderPoint era:borderPointId )`, so a code like a uopid finds its feature
   without `--text-properties`. A new shape set changes what is searched without a restart.
+  A last word of one or two characters that starts the words of more than 10,000 texts, such
+  as the `1` of `272000-1`, matches as a whole word, so that a code search stays cheap; a
+  search whose words match more texts than the dataset's query memory holds answers 400,
+  naming the word (see [full-text search](../full-text-search.md#short-prefixes-and-memory)).
 
 The stations around Brussels, then those named Brussels, then Brussels-North alone:
 
@@ -791,7 +806,10 @@ They combine with each other and with facet filters, and a tile asked with them
 (`/ds/tiles/all/8/131/86.mvt?q=brussels`) draws only those features. A tile with `q` alone,
 or with facet filters too, runs one search for the words and draws the features it finds
 from the collection's facet index, as a tile without a filter is drawn: a zoomed-out tile
-then reads the matches, not every feature of the collection.
+then reads the matches, not every feature of the collection. A tile with `graph` or `bbox`
+(with or without `q` and facet filters) runs no query at all once the map is warmed: the
+facet index also holds the named graphs of each feature and tests the box itself. A tile
+with `area` or `datetime` is still read with a query.
 
 A map request (a tile, facets, `/tiles/features`) or an OGC API request reads a whole
 collection when no facet index answers it, for example while the warm-up still makes the
@@ -983,8 +1001,9 @@ In a layer's **OGC API** and **Copy GIS link**, a drawn rectangle or polygon goe
 CQL2 `filter` instead (`S_INTERSECTS`, `S_WITHIN`, … on `geometry`), so QGIS or any other
 OGC API client reads it as a standard filter. "Lies outside it", a circle, a corridor, a
 feature or another layer has no CQL2 form and stays `area=`: outside keeps a feature when
-none of its geometries meets the area, and a CQL2 filter holds when any one of them does. The
-stations within the area around Mechelen and Antwerp, either way:
+none of its geometries meets the area, and a CQL2 filter holds when any one of them does. Both
+are as quick as `bbox`: TripleTrail finds the features near the area with its spatial index
+first. The stations within the area around Mechelen and Antwerp, either way:
 
 <!-- test: run -->
 ```sh
@@ -1123,7 +1142,11 @@ https://example.org/rail#BXN,https://example.org/rail#Station,,Brussels-North,BX
 ```
 
 `q` searches the labels, `?code=LV` filters on a property, `bbox` on the geometry, and
-`limit` and `offset` page through the records.
+`limit` and `offset` page through the records. A page holds at most 200,000 values: one with
+more answers `413` with a `limit` that fits, and it says so quickly, after counting the
+values of the first records, rather than after reading the whole page. A page costs about
+the same however many keys its class has: TripleTrail reads all of a record's predicates at
+once rather than one key at a time.
 
 To try the API in a browser, open its docs page,
 [http://localhost:7878/$/ui/api/ds](http://localhost:7878/$/ui/api/ds). It shows every list
@@ -1261,8 +1284,10 @@ curl -s http://localhost:7878/ds/graphql -H 'Content-Type: application/json' \
 {"data":{"stations":{"nodes":[{"label":"Brussels-South","code":"BXS"}]}}}
 ```
 
-A reference is an object: ask for its keys, and TripleTrail reads the records it refers to,
-one query per level however many records the list has. Open
+TripleTrail reads only the keys the query asks for, so a list of a hundred records with only
+their labels comes back quickly even when their class has a hundred keys. A reference is an
+object: ask for its keys, and TripleTrail reads the records it refers to, one query per level
+however many records the list has. Open
 [http://localhost:7878/ds/graphql](http://localhost:7878/ds/graphql) in a browser for the
 playground: the schema on the left, where **Use as query** writes a query for a list or a
 record, an editor, and the answer (**Run**, or Ctrl+Enter). A request has the query timeout as a whole and reads at most 500,000 values,
@@ -1381,17 +1406,39 @@ curl -s http://localhost:7878/ds/mcp -H 'Content-Type: application/json' \
 "name":"search"
 "name":"list_shapes"
 "name":"shape"
+"name":"dataset_summary"
+"name":"example_queries"
 "name":"list_datasets"
 ```
 
-`list_shapes` and `shape` tell the agent what the data looks like (the dataset's shapes, or the
+The server's instructions, which the client gets when it connects, tell the agent where to
+start on a dataset it doesn't know: `dataset_summary` says what the dataset holds, its classes
+with their instance counts and its properties, most used first:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/mcp -H 'Content-Type: application/json' -d '{
+  "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+  "params": {"name": "dataset_summary", "arguments": {}}}' \
+  | grep -o '\\"instances\\":[0-9]*,\\"iri\\":\\"[^\\]*'
+```
+
+<!-- test: output -->
+```text
+\"instances\":12,\"iri\":\"https://example.org/rail#Section
+\"instances\":10,\"iri\":\"https://example.org/rail#Station
+```
+
+`example_queries` gives the queries you put on the Query page
+([`--examples`](../server.md#branding)), for the agent to start from. `list_shapes` and
+`shape` tell the agent what the data looks like (the dataset's shapes, or the
 ones TripleTrail generated), `search` finds resources by their labels, `describe` gives the
 triples about one resource, and `sparql_query` runs a query:
 
 <!-- test: run -->
 ```sh
 curl -s http://localhost:7878/ds/mcp -H 'Content-Type: application/json' -d '{
-  "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "sparql_query",
+  "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "sparql_query",
   "arguments": {"query": "PREFIX ex: <https://example.org/rail#> SELECT ?code { ?s ex:code ?code } ORDER BY ?code LIMIT 2"}}}' \
   | grep -o '\\"value\\":\\"[A-Z]*\\"'
 ```

@@ -56,6 +56,84 @@ pub trait DataGraph: Sync {
         self.objects(s, p, &mut out);
         out.into_iter().next()
     }
+
+    /// The same graph read by term ids, when it is a graph of the tripletrail store (or a
+    /// union of graphs of one store): validation then compares ids and decodes only the
+    /// values a constraint reads as terms (#711).
+    fn ids(&self) -> Option<&dyn IdGraph> {
+        None
+    }
+}
+
+/// A graph read by the term ids of one store: equal ids are the same term (`sameTerm`), so
+/// lookups and comparisons need no decoding. Every method appends to `out`, as
+/// [`DataGraph`]'s do.
+pub trait IdGraph: Sync {
+    /// The id of a term; `None` when the store does not hold it, so no triple has it.
+    fn id_of(&self, t: TermRef<'_>) -> Option<TermId>;
+    /// The term an id stands for.
+    fn term_of(&self, id: TermId) -> Option<Term>;
+    /// The objects of `s p ?o`.
+    fn object_ids(&self, s: TermId, p: TermId, out: &mut Vec<TermId>);
+    /// The subjects of `?s p o`.
+    fn subject_ids(&self, p: TermId, o: TermId, out: &mut Vec<TermId>);
+    /// The predicates of the triples of subject `s` (with repeats).
+    fn predicate_ids(&self, s: TermId, out: &mut Vec<TermId>);
+    /// The subjects (`at` 0) or objects (`at` 2) of the triples of predicate `p`.
+    fn with_predicate_ids(&self, p: TermId, at: usize, out: &mut Vec<TermId>);
+    /// The view the ids are of, which [`Union`] checks its graphs share.
+    fn snapshot(&self) -> Option<&Snapshot>;
+}
+
+/// [`IdGraph`] on an [`Ids`] source and a graph of it.
+fn id_scan(
+    ids: &impl Ids,
+    graph: Option<GraphSelector>,
+    spo: (Option<TermId>, Option<TermId>, Option<TermId>),
+    at: usize,
+    out: &mut Vec<TermId>,
+) {
+    if let Some(graph) = graph {
+        out.extend(ids.quads(spo.0, spo.1, spo.2, graph).map(|q| q[at]));
+    }
+}
+
+macro_rules! id_graph {
+    ($ty:ty, $ids:ident, $graph:ident) => {
+        impl IdGraph for $ty {
+            fn id_of(&self, t: TermRef<'_>) -> Option<TermId> {
+                let ($ids, _) = self.parts()?;
+                Ids::id($ids, t)
+            }
+            fn term_of(&self, id: TermId) -> Option<Term> {
+                let ($ids, _) = self.parts()?;
+                Ids::term($ids, id)
+            }
+            fn object_ids(&self, s: TermId, p: TermId, out: &mut Vec<TermId>) {
+                if let Some(($ids, $graph)) = self.parts() {
+                    id_scan($ids, $graph, (Some(s), Some(p), None), 2, out);
+                }
+            }
+            fn subject_ids(&self, p: TermId, o: TermId, out: &mut Vec<TermId>) {
+                if let Some(($ids, $graph)) = self.parts() {
+                    id_scan($ids, $graph, (None, Some(p), Some(o)), 0, out);
+                }
+            }
+            fn predicate_ids(&self, s: TermId, out: &mut Vec<TermId>) {
+                if let Some(($ids, $graph)) = self.parts() {
+                    id_scan($ids, $graph, (Some(s), None, None), 1, out);
+                }
+            }
+            fn with_predicate_ids(&self, p: TermId, at: usize, out: &mut Vec<TermId>) {
+                if let Some(($ids, $graph)) = self.parts() {
+                    id_scan($ids, $graph, (None, Some(p), None), at, out);
+                }
+            }
+            fn snapshot(&self) -> Option<&Snapshot> {
+                self.store_snapshot()
+            }
+        }
+    };
 }
 
 /// A triple as `(subject, predicate, object)`.
@@ -227,6 +305,33 @@ struct Locked<'a> {
     graph: Option<GraphSelector>,
 }
 
+impl StoreGraph {
+    /// The snapshot and graph of a graph of the tripletrail store.
+    fn parts(&self) -> Option<(&Snapshot, Option<GraphSelector>)> {
+        match &self.inner {
+            Inner::TripleTrail { snapshot, graph } => Some((&**snapshot, *graph)),
+            Inner::Oxigraph { .. } => None,
+        }
+    }
+
+    fn store_snapshot(&self) -> Option<&Snapshot> {
+        self.parts().map(|(snapshot, _)| snapshot)
+    }
+}
+
+impl Locked<'_> {
+    fn parts(&self) -> Option<(&SnapshotReader<'_>, Option<GraphSelector>)> {
+        Some((&self.reader, self.graph))
+    }
+
+    fn store_snapshot(&self) -> Option<&Snapshot> {
+        Some(self.reader.snapshot())
+    }
+}
+
+id_graph!(StoreGraph, ids, graph);
+id_graph!(Locked<'_>, ids, graph);
+
 /// Term id lookups of the tripletrail store, with or without the dictionary locked.
 trait Ids {
     fn id(&self, t: TermRef<'_>) -> Option<TermId>;
@@ -318,9 +423,19 @@ trait Scan: Sync {
         decode: [bool; 3],
         f: &mut dyn FnMut(Match),
     );
+
+    /// The graph read by ids, when it can be (see [`DataGraph::ids`]).
+    fn id_graph(&self) -> Option<&dyn IdGraph>;
 }
 
 impl Scan for StoreGraph {
+    fn id_graph(&self) -> Option<&dyn IdGraph> {
+        match self.inner {
+            Inner::TripleTrail { .. } => Some(self),
+            Inner::Oxigraph { .. } => None,
+        }
+    }
+
     fn scan(
         &self,
         spo: (Option<&Term>, Option<NamedNodeRef<'_>>, Option<&Term>),
@@ -355,6 +470,10 @@ impl Scan for StoreGraph {
 }
 
 impl Scan for Locked<'_> {
+    fn id_graph(&self) -> Option<&dyn IdGraph> {
+        Some(self)
+    }
+
     fn scan(
         &self,
         spo: (Option<&Term>, Option<NamedNodeRef<'_>>, Option<&Term>),
@@ -456,6 +575,10 @@ impl<T: Scan> DataGraph for T {
         self.scan((None, Some(p), Some(o)), [false; 3], &mut |_| found = true);
         found
     }
+
+    fn ids(&self) -> Option<&dyn IdGraph> {
+        self.id_graph()
+    }
 }
 
 /// Several graphs read as one (their union).
@@ -514,6 +637,52 @@ impl DataGraph for Union<'_> {
 
     fn has_subject(&self, p: NamedNodeRef<'_>, o: &Term) -> bool {
         self.0.iter().any(|g| g.has_subject(p, o))
+    }
+
+    fn ids(&self) -> Option<&dyn IdGraph> {
+        let first = self.0.first()?.ids()?.snapshot()?;
+        self.0
+            .iter()
+            .all(|g| {
+                g.ids()
+                    .and_then(IdGraph::snapshot)
+                    .is_some_and(|s| s.shares_ids_with(first))
+            })
+            .then_some(self)
+    }
+}
+
+/// A union of graphs of one store, read by ids: only made when every graph has ids of the
+/// same store (see [`Union::ids`]).
+impl IdGraph for Union<'_> {
+    fn id_of(&self, t: TermRef<'_>) -> Option<TermId> {
+        self.0.iter().find_map(|g| g.ids()?.id_of(t))
+    }
+    fn term_of(&self, id: TermId) -> Option<Term> {
+        self.0.iter().find_map(|g| g.ids()?.term_of(id))
+    }
+    fn object_ids(&self, s: TermId, p: TermId, out: &mut Vec<TermId>) {
+        for g in self.0.iter().filter_map(|g| g.ids()) {
+            g.object_ids(s, p, out);
+        }
+    }
+    fn subject_ids(&self, p: TermId, o: TermId, out: &mut Vec<TermId>) {
+        for g in self.0.iter().filter_map(|g| g.ids()) {
+            g.subject_ids(p, o, out);
+        }
+    }
+    fn predicate_ids(&self, s: TermId, out: &mut Vec<TermId>) {
+        for g in self.0.iter().filter_map(|g| g.ids()) {
+            g.predicate_ids(s, out);
+        }
+    }
+    fn with_predicate_ids(&self, p: TermId, at: usize, out: &mut Vec<TermId>) {
+        for g in self.0.iter().filter_map(|g| g.ids()) {
+            g.with_predicate_ids(p, at, out);
+        }
+    }
+    fn snapshot(&self) -> Option<&Snapshot> {
+        self.0.first()?.ids()?.snapshot()
     }
 }
 

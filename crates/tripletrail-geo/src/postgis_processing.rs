@@ -1049,10 +1049,10 @@ pub(crate) fn make_valid(g: &Geometry<f64>) -> Option<Geometry<f64>> {
         return Some(g.clone());
     }
     Some(match g {
-        Geometry::Polygon(p) => polygons(p.make_valid().ok()?.0),
-        Geometry::MultiPolygon(m) => polygons(m.make_valid().ok()?.0),
+        Geometry::Polygon(p) => polygons(in_order(p.make_valid().ok()?.0)),
+        Geometry::MultiPolygon(m) => polygons(in_order(m.make_valid().ok()?.0)),
         Geometry::Rect(_) | Geometry::Triangle(_) => {
-            polygons(MultiPolygon(polygons_of(g)).make_valid().ok()?.0)
+            polygons(in_order(MultiPolygon(polygons_of(g)).make_valid().ok()?.0))
         }
         Geometry::LineString(l) => {
             let c = remove_repeated(&l.0, 0.0, false);
@@ -1081,6 +1081,48 @@ pub(crate) fn make_valid(g: &Geometry<f64>) -> Option<Geometry<f64>> {
         // Points, lines and multipoints with finite coordinates are valid.
         other => other.clone(),
     })
+}
+
+/// `polys` in one order whatever order they came in (#911): each ring starts at its least
+/// vertex (by x, then y), the holes of a polygon and the polygons by their first vertex. geo's
+/// `MakeValid` traces its rings from a hash set, so the same polygon came back starting at
+/// another vertex, or its parts in another order, from one call to the next: a map tile of
+/// it then had other bytes on each request.
+fn in_order(polys: Vec<Polygon<f64>>) -> Vec<Polygon<f64>> {
+    fn cmp(a: &Coord<f64>, b: &Coord<f64>) -> std::cmp::Ordering {
+        a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y))
+    }
+    fn ring(r: &LineString<f64>) -> LineString<f64> {
+        let open = match r.0.split_last() {
+            Some((last, rest)) if rest.first() == Some(last) => rest,
+            _ => &r.0[..],
+        };
+        let Some(start) = (0..open.len()).min_by(|&a, &b| cmp(&open[a], &open[b])) else {
+            return r.clone();
+        };
+        let mut c: Vec<Coord<f64>> = open[start..]
+            .iter()
+            .chain(&open[..start])
+            .copied()
+            .collect();
+        c.push(c[0]);
+        LineString::new(c)
+    }
+    let first = |r: &LineString<f64>| r.0.first().copied();
+    let by_first = |a: &LineString<f64>, b: &LineString<f64>| match (first(a), first(b)) {
+        (Some(a), Some(b)) => cmp(&a, &b),
+        (a, b) => a.is_some().cmp(&b.is_some()),
+    };
+    let mut polys: Vec<Polygon<f64>> = polys
+        .iter()
+        .map(|p| {
+            let mut holes: Vec<LineString<f64>> = p.interiors().iter().map(ring).collect();
+            holes.sort_by(by_first);
+            Polygon::new(ring(p.exterior()), holes)
+        })
+        .collect();
+    polys.sort_by(|a, b| by_first(a.exterior(), b.exterior()));
+    polys
 }
 
 /// Douglas-Peucker per ring and line, keeping a part as it is where simplifying would make it

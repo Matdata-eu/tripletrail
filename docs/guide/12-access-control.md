@@ -446,6 +446,10 @@ one:
 4. **Preview** for a caller, then **Save rule**: the shape and the rule go into the policy
    file, as `PUT /$/access/datasets/{ds}/shapes` and `…/policies` write them.
 
+A value is written as the data has it: an IRI as an IRI, a number as a number, and a code the
+data keeps as text, such as the line `"25"` above, as text, so the rule matches it. The guide's
+`ex:Line25` and `ex:Lines25And36` open in the builder too.
+
 The builder writes only the SHACL that row rules accept, so a saved rule always loads. To
 change a rule, **Edit** beside it in the list (or **Open in the builder** after picking its
 shape) fills the builder with the shape's class, conditions and groups; saving rewrites that

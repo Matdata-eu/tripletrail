@@ -1549,9 +1549,54 @@ struct ServeOpsArgs {
     #[arg(long, env = "TRIPLETRAIL_LOG_REQUESTS")]
     log_requests: bool,
     /// On SIGTERM, how many seconds running requests get to finish before the server
-    /// checkpoints its datasets and exits.
+    /// checkpoints its datasets and exits. The port is free at once.
     #[arg(long, env = "TRIPLETRAIL_SHUTDOWN_GRACE", default_value_t = 30.0)]
     shutdown_grace: f64,
+    /// Longest a request of the map (`/{ds}/tiles/…`) or the OGC API (`/{ds}/ogc/…`) may run,
+    /// in seconds, all its queries together (0: no limit). Such a request also stops when its
+    /// client closes the connection.
+    #[arg(long, env = "TRIPLETRAIL_MAP_TIMEOUT", default_value_t = 60.0)]
+    map_timeout: f64,
+    /// Compact the dictionary of a read-write dataset on disk by itself, at an idle moment,
+    /// once the terms no quad uses any more pass --auto-compact-share and
+    /// --auto-compact-bytes (#760). On by default; `--auto-compact false` leaves it to
+    /// `POST /$/compact/{ds}`. Takes true/false, 1/0, yes/no or on/off.
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_AUTO_COMPACT",
+        default_value_t = true,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        value_parser = clap::builder::BoolishValueParser::new(),
+        action = clap::ArgAction::Set
+    )]
+    auto_compact: bool,
+    /// The share of the dictionary's terms, in percent, that must be dead before
+    /// --auto-compact compacts a dataset.
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_AUTO_COMPACT_SHARE",
+        default_value_t = 25.0,
+        value_name = "PERCENT"
+    )]
+    auto_compact_share: f64,
+    /// And the bytes the dead terms must take at least, as 64M or 1G.
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_AUTO_COMPACT_BYTES",
+        default_value = "64M",
+        value_parser = parse_size
+    )]
+    auto_compact_bytes: usize,
+    /// Compact by itself only inside this window of the day, in the server's local time:
+    /// HH:MM-HH:MM, as 01:00-05:00 (or 22:00-04:00 across midnight). Without it, at any
+    /// idle moment.
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_AUTO_COMPACT_WINDOW",
+        value_name = "HH:MM-HH:MM"
+    )]
+    auto_compact_window: Option<String>,
     /// Linked Data: the IRIs under PREFIX (e.g. https://data.example.org/) dereference to
     /// their description in DATASET, with content negotiation (Turtle, JSON-LD, N-Triples,
     /// RDF/XML, HTML; also by .ttl/.jsonld/.nt/.rdf/.html suffix): DATASET=PREFIX. Repeat for
@@ -1972,8 +2017,27 @@ fn open_on_disk(_: &Path) -> Result<Store> {
 }
 
 fn load_file(engine: &Engine, path: &Path, graph: Option<&str>) -> Result<()> {
-    load_file_with(engine, path, graph, &ParquetArgs::default())
+    load_file_with(
+        engine,
+        path,
+        graph,
+        &ParquetArgs::default(),
+        LoadSteps::IfSlow,
+    )
 }
+
+/// When a load writes its `load step` lines (#730).
+#[derive(Clone, Copy, PartialEq)]
+enum LoadSteps {
+    /// Always: `tripletrail load`, whose job the load is.
+    Always,
+    /// Only for a load of [`SLOW_LOAD`] or more (#898): a file `serve --load` and the other
+    /// commands load on the way to their own work, where a small file's lines are noise.
+    IfSlow,
+}
+
+/// A load at least this long writes its `load step` lines with [`LoadSteps::IfSlow`].
+const SLOW_LOAD: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[cfg(feature = "geoparquet")]
 fn load_geoparquet(
@@ -2159,6 +2223,7 @@ fn load_file_with(
     path: &Path,
     graph: Option<&str>,
     #[cfg_attr(not(feature = "geoparquet"), allow(unused_variables))] parquet: &ParquetArgs,
+    steps: LoadSteps,
 ) -> Result<()> {
     let extension = path
         .extension()
@@ -2211,7 +2276,9 @@ fn load_file_with(
         started.elapsed().as_secs_f64()
     );
     // Where the time went, step by step (#730).
-    if let tripletrail::store::Dataset::TripleTrail(s) = engine.store() {
+    if let tripletrail::store::Dataset::TripleTrail(s) = engine.store()
+        && (steps == LoadSteps::Always || started.elapsed() >= SLOW_LOAD)
+    {
         for step in s.load_steps() {
             eprintln!("load step {step}");
         }
@@ -2699,6 +2766,11 @@ fn serve(args: ServeArgs) -> Result<()> {
             ServeOpsArgs {
                 log_requests,
                 shutdown_grace,
+                map_timeout,
+                auto_compact,
+                auto_compact_share,
+                auto_compact_bytes,
+                auto_compact_window,
                 base_iris,
                 see_other,
                 base_path,
@@ -3209,6 +3281,26 @@ fn serve(args: ServeArgs) -> Result<()> {
             log_requests,
             shutdown_grace: Duration::try_from_secs_f64(shutdown_grace)
                 .map_err(|_| "--shutdown-grace takes a positive number of seconds")?,
+            map_timeout: match Duration::try_from_secs_f64(map_timeout) {
+                Ok(d) if d.is_zero() => None,
+                Ok(d) => Some(d),
+                Err(_) => return Err("--map-timeout takes a positive number of seconds".into()),
+            },
+            auto_compact: tripletrail_server::auto_compact::Options {
+                enabled: auto_compact,
+                min_share: if (0.0..=100.0).contains(&auto_compact_share) {
+                    auto_compact_share / 100.0
+                } else {
+                    return Err("--auto-compact-share takes a percentage from 0 to 100".into());
+                },
+                min_bytes: auto_compact_bytes as u64,
+                window: auto_compact_window
+                    .as_deref()
+                    .map(tripletrail_server::auto_compact::Window::parse)
+                    .transpose()
+                    .map_err(|e| format!("--auto-compact-window: {e}"))?,
+                ..Default::default()
+            },
             base_iris: base_iri_pairs,
             see_other,
             base_path: read_base_path(base_path.as_deref())?,
@@ -3901,7 +3993,7 @@ fn run() -> Result<()> {
                 (_, Some(_)) => {}
             }
             for file in &files {
-                load_file_with(&engine, file, graph.as_deref(), &parquet)?;
+                load_file_with(&engine, file, graph.as_deref(), &parquet, LoadSteps::Always)?;
             }
             Ok(())
         }
