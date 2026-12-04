@@ -123,6 +123,20 @@ for Fuseki or oxigraph-server work unchanged:
   record never shows. A `Host` that gives no IRI is `400`. The file is checked when the server starts.
 - `/{ds}/explain`: evaluates a query and returns its plan with row counts and timings per
   operator, and what the spatial rewrite did, as JSON.
+- `/{ds}/why-empty`: says why a query (`query`, as `/{ds}/query` takes it) has no results
+  (#724), as JSON: `{"hasResults": false, "hints": [{"kind", "pattern", "message",
+  "suggestion", "examples"}]}`. Each triple pattern is tried again on its own, then the
+  patterns of a group joined one by one (at most 16), then each `&&` condition of a `FILTER`
+  or `HAVING` whose patterns have rows, as small probe queries with a `LIMIT`. The kinds:
+  `predicate-unknown` (with the nearest predicate in the data: the same local name in another
+  namespace or case, or at most two edits away), `predicate-other-graph` (only in named
+  graphs the query doesn't read), `literal-type` and `literal-language` (the same text with
+  another datatype or language tag), `object-not-found` (with the predicate's values),
+  `swapped` (subject and object), `join-empty` (the shared variables, with the kinds of
+  values on each side) and `filter-never-true`. The probes run as the caller's queries do,
+  with its graph grants and row rules and the query timeout, so the hints never name what the
+  caller may not read. A query to `/{ds}/query` runs none of this. `hasResults` is true, with
+  no hints, when the query does have results.
 - `POST /{ds}/shacl`: validates the dataset against shapes in the body, as Fuseki's SHACL
   service does (see [SHACL service](#shacl-service)).
 

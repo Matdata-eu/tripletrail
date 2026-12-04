@@ -1103,6 +1103,7 @@ route /{}/sparql
 route /{}/tiles/**
 route /{}/update
 route /{}/void
+route /{}/why-empty
 service http://w3id.org/tripletrail/path
 service http://w3id.org/tripletrail/pgr
 service http://w3id.org/tripletrail/st

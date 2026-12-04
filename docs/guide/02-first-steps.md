@@ -170,6 +170,31 @@ SELECT ?code WHERE { ?station a ex:Station ; ex:code ?code } ORDER BY ?code'
 Each step has its `name`, `number of results`, `duration in seconds` and the steps under it
 in `children`.
 
+## Why a query has no results
+
+A query that answers nothing usually has one small mistake: a predicate spelt in another case,
+`"160"` where the data has the number `160`, `"Leuven"@en` where it has `"Leuven"`, subject and
+object swapped. `/ds/why-empty` takes the query as `/ds/query` does and says what it finds,
+trying each pattern again on its own:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/why-empty \
+  --data-urlencode 'query=PREFIX ex: <https://example.org/rail#>
+SELECT ?section WHERE { ?section ex:maxspeed ?speed }'
+```
+
+<!-- test: output contains -->
+```text
+"kind":"predicate-unknown"
+"message":"<https://example.org/rail#maxspeed> is not in the data: did you mean <https://example.org/rail#maxSpeed>?"
+```
+
+Each hint has its `kind`, the `pattern` it is about, a `message`, a `suggestion` when there is
+one, and `examples` from the data. Nothing of this runs unless you ask: a query pays nothing
+for it. The hints only read what you may read, so they never tell about data
+[access control](12-access-control.md) hides from you.
+
 ## The same from the command line
 
 Every dataset answers at the same URLs as Apache Jena Fuseki, so any SPARQL client works with
