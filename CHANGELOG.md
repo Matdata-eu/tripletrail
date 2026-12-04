@@ -15,6 +15,17 @@ versions may change the store format and the API; the release notes say how to u
   their candidates from the spatial index as `bbox` does and test the relation on those
   (#881). On RINF's eight countries, running tracks in a box: CQL2 from 4 s to 0.03 s,
   `area=…&rel=within` from 8.6 s to 0.06 s, as quick as `bbox`, with the same features. See
+- A map tile drawn from the facet index no longer runs the exact intersection test for a
+  feature whose box lies inside the tile (#871): every such feature meets it. On RINF's eight
+  countries (4 cores, warmed, uncached), z5 to z7 tiles took 5 to 10 % less on average, with
+  the same bytes.
+
+- OGC API Features items pages without filters are as quick deep in a collection as at its
+  start (#882): from `offset=1000` on, a page is a slice of the collection's features in the
+  store's order, read once per data version and kept, rather than skipping to the offset.
+  `running-track` items at `offset=250000` on RINF's eight countries went from 1.7 s to
+  0.06 s, so following `next` links through a whole collection no longer takes quadratic
+  time. Collections of more than 1,000,000 features page as before. See
   [OGC API – Features](docs/server.md).
 - REST API pages and GraphQL lists read their records' keys with a few patterns rather than
   one per key (#883): the keys of one predicate from all of a record's predicates at once, the
@@ -60,6 +71,13 @@ versions may change the store format and the API; the release notes say how to u
   same pixels are found by their coordinates instead of their text. On RINF's eight countries
   (4 cores, warmed, uncached), the heaviest z5 and z6 tiles took 24 to 33 ms instead of 32 to
   46 ms, with the same bytes.
+
+- A map's tiles share their request's facet filters (#871): a tile request made the filters of
+  each layer again, about 0.4 ms of a light tile on RINF's 31 collections. They are now kept
+  for the next tiles of the same query (16 queries), unless they read the tile or the data
+  (`area`, `bbox`, `q`) or the caller is limited to some graphs or rows. On RINF's eight
+  countries (4 cores, warmed, uncached), the median tile took 0.2 to 0.6 ms less at most
+  zooms, with the same bytes.
 
 - SHACL validation on the tripletrail store reads the data by term ids (#711): focus nodes,
   paths, `sh:class`, `sh:hasValue`, `sh:in`, `sh:nodeKind`, counts, `sh:equals`,
