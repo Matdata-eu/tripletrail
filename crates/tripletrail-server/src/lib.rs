@@ -731,6 +731,14 @@ impl Handle {
                 warmed.failed.join("; ")
             ));
         }
+        if !warmed.boxless.is_empty() {
+            // Named, as their box filters and tiles take a query each (#887).
+            done.push_str(&format!(
+                "; no boxes in the facet index of {} (geometries not all in CRS84): its box \
+                 filters and tiles are read with a query each",
+                warmed.boxless.join(", ")
+            ));
+        }
         if !warmed.unindexed.is_empty() {
             // Made after it, one at a time, rather than read with a query per tile (#643).
             done.push_str(&format!(

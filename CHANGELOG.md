@@ -15,6 +15,7 @@ versions may change the store format and the API; the release notes say how to u
   their candidates from the spatial index as `bbox` does and test the relation on those
   (#881). On RINF's eight countries, running tracks in a box: CQL2 from 4 s to 0.03 s,
   `area=…&rel=within` from 8.6 s to 0.06 s, as quick as `bbox`, with the same features. See
+  [OGC API – Features](docs/server.md).
 - A map tile drawn from the facet index no longer runs the exact intersection test for a
   feature whose box lies inside the tile (#871): every such feature meets it. On RINF's eight
   countries (4 cores, warmed, uncached), z5 to z7 tiles took 5 to 10 % less on average, with
@@ -249,6 +250,14 @@ versions may change the store format and the API; the release notes say how to u
 - The map beside the Map page's feature panel uses the base map the page has (grey, or none,
   which then fetches no OpenStreetMap tiles) and follows a change of it, and draws the feature in
   its layer's colour (#742).
+- The facets of a map box no longer count the whole collection's features and those without a
+  geometry after a start (#887): two queries over the collection, which the answer does not
+  show, and which a write had left out until the next start. On RINF's eight countries, the
+  facets of the running tracks in a box take about 20 ms instead of 1.5 s, with the same
+  answer. A box counted with queries (a collection without boxes in its facet index, or a box
+  with other filters over many features) runs the same queries as before. The `map ready` log
+  line names the collections whose facet index has no boxes (geometries not all in CRS84),
+  whose box filters and tiles take a query each.
 
 ## 0.3.4 - 2026-12-03
 
