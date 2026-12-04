@@ -13,6 +13,10 @@ Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.
 
 - MCP paging (#495): a `sparql_query` SELECT answer with more rows than it shows ends with a handle, and the new `result_rows` tool reads the next rows with it, 1,000 at a time. The rows are kept for 10 minutes, for the same caller on the same dataset (at most 100,000 rows or 16 MB per answer, 64 MB in all).
 
+### Changed
+
+- A misspelt TripleTrail function or property function in the `WHERE` of an update answers `400` with the nearest name too (#723), as in queries since 0.4.0: such a name made the update write nothing. See [the function matrix](docs/function-matrix.md#d-not-in-the-plan-added-since).
+
 ## 0.4.0 - not yet released (branch `release/0.4.x`)
 
 ### Performance
