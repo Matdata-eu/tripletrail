@@ -61,6 +61,35 @@ jobs:
           grep -q 'kind: ServiceMonitor' all.yaml
           grep -q 'TRIPLETRAIL_LIMITS' all.yaml
           ! grep -q 'kind: PersistentVolumeClaim' minimal.yaml
+      # Automatic failover (#780): a StatefulSet of three members instead of the Deployment, a
+      # Service per dataset for its leader, the members' headless Service, and RBAC for the
+      # Lease; and the values it refuses.
+      - name: Render the failover mode
+        run: |
+          helm template t deploy/helm/tripletrail \
+            --set adminToken.value=x --set updateToken.value=y --set failover.enabled=true \
+            --set 'datasets={rail,roads}' --set ingress.enabled=true > failover.yaml
+          grep -q 'kind: StatefulSet' failover.yaml
+          ! grep -q 'kind: Deployment' failover.yaml
+          ! grep -q 'kind: PersistentVolumeClaim' failover.yaml
+          grep -q 'name: t-tripletrail-leader-rail' failover.yaml
+          grep -q 'name: t-tripletrail-leader-roads' failover.yaml
+          grep -q 'tripletrail.eu/leader-roads: "true"' failover.yaml
+          grep -q 'name: t-tripletrail-members' failover.yaml
+          grep -q 'kind: Role$' failover.yaml
+          grep -q '"t-tripletrail-rail"' failover.yaml
+          grep -q '"t-tripletrail-2"' failover.yaml
+          grep -q 'value: "rail=http://t-tripletrail-0.t-tripletrail-members.default.svc:7878/rail,http://t-tripletrail-1.t-tripletrail-members.default.svc:7878/rail,http://t-tripletrail-2.t-tripletrail-members.default.svc:7878/rail,roads=' failover.yaml
+          grep -q 'automountServiceAccountToken: true' failover.yaml
+          for wrong in "--set adminToken.value=" "--set failover.members=1" "--set failover.syncReplicas=3" \
+              "--set datasets={Rail}" "--set attach[0]=a=/data/a"; do
+            # shellcheck disable=SC2086
+            if helm template t deploy/helm/tripletrail --set updateToken.value=y --set adminToken.value=x \
+                --set failover.enabled=true $wrong > out.yaml 2> err.txt; then
+              echo "rendered failover with $wrong"; exit 1
+            fi
+            grep -q 'failover' err.txt
+          done
       # Secure by default (#401): without both tokens, authConfig or open, the install fails
       # with the three choices; each choice installs.
       - name: Refuse an install open for changes
@@ -110,12 +139,37 @@ jobs:
             --set adminToken.value=chart-test --set updateToken.value=chart-test \
             --set persistence.size=1Gi
       - run: helm test mg --logs
+      # Automatic failover (#780): three members elect a leader of `ds` through a Lease, its
+      # Service reaches only it, and a write through that Service answers 200.
+      - name: Install the failover mode
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          UPDATE_TOKEN: chart-test
+        run: |
+          helm install fo deploy/helm/tripletrail --wait --timeout 5m \
+            --set image.tag="$IMAGE_TAG" --set image.pullPolicy=Never \
+            --set adminToken.value=chart-test --set updateToken.value=chart-test \
+            --set persistence.size=1Gi --set failover.enabled=true
+          for i in $(seq 1 60); do
+            leaders=$(kubectl get endpoints fo-tripletrail-leader-ds -o jsonpath='{.subsets[*].addresses[*].ip}' | wc -w)
+            [ "$leaders" = 1 ] && break
+            sleep 2
+          done
+          test "$leaders" = 1
+          kubectl get lease fo-tripletrail-ds -o yaml
+          kubectl port-forward svc/fo-tripletrail-leader-ds 7979:7878 > /dev/null &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:7979/\$/ping > /dev/null && break; sleep 1; done
+          auth="Authorization: Bearer $UPDATE_TOKEN"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "$auth" \
+            --data-urlencode 'update=INSERT DATA { <x:a> <x:b> <x:c> }' http://127.0.0.1:7979/ds/update)
+          test "$code" = 200
       - name: Diagnostics
         if: failure()
         run: |
-          kubectl get pods -o wide
+          kubectl get pods -o wide --show-labels
           kubectl describe pods
           kubectl logs deploy/mg-tripletrail --tail=200 || true
+          for i in 0 1 2; do kubectl logs "fo-tripletrail-$i" --tail=100 || true; done
       # On a self-hosted runner the cluster and the image pulled for it go with the job, also
       # after a failure, instead of staying in its Docker.
       - name: Remove the cluster and the pulled image

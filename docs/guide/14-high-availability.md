@@ -6,10 +6,10 @@ This chapter lets the servers do it themselves. Three members keep the dataset, 
 leads, and when the leader goes away another takes over within seconds. No write that was
 answered `200` is lost.
 
-The members agree on who leads through [etcd](https://etcd.io), a small key-value store made
-for this. The leader holds a lease there and renews it every two seconds. While it holds the
-lease, it takes writes. When it stops renewing, the lease runs out, and the member that is
-furthest along takes it.
+The members agree on who leads through [etcd](https://etcd.io), a small key-value store made for
+this, or, on Kubernetes, through a Kubernetes `Lease` ([below](#on-kubernetes)). The leader
+holds a lease there and renews it every two seconds. While it holds the lease, it takes writes.
+When it stops renewing, the lease runs out, and the member that is furthest along takes it.
 
 ## A cluster of three
 
@@ -141,6 +141,49 @@ disk, but only 0 of 1 replica(s) of rail held it in time: it is not acknowledged
 show up later, if that member stays the leader. Treat it as not done, and write so that sending
 it again does no harm (`DELETE`/`INSERT` of the same values, rather than adding to a count).
 
+## On Kubernetes
+
+On Kubernetes, the members keep the lease in a Kubernetes `Lease` instead of etcd
+(`--failover kubernetes`), and the [Helm chart](../../deploy/helm/tripletrail/README.md#automatic-failover)
+sets the cluster up: three pods of a StatefulSet, a volume each, and the permissions they need.
+
+```sh
+helm install mg deploy/helm/tripletrail --set failover.enabled=true --set 'datasets={rail}' \
+  --set adminToken.value="$(openssl rand -hex 32)" --set updateToken.value="$(openssl rand -hex 32)"
+```
+
+The pods share one environment, so each gets the same `--follow` list, its own URL included,
+and each starts with the dataset. That is fine: a member skips its own URL, and the members that
+are not elected drop their new, empty copies and follow the one that is.
+
+The leader of `rail` labels its pod `tripletrail.eu/leader-rail=true`, and the Service
+`mg-tripletrail-leader-rail` reaches only that pod. Send writes there:
+
+```sh
+kubectl get pods -L tripletrail.eu/leader-rail
+kubectl get lease mg-tripletrail-rail     # HOLDER is the leader's URL of rail
+kubectl port-forward svc/mg-tripletrail-leader-rail 7878:7878
+```
+
+Delete the leader's pod (`kubectl delete pod mg-tripletrail-0`) and within about ten seconds
+another pod has the label, and the Service follows it. The lease's `leaseTransitions` is the
+epoch: it goes up by one, or more, at each election.
+
+`--failover kubernetes` reads the API server's address and the pod's credentials from the pod,
+so outside one it refuses to start (here on a port of its own, beside the server above):
+
+<!-- test: run fails -->
+```sh
+tripletrail serve --bind 127.0.0.1:0 --location data3 --dataset rail --node-url http://localhost:7878 \
+  --follow rail=http://localhost:7878/rail,http://localhost:7879/rail,http://localhost:7880/rail \
+  --sync-replicas 1 --failover kubernetes --admin-token t --update-token u
+```
+
+<!-- test: output contains -->
+```text
+--failover kubernetes: KUBERNETES_SERVICE_HOST is not set
+```
+
 ## Stale reads, and reading your own writes
 
 Every member answers queries, and so does a leader that has lost its lease. A replica lags its
@@ -177,6 +220,8 @@ See [automatic failover](../server.md#automatic-failover) for every option and a
 
 - `--failover` with etcd, `--node-url` and the other members in `--follow` make a cluster that
   elects its leader; `--sync-replicas 1` keeps every answered write on two machines.
+- On Kubernetes, the Helm chart's `failover.enabled` keeps the lease in a Kubernetes `Lease`,
+  and a Service per dataset reaches its leader.
 - When the leader goes away, the member with the newest data takes over within seconds, if it
   reaches enough of the others; otherwise the cluster takes no writes until they are back.
 - An old leader that comes back follows the new one, and drops the writes it never had
