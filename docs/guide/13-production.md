@@ -252,6 +252,11 @@ See [read replicas](../server.md#read-replicas).
 ## Limits
 
 - `--timeout 120` stops queries and updates after 120 seconds (a request may ask for less).
+- `--map-timeout 60` (the default) stops a request of the map or the OGC API after 60 seconds,
+  all its queries together; on Linux such a request also stops when its client closes the connection,
+  so a page reloaded while a slow map request runs does not keep a worker thread busy. This
+  holds for plain HTTP, for the server's own TLS (`--tls-cert`), and behind a reverse proxy that
+  closes its connection when its client leaves (nginx and Caddy do). `0` lifts the limit.
 - `--max-rows 100000` caps the rows of one answer.
 - `--query-memory 2G` bounds the memory of one query. `queryMemory` in the limits file sets
   a lower limit for one dataset, and a request may ask for less with `query-memory`. A map
@@ -997,7 +1002,9 @@ A licence never stops the server. In its last 30 days the log warns at start and
 after it expires, everything keeps working for 30 more days with warnings; after that only the
 enterprise features turn off and the open features keep working. The enterprise image,
 `ghcr.io/matdata-eu/tripletrail-enterprise`, is public and needs no token to pull: the licence
-decides what it turns on. [TripleTrail Enterprise](../enterprise.md) has the details.
+decides what it turns on. Releases after 0.3.4 also come as standalone binaries for Linux, macOS
+and Windows, with the same licence check, from
+[tripletrail-enterprise-releases](https://github.com/Matdata-eu/tripletrail-enterprise-releases/releases). [TripleTrail Enterprise](../enterprise.md) has the details.
 
 ### Who changed what: the audit log
 

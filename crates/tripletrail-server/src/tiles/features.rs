@@ -292,7 +292,7 @@ fn kept(
     version: Option<DataVersion>,
     now: Option<DataVersion>,
 ) -> Result<Arc<Kept>, HttpError> {
-    let scope = scope_filter(entry, view, collection, layers, None, params, true)?;
+    let scope = scope_filter(entry, view, collection, layers, None, params, true, timeout)?;
     let all = facet_filter(collection, params, true, None, &scope)?;
     let key = version.map(|v| {
         (
@@ -336,32 +336,88 @@ fn kept(
         })
     };
     let mut iris: Vec<Arc<str>> = Vec::new();
-    // A box's features found from their boxes in the index, as the facets find them, and the
-    // other filters tested on those only.
-    let windowed = match (&index, &scope.window) {
-        (Some(index), Some((window, part))) => match index.in_window(window) {
-            Some(met) if all.sparql.len() == part.len() || met.is_empty() => {
-                iris.extend(met.iter().map(|&i| Arc::clone(index.iri(i))));
-                true
-            }
-            Some(met) if met.len() <= KEPT_INDEXED_WINDOW => {
-                let rest = all.sparql.replacen(part.as_str(), "", 1);
-                for chunk in met.chunks(NAMED_CHUNK) {
-                    let names: Vec<String> = chunk.iter().map(|&i| index.name(i)).collect();
-                    read_iris(
-                        &format!(
-                            "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} {members}{rest} }}",
-                            names.join(" ")
-                        ),
-                        &mut iris,
-                    )?;
+    // A text filter's features, found once for the data as it is and shared with the tiles
+    // and facets (#935), tested with the other filters in the index of this version: those
+    // with a geometry (or in the box), and those without one, named, tested with a query
+    // that does not search again.
+    let searched = match (&index, all.search.as_ref(), &scope.search, version) {
+        (Some(index), Some(search), Some((_, part)), Some(v))
+            if !stale && all.answered_by(index) =>
+        {
+            let undrawn = match &scope.window {
+                Some(_) => Some(Vec::new()),
+                None => super::lock(&entry.map.tiles.undrawn)
+                    .get(&(entry.id, view.fingerprint(), v, collection.id.clone()))
+                    .and_then(|kept| kept.as_ref().clone()),
+            };
+            let base = match &scope.window {
+                Some((window, _)) => index.in_window(window),
+                None => Some(index.drawn_positions()),
+            };
+            match (undrawn, base) {
+                (Some(undrawn), Some(base)) => {
+                    super::matches::shared(entry, view, v, search, timeout)?
+                        .map(|found| (found, undrawn, base, part))
                 }
-                true
+                _ => None,
             }
-            _ => false,
-        },
+        }
+        _ => None,
+    };
+    let searched = match (&index, searched) {
+        (Some(index), Some((found, undrawn, base, part))) => {
+            match super::kept_in_index(index, &base, &found, &all) {
+                Some(kept) => {
+                    iris.extend(kept.iter().map(|&i| Arc::clone(index.iri(i))));
+                    let named: Vec<&String> = undrawn
+                        .iter()
+                        .filter(|n| found.contains(n.trim_start_matches('<').trim_end_matches('>')))
+                        .collect();
+                    let rest = all.sparql.replacen(part.as_str(), "", 1);
+                    for chunk in named.chunks(NAMED_CHUNK) {
+                        let names: Vec<&str> = chunk.iter().map(|n| n.as_str()).collect();
+                        read_iris(
+                            &format!(
+                                "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} {members}{rest} }}",
+                                names.join(" ")
+                            ),
+                            &mut iris,
+                        )?;
+                    }
+                    true
+                }
+                None => false,
+            }
+        }
         _ => false,
     };
+    // A box's features found from their boxes in the index, as the facets find them, and the
+    // other filters tested on those only.
+    let windowed = searched
+        || match (&index, &scope.window) {
+            (Some(index), Some((window, part))) => match index.in_window(window) {
+                Some(met) if all.sparql.len() == part.len() || met.is_empty() => {
+                    iris.extend(met.iter().map(|&i| Arc::clone(index.iri(i))));
+                    true
+                }
+                Some(met) if met.len() <= KEPT_INDEXED_WINDOW => {
+                    let rest = all.sparql.replacen(part.as_str(), "", 1);
+                    for chunk in met.chunks(NAMED_CHUNK) {
+                        let names: Vec<String> = chunk.iter().map(|&i| index.name(i)).collect();
+                        read_iris(
+                            &format!(
+                                "SELECT DISTINCT ?f WHERE {{ VALUES ?f {{ {} }} {members}{rest} }}",
+                                names.join(" ")
+                            ),
+                            &mut iris,
+                        )?;
+                    }
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        };
     if !windowed {
         read_iris(
             &format!("SELECT DISTINCT ?f WHERE {{ {members}{} }}", all.sparql),

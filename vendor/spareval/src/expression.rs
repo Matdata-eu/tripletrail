@@ -63,6 +63,12 @@ pub trait ExpressionEvaluatorContext<'a> {
     fn base_iri(&mut self) -> Option<Arc<Iri<String>>>;
     fn custom_functions(&mut self) -> &CustomFunctionRegistry;
 
+    /// tripletrail (#897): whether a call of `name`, a function it does not know, evaluates as
+    /// an error for each row (as in Jena) rather than failing the query.
+    fn unknown_function(&mut self, _name: &NamedNode) -> bool {
+        false
+    }
+
     /// tripletrail (#186): the cancellation token of the query, for
     /// [`crate::custom_function_call_cancelled`].
     fn cancellation_token(&mut self) -> Option<crate::CancellationToken> {
@@ -1594,6 +1600,7 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                             }))
                         )
                     }
+                    _ if context.unknown_function(function_name) => Rc::new(|_| None),
                     _ => {
                         return Err(ExpressionEvaluationError::UnsupportedCustomFunction(
                             function_name.clone(),

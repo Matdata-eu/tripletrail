@@ -12,7 +12,7 @@ use crate::postgis_processing::{
 };
 use geo::orient::{Direction, Orient};
 use geo::{
-    Area, BooleanOps, BoundingRect, Coord, Geometry, LineString, MapCoords, MultiLineString,
+    Area, BooleanOps, BoundingRect, Coord, Geometry, LineString, MapCoordsInPlace, MultiLineString,
     MultiPoint, MultiPolygon, Point, Polygon, Rect, Simplify, Validation,
 };
 use oxigraph::model::vocab::xsd;
@@ -182,16 +182,45 @@ pub fn tile_geometry_simplified(
     clip: bool,
     tolerance: f64,
 ) -> Option<Geometry<f64>> {
+    tile_geometry_moved(g, |c| c, false, bounds, extent, buffer, clip, tolerance)
+}
+
+/// [`tile_geometry_simplified`] of `g` with `moved` applied to each coordinate first, in the
+/// same pass that maps it to tile units (#871): no copy of `g` in the CRS of the tile. With
+/// `finite`, `None` when a moved coordinate is not finite.
+#[allow(clippy::too_many_arguments)]
+fn tile_geometry_moved(
+    g: &Geometry<f64>,
+    moved: impl Fn(Coord<f64>) -> Coord<f64> + Copy,
+    finite: bool,
+    bounds: Rect<f64>,
+    extent: f64,
+    buffer: f64,
+    clip: bool,
+    tolerance: f64,
+) -> Option<Geometry<f64>> {
     let (w, h) = (bounds.width(), bounds.height());
     if !(w > 0.0 && h > 0.0 && extent > 0.0 && buffer >= 0.0) {
         return None;
     }
     let (sx, sy) = (extent / w, extent / h);
     let (x0, y1) = (bounds.min().x, bounds.max().y);
-    let mut t = basic(g)?.map_coords(|c| Coord {
-        x: (c.x - x0) * sx,
-        y: (y1 - c.y) * sy,
+    let ok = std::cell::Cell::new(true);
+    let ok = &ok;
+    let mut t = basic(g)?;
+    t.map_coords_in_place(move |c| {
+        let c = moved(c);
+        if finite && !(c.x.is_finite() && c.y.is_finite()) {
+            ok.set(false);
+        }
+        Coord {
+            x: (c.x - x0) * sx,
+            y: (y1 - c.y) * sy,
+        }
     });
+    if !ok.get() {
+        return None;
+    }
     if tolerance > 0.0 {
         t = match t {
             Geometry::MultiLineString(m) => Geometry::MultiLineString(m.simplify(tolerance)),
@@ -275,6 +304,10 @@ pub fn as_mvt_geom(
 }
 
 /// [`as_mvt_geom`] with [`tile_geometry_simplified`]'s `tolerance`, in tile units.
+///
+/// A geometry in another CRS than the tile's is moved to it coordinate by coordinate while it
+/// is mapped to tile units, without a moved copy (#871); a geometry collection or a surface is
+/// still copied into the tile's CRS first.
 pub fn as_mvt_geom_simplified(
     g: &Geom,
     bounds: &Geom,
@@ -283,13 +316,32 @@ pub fn as_mvt_geom_simplified(
     clip: bool,
     tolerance: f64,
 ) -> Option<Geometry<f64>> {
-    let moved;
-    let g = if same_space(g, bounds) {
-        g
-    } else {
-        moved = crate::crs::transform_geom(g, &bounds.crs)?;
-        &moved
-    };
+    if same_space(g, bounds) {
+        return tile_geometry_simplified(
+            &g.geometry,
+            bounds.geometry.bounding_rect()?,
+            extent,
+            buffer,
+            clip,
+            tolerance,
+        );
+    }
+    // Moved to the tile's CRS as it is mapped to tile units, unless a part that `basic` drops
+    // could make the move fail, or the geometry is a surface (#871).
+    if g.surface.is_none() && !matches!(g.geometry, Geometry::GeometryCollection(_)) {
+        let (moved, finite) = crate::crs::coord_transform(&g.crs, &bounds.crs)?;
+        return tile_geometry_moved(
+            &g.geometry,
+            moved,
+            finite,
+            bounds.geometry.bounding_rect()?,
+            extent,
+            buffer,
+            clip,
+            tolerance,
+        );
+    }
+    let g = &crate::crs::transform_geom(g, &bounds.crs)?;
     tile_geometry_simplified(
         &g.geometry,
         bounds.geometry.bounding_rect()?,
@@ -773,5 +825,114 @@ mod tests {
         );
         // Without a tolerance only snapping applies: the wiggle rounds away, the points stay.
         assert_eq!(points(tile_geometry(&g, b, 4096.0, 0.0, true)), 101);
+    }
+
+    #[test]
+    fn a_polygon_made_valid_is_drawn_the_same_each_time() {
+        // A level crossing near Vienna in tile 10/558/355 (#911): snapped to the grid it is
+        // not valid, and made valid it started at another vertex from one call to the next.
+        let mercator = Crs::Other("http://www.opengis.net/def/crs/EPSG/0/3857".to_owned());
+        let half = 20_037_508.342_789_244;
+        let size = 2.0 * half / 1024.0;
+        let (x1, y2) = (-half + 558.0 * size, half - 355.0 * size);
+        let tile = Geom::new(
+            Geometry::Rect(Rect::new(
+                Coord {
+                    x: x1,
+                    y: y2 - size,
+                },
+                Coord {
+                    x: x1 + size,
+                    y: y2,
+                },
+            )),
+            mercator,
+        );
+        let ring: LineString<f64> = [
+            (16.5021244851783, 48.1599468491987),
+            (16.5021706231555, 48.1600699986753),
+            (16.5021712916219, 48.1600761989917),
+            (16.5021630760081, 48.1601301031876),
+            (16.5021603476159, 48.160148002251),
+            (16.5021068431492, 48.1601443513328),
+            (16.5021095716145, 48.1601264531696),
+            (16.5021173083465, 48.1600756870703),
+            (16.502072316429, 48.159955598036),
+            (16.5020657788938, 48.1599381461678),
+            (16.5021179462833, 48.15992939737),
+            (16.5021244851783, 48.1599468491987),
+        ]
+        .into_iter()
+        .collect();
+        let g = Geom::new(Geometry::Polygon(Polygon::new(ring, vec![])), Crs::Crs84);
+        let drawn: std::collections::BTreeSet<String> = (0..50)
+            .map(|_| {
+                let d = as_mvt_geom_simplified(&g, &tile, 4096.0, 64.0, true, 1.0);
+                format!("{:?}", d.expect("drawn"))
+            })
+            .collect();
+        assert_eq!(drawn.len(), 1, "{drawn:?}");
+    }
+
+    #[test]
+    fn moved_while_mapped_as_when_moved_first() {
+        // A z10 tile near Vienna, in Web Mercator; geometries in CRS84 (#871).
+        let mercator = Crs::Other("http://www.opengis.net/def/crs/EPSG/0/3857".to_owned());
+        let (x1, y1, x2, y2) = (1_800_000.0, 6_124_000.0, 1_839_135.0, 6_163_135.0);
+        let tile = Geom::new(
+            Geometry::Rect(Rect::new(Coord { x: x1, y: y1 }, Coord { x: x2, y: y2 })),
+            mercator.clone(),
+        );
+        let wiggly = |x0: f64, y0: f64, n: u32| -> LineString<f64> {
+            (0..=n)
+                .map(|i| Coord {
+                    x: x0 + f64::from(i) * 0.0013,
+                    y: y0 + if i % 2 == 0 { 0.0 } else { 0.00017 } + f64::from(i) * 0.0002,
+                })
+                .collect()
+        };
+        let ring = |x0: f64, y0: f64| {
+            let mut r = wiggly(x0, y0, 40);
+            r.0.push(Coord {
+                x: x0,
+                y: y0 + 0.03,
+            });
+            r.close();
+            r
+        };
+        let shapes = [
+            Geometry::Point(Point::new(16.3, 48.2)),
+            Geometry::LineString(wiggly(16.2, 48.15, 300)),
+            Geometry::Polygon(Polygon::new(ring(16.25, 48.1), vec![])),
+            // Crosses the tile's edge, so it is cut.
+            Geometry::Polygon(Polygon::new(ring(16.5, 48.25), vec![])),
+            Geometry::MultiPoint(MultiPoint(vec![
+                Point::new(16.21, 48.21),
+                Point::new(10.0, 40.0),
+            ])),
+            // Not finite in Web Mercator.
+            Geometry::Point(Point::new(16.3, 90.0)),
+        ];
+        let mut drawn = 0;
+        for g in shapes {
+            let g = Geom::new(g, Crs::Crs84);
+            for tolerance in [0.0, 1.0] {
+                let first = crate::crs::transform_geom(&g, &mercator).and_then(|m| {
+                    tile_geometry_simplified(
+                        &m.geometry,
+                        tile.geometry.bounding_rect().unwrap(),
+                        4096.0,
+                        256.0,
+                        true,
+                        tolerance,
+                    )
+                });
+                let fused = as_mvt_geom_simplified(&g, &tile, 4096.0, 256.0, true, tolerance);
+                assert_eq!(fused, first, "{:?}", g.geometry);
+                drawn += usize::from(fused.is_some());
+            }
+        }
+        // All but the point at the pole, at both tolerances.
+        assert_eq!(drawn, 10);
     }
 }

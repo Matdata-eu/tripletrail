@@ -185,7 +185,10 @@ impl Ways {
                     earlier.bind("?f", &format!("?x{j}"), j)
                 ));
             }
-            query.push_str(&format!(" }} LIMIT {}", MAX_LEFT + 1));
+            // In order: the id executor reads the instances left then, where under a limit
+            // alone the evaluator tests each instance (#889: 1.5 s instead of 0.1 for the
+            // 406,000 net relations of the bench's `large` dataset, which none are left of).
+            query.push_str(&format!(" }} ORDER BY ?f LIMIT {}", MAX_LEFT + 1));
             let Ok(rows) = crate::ogc::run(entry, &query, timeout, view) else {
                 ways.push(way.clone());
                 continue;
@@ -306,6 +309,18 @@ impl Ways {
     /// SPARQL text).
     pub(crate) fn pattern(&self, s: &str, o: &str) -> String {
         self.filtered(s, o, "")
+    }
+
+    /// One graph pattern per way, in their order, each binding `o` to the geometries of `s`
+    /// on that way alone: a reader that keeps, for each instance, those of the first way that
+    /// gives it any has [`Ways::pattern`]'s answers without its `NOT EXISTS` beside each later
+    /// way (#877: 2 s for RINF's tunnels, whose shapes give eleven ways).
+    pub(crate) fn each(&self, s: &str, o: &str) -> Vec<String> {
+        self.0
+            .iter()
+            .enumerate()
+            .map(|(i, way)| way.bind(s, o, i))
+            .collect()
     }
 
     /// [`Ways::pattern`] with `filter` (SPARQL on `o`, such as a `FILTER`) next to each way, so

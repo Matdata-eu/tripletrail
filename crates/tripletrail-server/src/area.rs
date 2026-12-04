@@ -39,6 +39,24 @@ const LOOKUP: Duration = Duration::from_secs(10);
 pub(crate) struct AreaFilter {
     pub(crate) sparql: String,
     pub(crate) signature: String,
+    /// The test itself, for an area given as a geometry (WKT or an IRI), so that a reader
+    /// with the features' geometries at hand (the map's facet index) can make it there (#879).
+    pub(crate) test: Option<AreaTest>,
+}
+
+/// An `area` filter as a test of geometries, as [`AreaFilter::sparql`] makes it.
+#[derive(Clone, Debug)]
+pub(crate) struct AreaTest {
+    /// The area, CRS84 WKT.
+    pub(crate) wkt: String,
+    /// Where the features that may pass are: the area's box, widened by `dist` (CRS84 WKT).
+    pub(crate) window: String,
+    /// The `geof:` function a feature's geometry is tested with against the area:
+    /// `geof:distance` (in metres, at most `dist`) or a `geof:sf…` relation.
+    pub(crate) function: String,
+    pub(crate) dist: Option<f64>,
+    /// `rel=disjoint`: the features with a geometry, none of which intersects the area.
+    pub(crate) disjoint: bool,
 }
 
 /// A spatial relation of `rel`.
@@ -107,7 +125,9 @@ pub(crate) const LAYER: &str = "layer:";
 /// `layers`: the collections an `area=layer:{id}` may name, and `window` (CRS84 WKT) the
 /// area a tile draws, which bounds the join with such a layer. `many`: the rest of the query
 /// keeps many features (counts over a whole class), rather than a few (a tile's, a page's);
-/// it decides how `disjoint` is tested.
+/// it decides how `disjoint` is tested. `timeout`: the request's, for the work done here
+/// (an `area=layer:{id}` join).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn area_filter(
     entry: &Entry,
     view: &View,
@@ -116,6 +136,7 @@ pub(crate) fn area_filter(
     window: Option<&str>,
     params: &Params,
     many: bool,
+    timeout: Option<Duration>,
 ) -> Result<Option<AreaFilter>, HttpError> {
     let Some(area) = params.get("area").filter(|a| !a.trim().is_empty()) else {
         if params.get("rel").is_some() || params.get("dist").is_some() {
@@ -143,7 +164,7 @@ pub(crate) fn area_filter(
             layers,
             window,
         };
-        return layer_filter(entry, view, &on, id.trim(), rel, dist, params).map(Some);
+        return layer_filter(entry, view, &on, id.trim(), rel, dist, params, timeout).map(Some);
     }
     let geometry = area_geometry(entry, view, area.trim())?;
     let Term::Literal(literal) = wkt_literal(&geometry, &Crs::Crs84) else {
@@ -161,9 +182,20 @@ pub(crate) fn area_filter(
         Rel::DWithin => format!("<{GEOF}distance>(?areaW, {area_term}, <{METRE}>) <= {dist:?}"),
         _ => format!("<{GEOF}{}>(?areaW, {area_term})", rel.function()),
     };
+    // The candidates' geometries meet the window: beside each way, so that the spatial index
+    // finds them, as for `bbox` (#881: `rel=within` read every feature's geometries, 50 times
+    // slower). Not for disjoint, whose geometries need not meet it, nor for dwithin, whose
+    // widened box stops at the antimeridian.
+    let near = match rel {
+        Rel::Disjoint | Rel::DWithin => String::new(),
+        _ => format!(
+            "FILTER(<{GEOF}sfIntersects>(?areaW, {}))",
+            Literal::new_typed_literal(&window, NamedNode::new_unchecked(WKT))
+        ),
+    };
     let meeting = format!(
         "SELECT DISTINCT ?f WHERE {{ {} FILTER({test}) }}",
-        ways.pattern("?f", "?areaW")
+        ways.filtered("?f", "?areaW", &near)
     );
     // Disjoint: the features that meet the area taken away, all at once for many features,
     // or tested on each of a few (a tile's, a page's: 10 to 50 times faster there). The
@@ -177,6 +209,7 @@ pub(crate) fn area_filter(
         ),
         _ => format!(" {{ {meeting} }}"),
     };
+    let area_wkt = wkt.clone();
     // The area itself in the key while it is short, its hash beyond.
     let area_key = if wkt.len() <= 256 {
         wkt
@@ -190,7 +223,21 @@ pub(crate) fn area_filter(
     if rel == Rel::DWithin {
         signature.push_str(&format!("&dist={dist:?}"));
     }
-    Ok(Some(AreaFilter { sparql, signature }))
+    let test = AreaTest {
+        function: match rel {
+            Rel::DWithin => format!("{GEOF}distance"),
+            _ => format!("{GEOF}{}", rel.function()),
+        },
+        dist: (rel == Rel::DWithin).then_some(dist),
+        disjoint: rel == Rel::Disjoint,
+        wkt: area_wkt,
+        window,
+    };
+    Ok(Some(AreaFilter {
+        sparql,
+        signature,
+        test: Some(test),
+    }))
 }
 
 /// What an `area=layer:{id}` filters: the features of `collection`, among `layers`, within
@@ -206,6 +253,7 @@ struct LayerArea<'a> {
 /// geometries meet in a spatial join, which the spatial index answers. The matching features
 /// are worked out once for the query, never per feature (`disjoint` takes them away with
 /// MINUS); in a tile, only those in its window, against all of the other layer's.
+#[allow(clippy::too_many_arguments)]
 fn layer_filter(
     entry: &Entry,
     view: &View,
@@ -214,6 +262,7 @@ fn layer_filter(
     rel: Rel,
     dist: f64,
     params: &Params,
+    timeout: Option<Duration>,
 ) -> Result<AreaFilter, HttpError> {
     let collection = on.collection;
     let other = on
@@ -228,16 +277,57 @@ fn layer_filter(
     };
     // In a tile: its own features only. The other layer is not narrowed to the window: a
     // feature drawn in the tile may reach beyond it and meet one of theirs far outside.
-    let mine = match on.window {
-        Some(window) => collection
-            .geometry
-            .near(entry, view, "?f", window)
-            .pattern("?f", "?areaW"),
-        None => collection.geometry.pattern("?f", "?areaW"),
+    let my_ways = match on.window {
+        Some(window) => collection.geometry.near(entry, view, "?f", window),
+        None => collection.geometry.clone(),
     };
+    let mine = my_ways.pattern("?f", "?areaW");
     let theirs = other.geometry.pattern("?areaB", "?areaBW");
-    // The other layer's features in a sub-select of their own, where `?f` is theirs (their
-    // filters are over `?f`); their geometries outside it, for the spatial join.
+    let mut signature = format!("area={LAYER}{id}?{chosen_key}&rel={}", rel.name());
+    if rel == Rel::DWithin {
+        signature.push_str(&format!("&dist={dist:?}"));
+    }
+    // The other layer's features, where `?f` is theirs (their filters are over `?f`).
+    let their_features = format!(
+        "SELECT DISTINCT (?f AS ?areaB) WHERE {{ {} {chosen} }}",
+        other.members("?f")
+    );
+    // Joined here, by boxes, with the exact test on the pairs whose boxes meet (#877).
+    // Each way on its own, the members only (a geometry path also leads from the nodes on
+    // the way).
+    let join = Join {
+        mine: my_ways
+            .each("?f", "?areaW")
+            .iter()
+            .map(|way| {
+                format!(
+                    "SELECT ?f ?areaW WHERE {{ {} {way} }}",
+                    collection.members("?f")
+                )
+            })
+            .collect(),
+        theirs: other
+            .geometry
+            .each("?areaB", "?areaBW")
+            .iter()
+            .map(|way| format!("SELECT ?areaB ?areaBW WHERE {{ {{ {their_features} }} {way} }}"))
+            .collect(),
+        rel,
+        dist,
+    };
+    if let Some(matched) = join.matching(entry, view, timeout)? {
+        let sparql = match rel {
+            Rel::Disjoint => format!(" MINUS {{ {matched} }}"),
+            _ => format!(" {matched}"),
+        };
+        return Ok(AreaFilter {
+            sparql,
+            signature,
+            test: None,
+        });
+    }
+    // Too many features to hold, or blank nodes: the join in SPARQL. Their geometries
+    // outside the sub-select, for the spatial join.
     let pairs = format!(
         "{{ SELECT DISTINCT (?f AS ?areaB) WHERE {{ {} {chosen} }} }} {theirs} {mine} \
          FILTER(?f != ?areaB && {test})",
@@ -247,11 +337,390 @@ fn layer_filter(
         Rel::Disjoint => format!(" MINUS {{ SELECT DISTINCT ?f WHERE {{ {pairs} }} }}"),
         _ => format!(" {{ SELECT DISTINCT ?f WHERE {{ {pairs} }} }}"),
     };
-    let mut signature = format!("area={LAYER}{id}?{chosen_key}&rel={}", rel.name());
-    if rel == Rel::DWithin {
-        signature.push_str(&format!("&dist={dist:?}"));
+    Ok(AreaFilter {
+        sparql,
+        signature,
+        test: None,
+    })
+}
+
+/// Most features (geometries) a side of a [`Join`] reads; past it the join runs in SPARQL.
+const MAX_JOINED: usize = 500_000;
+/// Most matching features a [`Join`] lists in its `VALUES`; past it the join runs in SPARQL.
+const MAX_MATCHED: usize = 200_000;
+/// Most bytes of terms a side of a [`Join`] holds, at most half of the request's query memory;
+/// past it the join runs in SPARQL.
+const MAX_SIDE_BYTES: usize = 256 << 20;
+/// What a geometry read takes besides its terms' text: the terms and its box.
+const PLACED_BYTES: usize = std::mem::size_of::<Placed>();
+/// How many exact tests a [`Join`] makes between looks at its deadline.
+const TESTS_PER_CHECK: u32 = 1024;
+/// How many joins [`Join::matching`] keeps, the last used first.
+const KEPT_JOINS: usize = 32;
+/// The bytes of `VALUES` the kept joins may hold together.
+const KEPT_BYTES: usize = 64 << 20;
+
+/// The features of a collection with a geometry in a relation to one of another layer's
+/// (`area=layer:…`), worked out here rather than in one SPARQL spatial join (#877): both
+/// sides' geometries are read (the tile's window bounds this side's), the other layer's
+/// boxes (widened by `dist`) go into a grid, and the exact test (`geof:distance` or
+/// `geof:sf…`, as the SPARQL would ask) runs only on the pairs whose boxes meet. A spatial
+/// join whose geometry patterns have paths or alternatives tested every pair instead.
+struct Join {
+    /// `SELECT ?f ?areaW`: this collection's features and geometries, a query per way to
+    /// them ([`crate::geometry_ways::Ways::each`]).
+    mine: Vec<String>,
+    /// `SELECT ?areaB ?areaBW`: the other layer's.
+    theirs: Vec<String>,
+    rel: Rel,
+    dist: f64,
+}
+
+/// A feature's geometry: the feature, the literal, its CRS84 box (widened, for theirs).
+type Placed = (Term, Term, geo::Rect<f64>);
+
+impl Join {
+    /// `VALUES ?f { … }` of the matching features, or `None` when a side has more than
+    /// [`MAX_JOINED`] geometries, more than [`MAX_MATCHED`] match, or a feature is a blank
+    /// node (which `VALUES` cannot name). Kept for the store's version and the caller's view,
+    /// since a map's tiles and facets ask for the same join again and again.
+    fn matching(
+        &self,
+        entry: &Entry,
+        view: &View,
+        timeout: Option<Duration>,
+    ) -> Result<Option<std::sync::Arc<String>>, HttpError> {
+        use std::hash::{Hash, Hasher};
+        let generation = match entry.engine.store() {
+            tripletrail::store::Dataset::TripleTrail(store) => Some(store.generation()),
+            _ => None,
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (
+            entry.id,
+            generation,
+            view.fingerprint(),
+            &self.mine,
+            &self.theirs,
+        )
+            .hash(&mut h);
+        (self.rel.name(), self.dist.to_bits()).hash(&mut h);
+        let key = h.finish();
+        if generation.is_some()
+            && let Some(found) = kept().lock().unwrap_or_else(|e| e.into_inner()).get(key)
+        {
+            return Ok(Some(found));
+        }
+        let Some(matched) = self.compute(entry, view, timeout)? else {
+            return Ok(None);
+        };
+        let matched = std::sync::Arc::new(matched);
+        if generation.is_some() {
+            kept()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .put(key, std::sync::Arc::clone(&matched));
+        }
+        Ok(Some(matched))
     }
-    Ok(AreaFilter { sparql, signature })
+
+    /// Within `timeout`, else `503` as the SPARQL join would.
+    fn compute(
+        &self,
+        entry: &Entry,
+        view: &View,
+        timeout: Option<Duration>,
+    ) -> Result<Option<String>, HttpError> {
+        let deadline = timeout.map(|t| std::time::Instant::now() + t);
+        let left = || -> Result<Option<Duration>, HttpError> {
+            match deadline.map(|d| d.checked_duration_since(std::time::Instant::now())) {
+                None => Ok(None),
+                Some(Some(left)) if !left.is_zero() => Ok(Some(left)),
+                Some(_) => Err(HttpError(503, crate::TIMED_OUT.to_owned())),
+            }
+        };
+        // The two sides are read at once, each with half of the request's query memory, and
+        // each holds at most that much (or [`MAX_SIDE_BYTES`]) of terms.
+        let view = view.share(2);
+        let side_bytes = view
+            .query_memory
+            .filter(|&b| b > 0)
+            .map_or(MAX_SIDE_BYTES, |b| {
+                usize::try_from(b).unwrap_or(usize::MAX).min(MAX_SIDE_BYTES)
+            });
+        let view = &view;
+        // A feature takes the geometries of the first way that gives it any, as
+        // `Ways::pattern` reads them.
+        let read = |queries: &[String], widen: f64| -> Result<Option<Vec<Placed>>, HttpError> {
+            let mut placed = Vec::new();
+            let mut bytes = 0;
+            let mut earlier: std::collections::HashSet<Term> = std::collections::HashSet::new();
+            for query in queries {
+                let rows = run(
+                    entry,
+                    &format!("{query} LIMIT {}", MAX_JOINED + 1),
+                    left()?,
+                    view,
+                )?;
+                let mut this_way = Vec::new();
+                for row in rows {
+                    let mut row = row.into_iter();
+                    let (Some(Some(f)), Some(Some(w))) = (row.next(), row.next()) else {
+                        continue;
+                    };
+                    if !matches!(f, Term::NamedNode(_)) {
+                        return Ok(None);
+                    }
+                    if earlier.contains(&f) {
+                        continue;
+                    }
+                    this_way.push(f.clone());
+                    // A geometry with no box (empty, or not read) meets nothing.
+                    let Some(r) = crate::lon_lat::lon_lat_of(&w).and_then(|g| g.bounding_rect())
+                    else {
+                        continue;
+                    };
+                    bytes += term_bytes(&f) + term_bytes(&w) + PLACED_BYTES;
+                    placed.push((f, w, widened(r, widen)));
+                    if placed.len() > MAX_JOINED || bytes > side_bytes {
+                        return Ok(None);
+                    }
+                }
+                earlier.extend(this_way);
+            }
+            Ok(Some(placed))
+        };
+        let widen = if self.rel == Rel::DWithin {
+            self.dist
+        } else {
+            0.0
+        };
+        // Both sides at once.
+        let (theirs, mine) = std::thread::scope(|scope| {
+            let theirs = scope.spawn(|| read(&self.theirs, widen));
+            let mine = read(&self.mine, 0.0);
+            (
+                theirs
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                mine,
+            )
+        });
+        let (Some(theirs), Some(mine)) = (theirs?, mine?) else {
+            return Ok(None);
+        };
+        let grid = Grid::new(&theirs);
+        let metre: Term = NamedNode::new_unchecked(METRE).into();
+        let (function, limit) = match self.rel {
+            Rel::DWithin => (format!("{GEOF}distance"), Some(self.dist)),
+            rel => (format!("{GEOF}{}", rel.function()), None),
+        };
+        let test = tripletrail::geo::function(&function)
+            .ok_or_else(|| HttpError(500, format!("no function {function}")))?;
+        let holds = |a: &Term, b: &Term| -> bool {
+            match limit {
+                Some(d) => test(&[a.clone(), b.clone(), metre.clone()])
+                    .and_then(|t| match t {
+                        Term::Literal(l) => l.value().parse::<f64>().ok(),
+                        _ => None,
+                    })
+                    .is_some_and(|m| m <= d),
+                None => matches!(test(&[a.clone(), b.clone()]),
+                    Some(Term::Literal(l)) if l.value() == "true"),
+            }
+        };
+        let mut matched: Vec<&Term> = Vec::new();
+        let mut done: std::collections::HashSet<&Term> = std::collections::HashSet::new();
+        let mut candidates = Vec::new();
+        // Exact tests since the deadline was last looked at.
+        let mut tested = 0u32;
+        let mut timed_out = None;
+        for (f, w, r) in &mine {
+            if done.contains(f) {
+                continue;
+            }
+            grid.candidates(r, &mut candidates);
+            if candidates.iter().any(|&i| {
+                let (b, bw, br) = &theirs[i];
+                if b == f || !boxes_meet(r, br) {
+                    return false;
+                }
+                tested += 1;
+                if tested >= TESTS_PER_CHECK {
+                    tested = 0;
+                    if let Err(e) = left() {
+                        timed_out = Some(e);
+                        return true;
+                    }
+                }
+                holds(w, bw)
+            }) {
+                if let Some(e) = timed_out {
+                    return Err(e);
+                }
+                done.insert(f);
+                matched.push(f);
+                if matched.len() > MAX_MATCHED {
+                    return Ok(None);
+                }
+            }
+        }
+        let mut values = String::from("VALUES ?f {");
+        for f in matched {
+            values.push(' ');
+            values.push_str(&f.to_string());
+        }
+        values.push_str(" }");
+        Ok(Some(values))
+    }
+}
+
+/// The bytes of a term's text.
+fn term_bytes(term: &Term) -> usize {
+    match term {
+        Term::NamedNode(n) => n.as_str().len(),
+        Term::Literal(l) => l.value().len() + l.datatype().as_str().len(),
+        other => other.to_string().len(),
+    }
+}
+
+fn boxes_meet(a: &geo::Rect<f64>, b: &geo::Rect<f64>) -> bool {
+    a.min().x <= b.max().x
+        && b.min().x <= a.max().x
+        && a.min().y <= b.max().y
+        && b.min().y <= a.max().y
+}
+
+/// `r` widened by `metres` on every side, a little more than the metres (as [`widened_box`]),
+/// and 1% more for projected CRSs whose metres are a little short of the ground's.
+fn widened(r: geo::Rect<f64>, metres: f64) -> geo::Rect<f64> {
+    if metres <= 0.0 {
+        return r;
+    }
+    let metres = metres * 1.01;
+    let dy = metres / 110_000.0;
+    let (y1, y2) = ((r.min().y - dy).max(-90.0), (r.max().y + dy).min(90.0));
+    let widest = y1.abs().max(y2.abs());
+    let dx = if widest >= 89.0 {
+        360.0
+    } else {
+        metres / (110_000.0 * widest.to_radians().cos())
+    };
+    geo::Rect::new(
+        geo::coord! { x: (r.min().x - dx).max(-180.0), y: y1 },
+        geo::coord! { x: (r.max().x + dx).min(180.0), y: y2 },
+    )
+}
+
+/// The other layer's boxes in a grid of cells, each box in the cells it covers; a box over
+/// too many cells goes in a list every lookup reads.
+struct Grid {
+    origin: (f64, f64),
+    cell: f64,
+    cells: std::collections::HashMap<(i64, i64), Vec<usize>>,
+    wide: Vec<usize>,
+}
+
+impl Grid {
+    /// Most cells a box goes in; a wider one is in [`Grid::wide`].
+    const MAX_CELLS: i64 = 64;
+
+    fn new(placed: &[Placed]) -> Self {
+        // A cell about as wide as the median box, at least about 100 m.
+        let mut sizes: Vec<f64> = placed
+            .iter()
+            .map(|(_, _, r)| r.width().max(r.height()))
+            .collect();
+        sizes.sort_by(f64::total_cmp);
+        let cell = sizes
+            .get(sizes.len() / 2)
+            .copied()
+            .unwrap_or(1.0)
+            .max(0.001);
+        let mut grid = Self {
+            origin: (-180.0, -90.0),
+            cell,
+            cells: std::collections::HashMap::new(),
+            wide: Vec::new(),
+        };
+        for (i, (_, _, r)) in placed.iter().enumerate() {
+            let ((x1, y1), (x2, y2)) = grid.span(r);
+            if (x2 - x1 + 1) * (y2 - y1 + 1) > Self::MAX_CELLS {
+                grid.wide.push(i);
+                continue;
+            }
+            for x in x1..=x2 {
+                for y in y1..=y2 {
+                    grid.cells.entry((x, y)).or_default().push(i);
+                }
+            }
+        }
+        grid
+    }
+
+    fn span(&self, r: &geo::Rect<f64>) -> ((i64, i64), (i64, i64)) {
+        let at = |v: f64, o: f64| ((v - o) / self.cell).floor() as i64;
+        (
+            (at(r.min().x, self.origin.0), at(r.min().y, self.origin.1)),
+            (at(r.max().x, self.origin.0), at(r.max().y, self.origin.1)),
+        )
+    }
+
+    /// The boxes that may meet `r` (with repeats), into `out`.
+    fn candidates(&self, r: &geo::Rect<f64>, out: &mut Vec<usize>) {
+        out.clear();
+        out.extend_from_slice(&self.wide);
+        let ((x1, y1), (x2, y2)) = self.span(r);
+        if (x2 - x1 + 1) * (y2 - y1 + 1) > Self::MAX_CELLS * Self::MAX_CELLS {
+            // A box over most of the grid: every box.
+            out.extend(self.cells.values().flatten().copied());
+        } else {
+            for x in x1..=x2 {
+                for y in y1..=y2 {
+                    if let Some(c) = self.cells.get(&(x, y)) {
+                        out.extend_from_slice(c);
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
+}
+
+/// The joins kept: the last used first.
+struct Kept {
+    joins: std::collections::VecDeque<(u64, std::sync::Arc<String>)>,
+}
+
+impl Kept {
+    fn get(&mut self, key: u64) -> Option<std::sync::Arc<String>> {
+        let at = self.joins.iter().position(|(k, _)| *k == key)?;
+        let found = self.joins.remove(at)?;
+        let values = std::sync::Arc::clone(&found.1);
+        self.joins.push_front(found);
+        Some(values)
+    }
+
+    fn put(&mut self, key: u64, values: std::sync::Arc<String>) {
+        self.joins.retain(|(k, _)| *k != key);
+        self.joins.push_front((key, values));
+        while self.joins.len() > KEPT_JOINS
+            || (self.joins.len() > 1
+                && self.joins.iter().map(|(_, v)| v.len()).sum::<usize>() > KEPT_BYTES)
+        {
+            self.joins.pop_back();
+        }
+    }
+}
+
+fn kept() -> &'static std::sync::Mutex<Kept> {
+    static KEPT: std::sync::OnceLock<std::sync::Mutex<Kept>> = std::sync::OnceLock::new();
+    KEPT.get_or_init(|| {
+        std::sync::Mutex::new(Kept {
+            joins: std::collections::VecDeque::new(),
+        })
+    })
 }
 
 /// The area as a CRS84 geometry: WKT, or the geometry of the resource an IRI names.

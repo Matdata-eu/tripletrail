@@ -368,19 +368,31 @@ impl TripleTermIds {
 /// a hash slot each); past them the union is left to the evaluator's merge.
 pub const MAX_UNION_COPIES: usize = 4_000_000;
 
+/// `T` on cache lines of its own: what many threads write (a lock's count of readers, say) does
+/// not share a line with what they only read.
+#[repr(align(128))]
+struct Padded<T>(T);
+
+impl<T> std::ops::Deref for Padded<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 /// The data of a store: its dictionary, quads and geometries, and what is derived from them
 /// by id. Replaced as a whole by an online compaction (#760, decision record 0013 §3), which
 /// renumbers the ids: a snapshot holds the data it was taken from, never the live one.
 struct Data {
-    dict: RwLock<Dictionary>,
+    dict: Padded<RwLock<Dictionary>>,
     /// The dictionary's number of keys as its last writer left it, set before that writer
     /// releases its lock ([`Data::dict_write`]), so a view reads it under the quads' lock
     /// without taking the dictionary's (#11).
     dict_len: std::sync::atomic::AtomicUsize,
-    quads: RwLock<QuadIndex>,
+    quads: Padded<RwLock<QuadIndex>>,
     /// Geometry literals parsed so far, by ordinal (`None`: not valid). Parsed on first use, so
     /// loads don't pay for geometries no query looks at.
-    geometries: geoms::Geometries,
+    geometries: Padded<geoms::Geometries>,
     /// Built on first use (see [`Snapshot::string_ranks`]).
     ranks: Mutex<Option<Arc<StringRanks>>>,
     /// Whether [`Snapshot::string_ranks_in_background`] is building them now.
@@ -402,9 +414,9 @@ impl Data {
         Self {
             epoch: Default::default(),
             dict_len: std::sync::atomic::AtomicUsize::new(dict.len()),
-            dict: RwLock::new(dict),
-            quads: RwLock::new(quads),
-            geometries: geoms::Geometries::with_saved(saved),
+            dict: Padded(RwLock::new(dict)),
+            quads: Padded(RwLock::new(quads)),
+            geometries: Padded(geoms::Geometries::with_saved(saved)),
             ranks: Default::default(),
             ranks_building: Default::default(),
             union_copies: Default::default(),
@@ -414,17 +426,25 @@ impl Data {
 }
 
 impl Inner {
-    /// The data now. A caller that reads it more than once in a step holds on to one `Arc`:
-    /// a compaction may replace it in between (unless the writer lock is held).
-    fn d(&self) -> Arc<Data> {
-        Arc::clone(&self.data.read_unpoisoned())
+    /// The data now. A caller that reads it more than once in a step holds on to one guard:
+    /// a compaction may replace it in between (unless the writer lock is held). A plain load
+    /// that writes no shared cache line (#874): parallel workers look up terms and geometries
+    /// through it per row, and a lock and a reference count shared by all of them made spatial
+    /// joins up to twice as slow. Use [`Inner::d_full`] for an `Arc` to keep.
+    fn d(&self) -> arc_swap::Guard<Arc<Data>> {
+        self.data.load()
+    }
+
+    /// The data now, as an `Arc` to keep (in a snapshot, say).
+    fn d_full(&self) -> Arc<Data> {
+        self.data.load_full()
     }
 }
 
 struct Inner {
     /// The data, replaced as a whole by an online compaction (see [`Data`]): read it through
     /// [`Inner::d`].
-    data: RwLock<Arc<Data>>,
+    data: Padded<arc_swap::ArcSwap<Data>>,
     /// Held by the one writer at a time; holds the write-ahead log of an on-disk store.
     writer: Mutex<Option<persist::Disk>>,
     /// What followers read of the write-ahead logs (#217), on a writable on-disk store.
@@ -496,6 +516,8 @@ struct WriteCounts {
     checkpoints: std::sync::atomic::AtomicU64,
     checkpoint_nanos: std::sync::atomic::AtomicU64,
     last_checkpoint_nanos: std::sync::atomic::AtomicU64,
+    /// Quads removed (see [`Store::removed_quads`]).
+    removed: std::sync::atomic::AtomicU64,
 }
 
 /// What a store wrote since it opened (#220: for metrics): transactions that changed
@@ -629,7 +651,9 @@ impl Store {
         mapped: bool,
     ) -> Self {
         Self::with_inner(Inner {
-            data: RwLock::new(Arc::new(Data::new(dict, quads, saved))),
+            data: Padded(arc_swap::ArcSwap::from_pointee(Data::new(
+                dict, quads, saved,
+            ))),
             shipping: disk.as_ref().map(persist::Disk::shipping),
             writer: Mutex::new(disk),
             read_only,
@@ -1181,14 +1205,14 @@ impl Store {
     pub fn snapshot(&self) -> Snapshot {
         use std::sync::atomic::Ordering;
         loop {
-            let data = self.inner.d();
+            let data = self.inner.d_full();
             let quads = data.quads.read_unpoisoned();
             // Read under the quads' lock, which every change of the generation holds.
             let generation = self.inner.generation.load(Ordering::SeqCst);
             // A compaction replaces the data, then bumps the generation, both under the old
             // data's quads lock: a generation read under it is that data's only if the data
             // is still the store's.
-            if !Arc::ptr_eq(&data, &self.inner.data.read_unpoisoned()) {
+            if !Arc::ptr_eq(&data, &self.inner.data.load()) {
                 continue;
             }
             // Read under the quads' lock too: a writer adds its terms (and publishes the
@@ -1380,6 +1404,8 @@ impl Store {
             use std::sync::atomic::Ordering::Relaxed;
             let c = &self.inner.write_counts;
             c.commits.fetch_add(1, Relaxed);
+            let removed = pending.iter().filter(|(_, present)| !present).count();
+            c.removed.fetch_add(removed as u64, Relaxed);
             c.commit_nanos
                 .fetch_add(u64::try_from(total.as_nanos()).unwrap_or(u64::MAX), Relaxed);
             if total >= SLOW_COMMIT {
@@ -3633,7 +3659,7 @@ impl<'a> Transaction<'a> {
         Snapshot {
             inner: Arc::clone(&self.store().inner),
             // The writer lock the transaction holds keeps the data.
-            data: self.store().inner.d(),
+            data: self.store().inner.d_full(),
             quads: self.base.clone(),
             ephemeral: Arc::default(),
             stored_default: Arc::default(),
@@ -3658,7 +3684,7 @@ impl<'a> Transaction<'a> {
         Snapshot {
             inner: Arc::clone(&self.store().inner),
             // The writer lock the transaction holds keeps the data.
-            data: self.store().inner.d(),
+            data: self.store().inner.d_full(),
             quads,
             ephemeral: Arc::default(),
             stored_default: Arc::default(),
@@ -4007,6 +4033,11 @@ thread_local! {
 }
 
 impl SnapshotReader<'_> {
+    /// The view this reader reads.
+    pub fn snapshot(&self) -> &Snapshot {
+        self.snapshot
+    }
+
     /// Whether a language string of the dictionary has language tag `tag` (as `LANG` gives
     /// it, without a base direction), from its key: the term is not decoded. `None` for any
     /// other id.
@@ -4581,6 +4612,159 @@ impl Snapshot {
         Some((self.inner.id, self.generation?, self.data_epoch()))
     }
 
+    /// The quads the view's row filter hides in this version of the data, by predicate
+    /// (#889), worked out once per version: the quads of each hidden subject, those that
+    /// refer to a hidden resource, and those of a predicate hidden on some subjects. None when
+    /// the filter's are not worked out ([`RowFilter::touched_from`]), or it hides more than
+    /// [`MAX_TOUCHED_FROM`] resources.
+    pub(crate) fn touched_predicates(&self) -> rows::Touched {
+        let rows = self.rows()?;
+        let version = self.count_version()?;
+        if let Some(touched) = rows.kept_touched(version) {
+            return touched;
+        }
+        let touched = self.read_touched(rows).map(Arc::new);
+        rows.keep_touched(version, touched.clone());
+        touched
+    }
+
+    /// The geometry literals that quads the view's row filter hides have as their object
+    /// (#925): a geometry no other list keeps out is the object of a quad the view shows.
+    /// `None` when they are not worked out ([`Snapshot::touched_predicates`]) or the filter
+    /// hides whole predicates.
+    pub fn hidden_geometries(&self) -> Option<Vec<TermId>> {
+        let hidden = self.touched_predicates()?;
+        Some(
+            hidden
+                .geometries
+                .as_ref()?
+                .iter()
+                .map(|&g| TermId(g))
+                .collect(),
+        )
+    }
+
+    /// Works out what reads through the view's row filter use, for this version of the data:
+    /// the quads it hides by predicate ([`Snapshot::touched_predicates`]). For a server to do
+    /// before the first read under the filter asks for it (#889: 0.1 s for 160,000 hidden
+    /// resources).
+    pub fn prepare_rows(&self) {
+        self.touched_predicates();
+    }
+
+    fn read_touched(&self, rows: &RowFilter) -> Option<rows::Hidden> {
+        let (subjects, objects, pairs, quads) = rows.touched_from()?;
+        if subjects.len() + objects.len() + pairs.len() > MAX_TOUCHED_FROM {
+            return None;
+        }
+        let mut counts: rustc_hash::FxHashMap<u64, u64> = rustc_hash::FxHashMap::default();
+        let mut geometries: Vec<u64> = Vec::new();
+        let mut chunk = Vec::new();
+        // Each hidden quad is counted where it is first found: with its subject, else with its
+        // object, else with its subject and predicate.
+        let mut read = |pattern: Pattern, counted: &dyn Fn(&[u64; 4]) -> bool| {
+            let mut scan = self.quads.scan_sorted(pattern, None);
+            loop {
+                chunk.clear();
+                if !scan.next_chunk(&mut chunk) {
+                    break;
+                }
+                for q in &chunk {
+                    if !rows.hides_predicate(q[1]) && counted(q) {
+                        *counts.entry(q[1]).or_default() += 1;
+                        if TermId(q[2]).kind() == Kind::Geometry {
+                            geometries.push(q[2]);
+                        }
+                    }
+                }
+            }
+        };
+        for s in subjects {
+            read(
+                Pattern::of_ids(Some(TermId(s)), None, None, GraphSelector::All),
+                &|_| true,
+            );
+        }
+        for o in objects {
+            read(
+                Pattern::of_ids(None, None, Some(TermId(o)), GraphSelector::All),
+                &|q| !rows.hides_subject(q[0]),
+            );
+        }
+        for (s, p) in pairs {
+            let pattern =
+                Pattern::of_ids(Some(TermId(s)), Some(TermId(p)), None, GraphSelector::All);
+            read(pattern, &|q| {
+                !rows.hides_subject(q[0]) && !rows.hides_object(q[2])
+            });
+        }
+        let exact = quads.is_empty();
+        for p in quads {
+            counts.entry(p).or_default();
+        }
+        geometries.sort_unstable();
+        geometries.dedup();
+        let geometries = (!rows.hides_some_predicate()).then_some(geometries);
+        Some(rows::Hidden {
+            counts,
+            exact,
+            geometries,
+        })
+    }
+
+    /// The instances of each class of this view (#889): its `rdf:type` quads counted by
+    /// object ([`Snapshot::value_counts`]), so through a row filter what it leaves. `None`
+    /// when a named graph has quads (a subject typed in two graphs would count twice), as for
+    /// [`Snapshot::predicate_counts`], past `max` classes, or once `cancelled`.
+    pub fn class_counts(
+        &self,
+        max: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<Vec<(TermId, u64)>> {
+        let graphs = self.quads.stats(crate::index::GSPO)?;
+        if graphs.groups.as_ref()?.iter().any(|g| g.key != 0) {
+            return None;
+        }
+        let Some(rdf_type) = self.term_id(oxigraph::model::vocab::rdf::TYPE.into()) else {
+            return Some(Vec::new());
+        };
+        self.value_counts(
+            None,
+            Some(rdf_type),
+            None,
+            GraphSelector::All,
+            2,
+            max,
+            cancelled,
+        )
+    }
+
+    /// The number of quads of each predicate of this view (#889), as
+    /// [`Snapshot::predicate_counts`] gives them, and through a row filter the store's less
+    /// those it hides ([`Snapshot::touched_predicates`]). Predicates with none are left out.
+    pub fn predicate_rows(&self) -> Option<Vec<(TermId, u64)>> {
+        let Some(rows) = self.rows() else {
+            return Some(
+                self.predicate_counts()?
+                    .into_iter()
+                    .map(|(p, n, _, _)| (p, n))
+                    .collect(),
+            );
+        };
+        let hidden = self.touched_predicates()?;
+        if !hidden.exact {
+            return None;
+        }
+        let all = self.clone().with_rows(None).predicate_counts()?;
+        Some(
+            all.into_iter()
+                .filter(|(p, ..)| !rows.hides_predicate(p.0))
+                .map(|(p, n, _, _)| (p, n - hidden.counts.get(&p.0).copied().unwrap_or(0).min(n)))
+                .filter(|&(_, n)| n > 0)
+                .collect(),
+        )
+    }
+
     /// The [`Store::data_epoch`] of the data this view reads: ids of views of different epochs
     /// mean different terms (an online compaction renumbered them, #760). Work derived from
     /// the data by id, brought up to date from one view to the next, starts over when it
@@ -4688,6 +4872,12 @@ impl Snapshot {
                 graph_name: None,
             })
         })
+    }
+
+    /// Whether an id means the same term in this view and in `other`: both are views of the
+    /// same store's data (a compaction gives the store new data and new ids).
+    pub fn shares_ids_with(&self, other: &Snapshot) -> bool {
+        Arc::ptr_eq(&self.data, &other.data)
     }
 
     /// Locks the dictionary for a batch of lookups (see [`SnapshotReader`]).
@@ -4895,7 +5085,8 @@ impl Snapshot {
     /// 1 predicate, 2 object), as `(value, quads)` in id order: `?f a ?c GROUP BY ?c` with
     /// `COUNT(*)`. A value's quads are read until there are [`RUN`] of them; the rest are
     /// counted from the block index (as [`Snapshot::estimate_ids`] does) and skipped by a
-    /// seek, so a value with millions of quads costs a few blocks. `None` when no permutation
+    /// seek, so a value with millions of quads costs a few blocks. Through a row filter every
+    /// quad is read and those it hides are left out (#889). `None` when no permutation
     /// gives the order, for [`GraphSelector::AnyNamed`] (whose estimates are not exact), or
     /// past `max` values, or once `cancelled`.
     #[allow(clippy::too_many_arguments)]
@@ -4911,12 +5102,24 @@ impl Snapshot {
     ) -> Option<Vec<(TermId, u64)>> {
         /// Quads of one value read before its count is taken from the block index.
         const RUN: u64 = 256;
-        if by > 2
-            || matches!(graph, GraphSelector::AnyNamed)
-            || [s, p, o][by].is_some()
-            || self.rows.is_some()
-        {
+        if by > 2 || matches!(graph, GraphSelector::AnyNamed) || [s, p, o][by].is_some() {
             return None;
+        }
+        // Through a row filter (#889) each quad is tested and counted: the block index counts
+        // the hidden ones too.
+        let rows = self.rows.as_deref();
+        if rows.is_some_and(|r| p.is_some_and(|p| r.hides_all(None, Some(p.0), None))) {
+            return Some(Vec::new());
+        }
+        // Kept per version of the data, as the counts through a filter.
+        let kept = rows.zip(self.count_version()).map(|(rows, version)| {
+            let key: rows::CountKey = ([s.map(|s| s.0), p.map(|p| p.0), o.map(|o| o.0)], graph);
+            (rows, version, key)
+        });
+        if let Some((rows, version, key)) = &kept
+            && let Some(groups) = rows.kept_groups(*version, key, by)
+        {
+            return (groups.len() <= max).then(|| groups.to_vec());
         }
         let pattern = Pattern::of_ids(s, p, o, graph);
         let mut scan = self.quads.scan_sorted(pattern, Some(by));
@@ -4930,12 +5133,15 @@ impl Snapshot {
             if read.is_multiple_of(65_536) && cancelled() {
                 return None;
             }
+            if rows.is_some_and(|r| r.hides(&q)) {
+                continue;
+            }
             let v = q[by];
             let full = out.len() >= max;
             match out.last_mut() {
                 Some((last, n)) if last.0 == v => {
                     *n += 1;
-                    if *n == RUN {
+                    if *n == RUN && rows.is_none() {
                         let mut bound = [s, p, o];
                         bound[by] = Some(TermId(v));
                         let [s, p, o] = bound;
@@ -4953,6 +5159,9 @@ impl Snapshot {
                 _ if full => return None,
                 _ => out.push((TermId(v), 1)),
             }
+        }
+        if let Some((rows, version, key)) = kept {
+            rows.keep_groups(version, key, by, out.as_slice().into());
         }
         Some(out)
     }
@@ -6167,3 +6376,7 @@ impl Drop for LoadGuard<'_> {
         self.0.phase.store(LoadPhase::Idle as u8, Relaxed);
     }
 }
+
+/// The most hidden resources whose quads [`Snapshot::touched_predicates`] reads: past it, every
+/// scan of a view goes through its filter.
+const MAX_TOUCHED_FROM: usize = 4_000_000;

@@ -56,6 +56,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arc-swap"
+version = "1.9.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "archery"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2744,7 +2753,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail"
-version = "0.3.1"
+version = "0.4.0-dev"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -2775,7 +2784,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-fx"
-version = "0.3.1"
+version = "0.4.0-dev"
 dependencies = [
  "calamine",
  "crabz2",
@@ -2799,7 +2808,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-geo"
-version = "0.3.1"
+version = "0.4.0-dev"
 dependencies = [
  "crs-definitions",
  "geo",
@@ -2818,7 +2827,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-pgr"
-version = "0.3.1"
+version = "0.4.0-dev"
 dependencies = [
  "geo",
  "oxigraph",
@@ -2835,7 +2844,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-python"
-version = "0.3.1"
+version = "0.4.0-dev"
 dependencies = [
  "oxigraph",
  "pyo3",
@@ -2845,7 +2854,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-rml"
-version = "0.3.1"
+version = "0.4.0-dev"
 dependencies = [
  "flate2",
  "lzma-rs",
@@ -2866,11 +2875,11 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-routing"
-version = "0.3.1"
+version = "0.4.0-dev"
 
 [[package]]
 name = "tripletrail-shacl"
-version = "0.3.1"
+version = "0.4.0-dev"
 dependencies = [
  "oxigraph",
  "oxsdatatypes",
@@ -2884,7 +2893,7 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-spatial"
-version = "0.3.1"
+version = "0.4.0-dev"
 dependencies = [
  "crc32fast",
  "geo",
@@ -2898,8 +2907,9 @@ dependencies = [
 
 [[package]]
 name = "tripletrail-store"
-version = "0.3.1"
+version = "0.4.0-dev"
 dependencies = [
+ "arc-swap",
  "crc32fast",
  "geo",
  "hashbrown 0.17.2",

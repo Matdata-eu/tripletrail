@@ -25,6 +25,18 @@ struct Running {
 }
 
 fn start(dir: &Path, datasets: Vec<(String, Engine)>) -> Running {
+    start_with(
+        dir,
+        datasets,
+        tripletrail_server::auto_compact::Options::default(),
+    )
+}
+
+fn start_with(
+    dir: &Path,
+    datasets: Vec<(String, Engine)>,
+    auto_compact: tripletrail_server::auto_compact::Options,
+) -> Running {
     let server = Server::bind(
         "127.0.0.1:0",
         datasets,
@@ -33,6 +45,7 @@ fn start(dir: &Path, datasets: Vec<(String, Engine)>) -> Running {
             admin_token: Some(TOKEN.to_owned()),
             location: Some(dir.join("data")),
             backup_dir: Some(dir.join("backups")),
+            auto_compact,
             ..Options::default()
         },
     )
@@ -359,6 +372,7 @@ fn create_backup_restore_snapshot_and_stats() {
     assert!(all["datasets"]["/frozen"]["mappedBytes"].as_u64().unwrap() > 0);
     let server = s.get_json("/$/server");
     assert_eq!(server["adminToken"], true);
+    assert_eq!(server["version"], env!("CARGO_PKG_VERSION"));
 }
 
 impl Running {
@@ -1866,7 +1880,11 @@ fn the_web_ui_and_its_embedded_matgui() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(notes[0]["version"], env!("CARGO_PKG_VERSION"));
+    // A release's newest entry is its own; main's `-dev` version (#900) has none yet.
+    let version = env!("CARGO_PKG_VERSION");
+    if !version.ends_with("-dev") {
+        assert_eq!(notes[0]["version"], version);
+    }
     // ureq asks for gzip and decodes it: the script arrives whole.
     let js = get(&base, "/$/ui/vendor/matgui/yasgui.min.js").unwrap();
     assert_eq!(js.content_type(), "text/javascript");
@@ -3712,4 +3730,140 @@ fn compact_drops_dead_terms_of_a_served_dataset() {
     let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
     let task = s.finished(v["taskId"].as_str().unwrap());
     assert_eq!(task["message"], "dataset kg has no dead terms", "{task}");
+}
+
+/// A dataset on disk whose deletes leave a third of its terms dead: 300 subjects with a
+/// label each, then 200 of the labels deleted.
+fn churned_dataset(s: &Running) {
+    s.admin("POST", "/$/datasets")
+        .query("name", "kg")
+        .query("type", "disk")
+        .call()
+        .unwrap();
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
+    );
+    for i in 0..300 {
+        ttl.push_str(&format!(
+            "ex:s{i} rdfs:label \"station {i} junction\" ; ex:km {i} .\n"
+        ));
+    }
+    let r = ureq::put(&format!("{}/kg/data", s.base))
+        .set("Content-Type", "text/turtle")
+        .send_string(&ttl)
+        .unwrap();
+    assert!(r.status() < 300);
+    assert_eq!(
+        s.update(
+            "kg",
+            "PREFIX ex: <http://example.com/> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> \
+             DELETE { ?s rdfs:label ?l } WHERE { ?s rdfs:label ?l ; ex:km ?k FILTER(?k < 200) }"
+        ),
+        200
+    );
+}
+
+/// Options that look at the datasets often and count them as idle soon, for tests.
+fn eager() -> tripletrail_server::auto_compact::Options {
+    tripletrail_server::auto_compact::Options {
+        min_bytes: 0,
+        idle: Duration::from_millis(300),
+        every: Duration::from_millis(100),
+        ..Default::default()
+    }
+}
+
+/// A dataset whose dead terms pass the threshold is compacted by itself once idle (#760),
+/// as a task, with its count, the compaction and the metrics in `/$/stats` and `/$/metrics`.
+#[test]
+fn a_dataset_with_many_dead_terms_is_compacted_by_itself() {
+    let dir = temp_dir("auto-compact");
+    let s = start_with(&dir, Vec::new(), eager());
+    churned_dataset(&s);
+    let count = "PREFIX tt: <http://w3id.org/tripletrail/fn#> SELECT (COUNT(DISTINCT ?s) AS ?n) WHERE { ?s tt:search \"junction\" }";
+    assert_eq!(s.csv("kg", count), "n\n100\n");
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let stats = loop {
+        let stats = s.get_json("/$/stats/kg")["datasets"]["/kg"].clone();
+        if stats["compactions"]["runs"] == 1 {
+            break stats;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(stats["deadTerms"]["dead"], 0, "{stats}");
+    let tasks: Value = serde_json::from_str(
+        &s.admin("GET", "/$/tasks")
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    )
+    .unwrap();
+    let task = tasks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["task"] == "Compact")
+        .unwrap_or_else(|| panic!("{tasks}"))
+        .clone();
+    let task = s.finished(task["taskId"].as_str().unwrap());
+    assert!(
+        task["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("dataset kg compacted")),
+        "{task}"
+    );
+    assert_eq!(s.csv("kg", count), "n\n100\n");
+    let metrics = ureq::get(&format!("{}/$/metrics", s.base))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(
+        metrics.contains("tripletrail_compactions_total{dataset=\"kg\"} 1"),
+        "{metrics}"
+    );
+}
+
+/// Outside its window, or below its threshold, a dataset is counted but left as it is.
+#[test]
+fn a_dataset_is_compacted_by_itself_only_inside_the_window_and_past_the_threshold() {
+    let now = tripletrail_server::auto_compact::local_minute();
+    let later = |m: u32| format!("{:02}:{:02}", (now + m) / 60 % 24, (now + m) % 60);
+    for options in [
+        tripletrail_server::auto_compact::Options {
+            window: Some(
+                tripletrail_server::auto_compact::Window::parse(&format!(
+                    "{}-{}",
+                    later(120),
+                    later(180)
+                ))
+                .unwrap(),
+            ),
+            ..eager()
+        },
+        tripletrail_server::auto_compact::Options {
+            min_share: 0.9,
+            ..eager()
+        },
+    ] {
+        let dir = temp_dir("auto-compact-not");
+        let s = start_with(&dir, Vec::new(), options);
+        churned_dataset(&s);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        let stats = loop {
+            let stats = s.get_json("/$/stats/kg")["datasets"]["/kg"].clone();
+            if stats["deadTerms"]["dead"].as_u64().unwrap_or(0) > 0 {
+                break stats;
+            }
+            assert!(std::time::Instant::now() < deadline, "{stats}");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let share = stats["deadTerms"]["share"].as_f64().unwrap();
+        assert!(share > 0.25 && share < 0.9, "{stats}");
+        std::thread::sleep(Duration::from_secs(1));
+        let stats = s.get_json("/$/stats/kg")["datasets"]["/kg"].clone();
+        assert_eq!(stats["compactions"]["runs"], 0, "{stats}");
+    }
 }

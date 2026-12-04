@@ -87,10 +87,11 @@ fn the_map_is_made_before_its_first_request() {
     assert!(memory["stringRanks"].as_u64().unwrap() > 0, "{s}");
     let sum: u64 = memory.values().map(|v| v.as_u64().unwrap()).sum();
     assert_eq!(sum, s["memoryBytes"].as_u64().unwrap(), "{s}");
-    // A filtered request is counted.
+    // A box is counted from the facet index the warm-up made, and the collection's features
+    // and those without a geometry are the kept counts: no query either (#887).
     let hubs = get("facets/Station?bbox=0.5,0.5,1.5,1.5");
     assert_eq!(hubs["features"], 1, "{hubs}");
-    assert!(asked() > before);
+    assert_eq!(asked(), before);
     // A write makes the kept counts stale: the next request is answered them, marked so,
     // while the map is warmed again in the background (#438); then the new counts.
     store
@@ -154,7 +155,7 @@ fn the_warm_up_counts_each_named_graph_too() {
     server.spawn();
     let done = handle.warm_map("kg").unwrap();
     assert!(
-        done.starts_with("map ready: 1 collections and their facets in "),
+        done.starts_with("map ready: 1 collection and its facets in "),
         "{done}"
     );
     assert!(
@@ -254,7 +255,10 @@ fn the_map_is_made_again_once_a_load_is_over() {
     // The load is seen first, and warmed at the call after, once the dataset kept still.
     assert!(handle.rewarm_map("kg", &mut watch).is_none());
     let done = handle.rewarm_map("kg", &mut watch).unwrap().unwrap();
-    assert!(done.starts_with("map ready: 1 collections"), "{done}");
+    assert!(
+        done.starts_with("map ready: 1 collection and its facets"),
+        "{done}"
+    );
     assert!(handle.rewarm_map("kg", &mut watch).is_none());
     let facets: serde_json::Value = serde_json::from_str(
         &ureq::get(&format!("{base}/kg/tiles/facets/Station"))
@@ -774,6 +778,28 @@ fn after_a_write_the_facet_index_is_brought_up_to_date_as_a_new_one_would_be_mad
         "facets?collection=Station&bbox=-10,-10,10,10",
         "facets?collection=Station&bbox=0,0,3,3&graph=http%3A%2F%2Fexample.com%2Fg2",
     ];
+    // Tiles with `graph=` and `bbox=`, drawn from the index brought up to date (#868), and
+    // read with their queries on a server that was not warmed.
+    let g = |g: &str| format!("graph=http%3A%2F%2Fexample.com%2F{g}");
+    let tiles = [
+        format!("all/6/32/31.mvt?{}", g("g1")),
+        format!("all/6/32/31.mvt?{}&{}&color=status", g("g2"), g("g3")),
+        format!("all/6/32/31.mvt?{}&bbox=0.2,0.2,2.8,2.8", g("g1")),
+        "all/6/32/31.mvt?bbox=1.6,1.6,4.9,4.9&prop=status".to_owned(),
+        format!("all/6/32/31.mvt?{}", g("none")),
+    ];
+    let tile = |base: &str, path: &str| -> Vec<u8> {
+        let r = ureq::get(&format!("{base}/kg/tiles/{path}"))
+            .call()
+            .unwrap();
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
+        body
+    };
+    assert!(
+        tile(&base, &tiles[0]).len() > 100,
+        "the tile draws stations"
+    );
     let get = |base: &str, path: &str| -> serde_json::Value {
         serde_json::from_str(
             &ureq::get(&format!("{base}/kg/tiles/{path}"))
@@ -797,7 +823,7 @@ fn after_a_write_the_facet_index_is_brought_up_to_date_as_a_new_one_would_be_mad
     let check = |data: &str, what: &str| {
         let done = handle.warm_map("kg").unwrap();
         assert!(
-            done.contains("facet values of 1 collections brought up to date"),
+            done.contains("facet values of 1 collection brought up to date"),
             "{what}: {done}"
         );
         let (cold, _) = served(data, false);
@@ -805,6 +831,9 @@ fn after_a_write_the_facet_index_is_brought_up_to_date_as_a_new_one_would_be_mad
             let now = get(&base, path);
             assert!(now["stale"].is_null(), "{what}: {now}");
             assert_eq!(now, get(&cold, path), "{what}: {path}");
+        }
+        for path in &tiles {
+            assert_eq!(tile(&base, path), tile(&cold, path), "{what}: {path}");
         }
     };
     // One graph replaced: a station's status changed, one gone, one new, one moved by its

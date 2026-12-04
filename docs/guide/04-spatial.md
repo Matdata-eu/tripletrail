@@ -373,7 +373,8 @@ postgis,rail,km
 `st:ST_LineLocatePoint` is PostGIS's, and measures in degrees as PostGIS does on a geometry.
 `rail:intrinsicAt` measures along the Earth, so its position matches the metres, and the
 kilometre comes from that. Only the `st:` names work: PostGIS's own IRIs, such as
-`<http://postgis.net/ST_LineLocatePoint>`, are unknown functions.
+`<http://postgis.net/ST_LineLocatePoint>`, are unknown functions: their value is unbound,
+and the server's log names them.
 
 The other way, the point at kilometre 50. `rail:intrinsicAtKm` gives its position,
 `rail:locate` the point there, and `st:ST_LineInterpolatePoint` the same point (on a line of two
@@ -545,6 +546,50 @@ Brussels-North,1651
 The `st:` functions refuse two systems in one call, as PostGIS does, and `tripletrail serve
 --strict-crs` makes the `geof:` ones refuse them too. A query that mixes systems then drops the
 rows that mix them, so transform one side first (`geof:transform`, `st:ST_Transform`).
+
+### A feature without a default geometry
+
+The relation properties and the computed properties (`geo:sfWithin`, `geo:hasMetricArea`, …)
+read a feature through its default geometry. When it has none, a relation holds when it holds
+for any of the feature's geometries, and the feature is answered once. A computed property needs
+one geometry, so TripleTrail picks one: a source geometry before one with `prov:wasDerivedFrom`,
+then the smaller `geo:hasMetricSpatialAccuracy`, then the one with the most coordinates, then by
+the text of its literal. Here a platform kept in Lambert 2008 and, derived from it, in CRS84,
+with no default geometry:
+
+<!-- test: update -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+INSERT {
+  ex:PF1 a ex:Platform ; geo:hasGeometry ex:PF1-survey , ex:PF1-map .
+  ex:PF1-survey geo:asWKT ?survey .
+  ex:PF1-map geo:asWKT ?map ; prov:wasDerivedFrom ex:PF1-survey .
+} WHERE {
+  BIND("<http://www.opengis.net/def/crs/EPSG/0/3812> POLYGON((649100 670500, 649300 670500, 649300 670520, 649100 670520, 649100 670500))"^^geo:wktLiteral AS ?survey)
+  BIND(geof:transform(?survey, <http://www.opengis.net/def/crs/OGC/1.3/CRS84>) AS ?map)
+}
+```
+
+Its area is one value, from the surveyed polygon:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:  <https://example.org/rail#>
+PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+SELECT ?platform (ROUND(?area) AS ?m2) WHERE { ?platform a ex:Platform ; geo:hasMetricArea ?area }
+```
+
+<!-- test: output -->
+```text
+platform,m2
+https://example.org/rail#PF1,4000
+```
+
+Give a feature a default geometry when the choice matters; the order above only decides between
+geometries that describe the same place.
 
 ### Which system to keep
 

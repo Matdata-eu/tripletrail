@@ -100,7 +100,7 @@ fn condition(node: &Term, triples: &[Triple]) -> Option<Value> {
             op("agent")
         }
         ("hasValue", v) => {
-            let (value, kind) = value(v)?;
+            let (value, kind, _) = value(v)?;
             Some(json!({ "path": path, "op": "equals", "value": value, "valueKind": kind }))
         }
         ("in", list_head) => {
@@ -108,15 +108,23 @@ fn condition(node: &Term, triples: &[Triple]) -> Option<Value> {
                 .into_iter()
                 .map(value)
                 .collect::<Option<Vec<_>>>()?;
-            let kind = values.first()?.1;
+            // Text that reads as a number among other text (#901): all of it written as text.
+            let kind = if values.iter().any(|(_, k, _)| *k == "string") {
+                if !values.iter().all(|(_, _, text)| *text) {
+                    return None;
+                }
+                "string"
+            } else {
+                values.first()?.1
+            };
             // One kind for them all, and no value the page would split.
             if values
                 .iter()
-                .any(|(v, k)| *k != kind || v.contains([',', '\n']))
+                .any(|(v, k, _)| (*k != kind && kind != "string") || v.contains([',', '\n']))
             {
                 return None;
             }
-            let text: Vec<&str> = values.iter().map(|(v, _)| v.as_str()).collect();
+            let text: Vec<&str> = values.iter().map(|(v, _, _)| v.as_str()).collect();
             Some(json!({ "path": path, "op": "in", "value": text.join("\n"), "valueKind": kind }))
         }
         ("minCount", Term::Literal(l)) if integer(l) == Some(1) => op("exists"),
@@ -129,11 +137,13 @@ fn integer(l: &tripletrail::oxigraph::model::Literal) -> Option<i64> {
     (l.datatype().as_str() == format!("{XSD}integer")).then(|| l.value().parse().ok())?
 }
 
-/// A value as the page writes it back: an IRI, or a literal that `literal()` gives again (a
-/// string that does not read as a number or boolean, a boolean, an integer or a decimal).
-fn value(term: &Term) -> Option<(String, &'static str)> {
+/// A value as the page writes it back, its `valueKind`, and whether it is text (`xsd:string`):
+/// an IRI ("iri"); a literal that `literal()` gives again ("literal": a string that does not
+/// read as a number or boolean, a boolean, an integer or a decimal); or a string that reads as
+/// one, which the page writes quoted ("string", #901).
+fn value(term: &Term) -> Option<(String, &'static str, bool)> {
     match term {
-        Term::NamedNode(n) => Some((n.as_str().to_owned(), "iri")),
+        Term::NamedNode(n) => Some((n.as_str().to_owned(), "iri", false)),
         Term::Literal(l) => {
             let v = l.value();
             let number = |v: &str, decimal: bool| {
@@ -147,22 +157,25 @@ fn value(term: &Term) -> Option<(String, &'static str)> {
                         !v.contains('.')
                     }
             };
-            let fits = match l.datatype().as_str().strip_prefix(XSD)? {
+            let text = l.datatype().as_str() == format!("{XSD}string");
+            let (fits, kind) = match l.datatype().as_str().strip_prefix(XSD)? {
                 "string" => {
-                    l.language().is_none()
-                        && !matches!(v, "true" | "false")
-                        && !number(v, false)
-                        && !number(v, true)
+                    let looks =
+                        matches!(v, "true" | "false") || number(v, false) || number(v, true);
+                    (
+                        l.language().is_none(),
+                        if looks { "string" } else { "literal" },
+                    )
                 }
-                "boolean" => matches!(v, "true" | "false"),
-                "integer" => number(v, false),
-                "decimal" => number(v, true),
-                _ => false,
+                "boolean" => (matches!(v, "true" | "false"), "literal"),
+                "integer" => (number(v, false), "literal"),
+                "decimal" => (number(v, true), "literal"),
+                _ => (false, "literal"),
             };
             // The page trims a value, and writes no empty one. Its trim (JavaScript's) also
             // takes a byte order mark, which Rust's leaves.
             let trimmed = v.trim().trim_matches('\u{feff}');
-            (fits && !v.is_empty() && trimmed == v).then(|| (v.to_owned(), "literal"))
+            (fits && !v.is_empty() && trimmed == v).then(|| (v.to_owned(), kind, text))
         }
         _ => None,
     }
@@ -266,7 +279,6 @@ mod tests {
             "sh:or ( )",
             "sh:targetClass ex:D ; sh:property [ sh:path ex:a ; sh:minCount 1 ]",
             // Values the page would write differently.
-            "sh:property [ sh:path ex:a ; sh:hasValue \"3\" ]",
             "sh:property [ sh:path ex:a ; sh:hasValue \"x\"@en ]",
             "sh:property [ sh:path ex:a ; sh:hasValue \" x\" ]",
             "sh:property [ sh:path ex:a ; sh:hasValue \"\\uFEFFx\" ]",
@@ -274,6 +286,7 @@ mod tests {
             "sh:property [ sh:path ex:a ; sh:hasValue 1e3 ]",
             "sh:property [ sh:path ex:a ; sh:in ( \"a,b\" ) ]",
             "sh:property [ sh:path ex:a ; sh:in ( ex:x \"y\" ) ]",
+            "sh:property [ sh:path ex:a ; sh:in ( \"3\" 4 ) ]",
             // Hidden properties and conditions in one shape.
             "sh:property [ sh:path ex:a ], [ sh:path ex:b ; sh:minCount 1 ]",
         ] {
@@ -297,5 +310,37 @@ mod tests {
                 json!({ "target": "", "conditions": [], "anyOf": [], "properties": ["http://e/a"] })
             )
         );
+    }
+
+    /// Codes kept as text that read as numbers (#901): the guide's shapes get a form, with
+    /// `valueKind` "string" so the page writes them back quoted.
+    #[test]
+    fn text_that_reads_as_a_number_has_a_form() {
+        let turtle = r#"@prefix sh: <http://www.w3.org/ns/shacl#> .
+            @prefix ex: <https://example.org/rail#> .
+            ex:Lines25And36 a sh:NodeShape ; sh:targetClass ex:Section ;
+              sh:property [ sh:path ex:line ; sh:in ( "25" "36" ) ] .
+            ex:Line25 a sh:NodeShape ; sh:targetClass ex:Section ;
+              sh:property [ sh:path ex:line ; sh:hasValue "25" ] .
+            ex:Mixed a sh:NodeShape ; sh:targetClass ex:Section ;
+              sh:property [ sh:path ex:line ; sh:in ( "25" "A1" "true" ) ] .
+            ex:Number a sh:NodeShape ; sh:targetClass ex:Section ;
+              sh:property [ sh:path ex:line ; sh:hasValue 25 ] ."#;
+        let condition = |id: &str| {
+            form_of(turtle, &format!("https://example.org/rail#{id}")).unwrap()["conditions"][0]
+                .clone()
+        };
+        let line = "https://example.org/rail#line";
+        assert_eq!(
+            condition("Line25"),
+            json!({ "path": [line], "op": "equals", "value": "25", "valueKind": "string" })
+        );
+        assert_eq!(
+            condition("Lines25And36"),
+            json!({ "path": [line], "op": "in", "value": "25\n36", "valueKind": "string" })
+        );
+        assert_eq!(condition("Mixed")["value"], "25\nA1\ntrue");
+        assert_eq!(condition("Mixed")["valueKind"], "string");
+        assert_eq!(condition("Number")["valueKind"], "literal");
     }
 }

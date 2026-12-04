@@ -243,6 +243,43 @@ pub struct RowFilter {
     fingerprint: OnceLock<u64>,
     /// Counts of patterns through this filter ([`RowFilter::kept_count`]).
     counts: KeptCounts,
+    /// The predicates of the quads this filter can hide, per version of the data
+    /// ([`RowFilter::kept_touched`]).
+    touched: KeptTouched,
+    /// Counts of each value of patterns through this filter ([`RowFilter::kept_groups`]).
+    groups: KeptGroups,
+}
+
+/// The predicates of the quads a filter hides, for one version of one store's data (#889):
+/// a scan of a predicate none of them has needs no filter, as the star joins over classes no
+/// rule targets, and a count per predicate is the store's less the hidden. `None` within:
+/// not worked out (too many hidden resources, shared sets or a graph restriction).
+#[derive(Debug, Default)]
+struct KeptTouched(Mutex<Option<(CountVersion, Touched)>>);
+
+/// See [`KeptTouched`].
+pub(crate) type Touched = Option<Arc<Hidden>>;
+
+/// The quads a filter hides, by predicate ([`KeptTouched`]).
+#[derive(Debug, Default)]
+pub(crate) struct Hidden {
+    /// How many quads of each predicate are hidden, each quad once. Every predicate of a
+    /// hidden quad is a key, but for those the filter hides wholly.
+    pub(crate) counts: FxHashMap<u64, u64>,
+    /// Whether the counts are exact: not when some quads are hidden one by one (the copies of
+    /// a triple in several graphs), whose predicates are keys without being counted.
+    pub(crate) exact: bool,
+    /// The geometry literals that hidden quads have as their object, sorted, each once: the
+    /// only ones a view through the filter can lose (#925). `None` when the filter hides
+    /// whole predicates, whose quads are not read.
+    pub(crate) geometries: Option<Vec<u64>>,
+}
+
+/// A copy of a filter starts without them.
+impl Clone for KeptTouched {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
 }
 
 /// The counts of patterns through a filter, for one version of one store's data (enterprise
@@ -259,6 +296,29 @@ impl Clone for KeptCounts {
         Self::default()
     }
 }
+
+/// The counts of each value of patterns through a filter ([`crate::Snapshot::value_counts`]),
+/// for one version of one store's data, as [`KeptCounts`] (#889): through a filter every quad
+/// of the pattern is read, 80 ms for the classes of 10 million quads instead of 1.
+#[derive(Debug, Default)]
+struct KeptGroups(Mutex<KeptGroupsInner>);
+
+type KeptGroupsInner = (
+    Option<CountVersion>,
+    FxHashMap<(CountKey, usize), Arc<[(crate::TermId, u64)]>>,
+    usize,
+);
+
+/// A copy of a filter starts with none.
+impl Clone for KeptGroups {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+/// The most values a filter keeps the counts of ([`KeptGroups`]), all patterns together;
+/// past it, it starts over. The counts of a pattern with more values are not kept.
+const KEPT_GROUP_VALUES: usize = 65_536;
 
 /// What a kept count is of: the store's id, its write generation and its data epoch.
 pub(crate) type CountVersion = (u64, u64, u64);
@@ -296,6 +356,16 @@ impl RowFilter {
     fn changed(&mut self) {
         self.fingerprint.take();
         *self
+            .touched
+            .0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        *self
+            .groups
+            .0
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Default::default();
+        *self
             .counts
             .0
             .get_mut()
@@ -319,6 +389,108 @@ impl RowFilter {
             kept.1.clear();
         }
         kept.1.insert(key, n);
+    }
+
+    /// The counts of each value at `by` of `key` through this filter kept for `version`, if
+    /// they are.
+    pub(crate) fn kept_groups(
+        &self,
+        version: CountVersion,
+        key: &CountKey,
+        by: usize,
+    ) -> Option<Arc<[(crate::TermId, u64)]>> {
+        let kept = self.groups.0.lock_unpoisoned();
+        (kept.0 == Some(version)).then(|| kept.1.get(&(*key, by)).cloned())?
+    }
+
+    /// Keeps `groups` as the counts of each value at `by` of `key` through this filter for
+    /// `version`, dropping those kept for another version.
+    pub(crate) fn keep_groups(
+        &self,
+        version: CountVersion,
+        key: CountKey,
+        by: usize,
+        groups: Arc<[(crate::TermId, u64)]>,
+    ) {
+        if groups.len() > KEPT_GROUP_VALUES {
+            return;
+        }
+        let mut kept = self.groups.0.lock_unpoisoned();
+        if kept.0 != Some(version) || kept.2 + groups.len() > KEPT_GROUP_VALUES {
+            *kept = (Some(version), FxHashMap::default(), 0);
+        }
+        kept.2 += groups.len();
+        if let Some(old) = kept.1.insert((key, by), groups) {
+            kept.2 -= old.len();
+        }
+    }
+
+    /// The predicates of the quads this filter can hide, kept for `version`, if they are.
+    pub(crate) fn kept_touched(&self, version: CountVersion) -> Option<Touched> {
+        match &*self.touched.0.lock_unpoisoned() {
+            Some((at, touched)) if *at == version => Some(touched.clone()),
+            _ => None,
+        }
+    }
+
+    /// Keeps `touched` as the predicates of the quads this filter can hide in `version`.
+    pub(crate) fn keep_touched(&self, version: CountVersion, touched: Touched) {
+        *self.touched.0.lock_unpoisoned() = Some((version, touched));
+    }
+
+    /// What the quads this filter hides are found from ([`Hidden`]): the hidden subjects,
+    /// the hidden references (objects), the predicates hidden on some subjects, and the
+    /// predicates of the quads hidden one by one. None when it has shared sets (each agent's
+    /// filter would read all of their targets) or a graph restriction.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn touched_from(&self) -> Option<(Vec<u64>, Vec<u64>, Vec<(u64, u64)>, Vec<u64>)> {
+        if !self.shared.is_empty() || self.graphs.is_some() {
+            return None;
+        }
+        let subjects: Vec<u64> = self.subjects.iter().collect();
+        let objects: Vec<u64> = if self.own_objects {
+            self.objects.iter().collect()
+        } else {
+            subjects.clone()
+        };
+        let pairs: Vec<(u64, u64)> = self.subject_predicates.iter().copied().collect();
+        let quads: Vec<u64> = self.quads.iter().map(|q| q[1]).collect();
+        Some((subjects, objects, pairs, quads))
+    }
+
+    /// Whether quads with subject `s` are hidden, as a hidden resource.
+    pub(crate) fn hides_subject(&self, s: u64) -> bool {
+        self.subjects.contains(s)
+    }
+
+    /// Whether quads with object `o` are hidden, as a reference to a hidden resource.
+    pub(crate) fn hides_object(&self, o: u64) -> bool {
+        self.objects().contains(o)
+    }
+
+    /// Whether `predicate` is hidden on every subject.
+    pub(crate) fn hides_predicate(&self, predicate: u64) -> bool {
+        self.predicates.contains(&predicate)
+    }
+
+    /// Whether some predicate is hidden on every subject.
+    pub(crate) fn hides_some_predicate(&self) -> bool {
+        !self.predicates.is_empty()
+    }
+
+    /// Whether no quad of predicate `predicate` in `graph` can be hidden, given `touched`,
+    /// the predicates of the quads the hidden resources are in ([`RowFilter::touched_from`]).
+    pub(crate) fn hides_none_on(
+        &self,
+        predicate: u64,
+        graph: crate::GraphSelector,
+        touched: &Hidden,
+    ) -> bool {
+        !touched.counts.contains_key(&predicate)
+            && !self.predicates.contains(&predicate)
+            && self.shared.is_empty()
+            && self.graphs.is_none()
+            && !matches!(graph, crate::GraphSelector::AnyNamed)
     }
 
     /// Whether no quad with this subject, predicate and object (any of them `None`) in
@@ -635,19 +807,47 @@ impl RowFilter {
 /// and more.
 #[derive(Clone, Debug, Default)]
 struct IdSet {
-    /// By the high bits of their ids (`id >> 16`), in order.
+    /// By the high bits of their ids (`id >> 16`), in the order they were first added: a new
+    /// chunk is pushed, so adding one never moves the others (enterprise #145).
     chunks: Vec<(u64, Chunk)>,
-    /// The position in `chunks` of each high from `first` on (`u32::MAX`: none), when they
-    /// are close enough together: a chunk is then found without a search.
-    dir: Vec<u32>,
-    first: u64,
+    find: Find,
     len: usize,
+}
+
+/// Where the chunk of each high is in [`IdSet::chunks`].
+#[derive(Clone, Debug)]
+enum Find {
+    /// A slot for each high from `first` on (`u32::MAX`: none), when the highs are close
+    /// enough together (see [`dense`]): a chunk is found without a search. It is made with
+    /// room to grow on the side it grew, so ids added in order (or in reverse) make it again
+    /// a logarithmic number of times, not once per chunk.
+    Dir { first: u64, slots: Vec<u32> },
+    /// The highs far apart.
+    Map(FxHashMap<u64, u32>),
+}
+
+impl Default for Find {
+    fn default() -> Self {
+        Find::Dir {
+            first: 0,
+            slots: Vec::new(),
+        }
+    }
+}
+
+/// Whether a directory of `span` slots is worth it for `chunks` chunks: at most 8 slots for
+/// each, and 64 more.
+fn dense(span: u64, chunks: usize) -> bool {
+    span <= 8 * chunks as u64 + 64 && chunks < u32::MAX as usize
 }
 
 #[derive(Clone, Debug)]
 enum Chunk {
     /// The low 16 bits of its ids, sorted, and where each value of their top 6 bits starts
     /// in them: a lookup searches a sixty-fourth of the list, found from the chunk itself.
+    /// A lone id pays for that index too (130 bytes, in the chunk's entry): the index in the
+    /// list's own allocation, or a third kind of chunk for short lists searched whole, made
+    /// every lookup 0.5 to 1.5 ns (7 to 20 %) slower (enterprise #145).
     Array {
         lows: Vec<u16>,
         starts: [u16; BUCKETS + 1],
@@ -740,41 +940,99 @@ impl Chunk {
 }
 
 impl IdSet {
+    /// Where the chunk of `high` is in `chunks`.
     #[inline]
-    fn chunk(&self, high: u64) -> Option<&Chunk> {
-        if !self.dir.is_empty() {
-            let at = *self
-                .dir
-                .get(usize::try_from(high.wrapping_sub(self.first)).ok()?)?;
-            return (at != u32::MAX).then(|| &self.chunks[at as usize].1);
+    fn position(&self, high: u64) -> Option<usize> {
+        if let Find::Dir { first, slots } = &self.find
+            && !slots.is_empty()
+        {
+            let at = *slots.get(usize::try_from(high.wrapping_sub(*first)).ok()?)?;
+            return (at != u32::MAX).then_some(at as usize);
         }
-        self.chunks
-            .binary_search_by_key(&high, |(h, _)| *h)
-            .ok()
-            .map(|i| &self.chunks[i].1)
+        match &self.find {
+            Find::Map(map) => map.get(&high).map(|&at| at as usize),
+            Find::Dir { .. } => None,
+        }
     }
 
-    /// Makes `dir` again after the chunks changed: a slot for each high between the first and
-    /// the last when there are at most 8 for each chunk (and 64 more).
+    /// Makes `find` again from the chunks, exactly as wide as their highs.
     fn index(&mut self) {
-        self.dir.clear();
-        let (Some((lo, _)), Some((hi, _))) = (self.chunks.first(), self.chunks.last()) else {
-            return;
+        let (lo, hi) = self
+            .chunks
+            .iter()
+            .fold((u64::MAX, 0), |(lo, hi), (h, _)| (lo.min(*h), hi.max(*h)));
+        self.find = if self.chunks.is_empty() {
+            Find::default()
+        } else if dense(hi - lo + 1, self.chunks.len()) {
+            let mut slots = vec![u32::MAX; (hi - lo + 1) as usize];
+            for (i, (h, _)) in self.chunks.iter().enumerate() {
+                slots[(h - lo) as usize] = i as u32;
+            }
+            Find::Dir { first: lo, slots }
+        } else {
+            Find::Map(
+                self.chunks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (h, _))| (*h, i as u32))
+                    .collect(),
+            )
         };
-        let span = hi - lo + 1;
-        if span > 8 * self.chunks.len() as u64 + 64 || self.chunks.len() >= u32::MAX as usize {
-            return;
-        }
-        self.first = *lo;
-        self.dir = vec![u32::MAX; span as usize];
-        for (i, (h, _)) in self.chunks.iter().enumerate() {
-            self.dir[(h - lo) as usize] = i as u32;
+    }
+
+    /// Records that the chunk of `high` is the last one: in its slot when the directory has
+    /// one; otherwise the directory grows (with as much room again on that side as the set
+    /// allows), or gives way to a map when the highs are too far apart. A map becomes a
+    /// directory again, when it can, each time the chunks double.
+    fn place(&mut self, high: u64) {
+        let at = self.chunks.len() - 1;
+        let chunks = self.chunks.len();
+        match &mut self.find {
+            Find::Dir { first, slots } => {
+                if let Some(slot) = usize::try_from(high.wrapping_sub(*first))
+                    .ok()
+                    .and_then(|i| slots.get_mut(i))
+                {
+                    *slot = at as u32;
+                    return;
+                }
+                let (lo, hi) = match slots.len() {
+                    0 => (high, high),
+                    n => (high.min(*first), high.max(*first + n as u64 - 1)),
+                };
+                if !dense(hi - lo + 1, chunks) {
+                    return self.index();
+                }
+                let room = (8 * chunks as u64 + 64 - (hi - lo + 1)).min(hi - lo + 1);
+                let (lo, hi) = if high < *first {
+                    (lo.saturating_sub(room), hi)
+                } else {
+                    (lo, hi.saturating_add(room))
+                };
+                let mut grown = vec![u32::MAX; (hi - lo + 1) as usize];
+                if !slots.is_empty() {
+                    let from = (*first - lo) as usize;
+                    grown[from..from + slots.len()].copy_from_slice(slots);
+                }
+                grown[(high - lo) as usize] = at as u32;
+                *first = lo;
+                *slots = grown;
+            }
+            Find::Map(map) => {
+                map.insert(high, at as u32);
+                if chunks.is_power_of_two() {
+                    self.index();
+                }
+            }
         }
     }
 
     #[inline]
     fn contains(&self, id: u64) -> bool {
-        self.len > 0 && self.chunk(id >> 16).is_some_and(|c| c.contains(id as u16))
+        self.len > 0
+            && self
+                .position(id >> 16)
+                .is_some_and(|at| self.chunks[at].1.contains(id as u16))
     }
 
     fn is_empty(&self) -> bool {
@@ -783,15 +1041,19 @@ impl IdSet {
 
     fn insert(&mut self, id: u64) {
         let high = id >> 16;
-        let i = match self.chunks.binary_search_by_key(&high, |(h, _)| *h) {
-            Ok(i) => i,
-            Err(i) => {
-                self.chunks.insert(i, (high, Chunk::empty()));
-                self.index();
-                i
+        let at = match self.position(high) {
+            Some(at) => at,
+            None => {
+                if self.chunks.len() == self.chunks.capacity() {
+                    // A quarter more, as the lists: a set of one chunk takes one entry.
+                    self.chunks.reserve_exact((self.chunks.len() / 4).max(1));
+                }
+                self.chunks.push((high, Chunk::empty()));
+                self.place(high);
+                self.chunks.len() - 1
             }
         };
-        if self.chunks[i].1.insert(id as u16) {
+        if self.chunks[at].1.insert(id as u16) {
             self.len += 1;
         }
     }
@@ -816,9 +1078,12 @@ impl IdSet {
 
     /// The ids in order.
     fn iter(&self) -> impl Iterator<Item = u64> + '_ {
-        self.chunks
-            .iter()
-            .flat_map(|(high, c)| c.lows().map(move |l| *high << 16 | u64::from(l)))
+        let mut order: Vec<usize> = (0..self.chunks.len()).collect();
+        order.sort_unstable_by_key(|&i| self.chunks[i].0);
+        order.into_iter().flat_map(move |i| {
+            let (high, c) = &self.chunks[i];
+            c.lows().map(move |l| *high << 16 | u64::from(l))
+        })
     }
 
     fn extend(&mut self, other: &IdSet) {
@@ -830,7 +1095,11 @@ impl IdSet {
     /// Roughly its heap bytes.
     fn heap_size(&self) -> usize {
         self.chunks.capacity() * std::mem::size_of::<(u64, Chunk)>()
-            + self.dir.capacity() * 4
+            + match &self.find {
+                Find::Dir { slots, .. } => slots.capacity() * 4,
+                // A key, a value and a control byte for each bucket.
+                Find::Map(map) => map.capacity() * 13,
+            }
             + self
                 .chunks
                 .iter()
@@ -940,6 +1209,57 @@ mod tests {
             many.forget(&[10 + step]);
             assert!(!many.hides(&[10 + step, 9, 9, 0]));
         }
+    }
+
+    /// A set of ids over many chunks is built in time linear in its chunks, in any order and
+    /// whether its chunks are close together (a directory) or far apart (a map), finds every
+    /// id it holds and none other, and lists them in order (enterprise #145).
+    #[test]
+    fn a_set_over_many_chunks_builds_in_linear_time() {
+        let mut r = 11u64;
+        let mut next = move || {
+            r ^= r << 13;
+            r ^= r >> 7;
+            r ^= r << 17;
+            r
+        };
+        let n = 80_000u64;
+        // One id in each chunk, the chunks next to each other, or 1,000 apart.
+        for step in [1u64, 1_000] {
+            let up: Vec<u64> = (0..n)
+                .map(|i| (i * step) << 16 | (i % 1_000 * 2 + 1))
+                .collect();
+            let down: Vec<u64> = up.iter().rev().copied().collect();
+            let mut shuffled = up.clone();
+            for i in (1..shuffled.len()).rev() {
+                shuffled.swap(i, (next() % (i as u64 + 1)) as usize);
+            }
+            let mut sets = Vec::new();
+            for ids in [&up, &down, &shuffled] {
+                let start = std::time::Instant::now();
+                let mut set = IdSet::default();
+                for &id in ids {
+                    set.insert(id);
+                }
+                // 10 to 21 ms in a release build, up to 70 ms in a debug one; 10 s before #145.
+                let took = start.elapsed();
+                assert!(took.as_millis() < 500, "step {step}: {took:?}");
+                assert!(matches!(set.find, Find::Dir { .. }) == (step == 1));
+                for &id in &up {
+                    assert!(set.contains(id) && !set.contains(id + 1), "{id}");
+                }
+                assert!(!set.contains((n * step) << 16));
+                assert!(set.iter().eq(up.iter().copied()));
+                sets.push(set);
+            }
+            assert!(sets[1] == sets[0] && sets[2] == sets[0]);
+        }
+        // A lone id: the chunk's entry with its index (see `Chunk::Array`), room for 4 ids,
+        // and two slots; about 287 bytes before.
+        let mut lone = IdSet::default();
+        lone.insert(5 << 16 | 77);
+        assert!(lone.contains(5 << 16 | 77) && !lone.contains(77));
+        assert!(lone.heap_size() < 192, "{}", lone.heap_size());
     }
 
     /// An agent's filter over a large shared set takes memory for its own shown resources,

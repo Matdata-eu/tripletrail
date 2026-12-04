@@ -31,6 +31,7 @@ mod idstring;
 mod idtree;
 mod idvalue;
 mod measures;
+mod misspelt;
 mod owltime;
 pub use measures::warmed as measures_warmed;
 pub mod path;
@@ -315,6 +316,26 @@ impl ReadableGraphs {
 /// The services a caller limited to some graphs may call: their sub-selects, and the edges
 /// path search reads, then come from the caller's dataset (#203).
 const SCOPED_SERVICES: [&str; 4] = [ST_SERVICE, WINDOW_SERVICE, PATH_SERVICE, PGR_SERVICE];
+
+/// The parameters of the pgr or path service at `iri` that take a variable bound by the
+/// pattern before the SERVICE (#785), as full IRIs, by the vertices they give (starts, ends).
+fn bound_parameters(iri: &str) -> Option<[&'static [&'static str]; 2]> {
+    match iri {
+        PGR_SERVICE => Some([
+            &[
+                "http://w3id.org/tripletrail/pgr#start_vid",
+                "http://w3id.org/tripletrail/pgr#root_vid",
+                "http://w3id.org/tripletrail/pgr#root_vertex",
+            ],
+            &["http://w3id.org/tripletrail/pgr#end_vid"],
+        ]),
+        PATH_SERVICE => Some([
+            &["http://w3id.org/tripletrail/path#source"],
+            &["http://w3id.org/tripletrail/path#target"],
+        ]),
+        _ => None,
+    }
+}
 
 /// How [`scoped_services_only`] names the limit of a caller who reads only some graphs.
 const SOME_GRAPHS: &str = "with access to only some graphs";
@@ -961,6 +982,14 @@ pub struct Engine {
     service_rows: Option<tripletrail_store::RowView>,
 }
 
+/// What [`Engine::view_shortcuts`] makes of a query: the query rewritten for the evaluator,
+/// or its whole answer from the id executor. Made once a query: its size does not matter.
+#[allow(clippy::large_enum_variant)]
+enum Viewed {
+    Query(spargebra::Query),
+    Answer(QueryResults<'static>),
+}
+
 /// What a view of [`Engine::view_shortcuts`] shows: the store version, the graphs (`None` for
 /// all of them) and the fingerprint of the rows row rules hide (0 for none).
 type ViewKey = (u64, Option<Vec<u64>>, u64);
@@ -1566,6 +1595,23 @@ impl Engine {
         }
     }
 
+    /// The same engine with a cancellation token of its own, cancelled too when the token it
+    /// had is (#878), and that token: for a query with a timeout of its own that also stops
+    /// with the request it runs for. The memory limit stays.
+    pub fn with_child_cancellation(&self) -> (Self, CancellationToken) {
+        let token = self
+            .cancellation
+            .as_ref()
+            .map_or_else(CancellationToken::new, CancellationToken::child);
+        (
+            Self {
+                cancellation: Some(token.clone()),
+                ..self.clone()
+            },
+            token,
+        )
+    }
+
     /// The same engine with queries whose intermediate rows may take at most `bytes` (#189),
     /// below the process's [`set_query_memory`]: a hash join of the evaluator past it fails
     /// the query with [`QueryEvaluationError::MemoryLimit`](oxigraph::sparql::QueryEvaluationError),
@@ -1627,6 +1673,18 @@ impl Engine {
     /// [`extension_functions`], [`extension_aggregates`] and [`extension_services`] in step
     /// with what this registers.
     pub fn evaluator(&self) -> SparqlEvaluator {
+        // A function it does not know is an error for each row, its value unbound, as in Jena
+        // (#897): the query used to fail with a 500. The log says so once for each query that
+        // calls it, with the nearest name it knows. `tt:` and `st:` names were refused before.
+        static UNKNOWN: std::sync::Once = std::sync::Once::new();
+        UNKNOWN.call_once(|| {
+            spareval::set_unknown_function_handler(Box::new(|name, known| {
+                eprintln!(
+                    "tripletrail: {}",
+                    misspelt::unknown_function(name.as_str(), known.map(|n| n.as_str()))
+                );
+            }));
+        });
         let functions = self.functions.get_or_init(|| {
             #[allow(
                 clippy::expect_used,
@@ -2089,6 +2147,14 @@ impl Engine {
         mut query: spargebra::Query,
         mut options: QueryOptions,
     ) -> Result<(QueryResults<'static>, CacheStatus), Error> {
+        // A misspelt TripleTrail function or property function is refused, naming the
+        // nearest one (#723), rather than matching nothing or failing as unsupported.
+        misspelt::check(
+            &query,
+            &|iri| self.udf.iter().any(|f| f.iri.as_str() == iri),
+            &|iri| self.has_predicate(iri),
+        )
+        .map_err(Error::Request)?;
         // A user-defined function that is not inlined reads the store from its own query,
         // which the result cache cannot see: such queries are not cached.
         let calls_functions = self.inline_functions(&mut query);
@@ -2287,7 +2353,13 @@ impl Engine {
                         // Zero-length paths from terms the caller's graphs don't hold first,
                         // as under row rules: the shortcuts follow paths from nodes only.
                         query = zero_length::rewrite(query, &snapshot, Some(dataset));
-                        query = self.view_shortcuts(query, &snapshot, None, Some(dataset));
+                        query = match self.view_shortcuts(query, &snapshot, None, Some(dataset)) {
+                            Viewed::Query(query) => query,
+                            Viewed::Answer(answer) => {
+                                self.check_cancelled()?;
+                                return Ok(answer);
+                            }
+                        };
                         set_dataset(&mut query, marker);
                     }
                     self.run_query_scoped(query, Some(dataset), options.substitutions, false)
@@ -2336,8 +2408,8 @@ impl Engine {
         bind_join::virtual_graphs(pattern, &self.fx_graphs);
     }
 
-    /// Sends the values a remote SERVICE or a Facade-X database source joins on along with
-    /// it (see [`bind_join::bind_join`]).
+    /// Sends the values a remote SERVICE, a Facade-X database source, or a vertex parameter
+    /// of the pgr and path services joins on along with it (see [`bind_join::bind_join`]).
     fn bind_join(&self, query: &mut spargebra::Query, options: &QueryOptions) -> Result<(), Error> {
         let fx = self.fx.as_ref().filter(|fx| fx.has_databases());
         if let Some(fx) = fx {
@@ -2353,15 +2425,23 @@ impl Engine {
         }
         #[cfg(feature = "remote-service")]
         let remote = self.remote.as_ref();
-        #[cfg(not(feature = "remote-service"))]
-        let remote: Option<&()> = None;
-        if fx.is_none() && remote.is_none() {
-            return Ok(());
-        }
         let binds = |iri: &str,
                      inner: &spargebra::algebra::GraphPattern,
                      shared: &[Variable]|
          -> Option<usize> {
+            // A routing or path parameter given as a variable of the pattern before (#785):
+            // all its values in one call, since one search serves them all.
+            // Not for a parameter also given constants: its variable is then a result column,
+            // which joins with the pattern as any other.
+            if let Some(groups) = bound_parameters(iri) {
+                let takes = groups.iter().any(|group| {
+                    !tripletrail_pgr::bound::has_constant(inner, group)
+                        && tripletrail_pgr::bound::parameter_variables(inner, group)
+                            .iter()
+                            .any(|v| shared.contains(v))
+                });
+                return takes.then_some(usize::MAX);
+            }
             #[cfg(feature = "remote-service")]
             if remote.is_some_and(|r| r.allows(iri)) {
                 return Some(bind_join::BIND_JOIN_BATCH);
@@ -2418,6 +2498,34 @@ impl Engine {
             Ok(Some(rows))
         };
         bind_join::bind_join(pattern, &binds, &mut run)
+    }
+
+    /// [`Engine::bind_join`] for the `WHERE` of an update's first operation, when it is a
+    /// `DELETE`/`INSERT … WHERE`, so that an ETL step can write what it routed from vertices of
+    /// the data (#785). Only the first: the pattern before the SERVICE is read before the
+    /// update runs, and a later operation must see what the earlier ones wrote.
+    fn bind_join_update(&self, update: &mut spargebra::Update) -> Result<(), Error> {
+        let Some(spargebra::GraphUpdateOperation::DeleteInsert { using, pattern, .. }) =
+            update.operations.first_mut()
+        else {
+            return Ok(());
+        };
+        let mut query = spargebra::Query::Select {
+            dataset: using.clone(),
+            pattern: std::mem::replace(
+                &mut **pattern,
+                spargebra::algebra::GraphPattern::Bgp {
+                    patterns: Vec::new(),
+                },
+            ),
+            base_iri: update.base_iri.clone(),
+        };
+        let result = self.bind_join(&mut query, &QueryOptions::default());
+        let spargebra::Query::Select { pattern: p, .. } = query else {
+            unreachable!("a SELECT query")
+        };
+        **pattern = p;
+        result
     }
 
     /// The spatial rewrite of a query by a caller who may read only `readable` graphs (#203),
@@ -2876,10 +2984,10 @@ impl Engine {
         base: &Snapshot,
         rows: Option<&Arc<tripletrail_store::RowFilter>>,
         dataset: Option<&QueryDataset>,
-    ) -> spargebra::Query {
+    ) -> Viewed {
         use oxigraph::model::GraphName;
         if has_own_dataset(&query) {
-            return query;
+            return Viewed::Query(query);
         }
         // The view below holds the caller's graphs for the default graph only: a `GRAPH`
         // pattern would read the other named graphs of the store through it. The evaluator
@@ -2890,7 +2998,7 @@ impl Engine {
             | spargebra::Query::Describe { pattern, .. }
             | spargebra::Query::Ask { pattern, .. }) = &query;
             if graph_use::graph_use(pattern, "").graph {
-                return query;
+                return Viewed::Query(query);
             }
         }
         let cancelled = || self.is_cancelled();
@@ -2900,14 +3008,17 @@ impl Engine {
         };
         let (filter, graph) = match dataset.map(QueryDataset::default_graph_graphs) {
             None => (rows.cloned(), GraphSelector::Default),
+            // Without named graphs the union is the default graph (#924): read as it, with
+            // the default graph's value columns.
+            Some(None) if !base.has_named_graphs() => (rows.cloned(), GraphSelector::Default),
             Some(None) => {
                 let Some(scan) = union_scan(&query, base) else {
-                    return query;
+                    return Viewed::Query(query);
                 };
                 let Some(filter) = self.view_filter(base, None, rows, || {
                     base.union_copies(scan, &cancelled).map(merge)
                 }) else {
-                    return query;
+                    return Viewed::Query(query);
                 };
                 (filter, GraphSelector::All)
             }
@@ -2930,14 +3041,14 @@ impl Engine {
                     [g] => (rows.cloned(), GraphSelector::Graph(*g)),
                     _ => {
                         let Some(scan) = union_scan(&query, base) else {
-                            return query;
+                            return Viewed::Query(query);
                         };
                         let key = ids.iter().map(|g| g.0).collect();
                         let Some(filter) = self.view_filter(base, Some(key), rows, || {
                             base.copies_within(&ids, scan, &cancelled)
                                 .map(|within| merge(Some(within)))
                         }) else {
-                            return query;
+                            return Viewed::Query(query);
                         };
                         (filter, GraphSelector::All)
                     }
@@ -2945,11 +3056,38 @@ impl Engine {
             }
         };
         let view = base.clone().with_rows(filter);
-        let (query, counted) = count::rewrite(query, &view, graph, &cancelled, None, None);
+        // The value-ordered columns of the default graph's predicates (#297) for a top-k
+        // (#924): they hold every value, those of hidden quads too, but the rows are joined
+        // from the best values through the view, and more values taken while too few are
+        // seen, so the rows it hides are never given. Not for the graphs of a grant.
+        let column = |p: &NamedNode, g: Option<&NamedNode>| {
+            self.spatial.ranges.column(self, p, g, Some(base))
+        };
+        let columns: Option<&idtree::Columns> = (graph == GraphSelector::Default
+            && dataset.is_none_or(|d| d.default_graph_graphs().is_none()))
+        .then_some(&column);
+        let (query, counted) = count::rewrite(query, &view, graph, &cancelled, columns, None);
+        // The id executor (#11), as for a caller who sees everything: the whole query from
+        // tables of ids read through the view, when they cover it (#889).
+        if executor_ids() && !Hints::current().id_rewrites_off {
+            let tabled = view.clone().with_pending_tables();
+            let eval = idtree::Eval {
+                snapshot: &tabled,
+                cancelled: &cancelled,
+                graph,
+                columns,
+                named: None,
+            };
+            if let Some(answer) = direct::answer(&query, &eval) {
+                self.view_shortcuts
+                    .fetch_add(counted as u64 + 1, Ordering::Relaxed);
+                return Viewed::Answer(direct::results(Arc::new(answer)));
+            }
+        }
         let (query, read) = rows::rewrite(query, &view, graph, &cancelled);
         self.view_shortcuts
             .fetch_add((counted + read) as u64, Ordering::Relaxed);
-        query
+        Viewed::Query(query)
     }
 
     /// The filter of a view of [`Engine::view_shortcuts`] showing `graphs` (`None` for all)
@@ -3063,7 +3201,13 @@ impl Engine {
             // Substituted variables are bound when evaluation starts: the shortcuts would not
             // see them.
             let query = if options.substitutions.is_empty() {
-                self.view_shortcuts(query, &base, Some(&rows), dataset.as_ref())
+                match self.view_shortcuts(query, &base, Some(&rows), dataset.as_ref()) {
+                    Viewed::Query(query) => query,
+                    Viewed::Answer(answer) => {
+                        self.check_cancelled()?;
+                        return Ok(answer);
+                    }
+                }
             } else {
                 query
             };
@@ -3744,6 +3888,9 @@ impl Engine {
             None
         };
         copy_reads_before_drop(&mut update, self.union_default_graph());
+        if !limited && options.row_rules.is_none() {
+            self.bind_join_update(&mut update)?;
+        }
         // Checked here, rewritten in the table scope that runs the update.
         let update =
             self.search_rewrite_update(update, limited || options.row_rules.is_some(), false)?;
@@ -4135,12 +4282,7 @@ impl Engine {
         // Only now, with the index patched: the index holds the commit's quads if it held the
         // previous commit's.
         let _index = self.spatial.index.lock_unpoisoned();
-        let at = &self.spatial.indexed_at;
-        let next = match generation {
-            Some(g) if at.load(Ordering::SeqCst).checked_add(1) == Some(g) => g,
-            _ => u64::MAX,
-        };
-        at.store(next, Ordering::SeqCst);
+        next_indexed_at(&self.spatial.indexed_at, generation);
         drop(_index);
         // The hidden sets reads asked for lately, for the new generation (enterprise #110).
         self.rows_written();
@@ -4185,6 +4327,8 @@ impl Engine {
         {
             *index = None;
         }
+        // With the index, so a reader never sees the patched index at the old generation.
+        next_indexed_at(&self.spatial.indexed_at, generation);
     }
 
     /// The spatial index, built on first use after any change to the data.
@@ -4638,6 +4782,14 @@ impl Engine {
             return Some(Arc::clone(view));
         }
         let index = self.spatial_index().ok()?;
+        // Whether the index holds the snapshot's quads, read with it under its lock: a write
+        // patches a copy of the index (`Arc::make_mut`) and moves `indexed_at` under the same
+        // lock, so an index still in place and at the snapshot's generation is its data.
+        let same_data = {
+            let current = self.spatial.index.lock_unpoisoned();
+            current.as_ref().is_some_and(|i| Arc::ptr_eq(i, &index))
+                && self.spatial.indexed_at.load(Ordering::SeqCst) == generation
+        };
         let graphs: Vec<Option<GraphNameRef<'_>>> = match readable {
             None => vec![None],
             Some(r) => r
@@ -4647,14 +4799,43 @@ impl Engine {
                 .chain(r.default_graph.then_some(Some(GraphNameRef::DefaultGraph)))
                 .collect(),
         };
-        let view = Arc::new(index.retain(&|_, literal| {
+        let shown = |literal: &oxigraph::model::Literal| {
             graphs.iter().any(|g| {
                 filtered
                     .quads_for_pattern(None, None, Some(literal.as_ref().into()), *g)
                     .next()
                     .is_some()
             })
-        }));
+        };
+        // Under row rules alone (#925): only the geometries of quads the filter hides can
+        // be lost, and the filter's are known; every other geometry in the index is the
+        // object of a quad the view shows. Looking each one up took 1.8 s for 712,000. Only
+        // when the index holds the snapshot's data: one a write behind or ahead of it may hold
+        // geometries the snapshot does not, which each literal's check leaves out.
+        let lost: Option<std::collections::HashSet<tripletrail_store::TermId>> =
+            (readable.is_none() && same_data)
+                .then(|| filtered.hidden_geometries())
+                .flatten()
+                .map(|candidates| {
+                    candidates
+                        .into_iter()
+                        .filter(|&id| {
+                            filtered
+                                .term(id)
+                                .ok()
+                                .is_none_or(|t| !matches!(t, Term::Literal(l) if shown(&l)))
+                        })
+                        .collect()
+                });
+        let view = match &lost {
+            // Nothing lost: the index itself, shared.
+            Some(lost) if lost.is_empty() => Arc::clone(&index),
+            Some(lost) => Arc::new(index.retain(&|id, literal| match id {
+                Some(id) if id.kind() == tripletrail_store::Kind::Geometry => !lost.contains(&id),
+                _ => shown(literal),
+            })),
+            None => Arc::new(index.retain(&|_, literal| shown(literal))),
+        };
         if self.spatial.generation.load(Ordering::SeqCst) == built_on {
             let mut views = self.spatial.views.lock_unpoisoned();
             views.retain(|(_, g, _, _)| *g == generation);
@@ -5823,6 +6004,145 @@ fn fnv64(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+/// Moves `at` (`SpatialState::indexed_at`) to the commit `generation` an index was just
+/// brought up to: it holds that commit's quads if it held the previous commit's (or already
+/// holds this one's); otherwise, or with no generation, that is not known (`u64::MAX`). Under
+/// the index lock.
+fn next_indexed_at(at: &AtomicU64, generation: Option<u64>) {
+    let now = at.load(Ordering::SeqCst);
+    let next = match generation {
+        Some(g) if now == g || now.checked_add(1) == Some(g) => g,
+        _ => u64::MAX,
+    };
+    at.store(next, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod rows_index_tests {
+    use super::*;
+    use oxigraph::model::Literal;
+
+    fn wkt(subject: &str, point: &str) -> Quad {
+        Quad::new(
+            NamedNode::new_unchecked(subject),
+            NamedNode::new_unchecked("http://www.opengis.net/ont/geosparql#asWKT"),
+            Literal::new_typed_literal(
+                point,
+                NamedNode::new_unchecked("http://www.opengis.net/ont/geosparql#wktLiteral"),
+            ),
+            GraphName::DefaultGraph,
+        )
+    }
+
+    fn engine() -> Engine {
+        let engine = Engine::new_tripletrail();
+        for q in [
+            wkt("urn:hidden", "POINT(1 1)"),
+            wkt("urn:shown", "POINT(2 2)"),
+            wkt("urn:shown", "POINT(5 5)"),
+            wkt("urn:shared", "POINT(3 3)"),
+            wkt("urn:hidden", "POINT(3 3)"),
+        ] {
+            engine.insert(&q).unwrap();
+        }
+        engine
+    }
+
+    fn store(engine: &Engine) -> &tripletrail_store::Store {
+        let Dataset::TripleTrail(store) = &engine.store else {
+            unreachable!()
+        };
+        store
+    }
+
+    /// How many geometries a view of the index for `rows` on `snapshot` holds, and how many
+    /// the check of each literal against the snapshot keeps.
+    fn sizes(
+        engine: &Engine,
+        rows: &Arc<RowFilter>,
+        snapshot: &tripletrail_store::Snapshot,
+    ) -> (usize, usize, bool) {
+        let filtered = snapshot.clone().with_rows(Some(Arc::clone(rows)));
+        let index = engine.spatial_index().unwrap();
+        let view = engine.rows_index(None, rows, &filtered).unwrap();
+        let checked = index.retain(&|_, literal| {
+            filtered
+                .quads_for_pattern(None, None, Some(literal.as_ref().into()), None)
+                .next()
+                .is_some()
+        });
+        (
+            view.stats().geometries,
+            checked.stats().geometries,
+            Arc::ptr_eq(&view, &index),
+        )
+    }
+
+    fn hiding(engine: &Engine, subject: &str) -> Arc<RowFilter> {
+        Arc::new(
+            engine
+                .row_filter(&[NamedNode::new_unchecked(subject).into()], true, &[], &[])
+                .unwrap(),
+        )
+    }
+
+    /// The view of the index under row rules (#925) holds what the check of each literal
+    /// keeps: with the index of the snapshot's data, one write ahead of it and one behind.
+    #[test]
+    fn a_row_view_of_the_index_is_the_snapshot_s_however_far_the_index_is() {
+        let engine = engine();
+        let rows = hiding(&engine, "urn:hidden");
+        let before = store(&engine).snapshot();
+        // Same data: POINT(1 1) is lost, POINT(3 3) is shown through urn:shared.
+        let (view, checked, _) = sizes(&engine, &rows, &before);
+        assert_eq!((view, checked), (3, 3));
+        // The index a write ahead of the snapshot: the new point is not the snapshot's.
+        engine.insert(&wkt("urn:new", "POINT(7 7)")).unwrap();
+        let (view, checked, _) = sizes(&engine, &rows, &before);
+        assert_eq!((view, checked), (3, 3));
+        // The index a write behind the snapshot: a removal it has not been patched for.
+        store(&engine)
+            .remove(&wkt("urn:shown", "POINT(5 5)"))
+            .unwrap();
+        let after = store(&engine).snapshot();
+        let (view, checked, _) = sizes(&engine, &rows, &after);
+        assert_eq!((view, checked), (3, 3));
+    }
+
+    /// Nothing lost shares the index itself; a filter that hides a whole predicate checks
+    /// each literal.
+    #[test]
+    fn a_row_view_that_loses_nothing_is_the_index_and_a_hidden_predicate_checks_each() {
+        let engine = engine();
+        // A subject with no geometry of its own.
+        engine
+            .insert(&Quad::new(
+                NamedNode::new_unchecked("urn:plain"),
+                NamedNode::new_unchecked("urn:p"),
+                Literal::from(1),
+                GraphName::DefaultGraph,
+            ))
+            .unwrap();
+        let rows = hiding(&engine, "urn:plain");
+        let (view, checked, shared) = sizes(&engine, &rows, &store(&engine).snapshot());
+        assert_eq!((view, checked, shared), (4, 4, true));
+        let predicate = Arc::new(
+            engine
+                .row_filter(
+                    &[],
+                    false,
+                    &[NamedNode::new_unchecked(
+                        "http://www.opengis.net/ont/geosparql#asWKT",
+                    )],
+                    &[],
+                )
+                .unwrap(),
+        );
+        let (view, checked, shared) = sizes(&engine, &predicate, &store(&engine).snapshot());
+        assert_eq!((view, checked, shared), (0, 0, false));
+    }
 }
 
 #[cfg(test)]
