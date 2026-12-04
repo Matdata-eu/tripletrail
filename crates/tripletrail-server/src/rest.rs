@@ -55,6 +55,12 @@ const MAX_LIMIT: usize = 10_000;
 const MAX_VALUES: usize = 1_000;
 /// Values one answer gives at most; a page that has more is refused (413).
 const MAX_PAGE_VALUES: u64 = 200_000;
+/// The records whose values are counted first (#884): when they have so many that the page
+/// would have more than twice [`MAX_PAGE_VALUES`] at the same rate, it is refused at once.
+const SAMPLE_RECORDS: usize = 100;
+/// The records counted at a time after the sample, so a page past the cap is refused once
+/// its values counted pass it, not after all of them are counted.
+const COUNT_CHUNK: usize = 1_000;
 /// Parameters of a list of records; any other is a key to filter on.
 const LIST_PARAMS: &[&str] = &["f", "limit", "offset", "q", "bbox", "timeout"];
 /// Keys a record uses itself: a property shape with one of them gets a `_` after it.
@@ -1072,37 +1078,67 @@ fn records(
                 .join(" UNION ")
         };
         // First how many values each key has, so that no record's key brings more than
-        // MAX_VALUES values into memory, and no page more than MAX_PAGE_VALUES.
-        let all: Vec<(usize, Vec<&NamedNode>)> = (0..set.fields.len())
-            .map(|i| (i, order.iter().collect()))
-            .collect();
-        let counts = format!(
-            "SELECT ?f ?k (COUNT(*) AS ?n) WHERE {{ {} }} GROUP BY ?f ?k",
-            union(&all)
-        );
+        // MAX_VALUES values into memory, and no page more than MAX_PAGE_VALUES. Counted a
+        // chunk of records at a time (#884): a page past the cap is refused once the values
+        // counted pass it, or at once when the first records have so many that the page
+        // would have more than twice the cap at their rate.
         let mut big: Vec<(NamedNode, usize, u64)> = Vec::new();
         let mut total: u64 = 0;
-        for row in run(entry, &counts, timeout, view)? {
-            let (Some(Term::NamedNode(f)), Some(Term::Literal(k)), Some(Term::Literal(n))) =
-                (&row[0], &row[1], &row[2])
-            else {
-                continue;
+        let mut counted = 0;
+        while counted < order.len() {
+            let size = if counted == 0 {
+                SAMPLE_RECORDS
+            } else {
+                COUNT_CHUNK
             };
-            let (Ok(k), Ok(n)) = (k.value().parse::<usize>(), n.value().parse::<u64>()) else {
-                continue;
-            };
-            total += n.min(MAX_VALUES as u64);
-            if n > MAX_VALUES as u64 {
-                big.push((f.clone(), k, n));
+            let chunk = &order[counted..(counted + size).min(order.len())];
+            let all: Vec<(usize, Vec<&NamedNode>)> = (0..set.fields.len())
+                .map(|i| (i, chunk.iter().collect()))
+                .collect();
+            let counts = format!(
+                "SELECT ?f ?k (COUNT(*) AS ?n) WHERE {{ {} }} GROUP BY ?f ?k",
+                union(&all)
+            );
+            for row in run(entry, &counts, timeout, view)? {
+                let (Some(Term::NamedNode(f)), Some(Term::Literal(k)), Some(Term::Literal(n))) =
+                    (&row[0], &row[1], &row[2])
+                else {
+                    continue;
+                };
+                let (Ok(k), Ok(n)) = (k.value().parse::<usize>(), n.value().parse::<u64>()) else {
+                    continue;
+                };
+                total += n.min(MAX_VALUES as u64);
+                if n > MAX_VALUES as u64 {
+                    big.push((f.clone(), k, n));
+                }
             }
-        }
-        if total > MAX_PAGE_VALUES {
-            return Err(HttpError(
-                413,
-                format!(
-                    "These records have {total} values: more than {MAX_PAGE_VALUES} in one answer. Ask for fewer (limit)."
-                ),
-            ));
+            counted += chunk.len();
+            let fit = (MAX_PAGE_VALUES * counted as u64 / total.max(1)).max(1);
+            if total > MAX_PAGE_VALUES {
+                let have = if counted < order.len() {
+                    format!("The first {counted} of these records have {total} values")
+                } else {
+                    format!("These records have {total} values")
+                };
+                return Err(HttpError(
+                    413,
+                    format!(
+                        "{have}: more than {MAX_PAGE_VALUES} in one answer. Ask for fewer (limit={}).",
+                        fit.min(order.len() as u64)
+                    ),
+                ));
+            }
+            let about = total * order.len() as u64 / counted as u64;
+            if counted < order.len() && about > 2 * MAX_PAGE_VALUES {
+                return Err(HttpError(
+                    413,
+                    format!(
+                        "The first {counted} of these {} records have {total} values, about {about} for all of them: more than {MAX_PAGE_VALUES} in one answer. Ask for fewer (limit={fit}).",
+                        order.len()
+                    ),
+                ));
+            }
         }
         let small: Vec<(usize, Vec<&NamedNode>)> = (0..set.fields.len())
             .map(|i| {

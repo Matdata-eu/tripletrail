@@ -1405,3 +1405,32 @@ fn errors_are_problem_details_and_every_status_is_documented() {
     }
     assert!(walked > 4, "{walked}");
 }
+
+/// A page with more values than one answer holds is refused early (#884): after the values
+/// of its first records, when the page would have many more at their rate, not after all of
+/// them are counted; and a page that fits is answered.
+#[test]
+fn a_page_past_the_value_cap_is_refused_early() {
+    let mut ttl = String::from("@prefix ex: <http://example.com/> .\n");
+    // 10,000 things of 50 values each: 500,000 values, about 2.5 times the cap.
+    let values: Vec<String> = (0..50).map(|v| v.to_string()).collect();
+    let values = values.join(" , ");
+    for i in 0..10_000 {
+        ttl.push_str(&format!("ex:t{i:05} a ex:Thing ; ex:v {values} .\n"));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine);
+    let (status, _, body) = get(&format!("{base}/kg/api/v1/Thing?limit=10000"));
+    assert_eq!(status, 413, "{body}");
+    let text = body.to_string();
+    assert!(
+        text.contains("The first 100 of these 10000 records have 5000 values, about 500000"),
+        "{text}"
+    );
+    assert!(text.contains("limit=4000"), "{text}");
+    // At the limit it suggests, the page is answered.
+    let (status, _, body) = get(&format!("{base}/kg/api/v1/Thing?limit=4000"));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["@graph"].as_array().unwrap().len(), 4000);
+}
