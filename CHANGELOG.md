@@ -9,6 +9,15 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- The map's facets under an `area` given as a geometry (WKT or an IRI) are counted in the
+  collection's facet index, from the features' boxes and geometries, with no query (#879), and
+  under any other filter (`q`, a facet's) the features without a geometry are read once for the
+  data version rather than for each request. RINF's eight countries (warmed map, 4 cores):
+  operational points in a polygon 4 ms instead of 3.4 s, running tracks within 2 km of a point
+  10 ms instead of 8.9 s, `q=brussel` on the running tracks 23 ms instead of 1.6 s, with the
+  same answers. See [vector tiles](docs/server.md#vector-tiles).
+
+
 - OGC API Features items with a CQL2 spatial filter on a literal geometry
   (`S_INTERSECTS(geometry, BBOX(…))`, `S_WITHIN(geometry, POLYGON(…))`, …, but not
   `S_DISJOINT`), or with `area=` WKT and a `rel` other than `disjoint` and `dwithin`, read

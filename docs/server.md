@@ -213,7 +213,16 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   of all 31 collections in a new box from 1.1 to 6.8 s to 43 to 95 ms (over 40 random boxes,
   38 ms at the median and 52 ms at p95).
   A box the facet index answers no longer counts the whole collection's features and those
-  without a geometry, two queries over the collection that its answer does not show (#887). A
+  without a geometry, two queries over the collection that its answer does not show (#887).
+  An `area` given as a geometry (WKT or an IRI, not `layer:`) is answered from the index the
+  same way (#879): the features whose boxes meet the area's box (widened by `dist`) are
+  candidates, and the relation is tested on their geometries in memory, as its SPARQL tests it.
+  The tests end at the request's timeout with `503`, as the query does.
+  The facets of RINF's operational points in a polygon took 4 ms instead of 3.4 s, and those of
+  its running tracks within 2 km of a point 10 ms instead of 8.9 s. Under the other filters
+  (`q`, a facet's), the features without a geometry, which the facet queries leave out by name,
+  are read once for the data version, not for each request: `q=brussel` on the running tracks
+  took 23 ms instead of 1.6 s. A
   collection whose geometries are not all in CRS84 gets no boxes in its index, so its box
   filters and tiles take a query each; the `map ready` line then ends `; no boxes in the facet
   index of C (geometries not all in CRS84)`.

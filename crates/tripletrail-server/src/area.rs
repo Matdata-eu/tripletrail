@@ -39,6 +39,24 @@ const LOOKUP: Duration = Duration::from_secs(10);
 pub(crate) struct AreaFilter {
     pub(crate) sparql: String,
     pub(crate) signature: String,
+    /// The test itself, for an area given as a geometry (WKT or an IRI), so that a reader
+    /// with the features' geometries at hand (the map's facet index) can make it there (#879).
+    pub(crate) test: Option<AreaTest>,
+}
+
+/// An `area` filter as a test of geometries, as [`AreaFilter::sparql`] makes it.
+#[derive(Clone, Debug)]
+pub(crate) struct AreaTest {
+    /// The area, CRS84 WKT.
+    pub(crate) wkt: String,
+    /// Where the features that may pass are: the area's box, widened by `dist` (CRS84 WKT).
+    pub(crate) window: String,
+    /// The `geof:` function a feature's geometry is tested with against the area:
+    /// `geof:distance` (in metres, at most `dist`) or a `geof:sf…` relation.
+    pub(crate) function: String,
+    pub(crate) dist: Option<f64>,
+    /// `rel=disjoint`: the features with a geometry, none of which intersects the area.
+    pub(crate) disjoint: bool,
 }
 
 /// A spatial relation of `rel`.
@@ -191,6 +209,7 @@ pub(crate) fn area_filter(
         ),
         _ => format!(" {{ {meeting} }}"),
     };
+    let area_wkt = wkt.clone();
     // The area itself in the key while it is short, its hash beyond.
     let area_key = if wkt.len() <= 256 {
         wkt
@@ -204,7 +223,21 @@ pub(crate) fn area_filter(
     if rel == Rel::DWithin {
         signature.push_str(&format!("&dist={dist:?}"));
     }
-    Ok(Some(AreaFilter { sparql, signature }))
+    let test = AreaTest {
+        function: match rel {
+            Rel::DWithin => format!("{GEOF}distance"),
+            _ => format!("{GEOF}{}", rel.function()),
+        },
+        dist: (rel == Rel::DWithin).then_some(dist),
+        disjoint: rel == Rel::Disjoint,
+        wkt: area_wkt,
+        window,
+    };
+    Ok(Some(AreaFilter {
+        sparql,
+        signature,
+        test: Some(test),
+    }))
 }
 
 /// What an `area=layer:{id}` filters: the features of `collection`, among `layers`, within
@@ -287,7 +320,11 @@ fn layer_filter(
             Rel::Disjoint => format!(" MINUS {{ {matched} }}"),
             _ => format!(" {matched}"),
         };
-        return Ok(AreaFilter { sparql, signature });
+        return Ok(AreaFilter {
+            sparql,
+            signature,
+            test: None,
+        });
     }
     // Too many features to hold, or blank nodes: the join in SPARQL. Their geometries
     // outside the sub-select, for the spatial join.
@@ -300,7 +337,11 @@ fn layer_filter(
         Rel::Disjoint => format!(" MINUS {{ SELECT DISTINCT ?f WHERE {{ {pairs} }} }}"),
         _ => format!(" {{ SELECT DISTINCT ?f WHERE {{ {pairs} }} }}"),
     };
-    Ok(AreaFilter { sparql, signature })
+    Ok(AreaFilter {
+        sparql,
+        signature,
+        test: None,
+    })
 }
 
 /// Most features (geometries) a side of a [`Join`] reads; past it the join runs in SPARQL.
