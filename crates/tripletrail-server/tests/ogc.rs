@@ -818,9 +818,11 @@ fn a_style_draws_each_collection_over_the_tiles() {
     let (status, kind, style) = get(&format!("{base}/kg/tiles/style.json"));
     assert_eq!((status, kind.as_str()), (200, "application/json"));
     assert_eq!(style["version"], 8);
+    // The tile URL names the data it shows (#869).
+    let token = style["metadata"]["tripletrail:tileVersion"].as_str().unwrap();
     assert_eq!(
         style["sources"]["tripletrail"]["tiles"][0],
-        format!("{base}/kg/tiles/all/{{z}}/{{x}}/{{y}}.mvt")
+        format!("{base}/kg/tiles/all/{{z}}/{{x}}/{{y}}.mvt?v={token}")
     );
     // Fetched up to zoom 16, enlarged past it (#595).
     assert_eq!(style["sources"]["tripletrail"]["maxzoom"], 16);
