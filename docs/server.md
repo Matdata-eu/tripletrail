@@ -123,6 +123,20 @@ for Fuseki or oxigraph-server work unchanged:
   record never shows. A `Host` that gives no IRI is `400`. The file is checked when the server starts.
 - `/{ds}/explain`: evaluates a query and returns its plan with row counts and timings per
   operator, and what the spatial rewrite did, as JSON.
+- `/{ds}/why-empty`: says why a query (`query`, as `/{ds}/query` takes it) has no results
+  (#724), as JSON: `{"hasResults": false, "hints": [{"kind", "pattern", "message",
+  "suggestion", "examples"}]}`. Each triple pattern is tried again on its own, then the
+  patterns of a group joined one by one (at most 16), then each `&&` condition of a `FILTER`
+  or `HAVING` whose patterns have rows, as small probe queries with a `LIMIT`. The kinds:
+  `predicate-unknown` (with the nearest predicate in the data: the same local name in another
+  namespace or case, or at most two edits away), `predicate-other-graph` (only in named
+  graphs the query doesn't read), `literal-type` and `literal-language` (the same text with
+  another datatype or language tag), `object-not-found` (with the predicate's values),
+  `swapped` (subject and object), `join-empty` (the shared variables, with the kinds of
+  values on each side) and `filter-never-true`. The probes run as the caller's queries do,
+  with its graph grants and row rules and the query timeout, so the hints never name what the
+  caller may not read. A query to `/{ds}/query` runs none of this. `hasResults` is true, with
+  no hints, when the query does have results.
 - `POST /{ds}/shacl`: validates the dataset against shapes in the body, as Fuseki's SHACL
   service does (see [SHACL service](#shacl-service)).
 
@@ -310,7 +324,7 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   TripleTrail's store keeps no such caches and is skipped.
 - `--cors <origin>` (repeatable) allows cross-origin requests from those origins, `--cors`
   alone from every origin. Pages may send `Authorization`, `Content-Type`, `Accept` and `X-API-Key`, and
-  read `X-Result-Incomplete`, `X-Cache`, `X-Truncated` and `Server` from answers. Every answer
+  read `X-Result-Incomplete`, `X-Cache`, `X-Truncated`, `Server`, `TripleTrail-Violations` and `TripleTrail-Tile-Version` from answers. Every answer
   carries `Server: TripleTrail/<version>`, which names the engine so that query tools can
   recognise it: MatGUI's Explain view (from 6.15.0) and YASGUI's explain plugin (from 1.1.0)
   then ask `/{ds}/explain` for the plan.
@@ -3357,7 +3371,9 @@ The Workbench never writes to a dataset. CodeMirror 6 and Tabulator 6.3.1 (both 
 pinned versions.
 
 A short tour opens on the first visit to the Datasets page, not over a page a link opened (Import,
-Records, Explore, Query) nor over a dataset's dialog, and again from the **?** button; **About** has credits,
+Records, Explore, Query) nor over a dataset's dialog, and again from the **?** button. It
+covers the Query page too, so MatGUI's own tour ("How MatGUI works") does not open there by
+itself (#899): it is in MatGUI's help menu; **About** has credits,
 feedback links and **What's new**, the release notes from `crates/tripletrail-server/ui/whats-new.json`
 (add an entry with every release: a test checks that the newest one is the crate's version). A
 returning browser gets a dot on About when a release it has not seen is out.
@@ -4216,6 +4232,21 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   (and while the collections are made again the tiles have none). A restart or a new server
   version gives new tags too. A tile drawn again, after a restart or on another server of the
   same version and data, has the same bytes (#911).
+- The tile version (#869) names the data a tile shows: 16 hex digits of a hash of the server's
+  version, the dataset's attach, its data version and the loads of the access configuration,
+  so a write, a shapes change, a restart (whose generations may start again) or a reload of
+  `--auth-config` gives a new one. `style.json` gives it as `metadata."tripletrail:tileVersion"`
+  and in its tile URL, `…/all/{z}/{x}/{y}.mvt?v={token}` (a preview's style has none). `v` is no
+  filter, nor a facet's bare `{key}=value`: a tile asked with it has the bytes of one asked
+  without; it is part of the tag. A client that builds its own tile URLs takes the token from
+  the style or the endpoint below, and adds its filters after it with `&`.
+  `GET /{ds}/tiles/version` answers `{"tileVersion": …, "dataVersion": …}` (`dataVersion` as
+  in the style), `Cache-Control: no-cache`, with the token as its `ETag`, so a page that checks
+  it gets `304` until the data changes. It reads the data version only, not the collections, so
+  it stays quick while they are made again after a write. The style's, facets' (`/tiles/facets`
+  and `/tiles/facets/{collection}`) and search's answers carry the token in the header
+  `TripleTrail-Tile-Version` too (exposed to other origins by CORS). Both are `null` or left out
+  for a store that keeps no generation.
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
@@ -4245,6 +4276,8 @@ dataset, the one the web UI's Map page draws:
 - `metadata."tripletrail:dataVersion"` is the data version the map shows, for citing it: the
   store's write generation, and with the dataset's own shapes `-` and their version. A write or
   a shapes change gives a new one. Stores that keep no generation leave it out.
+- `metadata."tripletrail:tileVersion"` is the tile version the style's tile URL carries as
+  `?v=` (#869, see the tiles above).
 - `metadata."tripletrail:views"`, when the shapes have map views (`tts:MapView` not
   `sh:deactivated`), lists them by `sh:order`, then by title: `key`, `title`, `description`,
   the `collections` each shows, and the `filters` (`{id: {key: [values] | {"min", "max"}}}`)

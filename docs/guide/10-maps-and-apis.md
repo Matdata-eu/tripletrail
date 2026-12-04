@@ -759,6 +759,27 @@ The answers say `Cache-Control: no-cache`: a cache may keep a tile but asks the 
 time whether it is still current, which costs a few bytes. When several users open the same
 view at once, the server draws each new tile once and answers the others from its cache.
 
+The tile URLs of `style.json` name the data they show: they end in `?v=` and the dataset's
+tile version, 16 hex digits that change with every write, a change of the shapes, a restart and
+a reload of the access configuration. `/ds/tiles/version` gives the current one (and the data
+version to cite), so a page can tell that its tiles are of older data and move to the new
+URLs. The style's tile URL has the token that endpoint gives:
+
+<!-- test: run -->
+```sh
+v=$(curl -s http://localhost:7878/ds/tiles/version | sed 's/.*"tileVersion":"\([0-9a-f]*\)".*/\1/')
+curl -s http://localhost:7878/ds/tiles/style.json | grep -oF "/ds/tiles/all/{z}/{x}/{y}.mvt?v=$v" | wc -l
+```
+
+<!-- test: output -->
+```text
+1
+```
+
+`v` is not a filter: a tile with it has the same bytes as one without, and an application that
+builds its own tile URLs adds its filters after it with `&`. The map's style, facets and
+search answers carry the token in a `TripleTrail-Tile-Version` header too.
+
 The tiles a dataset draws at the same time share a memory budget: what they keep of the
 geometries they read and draw may be 1 GB between them, or a quarter of the dataset's memory
 quota (`maxMemory`, see the production chapter) when that is less. A tile takes its part as it

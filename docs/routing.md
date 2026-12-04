@@ -24,6 +24,10 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
 
 - Triples with a constant object are parameters (`pgr:start_vid` and `pgr:end_vid` may repeat for
   many-to-many); triples with a variable object bind result columns.
+  A parameter no routing function takes answers 400 naming it, with the nearest parameter
+  when one differs by two edits at most (#467): `pgr:start_vd ex:a` gives `pgr: unknown
+  parameter pgr:start_vd; did you mean pgr:start_vid?`. A misspelt result column names the
+  nearest column the same way (`pgr:nod ?n`: `did you mean pgr:node?`).
 - A negative `cost`/`reverse_cost` means no arc in that direction; `pgr:directed false` makes every
   arc usable both ways. Rows with an unbound id, source, target or cost are skipped, and an
   unbound `reverse_cost` leaves out the reverse arc. A bound `cost` or `reverse_cost` that is not
@@ -471,7 +475,9 @@ graph. The validator is SHACL Core (in the `tripletrail-shacl` crate): every tar
 `sh:class`, `sh:datatype`, `sh:nodeKind`, `sh:minCount`, `sh:maxCount`, the four ranges,
 `sh:minLength`, `sh:maxLength`, `sh:pattern`, `sh:languageIn`, `sh:uniqueLang`, `sh:equals`,
 `sh:disjoint`, `sh:lessThan`, `sh:lessThanOrEquals`, `sh:not`, `sh:and`, `sh:or`, `sh:xone`,
-`sh:node`, `sh:property`, `sh:qualifiedValueShape`, `sh:closed`, `sh:hasValue` and `sh:in`;
+`sh:node`, `sh:property`, `sh:qualifiedValueShape`, `sh:closed`, `sh:hasValue` and `sh:in`, and
+the SHACL 1.2 list constraints `sh:memberShape`, `sh:minListLength`, `sh:maxListLength` and
+`sh:uniqueMembers`;
 and SHACL-SPARQL, below. It says whether an edge conforms, not why (for the reasons, see
 validation reports under [SHACL validation](validation-and-reasoning.md#shacl-validation)). Shapes are compiled once and each distinct focus node is checked once, with
 direct lookups in the store, on several threads. The filtered graph is cached with the

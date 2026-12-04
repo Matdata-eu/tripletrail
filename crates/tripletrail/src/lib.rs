@@ -32,6 +32,7 @@ mod idtree;
 mod idvalue;
 mod measures;
 mod misspelt;
+pub use misspelt::nearest_name;
 mod owltime;
 pub use measures::warmed as measures_warmed;
 pub mod path;
@@ -54,6 +55,7 @@ pub mod ttfn;
 pub mod udf;
 mod validate;
 pub mod vector;
+pub mod why_empty;
 pub mod window;
 pub mod xfn;
 mod zero_length;
@@ -3873,6 +3875,14 @@ impl Engine {
                 }
             }
         }
+        // A misspelt TripleTrail property function in a WHERE matched nothing, so the update
+        // wrote nothing; it is refused as in a query (#723).
+        misspelt::check_update(
+            &update,
+            &|iri| self.udf.iter().any(|f| f.iri.as_str() == iri),
+            &|iri| self.has_predicate(iri),
+        )
+        .map_err(Error::Request)?;
         let limited = options.readable.is_some() || options.writable.is_some();
         if self.udf.inline_update(&mut update) && (limited || options.row_rules.is_some()) {
             return Err(Error::Forbidden(FUNCTIONS_REFUSED.to_owned()));
