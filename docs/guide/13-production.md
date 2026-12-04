@@ -1002,7 +1002,9 @@ A licence never stops the server. In its last 30 days the log warns at start and
 after it expires, everything keeps working for 30 more days with warnings; after that only the
 enterprise features turn off and the open features keep working. The enterprise image,
 `ghcr.io/matdata-eu/tripletrail-enterprise`, is public and needs no token to pull: the licence
-decides what it turns on. [TripleTrail Enterprise](../enterprise.md) has the details.
+decides what it turns on. Releases after 0.3.4 also come as standalone binaries for Linux, macOS
+and Windows, with the same licence check, from
+[tripletrail-enterprise-releases](https://github.com/Matdata-eu/tripletrail-enterprise-releases/releases). [TripleTrail Enterprise](../enterprise.md) has the details.
 
 ### Who changed what: the audit log
 
