@@ -29,7 +29,7 @@ use sparopt::algebra::{
     AggregateExpression, Expression, GraphPattern, JoinAlgorithm, LeftJoinAlgorithm,
     MinusAlgorithm, OrderExpression,
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::fmt::Write;
@@ -493,6 +493,21 @@ impl<T> IntoIterator for InternalTuple<T> {
 type InternalTuplesIterator<'a, T> =
     Box<dyn Iterator<Item = Result<InternalTuple<T>, QueryEvaluationError>> + 'a>;
 
+/// tripletrail (#897): called with a function a query calls that the evaluator does not know,
+/// once per query, and with the names of the functions it knows.
+pub type UnknownFunctionHandler =
+    Box<dyn Fn(&NamedNode, &mut dyn Iterator<Item = &NamedNode>) + Send + Sync>;
+
+static UNKNOWN_FUNCTION: std::sync::OnceLock<UnknownFunctionHandler> = std::sync::OnceLock::new();
+
+/// tripletrail (#897): from now on, in this process, a call of a function the evaluator does
+/// not know is an error for each row (its value unbound, a `FILTER` keeps no row), as in Jena,
+/// rather than failing the query; `handler` hears of it once per query, when it is planned. Only
+/// the first handler set is kept.
+pub fn set_unknown_function_handler(handler: UnknownFunctionHandler) {
+    let _first_kept = UNKNOWN_FUNCTION.set(handler);
+}
+
 pub struct SimpleEvaluator<'a, D: QueryableDataset<'a>> {
     dataset: EvalDataset<'a, D>,
     base_iri: Option<Arc<Iri<String>>>,
@@ -508,6 +523,9 @@ pub struct SimpleEvaluator<'a, D: QueryableDataset<'a>> {
     /// tripletrail (#224): the solution `BNODE(str)` is in, so that it gives one blank node per
     /// string and solution.
     bnodes: Rc<crate::expression::BNodeScope>,
+    /// tripletrail (#897): the unknown functions the query calls, for
+    /// [`set_unknown_function_handler`]'s handler to hear of each once.
+    unknown_functions: Rc<RefCell<FxHashSet<NamedNode>>>,
 }
 
 impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
@@ -533,6 +551,7 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
             explain,
             top: Cell::new(None),
             bnodes: Rc::default(),
+            unknown_functions: Rc::default(),
         })
     }
 
@@ -2565,6 +2584,7 @@ impl<'a, D: QueryableDataset<'a>> Clone for SimpleEvaluator<'a, D> {
             explain: self.explain,
             top: Cell::new(None),
             bnodes: Rc::clone(&self.bnodes),
+            unknown_functions: Rc::clone(&self.unknown_functions),
         }
     }
 }
@@ -2661,6 +2681,21 @@ impl<'a, D: QueryableDataset<'a>> ExpressionEvaluatorContext<'a>
 
     fn bnode_scope(&mut self) -> Option<Rc<crate::expression::BNodeScope>> {
         Some(Rc::clone(&self.evaluator.bnodes))
+    }
+
+    fn unknown_function(&mut self, name: &NamedNode) -> bool {
+        let Some(handler) = UNKNOWN_FUNCTION.get() else {
+            return false;
+        };
+        if self
+            .evaluator
+            .unknown_functions
+            .borrow_mut()
+            .insert(name.clone())
+        {
+            handler(name, &mut self.evaluator.custom_functions.keys());
+        }
+        true
     }
 }
 
@@ -3631,7 +3666,7 @@ const PATH_MEMO_TRIAL: usize = 1024;
 
 /// See `PATH_MEMO_MAX_TERMS`.
 struct PathMemo<T> {
-    ends: std::cell::RefCell<FxHashMap<(bool, T, Option<T>), Rc<[T]>>>,
+    ends: RefCell<FxHashMap<(bool, T, Option<T>), Rc<[T]>>>,
     terms: Cell<usize>,
     lookups: Cell<usize>,
     hits: Cell<usize>,
@@ -3642,7 +3677,7 @@ struct PathMemo<T> {
 impl<T> Default for PathMemo<T> {
     fn default() -> Self {
         Self {
-            ends: std::cell::RefCell::new(FxHashMap::default()),
+            ends: RefCell::new(FxHashMap::default()),
             terms: Cell::new(0),
             lookups: Cell::new(0),
             hits: Cell::new(0),

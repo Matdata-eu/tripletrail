@@ -1647,6 +1647,18 @@ impl Engine {
     /// [`extension_functions`], [`extension_aggregates`] and [`extension_services`] in step
     /// with what this registers.
     pub fn evaluator(&self) -> SparqlEvaluator {
+        // A function it does not know is an error for each row, its value unbound, as in Jena
+        // (#897): the query used to fail with a 500. The log says so once for each query that
+        // calls it, with the nearest name it knows. `tt:` and `st:` names were refused before.
+        static UNKNOWN: std::sync::Once = std::sync::Once::new();
+        UNKNOWN.call_once(|| {
+            spareval::set_unknown_function_handler(Box::new(|name, known| {
+                eprintln!(
+                    "tripletrail: {}",
+                    misspelt::unknown_function(name.as_str(), known.map(|n| n.as_str()))
+                );
+            }));
+        });
         let functions = self.functions.get_or_init(|| {
             #[allow(
                 clippy::expect_used,
