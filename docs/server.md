@@ -4226,7 +4226,8 @@ contain (generated for other plain and language-tagged strings, such as names):
   `classes` are those the map colours by (its `tts:colorClasses` when they are 2 to 8, else up
   to 8 of one round width over `min` to `max`) and each has a `count`: the features drawn in
   that class under all the filters, its own too, each by its highest number, as the tiles
-  colour it (#92). A text facet has `text: true` and no
+  colour it (#92). Once the map is warmed, a colour or `bins=` without a filter is counted in
+  the collection's facet index, from the counts kept for the data, with no query (#880). A text facet has `text: true` and no
   counts: it is searched, `{key}.text=…` keeping the features with a value that contains the
   text, whatever its case. `query` is a SPARQL query of the same features, each once with one
   of its geometries (`?f ?geometry`, at most 1,000 features), which the Map page opens in the

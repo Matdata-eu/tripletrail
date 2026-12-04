@@ -9,6 +9,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- A map coloured by a facet (`color=`) and `bins=`, without a filter, are counted in the collection's facet index once the map is warmed (#880). Only the facets they give classes to are counted again, and the rest comes from the counts kept for the data, so no query runs. Their queries over a large collection ran out of query memory and answered `503`. On RINF's eight countries (289,389 running tracks, 4 cores): `running-track?color=maximumPermittedSpeed` answers in 10 ms (p95 37 ms) instead of `503` after 6.6 s; `?bins=6` in 94 ms (p95 115 ms) instead of `503` after 7.2 s; `section-of-line?color=lengthOfSectionOfLine` in 4 ms instead of 10.6 s; `operational-point?color=opType` in 1 ms instead of 268 ms. Answers are unchanged. With a filter, the features it keeps are found with their query, as before. See [vector tiles](docs/server.md#vector-tiles).
 - SHACL validation on the tripletrail store reads the data by term ids (#711): focus nodes,
   paths, `sh:class`, `sh:hasValue`, `sh:in`, `sh:nodeKind`, counts, `sh:equals`,
   `sh:disjoint`, `sh:closed`, the shape-based constraints and `sh:datatype` of IRIs, strings

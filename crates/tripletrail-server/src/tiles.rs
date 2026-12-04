@@ -2877,6 +2877,7 @@ fn indexed_facet(
     index: &crate::facet_index::Index,
     positions: &[u32],
     bins: Option<usize>,
+    colored: bool,
 ) -> Option<serde_json::Value> {
     use serde_json::json;
     if facet.range {
@@ -2899,7 +2900,14 @@ fn indexed_facet(
             if let Some(n) = facet.color_by {
                 out["colorBy"] = n.into();
             }
-            if let Some(classes) = legend(facet, bins, span.min, span.max) {
+            // The map coloured by it: its legend, as the tiles colour each feature by its
+            // highest number (#880). Else the classes of its legend or of `bins`.
+            let classes = if colored {
+                Some(color_classes(&facet.classes, span.min, span.max))
+            } else {
+                legend(facet, bins, span.min, span.max)
+            };
+            if let Some(classes) = classes {
                 out["classes"] = classes_json(&classes, Some(&class_counts(&classes, &maxima)));
             }
             return Some(out);
@@ -3444,7 +3452,7 @@ fn counted_facets(
                 if facet.text {
                     Some(json!({ "key": facet.key, "title": facet.title, "text": true }))
                 } else {
-                    indexed_facet(facet, &before, &met, bins)
+                    indexed_facet(facet, &before, &met, bins, false)
                 }
             })
             .collect();
@@ -3469,6 +3477,60 @@ fn counted_facets(
     }
     // The request's query memory, shared by the queries below, of which up to [`PARALLEL`]
     // facets and the features without a geometry run at once (#771).
+    // Without a filter, a colour or `bins=` changes only the range facets they give classes:
+    // the rest is the counts kept for this data version, which the warm-up made, and those
+    // facets are counted in the facet index over every feature the map draws (#880). Their
+    // queries ran out of memory on RINF's 289,389 running tracks; counting all 40 of their
+    // facets again in the index took 0.3 s.
+    let kept_plain: Option<serde_json::Value> = version
+        .filter(|_| all.sparql.is_empty() && scope.graphs_only && !scope.located)
+        .and_then(|v| {
+            entry
+                .map
+                .tiles
+                .unfiltered
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&(entry.id, view.fingerprint(), v, kept_as.clone()))
+                .cloned()
+        });
+    if let Some(mut answer) = kept_plain.clone()
+        && let Some(index) = version
+            .and_then(|v| crate::facet_index::of(entry, view, v, &collection.id))
+            .filter(|i| i.has_boxes() && i.covers(collection))
+        && let Some(facets) = answer["facets"].as_array_mut()
+        && facets.len() == collection.facets.len()
+    {
+        let mut positions: Option<Vec<u32>> = None;
+        let mut all_counted = true;
+        for (slot, facet) in facets.iter_mut().zip(&collection.facets) {
+            let colored = all.color_key.as_deref() == Some(facet.key.as_str());
+            if !facet.range || slot["key"] != facet.key.as_str() {
+                continue;
+            }
+            if !colored && (bins.is_none() || !facet.classes.is_empty()) {
+                continue;
+            }
+            let positions = positions.get_or_insert_with(|| index.drawn_positions());
+            match indexed_facet(facet, &index, positions, bins, colored) {
+                Some(out) => *slot = out,
+                None => {
+                    all_counted = false;
+                    break;
+                }
+            }
+        }
+        if all_counted {
+            if let Some(positions) = positions {
+                *used = Some((Arc::clone(&index), positions));
+            }
+            return Ok(answer);
+        }
+    }
+    // The features and those without a geometry, too, are the kept counts' (#880): their two
+    // queries took 2 s on RINF's running tracks.
+    let kept_counts: Option<(u64, u64)> = kept_plain
+        .and_then(|counts| Some((counts["features"].as_u64()?, counts["unlocated"].as_u64()?)));
     let view = &view.share(PARALLEL + 1);
     let number = |t: &Option<Term>| match t {
         Some(Term::Literal(l)) => l.value().parse::<u64>().unwrap_or(0),
@@ -3492,19 +3554,26 @@ fn counted_facets(
     // geometry is their own or their section's; #946, 14 of RINF's 408,033 running tracks
     // without one made the first facets take 48 s). Both queries are cached across filters.
     let none = Filter::default();
-    let total = count(&none, "")?;
+    let total = match kept_counts {
+        Some((features, unlocated)) => features + unlocated,
+        None => count(&none, "")?,
+    };
     // Distinct: a feature typed in several graphs is one feature, as the counts have it.
-    let undrawn = run(
-        entry,
-        &format!(
-            "SELECT DISTINCT ?f WHERE {{ {members} FILTER NOT EXISTS {{ {} }} }} LIMIT {}",
-            collection.geometry.pattern("?f", "?w"),
-            UNDRAWN_NAMED + 1
-        ),
-        timeout,
-        view,
-    )?;
-    let named: Option<Vec<String>> = (undrawn.len() <= UNDRAWN_NAMED)
+    let undrawn = match kept_counts {
+        // Not named: `drawn` keeps its test, for the facets still counted with queries.
+        Some(_) => Vec::new(),
+        None => run(
+            entry,
+            &format!(
+                "SELECT DISTINCT ?f WHERE {{ {members} FILTER NOT EXISTS {{ {} }} }} LIMIT {}",
+                collection.geometry.pattern("?f", "?w"),
+                UNDRAWN_NAMED + 1
+            ),
+            timeout,
+            view,
+        )?,
+    };
+    let named: Option<Vec<String>> = (kept_counts.is_none() && undrawn.len() <= UNDRAWN_NAMED)
         .then(|| {
             undrawn
                 .iter()
@@ -3525,7 +3594,10 @@ fn counted_facets(
             };
             total.saturating_sub(named.len() as u64)
         }
-        None => count(&none, &drawn)?,
+        None => match kept_counts {
+            Some((features, _)) => features,
+            None => count(&none, &drawn)?,
+        },
     };
     // The features the filters keep, by name when they are few (#257): the other facets count
     // over them, rather than each testing the filters on every feature of the class again (a
@@ -3624,12 +3696,26 @@ fn counted_facets(
             })
             .flatten()
     };
-    let positions: Option<Vec<u32>> = windowed.or_else(|| {
-        index
-            .as_ref()
-            .zip(all_kept.as_ref())
-            .map(|(index, kept)| index.positions(kept.iter().map(String::as_str)))
-    });
+    let positions: Option<Vec<u32>> = windowed
+        .or_else(|| {
+            index
+                .as_ref()
+                .zip(all_kept.as_ref())
+                .map(|(index, kept)| index.positions(kept.iter().map(String::as_str)))
+        })
+        .or_else(|| {
+            // No filter, with a colour or bins (#880): every feature the map draws, counted in
+            // the index. Without them the counts are kept for the data version anyway.
+            index
+                .as_ref()
+                .filter(|index| {
+                    all.sparql.is_empty()
+                        && (all.color_key.is_some() || bins.is_some())
+                        && index.has_boxes()
+                        && index.covers(collection)
+                })
+                .map(|index| index.drawn_positions())
+        });
     // For `measure=` (#591): the features the filters keep, in the index they were found in.
     if let (Some(index), Some(positions)) = (&index, &positions) {
         *used = Some((Arc::clone(index), positions.clone()));
@@ -3696,11 +3782,20 @@ fn counted_facets(
             return Some(out);
         }
         // Counted in the collection's facet index (#483), over the features the filters keep,
-        // when no filter of its own leaves out others.
-        if other.signature == all.signature
-            && all.color_key.as_deref() != Some(facet.key.as_str())
+        // when no filter of its own leaves out others. The facet the map is coloured by too,
+        // with its legend (#880): its query over all of RINF's running tracks ran out of
+        // memory. A colour is no filter: `other`, made without the facet's own filters, has
+        // none in its signature, so its filters are the same when its SPARQL is.
+        if (other.signature == all.signature
+            || (all.color_key.is_some() && other.sparql == all.sparql))
             && let (Some(index), Some(positions)) = (&index, &positions)
-            && let Some(out) = indexed_facet(facet, index, positions, bins)
+            && let Some(out) = indexed_facet(
+                facet,
+                index,
+                positions,
+                bins,
+                all.color_key.as_deref() == Some(facet.key.as_str()),
+            )
         {
             return Some(out);
         }
@@ -6934,5 +7029,129 @@ mod tests {
         assert_eq!(vertices("t4"), (1, 4.5));
         assert_eq!(vertices("t5"), (5, 4.1));
         assert!(index.bytes() > 0);
+    }
+
+    /// A map coloured by a facet, and `bins=`, are counted in the facet index once the
+    /// warm-up made it, with the same answer as the queries and none of their per-facet queries
+    /// (#880): over all of RINF's running tracks the colour's query ran out of memory.
+    #[test]
+    fn colour_and_bins_are_counted_in_the_facet_index() {
+        use std::sync::atomic::Ordering;
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-colour-from-index");
+        let mut ttl = String::from(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+        );
+        for i in 0..60u32 {
+            // Some tracks with two speeds (coloured by the highest), some with none.
+            let speeds = match i % 4 {
+                0 => String::new(),
+                1 => format!(" ex:speed {} ;", 20 + i * 3),
+                2 => format!(" ex:speed {}, {} ;", 10 + i, 100 + i * 2),
+                _ => format!(" ex:speed {} ;", 300 - i),
+            };
+            ttl.push_str(&format!(
+                "ex:t{i} a ex:Track ;{speeds} ex:kind \"k{}\" ; \
+                 geo:hasGeometry [ geo:asWKT \"POINT({} {})\"^^geo:wktLiteral ] .\n",
+                i % 5,
+                4.0 + f64::from(i) * 0.01,
+                50.0 + f64::from(i % 7) * 0.01
+            ));
+        }
+        // Two tracks without a geometry: the map draws them in no class.
+        ttl.push_str("ex:u1 a ex:Track ; ex:speed 55 ; ex:kind \"k1\" .\n");
+        ttl.push_str("ex:u2 a ex:Track ; ex:speed 250 ; ex:kind \"k9\" .\n");
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let shapes = "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map .\n\
+             <urn:my:track> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+               sh:property [ sh:path ex:speed ; tts:key \"speed\" ; tts:facet tts:Facet-Range ] ,\n\
+                 [ sh:path ex:speed ; tts:key \"band\" ; tts:facet tts:Facet-Range ;\n\
+                   tts:colorClasses ( [ tts:upTo 100 ; rdfs:label \"slow\" ] [ rdfs:label \"fast\" ] ) ] ,\n\
+                 [ sh:path ex:kind ; tts:key \"kind\" ; tts:facet tts:Facet-Values ] .\n";
+        let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(shapes)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let queries = || entry.stats.own_queries.load(Ordering::Relaxed);
+        let facets = |q: &str| -> serde_json::Value {
+            let r = ureq::get(&format!("{base}/kg/tiles/facets/track?{q}"))
+                .call()
+                .unwrap();
+            let mut answer: serde_json::Value =
+                serde_json::from_str(&r.into_string().unwrap()).unwrap();
+            // Not part of the counts.
+            answer.as_object_mut().unwrap().remove("query");
+            answer
+        };
+        let cases = [
+            "color=speed",
+            "color=band",
+            "color=kind",
+            "bins=4",
+            "color=speed&bins=3",
+            "color=band&kind=k2",
+            "bins=5&track.kind=k1&track.kind=k3",
+        ];
+        // Counted with queries, before the warm-up made the index.
+        let queried: Vec<serde_json::Value> = cases.iter().map(|q| facets(q)).collect();
+        let speed = queried[0]["facets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == "speed")
+            .unwrap()
+            .clone();
+        assert!(
+            speed["classes"].as_array().is_some_and(|c| c.len() > 2),
+            "{speed}"
+        );
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let _slot = warm_slot(&entry).expect("no warm-up runs");
+        let view = View::default();
+        let (_, version) = crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        assert!(crate::facet_index::of(&entry, &view, version.unwrap(), "track").is_some());
+        // The same answers from the index, with no query: the features and those without a
+        // geometry are the kept counts'. Without a filter; a filter's features are found with
+        // their query, as before.
+        let plain_before = queries();
+        facets("");
+        let kept = queries() - plain_before;
+        for (q, want) in cases.iter().zip(&queried) {
+            let before = queries();
+            let got = facets(q);
+            assert_eq!(&got, want, "{q}");
+            if !q.contains("kind=") {
+                assert!(
+                    queries() - before <= kept,
+                    "{q}: {} queries",
+                    queries() - before
+                );
+            }
+        }
     }
 }
