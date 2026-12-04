@@ -1608,7 +1608,9 @@ fn rectangle(g: &Geom) -> Option<Rect<f64>> {
     (g.crs.is_geographic()
         && p.interiors().is_empty()
         && p.exterior().0.len() == 5
-        && p.exterior().0.iter().all(corner))
+        && p.exterior().0.iter().all(corner)
+        // Not folded back on itself: it covers its box.
+        && geo::Area::unsigned_area(p) == r.width() * r.height())
     .then_some(r)
 }
 
@@ -2323,5 +2325,38 @@ mod tests {
         assert!(predicates_of("?f ?p ?v").is_none());
         assert!(predicates_of("?f !<x:a> ?v").is_none());
         assert!(predicates_of("FILTER(EXISTS { ?f ?p ?v })").is_none());
+    }
+
+    #[test]
+    fn rectangles_are_the_windows_of_tiles() {
+        use super::{Geom, rectangle};
+        use geo::{Geometry, LineString, Polygon};
+        let ring = |c: &[(f64, f64)]| LineString::from(c.to_vec());
+        let geom = |p: Polygon<f64>| Geom::new(Geometry::Polygon(p), tripletrail::geo::Crs::Crs84);
+        let square = ring(&[
+            (4.0, 50.0),
+            (5.0, 50.0),
+            (5.0, 51.0),
+            (4.0, 51.0),
+            (4.0, 50.0),
+        ]);
+        let r = rectangle(&geom(Polygon::new(square.clone(), vec![]))).unwrap();
+        assert_eq!(
+            (r.min().x, r.min().y, r.max().x, r.max().y),
+            (4.0, 50.0, 5.0, 51.0)
+        );
+        // Folded back on itself, a triangle, a hole: not a window.
+        let folded = ring(&[
+            (4.0, 50.0),
+            (5.0, 50.0),
+            (4.0, 50.0),
+            (5.0, 51.0),
+            (4.0, 50.0),
+        ]);
+        assert!(rectangle(&geom(Polygon::new(folded, vec![]))).is_none());
+        let triangle = ring(&[(4.0, 50.0), (5.0, 50.0), (5.0, 51.0), (4.0, 50.0)]);
+        assert!(rectangle(&geom(Polygon::new(triangle, vec![]))).is_none());
+        let hole = ring(&[(4.2, 50.2), (4.4, 50.2), (4.4, 50.4), (4.2, 50.2)]);
+        assert!(rectangle(&geom(Polygon::new(square, vec![hole]))).is_none());
     }
 }
