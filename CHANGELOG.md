@@ -9,6 +9,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- OGC API Features items with a CQL2 spatial filter on a literal geometry
+  (`S_INTERSECTS(geometry, BBOX(…))`, `S_WITHIN(geometry, POLYGON(…))`, …, but not
+  `S_DISJOINT`), or with `area=` WKT and a `rel` other than `disjoint` and `dwithin`, read
+  their candidates from the spatial index as `bbox` does and test the relation on those
+  (#881). On RINF's eight countries, running tracks in a box: CQL2 from 4 s to 0.03 s,
+  `area=…&rel=within` from 8.6 s to 0.06 s, as quick as `bbox`, with the same features. See
+  [OGC API – Features](docs/server.md).
 - A map tile drawn from the facet index no longer runs the exact intersection test for a
   feature whose box lies inside the tile (#871): every such feature meets it. On RINF's eight
   countries (4 cores, warmed, uncached), z5 to z7 tiles took 5 to 10 % less on average, with
