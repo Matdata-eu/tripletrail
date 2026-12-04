@@ -1131,7 +1131,9 @@ https://example.org/rail#BXN,https://example.org/rail#Station,,Brussels-North,BX
 ```
 
 `q` searches the labels, `?code=LV` filters on a property, `bbox` on the geometry, and
-`limit` and `offset` page through the records.
+`limit` and `offset` page through the records. A page holds at most 200,000 values: one with
+more answers `413` with a `limit` that fits, and it says so quickly, after counting the
+values of the first records, rather than after reading the whole page.
 
 To try the API in a browser, open its docs page,
 [http://localhost:7878/$/ui/api/ds](http://localhost:7878/$/ui/api/ds). It shows every list

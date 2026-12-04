@@ -4469,6 +4469,12 @@ curl http://localhost:7878/kg/api/openapi.json
   below that, and blank nodes with no node shape, are left out. A key gives at most 1,000 values (the first in SPARQL order);
   a record whose keys have more says how many under `truncated` (`{"platform": 300000}`), and an
   answer that would hold more than 200,000 values is refused (413: ask for a smaller `limit`).
+  The values are counted for the first 100 records, then 1,000 at a time (#884): the page is
+  refused as soon as the count passes the cap, or after the first 100 when at their rate it
+  would hold more than 1.5 times the cap. The answer says how many values it counted and
+  suggests a `limit` (two thirds of what fits at that rate). On RINF's eight countries,
+  `running-track?limit=10000` (about 40 values a record) is refused in 0.9 s instead of 54 s;
+  a page just past the cap is still counted until it passes it.
 - **JSON-LD.** Answers are `application/ld+json` with an `@context` that maps each key to its
   predicate (`@reverse` for an inverse path; keys over longer paths are not in it; an
   embedding key has a scoped `@context` for its objects' keys), so a JSON-LD
