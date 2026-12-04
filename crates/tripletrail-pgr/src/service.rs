@@ -2283,3 +2283,56 @@ mod edge_set_keys {
         }
     }
 }
+
+#[cfg(test)]
+mod suggestions {
+    /// The names `from`..`to` of `source` match in arms (`"a" | "b" =>`).
+    fn arms(source: &str, from: &str, to: &str) -> Vec<String> {
+        let start = source.find(from).expect("start");
+        let end = start + source[start..].find(to).expect("end");
+        source[start..end]
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with('"') && l.contains("=>"))
+            .flat_map(|l| {
+                l.split("=>")
+                    .next()
+                    .unwrap_or_default()
+                    .split('|')
+                    .map(|n| n.trim().trim_matches('"').to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// Every name a parameter or result column arm matches is in [`crate::request::PARAMETERS`]
+    /// or [`super::COLUMNS`], so that a misspelt one is offered it (#467).
+    #[test]
+    fn suggestions_cover_every_name() {
+        // Values of pgr:engine, not parameters.
+        let values = ["ch", "cch", "dijkstra"];
+        let parameters = arms(
+            include_str!("request.rs"),
+            "for (predicate, object) in triples",
+            "let mut edges = None",
+        );
+        assert!(parameters.len() > 40, "{parameters:?}");
+        for name in parameters {
+            if !values.contains(&name.as_str()) {
+                assert!(
+                    crate::request::PARAMETERS.contains(&name.as_str()),
+                    "{name}"
+                );
+            }
+        }
+        let columns = arms(
+            include_str!("service.rs"),
+            "fn parse(name: &str, function: PgrFunction)",
+            "let components",
+        );
+        assert!(columns.len() > 20, "{columns:?}");
+        for name in columns {
+            assert!(super::COLUMNS.contains(&name.as_str()), "{name}");
+        }
+    }
+}
