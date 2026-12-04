@@ -3818,8 +3818,8 @@ fn row_rules_are_built_previewed_and_saved_through_the_access_api() {
         .load(
             RdfFormat::Turtle,
             &b"@prefix ex: <http://example.org/> .
-               ex:p1 a ex:Project ; ex:area ex:north ; ex:name \"p1\" .
-               ex:p2 a ex:Project ; ex:area ex:south ; ex:name \"p2\" .
+               ex:p1 a ex:Project ; ex:area ex:north ; ex:name \"p1\" ; ex:code \"25\" .
+               ex:p2 a ex:Project ; ex:area ex:south ; ex:name \"p2\" ; ex:code \"36\" .
                ex:p3 a ex:Project ; ex:area ex:south ; ex:name \"p3\" .
                ex:t1 a ex:Task ; ex:of ex:p2 ."[..],
         )
@@ -4046,4 +4046,34 @@ fn row_rules_are_built_previewed_and_saved_through_the_access_api() {
     );
     assert_eq!(projects("north"), 3);
     assert!(!file().contains("OwnArea"), "{}", file());
+
+    // Codes the data keeps as text (#901): the builder learns their datatype, and a shape
+    // with "25" (not 25) opens in it, to be written back as text.
+    let (_, offered) = call("GET", "/shapes?class=http://example.org/Project", None);
+    let property = |path: &str| {
+        offered["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["path"] == path)
+            .unwrap()
+            .clone()
+    };
+    let code = property("http://example.org/code");
+    assert_eq!(code["kind"], "literal", "{code}");
+    assert_eq!(
+        code["datatype"], "http://www.w3.org/2001/XMLSchema#string",
+        "{code}"
+    );
+    assert_eq!(property("http://example.org/area")["datatype"], Value::Null);
+    let text_code = json!({ "id": "http://example.org/Code25",
+        "turtle": "<http://example.org/Code25> a sh:NodeShape ; sh:targetClass <http://example.org/Project> ;
+                     sh:property [ sh:path <http://example.org/code> ; sh:hasValue \"25\" ] ." });
+    assert_eq!(call("PUT", "/shapes", Some(text_code)).0, 200);
+    let (_, listed) = call("GET", "/shapes", None);
+    assert_eq!(
+        listed["shapes"][0]["form"]["conditions"][0],
+        json!({ "path": ["http://example.org/code"], "op": "equals", "value": "25", "valueKind": "string" }),
+        "{listed}"
+    );
 }

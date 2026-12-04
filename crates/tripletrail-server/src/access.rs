@@ -811,9 +811,11 @@ fn shapes(
         let rows = select_rows(
             &engine,
             &format!(
-                "SELECT ?p (COUNT(*) AS ?n) (SAMPLE(?o) AS ?example) (SAMPLE(?k) AS ?kind) WHERE {{ \
+                "SELECT ?p (COUNT(*) AS ?n) (SAMPLE(?o) AS ?example) (SAMPLE(?k) AS ?kind) \
+                 (IF(COUNT(DISTINCT ?dt) = 1, SAMPLE(?dt), \"\") AS ?datatype) WHERE {{ \
                  ?s a {class} ; ?p ?o \
-                 BIND(IF(isIRI(?o), \"iri\", IF(isLiteral(?o), \"literal\", \"blank\")) AS ?k) }} \
+                 BIND(IF(isIRI(?o), \"iri\", IF(isLiteral(?o), \"literal\", \"blank\")) AS ?k) \
+                 OPTIONAL {{ FILTER(isLiteral(?o)) BIND(DATATYPE(?o) AS ?dt) }} }} \
                  GROUP BY ?p ORDER BY DESC(?n) ?p LIMIT {CLASSES}"
             ),
             None,
@@ -826,6 +828,9 @@ fn shapes(
                     "uses": r[1].as_deref()?.parse::<u64>().ok()?,
                     "example": r[2],
                     "kind": r[3],
+                    // The datatype of its literals when they all have the same one (#901):
+                    // the builder writes a code kept as text ("25") as text, not a number.
+                    "datatype": r[4].clone().filter(|d| !d.is_empty()),
                 }))
             })
             .collect();
