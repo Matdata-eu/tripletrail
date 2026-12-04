@@ -4178,7 +4178,8 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   the data version would tell it when hidden data changed: its `304` comes after the tiles are
   taken from the cache, and saves the sending. After a write the tag changes
   (and while the collections are made again the tiles have none). A restart or a new server
-  version gives new tags too.
+  version gives new tags too. A tile drawn again, after a restart or on another server of the
+  same version and data, has the same bytes (#911).
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.

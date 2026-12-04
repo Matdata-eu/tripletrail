@@ -119,7 +119,8 @@ More PostGIS functions:
   `ST_RemoveRepeatedPoints`, `ST_SnapToGrid` (X and Y, keeping Z and M, for every member of a
   collection), `ST_Snap` (to vertices, else to segments),
   `ST_Affine` (the 2-D part of the 3-D form), `ST_TransScale`, `ST_ShiftLongitude`.
-- Validation and processing: `ST_MakeValid`, `ST_SimplifyPreserveTopology` (Douglas-Peucker,
+- Validation and processing: `ST_MakeValid` (its rings start at their least vertex, by x then
+  y, and its polygons come in that order, so the same input gives the same answer, #911), `ST_SimplifyPreserveTopology` (Douglas-Peucker,
   keeping a part as it is where simplifying would make it invalid), `ST_OrientedEnvelope`,
   `ST_DelaunayTriangles`, `ST_VoronoiPolygons`, `ST_VoronoiLines`, `ST_OffsetCurve` (mitred
   joins; loops on the inner side of bends tighter than the offset are not removed),
