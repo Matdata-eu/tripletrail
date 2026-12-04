@@ -2012,8 +2012,27 @@ fn open_on_disk(_: &Path) -> Result<Store> {
 }
 
 fn load_file(engine: &Engine, path: &Path, graph: Option<&str>) -> Result<()> {
-    load_file_with(engine, path, graph, &ParquetArgs::default())
+    load_file_with(
+        engine,
+        path,
+        graph,
+        &ParquetArgs::default(),
+        LoadSteps::IfSlow,
+    )
 }
+
+/// When a load writes its `load step` lines (#730).
+#[derive(Clone, Copy, PartialEq)]
+enum LoadSteps {
+    /// Always: `tripletrail load`, whose job the load is.
+    Always,
+    /// Only for a load of [`SLOW_LOAD`] or more (#898): a file `serve --load` and the other
+    /// commands load on the way to their own work, where a small file's lines are noise.
+    IfSlow,
+}
+
+/// A load at least this long writes its `load step` lines with [`LoadSteps::IfSlow`].
+const SLOW_LOAD: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[cfg(feature = "geoparquet")]
 fn load_geoparquet(
@@ -2199,6 +2218,7 @@ fn load_file_with(
     path: &Path,
     graph: Option<&str>,
     #[cfg_attr(not(feature = "geoparquet"), allow(unused_variables))] parquet: &ParquetArgs,
+    steps: LoadSteps,
 ) -> Result<()> {
     let extension = path
         .extension()
@@ -2251,7 +2271,9 @@ fn load_file_with(
         started.elapsed().as_secs_f64()
     );
     // Where the time went, step by step (#730).
-    if let tripletrail::store::Dataset::TripleTrail(s) = engine.store() {
+    if let tripletrail::store::Dataset::TripleTrail(s) = engine.store()
+        && (steps == LoadSteps::Always || started.elapsed() >= SLOW_LOAD)
+    {
         for step in s.load_steps() {
             eprintln!("load step {step}");
         }
@@ -3960,7 +3982,7 @@ fn run() -> Result<()> {
                 (_, Some(_)) => {}
             }
             for file in &files {
-                load_file_with(&engine, file, graph.as_deref(), &parquet)?;
+                load_file_with(&engine, file, graph.as_deref(), &parquet, LoadSteps::Always)?;
             }
             Ok(())
         }

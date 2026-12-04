@@ -403,7 +403,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 - When a file is loaded, `tripletrail load` writes a `load step` line for each step of the
   load (`read`, `sort`, `write`, `entail`) with its wall time and the process's peak memory so
   far, each followed by the time its parts kept a thread busy (`read/parse`,
-  `read/add terms`, `sort/posg`, `write/dict-0.bin`...) (#730).
+  `read/add terms`, `sort/posg`, `write/dict-0.bin`...) (#730). The other commands that load
+  files (`serve --load`, `validate --data`, ...) write them only for a file that took 10 s or
+  more (#898).
   `Store::load_steps()` gives them to code that loads through the store. See
   [store.md](store.md#where-a-bulk-load-spends-its-time-730).
 - `tripletrail load` makes a new dataset that keeps a WKT literal only in binary form when

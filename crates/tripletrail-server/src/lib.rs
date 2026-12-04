@@ -686,8 +686,12 @@ impl Handle {
         let started = std::time::Instant::now();
         let warmed = tiles::warm(&self.state, &entry, within).map_err(|e| e.1)?;
         let mut done = format!(
-            "map ready: {} collections and their facets in {:.1} s",
-            warmed.collections,
+            "map ready: {} in {:.1} s",
+            if warmed.collections == 1 {
+                "1 collection and its facets".to_owned()
+            } else {
+                format!("{} collections and their facets", warmed.collections)
+            },
             started.elapsed().as_secs_f64()
         );
         if !warmed.left.is_empty() {
@@ -714,9 +718,12 @@ impl Handle {
         }
         if warmed.updated > 0 {
             done.push_str(&format!(
-                ", with the facet values of {} collections brought up to date from the writes \
-                 since",
-                warmed.updated
+                ", with the facet values of {} brought up to date from the writes since",
+                if warmed.updated == 1 {
+                    "1 collection".to_owned()
+                } else {
+                    format!("{} collections", warmed.updated)
+                }
             ));
         }
         if warmed.carried > 0 {
