@@ -26,6 +26,7 @@ Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.
   [SHACL validation](docs/validation-and-reasoning.md#shacl-validation) and the guide's
   [Check lists](docs/guide/06-validation-and-reasoning.md#check-lists).
 - `/{ds}/why-empty` says why a query has no results (#724): a predicate that is not in the data (with the nearest one that is) or only in a named graph, a literal of another datatype or language, subject and object swapped, patterns that match apart but not together, a `FILTER` or `HAVING` condition that is never true. It runs only when asked, and its probes see only what the caller may read. The rules are `tripletrail::why_empty::explain` in the library.
+- MCP paging (#495): a `sparql_query` SELECT answer with more rows than it shows ends with a handle, and the new `result_rows` tool reads the next rows with it, 1,000 at a time. The rows are kept for 10 minutes, for the same caller on the same dataset (at most 100,000 rows or 16 MB per answer, 64 MB in all).
 
 ### Changed
 
