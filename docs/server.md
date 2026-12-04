@@ -213,11 +213,12 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   of all 31 collections in a new box from 1.1 to 6.8 s to 43 to 95 ms (over 40 random boxes,
   38 ms at the median and 52 ms at p95). The collections a first screen of the whole network
   draws (`tts:minZoom` 5 or lower, or none) get their index first, lowest zoom first, before
-  any facet is counted (#870): their tiles then leave the query path within seconds of the
-  start rather than near the warm-up's end, and the log says when, with
-  `{ds}: map tiles up to zoom 5 drawn from facet indexes: N of M collections made in S s`. The
-  others follow after the counts, lowest `tts:minZoom` first. A collection whose facet index the five minutes ran
-  out before, or ran out while reading its boxes, is indexed right after, in the background, one
+  any facet is counted (#870): their tiles then leave the query path in the first minute or two
+  rather than near the warm-up's end, and the log says when, with
+  `{ds}: map tiles up to zoom 5 drawn from facet indexes: N of M collections ready in S s`.
+  The others follow after the counts, lowest `tts:minZoom` first. A collection whose facet index
+  the five minutes ran out before, or ran out while reading its boxes, is indexed right after,
+  in the background, one
   collection at a time and each in at most ten minutes (#643); the log line then ends `; out
   of time for the facet index of C, which is made in the background`, and logs
   `{ds}: facet index of C made in S s` when it is. A tile that finds a collection without its

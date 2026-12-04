@@ -590,7 +590,6 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
             .filter(|c| !crate::facet_index::has(entry, &View::default(), version, &c.id))
             .collect();
         first.sort_by_key(|c| c.min_zoom.unwrap_or(0));
-        let made = out.indexed;
         let mut done = true;
         for c in &first {
             if !make_index(entry, c, version, deadline, limit, &mut out) {
@@ -599,11 +598,16 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
             }
         }
         if !first.is_empty() && done {
+            // Those a tile asked for meanwhile were made by its request: count them too.
+            let ready = first
+                .iter()
+                .filter(|c| crate::facet_index::has(entry, &View::default(), version, &c.id))
+                .count();
             eprintln!(
                 "{}: map tiles up to zoom {FIRST_ZOOM} drawn from facet indexes: {} of {} \
-                 collections made in {:.1} s",
+                 collections ready in {:.1} s",
                 entry.name,
-                out.indexed - made,
+                ready,
                 first.len(),
                 started.elapsed().as_secs_f64()
             );
