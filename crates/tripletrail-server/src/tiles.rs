@@ -1163,7 +1163,10 @@ pub(crate) fn route(
                 state.options.map_attribution.as_deref().unwrap_or_default(),
             )
         });
-        let mut style = style(&entry.name, &collections, base, basemap);
+        // The tile URLs name the data they show (#869), but a preview's: its tiles are not
+        // kept.
+        let token = tile_version(state, entry).filter(|_| previewed.is_none());
+        let mut style = style(&entry.name, &collections, base, basemap, token.as_deref());
         style["metadata"]["tripletrail:basemaps"] = basemaps(
             state.options.map_tiles.as_deref(),
             state.options.map_attribution.as_deref(),
@@ -1171,16 +1174,20 @@ pub(crate) fn route(
         );
         // The data the map shows, for citing it (#37): the store's write generation, and the
         // version of the dataset's own shapes when it has some.
-        if let Some((generation, shapes)) = data_version(state, entry) {
-            style["metadata"]["tripletrail:dataVersion"] = match shapes {
-                Some(shapes) => format!("{generation}-{shapes}"),
-                None => generation.to_string(),
-            }
-            .into();
+        if let Some(shown) = shown_data_version(state, entry) {
+            style["metadata"]["tripletrail:dataVersion"] = shown.into();
+        }
+        // The data its tiles show, as their URLs name it (#869).
+        if let Some(token) = token {
+            style["metadata"]["tripletrail:tileVersion"] = token.into();
         }
         let mut reply = Reply::bytes(200, "application/json", style.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+        with_tile_version(&mut reply, state, entry);
         return Ok(reply);
+    }
+    if rest == ["version"] {
+        return Ok(version_reply(state, entry, request));
     }
     if rest == ["search"] {
         let (collections, _) = shown()?;
@@ -1188,6 +1195,7 @@ pub(crate) fn route(
         let found = search(entry, &collections, q, timeout, view)?;
         let mut reply = Reply::bytes(200, "application/json", found.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+        with_tile_version(&mut reply, state, entry);
         return Ok(reply);
     }
     if rest == ["facets"] {
@@ -1313,6 +1321,7 @@ pub(crate) fn route(
         }
         let mut reply = Reply::bytes(200, "application/json", counts.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+        with_tile_version(&mut reply, state, entry);
         return Ok(reply);
     }
     if rest == ["features"] {
@@ -1387,6 +1396,7 @@ pub(crate) fn route(
         )?;
         let mut reply = Reply::bytes(200, "application/json", counts.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+        with_tile_version(&mut reply, state, entry);
         return Ok(reply);
     }
     let [layer, z, x, y] = rest else {
@@ -1843,6 +1853,74 @@ fn canonical(params: &Params) -> String {
         .map(|(k, v)| format!("{}={}", crate::json_string(k), crate::json_string(v)))
         .collect::<Vec<_>>()
         .join("&")
+}
+
+/// The tile version of `entry` (#869, DR 0014): 16 hex digits naming the data its tiles show,
+/// for their URLs (`?v=`). It changes with the data version, the server's version, the
+/// dataset's attach (a restart can give an old generation to other data) and every load of
+/// the access configuration (a reload may limit what anonymous callers read). None when the
+/// store keeps no data version.
+pub(crate) fn tile_version(state: &State, entry: &Entry) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let version = data_version(state, entry)?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    env!("CARGO_PKG_VERSION").hash(&mut hasher);
+    entry.attached.hash(&mut hasher);
+    entry.id.hash(&mut hasher);
+    version.hash(&mut hasher);
+    state
+        .auth
+        .as_ref()
+        .map(crate::auth::Auth::loads)
+        .hash(&mut hasher);
+    Some(format!("{:016x}", hasher.finish()))
+}
+
+/// The data version as `style.json` shows it, for citing (#37): the store's write generation,
+/// and `-` and the version of the dataset's own shapes when it has some.
+fn shown_data_version(state: &State, entry: &Entry) -> Option<String> {
+    data_version(state, entry).map(|(generation, shapes)| match shapes {
+        Some(shapes) => format!("{generation}-{shapes}"),
+        None => generation.to_string(),
+    })
+}
+
+/// The response header that carries the [tile version](tile_version) on the map's other
+/// answers, for a page to move its tiles to a new one on the way (#869).
+pub(crate) const TILE_VERSION_HEADER: &str = "TripleTrail-Tile-Version";
+
+/// The query parameter of a tile URL that names its [tile version](tile_version): no filter,
+/// nor a facet's bare key.
+const TILE_VERSION_KEY: &str = "v";
+
+/// `reply` with the [`TILE_VERSION_HEADER`] of `entry`, when it has a version.
+fn with_tile_version(reply: &mut Reply, state: &State, entry: &Entry) {
+    if let Some(token) = tile_version(state, entry) {
+        reply.headers.push((TILE_VERSION_HEADER, token));
+    }
+}
+
+/// `GET /{ds}/tiles/version` (#869): the [tile version](tile_version) and the data version,
+/// never kept, with the token as its tag; it reads the data version only, never the
+/// collections, so it stays quick while they are made again after a write.
+fn version_reply(state: &State, entry: &Entry, request: &tiny_http::Request) -> Reply {
+    let token = tile_version(state, entry);
+    let shown = shown_data_version(state, entry);
+    let mut headers = vec![("Cache-Control", "no-cache".to_owned())];
+    if let Some(token) = &token {
+        let tag = format!("\"{token}\"");
+        headers.push((TILE_VERSION_HEADER, token.clone()));
+        headers.push(("ETag", tag.clone()));
+        if crate::request_header(request, "If-None-Match").is_some_and(|v| matches_tag(v, &tag)) {
+            let mut reply = Reply::empty(304);
+            reply.headers = headers;
+            return reply;
+        }
+    }
+    let body = serde_json::json!({ "tileVersion": token, "dataVersion": shown });
+    let mut reply = Reply::bytes(200, "application/json", body.to_string().into_bytes());
+    reply.headers = headers;
+    reply
 }
 
 /// A tile answer's `ETag` (weak: the gzipped and plain bytes share it). It holds when the
@@ -2476,7 +2554,11 @@ fn facet_filter(
             .0
             .iter()
             .filter(|(k, _)| {
-                *k == dotted || (bare && *k == facet.key && !SCOPE_KEYS.contains(&k.as_str()))
+                *k == dotted
+                    || (bare
+                        && *k == facet.key
+                        && !SCOPE_KEYS.contains(&k.as_str())
+                        && k != TILE_VERSION_KEY)
             })
             .map(|(_, v)| v.as_str())
             .collect();
@@ -4844,6 +4926,7 @@ fn style(
     collections: &[Collection],
     base: &str,
     basemap: Option<(&str, &str)>,
+    tile_version: Option<&str>,
 ) -> serde_json::Value {
     use serde_json::json;
     let mut sources = serde_json::Map::new();
@@ -4872,7 +4955,10 @@ fn style(
         "tripletrail".into(),
         json!({
             "type": "vector",
-            "tiles": [format!("{base}/all/{{z}}/{{x}}/{{y}}.mvt")],
+            "tiles": [match tile_version {
+                Some(v) => format!("{base}/all/{{z}}/{{x}}/{{y}}.mvt?{TILE_VERSION_KEY}={v}"),
+                None => format!("{base}/all/{{z}}/{{x}}/{{y}}.mvt"),
+            }],
             "minzoom": 0,
             "maxzoom": STYLE_MAX_ZOOM,
         }),

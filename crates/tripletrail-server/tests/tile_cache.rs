@@ -1,6 +1,6 @@
 //! How tile answers are kept and revalidated (#595): an `ETag` from the data, the caller and
 //! the request, `304` to a matching `If-None-Match`, gzipped answers kept, and one request
-//! making a tile that several ask for at once.
+//! making a tile that several ask for at once; the tile version the URLs name (#869).
 
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
@@ -11,6 +11,8 @@ struct Answer {
     tag: Option<String>,
     cache: Option<String>,
     encoding: Option<String>,
+    /// `TripleTrail-Tile-Version` (#869).
+    version: Option<String>,
     body: Vec<u8>,
 }
 
@@ -61,6 +63,7 @@ fn get(url: &str, headers: &[(&str, &str)]) -> Answer {
         tag: header("ETag"),
         cache: header("Cache-Control"),
         encoding: header("Content-Encoding"),
+        version: header("TripleTrail-Tile-Version"),
         body,
     }
 }
@@ -196,4 +199,78 @@ fn several_requests_for_one_new_tile_draw_it_once() {
     assert!(bodies.iter().all(|b| *b == bodies[0] && !b.is_empty()));
     // One layer, drawn once.
     assert_eq!(tiles_made(&base) - before, 1);
+}
+
+#[test]
+fn the_tile_urls_name_the_data_they_show() {
+    let base = served(&stations(300));
+    let json = |a: &Answer| serde_json::from_slice::<serde_json::Value>(&a.body).unwrap();
+    let style_answer = get(&format!("{base}/kg/tiles/style.json"), &[]);
+    let style = json(&style_answer);
+    let token = style["metadata"]["tripletrail:tileVersion"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{style}"))
+        .to_owned();
+    assert!(
+        token.len() == 16 && token.chars().all(|c| c.is_ascii_hexdigit()),
+        "{token}"
+    );
+    // The style's tile URLs carry it, and so do its answer and the facets' and search's.
+    assert_eq!(
+        style["sources"]["tripletrail"]["tiles"][0],
+        format!("{base}/kg/tiles/all/{{z}}/{{x}}/{{y}}.mvt?v={token}")
+    );
+    assert_eq!(style_answer.version.as_deref(), Some(token.as_str()));
+    let facets = get(&format!("{base}/kg/tiles/facets/Station"), &[]);
+    assert_eq!(facets.status, 200);
+    assert_eq!(facets.version.as_deref(), Some(token.as_str()));
+    let several = get(&format!("{base}/kg/tiles/facets?collection=Station"), &[]);
+    assert_eq!(several.version.as_deref(), Some(token.as_str()));
+    let search = get(&format!("{base}/kg/tiles/search?q=s1"), &[]);
+    assert_eq!(search.status, 200);
+    assert_eq!(search.version.as_deref(), Some(token.as_str()));
+    // The version endpoint: the token and the data version to cite, never kept, the token
+    // as its tag.
+    let version = get(&format!("{base}/kg/tiles/version"), &[]);
+    assert_eq!(version.status, 200);
+    assert_eq!(version.cache.as_deref(), Some("no-cache"));
+    assert_eq!(version.tag, Some(format!("\"{token}\"")));
+    assert_eq!(version.version.as_deref(), Some(token.as_str()));
+    let body = json(&version);
+    assert_eq!(body["tileVersion"], token.as_str());
+    assert_eq!(
+        body["dataVersion"],
+        style["metadata"]["tripletrail:dataVersion"]
+    );
+    let tag = version.tag.clone().unwrap();
+    let unchanged = get(
+        &format!("{base}/kg/tiles/version"),
+        &[("If-None-Match", &tag)],
+    );
+    assert_eq!((unchanged.status, unchanged.body.len()), (304, 0));
+    // `v` is no filter: a tile with it has the bytes of one without.
+    let plain = get(
+        &format!("{base}/kg/tiles/all/12/2093/1374.mvt?color.Station=kind"),
+        &[],
+    );
+    let versioned = get(
+        &format!("{base}/kg/tiles/all/12/2093/1374.mvt?color.Station=kind&v={token}"),
+        &[],
+    );
+    assert_eq!(versioned.status, 200);
+    assert!(!plain.body.is_empty());
+    assert_eq!(versioned.body, plain.body);
+    // A write gives a new token at once, also while the collections are made again.
+    ureq::post(&format!("{base}/kg/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string("PREFIX ex: <http://example.com/> INSERT DATA { ex:s0 ex:kind ex:k9 }")
+        .unwrap();
+    let after = get(
+        &format!("{base}/kg/tiles/version"),
+        &[("If-None-Match", &tag)],
+    );
+    assert_eq!(after.status, 200);
+    let new = json(&after)["tileVersion"].as_str().unwrap().to_owned();
+    assert_ne!(new, token);
+    assert_eq!(after.version.as_deref(), Some(new.as_str()));
 }
