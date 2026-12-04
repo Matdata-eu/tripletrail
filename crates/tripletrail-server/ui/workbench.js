@@ -288,7 +288,7 @@ ex:OrderShape a sh:NodeShape ;
     ["prefix", "@prefix ${ex}: <${http://example.com/}> ."],
   ];
   const SHACL_TERMS = ("NodeShape PropertyShape targetClass targetNode targetSubjectsOf targetObjectsOf property path minCount maxCount datatype class nodeKind IRI Literal BlankNode BlankNodeOrIRI IRIOrLiteral "
-    + "pattern flags minLength maxLength minInclusive maxInclusive minExclusive maxExclusive in hasValue languageIn uniqueLang equals disjoint lessThan lessThanOrEquals node qualifiedValueShape qualifiedMinCount qualifiedMaxCount "
+    + "pattern flags minLength maxLength minInclusive maxInclusive minExclusive maxExclusive in hasValue languageIn uniqueLang equals disjoint lessThan lessThanOrEquals node qualifiedValueShape qualifiedMinCount qualifiedMaxCount memberShape minListLength maxListLength uniqueMembers "
     + "closed ignoredProperties not and or xone message severity Violation Warning Info deactivated name description order group sparql select ask prefixes declare prefix namespace "
     + "rule TripleRule SPARQLRule subject predicate object this construct condition inversePath alternativePath zeroOrMorePath oneOrMorePath zeroOrOnePath").split(" ");
 

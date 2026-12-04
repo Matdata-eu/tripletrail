@@ -2,7 +2,7 @@
 
 use crate::ShaclError;
 use crate::graph::DataGraph;
-use crate::path::{Path, dedup};
+use crate::path::{Path, dedup, well_formed_list};
 use crate::report::{
     ShapeCount, ValidationResult, core_component, fill_messages, template_names, term_hash,
 };
@@ -820,6 +820,10 @@ impl<'a> Validator<'a> {
                 Component::Or(_) => ("Or", true),
                 Component::Xone(_) => ("Xone", true),
                 Component::Node(_) => ("Node", true),
+                Component::MemberShape(_) => ("MemberShape", true),
+                Component::MinListLength(_) => ("MinListLength", true),
+                Component::MaxListLength(_) => ("MaxListLength", true),
+                Component::UniqueMembers => ("UniqueMembers", true),
                 Component::Property(_) => unreachable!("handled above"),
                 Component::Sparql(k) => {
                     let check = &shapes.checks[*k as usize];
@@ -1076,6 +1080,21 @@ impl<'a> Validator<'a> {
                 min.is_none_or(|m| count >= m) && max.is_none_or(|m| count <= m)
             }
             Component::Sparql(k) => self.sparql_check(*k, focus),
+            Component::MemberShape(s) => values.iter().all(|v| {
+                well_formed_list(self.data, v).is_some_and(|m| m.iter().all(|m| conforms(m, *s)))
+            }),
+            Component::MinListLength(n) => values
+                .iter()
+                .all(|v| well_formed_list(self.data, v).is_some_and(|m| m.len() >= *n)),
+            Component::MaxListLength(n) => values
+                .iter()
+                .all(|v| well_formed_list(self.data, v).is_some_and(|m| m.len() <= *n)),
+            Component::UniqueMembers => values.iter().all(|v| {
+                well_formed_list(self.data, v).is_some_and(|m| {
+                    let mut seen = FxHashSet::default();
+                    m.iter().all(|t| seen.insert(t))
+                })
+            }),
         }
     }
 }
