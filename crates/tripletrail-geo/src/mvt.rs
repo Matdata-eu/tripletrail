@@ -828,6 +828,53 @@ mod tests {
     }
 
     #[test]
+    fn a_polygon_made_valid_is_drawn_the_same_each_time() {
+        // A level crossing near Vienna in tile 10/558/355 (#911): snapped to the grid it is
+        // not valid, and made valid it started at another vertex from one call to the next.
+        let mercator = Crs::Other("http://www.opengis.net/def/crs/EPSG/0/3857".to_owned());
+        let half = 20_037_508.342_789_244;
+        let size = 2.0 * half / 1024.0;
+        let (x1, y2) = (-half + 558.0 * size, half - 355.0 * size);
+        let tile = Geom::new(
+            Geometry::Rect(Rect::new(
+                Coord {
+                    x: x1,
+                    y: y2 - size,
+                },
+                Coord {
+                    x: x1 + size,
+                    y: y2,
+                },
+            )),
+            mercator,
+        );
+        let ring: LineString<f64> = [
+            (16.5021244851783, 48.1599468491987),
+            (16.5021706231555, 48.1600699986753),
+            (16.5021712916219, 48.1600761989917),
+            (16.5021630760081, 48.1601301031876),
+            (16.5021603476159, 48.160148002251),
+            (16.5021068431492, 48.1601443513328),
+            (16.5021095716145, 48.1601264531696),
+            (16.5021173083465, 48.1600756870703),
+            (16.502072316429, 48.159955598036),
+            (16.5020657788938, 48.1599381461678),
+            (16.5021179462833, 48.15992939737),
+            (16.5021244851783, 48.1599468491987),
+        ]
+        .into_iter()
+        .collect();
+        let g = Geom::new(Geometry::Polygon(Polygon::new(ring, vec![])), Crs::Crs84);
+        let drawn: std::collections::BTreeSet<String> = (0..50)
+            .map(|_| {
+                let d = as_mvt_geom_simplified(&g, &tile, 4096.0, 64.0, true, 1.0);
+                format!("{:?}", d.expect("drawn"))
+            })
+            .collect();
+        assert_eq!(drawn.len(), 1, "{drawn:?}");
+    }
+
+    #[test]
     fn moved_while_mapped_as_when_moved_first() {
         // A z10 tile near Vienna, in Web Mercator; geometries in CRS84 (#871).
         let mercator = Crs::Other("http://www.opengis.net/def/crs/EPSG/0/3857".to_owned());

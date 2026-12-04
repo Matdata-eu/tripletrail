@@ -249,11 +249,11 @@ versions may change the store format and the API; the release notes say how to u
   longer takes memory past the query memory (#934, part of #932). A prefix of one or two
   characters held by more than 10,000 texts only ranks what the other words match, or alone
   matches as a whole word; required words, and searches of one subject joined in a group, are
-  looked up rarest first; and the texts a search
-  matches count against the query memory before they are made, so a search past it answers
-  400 naming the word instead of growing until the host runs out of memory. See
+  looked up rarest first; and the texts a search matches count against the query memory
+  before they are made, so a search past it answers 400 naming the word instead of growing
+  until the host runs out of memory. See
   [full-text search](docs/full-text-search.md#short-prefixes-and-memory).
-
+- A map tile has the same bytes on each request with no write in between (#911). A small polygon that snapping to the tile grid made invalid was made valid by a step that traced its rings in hash order, so it came back starting at another vertex, and an uncached tile of it, such as some z10 tiles near Vienna on RINF's level crossings, had other bytes on each request. Its ETag held, but two servers or a restart could send different bytes for one tile. `ST_MakeValid` now gives each ring from its least vertex (by x, then y) and its polygons in that order. See [spatial functions](docs/spatial.md).
 - The row rule builder on the **Access** page writes a code the data keeps as text as text
   (#901). "line is 25" became the number `25`, which never matches the text `"25"`, so the rule
   hid every resource of its class. The builder now learns the datatype of each property's
@@ -324,6 +324,16 @@ versions may change the store format and the API; the release notes say how to u
   `--map-timeout` (60 seconds by default) for all its queries together, answering 503 and
   keeping nothing it had half counted; before, a reloaded page left the old request running
   and could tie up every worker thread. A stopped server also frees its port at once (#878).
+- A map text search (`q=`) is made once for the data and shared by every tile, facet count
+  and feature list that filters by it (#935, part of #932). Each tile, and each collection of
+  `/tiles/facets` and `/tiles/features`, searched the text index again: one search of 31
+  collections over a screen of tiles ran dozens of times. The features a search finds are now
+  kept for the caller's view and the data version, within their own budget (256 MiB, or a
+  quarter of the facet indexes' budget when that is less), and the facets and feature lists
+  test them in the facet index, as the tiles do. Requests for the same search at once wait for
+  one. A caller who sees some graphs or rows has their own. A search that finds more than the
+  budget is made by each request, as before. Under the memory quota the kept searches go first
+  after the kept tiles. See [vector tiles](docs/server.md#vector-tiles).
 
 ## 0.3.4 - 2026-12-03
 
