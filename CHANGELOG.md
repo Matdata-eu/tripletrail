@@ -186,10 +186,6 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Added
 
-- `sh:datatype`, `sh:nodeKind` and `sh:class` take a list too, as in SHACL 1.2: a value then
-  needs one of the datatypes, node kinds or classes (#852). Four more SHACL 1.2 Core tests
-  pass. See [validation](docs/validation-and-reasoning.md#shacl-validation).
-
 - Map tile URLs name the data they show (#869, part 1): `/{ds}/tiles/style.json` gives the
   dataset's tile version as `metadata."tripletrail:tileVersion"` and in its tile URL
   (`…/{z}/{x}/{y}.mvt?v={token}`), `GET /{ds}/tiles/version` answers the current one (with a
