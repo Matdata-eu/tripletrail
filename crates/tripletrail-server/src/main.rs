@@ -1628,6 +1628,10 @@ struct ServeOpsArgs {
     /// error, as a JSON line with its full text (off by default: query text can hold data).
     #[arg(long, env = "TRIPLETRAIL_SLOW_QUERY_MS", value_name = "MS")]
     slow_query_ms: Option<u64>,
+    /// With `--slow-query-ms`: a slow map, OGC, REST or GraphQL request's line also holds the
+    /// text of each query it ran inside, not only its hash.
+    #[arg(long, env = "TRIPLETRAIL_SLOW_QUERY_TEXTS")]
+    slow_query_texts: bool,
     /// Send OpenTelemetry traces (a span per request, with its steps) to this OTLP collector,
     /// over HTTP with JSON: its base URL (`/v1/traces` is added) or the full traces URL.
     #[cfg(feature = "otel")]
@@ -2778,6 +2782,7 @@ fn serve(args: ServeArgs) -> Result<()> {
                 base_path,
                 catalog,
                 slow_query_ms,
+                slow_query_texts,
                 #[cfg(feature = "otel")]
                 otlp_endpoint,
                 #[cfg(feature = "otel")]
@@ -3335,6 +3340,7 @@ fn serve(args: ServeArgs) -> Result<()> {
             base_path: read_base_path(base_path.as_deref())?,
             catalog: catalog_text,
             slow_query: slow_query_ms.map(Duration::from_millis),
+            slow_query_texts,
             #[cfg(feature = "otel")]
             otlp: tripletrail_server::otel::OtlpOptions {
                 endpoint: otlp_endpoint

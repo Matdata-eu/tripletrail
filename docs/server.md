@@ -2694,7 +2694,23 @@ version.
 - **Slow query log**: `--slow-query-ms 2000` writes each query or update that took at least
   that long to standard error, as a JSON line with its full text, dataset, status,
   milliseconds and query hash (the hash of the request log, to match the two). Off by
-  default, since query text can hold data.
+  default, since query text can hold data. A map (`/{ds}/tiles/…`), OGC API
+  (`/{ds}/ogc/…`), REST (`/{ds}/api/…`), GraphQL (`/{ds}/graphql`) or search (`/{ds}/search/…`)
+  request that took that long writes a `slow_request` line instead (#885): its `method`,
+  `path`, `params` (the query string's parameters; one given more than once has a list),
+  `dataset`, `status`, `ms`, and `steps`, where its time went, in the order the steps ended:
+  - `query`: each query the request ran inside, with its `ms` and `query_hash`. Its text only
+    with `--slow-query-texts` (`TRIPLETRAIL_SLOW_QUERY_TEXTS`), since the queries hold the
+    request's filters. Past 50 steps, the further queries are one `query` step with `n`.
+  - `count facets` and `measure` (`/tiles/facets/…`), `facet index` (facets read from a
+    collection's facet index), `facet index build` (an index the request had to make or
+    bring up to date), `draw from index` (a tile drawn and encoded from the index) and
+    `encode` (a tile layer drawn from a query's rows). A step that ran more than once has its
+    times summed and `n`. A step's time includes the queries it ran, listed before it.
+
+  ```json
+  {"time":"2026-12-04T20:59:35.364Z","event":"slow_request","dataset":"ds","method":"GET","path":"/ds/tiles/facets/Station","params":{"q":"brussels"},"status":200,"ms":4.16,"steps":[{"step":"query","ms":1.32,"query_hash":"aed8518b2311ff07"},{"step":"query","ms":1.66,"query_hash":"f1733c103edc1c9f"},{"step":"count facets","ms":3.66}]}
+  ```
 - **Audit log** (TripleTrail Enterprise, #207): `--audit-log FILE` (`TRIPLETRAIL_AUDIT_LOG`)
   appends a JSON line for each request that changes something and for each refused attempt
   at one: SPARQL updates, Graph Store Protocol and RDF4J writes, loads, and every change under
