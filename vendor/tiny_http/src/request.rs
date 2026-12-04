@@ -77,6 +77,9 @@ pub struct Request {
 
     // tripletrail (#549): closes the connection, after a response that failed half way
     closer: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+
+    // tripletrail (#878): the connection's socket, to see whether its client closed it
+    socket: Option<i32>,
 }
 
 struct NotifyOnDrop<R> {
@@ -242,6 +245,7 @@ where
         must_send_continue: expects_continue,
         notify_when_responded: None,
         closer: None,
+        socket: None,
     })
 }
 
@@ -485,6 +489,18 @@ impl Request {
     pub(crate) fn with_closer(mut self, closer: std::sync::Arc<dyn Fn() + Send + Sync>) -> Self {
         self.closer = Some(closer);
         self
+    }
+
+    pub(crate) fn with_socket(mut self, socket: Option<i32>) -> Self {
+        self.socket = socket;
+        self
+    }
+
+    /// tripletrail (#878): the file descriptor of the connection's socket (Unix, not TLS), open
+    /// as long as this request is: for the server to see whether the client closed it while
+    /// the answer is made. Only to look at, never to read from or close.
+    pub fn socket_fd(&self) -> Option<i32> {
+        self.socket
     }
 
     pub(crate) fn with_notify_sender(mut self, sender: Sender<()>) -> Self {

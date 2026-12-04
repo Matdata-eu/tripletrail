@@ -302,6 +302,10 @@ versions may change the store format and the API; the release notes say how to u
   query or update, with the nearest name TripleTrail knows (`did you mean
   <…/geosparql/sfIntersects>?`). `tt:` and `st:` keep #723's `400`. See [the function
   matrix](docs/function-matrix.md#d-not-in-the-plan-added-since).
+- A map or OGC API request now stops when its client closes the connection (on Linux), and after
+  `--map-timeout` (60 seconds by default) for all its queries together, answering 503 and
+  keeping nothing it had half counted; before, a reloaded page left the old request running
+  and could tie up every worker thread. A stopped server also frees its port at once (#878).
 
 ## 0.3.4 - 2026-12-03
 

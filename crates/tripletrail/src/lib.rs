@@ -1594,6 +1594,23 @@ impl Engine {
         }
     }
 
+    /// The same engine with a cancellation token of its own, cancelled too when the token it
+    /// had is (#878), and that token: for a query with a timeout of its own that also stops
+    /// with the request it runs for. The memory limit stays.
+    pub fn with_child_cancellation(&self) -> (Self, CancellationToken) {
+        let token = self
+            .cancellation
+            .as_ref()
+            .map_or_else(CancellationToken::new, CancellationToken::child);
+        (
+            Self {
+                cancellation: Some(token.clone()),
+                ..self.clone()
+            },
+            token,
+        )
+    }
+
     /// The same engine with queries whose intermediate rows may take at most `bytes` (#189),
     /// below the process's [`set_query_memory`]: a hash join of the evaluator past it fails
     /// the query with [`QueryEvaluationError::MemoryLimit`](oxigraph::sparql::QueryEvaluationError),
