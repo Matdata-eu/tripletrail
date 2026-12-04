@@ -323,6 +323,7 @@ pub(crate) fn flagged_write(
                 &sets,
                 set,
                 std::slice::from_ref(&named),
+                None,
                 timeout,
                 view,
             )?
@@ -570,6 +571,7 @@ pub(crate) fn flagged_write(
         &sets,
         set,
         std::slice::from_ref(&named),
+        None,
         timeout,
         view,
     )?

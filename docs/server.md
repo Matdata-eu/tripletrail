@@ -4484,6 +4484,12 @@ curl http://localhost:7878/kg/api/openapi.json
   suggests a `limit` (two thirds of what fits at that rate). On RINF's eight countries,
   `running-track?limit=10000` (about 40 values a record) is refused in 0.9 s instead of 54 s;
   a page just past the cap is still counted until it passes it.
+  A page reads its records' keys with a few patterns, whatever the number of keys (#883): one
+  over all of a record's predicates for the keys of one predicate, one per first predicate for
+  the keys of two (`ex:system/ex:voltage`), and one per other key (an inverse or alternative
+  path); a record with more than 1,000 values of one predicate, wanted or not, has its keys
+  read one by one. On RINF's eight countries (about 195 keys a running track),
+  `running-track?limit=100` went from 1.2 s to 0.14 s and `limit=1000` from 10 s to 0.44 s.
 - **JSON-LD.** Answers are `application/ld+json` with an `@context` that maps each key to its
   predicate (`@reverse` for an inverse path; keys over longer paths are not in it; an
   embedding key has a scoped `@context` for its objects' keys), so a JSON-LD
@@ -4591,7 +4597,9 @@ generated shapes unless the dataset has its own), and writes them with mutations
   `sh:maxCount 1` is one value, others a list. A reference to another dataset's records is an
   object of that type, and an embedded object (a blank node, or a value with a node shape and
   no dataset) a nested type (`StationAddress`) or its class's type. References are read one
-  batch per level the query follows, not one query per record.
+  batch per level the query follows, not one query per record. Only the keys the query selects
+  are read, of a list's records and of the records it refers to (#883): `runningTracks(first:
+  1000) { nodes { id label } }` on RINF takes 0.06 s instead of 10 s.
 - **Limits.** A query is at most 16 levels deep and selects at most 10,000 fields (aliases
   and introspection counted). A request reads at most 500,000 values in all (each object,
   list, text and number, over every root field and level; a record that several places refer

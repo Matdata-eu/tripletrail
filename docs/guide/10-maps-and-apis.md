@@ -1135,7 +1135,9 @@ https://example.org/rail#BXN,https://example.org/rail#Station,,Brussels-North,BX
 `q` searches the labels, `?code=LV` filters on a property, `bbox` on the geometry, and
 `limit` and `offset` page through the records. A page holds at most 200,000 values: one with
 more answers `413` with a `limit` that fits, and it says so quickly, after counting the
-values of the first records, rather than after reading the whole page.
+values of the first records, rather than after reading the whole page. A page costs about
+the same however many keys its class has: TripleTrail reads all of a record's predicates at
+once rather than one key at a time.
 
 To try the API in a browser, open its docs page,
 [http://localhost:7878/$/ui/api/ds](http://localhost:7878/$/ui/api/ds). It shows every list
@@ -1273,8 +1275,10 @@ curl -s http://localhost:7878/ds/graphql -H 'Content-Type: application/json' \
 {"data":{"stations":{"nodes":[{"label":"Brussels-South","code":"BXS"}]}}}
 ```
 
-A reference is an object: ask for its keys, and TripleTrail reads the records it refers to,
-one query per level however many records the list has. Open
+TripleTrail reads only the keys the query asks for, so a list of a hundred records with only
+their labels comes back quickly even when their class has a hundred keys. A reference is an
+object: ask for its keys, and TripleTrail reads the records it refers to, one query per level
+however many records the list has. Open
 [http://localhost:7878/ds/graphql](http://localhost:7878/ds/graphql) in a browser for the
 playground: the schema on the left, where **Use as query** writes a query for a list or a
 record, an editor, and the answer (**Run**, or Ctrl+Enter). A request has the query timeout as a whole and reads at most 500,000 values,
