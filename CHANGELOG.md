@@ -40,6 +40,12 @@ versions may change the store format and the API; the release notes say how to u
   `datetime` and callers limited to some graphs keep the query. See
   [vector tiles](docs/server.md).
 
+- Low-zoom map tiles cost less CPU (#871): a feature's geometry is moved to Web Mercator in the
+  same pass that maps it to tile units, with no copy in between, and the features drawn on the
+  same pixels are found by their coordinates instead of their text. On RINF's eight countries
+  (4 cores, warmed, uncached), the heaviest z5 and z6 tiles took 24 to 33 ms instead of 32 to
+  46 ms, with the same bytes.
+
 - SHACL validation on the tripletrail store reads the data by term ids (#711): focus nodes,
   paths, `sh:class`, `sh:hasValue`, `sh:in`, `sh:nodeKind`, counts, `sh:equals`,
   `sh:disjoint`, `sh:closed`, the shape-based constraints and `sh:datatype` of IRIs, strings
