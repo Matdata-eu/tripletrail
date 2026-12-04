@@ -1,7 +1,7 @@
-# The public API of the `tripletrail` binary (#553): its commands and options, HTTP routes and
-# SPARQL extension functions, made by `src/api_surface.rs`. A removed or changed line needs an
-# entry in deprecations.txt first: see docs/compatibility.md. Update this file with
 #   UPDATE_API_SURFACE=1 cargo test -p tripletrail-server --bin tripletrail api_surface
+# SPARQL extension functions, made by `src/api_surface.rs`. A removed or changed line needs an
+# The public API of the `tripletrail` binary (#553): its commands and options, HTTP routes and
+# entry in deprecations.txt first: see docs/compatibility.md. Update this file with
 aggregate http://jena.apache.org/ARQ/function/aggregate#median
 aggregate http://jena.apache.org/ARQ/function/aggregate#mode
 aggregate http://jena.apache.org/ARQ/function/aggregate#stdev
@@ -281,6 +281,7 @@ cli serve --lookup-joins [env: TRIPLETRAIL_LOOKUP_JOINS] [default: true]
 cli serve --map-attribution [env: TRIPLETRAIL_MAP_ATTRIBUTION]
 cli serve --map-basemap [env: TRIPLETRAIL_MAP_BASEMAPS]
 cli serve --map-tiles [env: TRIPLETRAIL_MAP_TILES] [default: https://tile.openstreetmap.org/{z}/{x}/{y}.png]
+cli serve --map-timeout [env: TRIPLETRAIL_MAP_TIMEOUT] [default: 60]
 cli serve --map-view [env: TRIPLETRAIL_MAP_VIEW]
 cli serve --matgui-url [env: TRIPLETRAIL_MATGUI_URL]
 cli serve --max-body [env: TRIPLETRAIL_MAX_BODY] [default: 16777216]

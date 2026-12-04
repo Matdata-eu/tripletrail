@@ -108,6 +108,7 @@ mod shapes_review;
 mod similar;
 #[cfg(feature = "enterprise")]
 mod sso;
+mod stop;
 pub mod testing;
 mod threads;
 mod tiles;
@@ -130,8 +131,8 @@ use tripletrail::geo::sync::LockUnpoisoned;
 use tripletrail::geo::sync::RwLockUnpoisoned;
 use tripletrail::oxigraph::io::{RdfFormat, RdfParser};
 use tripletrail::oxigraph::model::{GraphName, GraphNameRef, NamedNode, NamedOrBlankNode};
+use tripletrail::oxigraph::sparql::QueryResults;
 use tripletrail::oxigraph::sparql::results::{QueryResultsFormat, QueryResultsSerializer};
-use tripletrail::oxigraph::sparql::{CancellationToken, QueryResults};
 use tripletrail::spatial::IndexedPredicates;
 use tripletrail::{Engine, ReadableGraphs};
 
@@ -286,6 +287,10 @@ pub struct Options {
     /// On SIGTERM or Ctrl-C, how long running requests may take before the server exits
     /// (see [`Server::run_until_signal`]).
     pub shutdown_grace: Duration,
+    /// Longest a request of the map (`/{ds}/tiles/…`) or the OGC API (`/{ds}/ogc/…`) may run,
+    /// all its queries together (#878); `None` for no limit. Such a request also stops when
+    /// its client closes the connection.
+    pub map_timeout: Option<Duration>,
     /// Compacting the dictionaries of datasets on disk by themselves (#760).
     pub auto_compact: auto_compact::Options,
     /// Linked Data: `(prefix, dataset)` pairs. A request whose URL starts with `prefix` and
@@ -437,6 +442,7 @@ impl Default for Options {
             hide_version: false,
             base_path: String::new(),
             shutdown_grace: Duration::from_secs(30),
+            map_timeout: Some(DEFAULT_MAP_TIMEOUT),
             auto_compact: auto_compact::Options::default(),
             base_iris: Vec::new(),
             see_other: false,
@@ -1171,6 +1177,9 @@ impl Server {
     fn shutdown(self, workers: Vec<thread::JoinHandle<()>>) {
         let state = &self.state;
         state.stopping.store(true, Ordering::Relaxed);
+        // The port first (#878): a server started in its place can listen at once, while the
+        // requests running here finish.
+        self.http.close_listener();
         // The leases go first: a write still running is not acknowledged after this, and
         // another member can take over at once rather than after the time to live (#779).
         #[cfg(feature = "replication")]
@@ -1217,6 +1226,10 @@ impl Server {
         }
     }
 }
+
+/// The default of [`Options::map_timeout`] (`--map-timeout`, #878): about what PostGIS-backed
+/// tile servers give a statement.
+pub const DEFAULT_MAP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The message of a request that ran past its timeout.
 pub(crate) const TIMED_OUT: &str = "The operation took longer than its timeout";
@@ -3232,7 +3245,16 @@ fn route(
                 tripletrail::shapes::Reader::OgcFeatures
             };
             ogc::refresh_collections(state, &entry, reader);
-            let view = tiles::map_view(state, &entry, View::of(context));
+            // The request's end (#878): its queries stop after --map-timeout, or when its client
+            // closes the connection; what they made then is not kept.
+            let (stop, _limit) = stop::Stop::new(state.options.map_timeout);
+            let _watch = stop::watch(request.socket_fd(), &stop);
+            let mut view = tiles::map_view(state, &entry, View::of(context));
+            view.stop = Some(Arc::clone(&stop));
+            let ended = |reply: Result<Reply, HttpError>| match stop.error() {
+                Some(e) => Err(e),
+                None => reply,
+            };
             if service == "tiles" {
                 let base = format!("{}/{}/tiles", public_origin(state, request), segments[0]);
                 // The language of the map's labels (#260): `lang`, else the browser's first.
@@ -3241,7 +3263,7 @@ fn route(
                     .map(str::to_owned)
                     .or_else(|| first_language(request))
                     .unwrap_or_else(|| "en".to_owned());
-                return tiles::route(
+                return ended(tiles::route(
                     state,
                     request,
                     &entry,
@@ -3251,7 +3273,7 @@ fn route(
                     timeout,
                     &view,
                     &lang,
-                )
+                ))
                 .map(|reply| gzipped(request, reply));
             }
             // The language of the facets' labels on the items (#356), as for the tiles.
@@ -3271,7 +3293,7 @@ fn route(
                 .iter()
                 .find(|t| t.contains("json"))
                 .is_some_and(|t| t == ogc::JSON_FG);
-            return ogc::route(
+            return ended(ogc::route(
                 state,
                 &entry,
                 &segments[2..],
@@ -3282,7 +3304,7 @@ fn route(
                 fg_first,
                 &view,
                 &lang,
-            )
+            ))
             .map(|reply| gzipped(request, reply));
         }
         "shacl" => return shacl_service(state, request, &params, &method, context, engine),
@@ -3971,6 +3993,9 @@ pub(crate) struct View {
     /// API, REST and search, which read through this view. `None`: the server's
     /// `--query-memory` alone. Not part of [`View::fingerprint`]: it changes no answer.
     pub(crate) query_memory: Option<u64>,
+    /// The end of the request the view reads for (#878): its queries stop with it, when it
+    /// runs past `--map-timeout` or its client goes away. Not part of [`View::fingerprint`].
+    pub(crate) stop: Option<Arc<stop::Stop>>,
 }
 
 impl View {
@@ -3980,6 +4005,7 @@ impl View {
             graphs: context.readable.clone(),
             rows: context.row_rules.clone(),
             query_memory: context.limits.query_memory(None),
+            stop: None,
         }
     }
 
@@ -3999,9 +4025,36 @@ impl View {
     /// `engine` with this view's query memory (#771), for a query run under it: past it, the
     /// query fails with 503 as a SPARQL query does, rather than grow the server's memory.
     pub(crate) fn engine(&self, engine: &Engine) -> Engine {
+        // The request's token, which a query's own timeout takes a child of (#878).
+        let engine = match &self.stop {
+            Some(stop) => engine.with_cancellation_token(stop.token().clone()),
+            None => engine.clone(),
+        };
         match self.query_memory.filter(|&b| b > 0) {
             Some(bytes) => engine.with_query_memory(usize::try_from(bytes).unwrap_or(usize::MAX)),
-            None => engine.clone(),
+            None => engine,
+        }
+    }
+
+    /// This view for work that outlives the request: not stopped with it (#878).
+    pub(crate) fn detached(&self) -> Self {
+        Self {
+            stop: None,
+            ..self.clone()
+        }
+    }
+
+    /// The answer of a query of a request that was stopped, in place of `e`: what the query
+    /// failed with then is the request's end, not a timeout of the query's own (#878).
+    pub(crate) fn stopped_or(&self, e: HttpError) -> HttpError {
+        self.stop.as_ref().and_then(|s| s.error()).unwrap_or(e)
+    }
+
+    /// The request's end as an error, when it was stopped (#878).
+    pub(crate) fn check(&self) -> Result<(), HttpError> {
+        match self.stop.as_ref().and_then(|s| s.error()) {
+            Some(e) => Err(e),
+            None => Ok(()),
         }
     }
 
@@ -4289,9 +4342,9 @@ pub(crate) fn with_deadline(engine: &Engine, timeout: Option<Duration>) -> (Engi
     let Some(timeout) = timeout else {
         return (engine.clone(), Deadline::NONE);
     };
-    let token = CancellationToken::new();
-    let deadline = Deadline::after(timeout, token.clone());
-    (engine.with_cancellation_token(token), deadline)
+    // Its own token, cancelled too with the request's (#878).
+    let (engine, token) = engine.with_child_cancellation();
+    (engine, Deadline::after(timeout, token))
 }
 
 /// Media types from an `Accept` header, best first (by `q`, then order, with CSV and TSV after

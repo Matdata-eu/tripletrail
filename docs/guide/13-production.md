@@ -252,6 +252,10 @@ See [read replicas](../server.md#read-replicas).
 ## Limits
 
 - `--timeout 120` stops queries and updates after 120 seconds (a request may ask for less).
+- `--map-timeout 60` (the default) stops a request of the map or the OGC API after 60 seconds,
+  all its queries together; on Linux such a request also stops when its client closes the connection,
+  so a page reloaded while a slow map request runs does not keep a worker thread busy. `0`
+  lifts the limit.
 - `--max-rows 100000` caps the rows of one answer.
 - `--query-memory 2G` bounds the memory of one query. `queryMemory` in the limits file sets
   a lower limit for one dataset, and a request may ask for less with `query-memory`. A map

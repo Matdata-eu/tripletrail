@@ -347,6 +347,9 @@ impl Server {
                 }
             }
             log::debug!("Terminating accept thread");
+            // tripletrail (#878): the port is free once the loop ends, whatever the
+            // connections still being answered.
+            drop(server);
         });
 
         // result
@@ -401,6 +404,27 @@ impl Server {
             Some(Message::Error(err)) => Err(err),
             Some(Message::NewRequest(rq)) => Ok(Some(rq)),
             None => Ok(None),
+        }
+    }
+
+    /// tripletrail (#878): stops accepting connections and closes the listening socket, so
+    /// that another server can listen on the address at once; the connections open go on
+    /// being answered (`recv` still gives their requests).
+    pub fn close_listener(&self) {
+        if self.close.swap(true, Relaxed) {
+            return;
+        }
+        // Connect briefly to ourselves to unblock the accept thread, as `drop` does.
+        let maybe_stream = match &self.listening_addr {
+            ListenAddr::IP(addr) => TcpStream::connect(addr).map(Connection::from),
+            #[cfg(unix)]
+            ListenAddr::Unix(addr) => match addr.as_pathname() {
+                Some(path) => std::os::unix::net::UnixStream::connect(path).map(Connection::from),
+                None => return,
+            },
+        };
+        if let Ok(stream) = maybe_stream {
+            let _ = stream.shutdown(Shutdown::Both);
         }
     }
 

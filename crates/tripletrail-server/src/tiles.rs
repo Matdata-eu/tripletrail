@@ -4432,6 +4432,8 @@ fn counted_facets(
         .as_array()
         .map_or(0, |f| f.iter().filter(|f| f.get("error").is_some()).count());
     let counted = failures <= remembered.load(std::sync::atomic::Ordering::Relaxed);
+    // Nothing of a request that was stopped is kept (#878): its queries failed with its end.
+    view.check()?;
     // A graph's counts only as the warm-up makes them, one graph at a time: those of any other
     // graphs a request names would fill the map, and its clearing drop the warmed ones.
     if let Some(key) = unfiltered.filter(|_| warming || scope.signature.is_empty())

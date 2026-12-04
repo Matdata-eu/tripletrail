@@ -105,6 +105,9 @@ version the rest of the workspace uses).
    error (unbound), as in Jena, instead of failing the query with `UnsupportedCustomFunction`;
    the handler hears of each such name once per query, with the names the evaluator knows.
    Contexts other than the evaluator's (the id kernels') still fail, so their callers fall back.
+15. **A cancellation token can have a parent** (#878, `src/eval.rs`, `CancellationToken::child`):
+   a child token is cancelled when it or any token it came from is, so the queries of one
+   request each keep their own time limit and all stop when the request does.
 
 To move to a newer spareval: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test derived_datatypes`.

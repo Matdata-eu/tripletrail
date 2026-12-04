@@ -2561,7 +2561,8 @@ version.
 - **Readiness and health**: `/$/ready` for load balancers and Kubernetes readiness probes,
   `/$/ping` for liveness. The Docker image has a `HEALTHCHECK` (`tripletrail health`, no curl
   needed).
-- **Shutdown**: on SIGTERM (or Ctrl-C) the server stops taking requests, `/$/ready` answers
+- **Shutdown**: on SIGTERM (or Ctrl-C) the server stops taking requests and closes its port at
+  once (#878), so a server started in its place can listen while the old one finishes, `/$/ready` answers
   503, running requests get `--shutdown-grace` seconds (30 by default) to finish, and read-write
   datasets written to since their last checkpoint are checkpointed, so the next start replays
   no log (a dataset that was not written to keeps its checkpoint as it is). Read replicas
@@ -4065,6 +4066,14 @@ named by the collection's id; `all` instead of a collection gives a layer per co
 https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
 ```
 
+- A request of the map (`/{ds}/tiles/…`, tiles, facets, feature lists, search) or of the OGC
+  API (`/{ds}/ogc/…`) runs for at most `--map-timeout` seconds (`TRIPLETRAIL_MAP_TIMEOUT`, 60 by
+  default, 0 for no limit), all its queries together, and, on Linux, stops as soon as its
+  client closes the connection (#878): it then answers `503` (`The request ran past the map's time limit`),
+  and nothing it counted is kept, so the next request counts it again. `--timeout` still bounds
+  each of its queries. A facet index such a request makes is not stopped with it: it is made
+  for every request, within its own time. Before, a slow request ran to its end with no client
+  left, and a few reloads of a slow map page took every worker thread.
 - The layers are the collections the `map` reader reads (`?reader=map` on the shapes), as for
   the OGC API but with the map's choices: a collection with `tts:minZoom` is left out of
   tiles below that zoom (generated shapes give 10 from 5,000 instances and 12 from 50,000).
