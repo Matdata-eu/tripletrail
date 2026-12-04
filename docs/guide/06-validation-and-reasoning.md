@@ -199,6 +199,59 @@ does not conform in
 Details nest as deep as the shapes do. They are not counted as results of their own, and a
 focus node's results have about 1,000 details at most.
 
+### Check lists
+
+An RDF list keeps its members in order, as the stops of a route. SHACL 1.2's list constraints
+check them: `sh:minListLength` and `sh:maxListLength` count the members, `sh:uniqueMembers true`
+forbids repeats, and `sh:memberShape` checks every member against a shape. Save as
+`route-shapes.ttl`:
+
+<!-- test: file route-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+ex:RouteShape a sh:NodeShape ;
+  sh:targetClass ex:Route ;
+  sh:property [
+    sh:path ex:stops ;
+    sh:minCount 1 ;
+    sh:minListLength 2 ;
+    sh:uniqueMembers true ;
+    sh:memberShape [ sh:nodeKind sh:IRI ] ] .
+```
+
+and this as `routes.ttl`: one good route, one that stops at Gent twice, and one with a single
+stop written as text:
+
+<!-- test: file routes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+
+ex:R1 a ex:Route ; ex:stops ( ex:Gent ex:Brugge ex:Oostende ) .
+ex:R2 a ex:Route ; ex:stops ( ex:Gent ex:Brugge ex:Gent ) .
+ex:R3 a ex:Route ; ex:stops ( "Gent" ) .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data routes.ttl --shapes route-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:focusNode <https://example.org/rail#R2> ;
+sh:sourceConstraintComponent sh:UniqueMembersConstraintComponent ;
+sh:focusNode <https://example.org/rail#R3> ;
+sh:sourceConstraintComponent sh:MinListLengthConstraintComponent ;
+sh:sourceConstraintComponent sh:MemberShapeConstraintComponent ;
+does not conform in
+```
+
+The result's `sh:value` is the list itself. A value that is not a well-formed list (a node
+without `rdf:first` or `rdf:rest`, with two of either, or a list that loops) fails every list
+constraint, whatever its bounds.
+
 ### Rules in SPARQL, with messages that name the problem
 
 When a rule is easier to write as a query, a `sh:sparql` constraint runs a `SELECT` for each

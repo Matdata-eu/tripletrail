@@ -105,6 +105,63 @@ fn strings() {
     assert_eq!(conforms(s, DATA, &["c"]), [false]);
 }
 
+const LISTS: &str = r#"
+ex:a ex:l ( 1 2 ) .
+ex:b ex:l rdf:nil .
+ex:c ex:l ( 1 2 1 ) .
+ex:d ex:l ( ex:x "y" ) .
+ex:e ex:l ex:half .
+ex:half rdf:first 1 .
+ex:f ex:l ex:loop .
+ex:loop rdf:first 1 ; rdf:rest ex:loop .
+ex:g ex:l ex:two .
+ex:two rdf:first 1, 2 ; rdf:rest rdf:nil .
+ex:h ex:l ex:extra .
+ex:extra rdf:first 1 ; rdf:rest rdf:nil ; ex:note "allowed" .
+ex:i ex:l "not a list" .
+"#;
+
+#[test]
+fn lists() {
+    // SHACL 1.2 list constraints: only well-formed lists pass, whatever the bound.
+    let all = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "z"];
+    let s = "sh:path ex:l ; sh:minListLength 0";
+    assert_eq!(
+        conforms(s, LISTS, &all),
+        [
+            true, true, true, true, false, false, false, true, false, true
+        ]
+    );
+    let s = "sh:path ex:l ; sh:minListLength 2";
+    assert_eq!(
+        conforms(s, LISTS, &["a", "b", "c", "h"]),
+        [true, false, true, false]
+    );
+    let s = "sh:path ex:l ; sh:maxListLength 2";
+    assert_eq!(
+        conforms(s, LISTS, &["a", "b", "c", "e"]),
+        [true, true, false, false]
+    );
+    let s = "sh:path ex:l ; sh:uniqueMembers true";
+    assert_eq!(
+        conforms(s, LISTS, &["a", "b", "c", "f"]),
+        [true, true, false, false]
+    );
+    let s = "sh:path ex:l ; sh:memberShape [ sh:nodeKind sh:IRI ]";
+    assert_eq!(
+        conforms(s, LISTS, &["a", "b", "d", "g"]),
+        [false, true, false, false]
+    );
+    let s = "sh:path ex:l ; sh:memberShape [ sh:datatype xsd:integer ]";
+    assert_eq!(
+        conforms(s, LISTS, &["a", "c", "d", "h"]),
+        [true, true, false, true]
+    );
+    // On a node shape, the focus node is the list.
+    let s = "sh:maxListLength 0";
+    assert_eq!(conforms(s, LISTS, &["half", "z"]), [false, false]);
+}
+
 #[test]
 fn property_pairs() {
     let s = "sh:path ex:p ; sh:equals ex:q";
