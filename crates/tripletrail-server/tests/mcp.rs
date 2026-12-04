@@ -138,6 +138,7 @@ fn agents_query_describe_and_search_a_dataset() {
             "example_queries",
             "list_datasets",
             "list_shapes",
+            "result_rows",
             "search",
             "shape",
             "sparql_query"
@@ -155,12 +156,23 @@ fn agents_query_describe_and_search_a_dataset() {
         values(&text, "s"),
         ["http://example.com/ant", "http://example.com/bxn"]
     );
-    // At most max_rows rows, saying so.
+    // At most max_rows rows, saying so: a SELECT's next rows by result_rows (#495), a
+    // graph's by a narrower query.
     let (text, _) = tool(
         &url,
         None,
         "sparql_query",
         json!({ "query": "SELECT ?s WHERE { ?s a ?c }", "max_rows": 2 }),
+    );
+    assert!(
+        text.contains("(The first 2 rows of 3: call result_rows with handle"),
+        "{text}"
+    );
+    let (text, _) = tool(
+        &url,
+        None,
+        "sparql_query",
+        json!({ "query": "CONSTRUCT WHERE { ?s a ?c }", "max_rows": 2 }),
     );
     assert!(
         text.ends_with("(Only the first 2 rows: add a LIMIT, or narrow the query.)"),
@@ -502,4 +514,95 @@ fn tool_queries_land_in_the_slow_query_log() {
     assert_eq!(slow["dataset"], "kg");
     let hash = slow["query_hash"].as_str().unwrap();
     assert_eq!(logged["query_hash"], hash);
+}
+
+/// A large SELECT answer is read in full a page at a time (#495): its first page ends with a
+/// handle, and `result_rows` reads on from there, in the same bindings as a query's.
+#[test]
+fn a_large_answer_is_read_a_page_at_a_time() {
+    let mut data = String::from("@prefix ex: <http://example.com/> .\n");
+    for i in 0..5000 {
+        data.push_str(&format!("ex:s{i} ex:n {i} ; ex:label \"row {i}\"@en .\n"));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let base = serve(
+        vec![
+            ("big".to_owned(), engine),
+            ("other".to_owned(), Engine::new_tripletrail()),
+        ],
+        Options {
+            threads: 2,
+            mcp: true,
+            ..Options::default()
+        },
+    );
+    let url = format!("{base}/big/mcp");
+    let query = "PREFIX ex: <http://example.com/> SELECT ?s ?n ?label { ?s ex:n ?n ; ex:label ?label } ORDER BY ?n";
+    let (text, error) = tool(&url, None, "sparql_query", json!({ "query": query }));
+    assert!(!error, "{text}");
+    let (results, note) = text.split_once("\n(").unwrap();
+    let handle = note
+        .split('"')
+        .nth(1)
+        .unwrap_or_else(|| panic!("{note}"))
+        .to_owned();
+    assert!(note.starts_with("The first 1000 rows of 5000:"), "{note}");
+    let mut numbers = values(results, "n");
+    let mut offset = 1000;
+    loop {
+        let (text, error) = tool(
+            &url,
+            None,
+            "result_rows",
+            json!({ "handle": handle, "offset": offset, "limit": 1000 }),
+        );
+        assert!(!error, "{text}");
+        let (page, more) = text.split_once("\n(").unwrap_or((&text, ""));
+        let rows = values(page, "n");
+        if offset == 1000 {
+            // The same bindings as the query's own rows there.
+            let (expected, _) = tool(
+                &url,
+                None,
+                "sparql_query",
+                json!({ "query": format!("{query} OFFSET 1000 LIMIT 1000") }),
+            );
+            let bindings = |t: &str| serde_json::from_str::<Value>(t).unwrap()["results"].clone();
+            assert_eq!(bindings(page), bindings(&expected));
+        }
+        offset += rows.len();
+        numbers.extend(rows);
+        if more.is_empty() {
+            break;
+        }
+        assert!(more.contains(&format!("offset {offset}")), "{more}");
+    }
+    let mut expected: Vec<String> = (0..5000).map(|i| i.to_string()).collect();
+    expected.sort();
+    numbers.sort();
+    assert_eq!(numbers, expected);
+    // Only its caller on its dataset reads an answer, and only past its first page.
+    let (text, error) = tool(
+        &format!("{base}/other/mcp"),
+        None,
+        "result_rows",
+        json!({ "handle": handle, "offset": 1000 }),
+    );
+    assert!(error && text.contains("Run the query again"), "{text}");
+    let (text, error) = tool(
+        &url,
+        None,
+        "result_rows",
+        json!({ "handle": handle, "offset": 10 }),
+    );
+    assert!(error, "{text}");
+    // An answer of max_rows rows or fewer has no handle.
+    let (text, _) = tool(
+        &url,
+        None,
+        "sparql_query",
+        json!({ "query": format!("{query} LIMIT 1000") }),
+    );
+    assert!(!text.contains("result_rows"), "{text}");
 }
