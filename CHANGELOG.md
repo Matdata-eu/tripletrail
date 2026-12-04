@@ -13,6 +13,10 @@ Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.
 
 - `/{ds}/why-empty` says why a query has no results (#724): a predicate that is not in the data (with the nearest one that is) or only in a named graph, a literal of another datatype or language, subject and object swapped, patterns that match apart but not together, a `FILTER` or `HAVING` condition that is never true. It runs only when asked, and its probes see only what the caller may read. The rules are `tripletrail::why_empty::explain` in the library.
 
+### Changed
+
+- A misspelt TripleTrail function or property function in the `WHERE` of an update answers `400` with the nearest name too (#723), as in queries since 0.4.0: such a name made the update write nothing. See [the function matrix](docs/function-matrix.md#d-not-in-the-plan-added-since).
+
 ## 0.4.0 - not yet released (branch `release/0.4.x`)
 
 ### Performance
