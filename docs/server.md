@@ -211,7 +211,21 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   #501), and the counts are made in memory, four collections at a time. On RINF's eight countries this takes the warm-up from about 4 to 6.5
   minutes and the server's memory after it from 1.35 GB (before #478) to 2.3 GB, and the facets
   of all 31 collections in a new box from 1.1 to 6.8 s to 43 to 95 ms (over 40 random boxes,
-  38 ms at the median and 52 ms at p95). The collections a first screen of the whole network
+  38 ms at the median and 52 ms at p95).
+  A box the facet index answers no longer counts the whole collection's features and those
+  without a geometry, two queries over the collection that its answer does not show (#887).
+  An `area` given as a geometry (WKT or an IRI, not `layer:`) is answered from the index the
+  same way (#879): the features whose boxes meet the area's box (widened by `dist`) are
+  candidates, and the relation is tested on their geometries in memory, as its SPARQL tests it.
+  The facets of RINF's operational points in a polygon took 4 ms instead of 3.4 s, and those of
+  its running tracks within 2 km of a point 10 ms instead of 8.9 s. Under the other filters
+  (`q`, a facet's), the features without a geometry, which the facet queries leave out by name,
+  are read once for the data version, not for each request: `q=brussel` on the running tracks
+  took 23 ms instead of 1.6 s. A
+  collection whose geometries are not all in CRS84 gets no boxes in its index, so its box
+  filters and tiles take a query each; the `map ready` line then ends `; no boxes in the facet
+  index of C (geometries not all in CRS84)`.
+  The collections a first screen of the whole network
   draws (`tts:minZoom` 5 or lower, or none) get their index first, lowest zoom first, before
   any facet is counted (#870), so that their tiles leave the query path earlier. The warm-up
   starts no new one of these after a minute (shapes with no `tts:minZoom` put every
@@ -4002,7 +4016,16 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
 - **Paging.** `limit` and `offset` page the items. A filtered page (`bbox`, properties,
   `datetime`, `area`, `filter`) is in the order of the features' IRIs, so paging with `offset`
   gives each matching feature once (#592). A page without filters keeps the store's order,
-  which is the same from page to page.
+  which is the same from page to page. From `offset=1000` on, a page without filters is a
+  slice of the collection's features in that order, read once per data version and kept
+  (#882): a page deep in the collection no longer skips the features before it one by one.
+  On RINF's eight countries, `running-track` items at `offset=250000` went from 1.7 s to
+  0.06 s (0.04 s at `offset=1000`), so following `next` links through a whole collection
+  takes time in proportion to its size. The first deep page of a version reads the whole
+  order (2 s for those 289,000 tracks). A collection of more than 1,000,000 features is not
+  kept and pages with `OFFSET` as before, and a new order that would bring the kept ones past
+  2,000,000 features together takes their place; the kept orders count in the dataset's `mapCaches` and go first under memory
+  pressure, after the tiles and feature lists (`ogcItemOrders` in the log).
 - **`/{ds}/ogc/api`** is an OpenAPI 3.0 definition with a path per collection, and
   `/{ds}/ogc/conformance` lists the conformance classes. It lists every parameter the items
   and one feature take (with `properties` as an array of the collection's keys or `*`, `lang`,
