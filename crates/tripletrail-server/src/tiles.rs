@@ -1855,10 +1855,6 @@ fn canonical(params: &Params) -> String {
         .join("&")
 }
 
-/// A tile answer's `ETag` (weak: the gzipped and plain bytes share it). It holds when the
-/// dataset was attached, so a restart (whose store generations may start again) or a dataset
-/// attached again gives new tags, and the server's version, whose tiles may differ.
-#[allow(clippy::too_many_arguments)]
 /// The tile version of `entry` (#869, DR 0014): 16 hex digits naming the data its tiles show,
 /// for their URLs (`?v=`). It changes with the data version, the server's version, the
 /// dataset's attach (a restart can give an old generation to other data) and every load of
@@ -1927,6 +1923,10 @@ fn version_reply(state: &State, entry: &Entry, request: &tiny_http::Request) -> 
     reply
 }
 
+/// A tile answer's `ETag` (weak: the gzipped and plain bytes share it). It holds when the
+/// dataset was attached, so a restart (whose store generations may start again) or a dataset
+/// attached again gives new tags, and the server's version, whose tiles may differ.
+#[allow(clippy::too_many_arguments)]
 fn answer_tag(
     entry: &Entry,
     grants: Option<u64>,
