@@ -11,6 +11,7 @@ Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.
 
 ### Added
 
+- `/{ds}/why-empty` says why a query has no results (#724): a predicate that is not in the data (with the nearest one that is) or only in a named graph, a literal of another datatype or language, subject and object swapped, patterns that match apart but not together, a `FILTER` or `HAVING` condition that is never true. It runs only when asked, and its probes see only what the caller may read. The rules are `tripletrail::why_empty::explain` in the library.
 - MCP paging (#495): a `sparql_query` SELECT answer with more rows than it shows ends with a handle, and the new `result_rows` tool reads the next rows with it, 1,000 at a time. The rows are kept for 10 minutes, for the same caller on the same dataset (at most 100,000 rows or 16 MB per answer, 64 MB in all).
 
 ### Changed
@@ -191,6 +192,14 @@ Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.
   first minutes of a start take fewer queries.
 
 ### Added
+
+- Map tile URLs name the data they show (#869, part 1): `/{ds}/tiles/style.json` gives the
+  dataset's tile version as `metadata."tripletrail:tileVersion"` and in its tile URL
+  (`…/{z}/{x}/{y}.mvt?v={token}`), `GET /{ds}/tiles/version` answers the current one (with a
+  tag, for a cheap `304`), and the map's style, facets and search answers carry it in a
+  `TripleTrail-Tile-Version` header. A write, a shapes change, a restart or a reload of the
+  access configuration gives a new token. `v` is not a filter; a client that builds its own
+  tile URLs adds its filters after it with `&`. See [vector tiles](docs/server.md#vector-tiles).
 
 - TripleTrail Enterprise comes as standalone binaries too, for Linux (x86_64, aarch64), macOS (aarch64, x86_64) and Windows (x86_64), next to its image (enterprise#151). Each enterprise release is published in the public repository [tripletrail-enterprise-releases](https://github.com/Matdata-eu/tripletrail-enterprise-releases/releases), with `SHA256SUMS` and a cosign signature for every file. Without a licence a binary runs as the open edition, as the image does. See [updates](docs/enterprise.md#updates).
 

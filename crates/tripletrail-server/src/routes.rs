@@ -12,9 +12,21 @@
 
 /// The services of a dataset, at `/{ds}/{service}` (and at `/{service}` when the server has
 /// one dataset).
-pub(crate) const DATASET_SERVICES: [&str; 13] = [
-    "sparql", "query", "update", "data", "get", "explain", "void", "describe", "graphql", "shacl",
-    "patch", "mcp", "examples",
+pub(crate) const DATASET_SERVICES: [&str; 14] = [
+    "sparql",
+    "query",
+    "update",
+    "data",
+    "get",
+    "explain",
+    "why-empty",
+    "void",
+    "describe",
+    "graphql",
+    "shacl",
+    "patch",
+    "mcp",
+    "examples",
 ];
 
 /// The services of a dataset with paths below them, at `/{ds}/{service}/…`.
