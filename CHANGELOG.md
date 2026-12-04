@@ -245,6 +245,7 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Fixed
 
+- A map tile has the same bytes on each request with no write in between (#911). A small polygon that snapping to the tile grid made invalid was made valid by a step that traced its rings in hash order, so it came back starting at another vertex, and an uncached tile of it, such as some z10 tiles near Vienna on RINF's level crossings, had other bytes on each request. Its ETag held, but two servers or a restart could send different bytes for one tile. `ST_MakeValid` now gives each ring from its least vertex (by x, then y) and its polygons in that order. See [spatial functions](docs/spatial.md).
 - The row rule builder on the **Access** page writes a code the data keeps as text as text
   (#901). "line is 25" became the number `25`, which never matches the text `"25"`, so the rule
   hid every resource of its class. The builder now learns the datatype of each property's
