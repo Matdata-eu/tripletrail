@@ -29,6 +29,130 @@ const KEY_BYTES: usize = 64;
 /// The features a search finds, by IRI.
 pub(crate) type Matches = HashSet<Arc<str>>;
 
+/// A map text filter (`q=`, [`super::Scope::search`]): the pattern over `?f` that finds the
+/// features with every word, and each word (as searched, the last with `*`) with its own
+/// pattern, which finds the features with that word.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Search {
+    pub(crate) pattern: String,
+    pub(crate) words: Vec<(String, String)>,
+}
+
+/// Features a word is tested among by name, at most: past them, its pattern is read whole.
+const NAMED_MAX: usize = 50_000;
+/// Features named in one query.
+const NAMED_CHUNK: usize = 2_000;
+
+/// The bytes a found feature holds in a [`Matches`], roughly: its name, its `Arc` and its slot.
+fn row_bytes(iri: &str) -> usize {
+    iri.len() + 16 + 2 * size_of::<Arc<str>>()
+}
+
+/// The features `search` finds, as its pattern finds them, one word at a time, rarest first
+/// (#939): the features with the word fewest texts hold, then those of them with the next
+/// word, tested by name. Its pattern in one query joined every feature of each word: a
+/// search for `272000-1` held every feature with a `1` on RINF (125,000) and took minutes.
+/// `grow` is told the bytes of each feature found (those of the first word: the others keep
+/// fewer), and may end the search with its error.
+pub(crate) fn find(
+    entry: &Entry,
+    view: &View,
+    search: &Search,
+    timeout: Option<Duration>,
+    grow: &mut dyn FnMut(usize) -> Result<(), HttpError>,
+) -> Result<Matches, HttpError> {
+    let deadline = timeout.map(|t| Instant::now() + t);
+    let left = || match deadline {
+        Some(d) => match d.checked_duration_since(Instant::now()) {
+            Some(left) if !left.is_zero() => Ok(Some(left)),
+            _ => Err(HttpError(503, TIMED_OUT.to_owned())),
+        },
+        None => Ok(None),
+    };
+    let mut found = Matches::new();
+    let read = |pattern: &str, each: &mut dyn FnMut(&str) -> Result<(), HttpError>| {
+        crate::ogc::try_each_row(
+            entry,
+            &format!("SELECT DISTINCT ?f WHERE {{ {pattern} }}"),
+            left()?,
+            view,
+            |row| match row.first() {
+                Some(Some(Term::NamedNode(f))) => each(f.as_str()),
+                _ => Ok(()),
+            },
+        )
+    };
+    if search.words.len() < 2 {
+        read(&search.pattern, &mut |f| {
+            grow(row_bytes(f))?;
+            found.insert(f.into());
+            Ok(())
+        })?;
+        return Ok(found);
+    }
+    // The texts each word is in, as the text index counts them: a word too common for the
+    // query memory to count is tested last.
+    let mut order: Vec<(u64, usize)> = Vec::with_capacity(search.words.len());
+    for (i, (word, _)) in search.words.iter().enumerate() {
+        let counted = crate::ogc::run(
+            entry,
+            &format!(
+                "SELECT (COUNT(*) AS ?n) WHERE {{ ?f <{}> \"{word}\" }}",
+                super::SEARCH
+            ),
+            left()?,
+            view,
+        );
+        let n = match counted {
+            Ok(rows) => match rows.first().and_then(|r| r.first()) {
+                Some(Some(Term::Literal(l))) => l.value().parse().unwrap_or(u64::MAX),
+                _ => 0,
+            },
+            Err(e) if e.0 == 400 => u64::MAX,
+            Err(e) => return Err(e),
+        };
+        order.push((n, i));
+    }
+    order.sort_unstable();
+    let pattern = |at: usize| search.words[order[at].1].1.as_str();
+    read(pattern(0), &mut |f| {
+        grow(row_bytes(f))?;
+        found.insert(f.into());
+        Ok(())
+    })?;
+    for at in 1..order.len() {
+        if found.is_empty() {
+            break;
+        }
+        let mut kept = Matches::new();
+        if found.len() <= NAMED_MAX {
+            let mut names: Vec<&Arc<str>> = found.iter().collect();
+            names.sort_unstable();
+            for chunk in names.chunks(NAMED_CHUNK) {
+                let named: Vec<String> = chunk.iter().map(|f| format!("<{f}>")).collect();
+                read(
+                    &format!("VALUES ?f {{ {} }} {}", named.join(" "), pattern(at)),
+                    &mut |f| {
+                        if let Some(f) = found.get(f) {
+                            kept.insert(Arc::clone(f));
+                        }
+                        Ok(())
+                    },
+                )?;
+            }
+        } else {
+            read(pattern(at), &mut |f| {
+                if let Some(f) = found.get(f) {
+                    kept.insert(Arc::clone(f));
+                }
+                Ok(())
+            })?;
+        }
+        found = kept;
+    }
+    Ok(found)
+}
+
 /// The view's fingerprint (`None`: every graph, no row rules), the data version and the search
 /// pattern: a limited caller's matches are never another view's.
 type Key = (Option<u64>, DataVersion, String);
@@ -147,9 +271,10 @@ pub(crate) fn shared(
     entry: &Entry,
     view: &View,
     version: DataVersion,
-    pattern: &str,
+    search: &Search,
     timeout: Option<Duration>,
 ) -> Outcome {
+    let pattern = search.pattern.as_str();
     let key: Key = (view.fingerprint(), version, pattern.to_owned());
     let cache = &entry.map.matches;
     let finding = {
@@ -242,40 +367,29 @@ pub(crate) fn shared(
         outcome: None,
     };
     let limit = limit(entry);
-    let mut found = Matches::new();
     let mut over = false;
     // Taken from the budget a megabyte at a time.
     let step = (limit / 16).clamp(1, 1 << 20);
     let mut pending = KEY_BYTES + pattern.len();
-    let result = crate::ogc::try_each_row(
-        entry,
-        &format!("SELECT DISTINCT ?f WHERE {{ {pattern} }}"),
-        timeout,
-        view,
-        |row| {
-            if let Some(Some(Term::NamedNode(f))) = row.first() {
-                // The name, its `Arc` and its slot in the set, roughly.
-                pending += f.as_str().len() + 16 + 2 * size_of::<Arc<str>>();
-                found.insert(f.as_str().into());
-                if pending >= step {
-                    let mut inner = lock(&cache.inner);
-                    if !inner.make_room(pending, limit) {
-                        over = true;
-                        // Ends the query: more than may be kept.
-                        return Err(HttpError(507, String::new()));
-                    }
-                    inner.bytes += pending;
-                    done.held += pending;
-                    pending = 0;
-                }
+    let result = find(entry, view, search, timeout, &mut |bytes| {
+        pending += bytes;
+        if pending >= step {
+            let mut inner = lock(&cache.inner);
+            if !inner.make_room(pending, limit) {
+                over = true;
+                // Ends the search: more than may be kept.
+                return Err(HttpError(507, String::new()));
             }
-            Ok(())
-        },
-    );
+            inner.bytes += pending;
+            done.held += pending;
+            pending = 0;
+        }
+        Ok(())
+    });
     done.outcome = Some(match result {
         Err(_) if over => Ok(None),
         Err(e) => Err(e),
-        Ok(()) => {
+        Ok(mut found) => {
             let mut inner = lock(&cache.inner);
             if inner.make_room(pending, limit) {
                 inner.bytes += pending;
@@ -318,6 +432,14 @@ mod tests {
         Arc::new(Entry::new("m".to_owned(), engine, None, Mode::ReadWrite))
     }
 
+    /// A search of one word.
+    fn one(pattern: &str) -> super::Search {
+        super::Search {
+            pattern: pattern.to_owned(),
+            words: Vec::new(),
+        }
+    }
+
     fn queries(entry: &Entry) -> u64 {
         entry.stats.own_queries.load(Ordering::Relaxed)
     }
@@ -328,20 +450,20 @@ mod tests {
     fn a_search_is_found_once_and_kept_for_its_view_and_version() {
         let entry = entry(10);
         let view = View::default();
-        let first = shared(&entry, &view, (1, None), SEARCH, None)
+        let first = shared(&entry, &view, (1, None), &one(SEARCH), None)
             .unwrap()
             .expect("kept");
         assert_eq!(first.len(), 10);
         assert!(!first.contains("http://example.com/x"));
         assert!(entry.map.matches.bytes() > 0);
         let ran = queries(&entry);
-        let again = shared(&entry, &view, (1, None), SEARCH, None)
+        let again = shared(&entry, &view, (1, None), &one(SEARCH), None)
             .unwrap()
             .unwrap();
         assert!(Arc::ptr_eq(&first, &again), "the kept matches");
         assert_eq!(queries(&entry), ran, "no second search");
         // Another data version: found again; the older one goes once that one is warmed.
-        shared(&entry, &view, (2, None), SEARCH, None).unwrap();
+        shared(&entry, &view, (2, None), &one(SEARCH), None).unwrap();
         assert_eq!(queries(&entry), ran + 1);
         assert_eq!(entry.map.matches.len(), 2);
         entry.map.on_new_version((2, None));
@@ -354,7 +476,7 @@ mod tests {
             }),
             ..View::default()
         };
-        let hidden = shared(&entry, &limited, (2, None), SEARCH, None)
+        let hidden = shared(&entry, &limited, (2, None), &one(SEARCH), None)
             .unwrap()
             .unwrap();
         assert!(hidden.is_empty(), "the default graph is not readable");
@@ -372,14 +494,14 @@ mod tests {
         crate::facet_index::set_budget(&entry, Some(4 * 1024));
         let view = View::default();
         assert!(
-            shared(&entry, &view, (1, None), SEARCH, None)
+            shared(&entry, &view, (1, None), &one(SEARCH), None)
                 .unwrap()
                 .is_none()
         );
         assert_eq!((entry.map.matches.len(), entry.map.matches.bytes()), (0, 0));
         // A small one fits.
         let few = "?f <http://w3id.org/tripletrail/fn#search> \"1999\" .";
-        let found = shared(&entry, &view, (1, None), few, None).unwrap();
+        let found = shared(&entry, &view, (1, None), &one(few), None).unwrap();
         assert_eq!(found.map(|f| f.len()), Some(1));
     }
 
@@ -391,7 +513,7 @@ mod tests {
         let ran = queries(&entry);
         let found: Vec<_> = std::thread::scope(|s| {
             let each: Vec<_> = (0..8)
-                .map(|_| s.spawn(|| shared(&entry, &view, (1, None), SEARCH, None).unwrap()))
+                .map(|_| s.spawn(|| shared(&entry, &view, (1, None), &one(SEARCH), None).unwrap()))
                 .collect();
             each.into_iter()
                 .map(|h| h.join().unwrap().unwrap())
@@ -415,13 +537,13 @@ mod tests {
             .finding
             .insert(key.clone(), Arc::clone(&failed));
         assert!(
-            shared(&entry, &view, (1, None), SEARCH, None)
+            shared(&entry, &view, (1, None), &one(SEARCH), None)
                 .unwrap()
                 .is_none()
         );
         // Once it is no longer found, the next request finds and keeps it.
         super::lock(&entry.map.matches.inner).finding.remove(&key);
-        let found = shared(&entry, &view, (1, None), SEARCH, None).unwrap();
+        let found = shared(&entry, &view, (1, None), &one(SEARCH), None).unwrap();
         assert_eq!(found.map(|f| f.len()), Some(10));
         // A waiting request out of time answers its own timeout.
         let waiting = Arc::new(super::Finding::default());
@@ -432,9 +554,94 @@ mod tests {
             &entry,
             &view,
             (2, None),
-            SEARCH,
+            &one(SEARCH),
             Some(std::time::Duration::ZERO),
         );
         assert_eq!(stopped.unwrap_err().0, 503);
+    }
+
+    /// A search of several words finds, word by word and rarest first, the features its
+    /// pattern finds in one query (#939): with the words in different texts of a feature, at
+    /// the end of a path, or not all there, and with more features than are named at once.
+    #[test]
+    fn a_search_word_by_word_finds_what_its_pattern_finds() {
+        let mut ttl = String::from(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             ex:a rdfs:label \"Old line\" ; rdfs:comment \"km 12\" .\n\
+             ex:b rdfs:label \"Old road\" ; ex:part [ rdfs:label \"line 12\" ] .\n\
+             ex:c rdfs:label \"New line 1\" .\n\
+             ex:d rdfs:label \"Line 120\" ; rdfs:comment \"old\" .\n",
+        );
+        // Common words: more features than one query names.
+        for i in 0..(super::NAMED_CHUNK + 10) {
+            ttl += &format!("ex:n{i} rdfs:label \"line n{i}\" .\n");
+        }
+        let engine = tripletrail::Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let entry = Entry::new("w".to_owned(), engine, None, Mode::ReadWrite);
+        let view = View::default();
+        let word = |i: usize, w: &str| {
+            format!(
+                "{{ ?f <http://w3id.org/tripletrail/fn#search> \"{w}\" . }} UNION \
+                 {{ ?x{i} <http://jena.apache.org/text#query> \
+                 (<http://www.w3.org/2000/01/rdf-schema#label> \"{w}\") . \
+                 ?f <http://example.com/part> ?x{i} . }}"
+            )
+        };
+        for q in [
+            "old line*",
+            "line old*",
+            "line 12*",
+            "old 1*",
+            "line*",
+            "line n1*",
+            "line n*",
+            "new old*",
+            "missing line*",
+        ] {
+            let words: Vec<(String, String)> = q
+                .split(' ')
+                .enumerate()
+                .map(|(i, w)| (w.to_owned(), word(i, w)))
+                .collect();
+            let pattern = words
+                .iter()
+                .map(|(_, p)| p.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut joined: Vec<String> = Vec::new();
+            crate::ogc::each_row(
+                &entry,
+                &format!("SELECT DISTINCT ?f WHERE {{ {pattern} }}"),
+                None,
+                &view,
+                |row| {
+                    if let Some(Some(tripletrail::oxigraph::model::Term::NamedNode(f))) =
+                        row.first()
+                    {
+                        joined.push(f.as_str().to_owned());
+                    }
+                },
+            )
+            .unwrap();
+            let search = super::Search { pattern, words };
+            let mut found: Vec<String> = super::find(&entry, &view, &search, None, &mut |_| Ok(()))
+                .unwrap()
+                .iter()
+                .map(|f| f.to_string())
+                .collect();
+            joined.sort();
+            found.sort();
+            assert_eq!(found, joined, "{q}");
+            if q == "old 1*" {
+                let expect = [
+                    "http://example.com/a",
+                    "http://example.com/b",
+                    "http://example.com/d",
+                ];
+                assert_eq!(found, expect, "{q}");
+            }
+        }
     }
 }

@@ -1711,30 +1711,30 @@ pub(crate) fn route(
     let searched_in = version.or(rewarming);
     let mut searched: HashMap<&str, (Arc<matches::Matches>, Option<Taken>)> = HashMap::new();
     for c in &from_index {
-        if let Some(pattern) = filters.get(c.id.as_str()).and_then(|f| f.search.as_deref())
-            && !searched.contains_key(pattern)
+        if let Some(search) = filters.get(c.id.as_str()).and_then(|f| f.search.as_ref())
+            && !searched.contains_key(search.pattern.as_str())
         {
             let shared = match searched_in {
-                Some(v) => matches::shared(entry, view, v, pattern, timeout)?,
+                Some(v) => matches::shared(entry, view, v, search, timeout)?,
                 None => None,
             };
             let found = match shared {
                 Some(found) => (found, None),
                 None => {
                     let (found, taken) =
-                        text_matches(entry, pattern, timeout, view, &budget, &c.id, (z, x, y))?;
+                        text_matches(entry, search, timeout, view, &budget, &c.id, (z, x, y))?;
                     (Arc::new(found), Some(taken))
                 }
             };
-            searched.insert(pattern, found);
+            searched.insert(search.pattern.as_str(), found);
         }
     }
     for c in &from_index {
         let (index, positions) = &found[c.id.as_str()];
         let filter = filters.get(c.id.as_str());
         let among = filter
-            .and_then(|f| f.search.as_deref())
-            .and_then(|p| searched.get(p))
+            .and_then(|f| f.search.as_ref())
+            .and_then(|s| searched.get(s.pattern.as_str()))
             .map(|(m, _)| m.as_ref());
         if let Some(tile) = index_tile(c, index, positions, filter, among, z, x, y, &budget)? {
             made.push((c.id.clone(), tile));
@@ -2191,7 +2191,7 @@ struct Filter {
     tests: Option<Vec<Test>>,
     /// With `tests`, the pattern over `?f` of a text filter (`q`), whose features a tile
     /// finds once and tests in the facet index too (#771).
-    search: Option<String>,
+    search: Option<matches::Search>,
     /// With `tests`, the window of a `bbox` (CRS84 WKT), which a tile tests on the features'
     /// boxes and geometries in the facet index (#868).
     window: Option<String>,
@@ -2535,7 +2535,7 @@ fn facet_filter(
     out.computed = computed;
     out.search = tests
         .is_some()
-        .then(|| scope.search.as_ref().map(|(pattern, _)| pattern.clone()))
+        .then(|| scope.search.as_ref().map(|(search, _)| search.clone()))
         .flatten();
     out.window = tests
         .is_some()
@@ -2787,7 +2787,7 @@ struct Scope {
     /// The `q` text filter: the pattern over `?f` that finds the features with every word,
     /// and its part of `sparql`. A tile tests it in the facet index on the features the
     /// pattern finds (#771), rather than read the whole collection with its query.
-    search: Option<(String, String)>,
+    search: Option<(matches::Search, String)>,
     /// The `graph` filter: its graphs (bare IRIs) and its part of `sparql`. A tile tests it
     /// in the facet index (#868), on the named graphs each feature has a triple in.
     graphs: Option<(HashSet<String>, String)>,
@@ -2952,16 +2952,30 @@ fn scope_filter(
                 }
                 parts.join(" UNION ")
             };
-            let searches: Vec<String> = rest
+            let searches: Vec<(String, String)> = rest
                 .iter()
+                .map(String::to_owned)
+                .chain([format!("{last}*")])
                 .enumerate()
-                .map(|(i, w)| word(i, w))
-                .chain([word(rest.len(), &format!("{last}*"))])
+                .map(|(i, w)| {
+                    let pattern = word(i, &w);
+                    (w, pattern)
+                })
                 .collect();
-            let pattern = searches.join(" ");
+            let pattern = searches
+                .iter()
+                .map(|(_, p)| p.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
             let part = format!(" {{ SELECT DISTINCT ?f WHERE {{ {pattern} }} }}");
             sparql.push_str(&part);
-            out_search = Some((pattern, part));
+            out_search = Some((
+                matches::Search {
+                    pattern,
+                    words: searches,
+                },
+                part,
+            ));
             sign(format!("q={}", words.join(" ")));
             other = true;
         }
@@ -4036,11 +4050,9 @@ fn counted_facets(
     // filters: its query per collection searched the text index again each time. Over the
     // features the map draws, or those the box meets.
     let shared_search: Option<Arc<matches::Matches>> =
-        match (&index, all.search.as_deref(), version.or(stale_for)) {
-            (Some(index), Some(pattern), Some(v))
-                if index.has_boxes() && all.answered_by(index) =>
-            {
-                matches::shared(entry, view, v, pattern, timeout)?
+        match (&index, all.search.as_ref(), version.or(stale_for)) {
+            (Some(index), Some(search), Some(v)) if index.has_boxes() && all.answered_by(index) => {
+                matches::shared(entry, view, v, search, timeout)?
             }
             _ => None,
         };
@@ -5608,7 +5620,7 @@ fn group_tiles(
 /// ([`Budget`]) until the tile is made, and the query runs under the request's query memory.
 fn text_matches(
     entry: &Entry,
-    pattern: &str,
+    search: &matches::Search,
     timeout: Option<Duration>,
     view: &View,
     budget: &Budget,
@@ -5618,25 +5630,14 @@ fn text_matches(
     let mut taken = budget.take(0, id, z, x, y)?;
     let step = TAKE_STEP.min(budget.limit / 8).max(1);
     let mut pending = 0;
-    let mut found: HashSet<Arc<str>> = HashSet::new();
-    crate::ogc::try_each_row(
-        entry,
-        &format!("SELECT DISTINCT ?f WHERE {{ {pattern} }}"),
-        timeout,
-        view,
-        |row| {
-            if let Some(Some(Term::NamedNode(f))) = row.first() {
-                // The name, its `Arc` and its slot in the set, roughly.
-                pending += f.as_str().len() + 16 + 2 * size_of::<Arc<str>>();
-                found.insert(f.as_str().into());
-                if pending >= step {
-                    taken.grow(budget, pending, id, z, x, y)?;
-                    pending = 0;
-                }
-            }
-            Ok(())
-        },
-    )?;
+    let found = matches::find(entry, view, search, timeout, &mut |bytes| {
+        pending += bytes;
+        if pending >= step {
+            taken.grow(budget, pending, id, z, x, y)?;
+            pending = 0;
+        }
+        Ok(())
+    })?;
     taken.grow(budget, pending, id, z, x, y)?;
     Ok((found, taken))
 }
@@ -7707,7 +7708,7 @@ mod tests {
                 let filter = facet_filter(track, &params, false, None, &scope).unwrap();
                 assert!(filter.answered_by(&index), "{q}");
                 assert_eq!(filter.search.is_some(), has_q(q), "{q}");
-                let among = filter.search.as_deref().map(|p| {
+                let among = filter.search.as_ref().map(|p| {
                     let budget = Budget::unlimited();
                     text_matches(&entry, p, None, &view, &budget, "Track", (z, x, y))
                         .unwrap()
