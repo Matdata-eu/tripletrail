@@ -88,7 +88,8 @@ class Scope(unittest.TestCase):
     def test_documentation_runs_nothing(self):
         self.assertEqual(
             scope(("README.md", None, None), ("docs/server.md", None, None),
-                  ("bench/x.py", None, None), ("LICENSE", None, None)),
+                  ("bench/x.py", None, None), ("LICENSE", None, None),
+                  ("changelog.d/725-lists.added.md", None, None)),
             (False, False),
         )
 

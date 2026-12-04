@@ -373,6 +373,81 @@ fn compatibility_rules() {
     assert!(c.reads.contains("http://example.com/clearance"));
 }
 
+/// The report on `roads` for `vehicle`: per failing result, the focus, the rule, the path,
+/// the edge's value, the vehicle's values and the message (#951).
+fn compat_report(vehicle: &str, roads: &[&str]) -> Vec<String> {
+    let rules = graph(RULES);
+    let vehicles = graph(VEHICLES);
+    let data = graph(ROADS);
+    let c = compat::compile(&rules, &vehicles, &ex(vehicle), None).unwrap();
+    let s = Shapes::compile_with(&c.graph, std::slice::from_ref(&c.shape)).unwrap();
+    let id = s.shape(&c.shape).unwrap();
+    let v = Validator::new(&s, &data);
+    let foci: Vec<Term> = roads.iter().map(|r| ex(r)).collect();
+    let short = |t: &Term| match t {
+        Term::Literal(l) => l.value().to_owned(),
+        t => t
+            .to_string()
+            .replace("http://example.com/", "")
+            .replace(['<', '>'], ""),
+    };
+    let mut rows = Vec::new();
+    v.report_foci(&foci, id, &mut |r| {
+        let source = c.source_of(&r).expect("every result names its rule");
+        let values: Vec<String> = source.vehicle_values.iter().map(short).collect();
+        rows.push(format!(
+            "{} {} {} {} [{}] {}",
+            short(&r.focus_node),
+            short(&source.rule),
+            r.result_path
+                .as_ref()
+                .map_or("-".into(), |p| p.to_sparql())
+                .replace("http://example.com/", "")
+                .replace(['<', '>'], ""),
+            r.value.as_ref().map_or("-".into(), short),
+            values.join(" "),
+            compat::Compiled::message_of(&r).unwrap(),
+        ));
+    });
+    rows.sort();
+    rows
+}
+
+#[test]
+fn compatibility_report() {
+    // Each failure names its rule, the edge's value (none for sh:hasValue, SHACL reports
+    // the focus' failure) and the vehicle's values, with a message from the rule.
+    assert_eq!(
+        compat_report("truck", &["r1", "r2", "r3", "r4"]),
+        [
+            "r2 weight maxWeight 7.5 [30] vehicle weight 30 > edge maxWeight",
+            "r3 fuel fuelAllowed - [Diesel] vehicle fuel Diesel not among edge fuelAllowed, or the edge has none",
+            "r3 height (crosses/clearance) 4.2 [4.2] vehicle height 4.2 ≥ edge crosses/clearance",
+            "r3 zones zone Z3 [Z1 Z2] vehicle zone Z1, Z2 does not include edge zone",
+            "r4 fuel fuelAllowed - [Diesel] vehicle fuel Diesel not among edge fuelAllowed, or the edge has none",
+            "r4 kg maxAxleKg 9000 [10] vehicle axleT 10 × 1000 > edge maxAxleKg",
+        ]
+    );
+    // A rule whose missing value passes is an sh:or of the node shape: its result is the
+    // focus', and the rule and message come from its details.
+    assert_eq!(
+        compat_report("van", &["r1", "r2", "r3", "r4"]),
+        ["r4 fuel - r4 [Any Diesel] vehicle fuel Any, Diesel not among edge fuelAllowed"]
+    );
+    // The report agrees with the conform-only check.
+    for vehicle in ["truck", "van", "bus"] {
+        let roads = ["r1", "r2", "r3", "r4"];
+        let failing: std::collections::BTreeSet<String> = compat_report(vehicle, &roads)
+            .iter()
+            .map(|r| r.split(' ').next().unwrap().to_owned())
+            .collect();
+        let conforms = compat_conforms(vehicle, &roads);
+        for (road, ok) in roads.iter().zip(conforms) {
+            assert_eq!(!ok, failing.contains(*road), "{vehicle} on {road}");
+        }
+    }
+}
+
 #[test]
 fn bad_rules() {
     let rules = graph(

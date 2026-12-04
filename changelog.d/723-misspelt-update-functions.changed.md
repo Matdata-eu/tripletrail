@@ -1,0 +1,1 @@
+- A misspelt TripleTrail function or property function in the `WHERE` of an update answers `400` with the nearest name too (#723), as in queries since 0.4.0: such a name made the update write nothing. See [the function matrix](docs/function-matrix.md#d-not-in-the-plan-added-since).

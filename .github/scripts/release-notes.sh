@@ -3,7 +3,7 @@
 # that version, then the commits since the previous tag grouped by their Conventional
 # Commits type. With --check, only checks that the release is consistent:
 #   - the workspace version in Cargo.toml is $1;
-#   - CHANGELOG.md has a "## $1" (or "## [$1]") section;
+#   - CHANGELOG.md has a "## $1" (or "## [$1]") section, and changelog.d/ no entries left;
 #   - the newest entry of crates/tripletrail-server/ui/whats-new.json is for $1;
 #   - python/Cargo.toml and clients/js/package.json have version $1 (PyPI and npm).
 # A development version such as 0.4.0-dev (main between releases) has no CHANGELOG section and
@@ -42,7 +42,13 @@ if $check; then
   dev=false
   case $version in *-dev) dev=true ;; esac
   if ! $dev && [ -z "$(section | tr -d '[:space:]')" ]; then
-    echo "CHANGELOG.md has no section \"## $version\" (rename \"## [Unreleased]\")" >&2
+    echo "CHANGELOG.md has no section \"## $version\" (run .github/scripts/changelog.py release $version)" >&2
+    status=1
+  fi
+  # A release gathers the entries of changelog.d/ into its section first (#967).
+  left=$(find changelog.d -maxdepth 1 -name '*.md' ! -name README.md 2>/dev/null | wc -l)
+  if ! $dev && [ "$left" -gt 0 ]; then
+    echo "changelog.d/ still has $left entries: run .github/scripts/changelog.py release $version" >&2
     status=1
   fi
   news=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["version"])' \

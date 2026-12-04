@@ -2292,7 +2292,8 @@ pub(crate) fn try_each_row(
 ) -> Result<(), HttpError> {
     // As [`run`] (#878).
     view.check()?;
-    read_each_row(entry, query, timeout, view, each).map_err(|e| view.stopped_or(e))
+    view.query_step(query, || read_each_row(entry, query, timeout, view, each))
+        .map_err(|e| view.stopped_or(e))
 }
 
 fn read_each_row(
@@ -2327,16 +2328,19 @@ pub(crate) fn rows_of(
     query: &str,
     view: &View,
 ) -> Result<Vec<Vec<Option<Term>>>, HttpError> {
-    let QueryResults::Solutions(rows) = query_in(engine, query, view)? else {
-        return Err(HttpError(500, "Expected solutions".to_owned()));
-    };
-    let variables: Vec<_> = rows.variables().to_vec();
-    let mut out = Vec::new();
-    for row in rows {
-        let row = row.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
-        out.push(variables.iter().map(|v| row.get(v).cloned()).collect());
-    }
-    Ok(out)
+    // A step of the request, for the slow query log (#885).
+    view.query_step(query, || {
+        let QueryResults::Solutions(rows) = query_in(engine, query, view)? else {
+            return Err(HttpError(500, "Expected solutions".to_owned()));
+        };
+        let variables: Vec<_> = rows.variables().to_vec();
+        let mut out = Vec::new();
+        for row in rows {
+            let row = row.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
+            out.push(variables.iter().map(|v| row.get(v).cloned()).collect());
+        }
+        Ok(out)
+    })
 }
 
 /// The most IRI values of a property whose labels a filter looks through (#368).
@@ -3136,7 +3140,7 @@ fn feature(
     let query = format!("ASK {{ {} }}", collection.members(&iri.to_string()));
     let (engine, _deadline) = crate::with_deadline(&view.engine(&entry.engine), timeout);
     if !matches!(
-        query_in(&engine, &query, view)?,
+        view.query_step(&query, || query_in(&engine, &query, view))?,
         QueryResults::Boolean(true)
     ) {
         return Err(HttpError(

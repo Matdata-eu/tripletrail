@@ -472,7 +472,11 @@ tripletrail_budget_trips_total{dataset="rail_v1",budget="partial"} 0
   latency, timeouts, limits and memory per dataset, commits, checkpoints and the
   write-ahead log, and replica lag.
 - `--log-requests` writes a JSON line per request, and `--slow-query-ms 2000` logs the full
-  text of slow queries.
+  text of slow queries. Slow map, OGC API, REST, GraphQL and search requests get a
+  `slow_request` line with their path and parameters and where their time went: each query
+  they ran inside (its time and hash; its text with `--slow-query-texts`) and steps such as
+  counting facets or drawing a tile. A slow facets request whose time is all in one query
+  points to that query; see [the slow query log](../server.md#operations).
 - `--otlp-endpoint http://collector:4318` (or `OTEL_EXPORTER_OTLP_ENDPOINT`) sends an
   OpenTelemetry trace of every request to an OTLP collector (Jaeger, Grafana Tempo, the
   OpenTelemetry Collector): a span per request, with its steps (`sparql.prepare`,

@@ -123,7 +123,9 @@ approach; to work on an open issue, say so in a comment on it.
   test leaves a `tripletrail-*` folder behind.
 - Keep the documentation true. A change users see (a command, option, endpoint, default, answer
   or page of the web UI) updates the [user guide](docs/guide/README.md) where it shows that
-  part, or adds to it, and the reference page in `docs/` that describes it. The guide's examples
+  part, or adds to it, and the reference page in `docs/` that describes it, and adds its
+  CHANGELOG entry as a file of its own in [`changelog.d/`](changelog.d/README.md) (not in
+  `CHANGELOG.md`, so that pull requests don't conflict on it). The guide's examples
   run in CI (`cargo test -p tripletrail-server --test guide`), so a change that alters an answer
   the guide shows fails until the guide follows; see the guide's README for how its blocks are
   tested.
@@ -143,8 +145,13 @@ approach; to work on an open issue, say so in a comment on it.
 
 1. Set the version in `[workspace.package]` of `Cargo.toml` (and run `cargo check` so
    `Cargo.lock` follows).
-2. Rename `## [Unreleased]` in `CHANGELOG.md` to `## 1.2.3` and start a new, empty
-   `## [Unreleased]` above it.
+2. Gather the entries of `changelog.d/` into `CHANGELOG.md`:
+   `.github/scripts/changelog.py release 1.2.3` writes them as `## 1.2.3 - <today>` below
+   `## [Unreleased]`, one `###` section each (Upgrading, Added, Changed, …), and deletes the
+   files. Then edit the section for users: a short summary under the heading, and what to do
+   when upgrading under `### Upgrading from 1.2.2`. A patch release cut from a `release/1.2.x`
+   branch, where fixes edit `CHANGELOG.md` directly, renames that branch's `## [Unreleased]`
+   to `## 1.2.3` instead and starts a new, empty one above it.
 3. Add the release's entry at the top of `crates/tripletrail-server/ui/whats-new.json` (the web
    UI's "What's new"; a test checks that its newest entry is the crate version), and set the
    same version in `python/Cargo.toml` (then `cargo update --manifest-path python/Cargo.toml -w`)

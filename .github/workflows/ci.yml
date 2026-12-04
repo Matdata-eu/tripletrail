@@ -72,9 +72,13 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Tests of the scope script
+      - name: Tests of the scope and CHANGELOG scripts
         if: github.event_name == 'pull_request'
         run: python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
+      # The CHANGELOG entries in changelog.d/ (#967) are well formed, as the release gathers them.
+      - name: CHANGELOG fragments
+        if: github.event_name == 'pull_request'
+        run: python3 -I .github/scripts/changelog.py check
       - id: diff
         run: |
           if [ "${{ github.event_name }}" = pull_request ]; then
@@ -389,6 +393,51 @@ jobs:
             cargo test -p tripletrail-server --test chaos -- --test-threads 1 --nocapture
             echo "::endgroup::"
           done
+      - name: No temporary folders left behind
+        if: always()
+        run: .github/scripts/check-temp-leftovers.sh
+
+  # Automatic failover with the lease in a Kubernetes Lease (#780): the lease's own test and the
+  # failover tests against the API server of a kind cluster, through `kubectl proxy`. A job of
+  # its own, as it starts a cluster.
+  failover-kubernetes:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Temporary folder of the job
+        run: |
+          mkdir -p "$RUNNER_TEMP/tmp"
+          echo "TMPDIR=$RUNNER_TEMP/tmp" >> "$GITHUB_ENV"
+      # `test-main`'s cache (the same key), restored only: that job saves it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          workspaces: |
+            . -> target
+            python -> target
+          save-if: false
+      - name: Build
+        run: cargo test -p tripletrail-server --test failover --no-run
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: tripletrail-failover
+      - name: Failover against Kubernetes
+        env:
+          TRIPLETRAIL_TEST_KUBERNETES: http://127.0.0.1:8001/default
+        run: |
+          kubectl proxy --port 8001 > "$RUNNER_TEMP/proxy.log" 2>&1 &
+          for i in $(seq 1 50); do curl -sf http://127.0.0.1:8001/version && break; sleep 0.2; done
+          cargo test -p tripletrail-server --lib failover::kubernetes
+          cargo test -p tripletrail-server --test failover
+          kubectl get leases
       - name: No temporary folders left behind
         if: always()
         run: .github/scripts/check-temp-leftovers.sh

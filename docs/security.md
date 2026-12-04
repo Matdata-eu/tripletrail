@@ -164,8 +164,9 @@ TripleTrail cannot do these for you:
     [encryption at rest](guide/13-production.md#encryption-at-rest). TripleTrail does not
     encrypt its files itself.
 - **Logs:**
-  - The slow query log (`--slow-query-ms`) and `--audit-reads` record query text. Treat
-    them as data.
+  - The slow query log (`--slow-query-ms`) and `--audit-reads` record query text, and the
+    slow query log the parameters of slow map, OGC, REST and GraphQL requests (with
+    `--slow-query-texts`, the queries they ran too). Treat them as data.
   - The request log and traces record only a hash of it.
 - **Updates:** take new releases. Before 1.0, only the latest release gets security fixes
   ([SECURITY.md](../SECURITY.md)).
