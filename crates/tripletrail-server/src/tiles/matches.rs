@@ -21,6 +21,8 @@ use tripletrail::oxigraph::model::Term;
 const MATCHES_BYTES: usize = 256 << 20;
 /// Searches kept at most.
 const KEPT: usize = 64;
+/// How often a request that waits for another one's search sees whether it was stopped.
+const WAIT_STEP: Duration = Duration::from_millis(100);
 /// A key's bytes besides its search, roughly.
 const KEY_BYTES: usize = 64;
 
@@ -169,30 +171,32 @@ pub(crate) fn shared(
     };
     let finding = match finding {
         Ok(mine) => mine,
-        // Another request finds them: its outcome, within this one's time.
+        // Another request finds them: its matches, within this one's time. When it failed
+        // (its client went away, its time ran out, #878), this one finds its own: its error
+        // is not this request's.
         Err(theirs) => {
             let deadline = timeout.map(|t| Instant::now() + t);
             let mut done = lock(&theirs.done);
             loop {
-                if let Some(outcome) = done.as_ref() {
-                    return match outcome {
-                        Ok(found) => Ok(found.clone()),
-                        Err(e) => Err(HttpError(e.0, e.1.clone())),
-                    };
+                match done.as_ref() {
+                    Some(Ok(found)) => return Ok(found.clone()),
+                    Some(Err(_)) => return Ok(None),
+                    None => {}
                 }
-                done = match deadline {
-                    None => theirs.ready.wait(done).unwrap_or_else(|e| e.into_inner()),
-                    Some(d) => match d.checked_duration_since(Instant::now()) {
-                        Some(left) if !left.is_zero() => {
-                            theirs
-                                .ready
-                                .wait_timeout(done, left)
-                                .unwrap_or_else(|e| e.into_inner())
-                                .0
-                        }
+                // This request's own stop, every so often.
+                view.check()?;
+                let mut wait = WAIT_STEP;
+                if let Some(d) = deadline {
+                    match d.checked_duration_since(Instant::now()) {
+                        Some(left) if !left.is_zero() => wait = wait.min(left),
                         _ => return Err(HttpError(503, TIMED_OUT.to_owned())),
-                    },
-                };
+                    }
+                }
+                done = theirs
+                    .ready
+                    .wait_timeout(done, wait)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
             }
         }
     };
@@ -396,5 +400,41 @@ mod tests {
         assert_eq!(queries(&entry), ran + 1, "one search");
         assert!(found.iter().all(|f| Arc::ptr_eq(f, &found[0])));
         assert_eq!(found[0].len(), 5000);
+    }
+
+    /// A request that waits for another one's search, which failed (its client went away or
+    /// its time ran out, #878), is not answered that error: the caller finds its own.
+    #[test]
+    fn a_failed_search_is_not_the_waiting_request_s_error() {
+        let entry = entry(10);
+        let view = View::default();
+        let key = (None, (1, None), SEARCH.to_owned());
+        let failed = Arc::new(super::Finding::default());
+        *super::lock(&failed.done) = Some(Err(crate::HttpError(503, "stopped".to_owned())));
+        super::lock(&entry.map.matches.inner)
+            .finding
+            .insert(key.clone(), Arc::clone(&failed));
+        assert!(
+            shared(&entry, &view, (1, None), SEARCH, None)
+                .unwrap()
+                .is_none()
+        );
+        // Once it is no longer found, the next request finds and keeps it.
+        super::lock(&entry.map.matches.inner).finding.remove(&key);
+        let found = shared(&entry, &view, (1, None), SEARCH, None).unwrap();
+        assert_eq!(found.map(|f| f.len()), Some(10));
+        // A waiting request out of time answers its own timeout.
+        let waiting = Arc::new(super::Finding::default());
+        super::lock(&entry.map.matches.inner)
+            .finding
+            .insert((None, (2, None), SEARCH.to_owned()), waiting);
+        let stopped = shared(
+            &entry,
+            &view,
+            (2, None),
+            SEARCH,
+            Some(std::time::Duration::ZERO),
+        );
+        assert_eq!(stopped.unwrap_err().0, 503);
     }
 }

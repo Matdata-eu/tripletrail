@@ -34,8 +34,8 @@ impl MapState {
 
     /// Drops the dataset's map caches until they hold at most `target` bytes, under its memory
     /// quota and before the engine's indexes (#583), cheapest to make again first: the kept
-    /// tiles and facet counts, the kept text search matches, the kept feature lists and items orders, the facet indexes of limited views, then
-    /// the default view's. Answers what went, by its name in the log. The OGC API's
+    /// tiles and facet counts, the kept text search matches (#935), the kept feature lists and
+    /// items orders, the facet indexes of limited views, then the default view's. Answers what went, by its name in the log. The OGC API's
     /// collections stay: every request reads them.
     pub(crate) fn shrink(&self, target: usize) -> Vec<&'static str> {
         let steps: [(&'static str, &dyn Fn()); 6] = [

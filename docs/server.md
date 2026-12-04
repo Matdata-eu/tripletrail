@@ -2846,8 +2846,8 @@ version.
     or numeric range FILTER builds an index that stays. The next write that finds the
     dataset over its memory quota first drops the map's caches of it (#583), which the map
     makes again on request, in this order until it is under: the kept tiles, facet counts
-    and labels, the kept text searches of the map (#935), the kept feature lists, the facet indexes of callers who see some graphs or
-    rows, then the facet index of the full view. The facet indexes never hold more than a
+    and labels, the kept text searches of the map (#935), the kept feature lists, the facet
+    indexes of callers who see some graphs or rows, then the facet index of the full view. The facet indexes never hold more than a
     quarter of `maxMemory` (#796): a collection whose index would pass it is counted and drawn
     with queries. Only then go the indexes and caches
     queries built (#18), largest first: the full-text, spatial, vector and range indexes
