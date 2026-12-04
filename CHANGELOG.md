@@ -210,6 +210,15 @@ versions may change the store format and the API; the release notes say how to u
 
 - The server compacts the dictionary of a read-write dataset on disk by itself (#760, part 2): at an idle moment it counts the terms no quad uses any more, and once a quarter of them are dead and they take 64 MB or more, it compacts the dataset online as `POST /$/compact/{ds}` does, one dataset at a time, and not when the disk lacks room. `--auto-compact false` turns it off; `--auto-compact-share`, `--auto-compact-bytes` and `--auto-compact-window` (for example `01:00-05:00`, in local time) change when it runs. `/$/stats/{name}` shows the last count (`deadTerms`) and the compactions, and `/$/metrics` has `tripletrail_compactions_total` and the rest. See [the server](docs/server.md#operations).
 
+- Automatic failover on Kubernetes (#780): `--failover kubernetes` keeps each dataset's lease in
+  a `coordination.k8s.io/v1` `Lease` (`NAME-DATASET` in the pod's namespace, the epoch in its
+  `leaseTransitions`, every change a compare-and-swap on its `resourceVersion`), and the leader
+  labels its pod `tripletrail.eu/leader-DATASET`. The Helm chart's `failover.enabled` runs three
+  members in a StatefulSet, with a Service per dataset that reaches its leader and the RBAC for
+  the `Lease`. Under `--failover`, `--follow` may list the member's own URL, which it skips, so
+  every member can be given the same list. See [the lease in
+  Kubernetes](docs/server.md#the-lease-in-kubernetes).
+
 ### Changed
 
 - `serve --load`, `validate --data` and the other commands that load files on the way to their own work write the `load step` lines of #730 only for a file that took 10 seconds or more (#898): the README's three stations loaded with nine lines of `0.0 s, peak RSS 0.0 GB`. `tripletrail load` writes them for every file, as before. The warm-up's log says `map ready: 1 collection and its facets` for one collection. See [loading data](docs/guide/03-data.md).

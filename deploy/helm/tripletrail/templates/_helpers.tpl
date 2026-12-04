@@ -76,3 +76,66 @@ instead of a pod in CrashLoopBackOff.
 {{- fail "anyone who reaches TripleTrail could change data or manage datasets. Choose one: authConfig.enabled=true to identify callers, both adminToken and updateToken, or open=true to serve it open for changes" -}}
 {{- end -}}
 {{- end -}}
+
+{{/* The cluster's name for --failover (#780): the Leases are named NAME-DATASET. */}}
+{{- define "tripletrail.failoverName" -}}
+{{- .Values.failover.name | default (include "tripletrail.fullname" .) }}
+{{- end }}
+
+{{/* The headless Service that gives each member of a failover cluster its address. */}}
+{{- define "tripletrail.membersService" -}}
+{{- printf "%s-members" (include "tripletrail.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/* The Service that reaches the leader of the dataset given as `name`. */}}
+{{- define "tripletrail.leaderService" -}}
+{{- $root := index . 0 }}{{- $dataset := index . 1 }}
+{{- printf "%s-leader-%s" (include "tripletrail.fullname" $root) $dataset | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{/*
+--follow for every member of a failover cluster: each dataset with every member's URL of it,
+its own included (a member skips its own), as NAME=URL0,URL1,...,NAME2=URL0,...
+*/}}
+{{- define "tripletrail.failoverFollow" -}}
+{{- $root := . }}
+{{- $members := include "tripletrail.membersService" . }}
+{{- $list := list }}
+{{- range $dataset := .Values.datasets }}
+{{- range $i, $_ := until (int $root.Values.failover.members) }}
+{{- $url := printf "http://%s-%d.%s.%s.svc:%v/%s" (include "tripletrail.fullname" $root) $i $members $root.Release.Namespace $root.Values.service.port $dataset }}
+{{- if eq $i 0 }}
+{{- $list = append $list (printf "%s=%s" $dataset $url) }}
+{{- else }}
+{{- $list = append $list $url }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- join "," $list }}
+{{- end }}
+
+{{/* What a failover cluster needs from the values (#780). */}}
+{{- define "tripletrail.checkFailover" -}}
+{{- if .Values.failover.enabled -}}
+{{- if not (or .Values.adminToken.value .Values.adminToken.existingSecret) -}}
+{{- fail "failover.enabled needs adminToken: the members read each other's datasets with it" -}}
+{{- end -}}
+{{- if not .Values.datasets -}}
+{{- fail "failover.enabled needs datasets: the datasets the members keep" -}}
+{{- end -}}
+{{- if or .Values.attach .Values.aliases .Values.readOnly -}}
+{{- fail "failover.enabled keeps only `datasets`: attach, aliases and readOnly are not for a failover cluster" -}}
+{{- end -}}
+{{- if lt (int .Values.failover.members) 2 -}}
+{{- fail "failover.members: at least 2 (3 by default)" -}}
+{{- end -}}
+{{- if or (lt (int .Values.failover.syncReplicas) 1) (ge (int .Values.failover.syncReplicas) (int .Values.failover.members)) -}}
+{{- fail "failover.syncReplicas: at least 1, and fewer than failover.members" -}}
+{{- end -}}
+{{- range .Values.datasets -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .) -}}
+{{- fail (printf "failover.enabled: the dataset %q needs a name of lower-case letters, digits and '-' (Kubernetes names its Lease and Service after it)" .) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
