@@ -66,6 +66,10 @@ versions may change the store format and the API; the release notes say how to u
   the write instead of with a query per layer (not kept, no `ETag`), and tiles drawn once the
   index is up to date are kept, filtered ones too, also before the collections are made
   again. The write shows in the tiles a few seconds late.
+- After a start, the map's first screens leave the query path early (#870): the warm-up makes
+  the facet indexes of the collections drawn up to zoom 5 before it counts any facet, lowest
+  `tts:minZoom` first, logs when they are made, and makes the others after the counts in the
+  same order rather than by name.
 
 ### Added
 
