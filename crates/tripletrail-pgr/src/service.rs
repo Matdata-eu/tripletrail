@@ -1947,6 +1947,35 @@ enum Column {
     Corridor,
 }
 
+/// The names of the result columns ([`Column::parse`]), for suggestions.
+const COLUMNS: [&str; 25] = [
+    "seq",
+    "path_seq",
+    "start_vid",
+    "from_v",
+    "end_vid",
+    "node",
+    "edge",
+    "cost",
+    "agg_cost",
+    "pred",
+    "path_id",
+    "route_agg_cost",
+    "component",
+    "size",
+    "component_size",
+    "geom",
+    "route_geom",
+    "routeGeometry",
+    "route_geometry",
+    "route_list",
+    "routeAsList",
+    "route_as_list",
+    "time",
+    "coarse_edge",
+    "corridor",
+];
+
 impl Column {
     fn parse(name: &str, function: PgrFunction) -> Result<Self, PgrError> {
         let c = match name {
@@ -1970,9 +1999,16 @@ impl Column {
             "coarse_edge" => Self::CoarseEdge,
             "corridor" => Self::Corridor,
             _ => {
-                return Err(PgrError::Request(format!(
-                    "unknown result column pgr:{name}"
-                )));
+                // The nearest column, or a parameter given a variable by mistake (#467).
+                let near = tripletrail_store::names::nearest(name, COLUMNS).or_else(|| {
+                    tripletrail_store::names::nearest(name, crate::request::PARAMETERS)
+                });
+                return Err(PgrError::Request(match near {
+                    Some(near) => {
+                        format!("unknown result column pgr:{name}; did you mean pgr:{near}?")
+                    }
+                    None => format!("unknown result column pgr:{name}"),
+                }));
             }
         };
         let components = matches!(

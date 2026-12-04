@@ -26,6 +26,7 @@ mod geoms;
 mod id;
 mod index;
 mod labels;
+pub mod names;
 pub mod par;
 mod persist;
 mod ranks;
