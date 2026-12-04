@@ -9,12 +9,17 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- An online compaction (`POST /$/compact/{ds}`, and the automatic one) sorts its quads within
+  a quarter of the dataset's `maxMemory`, of `--memory-limit`, or of the machine's memory
+  without either, and on disk past it (#888). It sorted every quad in memory when no
+  `--memory-limit` was set, the default: 2.5 GB more heap for RINF's eight countries. Under
+  `--memory-limit 2G` it now takes 334 MB more, in 16.5 s. See
+  [online compaction](docs/store.md).
 - The REST API refuses a page with more than 200,000 values early (#884): it counts the
   values of the first 100 records, then 1,000 at a time, and answers `413` once the count
   passes the cap or the first records show the page would hold more than 1.5 times it, with a
   `limit` that fits. `running-track?limit=10000` on RINF's eight countries is refused in 0.9 s
   instead of 54 s. See [the REST API](docs/server.md).
-
 - The map's "select by location" (`area=layer:{id}`) is joined in the server (#877): both
   layers' geometries are read, each way of their shapes on its own, the other layer's boxes
   (widened by `dist`) go into a grid, and the exact test runs on the pairs whose boxes meet.
@@ -25,7 +30,6 @@ versions may change the store format and the API; the release notes say how to u
   request's timeout with `503`, and a side holds at most 256 MB of terms (or half of the
   request's query memory); past that the SPARQL join runs. See [vector
   tiles](docs/server.md#vector-tiles).
-
 - A map coloured by a facet (`color=`) and `bins=`, without a filter, are counted in the collection's facet index once the map is warmed (#880). Only the facets they give classes to are counted again, and the rest comes from the counts kept for the data, so no query runs. Their queries over a large collection ran out of query memory and answered `503`. On RINF's eight countries (289,389 running tracks, 4 cores): `running-track?color=maximumPermittedSpeed` answers in 10 ms (p95 37 ms) instead of `503` after 6.6 s; `?bins=6` in 94 ms (p95 115 ms) instead of `503` after 7.2 s; `section-of-line?color=lengthOfSectionOfLine` in 4 ms instead of 10.6 s; `operational-point?color=opType` in 1 ms instead of 268 ms. Answers are unchanged. With a filter, the features it keeps are found with their query, as before. See [vector tiles](docs/server.md#vector-tiles).
 - Map tiles with `graph=` or `bbox=` (alone, together, or beside `q` and facet filters) are
   drawn from the warmed facet index with no query (#868): the index also holds the named graphs

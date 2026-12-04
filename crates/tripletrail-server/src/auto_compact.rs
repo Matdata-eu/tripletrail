@@ -183,12 +183,27 @@ impl Drop for Turn {
     }
 }
 
-/// Runs an online compaction of `entry` and notes it in its state: what it did.
-pub(crate) fn run(entry: &Entry) -> Result<tripletrail::store::OnlineOutcome, tripletrail::Error> {
+/// The memory an online compaction of a dataset with the memory quota `max_memory` may sort
+/// its quads in (#888): a quarter of the quota or of `--memory-limit`, the lower, or without
+/// either a quarter of the machine's memory (or its cgroup limit), as the facet indexes; past
+/// it the quads are sorted on disk.
+pub(crate) fn sort_memory(max_memory: Option<u64>) -> Option<usize> {
+    crate::facet_index::budget(max_memory)
+}
+
+/// Runs an online compaction of `entry`, its sort within `sort_memory` ([`sort_memory`]),
+/// and notes it in its state: what it did.
+pub(crate) fn run(
+    entry: &Entry,
+    sort_memory: Option<usize>,
+) -> Result<tripletrail::store::OnlineOutcome, tripletrail::Error> {
     use tripletrail::store::OnlineOutcome;
     let started = Instant::now();
     let outcome = entry.engine.compact(
-        &tripletrail::store::OnlineCompaction::default(),
+        &tripletrail::store::OnlineCompaction {
+            sort_memory,
+            ..Default::default()
+        },
         &mut |line| eprintln!("compact {}: {line}", entry.name),
     )?;
     let s = &entry.compaction;
@@ -376,7 +391,8 @@ fn look_at(state: &State, entry: &Entry) {
         tripletrail::store::bytes_text(count.bytes()),
     );
     let task = state.tasks.start("Compact", &entry.name);
-    let done = run(entry);
+    let quota = crate::limits::Limits::of(state, &entry.name).max_memory;
+    let done = run(entry, sort_memory(quota));
     let line = match &done {
         Ok(outcome) => crate::admin::compact_message(&entry.name, outcome.clone()),
         Err(e) => format!("compaction of dataset {} failed: {e}", entry.name),
