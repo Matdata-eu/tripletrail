@@ -513,7 +513,7 @@ impl TextIndex {
     /// (#934): a word that matches more texts than that holds fails the search with
     /// [`Error::Request`] naming it. Required words are looked up rarest first, and the others
     /// only among the texts those match; a prefix shorter than [`MIN_PREFIX`] is never expanded
-    /// over the index (see [`TextIndex::matches`]).
+    /// over the index when many texts hold its words (see [`TextIndex::matches`]).
     pub fn search_query(
         &self,
         query: &TextQuery,
@@ -551,9 +551,9 @@ impl TextIndex {
     ///   only scores (or, required, filters) the documents it found: the matches are never
     ///   more than the rarest required word's.
     /// - Without, each clause that may match is looked up, except a prefix shorter than
-    ///   [`MIN_PREFIX`] next to longer words, which only scores the documents they match
+    ///   [`MIN_PREFIX`] that many texts hold ([`TextIndex::narrowed`]) next to longer words, which only scores the documents they match
     ///   (`272000 1*` finds the texts with `272000` and ranks first those with a word starting
-    ///   with `1`). A query of short prefixes alone matches them as whole words.
+    ///   with `1`). A query of such prefixes alone matches them as whole words.
     /// - Excluded clauses take documents out of those found.
     fn matches(
         &self,
@@ -565,9 +565,8 @@ impl TextIndex {
         let mut must: Vec<&Clause> = clauses(Occur::Must).collect();
         let should: Vec<&Clause> = clauses(Occur::Should).collect();
         let mut scores = HashMap::new();
-        if !must.is_empty() {
-            must.sort_by_cached_key(|c| (c.is_short(), self.clause_size(c)));
-            let (first, rest) = must.split_first().expect("a required clause");
+        must.sort_by_cached_key(|c| (self.narrowed(c), self.clause_size(c)));
+        if let Some((first, rest)) = must.split_first() {
             self.add_clause(first, text, budget, &mut scores)?;
             for c in rest {
                 let found = self.filter(c, text, &scores);
@@ -581,12 +580,14 @@ impl TextIndex {
             }
             for c in should {
                 for (d, s) in self.filter(c, text, &scores) {
-                    *scores.get_mut(&d).expect("a match") += s;
+                    if let Some(score) = scores.get_mut(&d) {
+                        *score += s;
+                    }
                 }
             }
         } else {
             let (short, long): (Vec<&Clause>, Vec<&Clause>) =
-                should.into_iter().partition(|c| c.is_short());
+                should.into_iter().partition(|c| self.narrowed(c));
             if long.is_empty() {
                 for c in short {
                     self.add_clause(c, text, budget, &mut scores)?;
@@ -597,7 +598,9 @@ impl TextIndex {
                 }
                 for c in short {
                     for (d, s) in self.filter(c, text, &scores) {
-                        *scores.get_mut(&d).expect("a match") += s;
+                        if let Some(score) = scores.get_mut(&d) {
+                            *score += s;
+                        }
                     }
                 }
             }
@@ -617,7 +620,7 @@ impl TextIndex {
         &'a self,
         word: &'a str,
         prefix: bool,
-    ) -> Box<dyn Iterator<Item = (&'a str, &'a Vec<(u32, u32)>)> + 'a> {
+    ) -> Box<dyn Iterator<Item = Posting<'a>> + 'a> {
         if prefix {
             Box::new(
                 self.postings
@@ -626,8 +629,33 @@ impl TextIndex {
                     .map(|(w, l)| (&**w, l)),
             )
         } else {
-            Box::new(self.postings.get_key_value(word).map(|(w, l)| (&**w, l)).into_iter())
+            Box::new(
+                self.postings
+                    .get_key_value(word)
+                    .map(|(w, l)| (&**w, l))
+                    .into_iter(),
+            )
         }
+    }
+
+    /// Whether `clause` is a short prefix ([`MIN_PREFIX`]) whose words are held by more than
+    /// [`SHORT_PREFIX_MATCHES`] texts: it is then never expanded over the index (#934). Counting
+    /// stops past that many, so that asking costs little whatever the prefix.
+    fn narrowed(&self, clause: &Clause) -> bool {
+        let [word] = clause.words.as_slice() else {
+            return false;
+        };
+        if !clause.is_short() {
+            return false;
+        }
+        let mut held = 0;
+        for (_, list) in self.lists(word, true) {
+            held += list.len();
+            if held > SHORT_PREFIX_MATCHES {
+                return true;
+            }
+        }
+        false
     }
 
     /// The documents a clause would take if looked up in the index, at most: its word's (or
@@ -636,7 +664,7 @@ impl TextIndex {
     fn clause_size(&self, clause: &Clause) -> usize {
         match clause.words.as_slice() {
             [word] => self
-                .lists(word, clause.prefix && !clause.is_short())
+                .lists(word, clause.prefix && !self.narrowed(clause))
                 .map(|(_, l)| l.len())
                 .sum(),
             words => words
@@ -658,7 +686,7 @@ impl TextIndex {
         scores: &mut HashMap<u32, f64>,
     ) -> Result<(), Error> {
         if let [word] = clause.words.as_slice() {
-            let prefix = clause.prefix && !clause.is_short();
+            let prefix = clause.prefix && !self.narrowed(clause);
             budget.charge(self.clause_size(clause), word, prefix)?;
             for (_, list) in self.lists(word, prefix) {
                 let df = list.len();
@@ -784,7 +812,12 @@ impl TextIndex {
     }
 
     /// Whether the words of a phrase follow each other in document `doc`'s literal.
-    fn phrase_in(&self, clause: &Clause, doc: u32, text: &dyn Fn(TermId) -> Option<String>) -> bool {
+    fn phrase_in(
+        &self,
+        clause: &Clause,
+        doc: u32,
+        text: &dyn Fn(TermId) -> Option<String>,
+    ) -> bool {
         text(self.docs[doc as usize].literal).is_some_and(|t| {
             let found: Vec<String> = match &clause.stem {
                 Some(stem) => words(&t).map(|w| stem.key(&w)).collect(),
@@ -813,15 +846,22 @@ impl TextIndex {
     }
 }
 
-/// A prefix (`ab*`) shorter than this many characters, digits included, is never expanded
-/// over the index (#934): alone it matches as a whole word, and next to other words it only
-/// ranks the texts they match. `1*` would otherwise match every text with a word starting
-/// with `1`, a large share of an index of codes and numbers.
+/// A prefix (`ab*`) shorter than this many characters, digits included, whose words more
+/// than [`SHORT_PREFIX_MATCHES`] texts hold is never expanded over the index (#934): alone it
+/// matches as a whole word, and next to other words it only ranks the texts they match. `1*`
+/// would otherwise match every text with a word starting with `1`, a large share of an index
+/// of codes and numbers.
 pub const MIN_PREFIX: usize = 3;
+
+/// Texts a short prefix's words may hold and still be matched as a prefix (#934).
+pub const SHORT_PREFIX_MATCHES: usize = 10_000;
 
 /// Bytes one text matched by a search takes while it is ranked, about: its score in a map
 /// and its place in the list of hits (#934).
 pub const MATCH_BYTES: usize = 64;
+
+/// A word of the index and its postings.
+type Posting<'a> = (&'a str, &'a Vec<(u32, u32)>);
 
 /// The query memory a search's matches may take, and what they took so far.
 struct Budget {
@@ -837,7 +877,9 @@ impl Budget {
     /// Counts `matches` more texts, found for `word` (the words it starts, with `prefix`),
     /// or fails the search, naming the word, before they are made.
     fn charge(&mut self, matches: usize, word: &str, prefix: bool) -> Result<(), Error> {
-        self.used = self.used.saturating_add(matches.saturating_mul(MATCH_BYTES));
+        self.used = self
+            .used
+            .saturating_add(matches.saturating_mul(MATCH_BYTES));
         match self.limit {
             Some(limit) if self.used > limit => {
                 let what = if prefix {
@@ -880,8 +922,7 @@ pub struct Clause {
 impl Clause {
     /// A single word with a prefix shorter than [`MIN_PREFIX`] (#934).
     fn is_short(&self) -> bool {
-        self.prefix
-            && matches!(self.words.as_slice(), [w] if w.chars().count() < MIN_PREFIX)
+        self.prefix && matches!(self.words.as_slice(), [w] if w.chars().count() < MIN_PREFIX)
     }
 }
 

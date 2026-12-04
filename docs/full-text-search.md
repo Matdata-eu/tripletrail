@@ -39,6 +39,28 @@ Words are runs of letters and digits, lower-cased, with Latin accents taken off.
 matches every word that starts with `word`. A literal matches if it has any word of the
 query; more words and rarer words score higher, ranked with BM25.
 
+### Short prefixes and memory
+
+A search keeps the texts it matches in memory while it ranks them, about 64 bytes each, and
+counts them against the query memory (`--query-memory`, a dataset's `queryMemory` in the
+[limits file](server.md#operations), or a request's own) before it makes them (#934). A search whose
+words match more texts than that holds answers 400, naming the word:
+
+```text
+full-text search: the word "station" matches 412000 texts, more than the query memory (4 MiB) holds; search with more or longer words
+```
+
+So that a code such as `272000-1` costs little, words are matched in this order:
+
+- A prefix of one or two characters (`1*`, `12*`) whose words more than 10,000 texts hold is
+  never expanded over the index. Next to longer words it only ranks the texts they match
+  (`272000 1*` finds the texts with `272000`, those with a word starting with `1` first);
+  alone it matches as a whole word (`1*` finds the texts with the word `1`). Held by fewer
+  texts, it is a prefix like any other.
+- Required words (`+word`, `AND`, `bds:matchAllTerms`) are looked up rarest first; the other
+  words, required, optional or excluded, are only checked in the texts those match. A common
+  required word then costs no more than the rarest one.
+
 ## `tt:search`
 
 `?s tt:search ("query" ?score ?literal limit)`, with everything after the query optional:

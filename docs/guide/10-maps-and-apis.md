@@ -781,6 +781,10 @@ work on the facets and on the tiles alike, for an application that draws its own
   `tts:Facet-Text` facets in the dataset's own shape set or shape pack count as its text too, also at the end of a longer path such as
   `( era:referenceBorderPoint era:borderPointId )`, so a code like a uopid finds its feature
   without `--text-properties`. A new shape set changes what is searched without a restart.
+  A last word of one or two characters that starts the words of more than 10,000 texts, such
+  as the `1` of `272000-1`, matches as a whole word, so that a code search stays cheap; a
+  search whose words match more texts than the dataset's query memory holds answers 400,
+  naming the word (see [full-text search](../full-text-search.md#short-prefixes-and-memory)).
 
 The stations around Brussels, then those named Brussels, then Brussels-North alone:
 
