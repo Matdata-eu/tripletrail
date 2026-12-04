@@ -468,10 +468,11 @@ to inspect them or `INSERT` them into a graph.
 A compiled shape keeps the rule it came from: each property shape has `rdfs:seeAlso` the rule
 (a `compat:field` or `compat:selectBy` sub-rule's shapes name the rule of their record) and an
 `sh:message` written from the rule and the vehicle's values, the comparison that fails before
-the edge's value: `vehicle height 4.0 > edge maxheight` (the edge's value, 3.8, is the result's
+the edge's value: `vehicle height 4 > edge maxheight` (the edge's value, 3.8, is the result's
 `sh:value`), `vehicle energySupplySystem DC3kV not among edge
 contactLineSystem/energySupplySystem, or the edge has none`, `no edge trackLoadCapability
-record passes for vehicle 90`. Paths and values show their local names. In the
+record passes for vehicle 90`. Paths and values show their local names, numbers in their
+shortest form (`4`, whether the store keeps `4.0` or `4`). In the
 `tripletrail-shacl` crate, `compat::Compiled::source_of` maps a validation result (or, for a
 rule whose missing value passes, which is an `sh:or` of the vehicle's node shape, the first of
 its details) to the rule and the vehicle's values, and `Validator::report_foci` gives the
@@ -483,7 +484,8 @@ once for all of them. The routing filter itself stays the conform-only check.
 The filter says whether an edge conforms, not why. `rail:compatibilityReport` takes the
 filter's inputs (`pgr:vehicle` with `pgr:rules`, or `pgr:shapes` and `pgr:shape`, with
 `pgr:focus`, `pgr:data_graph` and `pgr:constraint`) and the same edge sub-select, checks every
-edge it gives, and returns one row per failing result, in the order of the edges:
+edge it gives, and returns one row per failing result, in the order of the edges (the
+`pgr:constraint` rows of edges without a focus node come last):
 
 | Column | Value |
 |---|---|
@@ -506,10 +508,12 @@ SELECT ?edge ?rule ?value ?vehicle_value ?message WHERE {
 }
 ```
 
-For the truck above this gives, among others, `ex:s2 ex:height 3.8 4.0 "vehicle height 4.0 > edge
+For the truck above this gives, among others, `ex:s2 ex:height 3.8 4 "vehicle height 4 > edge
 (maxheight|(passesUnder/maxheight))"`: the 3.8 m bridge. The edge sub-select may restrict the
 edges to a corridor, a line or a route computed before. A query that is only this `SERVICE`
-passes its `LIMIT` (and `OFFSET`) in, and the check stops once that many rows are found. The
+passes its `LIMIT` (and `OFFSET`) in, and the check stops once that many rows are found. A
+result gives one row per edge value and vehicle value, so it can give several rows, and the
+`LIMIT` counts rows, not edges. The
 vehicle can be a variable, bound by `VALUES` or a sub-select inside the `SERVICE` or by the
 pattern before it: each vehicle gets its own report, its rows binding the variable (the
 routing functions take a vehicle variable the same way, one route per vehicle). On a grid of

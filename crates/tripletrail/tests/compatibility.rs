@@ -140,8 +140,12 @@ fn report(e: &Engine, params: &str, edges: &str) -> Result<Vec<String>, String> 
            pgr:vehicle_value ?vv ; pgr:message ?message .
         {edges} }} }}"#
     );
+    // Numbers as the shortest decimal: a store may keep 4.0 as 4.
     let short = |s: &Option<String>| {
         s.as_deref().map_or("-".to_owned(), |s| {
+            if let Ok(n) = s.parse::<f64>() {
+                return n.to_string();
+            }
             s.replace("https://wiki.openstreetmap.org/wiki/Key:", "")
                 .replace("http://example.com/", "")
                 .replace(['<', '>'], "")
@@ -168,7 +172,7 @@ fn compatibility_report_lists_failing_edges() {
     assert_eq!(
         sorted(report(&e, &vehicle("heavy"), ROAD_EDGES).unwrap()),
         [
-            "s2 heightRule (maxheight|(passesUnder/maxheight)) 3.8 4.0 vehicle height 4.0 > edge \
+            "s2 heightRule (maxheight|(passesUnder/maxheight)) 3.8 4 vehicle height 4 > edge \
              (maxheight|(passesUnder/maxheight))",
             "s4 weightRule maxweight 12 30 vehicle weight 30 > edge maxweight",
         ]
@@ -186,12 +190,14 @@ fn compatibility_report_lists_failing_edges() {
     let edges = ROAD_EDGES.replace("BIND(?cost", "BIND(?cost AS ?c_len) BIND(?cost");
     let edges = edges.replace("?reverse_cost WHERE", "?reverse_cost ?c_len WHERE");
     assert_eq!(
-        report(
-            &e,
-            &format!("{} pgr:constraint \"?c_len < 4\" ;", vehicle("car")),
-            &edges
-        )
-        .unwrap(),
+        sorted(
+            report(
+                &e,
+                &format!("{} pgr:constraint \"?c_len < 4\" ;", vehicle("car")),
+                &edges
+            )
+            .unwrap()
+        ),
         [
             "s6 - - - - pgr:constraint ?c_len < 4 is false",
             "s7 - - - - pgr:constraint ?c_len < 4 is false"
