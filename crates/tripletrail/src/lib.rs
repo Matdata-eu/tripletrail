@@ -4264,12 +4264,7 @@ impl Engine {
         // Only now, with the index patched: the index holds the commit's quads if it held the
         // previous commit's.
         let _index = self.spatial.index.lock_unpoisoned();
-        let at = &self.spatial.indexed_at;
-        let next = match generation {
-            Some(g) if at.load(Ordering::SeqCst).checked_add(1) == Some(g) => g,
-            _ => u64::MAX,
-        };
-        at.store(next, Ordering::SeqCst);
+        next_indexed_at(&self.spatial.indexed_at, generation);
         drop(_index);
         // The hidden sets reads asked for lately, for the new generation (enterprise #110).
         self.rows_written();
@@ -4314,6 +4309,8 @@ impl Engine {
         {
             *index = None;
         }
+        // With the index, so a reader never sees the patched index at the old generation.
+        next_indexed_at(&self.spatial.indexed_at, generation);
     }
 
     /// The spatial index, built on first use after any change to the data.
@@ -4767,6 +4764,14 @@ impl Engine {
             return Some(Arc::clone(view));
         }
         let index = self.spatial_index().ok()?;
+        // Whether the index holds the snapshot's quads, read with it under its lock: a write
+        // patches a copy of the index (`Arc::make_mut`) and moves `indexed_at` under the same
+        // lock, so an index still in place and at the snapshot's generation is its data.
+        let same_data = {
+            let current = self.spatial.index.lock_unpoisoned();
+            current.as_ref().is_some_and(|i| Arc::ptr_eq(i, &index))
+                && self.spatial.indexed_at.load(Ordering::SeqCst) == generation
+        };
         let graphs: Vec<Option<GraphNameRef<'_>>> = match readable {
             None => vec![None],
             Some(r) => r
@@ -4786,22 +4791,24 @@ impl Engine {
         };
         // Under row rules alone (#925): only the geometries of quads the filter hides can
         // be lost, and the filter's are known; every other geometry in the index is the
-        // object of a quad the view shows. Looking each one up took 1.8 s for 712,000.
-        let lost: Option<std::collections::HashSet<tripletrail_store::TermId>> = readable
-            .is_none()
-            .then(|| filtered.hidden_geometries())
-            .flatten()
-            .map(|candidates| {
-                candidates
-                    .into_iter()
-                    .filter(|&id| {
-                        filtered
-                            .term(id)
-                            .ok()
-                            .is_none_or(|t| !matches!(t, Term::Literal(l) if shown(&l)))
-                    })
-                    .collect()
-            });
+        // object of a quad the view shows. Looking each one up took 1.8 s for 712,000. Only
+        // when the index holds the snapshot's data: one a write behind or ahead of it may hold
+        // geometries the snapshot does not, which each literal's check leaves out.
+        let lost: Option<std::collections::HashSet<tripletrail_store::TermId>> =
+            (readable.is_none() && same_data)
+                .then(|| filtered.hidden_geometries())
+                .flatten()
+                .map(|candidates| {
+                    candidates
+                        .into_iter()
+                        .filter(|&id| {
+                            filtered
+                                .term(id)
+                                .ok()
+                                .is_none_or(|t| !matches!(t, Term::Literal(l) if shown(&l)))
+                        })
+                        .collect()
+                });
         let view = match &lost {
             // Nothing lost: the index itself, shared.
             Some(lost) if lost.is_empty() => Arc::clone(&index),
@@ -5979,6 +5986,145 @@ fn fnv64(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+/// Moves `at` (`SpatialState::indexed_at`) to the commit `generation` an index was just
+/// brought up to: it holds that commit's quads if it held the previous commit's (or already
+/// holds this one's); otherwise, or with no generation, that is not known (`u64::MAX`). Under
+/// the index lock.
+fn next_indexed_at(at: &AtomicU64, generation: Option<u64>) {
+    let now = at.load(Ordering::SeqCst);
+    let next = match generation {
+        Some(g) if now == g || now.checked_add(1) == Some(g) => g,
+        _ => u64::MAX,
+    };
+    at.store(next, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod rows_index_tests {
+    use super::*;
+    use oxigraph::model::Literal;
+
+    fn wkt(subject: &str, point: &str) -> Quad {
+        Quad::new(
+            NamedNode::new_unchecked(subject),
+            NamedNode::new_unchecked("http://www.opengis.net/ont/geosparql#asWKT"),
+            Literal::new_typed_literal(
+                point,
+                NamedNode::new_unchecked("http://www.opengis.net/ont/geosparql#wktLiteral"),
+            ),
+            GraphName::DefaultGraph,
+        )
+    }
+
+    fn engine() -> Engine {
+        let engine = Engine::new_tripletrail();
+        for q in [
+            wkt("urn:hidden", "POINT(1 1)"),
+            wkt("urn:shown", "POINT(2 2)"),
+            wkt("urn:shown", "POINT(5 5)"),
+            wkt("urn:shared", "POINT(3 3)"),
+            wkt("urn:hidden", "POINT(3 3)"),
+        ] {
+            engine.insert(&q).unwrap();
+        }
+        engine
+    }
+
+    fn store(engine: &Engine) -> &tripletrail_store::Store {
+        let Dataset::TripleTrail(store) = &engine.store else {
+            unreachable!()
+        };
+        store
+    }
+
+    /// How many geometries a view of the index for `rows` on `snapshot` holds, and how many
+    /// the check of each literal against the snapshot keeps.
+    fn sizes(
+        engine: &Engine,
+        rows: &Arc<RowFilter>,
+        snapshot: &tripletrail_store::Snapshot,
+    ) -> (usize, usize, bool) {
+        let filtered = snapshot.clone().with_rows(Some(Arc::clone(rows)));
+        let index = engine.spatial_index().unwrap();
+        let view = engine.rows_index(None, rows, &filtered).unwrap();
+        let checked = index.retain(&|_, literal| {
+            filtered
+                .quads_for_pattern(None, None, Some(literal.as_ref().into()), None)
+                .next()
+                .is_some()
+        });
+        (
+            view.stats().geometries,
+            checked.stats().geometries,
+            Arc::ptr_eq(&view, &index),
+        )
+    }
+
+    fn hiding(engine: &Engine, subject: &str) -> Arc<RowFilter> {
+        Arc::new(
+            engine
+                .row_filter(&[NamedNode::new_unchecked(subject).into()], true, &[], &[])
+                .unwrap(),
+        )
+    }
+
+    /// The view of the index under row rules (#925) holds what the check of each literal
+    /// keeps: with the index of the snapshot's data, one write ahead of it and one behind.
+    #[test]
+    fn a_row_view_of_the_index_is_the_snapshot_s_however_far_the_index_is() {
+        let engine = engine();
+        let rows = hiding(&engine, "urn:hidden");
+        let before = store(&engine).snapshot();
+        // Same data: POINT(1 1) is lost, POINT(3 3) is shown through urn:shared.
+        let (view, checked, _) = sizes(&engine, &rows, &before);
+        assert_eq!((view, checked), (3, 3));
+        // The index a write ahead of the snapshot: the new point is not the snapshot's.
+        engine.insert(&wkt("urn:new", "POINT(7 7)")).unwrap();
+        let (view, checked, _) = sizes(&engine, &rows, &before);
+        assert_eq!((view, checked), (3, 3));
+        // The index a write behind the snapshot: a removal it has not been patched for.
+        store(&engine)
+            .remove(&wkt("urn:shown", "POINT(5 5)"))
+            .unwrap();
+        let after = store(&engine).snapshot();
+        let (view, checked, _) = sizes(&engine, &rows, &after);
+        assert_eq!((view, checked), (3, 3));
+    }
+
+    /// Nothing lost shares the index itself; a filter that hides a whole predicate checks
+    /// each literal.
+    #[test]
+    fn a_row_view_that_loses_nothing_is_the_index_and_a_hidden_predicate_checks_each() {
+        let engine = engine();
+        // A subject with no geometry of its own.
+        engine
+            .insert(&Quad::new(
+                NamedNode::new_unchecked("urn:plain"),
+                NamedNode::new_unchecked("urn:p"),
+                Literal::from(1),
+                GraphName::DefaultGraph,
+            ))
+            .unwrap();
+        let rows = hiding(&engine, "urn:plain");
+        let (view, checked, shared) = sizes(&engine, &rows, &store(&engine).snapshot());
+        assert_eq!((view, checked, shared), (4, 4, true));
+        let predicate = Arc::new(
+            engine
+                .row_filter(
+                    &[],
+                    false,
+                    &[NamedNode::new_unchecked(
+                        "http://www.opengis.net/ont/geosparql#asWKT",
+                    )],
+                    &[],
+                )
+                .unwrap(),
+        );
+        let (view, checked, shared) = sizes(&engine, &predicate, &store(&engine).snapshot());
+        assert_eq!((view, checked, shared), (0, 0, false));
+    }
 }
 
 #[cfg(test)]
