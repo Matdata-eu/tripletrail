@@ -886,7 +886,8 @@ limit a block), but cost 10 to 15% of the load time, so the blocks stay 64 MB.
 
 A bulk load records the wall time of each of its steps and the process's peak memory
 (`VmHWM`) at the end of each, and the time a thread was busy with each part of a step.
-`tripletrail load` writes them as `load step` lines when a file is loaded, and
+`tripletrail load` writes them as `load step` lines when a file is loaded (other commands
+that load files, such as `serve --load`, only when the file took 10 s or more), and
 `Store::load_steps()` gives them to code. The parts:
 
 | Part | What a thread does in it |

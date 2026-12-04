@@ -78,6 +78,12 @@ jobs:
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             version=${GITHUB_REF_NAME#v}
+            # main's development version (0.4.0-dev) is never released: set the release's
+            # version first (CONTRIBUTING.md, "Releasing").
+            case $version in *-dev)
+              echo "::error::$GITHUB_REF_NAME is a development version, not a release"
+              exit 1 ;;
+            esac
           else
             version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           fi

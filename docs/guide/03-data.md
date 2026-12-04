@@ -109,6 +109,10 @@ load step   write/dict.idx: 2.5 s busy, peak RSS 5.4 GB
 load step   write/dict.bin: 9.1 s busy, peak RSS 5.4 GB
 ```
 
+`tripletrail load` writes these lines for every file. The other commands that load files on the
+way to their own work, such as `serve --load` and `validate --data`, write them only for a file
+that took 10 seconds or more, so a small file loads with just its `loaded` line.
+
 The parts of a step run side by side (parsing on every core while one thread adds the terms
 to the dictionary, the files of the checkpoint each on its own thread), so their times add up
 to more than the step's. The part that is busy for about as long as its step is the one that
