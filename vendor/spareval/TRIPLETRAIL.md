@@ -99,6 +99,12 @@ version the rest of the workspace uses).
    `regex_replace`): Java's `Matcher.appendReplacement` rules (`$1x` is group 1 then `x`, `\$` a
    dollar, `\\` a backslash, an invalid replacement an error) instead of the regex crate's. The id
    kernel (`crates/tripletrail/src/idstring.rs`) calls the same function.
+14. **A function it does not know can be an error for each row** (#897, `src/eval.rs`,
+   `set_unknown_function_handler`; `src/expression.rs`, `ExpressionEvaluatorContext::unknown_function`):
+   once a handler is set, a call of a custom function the evaluator does not know evaluates to an
+   error (unbound), as in Jena, instead of failing the query with `UnsupportedCustomFunction`;
+   the handler hears of each such name once per query, with the names the evaluator knows.
+   Contexts other than the evaluator's (the id kernels') still fail, so their callers fall back.
 
 To move to a newer spareval: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test derived_datatypes`.
