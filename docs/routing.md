@@ -465,6 +465,19 @@ vehicle's line category or axle load, at its maximum speed when it has one) for 
 the shape) returns the compiled shapes as `pgr:subject`, `pgr:predicate`, `pgr:object` rows,
 to inspect them or `INSERT` them into a graph.
 
+A compiled shape keeps the rule it came from: each property shape has `rdfs:seeAlso` the rule
+(a `compat:field` or `compat:selectBy` sub-rule's shapes name the rule of their record) and an
+`sh:message` written from the rule and the vehicle's values, the comparison that fails before
+the edge's value: `vehicle height 4.0 > edge maxheight` (the edge's value, 3.8, is the result's
+`sh:value`), `vehicle energySupplySystem DC3kV not among edge
+contactLineSystem/energySupplySystem, or the edge has none`, `no edge trackLoadCapability
+record passes for vehicle 90`. Paths and values show their local names. In the
+`tripletrail-shacl` crate, `compat::Compiled::source_of` maps a validation result (or, for a
+rule whose missing value passes, which is an `sh:or` of the vehicle's node shape, the first of
+its details) to the rule and the vehicle's values, and `Validator::report_foci` gives the
+report on a list of focus nodes (the edges of a route) with the SHACL-SPARQL constraints run
+once for all of them. The routing filter itself stays the conform-only check.
+
 Shapes can also be written by hand: `pgr:shapes <graph>` validates each edge's focus node
 against the shapes of a named graph, by their targets (`sh:targetClass`, ...), or against
 every shape named with `pgr:shape <iri>` whatever its targets. The focus node is `?id`, or

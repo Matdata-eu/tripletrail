@@ -12,6 +12,12 @@ Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.
 ### Added
 
 - `/{ds}/why-empty` says why a query has no results (#724): a predicate that is not in the data (with the nearest one that is) or only in a named graph, a literal of another datatype or language, subject and object swapped, patterns that match apart but not together, a `FILTER` or `HAVING` condition that is never true. It runs only when asked, and its probes see only what the caller may read. The rules are `tripletrail::why_empty::explain` in the library.
+- Compiled vehicle compatibility shapes keep their rule (#951): each `compat:Rule`'s shapes
+  carry an `sh:message` from the rule and the vehicle's values (`vehicle height 4.0 > edge
+  maxheight`), so `rail:compatibilityShapes` shows why a shape is there; in
+  `tripletrail-shacl`, `compat::Compiled::source_of` maps a validation result back to its rule
+  and `Validator::report_foci` reports on a list of focus nodes. First step of the route
+  compatibility report (#864). See [routing](docs/routing.md#compatibility-shacl).
 
 ### Changed
 
