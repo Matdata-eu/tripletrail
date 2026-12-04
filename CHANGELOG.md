@@ -66,6 +66,13 @@ versions may change the store format and the API; the release notes say how to u
   (4 cores, warmed, uncached), the heaviest z5 and z6 tiles took 24 to 33 ms instead of 32 to
   46 ms, with the same bytes.
 
+- A map's tiles share their request's facet filters (#871): a tile request made the filters of
+  each layer again, about 0.4 ms of a light tile on RINF's 31 collections. They are now kept
+  for the next tiles of the same query (16 queries), unless they read the tile or the data
+  (`area`, `bbox`, `q`) or the caller is limited to some graphs or rows. On RINF's eight
+  countries (4 cores, warmed, uncached), the median tile took 0.2 to 0.6 ms less at most
+  zooms, with the same bytes.
+
 - SHACL validation on the tripletrail store reads the data by term ids (#711): focus nodes,
   paths, `sh:class`, `sh:hasValue`, `sh:in`, `sh:nodeKind`, counts, `sh:equals`,
   `sh:disjoint`, `sh:closed`, the shape-based constraints and `sh:datatype` of IRIs, strings
