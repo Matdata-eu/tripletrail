@@ -174,12 +174,15 @@ approach; to work on an open issue, say so in a comment on it.
    to create and approve pull requests" (Settings → Actions → General); without it, run
    `make-fixture.sh 1.2.3 path/to/tripletrail-1.2.3` yourself and open the pull request. See
    [docs/store.md](docs/store.md) ("Upgrades in place").
-6. After a minor release (`1.2.0`) is tagged on main, move main to the next minor's development
-   version, `1.3.0-dev`: in `[workspace.package]` of `Cargo.toml`, `python/Cargo.toml` and
+6. When a minor release (`1.2.0`) is tagged on main, or its branch `release/1.2.x` is cut from
+   main before the tag, move main to the development version of the next release it works
+   towards, `1.3.0-dev` (after `release/0.4.x`, which ships 0.4.0 and 1.0, main says
+   `1.1.0-dev`, #950): in `[workspace.package]` of `Cargo.toml`, `python/Cargo.toml` and
    `clients/js/package.json`, then `cargo update -w` for `Cargo.lock`, `python/Cargo.lock` and
    `fuzz/Cargo.lock`. A build from main then says it is newer than every release, and a test
    fails when it says an older one (#900). Patch releases (`1.2.1`) are cut from the
-   `release/1.2.x` branch and leave main's version as it is. `release-notes.sh --check` asks a
+   `release/1.2.x` branch and leave main's version as it is. A fix for such a release lands on
+   main first, then goes to `release/1.2.x` in a backport pull request. `release-notes.sh --check` asks a
    `-dev` version for no CHANGELOG section or What's new entry, and the "Release" workflow
    refuses a `-dev` tag: a release sets its own version first (step 1).
 

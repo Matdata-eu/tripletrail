@@ -6,7 +6,7 @@
 #   - CHANGELOG.md has a "## $1" (or "## [$1]") section, and changelog.d/ no entries left;
 #   - the newest entry of crates/tripletrail-server/ui/whats-new.json is for $1;
 #   - python/Cargo.toml and clients/js/package.json have version $1 (PyPI and npm).
-# A development version such as 0.4.0-dev (main between releases) has no CHANGELOG section and
+# A development version such as 1.1.0-dev (main between releases) has no CHANGELOG section and
 # no What's new entry yet, so --check skips those two for it.
 set -euo pipefail
 
