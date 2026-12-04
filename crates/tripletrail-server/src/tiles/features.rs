@@ -292,7 +292,7 @@ fn kept(
     version: Option<DataVersion>,
     now: Option<DataVersion>,
 ) -> Result<Arc<Kept>, HttpError> {
-    let scope = scope_filter(entry, view, collection, layers, None, params, true)?;
+    let scope = scope_filter(entry, view, collection, layers, None, params, true, timeout)?;
     let all = facet_filter(collection, params, true, None, &scope)?;
     let key = version.map(|v| {
         (

@@ -15,6 +15,17 @@ versions may change the store format and the API; the release notes say how to u
   `limit` that fits. `running-track?limit=10000` on RINF's eight countries is refused in 0.9 s
   instead of 54 s. See [the REST API](docs/server.md).
 
+- The map's "select by location" (`area=layer:{id}`) is joined in the server (#877): both
+  layers' geometries are read, each way of their shapes on its own, the other layer's boxes
+  (widened by `dist`) go into a grid, and the exact test runs on the pairs whose boxes meet.
+  One spatial join in SPARQL tested every pair when the geometry paths have alternatives, as a
+  shape pack's do, and did not finish on RINF. The facets of RINF's operational points within
+  500 m of a tunnel (8 countries): 0.86 s after a start and 0.23 s again, the same 1,872
+  features. The matching features are kept for the store's version. The join ends at the
+  request's timeout with `503`, and a side holds at most 256 MB of terms (or half of the
+  request's query memory); past that the SPARQL join runs. See [vector
+  tiles](docs/server.md#vector-tiles).
+
 - A map coloured by a facet (`color=`) and `bins=`, without a filter, are counted in the collection's facet index once the map is warmed (#880). Only the facets they give classes to are counted again, and the rest comes from the counts kept for the data, so no query runs. Their queries over a large collection ran out of query memory and answered `503`. On RINF's eight countries (289,389 running tracks, 4 cores): `running-track?color=maximumPermittedSpeed` answers in 10 ms (p95 37 ms) instead of `503` after 6.6 s; `?bins=6` in 94 ms (p95 115 ms) instead of `503` after 7.2 s; `section-of-line?color=lengthOfSectionOfLine` in 4 ms instead of 10.6 s; `operational-point?color=opType` in 1 ms instead of 268 ms. Answers are unchanged. With a filter, the features it keeps are found with their query, as before. See [vector tiles](docs/server.md#vector-tiles).
 - Map tiles with `graph=` or `bbox=` (alone, together, or beside `q` and facet filters) are
   drawn from the warmed facet index with no query (#868): the index also holds the named graphs
@@ -77,6 +88,12 @@ versions may change the store format and the API; the release notes say how to u
   over one triple pattern, the shape of an export read page by page, is answered from the ids,
   and answers on ids are written in parallel batches. 500,000 rows of `?s ?p ?o` take 2.3 times
   less time in TSV, 2.8 in CSV and 1.9 in SPARQL JSON, with the same bytes.
+- Map tiles stay quick right after a write (#870, part 1): until the warm-up has brought a
+  collection's facet index up to date, its tiles are drawn from the index of the data before
+  the write instead of with a query per layer (not kept, no `ETag`), and tiles drawn once the
+  index is up to date are kept, filtered ones too, also before the collections are made
+  again, for callers who read every graph. A small write shows in the tiles a few seconds
+  late; one the index cannot follow, once the warm-up ends.
 
 ### Added
 

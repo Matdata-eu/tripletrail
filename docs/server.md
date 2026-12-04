@@ -4072,8 +4072,18 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   first write or shapes change after a tile was made gives a new one. The collections are
   kept the same way, so a cached tile is a lookup; after a write, the collections made
   before it are used while new ones are made in the background (making them profiles the
-  data), so a class a write adds shows up a moment later. Tiles made meanwhile are not kept,
-  and the extents follow the collections they were made for. A write leaves the tiles it
+  data), so a class a write adds shows up a moment later. Until the warm-up after a write
+  has brought a collection's facet index up to date, its tiles are drawn from the index of
+  the data before the write, with no query (#870), when the collection reads what it read
+  then: the write shows in the tiles a few seconds late after a small write, rather than
+  every layer of every tile taking a query, and only once the warm-up ends after a write the
+  index cannot follow (a bulk load, `rdfs:subClassOf` and the like) or one whose index would
+  pass the indexes' memory budget. The first such tile starts that warm-up. A limited
+  caller's tiles (graph grants, row policies) are never drawn from the index before a write:
+  the warm-up brings only the default view's up to date. Such an answer is not kept
+  and has no `ETag`. Once the index is up to date, tiles are drawn from it and kept for the
+  new data, filtered, coloured or with `prop.` too, also before the collections are made
+  again; the extents follow the collections they were made for. A write leaves the tiles it
   did not change (#596): once the warm-up has brought a collection's facet index up to date
   from it, the collection's unfiltered tiles whose box meets none of the features the write
   changed (their boxes before and after it) are carried over to the new data, with the
@@ -4382,11 +4392,18 @@ same error at once. Other failures (a memory limit) are tried again on the next 
     area, read as the caller sees the data. Or it is `layer:{id}`, "select by location": the
     features of collection `{id}` with a geometry, as that collection's own filters keep them
     (`{id}.{key}=…`, `.min`, `.max`, `.text`; never the bare ones), each feature taken
-    against every one of them but itself. The two geometries meet in a spatial join, worked
-out once per request: a tile joins its own features with all of the other layer's, and
-`disjoint` takes the matching features away all at once. The other layer's filters still
-run over that whole layer for each tile (about 130 ms a tile with 5,000 areas and 60,000
-points), so a large layer is best narrowed by its filters. The
+    against every one of them but itself. The join is worked out once per request, for every
+    relation: both layers' geometries are read (through any geometry path of their shapes,
+    alternatives too), the other layer's boxes (widened by `dist`) go into a grid, and the
+    exact test runs only on the pairs whose boxes meet (#877). A tile joins its own features
+    with all of the other layer's, and `disjoint` takes the matching features away all at
+    once. The matching features are kept (32 joins, 64 MB) for the store's version and the
+    caller's view, so the map's tiles and facets that ask again read them. Past 500,000
+    geometries on a side, 256 MB of their terms on a side (or half of the request's query
+    memory, when less), 200,000 matching features, or features that are blank nodes, the join
+    runs as one SPARQL spatial join instead. The join ends at the request's timeout with `503`,
+    as a query does. Boxes are not split at the antimeridian: a feature across it gets a box
+    almost as wide as the world, which costs exact tests but changes no answer. The
     OGC API's items take that collection's `{id}.{key}` filters too; an unknown collection is
     `400`.
   - `rel` is one of `intersects` (the default), `within`, `contains`, `touches`, `crosses`,
