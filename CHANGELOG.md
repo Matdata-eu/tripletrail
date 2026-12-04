@@ -7,6 +7,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.x`.
+
+## 0.4.0 - not yet released (branch `release/0.4.x`)
+
 ### Performance
 
 - The map's facets under an `area` given as a geometry (WKT or an IRI) are counted in the
