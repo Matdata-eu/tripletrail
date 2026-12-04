@@ -704,6 +704,24 @@ impl PgrService {
                 stats.search = start.elapsed();
                 table
             }
+            PgrFunction::CompatibilityReport => {
+                if request.shapes.is_some() || request.vehicle.is_some() {
+                    // The shapes are checked on the store's graphs, not the caller's.
+                    self.unscoped("pgr:shapes or pgr:vehicle")?;
+                }
+                let (network, cache_hit) = self.network(request)?;
+                let start = Instant::now();
+                let table = shapes::report_table(
+                    &self.store,
+                    &*self.evaluator,
+                    &network,
+                    request,
+                    request.limit,
+                )?;
+                (stats.cache_hit, stats.build, stats.search) =
+                    (cache_hit, network.stats, start.elapsed());
+                table
+            }
             PgrFunction::NetworkInfo => {
                 let (network, cache_hit) = self.network(request)?;
                 (stats.cache_hit, stats.build) = (cache_hit, network.stats);
@@ -2093,7 +2111,25 @@ impl ServiceHandler for PgrService {
         pattern: &GraphPattern,
         _base_iri: Option<&Iri<String>>,
     ) -> Result<QuerySolutionIter<'static>, PgrError> {
-        let (variables, solutions) = self.answer_bound(pattern)?;
+        // The query's LIMIT, passed in for a report (see [`crate::takes_limit`]).
+        let limited = match pattern {
+            GraphPattern::Slice {
+                inner,
+                start,
+                length: Some(length),
+            } => Request::parse(inner)
+                .ok()
+                .filter(|r| r.function == PgrFunction::CompatibilityReport)
+                .map(|mut r| {
+                    r.limit = Some(start.saturating_add(*length));
+                    r
+                }),
+            _ => None,
+        };
+        let (variables, solutions) = match limited {
+            Some(request) => self.answer_request(&request)?,
+            None => self.answer_bound(pattern)?,
+        };
         Ok(QuerySolutionIter::new(
             variables,
             solutions.into_iter().map(Ok::<_, QueryEvaluationError>),
@@ -2103,7 +2139,8 @@ impl ServiceHandler for PgrService {
 
 /// The vertex parameters that take a variable bound around the call (#785). Not `pgr:via`:
 /// its vertices are the route itself, in order, so a row of values has no via of its own.
-const BOUND_PARAMETERS: [&str; 4] = ["start_vid", "root_vid", "root_vertex", "end_vid"];
+/// And `pgr:vehicle` (#952): one run per vehicle.
+const BOUND_PARAMETERS: [&str; 5] = ["start_vid", "root_vid", "root_vertex", "end_vid", "vehicle"];
 
 impl PgrService {
     /// The answers of the request in `pattern`, its vertex parameters given as variables bound
@@ -2141,14 +2178,35 @@ impl PgrService {
             return Ok(bound::join(&variables, rows, &table));
         }
         let triples = bound::parameter_triples(&rest, &iris);
-        // A start and an end variable bound together are pairs: one search per start, for its
-        // own ends only, rather than every start to every end and the pairs picked after.
         let bound_one = |names: &[&str]| {
             triples.iter().find(|(p, v)| {
                 names.iter().any(|n| p.as_str() == format!("{PGR}{n}"))
                     && table.variables.contains(v)
             })
         };
+        // A vehicle variable (#952): one run per vehicle, each with the rows of values of that
+        // vehicle (and the other parameters as they bind them).
+        if let Some((_, v)) = bound_one(&["vehicle"]) {
+            let mut variables = None;
+            let mut all = Vec::new();
+            for (vehicle, rows) in bound::groups(&table, v) {
+                let mut pattern = bound::substitute(&rest, v, &vehicle);
+                if let Some(values) = bound::values_without(&rows, v) {
+                    pattern = GraphPattern::Join {
+                        left: Box::new(pattern),
+                        right: Box::new(values),
+                    };
+                }
+                let (vars, answers) = self.answer_bound(&pattern)?;
+                let (vars, answers) = bound::join(&vars, answers, &rows);
+                variables = Some(vars);
+                all.extend(answers);
+            }
+            let variables = variables.unwrap_or_else(|| table.variables.clone().into());
+            return Ok((variables, all));
+        }
+        // A start and an end variable bound together are pairs: one search per start, for its
+        // own ends only, rather than every start to every end and the pairs picked after.
         if let (Some((sp, sv)), Some((ep, ev))) = (
             bound_one(&["start_vid", "root_vid", "root_vertex"]),
             bound_one(&["end_vid"]),
@@ -2197,14 +2255,20 @@ impl PgrService {
         &self,
         pattern: &GraphPattern,
     ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
-        let request = Request::parse(pattern)?;
+        self.answer_request(&Request::parse(pattern)?)
+    }
+
+    fn answer_request(
+        &self,
+        request: &Request,
+    ) -> Result<(Arc<[Variable]>, Vec<QuerySolution>), PgrError> {
         let token = self.cancellation.clone();
         let cancelled = move || token.as_ref().is_some_and(CancellationToken::is_cancelled);
         if cancelled() {
             return Err(PgrError::Cancelled);
         }
         let check: tripletrail_routing::cancel::Check = Arc::new(cancelled.clone());
-        let ran = tripletrail_routing::cancel::scope(Some(check), || self.run(&request));
+        let ran = tripletrail_routing::cancel::scope(Some(check), || self.run(request));
         // A stopped algorithm returns what it had so far: never answer with that.
         if cancelled() {
             return Err(PgrError::Cancelled);

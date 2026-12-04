@@ -319,18 +319,21 @@ impl ReadableGraphs {
 const SCOPED_SERVICES: [&str; 4] = [ST_SERVICE, WINDOW_SERVICE, PATH_SERVICE, PGR_SERVICE];
 
 /// The parameters of the pgr or path service at `iri` that take a variable bound by the
-/// pattern before the SERVICE (#785), as full IRIs, by the vertices they give (starts, ends).
-fn bound_parameters(iri: &str) -> Option<[&'static [&'static str]; 2]> {
+/// pattern before the SERVICE (#785), as full IRIs, by the vertices they give (starts, ends),
+/// and the vehicle of the pgr service (#952).
+fn bound_parameters(iri: &str) -> Option<&'static [&'static [&'static str]]> {
     match iri {
-        PGR_SERVICE => Some([
+        PGR_SERVICE => Some(&[
             &[
                 "http://w3id.org/tripletrail/pgr#start_vid",
                 "http://w3id.org/tripletrail/pgr#root_vid",
                 "http://w3id.org/tripletrail/pgr#root_vertex",
             ],
             &["http://w3id.org/tripletrail/pgr#end_vid"],
+            // One run per vehicle (#952).
+            &["http://w3id.org/tripletrail/pgr#vehicle"],
         ]),
-        PATH_SERVICE => Some([
+        PATH_SERVICE => Some(&[
             &["http://w3id.org/tripletrail/path#source"],
             &["http://w3id.org/tripletrail/path#target"],
         ]),
@@ -2413,16 +2416,17 @@ impl Engine {
     /// of the pgr and path services joins on along with it (see [`bind_join::bind_join`]).
     fn bind_join(&self, query: &mut spargebra::Query, options: &QueryOptions) -> Result<(), Error> {
         let fx = self.fx.as_ref().filter(|fx| fx.has_databases());
-        if let Some(fx) = fx {
-            let takes =
-                |iri: &str, inner: &spargebra::algebra::GraphPattern| fx.takes_limit(iri, inner);
-            match query {
-                spargebra::Query::Select { pattern, .. }
-                | spargebra::Query::Construct { pattern, .. } => {
-                    bind_join::push_limit(pattern, &takes);
-                }
-                _ => {}
+        // A Facade-X database source, and a compatibility report (#952), take the LIMIT.
+        let takes = |iri: &str, inner: &spargebra::algebra::GraphPattern| {
+            (iri == PGR_SERVICE && tripletrail_pgr::takes_limit(inner))
+                || fx.is_some_and(|fx| fx.takes_limit(iri, inner))
+        };
+        match query {
+            spargebra::Query::Select { pattern, .. }
+            | spargebra::Query::Construct { pattern, .. } => {
+                bind_join::push_limit(pattern, &takes);
             }
+            _ => {}
         }
         #[cfg(feature = "remote-service")]
         let remote = self.remote.as_ref();

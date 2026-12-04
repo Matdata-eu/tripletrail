@@ -40,7 +40,7 @@ pub use network::{
     BuildStats, Constrained, DEFAULT_NETWORK_BUDGET, Extras, FilterReads, Network, NetworkCache,
     NetworkInfo, predicates_read,
 };
-pub use request::{PgrFunction, Request};
+pub use request::{PgrFunction, Request, takes_limit};
 pub use service::{PgrError, PgrService, QueryStats};
 
 /// Vocabulary namespace for parameters and result columns.

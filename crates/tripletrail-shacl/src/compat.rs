@@ -305,9 +305,13 @@ fn short_path(path: &Path) -> String {
     }
 }
 
-/// The part of an IRI after its last `#` or `/`.
+/// The part of an IRI after its last `#`, `/` or `:` (`osm:maxheight` for
+/// `https://wiki.openstreetmap.org/wiki/Key:maxheight`), or the IRI when that is empty.
 fn local(iri: &str) -> &str {
-    iri.rfind(['#', '/']).map_or(iri, |i| &iri[i + 1..])
+    match iri.rfind(['#', '/', ':']).map(|i| &iri[i + 1..]) {
+        Some(l) if !l.is_empty() => l,
+        _ => iri,
+    }
 }
 
 /// A value as a message shows it: a literal's text, an IRI's local name.
