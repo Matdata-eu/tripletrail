@@ -9,11 +9,11 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
-- Low-zoom map tiles cost less CPU (#871): a feature's geometry is moved to Web Mercator in the
-  same pass that maps it to tile units, with no copy in between, and the features drawn on the
-  same pixels are found by their coordinates instead of their text. On RINF's eight countries
-  (4 cores, warmed, uncached), the heaviest z5 and z6 tiles took 24 to 33 ms instead of 32 to
-  46 ms, with the same bytes.
+- The REST API refuses a page with more than 200,000 values early (#884): it counts the
+  values of the first 100 records, then 1,000 at a time, and answers `413` once the count
+  passes the cap or the first records show the page would hold more than 1.5 times it, with a
+  `limit` that fits. `running-track?limit=10000` on RINF's eight countries is refused in 0.9 s
+  instead of 54 s. See [the REST API](docs/server.md).
 
 - The map's "select by location" (`area=layer:{id}`) is joined in the server (#877): both
   layers' geometries are read, each way of their shapes on its own, the other layer's boxes
@@ -35,6 +35,12 @@ versions may change the store format and the API; the release notes say how to u
   and 21 / 115 ms, with the same bytes; the warm-up took as long as before (242 s). `area`,
   `datetime` and callers limited to some graphs keep the query. See
   [vector tiles](docs/server.md).
+
+- Low-zoom map tiles cost less CPU (#871): a feature's geometry is moved to Web Mercator in the
+  same pass that maps it to tile units, with no copy in between, and the features drawn on the
+  same pixels are found by their coordinates instead of their text. On RINF's eight countries
+  (4 cores, warmed, uncached), the heaviest z5 and z6 tiles took 24 to 33 ms instead of 32 to
+  46 ms, with the same bytes.
 
 - SHACL validation on the tripletrail store reads the data by term ids (#711): focus nodes,
   paths, `sh:class`, `sh:hasValue`, `sh:in`, `sh:nodeKind`, counts, `sh:equals`,
@@ -94,6 +100,10 @@ versions may change the store format and the API; the release notes say how to u
   index is up to date are kept, filtered ones too, also before the collections are made
   again, for callers who read every graph. A small write shows in the tiles a few seconds
   late; one the index cannot follow, once the warm-up ends.
+- After a start, the warm-up makes the facet indexes of the collections drawn up to zoom 5
+  first, for at most a minute, before it counts facets (#870), and the others after the counts
+  lowest `tts:minZoom` first rather than by name. Tiles of those collections asked in the
+  first minutes of a start take fewer queries.
 
 ### Added
 

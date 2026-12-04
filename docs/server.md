@@ -211,8 +211,18 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   #501), and the counts are made in memory, four collections at a time. On RINF's eight countries this takes the warm-up from about 4 to 6.5
   minutes and the server's memory after it from 1.35 GB (before #478) to 2.3 GB, and the facets
   of all 31 collections in a new box from 1.1 to 6.8 s to 43 to 95 ms (over 40 random boxes,
-  38 ms at the median and 52 ms at p95). A collection whose facet index the five minutes ran
-  out before, or ran out while reading its boxes, is indexed right after, in the background, one
+  38 ms at the median and 52 ms at p95). The collections a first screen of the whole network
+  draws (`tts:minZoom` 5 or lower, or none) get their index first, lowest zoom first, before
+  any facet is counted (#870), so that their tiles leave the query path earlier. The warm-up
+  starts no new one of these after a minute (shapes with no `tts:minZoom` put every
+  collection here), and the time they take is added to the five minutes of the counts. The log
+  then says
+  `{ds}: map tiles up to zoom 5 drawn from facet indexes: N of M collections ready in S s`,
+  ending `, the others after the facet counts` when the minute ran out before all of them.
+  N counts those a tile request indexed meanwhile. The others follow after the counts, lowest
+  `tts:minZoom` first. A collection whose facet index
+  the five minutes ran out before, or ran out while reading its boxes, is indexed right after,
+  in the background, one
   collection at a time and each in at most ten minutes (#643); the log line then ends `; out
   of time for the facet index of C, which is made in the background`, and logs
   `{ds}: facet index of C made in S s` when it is. A tile that finds a collection without its
@@ -4067,24 +4077,22 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   (the spatial index is asked once per tile), and those queries run on up to four threads.
 - Tiles are kept in memory, 256 MiB at most per dataset (least recently used out first,
   #595; a layer tile over 4 MiB is not kept), with each gzipped answer as it was sent, so a
-  repeat gzipped request is a lookup too. They are kept per store generation and version of
-  the dataset's shapes: the
-  first write or shapes change after a tile was made gives a new one. The collections are
-  kept the same way, so a cached tile is a lookup; after a write, the collections made
-  before it are used while new ones are made in the background (making them profiles the
-  data), so a class a write adds shows up a moment later. Until the warm-up after a write
-  has brought a collection's facet index up to date, its tiles are drawn from the index of
-  the data before the write, with no query (#870), when the collection reads what it read
-  then: the write shows in the tiles a few seconds late after a small write, rather than
-  every layer of every tile taking a query, and only once the warm-up ends after a write the
-  index cannot follow (a bulk load, `rdfs:subClassOf` and the like) or one whose index would
-  pass the indexes' memory budget. The first such tile starts that warm-up. A limited
-  caller's tiles (graph grants, row policies) are never drawn from the index before a write:
-  the warm-up brings only the default view's up to date. Such an answer is not kept
-  and has no `ETag`. Once the index is up to date, tiles are drawn from it and kept for the
-  new data, filtered, coloured or with `prop.` too, also before the collections are made
-  again; the extents follow the collections they were made for. A write leaves the tiles it
-  did not change (#596): once the warm-up has brought a collection's facet index up to date
+  repeat gzipped request is a lookup too. They are kept per store generation and version of the
+  dataset's shapes: the first write or shapes change after a tile was made gives a new one. The
+  collections are kept the same way, so a cached tile is a lookup; after a write, the
+  collections made before it are used while new ones are made in the background (making them
+  profiles the data), so a class a write adds shows up a moment later. Until the warm-up after a
+  write has brought a collection's facet index up to date, its tiles are drawn from the index of
+  the data before the write, with no query (#870), when the collection reads what it read then:
+  the write shows in the tiles a few seconds late after a small write, rather than every layer
+  of every tile taking a query, and only once the warm-up ends after a write the index cannot
+  follow (a bulk load, `rdfs:subClassOf` and the like) or one whose index would pass the
+  indexes' memory budget. Such an answer is not kept and has no `ETag`, and the first one starts
+  that warm-up. A limited caller's tiles (graph grants, row policies) are never drawn from the
+  index before a write: the warm-up brings only the default view's up to date. Once the index is
+  up to date, tiles are drawn from it and kept for the new data, filtered, coloured or with
+  `prop.` too, also before the collections are made again; the extents follow the collections
+  they were made for. A write leaves the tiles it did not change (#596): once the warm-up has brought a collection's facet index up to date
   from it, the collection's unfiltered tiles whose box meets none of the features the write
   changed (their boxes before and after it) are carried over to the new data, with the
   gzipped answer of that layer alone, and answer while the collections are made again and
@@ -4458,6 +4466,12 @@ curl http://localhost:7878/kg/api/openapi.json
   below that, and blank nodes with no node shape, are left out. A key gives at most 1,000 values (the first in SPARQL order);
   a record whose keys have more says how many under `truncated` (`{"platform": 300000}`), and an
   answer that would hold more than 200,000 values is refused (413: ask for a smaller `limit`).
+  The values are counted for the first 100 records, then 1,000 at a time (#884): the page is
+  refused as soon as the count passes the cap, or after the first 100 when at their rate it
+  would hold more than 1.5 times the cap. The answer says how many values it counted and
+  suggests a `limit` (two thirds of what fits at that rate). On RINF's eight countries,
+  `running-track?limit=10000` (about 40 values a record) is refused in 0.9 s instead of 54 s;
+  a page just past the cap is still counted until it passes it.
 - **JSON-LD.** Answers are `application/ld+json` with an `@context` that maps each key to its
   predicate (`@reverse` for an inverse path; keys over longer paths are not in it; an
   embedding key has a scoped `@context` for its objects' keys), so a JSON-LD

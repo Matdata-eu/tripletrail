@@ -304,6 +304,10 @@ pub fn as_mvt_geom(
 }
 
 /// [`as_mvt_geom`] with [`tile_geometry_simplified`]'s `tolerance`, in tile units.
+///
+/// A geometry in another CRS than the tile's is moved to it coordinate by coordinate while it
+/// is mapped to tile units, without a moved copy (#871); a geometry collection or a surface is
+/// still copied into the tile's CRS first.
 pub fn as_mvt_geom_simplified(
     g: &Geom,
     bounds: &Geom,
