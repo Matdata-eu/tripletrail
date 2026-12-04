@@ -9,6 +9,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- OGC API Features items with a CQL2 spatial filter on a literal geometry
+  (`S_INTERSECTS(geometry, BBOX(…))`, `S_WITHIN(geometry, POLYGON(…))`, …, but not
+  `S_DISJOINT`), or with `area=` WKT and a `rel` other than `disjoint` and `dwithin`, read
+  their candidates from the spatial index as `bbox` does and test the relation on those
+  (#881). On RINF's eight countries, running tracks in a box: CQL2 from 4 s to 0.03 s,
+  `area=…&rel=within` from 8.6 s to 0.06 s, as quick as `bbox`, with the same features. See
+  [OGC API – Features](docs/server.md).
 - REST API pages and GraphQL lists read their records' keys with a few patterns rather than
   one per key (#883): the keys of one predicate from all of a record's predicates at once, the
   keys of two predicates once per first predicate, and the other keys each on their own.

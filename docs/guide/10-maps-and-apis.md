@@ -991,8 +991,9 @@ In a layer's **OGC API** and **Copy GIS link**, a drawn rectangle or polygon goe
 CQL2 `filter` instead (`S_INTERSECTS`, `S_WITHIN`, … on `geometry`), so QGIS or any other
 OGC API client reads it as a standard filter. "Lies outside it", a circle, a corridor, a
 feature or another layer has no CQL2 form and stays `area=`: outside keeps a feature when
-none of its geometries meets the area, and a CQL2 filter holds when any one of them does. The
-stations within the area around Mechelen and Antwerp, either way:
+none of its geometries meets the area, and a CQL2 filter holds when any one of them does. Both
+are as quick as `bbox`: TripleTrail finds the features near the area with its spatial index
+first. The stations within the area around Mechelen and Antwerp, either way:
 
 <!-- test: run -->
 ```sh

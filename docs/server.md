@@ -3938,7 +3938,14 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   `T_STARTEDBY` and `T_STARTS` on instants (a property, `TIMESTAMP`, `DATE`) and
   `INTERVAL`s (`..` for an open end); as for `datetime`, a date covers its day and a value
   without a timezone is UTC. For `T_MEETS` and `T_METBY`, which ask whether two ends touch, a
-  date ends at the next midnight, so `INTERVAL('2026-02-01', '2026-02-28')` meets 1 March. Not read, and refused with `400`: arithmetic, the array
+  date ends at the next midnight, so `INTERVAL('2026-02-01', '2026-02-28')` meets 1 March.
+  A spatial function other than `S_DISJOINT` on `geometry` and a `BBOX` or WKT, that the whole
+  filter needs (not under `OR` or `NOT`), reads its candidates from the spatial index as
+  `bbox` does, and tests the function on those (#881), when `filter-crs` is CRS84 (the
+  default). On RINF's eight countries, the 878 running tracks in a box around Mechelen took
+  4 s with `S_INTERSECTS(geometry, BBOX(…))` and now 0.03 s, as with `bbox`. The same goes for
+  `area=` with WKT and any `rel` but `disjoint` and `dwithin`: `area=POLYGON(…)&rel=within`
+  went from 8.6 s to 0.06 s there. Not read, and refused with `400`: arithmetic, the array
   (`A_*`) functions, `ACCENTI`, and other functions. A property is compared the way the value asks: as text against a string, as a
   number against a number, as an `xsd:dateTime` against a `TIMESTAMP`, and by its date part
   against a `DATE`. A property `IN` a list of strings matches a value by its text, whether it is

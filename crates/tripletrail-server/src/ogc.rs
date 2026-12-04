@@ -2397,7 +2397,16 @@ fn items(
     let offset = number(params, "offset", 0, 0)?;
     let bbox_crs = OutCrs::of(params, "bbox-crs")?;
     let crs = OutCrs::of(params, "crs")?;
-    let window = params.get("bbox").map(|b| bbox(b, bbox_crs)).transpose()?;
+    let window = match params.get("bbox") {
+        Some(b) => Some(bbox(b, bbox_crs)?),
+        // A CQL2 spatial filter on a literal geometry reads its features near it from the
+        // spatial index, as a box does, and tests the relation on those (#881).
+        None => params.get("filter").and_then(|cql| {
+            let lang = cql2::Lang::of(params.get("filter-lang")).ok()?;
+            let crs = OutCrs::of(params, "filter-crs").ok()?;
+            cql2::window(cql, lang, crs)
+        }),
+    };
     // The window beside each way to the geometry, so each uses the spatial index (as the
     // tiles do): a count of the tracks in a box around Brussels took 6.6 s with it after
     // them all, 32 ms beside each (#317).
