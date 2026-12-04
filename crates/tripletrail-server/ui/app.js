@@ -666,6 +666,9 @@
         requestConfig: { endpoint: endpointOf(name), method: "POST", headers: () => viewAs.headers() },
         copyEndpointOnNewTab: true,
         persistenceId: "tripletrail-ui",
+        // One introduction to the web UI (#899): the server's tour covers this page, so
+        // MatGUI's own does not open over Run on a first visit. Its help menu still has it.
+        quickStartOnFirstVisit: false,
         endpointCatalogueOptions: { getData: () => datasets.map((d) => ({ endpoint: endpointOf(d.name) })) },
       });
       applyTheme();

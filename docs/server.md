@@ -3321,7 +3321,9 @@ The Workbench never writes to a dataset. CodeMirror 6 and Tabulator 6.3.1 (both 
 pinned versions.
 
 A short tour opens on the first visit to the Datasets page, not over a page a link opened (Import,
-Records, Explore, Query) nor over a dataset's dialog, and again from the **?** button; **About** has credits,
+Records, Explore, Query) nor over a dataset's dialog, and again from the **?** button. It
+covers the Query page too, so MatGUI's own tour ("How MatGUI works") does not open there by
+itself (#899): it is in MatGUI's help menu; **About** has credits,
 feedback links and **What's new**, the release notes from `crates/tripletrail-server/ui/whats-new.json`
 (add an entry with every release: a test checks that the newest one is the crate's version). A
 returning browser gets a dot on About when a release it has not seen is out.

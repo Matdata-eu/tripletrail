@@ -212,6 +212,10 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Changed
 
+- A first visit gets one tour, the server's (#899). MatGUI's own five-page tour no longer opens
+  over the Query page's editor and its **Run** button; the server's tour covers that page, and
+  MatGUI's stays in its help menu ("How MatGUI works"). See [the web UI](docs/server.md).
+
 - `serve --load`, `validate --data` and the other commands that load files on the way to their own work write the `load step` lines of #730 only for a file that took 10 seconds or more (#898): the README's three stations loaded with nine lines of `0.0 s, peak RSS 0.0 GB`. `tripletrail load` writes them for every file, as before. The warm-up's log says `map ready: 1 collection and its facets` for one collection. See [loading data](docs/guide/03-data.md).
 - A misspelt TripleTrail function or property function now answers `400` with the nearest name TripleTrail defines (#723): `?s tt:serach "abc"` used to match nothing and answer an empty result, and `tt:cosin(…)` failed with a `500`; both now say "did you mean tt:search?" or "did you mean tt:cosine?". This covers the `tt:` and `st:` namespaces. A predicate in them that the data itself uses still matches, as do user-defined functions. See [the function matrix](docs/function-matrix.md#d-not-in-the-plan-added-since).
 - A computed GeoSPARQL property of a feature without a default geometry (`?f geo:hasMetricArea ?a`, `hasLength`, `dimension`, …) is one value, not one per geometry (#526): a feature kept in Lambert 72 and CRS84 gave two areas. One of its geometries is picked: a source geometry before one with `prov:wasDerivedFrom`, then the smaller `geo:hasMetricSpatialAccuracy`, then the most coordinates, then the text of its literal. Relation triples (`?f geo:sfWithin ?z`) still hold through any of its geometries and answer the feature once. See [spatial functions](docs/spatial.md) and the guide's [A feature without a default geometry](docs/guide/04-spatial.md#a-feature-without-a-default-geometry).
