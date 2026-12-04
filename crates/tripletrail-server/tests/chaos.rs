@@ -27,7 +27,7 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -62,6 +62,8 @@ struct Proxy {
     port: u16,
     cut: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    /// The copying threads running ([`pump`]).
+    pumps: Arc<AtomicUsize>,
 }
 
 impl Proxy {
@@ -71,7 +73,8 @@ impl Proxy {
         listener.set_nonblocking(true).unwrap();
         let cut = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
-        let (c, s) = (Arc::clone(&cut), Arc::clone(&stop));
+        let pumps = Arc::new(AtomicUsize::new(0));
+        let (c, s, p) = (Arc::clone(&cut), Arc::clone(&stop), Arc::clone(&pumps));
         std::thread::spawn(move || {
             while !s.load(Ordering::SeqCst) {
                 match listener.accept() {
@@ -91,22 +94,37 @@ impl Proxy {
                             inbound.try_clone().unwrap(),
                             outbound.try_clone().unwrap(),
                             &c,
+                            &p,
                         );
-                        pump(outbound, inbound, &c);
+                        pump(outbound, inbound, &c, &p);
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(5)),
                 }
             }
         });
-        Self { port, cut, stop }
+        Self {
+            port,
+            cut,
+            stop,
+            pumps,
+        }
     }
 
     fn url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
 
+    /// Cut, it returns once no connection it carried copies anything more (#904): bytes read
+    /// just before the cut would otherwise still reach the other side, such as a write the
+    /// leader takes right after it is cut off, sent on to a follower that waits for it.
     fn cut(&self, cut: bool) {
         self.cut.store(cut, Ordering::SeqCst);
+        if cut {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while self.pumps.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 }
 
@@ -117,9 +135,11 @@ impl Drop for Proxy {
     }
 }
 
-/// Copies `from` to `to` on a thread of its own until either side closes or the proxy is cut.
-fn pump(mut from: TcpStream, mut to: TcpStream, cut: &Arc<AtomicBool>) {
-    let cut = Arc::clone(cut);
+/// Copies `from` to `to` on a thread of its own until either side closes or the proxy is cut,
+/// counted in `pumps` while it runs.
+fn pump(mut from: TcpStream, mut to: TcpStream, cut: &Arc<AtomicBool>, pumps: &Arc<AtomicUsize>) {
+    let (cut, pumps) = (Arc::clone(cut), Arc::clone(pumps));
+    pumps.fetch_add(1, Ordering::SeqCst);
     std::thread::spawn(move || {
         let _ = from.set_read_timeout(Some(Duration::from_millis(50)));
         let mut buf = [0u8; 16 << 10];
@@ -129,8 +149,9 @@ fn pump(mut from: TcpStream, mut to: TcpStream, cut: &Arc<AtomicBool>) {
             }
             match from.read(&mut buf) {
                 Ok(0) => break,
+                // Nothing read once the proxy is cut goes on.
                 Ok(n) => {
-                    if to.write_all(&buf[..n]).is_err() {
+                    if cut.load(Ordering::SeqCst) || to.write_all(&buf[..n]).is_err() {
                         break;
                     }
                 }
@@ -144,6 +165,7 @@ fn pump(mut from: TcpStream, mut to: TcpStream, cut: &Arc<AtomicBool>) {
         }
         let _ = from.shutdown(Shutdown::Both);
         let _ = to.shutdown(Shutdown::Both);
+        pumps.fetch_sub(1, Ordering::SeqCst);
     });
 }
 
