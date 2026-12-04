@@ -310,7 +310,7 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   TripleTrail's store keeps no such caches and is skipped.
 - `--cors <origin>` (repeatable) allows cross-origin requests from those origins, `--cors`
   alone from every origin. Pages may send `Authorization`, `Content-Type`, `Accept` and `X-API-Key`, and
-  read `X-Result-Incomplete`, `X-Cache`, `X-Truncated` and `Server` from answers. Every answer
+  read `X-Result-Incomplete`, `X-Cache`, `X-Truncated`, `Server`, `TripleTrail-Violations` and `TripleTrail-Tile-Version` from answers. Every answer
   carries `Server: TripleTrail/<version>`, which names the engine so that query tools can
   recognise it: MatGUI's Explain view (from 6.15.0) and YASGUI's explain plugin (from 1.1.0)
   then ask `/{ds}/explain` for the plan.
@@ -4180,6 +4180,21 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   (and while the collections are made again the tiles have none). A restart or a new server
   version gives new tags too. A tile drawn again, after a restart or on another server of the
   same version and data, has the same bytes (#911).
+- The tile version (#869) names the data a tile shows: 16 hex digits of a hash of the server's
+  version, the dataset's attach, its data version and the loads of the access configuration,
+  so a write, a shapes change, a restart (whose generations may start again) or a reload of
+  `--auth-config` gives a new one. `style.json` gives it as `metadata."tripletrail:tileVersion"`
+  and in its tile URL, `…/all/{z}/{x}/{y}.mvt?v={token}` (a preview's style has none). `v` is no
+  filter, nor a facet's bare `{key}=value`: a tile asked with it has the bytes of one asked
+  without; it is part of the tag. A client that builds its own tile URLs takes the token from
+  the style or the endpoint below, and adds its filters after it with `&`.
+  `GET /{ds}/tiles/version` answers `{"tileVersion": …, "dataVersion": …}` (`dataVersion` as
+  in the style), `Cache-Control: no-cache`, with the token as its `ETag`, so a page that checks
+  it gets `304` until the data changes. It reads the data version only, not the collections, so
+  it stays quick while they are made again after a write. The style's, facets' (`/tiles/facets`
+  and `/tiles/facets/{collection}`) and search's answers carry the token in the header
+  `TripleTrail-Tile-Version` too (exposed to other origins by CORS). Both are `null` or left out
+  for a store that keeps no generation.
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
@@ -4209,6 +4224,8 @@ dataset, the one the web UI's Map page draws:
 - `metadata."tripletrail:dataVersion"` is the data version the map shows, for citing it: the
   store's write generation, and with the dataset's own shapes `-` and their version. A write or
   a shapes change gives a new one. Stores that keep no generation leave it out.
+- `metadata."tripletrail:tileVersion"` is the tile version the style's tile URL carries as
+  `?v=` (#869, see the tiles above).
 - `metadata."tripletrail:views"`, when the shapes have map views (`tts:MapView` not
   `sh:deactivated`), lists them by `sh:order`, then by title: `key`, `title`, `description`,
   the `collections` each shows, and the `filters` (`{id: {key: [values] | {"min", "max"}}}`)
