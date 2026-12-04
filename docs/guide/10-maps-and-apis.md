@@ -794,7 +794,10 @@ They combine with each other and with facet filters, and a tile asked with them
 (`/ds/tiles/all/8/131/86.mvt?q=brussels`) draws only those features. A tile with `q` alone,
 or with facet filters too, runs one search for the words and draws the features it finds
 from the collection's facet index, as a tile without a filter is drawn: a zoomed-out tile
-then reads the matches, not every feature of the collection.
+then reads the matches, not every feature of the collection. A tile with `graph` or `bbox`
+(with or without `q` and facet filters) runs no query at all once the map is warmed: the
+facet index also holds the named graphs of each feature and tests the box itself. A tile
+with `area` or `datetime` is still read with a query.
 
 A map request (a tile, facets, `/tiles/features`) or an OGC API request reads a whole
 collection when no facet index answers it, for example while the warm-up still makes the
