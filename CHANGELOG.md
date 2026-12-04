@@ -9,6 +9,12 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- The REST API refuses a page with more than 200,000 values early (#884): it counts the
+  values of the first 100 records, then 1,000 at a time, and answers `413` once the count
+  passes the cap or the first records show the page would hold more than 1.5 times it, with a
+  `limit` that fits. `running-track?limit=10000` on RINF's eight countries is refused in 0.9 s
+  instead of 54 s. See [the REST API](docs/server.md).
+
 - Map tiles with `graph=` or `bbox=` (alone, together, or beside `q` and facet filters) are
   drawn from the warmed facet index with no query (#868): the index also holds the named graphs
   each feature has triples in, kept up to date after writes, and tests a box on the features'

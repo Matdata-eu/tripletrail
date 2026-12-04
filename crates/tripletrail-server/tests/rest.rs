@@ -1412,7 +1412,7 @@ fn errors_are_problem_details_and_every_status_is_documented() {
 #[test]
 fn a_page_past_the_value_cap_is_refused_early() {
     let mut ttl = String::from("@prefix ex: <http://example.com/> .\n");
-    // 10,000 things of 50 values each: 500,000 values, about 2.5 times the cap.
+    // 10,000 things of 50 values each: 500,000 values, 2.5 times the cap.
     let values: Vec<String> = (0..50).map(|v| v.to_string()).collect();
     let values = values.join(" , ");
     for i in 0..10_000 {
@@ -1428,9 +1428,21 @@ fn a_page_past_the_value_cap_is_refused_early() {
         text.contains("The first 100 of these 10000 records have 5000 values, about 500000"),
         "{text}"
     );
-    assert!(text.contains("limit=4000"), "{text}");
+    // Two thirds of the 4,000 that fit at their rate.
+    assert!(text.contains("limit=2666"), "{text}");
     // At the limit it suggests, the page is answered.
+    let (status, _, body) = get(&format!("{base}/kg/api/v1/Thing?limit=2666"));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["@graph"].as_array().unwrap().len(), 2666);
+    // A page of 4,000 just fits (200,000 values), counted in full.
     let (status, _, body) = get(&format!("{base}/kg/api/v1/Thing?limit=4000"));
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["@graph"].as_array().unwrap().len(), 4000);
+    // 5,000 is under 1.5 times the cap at the first records' rate: counted until past it.
+    let (status, _, body) = get(&format!("{base}/kg/api/v1/Thing?limit=5000"));
+    assert_eq!(status, 413, "{body}");
+    assert!(
+        body.to_string()
+            .contains("The first 4100 of these records have 205000 values"),
+        "{body}"
+    );
 }

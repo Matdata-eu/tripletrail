@@ -56,7 +56,8 @@ const MAX_VALUES: usize = 1_000;
 /// Values one answer gives at most; a page that has more is refused (413).
 const MAX_PAGE_VALUES: u64 = 200_000;
 /// The records whose values are counted first (#884): when they have so many that the page
-/// would have more than twice [`MAX_PAGE_VALUES`] at the same rate, it is refused at once.
+/// would have more than one and a half times [`MAX_PAGE_VALUES`] at the same rate, it is
+/// refused at once.
 const SAMPLE_RECORDS: usize = 100;
 /// The records counted at a time after the sample, so a page past the cap is refused once
 /// its values counted pass it, not after all of them are counted.
@@ -1081,7 +1082,7 @@ fn records(
         // MAX_VALUES values into memory, and no page more than MAX_PAGE_VALUES. Counted a
         // chunk of records at a time (#884): a page past the cap is refused once the values
         // counted pass it, or at once when the first records have so many that the page
-        // would have more than twice the cap at their rate.
+        // would have more than 1.5 times the cap at their rate.
         let mut big: Vec<(NamedNode, usize, u64)> = Vec::new();
         let mut total: u64 = 0;
         let mut counted = 0;
@@ -1130,12 +1131,14 @@ fn records(
                 ));
             }
             let about = total * order.len() as u64 / counted as u64;
-            if counted < order.len() && about > 2 * MAX_PAGE_VALUES {
+            if counted < order.len() && about > MAX_PAGE_VALUES * 3 / 2 {
                 return Err(HttpError(
                     413,
                     format!(
-                        "The first {counted} of these {} records have {total} values, about {about} for all of them: more than {MAX_PAGE_VALUES} in one answer. Ask for fewer (limit={fit}).",
-                        order.len()
+                        "The first {counted} of these {} records have {total} values, about {about} for all of them: more than {MAX_PAGE_VALUES} in one answer. Ask for fewer (limit={}).",
+                        order.len(),
+                        // Below their rate: the first records may have fewer than the rest.
+                        (fit * 2 / 3).max(1)
                     ),
                 ));
             }
