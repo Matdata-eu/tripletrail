@@ -9,6 +9,12 @@ versions may change the store format and the API; the release notes say how to u
 
 Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.x`.
 
+### Changed
+
+- A first visit gets one tour, the server's (#899). MatGUI's own five-page tour no longer opens
+  over the Query page's editor and its **Run** button; the server's tour covers that page, and
+  MatGUI's stays in its help menu ("How MatGUI works"). See [the web UI](docs/server.md).
+
 ## 0.4.0 - not yet released (branch `release/0.4.x`)
 
 ### Performance
@@ -215,10 +221,6 @@ Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.
 - The server compacts the dictionary of a read-write dataset on disk by itself (#760, part 2): at an idle moment it counts the terms no quad uses any more, and once a quarter of them are dead and they take 64 MB or more, it compacts the dataset online as `POST /$/compact/{ds}` does, one dataset at a time, and not when the disk lacks room. `--auto-compact false` turns it off; `--auto-compact-share`, `--auto-compact-bytes` and `--auto-compact-window` (for example `01:00-05:00`, in local time) change when it runs. `/$/stats/{name}` shows the last count (`deadTerms`) and the compactions, and `/$/metrics` has `tripletrail_compactions_total` and the rest. See [the server](docs/server.md#operations).
 
 ### Changed
-
-- A first visit gets one tour, the server's (#899). MatGUI's own five-page tour no longer opens
-  over the Query page's editor and its **Run** button; the server's tour covers that page, and
-  MatGUI's stays in its help menu ("How MatGUI works"). See [the web UI](docs/server.md).
 
 - `serve --load`, `validate --data` and the other commands that load files on the way to their own work write the `load step` lines of #730 only for a file that took 10 seconds or more (#898): the README's three stations loaded with nine lines of `0.0 s, peak RSS 0.0 GB`. `tripletrail load` writes them for every file, as before. The warm-up's log says `map ready: 1 collection and its facets` for one collection. See [loading data](docs/guide/03-data.md).
 - A misspelt TripleTrail function or property function now answers `400` with the nearest name TripleTrail defines (#723): `?s tt:serach "abc"` used to match nothing and answer an empty result, and `tt:cosin(…)` failed with a `500`; both now say "did you mean tt:search?" or "did you mean tt:cosine?". This covers the `tt:` and `st:` namespaces. A predicate in them that the data itself uses still matches, as do user-defined functions. See [the function matrix](docs/function-matrix.md#d-not-in-the-plan-added-since).
