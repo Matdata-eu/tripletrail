@@ -501,58 +501,30 @@ impl TextIndex {
         query: &str,
         limit: Option<usize>,
         keep: impl Fn(TermId, TermId) -> bool,
-    ) -> Vec<Hit> {
+    ) -> Result<Vec<Hit>, Error> {
         self.search_query(&TextQuery::plain(query), limit, keep, &|_| None)
     }
 
     /// As [`TextIndex::search`], for a query with required and excluded words and phrases
     /// (#830). `text` gives a literal's text, to check a phrase's words follow each other.
+    ///
+    /// The matches it ranks count against the query memory of this thread
+    /// ([`tripletrail_store::memory_limit`], about [`MATCH_BYTES`] each), before they are made
+    /// (#934): a word that matches more texts than that holds fails the search with
+    /// [`Error::Request`] naming it. Required words are looked up rarest first, and the others
+    /// only among the texts those match; a prefix shorter than [`MIN_PREFIX`] is never expanded
+    /// over the index (see [`TextIndex::matches`]).
     pub fn search_query(
         &self,
         query: &TextQuery,
         limit: Option<usize>,
         keep: impl Fn(TermId, TermId) -> bool,
         text: &dyn Fn(TermId) -> Option<String>,
-    ) -> Vec<Hit> {
-        let mut must: Option<HashMap<u32, f64>> = None;
-        let mut should: HashMap<u32, f64> = HashMap::new();
-        let mut not: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        for clause in &query.clauses {
-            let docs = self.clause_docs(clause, text);
-            match clause.occur {
-                Occur::MustNot => not.extend(docs.into_keys()),
-                Occur::Should => {
-                    for (d, score) in docs {
-                        *should.entry(d).or_default() += score;
-                    }
-                }
-                Occur::Must => {
-                    must = Some(match must {
-                        None => docs,
-                        Some(mut all) => {
-                            all.retain(|d, _| docs.contains_key(d));
-                            for (d, score) in all.iter_mut() {
-                                *score += docs[d];
-                            }
-                            all
-                        }
-                    });
-                }
-            }
-        }
-        // With required clauses, the others only add to the score; else any may match.
-        let scores = match must {
-            Some(mut all) => {
-                for (d, score) in all.iter_mut() {
-                    *score += should.get(d).copied().unwrap_or_default();
-                }
-                all
-            }
-            None => should,
-        };
+    ) -> Result<Vec<Hit>, Error> {
+        let mut budget = Budget::new(tripletrail_store::memory_limit());
+        let scores = self.matches(query, text, &mut budget)?;
         let mut hits: Vec<(Doc, f64)> = scores
             .into_iter()
-            .filter(|(d, _)| !not.contains(d))
             .map(|(d, score)| (self.docs[d as usize], score))
             .filter(|(doc, _)| keep(doc.subject, doc.literal))
             .collect();
@@ -563,81 +535,323 @@ impl TextIndex {
         if let Some(limit) = limit {
             hits.truncate(limit);
         }
-        hits.into_iter()
+        Ok(hits
+            .into_iter()
             .map(|(doc, score)| Hit {
                 subject: doc.subject,
                 literal: doc.literal,
                 score,
             })
-            .collect()
+            .collect())
     }
 
-    /// The live documents a clause matches, with their BM25 scores: those holding its word (or
-    /// a word it starts, for a prefix), or for a phrase all its words, one after the other.
-    fn clause_docs(
+    /// The live documents `query` matches, with their BM25 scores (#934):
+    ///
+    /// - With required clauses, the rarest is looked up in the index, and every other clause
+    ///   only scores (or, required, filters) the documents it found: the matches are never
+    ///   more than the rarest required word's.
+    /// - Without, each clause that may match is looked up, except a prefix shorter than
+    ///   [`MIN_PREFIX`] next to longer words, which only scores the documents they match
+    ///   (`272000 1*` finds the texts with `272000` and ranks first those with a word starting
+    ///   with `1`). A query of short prefixes alone matches them as whole words.
+    /// - Excluded clauses take documents out of those found.
+    fn matches(
+        &self,
+        query: &TextQuery,
+        text: &dyn Fn(TermId) -> Option<String>,
+        budget: &mut Budget,
+    ) -> Result<HashMap<u32, f64>, Error> {
+        let clauses = |occur: Occur| query.clauses.iter().filter(move |c| c.occur == occur);
+        let mut must: Vec<&Clause> = clauses(Occur::Must).collect();
+        let should: Vec<&Clause> = clauses(Occur::Should).collect();
+        let mut scores = HashMap::new();
+        if !must.is_empty() {
+            must.sort_by_cached_key(|c| (c.is_short(), self.clause_size(c)));
+            let (first, rest) = must.split_first().expect("a required clause");
+            self.add_clause(first, text, budget, &mut scores)?;
+            for c in rest {
+                let found = self.filter(c, text, &scores);
+                scores.retain(|d, score| match found.get(d) {
+                    Some(s) => {
+                        *score += s;
+                        true
+                    }
+                    None => false,
+                });
+            }
+            for c in should {
+                for (d, s) in self.filter(c, text, &scores) {
+                    *scores.get_mut(&d).expect("a match") += s;
+                }
+            }
+        } else {
+            let (short, long): (Vec<&Clause>, Vec<&Clause>) =
+                should.into_iter().partition(|c| c.is_short());
+            if long.is_empty() {
+                for c in short {
+                    self.add_clause(c, text, budget, &mut scores)?;
+                }
+            } else {
+                for c in long {
+                    self.add_clause(c, text, budget, &mut scores)?;
+                }
+                for c in short {
+                    for (d, s) in self.filter(c, text, &scores) {
+                        *scores.get_mut(&d).expect("a match") += s;
+                    }
+                }
+            }
+        }
+        for c in clauses(Occur::MustNot) {
+            if scores.is_empty() {
+                break;
+            }
+            let found = self.filter(c, text, &scores);
+            scores.retain(|d, _| !found.contains_key(d));
+        }
+        Ok(scores)
+    }
+
+    /// The postings of `word`, or with `prefix` of each word it starts.
+    fn lists<'a>(
+        &'a self,
+        word: &'a str,
+        prefix: bool,
+    ) -> Box<dyn Iterator<Item = (&'a str, &'a Vec<(u32, u32)>)> + 'a> {
+        if prefix {
+            Box::new(
+                self.postings
+                    .range::<str, _>((std::ops::Bound::Included(word), std::ops::Bound::Unbounded))
+                    .take_while(move |(w, _)| w.starts_with(word))
+                    .map(|(w, l)| (&**w, l)),
+            )
+        } else {
+            Box::new(self.postings.get_key_value(word).map(|(w, l)| (&**w, l)).into_iter())
+        }
+    }
+
+    /// The documents a clause would take if looked up in the index, at most: its word's (or
+    /// for a prefix, all the words it starts'), or for a phrase its rarest word's. A short
+    /// prefix is looked up as a whole word.
+    fn clause_size(&self, clause: &Clause) -> usize {
+        match clause.words.as_slice() {
+            [word] => self
+                .lists(word, clause.prefix && !clause.is_short())
+                .map(|(_, l)| l.len())
+                .sum(),
+            words => words
+                .iter()
+                .map(|w| self.postings.get(w.as_str()).map_or(0, Vec::len))
+                .min()
+                .unwrap_or(0),
+        }
+    }
+
+    /// Adds to `scores` the documents `clause` matches, looked up in the index, with their
+    /// scores. A short prefix is looked up as a whole word. The documents are counted against
+    /// `budget` before they are added.
+    fn add_clause(
         &self,
         clause: &Clause,
         text: &dyn Fn(TermId) -> Option<String>,
-    ) -> HashMap<u32, f64> {
-        let mut scores = HashMap::new();
+        budget: &mut Budget,
+        scores: &mut HashMap<u32, f64>,
+    ) -> Result<(), Error> {
         if let [word] = clause.words.as_slice() {
-            self.word_scores(word, clause.prefix, &mut scores);
-            return scores;
+            let prefix = clause.prefix && !clause.is_short();
+            budget.charge(self.clause_size(clause), word, prefix)?;
+            for (_, list) in self.lists(word, prefix) {
+                let df = list.len();
+                for &(doc, tf) in list {
+                    *scores.entry(doc).or_default() += self.bm25(df, tf, doc);
+                }
+            }
+            return Ok(());
         }
-        let mut each = clause.words.iter().map(|w| {
-            let mut s = HashMap::new();
-            self.word_scores(w, false, &mut s);
-            s
-        });
-        let Some(mut all) = each.next() else {
-            return scores;
+        // A phrase: its rarest word's documents, then those holding the others, then those
+        // where they follow each other.
+        let Some(rarest) = clause
+            .words
+            .iter()
+            .min_by_key(|w| self.postings.get(w.as_str()).map_or(0, Vec::len))
+        else {
+            return Ok(());
         };
-        for next in each {
-            all.retain(|d, _| next.contains_key(d));
-            for (d, score) in all.iter_mut() {
-                *score += next[d];
+        let size = self.clause_size(clause);
+        // Its own matches, then as many again in `scores`.
+        budget.charge(2 * size, rarest, false)?;
+        let mut all: HashMap<u32, f64> = HashMap::with_capacity(size);
+        for (_, list) in self.lists(rarest, false) {
+            for &(doc, tf) in list {
+                *all.entry(doc).or_default() += self.bm25(list.len(), tf, doc);
             }
         }
-        all.retain(|d, _| {
-            text(self.docs[*d as usize].literal).is_some_and(|t| {
-                let found: Vec<String> = match &clause.stem {
-                    Some(stem) => words(&t).map(|w| stem.key(&w)).collect(),
-                    None => words(&t).collect(),
-                };
-                found
-                    .windows(clause.words.len())
-                    .any(|w| w == clause.words.as_slice())
-            })
-        });
-        all
+        let mut done = false;
+        for w in &clause.words {
+            if w == rarest && !done {
+                done = true;
+                continue;
+            }
+            all.retain(|&d, score| match self.word_score(w, d) {
+                Some(s) => {
+                    *score += s;
+                    true
+                }
+                None => false,
+            });
+        }
+        all.retain(|&d, _| self.phrase_in(clause, d, text));
+        for (d, s) in all {
+            *scores.entry(d).or_default() += s;
+        }
+        Ok(())
     }
 
-    /// Adds to `scores` the BM25 score of `word` (or of each word it starts) in each document.
-    fn word_scores(&self, word: &str, prefix: bool, scores: &mut HashMap<u32, f64>) {
+    /// The documents of `candidates` that `clause` matches, with its score in each: never
+    /// more than `candidates`, whatever the clause, so that a short prefix or a common word
+    /// costs no more than the matches already made.
+    fn filter(
+        &self,
+        clause: &Clause,
+        text: &dyn Fn(TermId) -> Option<String>,
+        candidates: &HashMap<u32, f64>,
+    ) -> HashMap<u32, f64> {
+        let mut found = HashMap::new();
+        match clause.words.as_slice() {
+            [word] if clause.prefix => {
+                // A prefix: from each candidate's text, when there is one, else by walking
+                // the postings of the words it starts.
+                let mut walk = false;
+                for &d in candidates.keys() {
+                    match text(self.docs[d as usize].literal) {
+                        Some(t) => {
+                            let mut counts: HashMap<String, u32> = HashMap::new();
+                            for w in words(&t).filter(|w| w.starts_with(word.as_str())) {
+                                *counts.entry(w).or_default() += 1;
+                            }
+                            let score: f64 = counts
+                                .iter()
+                                .filter_map(|(w, &tf)| {
+                                    let df = self.postings.get(w.as_str())?.len();
+                                    Some(self.bm25(df, tf, d))
+                                })
+                                .sum();
+                            if !counts.is_empty() {
+                                found.insert(d, score);
+                            }
+                        }
+                        None => {
+                            walk = true;
+                            break;
+                        }
+                    }
+                }
+                if walk {
+                    found.clear();
+                    for (_, list) in self.lists(word, true) {
+                        for &(doc, tf) in list {
+                            if candidates.contains_key(&doc) {
+                                *found.entry(doc).or_default() += self.bm25(list.len(), tf, doc);
+                            }
+                        }
+                    }
+                }
+            }
+            [word] => {
+                for &d in candidates.keys() {
+                    if let Some(s) = self.word_score(word, d) {
+                        found.insert(d, s);
+                    }
+                }
+            }
+            words => {
+                for &d in candidates.keys() {
+                    let score: Option<f64> = words.iter().map(|w| self.word_score(w, d)).sum();
+                    if let Some(s) = score.filter(|_| self.phrase_in(clause, d, text)) {
+                        found.insert(d, s);
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// The score of `word` (a whole word) in document `doc`, if it holds it.
+    fn word_score(&self, word: &str, doc: u32) -> Option<f64> {
+        let list = self.postings.get(word)?;
+        let k = list.binary_search_by_key(&doc, |e| e.0).ok()?;
+        Some(self.bm25(list.len(), list[k].1, doc))
+    }
+
+    /// Whether the words of a phrase follow each other in document `doc`'s literal.
+    fn phrase_in(&self, clause: &Clause, doc: u32, text: &dyn Fn(TermId) -> Option<String>) -> bool {
+        text(self.docs[doc as usize].literal).is_some_and(|t| {
+            let found: Vec<String> = match &clause.stem {
+                Some(stem) => words(&t).map(|w| stem.key(&w)).collect(),
+                None => words(&t).collect(),
+            };
+            found
+                .windows(clause.words.len())
+                .any(|w| w == clause.words.as_slice())
+        })
+    }
+
+    /// BM25 of a word held by `df` documents, `tf` times in document `doc`.
+    fn bm25(&self, df: usize, tf: u32, doc: u32) -> f64 {
         let n = self.live as f64;
         let average_words = if self.live == 0 {
             0.0
         } else {
             self.total_words as f64 / n
         };
-        let lists: Vec<&Vec<(u32, u32)>> = if prefix {
-            self.postings
-                .range::<str, _>((std::ops::Bound::Included(word), std::ops::Bound::Unbounded))
-                .take_while(|(w, _)| w.starts_with(word))
-                .map(|(_, l)| l)
-                .collect()
-        } else {
-            self.postings.get(word).into_iter().collect()
-        };
-        for list in lists {
-            let df = list.len() as f64;
-            let idf = (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
-            for &(doc, tf) in list {
-                let tf = f64::from(tf);
-                let length = f64::from(self.docs[doc as usize].words);
-                let norm = K1 * (1.0 - B + B * length / average_words.max(1.0));
-                *scores.entry(doc).or_default() += idf * tf * (K1 + 1.0) / (tf + norm);
+        let df = df as f64;
+        let idf = (1.0 + (n - df + 0.5) / (df + 0.5)).ln();
+        let tf = f64::from(tf);
+        let length = f64::from(self.docs[doc as usize].words);
+        let norm = K1 * (1.0 - B + B * length / average_words.max(1.0));
+        idf * tf * (K1 + 1.0) / (tf + norm)
+    }
+}
+
+/// A prefix (`ab*`) shorter than this many characters, digits included, is never expanded
+/// over the index (#934): alone it matches as a whole word, and next to other words it only
+/// ranks the texts they match. `1*` would otherwise match every text with a word starting
+/// with `1`, a large share of an index of codes and numbers.
+pub const MIN_PREFIX: usize = 3;
+
+/// Bytes one text matched by a search takes while it is ranked, about: its score in a map
+/// and its place in the list of hits (#934).
+pub const MATCH_BYTES: usize = 64;
+
+/// The query memory a search's matches may take, and what they took so far.
+struct Budget {
+    limit: Option<usize>,
+    used: usize,
+}
+
+impl Budget {
+    fn new(limit: Option<usize>) -> Self {
+        Self { limit, used: 0 }
+    }
+
+    /// Counts `matches` more texts, found for `word` (the words it starts, with `prefix`),
+    /// or fails the search, naming the word, before they are made.
+    fn charge(&mut self, matches: usize, word: &str, prefix: bool) -> Result<(), Error> {
+        self.used = self.used.saturating_add(matches.saturating_mul(MATCH_BYTES));
+        match self.limit {
+            Some(limit) if self.used > limit => {
+                let what = if prefix {
+                    format!("the words starting with \"{word}\" match")
+                } else {
+                    format!("the word \"{word}\" matches")
+                };
+                Err(Error::Request(format!(
+                    "full-text search: {what} {matches} texts, more than the query memory \
+                     ({} MiB) holds; search with more or longer words",
+                    limit.div_ceil(1 << 20)
+                )))
             }
+            _ => Ok(()),
         }
     }
 }
@@ -661,6 +875,14 @@ pub struct Clause {
     pub prefix: bool,
     /// The language its words are stems in (as [`Stemmer::key`]s), with `lang:` (#830).
     pub stem: Option<Stemmer>,
+}
+
+impl Clause {
+    /// A single word with a prefix shorter than [`MIN_PREFIX`] (#934).
+    fn is_short(&self) -> bool {
+        self.prefix
+            && matches!(self.words.as_slice(), [w] if w.chars().count() < MIN_PREFIX)
+    }
 }
 
 /// A parsed full-text query.
@@ -2823,7 +3045,7 @@ fn table(call: &Call, index: &TextIndex, ctx: &impl SearchContext) -> Result<Gra
                 })
         },
         &text,
-    );
+    )?;
     let hits: Vec<Hit> = if !after {
         hits
     } else {
