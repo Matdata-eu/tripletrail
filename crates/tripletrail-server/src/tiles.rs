@@ -6269,6 +6269,14 @@ mod tests {
         assert!(!shows(&body), "drawn from the index of the data as it is");
         assert!(kept(now));
         crate::ogc::set_rebuilding(&entry, Reader::Map, false);
+        // Once the warm-up the first tile started has ended: one still running would leave
+        // the next tile none to start, and nothing would bring the index up to date.
+        drop(loop {
+            if let Some(slot) = super::warm_slot(&entry) {
+                break slot;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        });
         warm(&state, &entry, Duration::from_secs(60)).unwrap();
         let (body, tagged) = tile();
         assert!(!shows(&body) && tagged);
