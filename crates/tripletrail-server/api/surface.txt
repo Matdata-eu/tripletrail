@@ -1,7 +1,7 @@
-#   UPDATE_API_SURFACE=1 cargo test -p tripletrail-server --bin tripletrail api_surface
-# SPARQL extension functions, made by `src/api_surface.rs`. A removed or changed line needs an
 # The public API of the `tripletrail` binary (#553): its commands and options, HTTP routes and
+# SPARQL extension functions, made by `src/api_surface.rs`. A removed or changed line needs an
 # entry in deprecations.txt first: see docs/compatibility.md. Update this file with
+#   UPDATE_API_SURFACE=1 cargo test -p tripletrail-server --bin tripletrail api_surface
 aggregate http://jena.apache.org/ARQ/function/aggregate#median
 aggregate http://jena.apache.org/ARQ/function/aggregate#mode
 aggregate http://jena.apache.org/ARQ/function/aggregate#stdev

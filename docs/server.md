@@ -4071,9 +4071,16 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   default, 0 for no limit), all its queries together, and, on Linux, stops as soon as its
   client closes the connection (#878): it then answers `503` (`The request ran past the map's time limit`),
   and nothing it counted is kept, so the next request counts it again. `--timeout` still bounds
-  each of its queries. A facet index such a request makes is not stopped with it: it is made
-  for every request, within its own time. Before, a slow request ran to its end with no client
-  left, and a few reloads of a slow map page took every worker thread.
+  each of its queries. Every connection is watched, also under the server's own TLS
+  (`--tls-cert`), whose relay closes the server's side when the client leaves; behind a reverse
+  proxy, the request stops when the proxy closes its connection to the server, which nginx and
+  Caddy do when their client leaves. A client that closes only its sending side and still waits
+  for the answer is taken for one that left, as nginx does; browsers, curl and QGIS do not do
+  that. On other systems only the time limit applies. A facet index such a request makes, or
+  waits for while another request makes it, is not stopped with it: it is made for every
+  request, within its own time (`--timeout`, or 60 seconds), and the request holds its worker
+  thread until it is ready, also after its client left. Before, a slow request ran to its end
+  with no client left, and a few reloads of a slow map page took every worker thread.
 - The layers are the collections the `map` reader reads (`?reader=map` on the shapes), as for
   the OGC API but with the map's choices: a collection with `tts:minZoom` is left out of
   tiles below that zoom (generated shapes give 10 from 5,000 instances and 12 from 50,000).

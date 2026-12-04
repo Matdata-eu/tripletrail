@@ -22,7 +22,24 @@ ex:TrackShape a sh:NodeShape ; sh:targetClass ex:Track ; tts:key "track" ;
 "#;
 
 fn server(name: &str, map_timeout: Option<Duration>) -> (Server, tripletrail_testdir::TestDir) {
+    server_with(name, map_timeout, false)
+}
+
+/// `tls`: HTTPS only, with the test certificate of `localhost`.
+fn server_with(
+    name: &str,
+    map_timeout: Option<Duration>,
+    tls: bool,
+) -> (Server, tripletrail_testdir::TestDir) {
     let dir = tripletrail_testdir::tempdir(name);
+    let (tls_cert, tls_key) = if tls {
+        let (cert, key) = (dir.join("server.pem"), dir.join("server.key"));
+        std::fs::copy(fixture("server1.pem"), &cert).unwrap();
+        std::fs::copy(fixture("server1.key"), &key).unwrap();
+        (Some(cert), Some(key))
+    } else {
+        (None, None)
+    };
     let mut ttl = String::from(
         "@prefix ex: <http://example.com/> .\n\
          @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
@@ -46,6 +63,8 @@ fn server(name: &str, map_timeout: Option<Duration>) -> (Server, tripletrail_tes
             timeout: None,
             map_timeout,
             shutdown_grace: Duration::from_secs(30),
+            tls_cert,
+            tls_key,
             ..Options::default()
         },
     )
@@ -53,8 +72,47 @@ fn server(name: &str, map_timeout: Option<Duration>) -> (Server, tripletrail_tes
     (server, dir)
 }
 
+fn fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/tls-fixtures")
+        .join(name)
+}
+
+/// The test CA's trust, for a client of a server with `tls`.
+#[cfg(feature = "tls")]
+fn client_config() -> std::sync::Arc<rustls::ClientConfig> {
+    use rustls::pki_types::CertificateDer;
+    use rustls::pki_types::pem::PemObject;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in CertificateDer::pem_file_iter(fixture("ca1.pem")).unwrap() {
+        roots.add(cert.unwrap()).unwrap();
+    }
+    std::sync::Arc::new(
+        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth(),
+    )
+}
+
+/// A client of `base`, which trusts the test CA for https.
+fn agent(base: &str) -> ureq::Agent {
+    #[cfg(feature = "tls")]
+    if base.starts_with("https:") {
+        return ureq::AgentBuilder::new()
+            .tls_config(client_config())
+            .build();
+    }
+    let _ = base;
+    ureq::agent()
+}
+
 fn put_shapes(base: &str) {
-    ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Track.ttl"))
+    agent(base)
+        .put(&format!("{base}/$/datasets/kg/shapes/files/Track.ttl"))
         .set("Authorization", "Bearer t")
         .send_string(SLOW_SHAPES)
         .unwrap();
@@ -63,7 +121,8 @@ fn put_shapes(base: &str) {
 /// The requests of `kg` running now.
 fn running(base: &str) -> u64 {
     let stats: serde_json::Value = serde_json::from_str(
-        &ureq::get(&format!("{base}/$/stats/kg"))
+        &agent(base)
+            .get(&format!("{base}/$/stats/kg"))
             .set("Authorization", "Bearer t")
             .call()
             .unwrap()
@@ -170,4 +229,36 @@ fn a_server_that_stops_frees_its_port_at_once() {
     });
     assert!(took < Duration::from_secs(2), "{took:?}");
     assert!(!stopped.is_finished());
+}
+
+/// Under the server's own TLS (`--tls-cert`) the relay closes the server's connection when the
+/// client leaves, so the request stops the same way.
+#[cfg(all(target_os = "linux", feature = "tls"))]
+#[test]
+fn a_map_request_over_tls_stops_when_its_client_goes_away() {
+    let (server, _dir) = server_with("map-stop-tls", None, true);
+    let port = server.address().port();
+    let base = format!("https://localhost:{port}");
+    server.spawn();
+    put_shapes(&base);
+    let socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let connection =
+        rustls::ClientConnection::new(client_config(), "localhost".try_into().unwrap()).unwrap();
+    let mut client = rustls::StreamOwned::new(connection, socket);
+    write!(
+        client,
+        "GET /kg/tiles/facets/track HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+    )
+    .unwrap();
+    client.flush().unwrap();
+    wait_until("the request runs", Duration::from_secs(10), || {
+        running(&base) == 1
+    });
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(running(&base), 1);
+    drop(client);
+    let took = wait_until("the request ends", Duration::from_secs(5), || {
+        running(&base) == 0
+    });
+    assert!(took < Duration::from_secs(3), "{took:?}");
 }
