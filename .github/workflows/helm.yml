@@ -144,6 +144,7 @@ jobs:
       - name: Install the failover mode
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
+          UPDATE_TOKEN: chart-test
         run: |
           helm install fo deploy/helm/tripletrail --wait --timeout 5m \
             --set image.tag="$IMAGE_TAG" --set image.pullPolicy=Never \
@@ -158,7 +159,8 @@ jobs:
           kubectl get lease fo-tripletrail-ds -o yaml
           kubectl port-forward svc/fo-tripletrail-leader-ds 7979:7878 > /dev/null &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:7979/\$/ping > /dev/null && break; sleep 1; done
-          code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer chart-test' \
+          auth="Authorization: Bearer $UPDATE_TOKEN"
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H "$auth" \
             --data-urlencode 'update=INSERT DATA { <x:a> <x:b> <x:c> }' http://127.0.0.1:7979/ds/update)
           test "$code" = 200
       - name: Diagnostics
