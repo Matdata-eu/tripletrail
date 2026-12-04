@@ -3736,14 +3736,24 @@ fn counted_facets(
             return Ok(answer);
         }
     }
+    // A box's features found from their boxes in this version's facet index, when the index
+    // answers the box (the box alone, or few enough features to test the other filters on).
+    let window_met: Option<(Arc<crate::facet_index::Index>, Vec<u32>)> = (|| {
+        let (window, part) = scope.window.as_ref()?;
+        let index = crate::facet_index::of(entry, view, version?, &collection.id)
+            .filter(|i| i.has_boxes() && i.covers(collection))?;
+        let met = index.in_window(window)?;
+        (all.sparql.len() == part.len() || met.len() <= KEPT_INDEXED_WINDOW).then_some((index, met))
+    })();
     // The features and those without a geometry, too, are the kept counts' (#880): their two
-    // queries took 2 s on RINF's running tracks. Under a box, whose features the facet index
-    // finds, they are still those of the whole collection, which the warm-up counted (#887):
-    // their queries made every box's facets of RINF's running tracks take 1.5 s after a start,
-    // against 30 ms from the facet index once a write had left them out.
+    // queries took 2 s on RINF's running tracks. Under a box the facet index answers, they are
+    // not counted (#887): the answer does not show them, and their queries made every box's
+    // facets of RINF's running tracks take 1.5 s after a start, against 30 ms once a write had
+    // left them out. A box counted with queries still runs them, as its few features without a
+    // geometry are then named in place of the geometry test in each query (#946).
     let kept_counts: Option<(u64, u64)> = kept_plain
         .or_else(|| {
-            scope.window.as_ref()?;
+            window_met.as_ref()?;
             let v = version?;
             entry
                 .map
@@ -3866,7 +3876,11 @@ fn counted_facets(
     // 0.4 s a collection on RINF's Norway, a geometry test per way. The other filters (a
     // graph, the facets') are then tested on those features only.
     let windowed: Option<Vec<u32>> = match (&index, &scope.window) {
-        (Some(index), Some((window, part))) => match index.in_window(window) {
+        (Some(index), Some((window, part))) => match window_met
+            .filter(|(i, _)| Arc::ptr_eq(i, index))
+            .map(|(_, met)| met)
+            .or_else(|| index.in_window(window))
+        {
             Some(met) if all.sparql.len() == part.len() => Some(met),
             Some(met) if met.is_empty() => Some(met),
             Some(met) if met.len() <= KEPT_INDEXED_WINDOW => {
@@ -7773,8 +7787,7 @@ mod tests {
     }
 
     /// A box's facets are counted from the facet index the warm-up made, with no query: the
-    /// features of the whole collection, and those without a geometry, are the counts the
-    /// warm-up kept (#887). Their two queries made every box's facets of RINF's running tracks
+    /// features of the whole collection, and those without a geometry, are not counted (#887). Their two queries made every box's facets of RINF's running tracks
     /// take 1.5 s after a start, until a write.
     #[test]
     fn a_box_s_facets_after_the_warm_up_take_no_query() {
@@ -7855,10 +7868,13 @@ mod tests {
                 "@prefix ex: <http://example.com/> .\n\
                  @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
                  ex:a a ex:Station ; geo:hasGeometry ex:ga . ex:ga geo:asWKT \"POINT(4.4 50.8)\"^^geo:wktLiteral .\n\
-                 ex:l a ex:Lamberted ; geo:hasGeometry ex:gl . ex:gl geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000 170000)\"^^geo:wktLiteral .\n"
+                 ex:l a ex:Lamberted ; geo:hasGeometry ex:gl . ex:gl geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000 170000)\"^^geo:wktLiteral .\n\
+                 ex:l2 a ex:Lamberted .\n"
                     .as_bytes(),
             )
             .unwrap();
+        // Its queries' answers kept, to show which queries a request runs.
+        engine.set_result_cache(16 << 20);
         let server = crate::Server::bind(
             "127.0.0.1:0",
             vec![("kg".to_owned(), engine)],
@@ -7869,12 +7885,47 @@ mod tests {
             },
         )
         .unwrap();
+        let base = format!("http://{}", server.address());
         let state = Arc::clone(&server.state);
         server.spawn();
         let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
         let warmed = warm(&state, &entry, Duration::from_secs(60)).unwrap();
         assert_eq!(warmed.boxless, ["Lamberted"]);
         assert!(warmed.unindexed.is_empty());
+        // Its box filters are counted with queries, which name its features without a
+        // geometry rather than test each feature for one (#946): the kept counts the warm-up
+        // made are not taken there, so its queries are those it runs without them.
+        let _slot = warm_slot(&entry).expect("no warm-up runs");
+        let facets = || -> serde_json::Value {
+            let r = ureq::get(&format!(
+                "{base}/kg/tiles/facets/Lamberted?bbox=4.0,50.0,5.0,51.0"
+            ))
+            .call()
+            .unwrap();
+            serde_json::from_str(&r.into_string().unwrap()).unwrap()
+        };
+        let (_, version) = crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        let key = (
+            entry.id,
+            View::default().fingerprint(),
+            version.unwrap(),
+            "Lamberted".to_owned(),
+        );
+        assert!(
+            entry
+                .map
+                .tiles
+                .unfiltered
+                .lock()
+                .unwrap()
+                .contains_key(&key)
+        );
+        let with_kept = facets();
+        let kept = entry.map.tiles.unfiltered.lock().unwrap().remove(&key);
+        let misses = entry.engine.result_cache_stats().misses;
+        let without_kept = facets();
+        assert_eq!(with_kept, without_kept);
+        assert_eq!(entry.engine.result_cache_stats().misses, misses, "{kept:?}");
     }
 
     #[test]
