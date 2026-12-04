@@ -3687,6 +3687,94 @@ fn select_by_location_takes_another_layers_features() {
     assert_eq!(code, 400);
 }
 
+/// `area=layer:{id}` over thousands of features on each side (#877): answered by joining the
+/// two layers' boxes, not by testing every pair of geometries (3,600 × 1,800 pairs here, which
+/// took minutes), with the count the distances give.
+#[test]
+fn select_by_location_joins_large_layers_by_their_boxes() {
+    let dir = tripletrail_testdir::tempdir("ogc-layer-join");
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    // Sites on a grid 0.01° apart (about 700 m east-west and 1.1 km north-south at 50° N),
+    // and a mast 0.001° (111 m) north of every other site: within 500 m of that site only.
+    // Half of each reach their geometry through a reference, as RINF's do.
+    let mut near = 0;
+    for i in 0..60 {
+        for j in 0..60 {
+            let (lon, lat) = (4.0 + 0.01 * f64::from(i), 50.0 + 0.01 * f64::from(j));
+            let (via, end) = if j % 2 == 0 {
+                ("ex:netReference [ geo:hasGeometry", "]")
+            } else {
+                ("geo:hasGeometry", "")
+            };
+            ttl.push_str(&format!(
+                "ex:s{i}_{j} a ex:Site ; {via} [ geo:asWKT \"POINT({lon} {lat})\"^^geo:wktLiteral ] {end} .\n"
+            ));
+            if (i + j) % 2 == 0 {
+                near += 1;
+                ttl.push_str(&format!(
+                    "ex:m{i}_{j} a ex:Mast ; {via} [ geo:asWKT \"POINT({lon} {})\"^^geo:wktLiteral ] {end} .\n",
+                    lat + 0.001
+                ));
+            }
+        }
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    // Geometry paths with alternatives, as a shape pack writes them.
+    for class in ["Site", "Mast"] {
+        let shape = format!(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             ex:{class}Shape a sh:NodeShape ; sh:targetClass ex:{class} ; tts:key \"{class}\" ;\n\
+               tts:geometry [ sh:order 0 ; sh:path [ sh:alternativePath (\n\
+                 ( ex:netReference geo:hasGeometry geo:asWKT ) ( geo:hasGeometry geo:asWKT ) ) ] ] .\n"
+        );
+        ureq::put(&format!("{base}/$/datasets/kg/shapes/files/{class}.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(&shape)
+            .unwrap();
+    }
+    let count = |query: &str| {
+        let started = std::time::Instant::now();
+        let (code, _, out) = get(&format!("{base}/kg/tiles/facets/Site?{query}"));
+        assert_eq!(code, 200, "{query}: {out}");
+        (out["features"].as_u64().unwrap(), started.elapsed())
+    };
+    assert_eq!(count("").0, 3600);
+    let (n, took) = count("area=layer:Mast&rel=dwithin&dist=500");
+    assert_eq!(n, near);
+    // Testing every pair took minutes in a debug build; the join takes about a second.
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    assert_eq!(count("area=layer:Mast&rel=dwithin&dist=50").0, 0);
+    assert_eq!(count("area=layer:Mast&rel=disjoint").0, 3600);
+    // The same join again is kept, for the store's version.
+    assert_eq!(count("area=layer:Mast&rel=dwithin&dist=500").0, near);
+    // From the other side: each mast is within 500 m of its site.
+    let (code, _, out) = get(&format!(
+        "{base}/kg/tiles/facets/Mast?area=layer:Site&rel=dwithin&dist=500"
+    ));
+    assert_eq!(code, 200, "{out}");
+    assert_eq!(out["features"].as_u64().unwrap(), near);
+}
+
 /// A tile with `area=layer:{id}` gives each feature the same answer as the items, in every
 /// tile it crosses: a road a degree long crosses a link drawn between two points
 /// (`tts:lineBetween`) in one place only, far outside most of the tiles that draw the road.

@@ -9,6 +9,15 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- The map's "select by location" (`area=layer:{id}`) is joined in the server (#877): both
+  layers' geometries are read, each way of their shapes on its own, the other layer's boxes
+  (widened by `dist`) go into a grid, and the exact test runs on the pairs whose boxes meet.
+  One spatial join in SPARQL tested every pair when the geometry paths have alternatives, as a
+  shape pack's do, and did not finish on RINF. The facets of RINF's operational points within
+  500 m of a tunnel (8 countries): 0.86 s after a start and 0.23 s again, the same 1,872
+  features. The matching features are kept for the store's version. See [vector
+  tiles](docs/server.md#vector-tiles).
+
 - Map tiles with `graph=` or `bbox=` (alone, together, or beside `q` and facet filters) are
   drawn from the warmed facet index with no query (#868): the index also holds the named graphs
   each feature has triples in, kept up to date after writes, and tests a box on the features'

@@ -228,16 +228,53 @@ fn layer_filter(
     };
     // In a tile: its own features only. The other layer is not narrowed to the window: a
     // feature drawn in the tile may reach beyond it and meet one of theirs far outside.
-    let mine = match on.window {
-        Some(window) => collection
-            .geometry
-            .near(entry, view, "?f", window)
-            .pattern("?f", "?areaW"),
-        None => collection.geometry.pattern("?f", "?areaW"),
+    let my_ways = match on.window {
+        Some(window) => collection.geometry.near(entry, view, "?f", window),
+        None => collection.geometry.clone(),
     };
+    let mine = my_ways.pattern("?f", "?areaW");
     let theirs = other.geometry.pattern("?areaB", "?areaBW");
-    // The other layer's features in a sub-select of their own, where `?f` is theirs (their
-    // filters are over `?f`); their geometries outside it, for the spatial join.
+    let mut signature = format!("area={LAYER}{id}?{chosen_key}&rel={}", rel.name());
+    if rel == Rel::DWithin {
+        signature.push_str(&format!("&dist={dist:?}"));
+    }
+    // The other layer's features, where `?f` is theirs (their filters are over `?f`).
+    let their_features = format!(
+        "SELECT DISTINCT (?f AS ?areaB) WHERE {{ {} {chosen} }}",
+        other.members("?f")
+    );
+    // Joined here, by boxes, with the exact test on the pairs whose boxes meet (#877).
+    // Each way on its own, the members only (a geometry path also leads from the nodes on
+    // the way).
+    let join = Join {
+        mine: my_ways
+            .each("?f", "?areaW")
+            .iter()
+            .map(|way| {
+                format!(
+                    "SELECT ?f ?areaW WHERE {{ {} {way} }}",
+                    collection.members("?f")
+                )
+            })
+            .collect(),
+        theirs: other
+            .geometry
+            .each("?areaB", "?areaBW")
+            .iter()
+            .map(|way| format!("SELECT ?areaB ?areaBW WHERE {{ {{ {their_features} }} {way} }}"))
+            .collect(),
+        rel,
+        dist,
+    };
+    if let Some(matched) = join.matching(entry, view)? {
+        let sparql = match rel {
+            Rel::Disjoint => format!(" MINUS {{ {matched} }}"),
+            _ => format!(" {matched}"),
+        };
+        return Ok(AreaFilter { sparql, signature });
+    }
+    // Too many features to hold, or blank nodes: the join in SPARQL. Their geometries
+    // outside the sub-select, for the spatial join.
     let pairs = format!(
         "{{ SELECT DISTINCT (?f AS ?areaB) WHERE {{ {} {chosen} }} }} {theirs} {mine} \
          FILTER(?f != ?areaB && {test})",
@@ -247,11 +284,326 @@ fn layer_filter(
         Rel::Disjoint => format!(" MINUS {{ SELECT DISTINCT ?f WHERE {{ {pairs} }} }}"),
         _ => format!(" {{ SELECT DISTINCT ?f WHERE {{ {pairs} }} }}"),
     };
-    let mut signature = format!("area={LAYER}{id}?{chosen_key}&rel={}", rel.name());
-    if rel == Rel::DWithin {
-        signature.push_str(&format!("&dist={dist:?}"));
-    }
     Ok(AreaFilter { sparql, signature })
+}
+
+/// Most features (geometries) a side of a [`Join`] reads; past it the join runs in SPARQL.
+const MAX_JOINED: usize = 500_000;
+/// Most matching features a [`Join`] lists in its `VALUES`; past it the join runs in SPARQL.
+const MAX_MATCHED: usize = 200_000;
+/// How many joins [`Join::matching`] keeps, the last used first.
+const KEPT_JOINS: usize = 32;
+/// The bytes of `VALUES` the kept joins may hold together.
+const KEPT_BYTES: usize = 64 << 20;
+
+/// The features of a collection with a geometry in a relation to one of another layer's
+/// (`area=layer:…`), worked out here rather than in one SPARQL spatial join (#877): both
+/// sides' geometries are read (the tile's window bounds this side's), the other layer's
+/// boxes (widened by `dist`) go into a grid, and the exact test (`geof:distance` or
+/// `geof:sf…`, as the SPARQL would ask) runs only on the pairs whose boxes meet. A spatial
+/// join whose geometry patterns have paths or alternatives tested every pair instead.
+struct Join {
+    /// `SELECT ?f ?areaW`: this collection's features and geometries, a query per way to
+    /// them ([`crate::geometry_ways::Ways::each`]).
+    mine: Vec<String>,
+    /// `SELECT ?areaB ?areaBW`: the other layer's.
+    theirs: Vec<String>,
+    rel: Rel,
+    dist: f64,
+}
+
+/// A feature's geometry: the feature, the literal, its CRS84 box (widened, for theirs).
+type Placed = (Term, Term, geo::Rect<f64>);
+
+impl Join {
+    /// `VALUES ?f { … }` of the matching features, or `None` when a side has more than
+    /// [`MAX_JOINED`] geometries, more than [`MAX_MATCHED`] match, or a feature is a blank
+    /// node (which `VALUES` cannot name). Kept for the store's version and the caller's view,
+    /// since a map's tiles and facets ask for the same join again and again.
+    fn matching(
+        &self,
+        entry: &Entry,
+        view: &View,
+    ) -> Result<Option<std::sync::Arc<String>>, HttpError> {
+        use std::hash::{Hash, Hasher};
+        let generation = match entry.engine.store() {
+            tripletrail::store::Dataset::TripleTrail(store) => Some(store.generation()),
+            _ => None,
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (
+            entry.id,
+            generation,
+            view.fingerprint(),
+            &self.mine,
+            &self.theirs,
+        )
+            .hash(&mut h);
+        (self.rel.name(), self.dist.to_bits()).hash(&mut h);
+        let key = h.finish();
+        if generation.is_some()
+            && let Some(found) = kept().lock().unwrap_or_else(|e| e.into_inner()).get(key)
+        {
+            return Ok(Some(found));
+        }
+        let Some(matched) = self.compute(entry, view)? else {
+            return Ok(None);
+        };
+        let matched = std::sync::Arc::new(matched);
+        if generation.is_some() {
+            kept()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .put(key, std::sync::Arc::clone(&matched));
+        }
+        Ok(Some(matched))
+    }
+
+    fn compute(&self, entry: &Entry, view: &View) -> Result<Option<String>, HttpError> {
+        // A feature takes the geometries of the first way that gives it any, as
+        // `Ways::pattern` reads them.
+        let read = |queries: &[String], widen: f64| -> Result<Option<Vec<Placed>>, HttpError> {
+            let mut placed = Vec::new();
+            let mut earlier: std::collections::HashSet<Term> = std::collections::HashSet::new();
+            for query in queries {
+                let rows = run(
+                    entry,
+                    &format!("{query} LIMIT {}", MAX_JOINED + 1),
+                    None,
+                    view,
+                )?;
+                let mut this_way = Vec::new();
+                for row in rows {
+                    let mut row = row.into_iter();
+                    let (Some(Some(f)), Some(Some(w))) = (row.next(), row.next()) else {
+                        continue;
+                    };
+                    if !matches!(f, Term::NamedNode(_)) {
+                        return Ok(None);
+                    }
+                    if earlier.contains(&f) {
+                        continue;
+                    }
+                    this_way.push(f.clone());
+                    // A geometry with no box (empty, or not read) meets nothing.
+                    let Some(r) = crate::lon_lat::lon_lat_of(&w).and_then(|g| g.bounding_rect())
+                    else {
+                        continue;
+                    };
+                    placed.push((f, w, widened(r, widen)));
+                    if placed.len() > MAX_JOINED {
+                        return Ok(None);
+                    }
+                }
+                earlier.extend(this_way);
+            }
+            Ok(Some(placed))
+        };
+        let widen = if self.rel == Rel::DWithin {
+            self.dist
+        } else {
+            0.0
+        };
+        // Both sides at once.
+        let (theirs, mine) = std::thread::scope(|scope| {
+            let theirs = scope.spawn(|| read(&self.theirs, widen));
+            let mine = read(&self.mine, 0.0);
+            (
+                theirs
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                mine,
+            )
+        });
+        let (Some(theirs), Some(mine)) = (theirs?, mine?) else {
+            return Ok(None);
+        };
+        let grid = Grid::new(&theirs);
+        let metre: Term = NamedNode::new_unchecked(METRE).into();
+        let (function, limit) = match self.rel {
+            Rel::DWithin => (format!("{GEOF}distance"), Some(self.dist)),
+            rel => (format!("{GEOF}{}", rel.function()), None),
+        };
+        let test = tripletrail::geo::function(&function)
+            .ok_or_else(|| HttpError(500, format!("no function {function}")))?;
+        let holds = |a: &Term, b: &Term| -> bool {
+            match limit {
+                Some(d) => test(&[a.clone(), b.clone(), metre.clone()])
+                    .and_then(|t| match t {
+                        Term::Literal(l) => l.value().parse::<f64>().ok(),
+                        _ => None,
+                    })
+                    .is_some_and(|m| m <= d),
+                None => matches!(test(&[a.clone(), b.clone()]),
+                    Some(Term::Literal(l)) if l.value() == "true"),
+            }
+        };
+        let mut matched: Vec<&Term> = Vec::new();
+        let mut done: std::collections::HashSet<&Term> = std::collections::HashSet::new();
+        let mut candidates = Vec::new();
+        for (f, w, r) in &mine {
+            if done.contains(f) {
+                continue;
+            }
+            grid.candidates(r, &mut candidates);
+            if candidates.iter().any(|&i| {
+                let (b, bw, br) = &theirs[i];
+                b != f && boxes_meet(r, br) && holds(w, bw)
+            }) {
+                done.insert(f);
+                matched.push(f);
+                if matched.len() > MAX_MATCHED {
+                    return Ok(None);
+                }
+            }
+        }
+        let mut values = String::from("VALUES ?f {");
+        for f in matched {
+            values.push(' ');
+            values.push_str(&f.to_string());
+        }
+        values.push_str(" }");
+        Ok(Some(values))
+    }
+}
+
+fn boxes_meet(a: &geo::Rect<f64>, b: &geo::Rect<f64>) -> bool {
+    a.min().x <= b.max().x
+        && b.min().x <= a.max().x
+        && a.min().y <= b.max().y
+        && b.min().y <= a.max().y
+}
+
+/// `r` widened by `metres` on every side, a little more than the metres (as [`widened_box`]),
+/// and 1% more for projected CRSs whose metres are a little short of the ground's.
+fn widened(r: geo::Rect<f64>, metres: f64) -> geo::Rect<f64> {
+    if metres <= 0.0 {
+        return r;
+    }
+    let metres = metres * 1.01;
+    let dy = metres / 110_000.0;
+    let (y1, y2) = ((r.min().y - dy).max(-90.0), (r.max().y + dy).min(90.0));
+    let widest = y1.abs().max(y2.abs());
+    let dx = if widest >= 89.0 {
+        360.0
+    } else {
+        metres / (110_000.0 * widest.to_radians().cos())
+    };
+    geo::Rect::new(
+        geo::coord! { x: (r.min().x - dx).max(-180.0), y: y1 },
+        geo::coord! { x: (r.max().x + dx).min(180.0), y: y2 },
+    )
+}
+
+/// The other layer's boxes in a grid of cells, each box in the cells it covers; a box over
+/// too many cells goes in a list every lookup reads.
+struct Grid {
+    origin: (f64, f64),
+    cell: f64,
+    cells: std::collections::HashMap<(i64, i64), Vec<usize>>,
+    wide: Vec<usize>,
+}
+
+impl Grid {
+    /// Most cells a box goes in; a wider one is in [`Grid::wide`].
+    const MAX_CELLS: i64 = 64;
+
+    fn new(placed: &[Placed]) -> Self {
+        // A cell about as wide as the median box, at least about 100 m.
+        let mut sizes: Vec<f64> = placed
+            .iter()
+            .map(|(_, _, r)| r.width().max(r.height()))
+            .collect();
+        sizes.sort_by(f64::total_cmp);
+        let cell = sizes
+            .get(sizes.len() / 2)
+            .copied()
+            .unwrap_or(1.0)
+            .max(0.001);
+        let mut grid = Self {
+            origin: (-180.0, -90.0),
+            cell,
+            cells: std::collections::HashMap::new(),
+            wide: Vec::new(),
+        };
+        for (i, (_, _, r)) in placed.iter().enumerate() {
+            let ((x1, y1), (x2, y2)) = grid.span(r);
+            if (x2 - x1 + 1) * (y2 - y1 + 1) > Self::MAX_CELLS {
+                grid.wide.push(i);
+                continue;
+            }
+            for x in x1..=x2 {
+                for y in y1..=y2 {
+                    grid.cells.entry((x, y)).or_default().push(i);
+                }
+            }
+        }
+        grid
+    }
+
+    fn span(&self, r: &geo::Rect<f64>) -> ((i64, i64), (i64, i64)) {
+        let at = |v: f64, o: f64| ((v - o) / self.cell).floor() as i64;
+        (
+            (at(r.min().x, self.origin.0), at(r.min().y, self.origin.1)),
+            (at(r.max().x, self.origin.0), at(r.max().y, self.origin.1)),
+        )
+    }
+
+    /// The boxes that may meet `r` (with repeats), into `out`.
+    fn candidates(&self, r: &geo::Rect<f64>, out: &mut Vec<usize>) {
+        out.clear();
+        out.extend_from_slice(&self.wide);
+        let ((x1, y1), (x2, y2)) = self.span(r);
+        if (x2 - x1 + 1) * (y2 - y1 + 1) > Self::MAX_CELLS * Self::MAX_CELLS {
+            // A box over most of the grid: every box.
+            out.extend(self.cells.values().flatten().copied());
+        } else {
+            for x in x1..=x2 {
+                for y in y1..=y2 {
+                    if let Some(c) = self.cells.get(&(x, y)) {
+                        out.extend_from_slice(c);
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
+}
+
+/// The joins kept: the last used first.
+struct Kept {
+    joins: std::collections::VecDeque<(u64, std::sync::Arc<String>)>,
+}
+
+impl Kept {
+    fn get(&mut self, key: u64) -> Option<std::sync::Arc<String>> {
+        let at = self.joins.iter().position(|(k, _)| *k == key)?;
+        let found = self.joins.remove(at)?;
+        let values = std::sync::Arc::clone(&found.1);
+        self.joins.push_front(found);
+        Some(values)
+    }
+
+    fn put(&mut self, key: u64, values: std::sync::Arc<String>) {
+        self.joins.retain(|(k, _)| *k != key);
+        self.joins.push_front((key, values));
+        while self.joins.len() > KEPT_JOINS
+            || (self.joins.len() > 1
+                && self.joins.iter().map(|(_, v)| v.len()).sum::<usize>() > KEPT_BYTES)
+        {
+            self.joins.pop_back();
+        }
+    }
+}
+
+fn kept() -> &'static std::sync::Mutex<Kept> {
+    static KEPT: std::sync::OnceLock<std::sync::Mutex<Kept>> = std::sync::OnceLock::new();
+    KEPT.get_or_init(|| {
+        std::sync::Mutex::new(Kept {
+            joins: std::collections::VecDeque::new(),
+        })
+    })
 }
 
 /// The area as a CRS84 geometry: WKT, or the geometry of the resource an IRI names.
