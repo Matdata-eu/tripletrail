@@ -308,6 +308,18 @@ impl Ways {
         self.filtered(s, o, "")
     }
 
+    /// One graph pattern per way, in their order, each binding `o` to the geometries of `s`
+    /// on that way alone: a reader that keeps, for each instance, those of the first way that
+    /// gives it any has [`Ways::pattern`]'s answers without its `NOT EXISTS` beside each later
+    /// way (#877: 2 s for RINF's tunnels, whose shapes give eleven ways).
+    pub(crate) fn each(&self, s: &str, o: &str) -> Vec<String> {
+        self.0
+            .iter()
+            .enumerate()
+            .map(|(i, way)| way.bind(s, o, i))
+            .collect()
+    }
+
     /// [`Ways::pattern`] with `filter` (SPARQL on `o`, such as a `FILTER`) next to each way, so
     /// that a spatial filter stays beside the path it can use an index for.
     pub(crate) fn filtered(&self, s: &str, o: &str, filter: &str) -> String {

@@ -4392,11 +4392,18 @@ same error at once. Other failures (a memory limit) are tried again on the next 
     area, read as the caller sees the data. Or it is `layer:{id}`, "select by location": the
     features of collection `{id}` with a geometry, as that collection's own filters keep them
     (`{id}.{key}=…`, `.min`, `.max`, `.text`; never the bare ones), each feature taken
-    against every one of them but itself. The two geometries meet in a spatial join, worked
-out once per request: a tile joins its own features with all of the other layer's, and
-`disjoint` takes the matching features away all at once. The other layer's filters still
-run over that whole layer for each tile (about 130 ms a tile with 5,000 areas and 60,000
-points), so a large layer is best narrowed by its filters. The
+    against every one of them but itself. The join is worked out once per request, for every
+    relation: both layers' geometries are read (through any geometry path of their shapes,
+    alternatives too), the other layer's boxes (widened by `dist`) go into a grid, and the
+    exact test runs only on the pairs whose boxes meet (#877). A tile joins its own features
+    with all of the other layer's, and `disjoint` takes the matching features away all at
+    once. The matching features are kept (32 joins, 64 MB) for the store's version and the
+    caller's view, so the map's tiles and facets that ask again read them. Past 500,000
+    geometries on a side, 256 MB of their terms on a side (or half of the request's query
+    memory, when less), 200,000 matching features, or features that are blank nodes, the join
+    runs as one SPARQL spatial join instead. The join ends at the request's timeout with `503`,
+    as a query does. Boxes are not split at the antimeridian: a feature across it gets a box
+    almost as wide as the world, which costs exact tests but changes no answer. The
     OGC API's items take that collection's `{id}.{key}` filters too; an unknown collection is
     `400`.
   - `rel` is one of `intersects` (the default), `within`, `contains`, `touches`, `crosses`,
