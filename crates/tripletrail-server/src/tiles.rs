@@ -822,7 +822,9 @@ fn update_indexes(
         else {
             continue;
         };
-        match crate::facet_index::update(entry, c, &before, from, version, timeout, &view) {
+        match view.step("facet index build", || {
+            crate::facet_index::update(entry, c, &before, from, version, timeout, &view)
+        }) {
             Ok(Some((index, changed))) => {
                 crate::facet_index::keep(entry, &view, version, &c.id, index);
                 // The tiles away from what changed stay (#596); the others are made again.
@@ -868,7 +870,9 @@ fn make_index(
     };
     #[cfg(test)]
     warmed_step(entry, &collection.id);
-    match crate::facet_index::make(entry, collection, timeout, &view) {
+    match view.step("facet index build", || {
+        crate::facet_index::make(entry, collection, timeout, &view)
+    }) {
         Ok(index) => {
             if index.boxes_cut() {
                 out.unindexed.push(collection.id.clone());
@@ -1085,7 +1089,9 @@ fn index_job(job: &IndexJob) {
             break mine;
         }
     };
-    match crate::facet_index::make(entry, collection, timeout, &view) {
+    match view.step("facet index build", || {
+        crate::facet_index::make(entry, collection, timeout, &view)
+    }) {
         Ok(index) if current() => {
             let cut = index.boxes_cut();
             crate::facet_index::keep(entry, &view, *version, &collection.id, index);
@@ -1746,7 +1752,11 @@ pub(crate) fn route(
             .and_then(|f| f.search.as_ref())
             .and_then(|s| searched.get(s.pattern.as_str()))
             .map(|(m, _)| m.as_ref());
-        index_tile(c, index, positions, filter, among, z, x, y, &budget)
+        // Drawn and encoded from the index, a step of the request (#885); layers drawn at
+        // once each add their own time to it.
+        view.step("draw from index", || {
+            index_tile(c, index, positions, filter, among, z, x, y, &budget)
+        })
     };
     let near = |c: &&Collection| found[c.id.as_str()].1.len();
     let drawn = drawn_in_parallel(&from_index, near, |c| draw(c));
@@ -3289,6 +3299,19 @@ fn indexed_facet(
     positions: &[u32],
     bins: Option<usize>,
     colored: bool,
+    view: &View,
+) -> Option<serde_json::Value> {
+    view.step("facet index", || {
+        read_facet(facet, index, positions, bins, colored)
+    })
+}
+
+fn read_facet(
+    facet: &Facet,
+    index: &crate::facet_index::Index,
+    positions: &[u32],
+    bins: Option<usize>,
+    colored: bool,
 ) -> Option<serde_json::Value> {
     use serde_json::json;
     if facet.range {
@@ -3401,23 +3424,29 @@ fn facet_counts(
 ) -> Result<serde_json::Value, HttpError> {
     let measure = measure_of(params)?;
     let mut used = None;
-    let mut answer = counted_facets(
-        entry, collection, layers, params, timeout, view, version, stale_for, warming, &mut used,
-    )?;
+    // Steps of the request (#885): each holds the time of the queries it runs.
+    let mut answer = view.step("count facets", || {
+        counted_facets(
+            entry, collection, layers, params, timeout, view, version, stale_for, warming,
+            &mut used,
+        )
+    })?;
     if let Some(measure) = measure {
-        measure_facets(
-            &mut answer,
-            measure,
-            used,
-            entry,
-            collection,
-            layers,
-            params,
-            timeout,
-            view,
-            version,
-            stale_for,
-        )?;
+        view.step("measure", || {
+            measure_facets(
+                &mut answer,
+                measure,
+                used,
+                entry,
+                collection,
+                layers,
+                params,
+                timeout,
+                view,
+                version,
+                stale_for,
+            )
+        })?;
     }
     Ok(answer)
 }
@@ -3882,7 +3911,7 @@ fn counted_facets(
                 if facet.text {
                     Some(json!({ "key": facet.key, "title": facet.title, "text": true }))
                 } else {
-                    indexed_facet(facet, &before, &met, bins, false)
+                    indexed_facet(facet, &before, &met, bins, false, view)
                 }
             })
             .collect();
@@ -3942,7 +3971,7 @@ fn counted_facets(
                 continue;
             }
             let positions = positions.get_or_insert_with(|| index.drawn_positions());
-            match indexed_facet(facet, &index, positions, bins, colored) {
+            match indexed_facet(facet, &index, positions, bins, colored, view) {
                 Some(out) => *slot = out,
                 None => {
                     all_counted = false;
@@ -4332,6 +4361,7 @@ fn counted_facets(
                 positions,
                 bins,
                 all.color_key.as_deref() == Some(facet.key.as_str()),
+                view,
             )
         {
             return Some(out);
@@ -4347,6 +4377,7 @@ fn counted_facets(
                 &kept,
                 bins,
                 all.color_key.as_deref() == Some(facet.key.as_str()),
+                view,
             )
         {
             return Some(out);
@@ -5740,7 +5771,9 @@ fn group_tiles(
         taken.grow(budget, drawing, &collection.id, z, x, y)?;
         out.push((
             collection.id.clone(),
-            encode_layer(&collection.id, features, z, x, y, merge_below(collection))?,
+            view.step("encode", || {
+                encode_layer(&collection.id, features, z, x, y, merge_below(collection))
+            })?,
         ));
     }
     Ok(out)

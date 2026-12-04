@@ -18,13 +18,15 @@
 //! Without a lease, nothing changes: [`crate::Handle::fence`] installs one.
 //!
 //! **Automatic failover** (#779): with `--failover`, every member of a cluster watches the
-//! lease of each dataset it follows ([`watch`]), kept in etcd ([`etcd::EtcdLease`]); when it is
+//! lease of each dataset it follows ([`watch`]), kept in etcd ([`etcd::EtcdLease`]) or in a
+//! Kubernetes `Lease` ([`kubernetes::KubernetesLease`], #780); when it is
 //! free, the most advanced member that reaches enough of the others takes it and becomes the
 //! leader ([`election`]). A leader that comes back after another member was elected
 //! rejoins as a follower of it (#781).
 
 pub(crate) mod election;
 pub mod etcd;
+pub mod kubernetes;
 
 use crate::Handle;
 use std::path::Path;

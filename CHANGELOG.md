@@ -33,13 +33,6 @@ Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.
   over the Query page's editor and its **Run** button; the server's tour covers that page, and
   MatGUI's stays in its help menu ("How MatGUI works"). See [the web UI](docs/server.md).
 
-### Performance
-
-- The layers of a busy low-zoom `all` tile are drawn at once on the `--query-threads` pool
-  (#922), with the same bytes. RINF's eight countries, no tile cache, 4 cores: the p95 of the
-  z5 tiles of every class from 39 ms to 26 ms, of the z6 tiles from 22 ms to 17 ms. See
-  [vector tiles](docs/server.md#vector-tiles).
-
 ## 0.4.0 - not yet released (branch `release/0.4.x`)
 
 ### Performance

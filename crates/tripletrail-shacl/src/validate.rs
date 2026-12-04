@@ -562,6 +562,22 @@ impl<'a> Validator<'a> {
         }
     }
 
+    /// Why each of `foci` fails `shape`, as [`Validator::report_focus`] gives it, in their
+    /// order, after running the SHACL-SPARQL constraints once for all of them
+    /// ([`Validator::prefetch_for`]). For a report on a list of nodes, such as the edges of
+    /// a route (#951); a conform-only check stays [`Validator::conforms_to`].
+    pub fn report_foci<T: Borrow<Term>>(
+        &self,
+        foci: &[T],
+        shape: ShapeId,
+        emit: &mut dyn FnMut(ValidationResult<'a>),
+    ) {
+        self.prefetch_for(shape, foci);
+        for focus in foci {
+            self.report_focus(focus.borrow(), shape, emit);
+        }
+    }
+
     /// How many nodes each shape was checked against in [`Validator::report`], for every shape
     /// reached (including those that conform) and every targeted shape (with 0 focus nodes
     /// if its targets are empty), in the order of the shapes graph: a targeted

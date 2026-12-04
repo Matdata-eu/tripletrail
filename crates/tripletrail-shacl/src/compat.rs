@@ -54,12 +54,13 @@
 //! value passes).
 
 use crate::ShaclError;
+use crate::ValidationResult;
 use crate::graph::DataGraph;
 use crate::path::{Path, write_list};
 use crate::value::number;
 use crate::vocab::{rdf, sh};
 use oxigraph::model::{BlankNode, Graph, Literal, NamedNode, NamedNodeRef, Term, Triple};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 /// The compatibility vocabulary's namespace.
 pub const NS: &str = "http://w3id.org/tripletrail/compat#";
@@ -98,6 +99,48 @@ pub struct Compiled {
     pub skipped: usize,
     /// The predicates read to compile: the rules' and the vehicle paths'.
     pub reads: BTreeSet<String>,
+    /// For each shape a rule compiled to (its property shapes, and those of its `compat:field`
+    /// and `compat:selectBy` sub-rules), where it came from (#951).
+    pub sources: HashMap<Term, Source>,
+}
+
+/// Where a compiled shape came from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Source {
+    /// The top-level rule (a sub-rule's shapes name the rule of its record).
+    pub rule: Term,
+    /// The vehicle's values the shape was compiled with (for a record, those of its
+    /// `compat:field`s).
+    pub vehicle_values: Vec<Term>,
+}
+
+impl Compiled {
+    /// The rule a validation result against [`Compiled::shape`] comes from: that of its
+    /// source shape, or else of the first of its `sh:detail`s that has one (a rule whose
+    /// missing value passes is an `sh:or` of the node shape, whose details are the rule's).
+    pub fn rule_of(&self, result: &ValidationResult<'_>) -> Option<&Term> {
+        self.source_of(result).map(|s| &s.rule)
+    }
+
+    /// The [`Source`] of a validation result, found as [`Compiled::rule_of`] finds its rule.
+    pub fn source_of(&self, result: &ValidationResult<'_>) -> Option<&Source> {
+        self.sources
+            .get(result.source_shape)
+            .or_else(|| result.details.iter().find_map(|d| self.source_of(d)))
+    }
+
+    /// The message of a validation result: its own `sh:message`, or that of its first
+    /// `sh:detail` that has one, as a string.
+    pub fn message_of(result: &ValidationResult<'_>) -> Option<String> {
+        result
+            .messages
+            .iter()
+            .find_map(|m| match m {
+                Term::Literal(l) => Some(l.value().to_owned()),
+                _ => None,
+            })
+            .or_else(|| result.details.iter().find_map(Self::message_of))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -199,6 +242,9 @@ pub fn compile(
         vehicle,
         g: Graph::new(),
         reads: BTreeSet::new(),
+        rule: None,
+        sources: HashMap::new(),
+        values: Vec::new(),
     };
     let shape: Term = root.map_or_else(blank, Term::from);
     add(&mut c.g, &shape, rdf::TYPE, sh::NODE_SHAPE.into_owned());
@@ -208,6 +254,7 @@ pub fn compile(
         .extend(predicates.iter().map(|p| p.as_str().to_owned()));
     let (mut checked, mut skipped) = (0, 0);
     for rule in rule_nodes(rules) {
+        c.rule = Some(rule.clone());
         if c.rule(&rule, &shape, 0)? {
             checked += 1;
         } else {
@@ -220,6 +267,7 @@ pub fn compile(
         checked,
         skipped,
         reads: c.reads,
+        sources: c.sources,
     })
 }
 
@@ -229,9 +277,73 @@ struct Compiler<'a> {
     vehicle: &'a Term,
     g: Graph,
     reads: BTreeSet<String>,
+    /// The top-level rule being compiled.
+    rule: Option<Term>,
+    sources: HashMap<Term, Source>,
+    /// The vehicle values of every shape compiled so far, for a record to name its fields'.
+    values: Vec<Term>,
+}
+
+/// A path as a message shows it: in SPARQL syntax, each IRI by its local name
+/// (`crosses/clearance`).
+fn short_path(path: &Path) -> String {
+    let sparql = path.to_sparql();
+    let mut out = String::with_capacity(sparql.len());
+    let mut rest = sparql.as_str();
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let Some(end) = rest[start..].find('>') else {
+            break;
+        };
+        out.push_str(local(&rest[start + 1..start + end]));
+        rest = &rest[start + end + 1..];
+    }
+    out.push_str(rest);
+    match out.strip_prefix('(').and_then(|o| o.strip_suffix(')')) {
+        Some(inner) if !inner.contains(['(', ')']) => inner.to_owned(),
+        _ => out,
+    }
+}
+
+/// The part of an IRI after its last `#` or `/`.
+fn local(iri: &str) -> &str {
+    iri.rfind(['#', '/']).map_or(iri, |i| &iri[i + 1..])
+}
+
+/// A value as a message shows it: a literal's text, an IRI's local name.
+fn short_value(t: &Term) -> String {
+    match t {
+        Term::Literal(l) => l.value().to_owned(),
+        Term::NamedNode(n) => local(n.as_str()).to_owned(),
+        t => t.to_string(),
+    }
+}
+
+/// Values as a message lists them.
+fn short_values(values: &[Term]) -> String {
+    let v: Vec<String> = values.iter().map(short_value).collect();
+    v.join(", ")
 }
 
 impl Compiler<'_> {
+    /// Notes `shapes` as compiled from the top-level rule with the vehicle's `values`, and
+    /// gives each `message` (#951).
+    fn source(&mut self, shapes: &[Term], values: &[Term], message: &str) {
+        self.values.extend_from_slice(values);
+        for shape in shapes {
+            if let Some(rule) = &self.rule {
+                self.sources.insert(
+                    shape.clone(),
+                    Source {
+                        rule: rule.clone(),
+                        vehicle_values: values.to_vec(),
+                    },
+                );
+            }
+            add(&mut self.g, shape, sh::MESSAGE, Literal::from(message));
+        }
+    }
+
     /// Adds the constraints of `rule` to the node shape `shape`; whether it is checked.
     fn rule(&mut self, rule: &Term, shape: &Term, depth: usize) -> Result<bool, ShaclError> {
         if depth > 8 {
@@ -304,9 +416,20 @@ impl Compiler<'_> {
         if values.is_empty() {
             return Ok(false);
         }
+        values.sort_by_key(|t| t.to_string());
+        let all_values = values.clone();
         let none = values.iter().any(|v| none_values.contains(v));
         values.retain(|v| !none_values.contains(v));
         let missing_passes = none || !fail_when_missing;
+        let message = Message {
+            vehicle: short_path(&vehicle_path),
+            values: short_values(&all_values),
+            factor,
+            edge: short_path(&edge_path),
+            ranked: !ranks.is_empty(),
+            fail_when_missing: !missing_passes,
+        };
+        let mut made = Vec::new();
         let g = &mut self.g;
 
         let property = |g: &mut Graph| {
@@ -327,7 +450,8 @@ impl Compiler<'_> {
             // Only the none value: the vehicle runs only where the edge has no value.
             let p = property(g);
             add(g, &p, sh::MAX_COUNT, Literal::from(0));
-            add(g, shape, sh::PROPERTY, p);
+            add(g, shape, sh::PROPERTY, p.clone());
+            self.source(&[p], &all_values, &message.absent());
             return Ok(true);
         }
         if !ranks.is_empty() {
@@ -348,7 +472,8 @@ impl Compiler<'_> {
                 add(g, &p, sh::IN, list);
                 add(g, &p, sh::MIN_COUNT, Literal::from(1));
             }
-            add(g, shape, sh::PROPERTY, p);
+            add(g, shape, sh::PROPERTY, p.clone());
+            self.source(&[p], &all_values, &message.text(kind));
             return Ok(true);
         }
         match kind {
@@ -379,7 +504,8 @@ impl Compiler<'_> {
                 if !missing_passes {
                     add(g, &p, sh::MIN_COUNT, Literal::from(1));
                 }
-                add(g, shape, sh::PROPERTY, p);
+                add(g, shape, sh::PROPERTY, p.clone());
+                made.push(p);
             }
             Kind::In => {
                 let p = property(g);
@@ -388,7 +514,8 @@ impl Compiler<'_> {
                 if !missing_passes {
                     add(g, &p, sh::MIN_COUNT, Literal::from(1));
                 }
-                add(g, shape, sh::PROPERTY, p);
+                add(g, shape, sh::PROPERTY, p.clone());
+                made.push(p);
             }
             Kind::HasValue => {
                 let has = property(g);
@@ -404,13 +531,16 @@ impl Compiler<'_> {
                 if missing_passes {
                     let absent = property(g);
                     add(g, &absent, sh::MAX_COUNT, Literal::from(0));
-                    let either = write_list(g, vec![absent, has]);
+                    let either = write_list(g, vec![absent.clone(), has.clone()]);
                     add(g, shape, sh::OR, either);
+                    made.push(absent);
                 } else {
-                    add(g, shape, sh::PROPERTY, has);
+                    add(g, shape, sh::PROPERTY, has.clone());
                 }
+                made.push(has);
             }
         }
+        self.source(&made, &all_values, &message.text(kind));
         Ok(true)
     }
 
@@ -439,9 +569,13 @@ impl Compiler<'_> {
         // The fields, then the selections, each into a node shape for one record.
         let passes = blank();
         let mut any = false;
+        let mark = self.values.len();
         for f in &fields {
             any |= self.rule(f, &passes, depth + 1)?;
         }
+        let mut values = self.values[mark..].to_vec();
+        values.sort_by_key(|t| t.to_string());
+        values.dedup();
         if !any {
             return Ok(false);
         }
@@ -454,8 +588,22 @@ impl Compiler<'_> {
         for s in &selects {
             selected |= self.rule(s, &applies, depth + 1)?;
         }
+        let mut message = format!(
+            "{} edge {} record passes",
+            if kind == Kind::HasValue {
+                "no"
+            } else {
+                "not every"
+            },
+            short_path(edge_path)
+        );
+        if !values.is_empty() {
+            message.push_str(&format!(" for vehicle {}", short_values(&values)));
+        }
+        let mut made = Vec::new();
         let g = &mut self.g;
         let p = blank();
+        made.push(p.clone());
         let path = edge_path.write(g);
         add(g, &p, sh::PATH, path);
         if let Term::NamedNode(_) = rule {
@@ -477,6 +625,7 @@ impl Compiler<'_> {
                 let path = edge_path.write(g);
                 add(g, &absent, sh::PATH, path);
                 add(g, &absent, sh::MAX_COUNT, Literal::from(0));
+                made.push(absent.clone());
                 let either = write_list(g, vec![absent, p]);
                 add(g, shape, sh::OR, either);
             }
@@ -498,7 +647,51 @@ impl Compiler<'_> {
             }
             add(g, shape, sh::PROPERTY, p);
         }
+        self.source(&made, &values, &message);
         Ok(true)
+    }
+}
+
+/// What an `sh:message` of a compiled rule says.
+struct Message {
+    vehicle: String,
+    values: String,
+    factor: Option<f64>,
+    edge: String,
+    ranked: bool,
+    fail_when_missing: bool,
+}
+
+impl Message {
+    /// `vehicle height 4.0 > edge maxheight`: the rule as it fails, before the edge's value.
+    fn text(&self, kind: Kind) -> String {
+        let vehicle = match self.factor {
+            None => format!("vehicle {} {}", self.vehicle, self.values),
+            Some(f) => format!("vehicle {} {} × {f}", self.vehicle, self.values),
+        };
+        let mut m = match kind {
+            Kind::MinInclusive => format!("{vehicle} > edge {}", self.edge),
+            Kind::MinExclusive => format!("{vehicle} ≥ edge {}", self.edge),
+            Kind::MaxInclusive => format!("{vehicle} < edge {}", self.edge),
+            Kind::MaxExclusive => format!("{vehicle} ≤ edge {}", self.edge),
+            Kind::In => format!("{vehicle} does not include edge {}", self.edge),
+            Kind::HasValue => format!("{vehicle} not among edge {}", self.edge),
+        };
+        if self.ranked {
+            m.push_str(" by rank");
+        }
+        if self.fail_when_missing {
+            m.push_str(", or the edge has none");
+        }
+        m
+    }
+
+    /// The message of a vehicle that runs only where the edge has no value.
+    fn absent(&self) -> String {
+        format!(
+            "vehicle {} {} but edge {} has a value",
+            self.vehicle, self.values, self.edge
+        )
     }
 }
 

@@ -25,6 +25,8 @@ The image is private while the repository is: add a pull secret for ghcr.io
 
 ## What it creates
 
+(With [automatic failover](#automatic-failover), a StatefulSet of three members instead.)
+
 - A Deployment with one replica and the `Recreate` strategy. A dataset directory has one
   writer, so the old pod stops before the new one opens the volume.
 - A PersistentVolumeClaim mounted at `/data` (`persistence.*`, or `persistence.existingClaim`).
@@ -94,6 +96,50 @@ limits:
     datasets:
       kg: { timeout: 30, maxTimeout: 300, maxDisk: "50GB" }
 ```
+
+## Automatic failover
+
+With `failover.enabled`, the chart runs a cluster with [automatic
+failover](../../../docs/server.md#the-lease-in-kubernetes) (#780) instead of one server: three
+members, each with a copy of every dataset in `datasets`. One member leads each dataset and
+takes its writes; the others follow it. When the leader goes away, the member with the newest
+data takes over within about ten seconds, and no write that was answered `200` is lost.
+
+```sh
+helm install mg deploy/helm/tripletrail --set failover.enabled=true --set 'datasets={rail}' \
+  --set adminToken.value="$(openssl rand -hex 32)" --set updateToken.value="$(openssl rand -hex 32)"
+kubectl port-forward svc/mg-tripletrail-leader-rail 7878:7878   # rail's leader
+```
+
+```yaml
+failover:
+  enabled: true
+  members: 3        # pods of the StatefulSet
+  syncReplicas: 1   # a write answers 200 once this many other members hold it
+  name: ""          # --failover-name: the Leases are named NAME-DATASET (the release's full name)
+  leaderServiceType: ClusterIP   # of each dataset's leader Service
+```
+
+It creates, instead of the Deployment and its PersistentVolumeClaim:
+
+- A StatefulSet of `failover.members` pods, started together, with a volume each
+  (`persistence.*`; `persistence.existingClaim` is not used) and, unless `affinity` is set, a
+  preference for different nodes. Every member starts with the datasets; one is elected, and the
+  others drop their new, empty copies and follow it.
+- A Service per dataset, `<release>-tripletrail-leader-<dataset>`, that reaches only that
+  dataset's leader: the leader labels its pod `tripletrail.eu/leader-<dataset>: "true"` while it
+  holds the dataset's Lease. Send writes there; with the Ingress, `/<dataset>` goes there. The
+  chart's main Service reaches every member, for reads that may lag the leader by a few
+  milliseconds.
+- A headless Service, `<release>-tripletrail-members`, that gives each member its own address.
+- A Role and a RoleBinding for the service account: `create` on `leases`, `get` and `update` on
+  the datasets' Leases, `patch` on the members' pods. The pods mount the service account's token
+  (the chart's other modes do not).
+
+It needs `adminToken` (the members read each other with it) and dataset names of lower-case
+letters, digits and `-` (at most 56). `attach`, `aliases` and `readOnly` are not for a failover
+cluster. Losing write availability is the price of never losing an answered write: with three
+members and `syncReplicas: 1`, the cluster takes writes while two members reach each other.
 
 ## Other settings
 

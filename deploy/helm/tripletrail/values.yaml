@@ -14,6 +14,22 @@ fullnameOverride: ""
 # Several replicas only make sense with read-only datasets on a ReadOnlyMany volume.
 replicaCount: 1
 
+# Automatic failover (#780): with enabled, `members` pods in a StatefulSet replace the
+# Deployment (replicaCount is then not used). Each member keeps a copy of every dataset in
+# `datasets`; one leads each dataset and takes its writes, the others follow it, and when the
+# leader goes away the member with the newest data takes over within seconds. The members keep
+# a Kubernetes Lease per dataset (named NAME-DATASET) and need the admin token, which they use
+# to read each other. A write answers 200 only once `syncReplicas` other members hold it.
+failover:
+  enabled: false
+  members: 3
+  # --failover-name; the release's full name when empty.
+  name: ""
+  syncReplicas: 1
+  # The type of the Service of each dataset's leader (`<release>-tripletrail-leader-<dataset>`):
+  # ClusterIP, so that an Ingress or a port-forward reaches it; a LoadBalancer is one per dataset.
+  leaderServiceType: ClusterIP
+
 # Datasets created under /data on first start (TRIPLETRAIL_DATASETS), served at /<name>/...
 datasets:
   - ds
