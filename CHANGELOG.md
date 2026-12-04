@@ -9,6 +9,15 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- Map tiles with `graph=` or `bbox=` (alone, together, or beside `q` and facet filters) are
+  drawn from the warmed facet index with no query (#868): the index also holds the named graphs
+  each feature has triples in, kept up to date after writes, and tests a box on the features'
+  boxes and geometries. On RINF's eight countries (4 cores, first request), tiles with one
+  `graph` took 2.0 / 12.6 ms (p50 / p95) at z6 and 2.2 / 4.0 ms at z12, instead of 61 / 931 ms
+  and 21 / 115 ms, with the same bytes; the warm-up took as long as before (242 s). `area`,
+  `datetime` and callers limited to some graphs keep the query. See
+  [vector tiles](docs/server.md).
+
 - SHACL validation on the tripletrail store reads the data by term ids (#711): focus nodes,
   paths, `sh:class`, `sh:hasValue`, `sh:in`, `sh:nodeKind`, counts, `sh:equals`,
   `sh:disjoint`, `sh:closed`, the shape-based constraints and `sh:datatype` of IRIs, strings

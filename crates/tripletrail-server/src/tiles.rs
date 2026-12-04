@@ -1914,12 +1914,16 @@ struct Filter {
     /// that read it get at most [`COMPUTED_TIMEOUT`], as the facet's own counts do.
     computed: bool,
     /// The facet filters as tests on a feature's values in the facet index (#600), which a
-    /// tile then tests without a query: None when one cannot be (a text facet, a range of
-    /// dates, a filter of the scope: graph, area, other layers).
+    /// tile then tests without a query, with those of the scope's graphs (#868): None when
+    /// one cannot be (a text facet, a range of dates, a filter of the scope other than
+    /// `bbox`, `graph` and `q`: area, other layers, datetime).
     tests: Option<Vec<Test>>,
     /// With `tests`, the pattern over `?f` of a text filter (`q`), whose features a tile
     /// finds once and tests in the facet index too (#771).
     search: Option<String>,
+    /// With `tests`, the window of a `bbox` (CRS84 WKT), which a tile tests on the features'
+    /// boxes and geometries in the facet index (#868).
+    window: Option<String>,
 }
 
 impl Filter {
@@ -2049,13 +2053,25 @@ fn facet_filter(
     };
     let mut sparql = scope.sparql.clone();
     let mut computed = false;
-    // Tests in the facet index when the scope has no filter, or only a text filter, whose
-    // features are found once and tested there too (#771).
-    let text_only = scope
-        .search
-        .as_ref()
-        .is_some_and(|(_, part)| scope.sparql == *part);
-    let mut tests: Option<Vec<Test>> = (scope.sparql.is_empty() || text_only).then(Vec::new);
+    // Tests in the facet index when the scope has no filters but those it tests too: a box,
+    // tested on the features' boxes and geometries, and graphs, on their named graphs (#868);
+    // and a text filter, whose features are found once and tested there (#771). The scope's
+    // SPARQL is then those filters' parts alone, in the order `scope_filter` writes them.
+    let indexed = scope.sparql
+        == [
+            scope.window.as_ref().map_or("", |(_, p)| p.as_str()),
+            scope.graphs.as_ref().map_or("", |(_, p)| p.as_str()),
+            scope.search.as_ref().map_or("", |(_, p)| p.as_str()),
+        ]
+        .concat();
+    let mut tests: Option<Vec<Test>> = indexed.then(Vec::new);
+    if let (Some(t), Some((graphs, _))) = (tests.as_mut(), &scope.graphs) {
+        t.push(Test::Values {
+            key: crate::facet_index::GRAPHS.to_owned(),
+            texts: graphs.clone(),
+            missing: false,
+        });
+    }
     for (i, facet) in collection.facets.iter().enumerate() {
         if except == Some(facet.key.as_str()) {
             continue;
@@ -2249,6 +2265,10 @@ fn facet_filter(
     out.search = tests
         .is_some()
         .then(|| scope.search.as_ref().map(|(pattern, _)| pattern.clone()))
+        .flatten();
+    out.window = tests
+        .is_some()
+        .then(|| scope.window.as_ref().map(|(wkt, _)| wkt.clone()))
         .flatten();
     out.tests = tests;
     if except.is_none() {
@@ -2497,6 +2517,9 @@ struct Scope {
     /// and its part of `sparql`. A tile tests it in the facet index on the features the
     /// pattern finds (#771), rather than read the whole collection with its query.
     search: Option<(String, String)>,
+    /// The `graph` filter: its graphs (bare IRIs) and its part of `sparql`. A tile tests it
+    /// in the facet index (#868), on the named graphs each feature has a triple in.
+    graphs: Option<(HashSet<String>, String)>,
 }
 
 /// The parameters of [`scope_filter`], which a facet of the same key takes only as
@@ -2533,6 +2556,7 @@ fn scope_filter(
     let mut out = Scope::default();
     let mut out_located = false;
     let mut out_search = None;
+    let mut out_graphs = None;
     // Any filter besides `graph`.
     let mut other = false;
     let mut bbox_window = None;
@@ -2595,8 +2619,11 @@ fn scope_filter(
             .iter()
             .map(|g| format!("{{ GRAPH {g} {{ ?f ?scopeP ?scopeO }} }}"))
             .collect();
-        sparql.push_str(&format!(" FILTER EXISTS {{ {} }}", each.join(" UNION ")));
+        let part = format!(" FILTER EXISTS {{ {} }}", each.join(" UNION "));
+        sparql.push_str(&part);
         sign(format!("graph={}", iris.join(",")));
+        let bare = iris.iter().map(|g| g[1..g.len() - 1].to_owned()).collect();
+        out_graphs = Some((bare, part));
     }
     if let Some(datetime) = params.get("datetime").filter(|d| !d.is_empty()) {
         // Checked even for a collection without a time, so a wrong value is always a 400.
@@ -2663,6 +2690,7 @@ fn scope_filter(
     out.graphs_only = !other;
     out.window = bbox_window;
     out.search = out_search;
+    out.graphs = out_graphs;
     Ok(out)
 }
 
@@ -5123,17 +5151,30 @@ fn index_tile(
             carried.push((key.as_str(), key.as_str(), *range));
         }
     }
-    let mut passing: Vec<u32> = positions
-        .iter()
-        .copied()
-        .filter(|&i| {
-            among.is_none_or(|m| m.contains(index.iri(i)))
-                && tests.iter().all(|test| {
-                    let values = index.values_at(test.key(), i).unwrap_or_default();
-                    test.passes(&values)
-                })
-        })
-        .collect();
+    // A `bbox`'s window, tested on the features' boxes and geometries (#868).
+    let bbox = match filter.and_then(|f| f.window.as_deref()) {
+        Some(wkt) => match crate::facet_index::Window::of(wkt) {
+            Some(w) => Some(w),
+            None => return Ok(None),
+        },
+        None => None,
+    };
+    let mut passing: Vec<u32> = Vec::new();
+    for &i in positions {
+        let kept = among.is_none_or(|m| m.contains(index.iri(i)))
+            && tests.iter().all(|test| {
+                let values = index.values_at(test.key(), i).unwrap_or_default();
+                test.passes(&values)
+            });
+        if !kept {
+            continue;
+        }
+        match bbox.as_ref().map(|w| index.meets(i, w)) {
+            None | Some(Some(true)) => passing.push(i),
+            Some(Some(false)) => {}
+            Some(None) => return Ok(None),
+        }
+    }
     if passing.len() > MAX_FEATURES {
         // One per pixel of the tile by the centre of the feature's box, then per two pixels
         // and so on (#597): a spread of the layer, where the first ones were a region of it.
@@ -6683,6 +6724,17 @@ mod tests {
         }
         let engine = Engine::new_tripletrail();
         engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        // Named graphs for `graph=` (#868): t2 in both, t1 only as an object, others in none.
+        engine
+            .load(
+                RdfFormat::TriG,
+                "@prefix ex: <http://example.com/> .\n\
+                 ex:g1 { ex:t0 ex:source \"a\" . ex:t2 ex:source \"a\" . ex:t4 ex:source \"a\" . \
+                 ex:t5 ex:source \"a\" . ex:x ex:near ex:t1 . }\n\
+                 ex:g2 { ex:t2 ex:source \"b\" . ex:t3 ex:source \"b\" . ex:t6 ex:source \"b\" . }\n"
+                    .as_bytes(),
+            )
+            .unwrap();
         let server = crate::Server::bind(
             "127.0.0.1:0",
             vec![("kg".to_owned(), engine)],
@@ -6739,7 +6791,17 @@ mod tests {
             "q=ne&Track.speed.missing=true",
             "q=old&color.Track=speed&prop.Track=gauge",
             "q=nothing",
+            // Graphs and boxes (#868): alone, together, with facets, a text and a colour.
+            "graph=http://example.com/g1",
+            "graph=http://example.com/g2&graph=http://example.com/g1&color.Track=speed",
+            "graph=http://example.com/g2&Track.gauge=http://example.com/standard&prop.Track=speed",
+            "graph=http://example.com/none",
+            "graph=http://example.com/g1&q=line",
+            "bbox=4.30,50.80,4.309,50.815",
+            "bbox=4.3005,50.80,4.3125,50.8051&graph=http://example.com/g1&color.Track=gauge",
+            "bbox=0,0,1,1",
         ];
+        let has_q = |q: &str| q.split('&').any(|kv| kv.starts_with("q="));
         let params_of = |q: &str| {
             crate::Params(
                 q.split('&')
@@ -6767,7 +6829,7 @@ mod tests {
                 .unwrap();
                 let filter = facet_filter(track, &params, false, None, &scope).unwrap();
                 assert!(filter.answered_by(&index), "{q}");
-                assert_eq!(filter.search.is_some(), q.starts_with("q="), "{q}");
+                assert_eq!(filter.search.is_some(), has_q(q), "{q}");
                 let among = filter.search.as_deref().map(|p| {
                     let budget = Budget::unlimited();
                     text_matches(&entry, p, None, &view, &budget, "Track", (z, x, y))
@@ -6832,11 +6894,11 @@ mod tests {
         };
         let queries = || entry.stats.own_queries.load(Ordering::Relaxed);
         let before = queries();
-        for q in cases.iter().filter(|q| !q.starts_with("q=")) {
+        for q in cases.iter().filter(|q| !has_q(q)) {
             get(&format!("all/10/524/343.mvt?{q}"));
         }
         assert_eq!(queries(), before, "a filtered tile ran a query");
-        for q in cases.iter().filter(|q| q.starts_with("q=")) {
+        for q in cases.iter().filter(|q| has_q(q)) {
             let before = queries();
             get(&format!("all/10/524/343.mvt?{q}"));
             assert_eq!(queries(), before + 1, "{q}: its search alone");
@@ -6852,6 +6914,76 @@ mod tests {
         );
         get(&format!("all/10/524/343.mvt?{text}"));
         assert!(queries() > before, "a text filter: the query");
+        // A write to a graph: the index brought up to date from this one has t0 in it too
+        // (#868), and its tiles are those of their queries.
+        drop(_slot);
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", "Bearer t")
+            .set("Content-Type", "application/sparql-update")
+            .send_string(
+                "INSERT DATA { GRAPH <http://example.com/g2> { \
+                 <http://example.com/t0> <http://example.com/source> \"c\" } }",
+            )
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let warmed = warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        assert!(warmed.updated > 0, "brought up to date");
+        let (collections, version) =
+            crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        let track = collections.iter().find(|c| c.id == "Track").unwrap();
+        let index = crate::facet_index::of(&entry, &view, version.unwrap(), "Track").unwrap();
+        let t0 = index.positions(["http://example.com/t0"])[0];
+        let mut graphs: Vec<String> = index
+            .values_at(crate::facet_index::GRAPHS, t0)
+            .unwrap()
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
+        graphs.sort();
+        assert_eq!(
+            graphs,
+            ["<http://example.com/g1>", "<http://example.com/g2>"],
+            "t0's graphs"
+        );
+        let params = params_of("graph=http://example.com/g2");
+        let (z, x, y) = (10, 524, 343);
+        let scope = scope_filter(&entry, &view, track, &collections, None, &params, false).unwrap();
+        let filter = facet_filter(track, &params, false, None, &scope).unwrap();
+        assert!(filter.answered_by(&index));
+        let positions = index.near(&tile_rect(z, x, y), MAX_FEATURES).unwrap();
+        let from_index = index_tile(
+            track,
+            &index,
+            &positions,
+            Some(&filter),
+            None,
+            z,
+            x,
+            y,
+            &Budget::unlimited(),
+        )
+        .unwrap()
+        .unwrap();
+        let holds = |f: &str| from_index.windows(f.len()).any(|w| w == f.as_bytes());
+        assert!(holds("example.com/t0"), "t0 drawn in g2");
+        let queried = group_tiles(
+            &entry,
+            &[track],
+            None,
+            &filter.sparql,
+            None,
+            &[],
+            z,
+            x,
+            y,
+            None,
+            &view,
+            &Budget::unlimited(),
+        )
+        .unwrap()
+        .remove(0)
+        .1;
+        assert_eq!(from_index, queried);
     }
 
     /// See [`the_feature_table_holds_what_a_tile_draws`]: t2's drawn geometry has `t2`'s
