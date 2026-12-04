@@ -216,6 +216,7 @@ versions may change the store format and the API; the release notes say how to u
 - The map beside the Map page's feature panel uses the base map the page has (grey, or none,
   which then fetches no OpenStreetMap tiles) and follows a change of it, and draws the feature in
   its layer's colour (#742).
+- The facets of a map box no longer run two queries over the whole collection after a start (#887): its `features` and `unlocated` now come from the counts the warm-up kept, as they did once a write had happened. On RINF's eight countries, the facets of the running tracks in a box take about 20 ms instead of 1.5 s, with the same answer. The `map ready` log line names the collections whose facet index has no boxes (geometries not all in CRS84), whose box filters and tiles take a query each.
 
 ## 0.3.4 - 2026-12-03
 

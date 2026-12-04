@@ -104,7 +104,9 @@ those layers (`out of time for the facet index of tunnel, which is made in the b
 Until a layer's is made, its tiles are read with a query each, which can take seconds on a
 large dataset, so the layers shown when zoomed out (a `tts:minZoom` of 5 or less, or none) get
 theirs first, for at most a minute, before any facet is counted, and the log says when
-(`ds: map tiles up to zoom 5 drawn from facet indexes`). These indexes hold each feature of a layer, with its geometry, so on a large
+(`ds: map tiles up to zoom 5 drawn from facet indexes`). A layer whose geometries are not all in
+longitude and latitude (CRS84) gets no boxes in its index, so its tiles and box filters take a
+query each, and the log names it (`no boxes in the facet index of …`). These indexes hold each feature of a layer, with its geometry, so on a large
 dataset they take memory: they hold at most a quarter of `--memory-limit` or of a dataset's
 `maxMemory`, or with neither a quarter of the machine's memory, and a layer whose index would
 not fit is read with queries (the log says

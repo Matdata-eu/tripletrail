@@ -484,6 +484,9 @@ pub(crate) struct Warmed {
     /// The collections whose facet index the warm-up's time ran out before, or whose boxes
     /// it did (#643): made in the background after it ([`index_later`]).
     pub(crate) unindexed: Vec<String>,
+    /// The collections whose facet index holds no boxes though none of its time ran out: their
+    /// geometries are not all in CRS84 (#887). Their box filters and tiles take a query each.
+    pub(crate) boxless: Vec<String>,
     /// Those of them brought up to date from the index before a write (#508).
     pub(crate) updated: usize,
     /// The kept tiles of those that the write left as they were, kept for the new data (#596).
@@ -531,6 +534,7 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
         of_graphs: 0,
         indexed: 0,
         unindexed: Vec::new(),
+        boxless: Vec::new(),
         updated: 0,
         carried: 0,
     };
@@ -828,6 +832,8 @@ fn make_index(
         Ok(index) => {
             if index.boxes_cut() {
                 out.unindexed.push(collection.id.clone());
+            } else if !index.has_boxes() {
+                out.boxless.push(collection.id.clone());
             }
             crate::facet_index::keep(entry, &view, version, &collection.id, index);
             out.indexed += 1;
@@ -3731,8 +3737,23 @@ fn counted_facets(
         }
     }
     // The features and those without a geometry, too, are the kept counts' (#880): their two
-    // queries took 2 s on RINF's running tracks.
+    // queries took 2 s on RINF's running tracks. Under a box, whose features the facet index
+    // finds, they are still those of the whole collection, which the warm-up counted (#887):
+    // their queries made every box's facets of RINF's running tracks take 1.5 s after a start,
+    // against 30 ms from the facet index once a write had left them out.
     let kept_counts: Option<(u64, u64)> = kept_plain
+        .or_else(|| {
+            scope.window.as_ref()?;
+            let v = version?;
+            entry
+                .map
+                .tiles
+                .unfiltered
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&(entry.id, view.fingerprint(), v, collection.id.clone()))
+                .cloned()
+        })
         .and_then(|counts| Some((counts["features"].as_u64()?, counts["unlocated"].as_u64()?)));
     let view = &view.share(PARALLEL + 1);
     let number = |t: &Option<Term>| match t {
@@ -6283,6 +6304,7 @@ mod tests {
             of_graphs: 0,
             indexed: 0,
             unindexed: Vec::new(),
+            boxless: Vec::new(),
             updated: 0,
             carried: 0,
         };
@@ -7748,6 +7770,111 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A box's facets are counted from the facet index the warm-up made, with no query: the
+    /// features of the whole collection, and those without a geometry, are the counts the
+    /// warm-up kept (#887). Their two queries made every box's facets of RINF's running tracks
+    /// take 1.5 s after a start, until a write.
+    #[test]
+    fn a_box_s_facets_after_the_warm_up_take_no_query() {
+        use std::sync::atomic::Ordering;
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-box-facets-kept-counts");
+        let mut ttl = String::from(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+        );
+        for i in 0..40u32 {
+            ttl.push_str(&format!(
+                "ex:t{i} a ex:Track ; ex:kind \"k{}\" ; \
+                 geo:hasGeometry [ geo:asWKT \"POINT({} 50.5)\"^^geo:wktLiteral ] .\n",
+                i % 3,
+                4.0 + f64::from(i) * 0.05,
+            ));
+        }
+        // A track without a geometry, which no box keeps.
+        ttl.push_str("ex:u1 a ex:Track ; ex:kind \"k1\" .\n");
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let queries = || entry.stats.own_queries.load(Ordering::Relaxed);
+        let facets = |q: &str| -> serde_json::Value {
+            let r = ureq::get(&format!("{base}/kg/tiles/facets/Track?{q}"))
+                .call()
+                .unwrap();
+            serde_json::from_str(&r.into_string().unwrap()).unwrap()
+        };
+        let boxes = [
+            "bbox=4.0,50.0,4.5,51.0",
+            "bbox=5.0,50.0,6.0,51.0",
+            "bbox=0,0,1,1",
+        ];
+        // Counted with queries, before the warm-up made the index.
+        let queried: Vec<serde_json::Value> = boxes.iter().map(|q| facets(q)).collect();
+        assert_eq!(queried[0]["features"], 11, "{}", queried[0]);
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let _slot = warm_slot(&entry).expect("no warm-up runs");
+        let (_, version) = crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        assert!(
+            crate::facet_index::of(&entry, &View::default(), version.unwrap(), "Track").is_some()
+        );
+        for (q, want) in boxes.iter().zip(&queried) {
+            let before = queries();
+            let got = facets(q);
+            assert_eq!(&got, want, "{q}");
+            assert_eq!(queries() - before, 0, "{q}");
+        }
+    }
+
+    /// The warm-up names a collection whose facet index holds no boxes though its time did
+    /// not run out (#887): one with geometries in another CRS.
+    #[test]
+    fn the_warm_up_names_a_collection_without_boxes() {
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-boxless");
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:a a ex:Station ; geo:hasGeometry ex:ga . ex:ga geo:asWKT \"POINT(4.4 50.8)\"^^geo:wktLiteral .\n\
+                 ex:l a ex:Lamberted ; geo:hasGeometry ex:gl . ex:gl geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000 170000)\"^^geo:wktLiteral .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let warmed = warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        assert_eq!(warmed.boxless, ["Lamberted"]);
+        assert!(warmed.unindexed.is_empty());
     }
 
     #[test]

@@ -208,7 +208,11 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   the facets of a new `bbox` are counted from them rather than with a query per facet: the
   features whose box lies inside the box are in it, those whose box crosses its edge are tested
   on their geometries (`geof:sfIntersects`, kept in memory too, but for features of one point,
-  #501), and the counts are made in memory, four collections at a time. On RINF's eight countries this takes the warm-up from about 4 to 6.5
+  #501), and the counts are made in memory, four collections at a time. The `features` and `unlocated` of
+  a box's answer, which count the whole collection, are those the warm-up kept for it rather
+  than two queries over the collection (#887). A collection whose geometries are not all in
+  CRS84 gets no boxes in its index, so its box filters and tiles take a query each; the `map
+  ready` line then ends `; no boxes in the facet index of C (geometries not all in CRS84)`. On RINF's eight countries this takes the warm-up from about 4 to 6.5
   minutes and the server's memory after it from 1.35 GB (before #478) to 2.3 GB, and the facets
   of all 31 collections in a new box from 1.1 to 6.8 s to 43 to 95 ms (over 40 random boxes,
   38 ms at the median and 52 ms at p95). The collections a first screen of the whole network
