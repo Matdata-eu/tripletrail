@@ -1137,6 +1137,7 @@ pub(crate) fn route(
     timeout: Option<Duration>,
     view: &View,
     lang: &str,
+    anonymous: bool,
 ) -> Result<Reply, HttpError> {
     let (rest, previewed, base) = match rest {
         // A preview's id is 32 hex digits, which no tile's zoom is: a collection whose id is
@@ -1462,15 +1463,21 @@ pub(crate) fn route(
     let matched = |tag: &str| {
         crate::request_header(request, "If-None-Match").is_some_and(|v| matches_tag(v, tag))
     };
-    let mut headers = vec![(
-        "Cache-Control",
-        if grants.is_some() {
-            "private, no-cache"
-        } else {
-            "no-cache"
-        }
-        .to_owned(),
-    )];
+    // Asked with the tile version of the data the answer is of (#869): of `version` itself,
+    // so a write between the two can't name older tiles by a newer version.
+    let current = version.is_some_and(|v| {
+        params.get(TILE_VERSION_KEY) == Some(tile_version_of(state, entry, v).as_str())
+    });
+    let cache_control = |tagged: bool| {
+        tile_cache_control(
+            state.options.tile_max_age,
+            tagged,
+            current,
+            anonymous,
+            grants.is_some(),
+        )
+    };
+    let mut headers = vec![("Cache-Control", cache_control(tag.is_some()))];
     let not_modified = |headers: Vec<(&'static str, String)>| {
         let mut reply = Reply::empty(304);
         reply.headers = headers;
@@ -1617,7 +1624,8 @@ pub(crate) fn route(
     if last_used {
         warm_in_background(state, entry);
         // Nor is the answer tagged or kept as that of the data as it is.
-        headers.retain(|(name, _)| *name != "ETag");
+        headers.retain(|(name, _)| *name != "ETag" && *name != "Cache-Control");
+        headers.push(("Cache-Control", cache_control(false)));
     }
     // The data version a collection's tile is kept for: see `indexes`; that of the request's
     // collections when it is read with its query.
@@ -1871,8 +1879,12 @@ fn canonical(params: &Params) -> String {
 /// the access configuration (a reload may limit what anonymous callers read). None when the
 /// store keeps no data version.
 pub(crate) fn tile_version(state: &State, entry: &Entry) -> Option<String> {
+    Some(tile_version_of(state, entry, data_version(state, entry)?))
+}
+
+/// The [tile version](tile_version) of `entry` at data version `version`.
+fn tile_version_of(state: &State, entry: &Entry, version: crate::ogc::DataVersion) -> String {
     use std::hash::{Hash, Hasher};
-    let version = data_version(state, entry)?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     env!("CARGO_PKG_VERSION").hash(&mut hasher);
     entry.attached.hash(&mut hasher);
@@ -1883,7 +1895,29 @@ pub(crate) fn tile_version(state: &State, entry: &Entry) -> Option<String> {
         .as_ref()
         .map(crate::auth::Auth::loads)
         .hash(&mut hasher);
-    Some(format!("{:016x}", hasher.finish()))
+    format!("{:016x}", hasher.finish())
+}
+
+/// The `Cache-Control` of a tile answer (#869, DR 0014). One that may be kept for
+/// `--tile-max-age` without asking again (`immutable`) has the data version's tag (`tagged`:
+/// a caller who reads everything, of the data as it is, not drawn from the index before a
+/// write, no preview) and was asked with the tile version of that data (`current`): `public`
+/// for an anonymous caller, `private` for a signed-in one, whose tile a shared cache must not
+/// hand to others. Any other answer is asked again each time: `private` for a caller limited
+/// to some graphs or rows.
+fn tile_cache_control(
+    max_age: u64,
+    tagged: bool,
+    current: bool,
+    anonymous: bool,
+    limited: bool,
+) -> String {
+    match (max_age, tagged && current, anonymous, limited) {
+        (_, _, _, true) => "private, no-cache".to_owned(),
+        (1.., true, true, false) => format!("public, max-age={max_age}, immutable"),
+        (1.., true, false, false) => format!("private, max-age={max_age}, immutable"),
+        _ => "no-cache".to_owned(),
+    }
 }
 
 /// The data version as `style.json` shows it, for citing (#37): the store's write generation,

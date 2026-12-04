@@ -292,6 +292,9 @@ pub struct Options {
     /// all its queries together (#878); `None` for no limit. Such a request also stops when
     /// its client closes the connection.
     pub map_timeout: Option<Duration>,
+    /// How long browsers and shared caches may keep a map tile whose URL names the current
+    /// tile version (#869, DR 0014), in seconds; 0 for `no-cache` on every tile.
+    pub tile_max_age: u64,
     /// Compacting the dictionaries of datasets on disk by themselves (#760).
     pub auto_compact: auto_compact::Options,
     /// Linked Data: `(prefix, dataset)` pairs. A request whose URL starts with `prefix` and
@@ -447,6 +450,7 @@ impl Default for Options {
             base_path: String::new(),
             shutdown_grace: Duration::from_secs(30),
             map_timeout: Some(DEFAULT_MAP_TIMEOUT),
+            tile_max_age: DEFAULT_TILE_MAX_AGE,
             auto_compact: auto_compact::Options::default(),
             base_iris: Vec::new(),
             see_other: false,
@@ -1241,6 +1245,10 @@ impl Server {
         }
     }
 }
+
+/// The default of [`Options::tile_max_age`] (`--tile-max-age`, #869): an hour, what tile
+/// servers on PostGIS commonly send.
+pub const DEFAULT_TILE_MAX_AGE: u64 = 3600;
 
 /// The default of [`Options::map_timeout`] (`--map-timeout`, #878): about what PostGIS-backed
 /// tile servers give a statement.
@@ -3319,6 +3327,9 @@ fn route(
                     timeout,
                     &view,
                     &lang,
+                    // Anonymous (#869): a caller without an agent, or any without
+                    // authentication configured.
+                    context.caller.as_ref().is_none_or(|c| c.agent.is_none()),
                 ))
                 .map(|reply| gzipped(request, reply));
             }
