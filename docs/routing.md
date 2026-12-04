@@ -24,6 +24,10 @@ SELECT ?seq ?node ?edge ?cost ?agg_cost WHERE {
 
 - Triples with a constant object are parameters (`pgr:start_vid` and `pgr:end_vid` may repeat for
   many-to-many); triples with a variable object bind result columns.
+  A parameter no routing function takes answers 400 naming it, with the nearest parameter
+  when one differs by two edits at most (#467): `pgr:start_vd ex:a` gives `pgr: unknown
+  parameter pgr:start_vd; did you mean pgr:start_vid?`. A misspelt result column names the
+  nearest column the same way (`pgr:nod ?n`: `did you mean pgr:node?`).
 - A negative `cost`/`reverse_cost` means no arc in that direction; `pgr:directed false` makes every
   arc usable both ways. Rows with an unbound id, source, target or cost are skipped, and an
   unbound `reverse_cost` leaves out the reverse arc. A bound `cost` or `reverse_cost` that is not

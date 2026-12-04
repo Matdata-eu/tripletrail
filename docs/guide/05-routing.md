@@ -52,6 +52,25 @@ The full message names the edge and its value, such as `pgr: ?cost of edge
 <https://example.org/rail#S01> is not a number ("true"^^<http://www.w3.org/2001/XMLSchema#boolean>)`.
 Over HTTP the query answers 400 with that message.
 
+A misspelt parameter is named as unknown, with the parameter you probably meant:
+
+<!-- test: run fails -->
+```sh
+tripletrail query --data network.ttl --format csv \
+  --query 'PREFIX ex: <https://example.org/rail#>
+           PREFIX pgr: <http://w3id.org/tripletrail/pgr#>
+           SELECT ?seq WHERE { SERVICE <http://w3id.org/tripletrail/pgr> {
+             [] pgr:function pgr:pgr_dijkstra ; pgr:start_vd ex:OTN ; pgr:end_vid ex:LG ;
+                pgr:seq ?seq .
+             { SELECT ?id ?source ?target ?cost WHERE {
+                 ?id a ex:Section ; ex:from ?source ; ex:to ?target ; ex:lengthKm ?cost } } } }'
+```
+
+<!-- test: output contains -->
+```text
+unknown parameter pgr:start_vd; did you mean pgr:start_vid?
+```
+
 ## The shortest route
 
 The functions run inside `SERVICE <http://w3id.org/tripletrail/pgr>`. A blank node `[]` holds the
