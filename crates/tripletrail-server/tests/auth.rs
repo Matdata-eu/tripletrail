@@ -1591,6 +1591,83 @@ fn tiles_of_data_in_a_named_graph_only() {
     }
 }
 
+/// After a write, a reader limited to some graphs gets no tile drawn from what was kept of
+/// the data before it (#870): a feature the write took out of its view is gone from the next
+/// tile, where the default view's tiles may draw from the last index until the warm-up.
+#[test]
+fn after_a_write_a_limited_reader_s_tiles_are_of_the_data_as_it_is() {
+    let dir = tripletrail_testdir::tempdir("auth-tiles-after-write");
+    std::fs::write(
+        dir.join("assets.ttl"),
+        format!("{SG} ex:Contractors a sg:Policy ; sg:group \"contractor-x\" ; sg:readGraph <urn:release> ."),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [{{"sha256": "{}", "agent": "https://example.org/people/c", "groups": ["contractor-x"]}}]}}, "datasets": {{"assets": {{"policies": ["assets.ttl"]}}}}}}"#,
+            hash("contractor")
+        ),
+    )
+    .unwrap();
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::TriG,
+            &br#"@prefix ex: <http://example.com/> .
+               @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+               <urn:release> { ex:s1 a ex:Station ; geo:hasGeometry ex:g1 . ex:g1 geo:asWKT "POINT(4.35 50.85)"^^geo:wktLiteral .
+                               ex:s3 a ex:Station ; geo:hasGeometry ex:g3 . ex:g3 geo:asWKT "POINT(4.36 50.86)"^^geo:wktLiteral }
+               <urn:wip> { ex:s2 a ex:Station ; geo:hasGeometry ex:g2 . ex:g2 geo:asWKT "POINT(-70 -30)"^^geo:wktLiteral }"#[..],
+        )
+        .unwrap();
+    engine.set_union_default_graph(true);
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("assets".to_owned(), engine)],
+        Options {
+            threads: 2,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            auth_config: Some(dir.join("guard.json")),
+            workspaces: WorkspaceOptions {
+                dir: Some(dir.join("workspaces")),
+                ..WorkspaceOptions::default()
+            },
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let get = |path: &str| -> Vec<u8> {
+        let r = ureq::get(&format!("{base}{path}"))
+            .set("X-API-Key", "contractor")
+            .call()
+            .unwrap();
+        let mut body = Vec::new();
+        std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
+        body
+    };
+    let holds = |body: &[u8], s: &str| body.windows(s.len()).any(|w| w == s.as_bytes());
+    let tile = "/assets/tiles/Station/0/0/0.mvt";
+    // The contractor's measured facets, which make its own facet index (#591), then its tile.
+    get("/assets/tiles/facets/Station?measure=length");
+    let before = get(tile);
+    assert!(holds(&before, "http://example.com/s1") && holds(&before, "http://example.com/s3"));
+    assert!(!holds(&before, "http://example.com/s2"));
+    // s1 goes out of the graph the contractor reads.
+    let r = ureq::post(&format!("{base}/assets/update"))
+        .set("Authorization", "Bearer t")
+        .set("Content-Type", "application/sparql-update")
+        .send_string("DELETE WHERE { GRAPH <urn:release> { <http://example.com/s1> ?p ?o } }")
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let after = get(tile);
+    assert!(!holds(&after, "http://example.com/s1"));
+    assert!(holds(&after, "http://example.com/s3"));
+}
+
 /// Row rules (#202): contractors see only the projects of their own area, without phone
 /// numbers; reads only; the team (no row rules) and admins see everything.
 // Row-level policies are an enterprise feature (#818).
@@ -3741,8 +3818,8 @@ fn row_rules_are_built_previewed_and_saved_through_the_access_api() {
         .load(
             RdfFormat::Turtle,
             &b"@prefix ex: <http://example.org/> .
-               ex:p1 a ex:Project ; ex:area ex:north ; ex:name \"p1\" .
-               ex:p2 a ex:Project ; ex:area ex:south ; ex:name \"p2\" .
+               ex:p1 a ex:Project ; ex:area ex:north ; ex:name \"p1\" ; ex:code \"25\" .
+               ex:p2 a ex:Project ; ex:area ex:south ; ex:name \"p2\" ; ex:code \"36\" .
                ex:p3 a ex:Project ; ex:area ex:south ; ex:name \"p3\" .
                ex:t1 a ex:Task ; ex:of ex:p2 ."[..],
         )
@@ -3969,4 +4046,34 @@ fn row_rules_are_built_previewed_and_saved_through_the_access_api() {
     );
     assert_eq!(projects("north"), 3);
     assert!(!file().contains("OwnArea"), "{}", file());
+
+    // Codes the data keeps as text (#901): the builder learns their datatype, and a shape
+    // with "25" (not 25) opens in it, to be written back as text.
+    let (_, offered) = call("GET", "/shapes?class=http://example.org/Project", None);
+    let property = |path: &str| {
+        offered["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["path"] == path)
+            .unwrap()
+            .clone()
+    };
+    let code = property("http://example.org/code");
+    assert_eq!(code["kind"], "literal", "{code}");
+    assert_eq!(
+        code["datatype"], "http://www.w3.org/2001/XMLSchema#string",
+        "{code}"
+    );
+    assert_eq!(property("http://example.org/area")["datatype"], Value::Null);
+    let text_code = json!({ "id": "http://example.org/Code25",
+        "turtle": "<http://example.org/Code25> a sh:NodeShape ; sh:targetClass <http://example.org/Project> ;
+                     sh:property [ sh:path <http://example.org/code> ; sh:hasValue \"25\" ] ." });
+    assert_eq!(call("PUT", "/shapes", Some(text_code)).0, 200);
+    let (_, listed) = call("GET", "/shapes", None);
+    assert_eq!(
+        listed["shapes"][0]["form"]["conditions"][0],
+        json!({ "path": ["http://example.org/code"], "op": "equals", "value": "25", "valueKind": "string" }),
+        "{listed}"
+    );
 }

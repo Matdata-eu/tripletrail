@@ -18,7 +18,7 @@
 
 use crate::HttpError;
 use crate::policy::{self, Policy};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -317,9 +317,10 @@ impl Auth {
     }
 
     /// The callers whose row rules (#202) many requests share, for a server to compute them
-    /// before they are asked for (enterprise #110): the anonymous caller and, where the shapes
-    /// do not depend on the agent, a caller in no group and one in each group of a policy
-    /// with row rules.
+    /// before they are asked for (enterprise #110): the anonymous caller, the API keys of the
+    /// agents a policy with row rules names (#889: their first request would wait for it), and,
+    /// where the shapes do not depend on the agent, a caller in no group and one in each group
+    /// of a policy with row rules.
     pub(crate) fn shared_callers(&self, names: &[&str]) -> Vec<Caller> {
         let loaded = self.loaded.read().unwrap_or_else(|e| e.into_inner());
         let config = &loaded.config;
@@ -334,6 +335,21 @@ impl Auth {
             datasets: None,
         };
         let mut callers = vec![caller(None, Vec::new(), Method::Anonymous)];
+        let named: HashSet<&str> = policies
+            .iter()
+            .filter(|p| !p.rows.is_empty())
+            .flat_map(|p| p.agent_iris())
+            .collect();
+        for key in self.builtin.iter().chain(&config.keys) {
+            if named.contains(key.agent.as_str())
+                && key.expires.is_none_or(|e| e > SystemTime::now())
+            {
+                callers.push(Caller {
+                    datasets: key.datasets.clone(),
+                    ..caller(Some(&key.agent), key.groups.clone(), Method::ApiKey)
+                });
+            }
+        }
         let by_agent = policies.iter().any(|p| {
             p.shapes
                 .as_ref()
@@ -2233,5 +2249,51 @@ mod tests {
         .unwrap_err();
         assert!(e.contains("TRIPLETRAIL_UNSET_VAR_X"), "{e}");
         assert_eq!(percent_encode("jan de vries"), "jan%20de%20vries");
+    }
+
+    /// The row rules computed before they are asked for (#889) include those of the API keys
+    /// of the agents a policy with row rules names, with their groups. Row rules need the
+    /// enterprise build.
+    #[cfg(feature = "enterprise")]
+    #[test]
+    fn named_agents_keys_are_shared_callers() {
+        tripletrail_enterprise::rows::install();
+        let dir = std::env::temp_dir().join(format!("tt-shared-callers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("policies.ttl"),
+            "@prefix sg: <https://matdata.eu/ns/sparql-guard#> .
+             @prefix sh: <http://www.w3.org/ns/shacl#> .
+             <urn:Bob> a sg:Policy ; sg:agent <urn:bob> ; sg:readAllGraphs true ;
+               sg:visibleIf <urn:Shape> .
+             <urn:Ann> a sg:Policy ; sg:agent <urn:ann> ; sg:readAllGraphs true .
+             <urn:Shape> a sh:NodeShape ; sh:targetClass <urn:C> .",
+        )
+        .unwrap();
+        let key = |agent: &str, n: u8| {
+            format!(
+                r#"{{"sha256": "{}", "agent": "{agent}", "groups": ["g{n}"]}}"#,
+                to_hex(&sha256(&[n]))
+            )
+        };
+        std::fs::write(
+            dir.join("auth.json"),
+            format!(
+                r#"{{"auth": {{"apiKeys": [{}, {}]}},
+                     "datasets": {{"ds": {{"policies": ["policies.ttl"]}}}}}}"#,
+                key("urn:bob", 1),
+                key("urn:ann", 2)
+            ),
+        )
+        .unwrap();
+        let auth = Auth::load(&dir.join("auth.json"), None, None).unwrap();
+        let callers = auth.shared_callers(&["ds"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let named: Vec<(Option<&str>, &[String])> = callers
+            .iter()
+            .filter(|c| matches!(c.agent.as_deref(), Some("urn:bob" | "urn:ann")))
+            .map(|c| (c.agent.as_deref(), c.groups.as_slice()))
+            .collect();
+        assert_eq!(named, [(Some("urn:bob"), &["g1".to_owned()][..])]);
     }
 }

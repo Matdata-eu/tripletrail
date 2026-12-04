@@ -604,7 +604,10 @@ impl Engine {
             };
             let snapshot = store.snapshot();
             let computed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.row_filter_for(&snapshot, &rules)
+                let filter = self.row_filter_for(&snapshot, &rules)?;
+                // What the first reads through the filter would work out (#889), here too.
+                snapshot.clone().with_rows(Some(filter)).prepare_rows();
+                Ok::<_, Error>(())
             }));
             if let Ok(Err(e)) | Err(e) = computed.map_err(|_| Error::Request("panicked".into())) {
                 eprintln!("tripletrail: the row rules could not be computed: {e}");

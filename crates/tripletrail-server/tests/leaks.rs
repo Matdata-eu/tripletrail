@@ -97,6 +97,7 @@ fn wip() -> String {
          ex:kind rdfs:label \"Hidden kind\" .\n\
          ex:sec1 a ex:Secret ; geo:hasGeometry ex:sec1g . ex:sec1g geo:asWKT \"POINT(1 1)\"^^geo:wktLiteral .\n\
          ex:rel3 ex:part [ ex:name \"hidden blank\" ] .\n\
+         ex:rel4 rdfs:label \"Concealed name\" .\n\
          ex:sec1 ex:emb \"[1, 0]\"^^<http://w3id.org/tripletrail/fn#vector> .\n\
          ex:rel1 ex:emb \"[1, 0.1]\"^^<http://w3id.org/tripletrail/fn#vector> .\n\
          ex:badg geo:asWKT \"POINT(not a secret\"^^geo:wktLiteral .\n\
@@ -125,17 +126,26 @@ const GRAPH_GRANT: &str = "@prefix sg: <https://matdata.eu/ns/sparql-guard#> .
      @prefix ex: <https://example.org/policies/> .
      ex:C a sg:Policy ; sg:group \"contractor\" ; sg:readGraph <urn:release> .";
 
+/// A reader of every graph (key `e`), whose map searches (`q=`) are made before the
+/// contractor's (#935): the features they find are never the contractor's.
+const EVERY_GRAPH: &str = "@prefix sg: <https://matdata.eu/ns/sparql-guard#> .
+     @prefix ex: <https://example.org/policies/> .
+     ex:E a sg:Policy ; sg:group \"everyone\" ; sg:readAllGraphs true .";
+
 /// Two servers whose datasets `ds` have the contractor's `policy`: the first loads the TriG
 /// documents of `a` in order, the second those of `b`.
 fn start(name: &str, policy: &str, union_default_graph: bool, a: &[String], b: &[String]) -> Pair {
     let dir = tripletrail_testdir::tempdir(&format!("leaks-{name}"));
     std::fs::write(dir.join("ds.ttl"), policy).unwrap();
+    std::fs::write(dir.join("all.ttl"), EVERY_GRAPH).unwrap();
     std::fs::write(
         dir.join("guard.json"),
         format!(
-            r#"{{"auth": {{"apiKeys": [{{"sha256": "{}", "agent": "https://example.org/people/c", "groups": ["contractor"]}}]}},
-                "datasets": {{"ds": {{"policies": ["ds.ttl"]}}}}}}"#,
-            to_hex(&sha256(b"c"))
+            r#"{{"auth": {{"apiKeys": [{{"sha256": "{}", "agent": "https://example.org/people/c", "groups": ["contractor"]}},
+                                       {{"sha256": "{}", "agent": "https://example.org/people/e", "groups": ["everyone"]}}]}},
+                "datasets": {{"ds": {{"policies": ["ds.ttl", "all.ttl"]}}}}}}"#,
+            to_hex(&sha256(b"c")),
+            to_hex(&sha256(b"e"))
         ),
     )
     .unwrap();
@@ -528,6 +538,9 @@ fn paths() -> Vec<String> {
             "/ds/ogc/collections",
             "/ds/ogc/collections/Secret",
             "/ds/ogc/collections/Person",
+            // First: a `measure=` count makes the caller's facet index, which the map's text
+            // searches below are then tested in, with the features they find shared (#935).
+            "/ds/tiles/facets/Feature?measure=length",
             "/ds/tiles/all/0/0/0.mvt",
             "/ds/tiles/Feature/3/4/3.mvt",
             "/ds/tiles/Secret/0/0/0.mvt",
@@ -557,6 +570,13 @@ fn paths() -> Vec<String> {
             "/ds/tiles/features?collection=Feature&bbox=2,2,7,7",
             "/ds/tiles/features?collection=Feature&graph=urn:wip",
             "/ds/tiles/features?collection=Feature&kind=wip",
+            "/ds/tiles/features?collection=Feature&q=label",
+            "/ds/tiles/features?collection=Feature&q=hid",
+            "/ds/tiles/facets?collection=Feature&collection=Secret&q=hid",
+            // A release feature found by a label in a hidden graph only (#935).
+            "/ds/tiles/facets/Feature?q=concealed",
+            "/ds/tiles/features?collection=Feature&q=concealed",
+            "/ds/tiles/all/0/0/0.mvt?q=concealed",
             "/ds/tiles/all/0/0/0.mvt?graph=urn:wip",
             "/ds/tiles/all/0/0/0.mvt?q=hid",
             // The JSON-LD REST API (#143): datasets, records, filters and one record.
@@ -667,6 +687,19 @@ fn compare(pair: &Pair) {
             ));
         }
     };
+    // The map's text searches made first by a reader of every graph, in the first server,
+    // where the features they find are kept for the next requests (#935).
+    for path in paths()
+        .iter()
+        .filter(|p| p.contains("q=") || p.contains("measure="))
+    {
+        let r = ureq::get(&format!("{}{path}", pair.a))
+            .set("X-API-Key", "e")
+            .call();
+        if let Err(ureq::Error::Transport(e)) = r {
+            panic!("{path}: {e}");
+        }
+    }
     // Twice: the second time from the caches.
     let mut answered = 0;
     for _ in 0..2 {

@@ -109,6 +109,10 @@ load step   write/dict.idx: 2.5 s busy, peak RSS 5.4 GB
 load step   write/dict.bin: 9.1 s busy, peak RSS 5.4 GB
 ```
 
+`tripletrail load` writes these lines for every file. The other commands that load files on the
+way to their own work, such as `serve --load` and `validate --data`, write them only for a file
+that took 10 seconds or more, so a small file loads with just its `loaded` line.
+
 The parts of a step run side by side (parsing on every core while one thread adds the terms
 to the dictionary, the files of the checkpoint each on its own thread), so their times add up
 to more than the step's. The part that is busy for about as long as its step is the one that
@@ -413,6 +417,23 @@ curl -s -w ' %{http_code}\n' http://localhost:7878/rail/query --data-urlencode \
 <!-- test: output -->
 ```text
 did you mean tt:cosine? 400
+```
+
+A function TripleTrail does not know in another namespace is an error for each row, as in
+Fuseki: the query answers `200`, the value stays unbound and a `FILTER` on it keeps no row.
+The server's log says so once for each query, with the nearest name it knows
+(`unknown function <…/geosparql/sfIntersect> evaluated as an error (its value unbound); did
+you mean <…/geosparql/sfIntersects>?`):
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:7878/rail/query --data-urlencode \
+  'query=PREFIX geof: <http://www.opengis.net/def/function/geosparql/> SELECT ?x WHERE { BIND(geof:sfIntersect("POINT(0 0)", "POINT(0 0)") AS ?x) }'
+```
+
+<!-- test: output -->
+```text
+200
 ```
 
 On the tripletrail store this query reads a copy of the vectors kept in memory instead of

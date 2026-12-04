@@ -771,7 +771,8 @@ fn vector_tiles_from_the_shapes() {
     // Elsewhere, an empty tile.
     let (status, empty) = tile(&format!("{tiles}/all/10/0/0.mvt"));
     assert_eq!((status, empty.len()), (200, 0));
-    // A write shows in the next tile, cached or not.
+    // A write shows in the tiles, cached or not, once the map's facet index is brought up to
+    // date: until then a tile is drawn from the index before the write (#870).
     assert_eq!(
         tile(&format!("{tiles}/Station/0/0/0.mvt")).1,
         tile(&format!("{tiles}/Station/0/0/0.mvt")).1
@@ -784,10 +785,18 @@ fn vector_tiles_from_the_shapes() {
              ex:g2 geo:asWKT \"POINT(-70 -30)\"^^geo:wktLiteral }",
         )
         .unwrap();
-    assert!(holds(
-        &tile(&format!("{tiles}/Station/0/0/0.mvt")).1,
-        "http://example.com/s2"
-    ));
+    let mut shown = false;
+    for _ in 0..500 {
+        if holds(
+            &tile(&format!("{tiles}/Station/0/0/0.mvt")).1,
+            "http://example.com/s2",
+        ) {
+            shown = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(shown);
 
     assert_eq!(tile(&format!("{tiles}/Operator/0/0/0.mvt")).0, 404);
     assert_eq!(tile(&format!("{tiles}/all/1/2/0.mvt")).0, 404);
@@ -3687,6 +3696,140 @@ fn select_by_location_takes_another_layers_features() {
     assert_eq!(code, 400);
 }
 
+/// `area=layer:{id}` over thousands of features on each side (#877): answered by joining the
+/// two layers' boxes, not by testing every pair of geometries (3,600 × 1,800 pairs here, which
+/// took minutes), with the count the distances give.
+#[test]
+fn select_by_location_joins_large_layers_by_their_boxes() {
+    let dir = tripletrail_testdir::tempdir("ogc-layer-join");
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    // Sites on a grid 0.01° apart (about 700 m east-west and 1.1 km north-south at 50° N),
+    // and a mast 0.001° (111 m) north of every other site: within 500 m of that site only.
+    // Half of each reach their geometry through a reference, as RINF's do.
+    let mut near = 0;
+    for i in 0..60 {
+        for j in 0..60 {
+            let (lon, lat) = (4.0 + 0.01 * f64::from(i), 50.0 + 0.01 * f64::from(j));
+            let (via, end) = if j % 2 == 0 {
+                ("ex:netReference [ geo:hasGeometry", "]")
+            } else {
+                ("geo:hasGeometry", "")
+            };
+            ttl.push_str(&format!(
+                "ex:s{i}_{j} a ex:Site ; {via} [ geo:asWKT \"POINT({lon} {lat})\"^^geo:wktLiteral ] {end} .\n"
+            ));
+            if (i + j) % 2 == 0 {
+                near += 1;
+                ttl.push_str(&format!(
+                    "ex:m{i}_{j} a ex:Mast ; {via} [ geo:asWKT \"POINT({lon} {})\"^^geo:wktLiteral ] {end} .\n",
+                    lat + 0.001
+                ));
+            }
+        }
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    // Geometry paths with alternatives, as a shape pack writes them.
+    for class in ["Site", "Mast"] {
+        let shape = format!(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             ex:{class}Shape a sh:NodeShape ; sh:targetClass ex:{class} ; tts:key \"{class}\" ;\n\
+               tts:geometry [ sh:order 0 ; sh:path [ sh:alternativePath (\n\
+                 ( ex:netReference geo:hasGeometry geo:asWKT ) ( geo:hasGeometry geo:asWKT ) ) ] ] .\n"
+        );
+        ureq::put(&format!("{base}/$/datasets/kg/shapes/files/{class}.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(&shape)
+            .unwrap();
+    }
+    let count = |query: &str| {
+        let started = std::time::Instant::now();
+        let (code, _, out) = get(&format!("{base}/kg/tiles/facets/Site?{query}"));
+        assert_eq!(code, 200, "{query}: {out}");
+        (out["features"].as_u64().unwrap(), started.elapsed())
+    };
+    assert_eq!(count("").0, 3600);
+    let (n, took) = count("area=layer:Mast&rel=dwithin&dist=500");
+    assert_eq!(n, near);
+    // Testing every pair took minutes in a debug build; the join takes about a second.
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    assert_eq!(count("area=layer:Mast&rel=dwithin&dist=50").0, 0);
+    assert_eq!(count("area=layer:Mast&rel=disjoint").0, 3600);
+    // The same join again is kept, for the store's version.
+    assert_eq!(count("area=layer:Mast&rel=dwithin&dist=500").0, near);
+    // From the other side: each mast is within 500 m of its site.
+    let (code, _, out) = get(&format!(
+        "{base}/kg/tiles/facets/Mast?area=layer:Site&rel=dwithin&dist=500"
+    ));
+    assert_eq!(code, 200, "{out}");
+    assert_eq!(out["features"].as_u64().unwrap(), near);
+}
+
+/// A join of layers whose boxes all meet, while their features do not, ends at the request's
+/// timeout with `503`, as the SPARQL join did: long parallel features, such as tracks beside
+/// tracks, test every pair.
+#[test]
+fn select_by_location_join_ends_at_the_timeout() {
+    let dir = tripletrail_testdir::tempdir("ogc-layer-join-timeout");
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    // Diagonal lines half a degree long, side by side: each box meets every other box.
+    for i in 0..4000 {
+        let x = 4.0 + 0.00001 * f64::from(i);
+        for (class, dx) in [("Site", 0.0), ("Mast", 0.000005)] {
+            let x = x + dx;
+            ttl.push_str(&format!(
+                "ex:{class}{i} a ex:{class} ; geo:hasGeometry [ geo:asWKT \"LINESTRING({x} 50, {} 50.5)\"^^geo:wktLiteral ] .\n",
+                x + 0.5
+            ));
+        }
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            location: Some(dir.join("data")),
+            timeout: Some(Duration::from_secs(2)),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let started = std::time::Instant::now();
+    let (code, _, out) = get(&format!(
+        "{base}/kg/tiles/facets/Site?area=layer:Mast&rel=intersects"
+    ));
+    let took = started.elapsed();
+    assert_eq!(code, 503, "{out}");
+    // 16 million exact tests take minutes; the deadline is looked at every thousand.
+    assert!(took < Duration::from_secs(30), "{took:?}");
+}
+
 /// A tile with `area=layer:{id}` gives each feature the same answer as the items, in every
 /// tile it crosses: a road a degree long crosses a link drawn between two points
 /// (`tts:lineBetween`) in one place only, far outside most of the tiles that draw the road.
@@ -5079,4 +5222,70 @@ fn errors_are_problem_details_and_every_status_is_documented() {
         }
     }
     assert!(walked > 4, "{walked}");
+}
+
+/// The ids of a collection's items, following `next` links from `url`.
+fn all_items(url: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut next = Some(url.to_owned());
+    while let Some(url) = next {
+        let (status, _, page) = get(&url);
+        assert_eq!(status, 200, "{url}: {page}");
+        for f in page["features"].as_array().unwrap() {
+            ids.push(f["id"].as_str().unwrap().to_owned());
+        }
+        next = href(&page["links"], "next");
+    }
+    ids
+}
+
+/// #882: pages deep in a collection come from its features' order, kept for the data version,
+/// rather than skipping to their offset; following `next` links gives every feature once, also
+/// after a write adds one.
+#[test]
+fn following_next_links_gives_every_feature_once() {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    for i in 0..1234 {
+        ttl.push_str(&format!(
+            "ex:s{i} a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT({} {})\"^^geo:wktLiteral ] .\n",
+            i % 100,
+            i / 100
+        ));
+    }
+    // Members that are blank nodes take a place in the order but are no item (#916 review):
+    // shallow and deep pages count them alike.
+    for i in 0..30 {
+        ttl.push_str(&format!(
+            "[] a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT({i} 70)\"^^geo:wktLiteral ] .\n"
+        ));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine);
+    let items = format!("{base}/kg/ogc/collections/Station/items?f=json&limit=100");
+    let check = |n: usize| {
+        let ids = all_items(&items);
+        let unique: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!((ids.len(), unique.len()), (n, n));
+        // A shallow page and a deep one, from the kept order, count the members alike.
+        let (_, _, shallow) = get(&format!("{items}&offset=100"));
+        let (_, _, deep) = get(&format!("{items}&offset=1100"));
+        assert_eq!(shallow["numberMatched"], n + 30, "{shallow}");
+        assert_eq!(deep["numberMatched"], n + 30, "{deep}");
+        ids
+    };
+    let before = check(1234);
+    ureq::post(&format!("{base}/kg/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(
+            "PREFIX ex: <http://example.com/> PREFIX geo: <http://www.opengis.net/ont/geosparql#> \
+             INSERT DATA { ex:new a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(50 50)\"^^geo:wktLiteral ] }",
+        )
+        .unwrap();
+    let after = check(1235);
+    assert!(after.iter().any(|f| f == "http://example.com/new"));
+    assert!(before.iter().all(|f| after.contains(f)));
 }

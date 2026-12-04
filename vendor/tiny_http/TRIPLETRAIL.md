@@ -22,3 +22,12 @@ waiting. Threads woken for queued connections still count as waiting until they 
 queue's lock, which `spawn` holds, so a burst of keep-alive connections was queued behind the
 first four, each served until it closed (with a pooled client, never). Now a thread is added
 unless more threads wait than tasks are queued. Upstream has the same code.
+
+Issue #878: a slow request whose client left kept its worker thread busy, and a stopped server
+kept its port until its accept thread next woke. Now:
+
+- `src/connection.rs`, `src/util/refined_tcp_stream.rs`, `src/client.rs`, `src/request.rs`:
+  `Request::socket_fd` gives the socket of a request (unix), so the server can notice that its
+  client closed the connection while the request still runs.
+- `src/lib.rs`: `Server::close_listener` wakes the accept thread, which drops the listening
+  socket at once, so the port is free when the server returns from `shutdown`.

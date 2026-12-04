@@ -432,10 +432,28 @@ pub fn check_update(data: &[u8]) {
 /// resources and predicates must equal the answer on a second store without the hidden
 /// quads. Panics, with what differed, when they differ.
 pub fn check_rows(data: &[u8]) {
+    check_rows_with(data, false);
+}
+
+/// [`check_rows`] on quads of the default graph only, with counts grouped by predicate and
+/// by object among the queries: what the counts of each predicate and class through a filter
+/// read (#889).
+pub fn check_row_counts(data: &[u8]) {
+    check_rows_with(data, true);
+}
+
+fn check_rows_with(data: &[u8], counts: bool) {
     use oxigraph::model::NamedOrBlankNode;
     use std::sync::Arc;
     let mut b = Bytes::new(data);
-    let quads = quads(&mut b);
+    let mut quads = quads(&mut b);
+    if counts {
+        for q in &mut quads {
+            q.graph_name = GraphName::DefaultGraph;
+        }
+        quads.sort_by_key(ToString::to_string);
+        quads.dedup();
+    }
     let union = b.next() & 1 != 0;
     let bits = b.next();
     let hidden: Vec<usize> = (0..4).filter(|i| bits & (1 << i) != 0).collect();
@@ -482,8 +500,15 @@ pub fn check_rows(data: &[u8]) {
         )
         .unwrap();
     let rows = Arc::new(rows);
-    for _ in 0..4 {
-        let query = query(&mut b);
+    for i in 0..4 {
+        let query = match (counts, i) {
+            (true, 0) => "SELECT ?p (COUNT(*) AS ?n) { ?s ?p ?o } GROUP BY ?p".to_owned(),
+            (true, 1) => format!(
+                "SELECT ?c (COUNT(?s) AS ?n) {{ ?s <urn:p{}> ?c }} GROUP BY ?c",
+                b.below(3)
+            ),
+            _ => query(&mut b),
+        };
         let seen = answer(
             &filtered,
             &query,

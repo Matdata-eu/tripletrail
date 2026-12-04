@@ -11,8 +11,9 @@
 //
 // Operators: "agent" (the value is the requesting user: sg:requestingAgent), "equals" (one
 // value), "in" (values separated by commas or new lines), "exists", "absent". `valueKind`
-// ("iri" or "literal") says how to write the value, as the server reads it from a saved shape;
-// without it the data's word (`kinds`) or the value's look decides.
+// says how to write the value, as the server reads it from a saved shape: "iri", "literal" (a
+// number or boolean as written, else text) or "string" (always text, for codes such as "25",
+// #901); without it the data's word (`kinds`) or the value's look decides.
 "use strict";
 
 (function (root) {
@@ -44,6 +45,7 @@
   /** A value: an IRI when `kind` says so or when it looks like one, else a literal. */
   const value = (v, kind) => {
     v = String(v).trim();
+    if (kind === "string") return JSON.stringify(v);
     if (kind === "literal") return literal(v);
     if (kind === "iri") return iri(v);
     // Without the data's word: web and urn IRIs are IRIs, the rest text.
@@ -79,7 +81,8 @@
 
   /**
    * The Turtle of a rule's shape, with the prefixes it uses. `kinds(path)` may say whether a
-   * property's values are "iri" or "literal" (from the data), to write a value right.
+   * property's values are "iri", "literal" or "string" (text, from the data), to write a value
+   * right.
    */
   function turtle(rule, kinds) {
     const lines = [];
@@ -126,7 +129,14 @@
    *  `list`: the server's `nativeTerms` (ui/native-terms.json), `{term, label, reason}`. */
   const nativeRule = (kind, list) => (list || []).find((t) => t.term === SG + kind);
 
-  const api = { KINDS, OPS, turtle, shapeId, withRule, withoutRule, isIri, nativeRule };
+  /** How to write a value of a property as the data has it, for `turtle()`'s `kinds`: one of
+   *  the server's `properties` (`{path, kind, datatype}`). Text stays text, even "25" (#901). */
+  const valueKind = (property) => {
+    const p = property || {};
+    return p.kind === "literal" && p.datatype === "http://www.w3.org/2001/XMLSchema#string" ? "string" : p.kind;
+  };
+
+  const api = { KINDS, OPS, turtle, shapeId, withRule, withoutRule, isIri, nativeRule, valueKind };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRowRules = api;
 })(typeof window !== "undefined" ? window : globalThis);

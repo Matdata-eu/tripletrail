@@ -434,6 +434,63 @@ pub(crate) fn render(state: &State) -> Reply {
         }
     }
 
+    // Dictionary compactions (#760), automatic or asked for.
+    for (family, kind, help, value) in [
+        (
+            "tripletrail_compactions_total",
+            "counter",
+            "Online compactions of the dictionary that replaced the data.",
+            (|c: &crate::auto_compact::DatasetState| c.runs.load(Ordering::Relaxed) as f64)
+                as fn(&_) -> f64,
+        ),
+        (
+            "tripletrail_compactions_given_up_total",
+            "counter",
+            "Online compactions that gave up, changing nothing (the reason is logged).",
+            |c| c.gave_up.load(Ordering::Relaxed) as f64,
+        ),
+        (
+            "tripletrail_compactions_skipped_total",
+            "counter",
+            "Automatic compactions skipped for want of free disk.",
+            |c| c.skipped.load(Ordering::Relaxed) as f64,
+        ),
+        (
+            "tripletrail_compaction_freed_bytes_total",
+            "counter",
+            "Bytes of checkpoint that compactions gave back.",
+            |c| c.bytes_freed.load(Ordering::Relaxed) as f64,
+        ),
+        (
+            "tripletrail_compaction_seconds_total",
+            "counter",
+            "Time spent in online compactions.",
+            |c| c.nanos.load(Ordering::Relaxed) as f64 / 1e9,
+        ),
+        (
+            "tripletrail_compaction_last_cutover_seconds",
+            "gauge",
+            "How long the last compaction held the writer lock at its cutover (writes waited).",
+            |c| c.last_cutover_millis.load(Ordering::Relaxed) as f64 / 1e3,
+        ),
+        (
+            "tripletrail_dead_terms_ratio",
+            "gauge",
+            "The share of the dictionary's terms that no quad uses, at the last count.",
+            |c| {
+                c.count
+                    .lock_unpoisoned()
+                    .as_ref()
+                    .map_or(0.0, crate::auto_compact::Count::share)
+            },
+        ),
+    ] {
+        out.family(family, kind, help);
+        for e in &entries {
+            out.sample(family, &[("dataset", &e.name)], value(&e.compaction));
+        }
+    }
+
     out.family(
         "tripletrail_request_duration_seconds",
         "histogram",

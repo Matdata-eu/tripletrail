@@ -18,6 +18,7 @@ use tripletrail::oxigraph::model::{Literal, NamedNode, Term};
 use tripletrail::shapes::Reader;
 
 pub(crate) mod features;
+pub(crate) mod matches;
 
 const GEOF: &str = "http://www.opengis.net/def/function/geosparql/";
 const WKT: &str = "http://www.opengis.net/ont/geosparql#wktLiteral";
@@ -91,6 +92,10 @@ pub(crate) struct TileCaches {
     measured: Mutex<HashMap<UnfilteredKey, serde_json::Value>>,
     /// The unfiltered facet counts of each collection, for the data version they were counted on.
     unfiltered: Mutex<HashMap<UnfilteredKey, serde_json::Value>>,
+    /// The features of each collection without a geometry, by name (None: too many to name),
+    /// for the data version they were read on (#879): a filtered facets request names them
+    /// in place of the geometry test, and their query took 1.4 s on RINF's running tracks.
+    undrawn: Mutex<HashMap<UnfilteredKey, Arc<Option<Vec<String>>>>>,
     /// The last unfiltered facet counts of each collection and the data version they were
     /// counted on, answered (marked stale) after a write until the map is warmed again (#438).
     previous: Mutex<HashMap<PreviousKey, (crate::ogc::DataVersion, serde_json::Value)>>,
@@ -98,6 +103,25 @@ pub(crate) struct TileCaches {
     failed: Mutex<HashMap<FailedKey, HttpError>>,
     /// Instances of classes (#558).
     class_sizes: Mutex<ClassSizes>,
+    /// The facet filters of the last tile requests, for the next tiles of the same query
+    /// (#871), most recently made last.
+    filters: Mutex<VecDeque<KeptFilters>>,
+}
+
+/// Tile requests whose facet filters [`TileCaches`] keeps.
+const KEPT_FILTERS: usize = 16;
+
+/// A tile request's facet filters by collection (only those with one), kept for the next
+/// tiles of the same query (#871): building them for each tile took about 0.4 ms on RINF's 31
+/// collections, a quarter of a light tile.
+struct KeptFilters {
+    /// The collections they were made from. Held weakly: while it is held, no other
+    /// collections can be made at the same address.
+    collections: std::sync::Weak<Vec<Collection>>,
+    /// The answer's layer and parameters (`answer` of the tile request), and the collections
+    /// shown at the tile's zoom.
+    query: String,
+    filters: Arc<HashMap<String, Filter>>,
 }
 
 impl Default for TileCaches {
@@ -110,9 +134,11 @@ impl Default for TileCaches {
             labelled: Mutex::default(),
             measured: Mutex::default(),
             unfiltered: Mutex::default(),
+            undrawn: Mutex::default(),
             previous: Mutex::default(),
             failed: Mutex::default(),
             class_sizes: Mutex::default(),
+            filters: Mutex::default(),
         }
     }
 }
@@ -200,6 +226,18 @@ impl TileCaches {
                 .sum()
         };
         let unfiltered = counts(&lock(&self.unfiltered)) + counts(&lock(&self.measured));
+        let undrawn: usize = lock(&self.undrawn)
+            .iter()
+            .map(|(k, v)| {
+                KEY_BYTES
+                    + k.3.capacity()
+                    + v.as_ref().as_ref().map_or(0, |n| {
+                        n.iter()
+                            .map(|i| size_of::<String>() + i.capacity())
+                            .sum::<usize>()
+                    })
+            })
+            .sum();
         // A label: its IRI, its text and a map entry of both.
         const LABEL: usize = 2 * size_of::<String>() + size_of::<Option<String>>() + 16;
         let labels: usize = lock(&self.labelled)
@@ -214,7 +252,7 @@ impl TileCaches {
                         .sum::<usize>()
             })
             .sum();
-        tiles + unfiltered + labels
+        tiles + unfiltered + undrawn + labels
     }
 
     /// Carries the default view's unfiltered tiles of `collection` kept for the data version
@@ -258,6 +296,25 @@ impl TileCaches {
         moving.iter().filter(|k| k.3 == collection).count()
     }
 
+    /// Drops the tiles of `collection` kept for `version`, filtered or not: drawn from a facet
+    /// index that is forgotten, as the collection made again for `version` differs from the
+    /// one it was made with (#870).
+    pub(crate) fn forget_collection(&self, version: crate::ogc::DataVersion, collection: &str) {
+        let mut cache = lock(&self.cache);
+        let filtered = format!("{collection}?");
+        let going: Vec<Key> = cache
+            .tiles
+            .keys()
+            .filter(|k| k.2 == version && (k.3 == collection || k.3.starts_with(&filtered)))
+            .cloned()
+            .collect();
+        for key in going {
+            if let Some((tile, _)) = cache.tiles.remove(&key) {
+                cache.bytes -= cost(&key, &tile);
+            }
+        }
+    }
+
     /// Drops the unfiltered counts kept for data versions before `than` (an older store
     /// generation, or the same with other shapes), which `previous` answers stale after a
     /// write: once the warm-up for `than` is over, a collection it could not count is counted
@@ -276,8 +333,10 @@ impl TileCaches {
             cache.bytes = 0;
         }
         lock(&self.unfiltered).clear();
+        lock(&self.undrawn).clear();
         lock(&self.measured).clear();
         lock(&self.labelled).clear();
+        lock(&self.filters).clear();
     }
 }
 
@@ -465,6 +524,9 @@ pub(crate) struct Warmed {
     /// The collections whose facet index the warm-up's time ran out before, or whose boxes
     /// it did (#643): made in the background after it ([`index_later`]).
     pub(crate) unindexed: Vec<String>,
+    /// The collections whose facet index holds no boxes though none of its time ran out: their
+    /// geometries are not all in CRS84 (#887). Their box filters and tiles take a query each.
+    pub(crate) boxless: Vec<String>,
     /// Those of them brought up to date from the index before a write (#508).
     pub(crate) updated: usize,
     /// The kept tiles of those that the write left as they were, kept for the new data (#596).
@@ -501,7 +563,7 @@ pub(crate) fn warm(state: &State, entry: &Entry, within: Duration) -> Result<War
 /// The work of [`warm`].
 fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed, HttpError> {
     facet_budget(state, entry);
-    let deadline = std::time::Instant::now() + within;
+    let mut deadline = std::time::Instant::now() + within;
     let limit = crate::limits::Limits::of(state, &entry.name).timeout(None);
     let mut out = Warmed {
         collections: 0,
@@ -512,6 +574,7 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
         of_graphs: 0,
         indexed: 0,
         unindexed: Vec::new(),
+        boxless: Vec::new(),
         updated: 0,
         carried: 0,
     };
@@ -550,6 +613,8 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
                 .is_none_or(|c| crate::facet_index::signature(c) != *signature)
         {
             crate::facet_index::forget(entry, &View::default(), version, id);
+            // With the tiles drawn from it while the collections were made (#870).
+            entry.map.tiles.forget_collection(version, id);
             out.updated -= 1;
             out.indexed -= 1;
         }
@@ -558,6 +623,48 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
     if let Some(version) = version {
         update_indexes(entry, &collections, version, deadline, limit, &mut out);
     }
+    // After a start, the indexes of the collections a first screen of the whole network draws
+    // (`tts:minZoom` up to FIRST_ZOOM, or none), lowest zoom first, before the counts below
+    // (#870): until each is made, every tile of it takes a query. For at most FIRST_LIMIT, as
+    // shapes with no `tts:minZoom` put every collection here, and the time it takes is added
+    // to the deadline, so the counts keep theirs.
+    if let Some(version) = version {
+        let started = std::time::Instant::now();
+        let mut first: Vec<&Collection> = collections
+            .iter()
+            .filter(|c| c.min_zoom.unwrap_or(0) <= FIRST_ZOOM)
+            .filter(|c| !crate::facet_index::has(entry, &View::default(), version, &c.id))
+            .collect();
+        first.sort_by_key(|c| c.min_zoom.unwrap_or(0));
+        for c in &first {
+            if started.elapsed() >= FIRST_LIMIT
+                || !make_index(entry, c, version, deadline, limit, &mut out)
+            {
+                break;
+            }
+        }
+        if !first.is_empty() {
+            // Those a tile asked for meanwhile were made by its request: count them too.
+            let ready = first
+                .iter()
+                .filter(|c| crate::facet_index::has(entry, &View::default(), version, &c.id))
+                .count();
+            let rest = if ready < first.len() {
+                ", the others after the facet counts"
+            } else {
+                ""
+            };
+            eprintln!(
+                "{}: map tiles up to zoom {FIRST_ZOOM} drawn from facet indexes: {} of {} \
+                 collections ready in {:.1} s{rest}",
+                entry.name,
+                ready,
+                first.len(),
+                started.elapsed().as_secs_f64()
+            );
+        }
+        deadline += started.elapsed();
+    }
     // The boxes of the lines that collections draw between two ends, read in the background
     // while the facets are counted and waited for below: a window's first request would
     // otherwise make every line (#479).
@@ -565,6 +672,8 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
         c.geometry
             .read_line_boxes(entry, &View::default(), std::time::Instant::now());
     }
+    #[cfg(test)]
+    warmed_step(entry, "(counts)");
     for c in collections.iter() {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
@@ -636,31 +745,13 @@ fn warm_caches(state: &State, entry: &Entry, within: Duration) -> Result<Warmed,
     // below) count in, rather than a query per facet.
     if let Some(version) = version {
         let view = View::default();
-        for c in collections.iter() {
-            if crate::facet_index::has(entry, &view, version, &c.id) {
-                continue;
-            }
-            let timeout = || {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                (!left.is_zero()).then(|| limit.map_or(left, |t| t.min(left)))
-            };
-            if timeout().is_none() {
+        // Those drawn at the lowest zooms first, then by name (#870): a collection a tile
+        // asked for meanwhile is made by [`index_later`], one build at a time with these.
+        let mut order: Vec<&Collection> = collections.iter().collect();
+        order.sort_by_key(|c| c.min_zoom.unwrap_or(0));
+        for c in order {
+            if !make_index(entry, c, version, deadline, limit, &mut out) {
                 break;
-            }
-            // Not while a request makes it (#628): its index is then kept, or made here after.
-            let Some(_making) = crate::facet_index::to_make(entry, &view, version, &c.id, timeout)
-            else {
-                continue;
-            };
-            match crate::facet_index::make(entry, c, timeout, &view) {
-                Ok(index) => {
-                    if index.boxes_cut() {
-                        out.unindexed.push(c.id.clone());
-                    }
-                    crate::facet_index::keep(entry, &view, version, &c.id, index);
-                    out.indexed += 1;
-                }
-                Err(e) => out.failed.push(format!("{} values: {}", c.id, e.1)),
             }
         }
         // Those the time ran out before (the last of RINF's 31 collections on its 101
@@ -748,6 +839,73 @@ fn update_indexes(
     }
     updated
 }
+
+/// Makes the facet index of `collection` for `version` in the warm-up, unless it has one, within
+/// `deadline`. False once the time is out.
+fn make_index(
+    entry: &Entry,
+    collection: &Collection,
+    version: crate::ogc::DataVersion,
+    deadline: std::time::Instant,
+    limit: Option<Duration>,
+    out: &mut Warmed,
+) -> bool {
+    let view = View::default();
+    if crate::facet_index::has(entry, &view, version, &collection.id) {
+        return true;
+    }
+    let timeout = || {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        (!left.is_zero()).then(|| limit.map_or(left, |t| t.min(left)))
+    };
+    if timeout().is_none() {
+        return false;
+    }
+    // Not while a request makes it (#628): its index is then kept, or made here after.
+    let Some(_making) = crate::facet_index::to_make(entry, &view, version, &collection.id, timeout)
+    else {
+        return true;
+    };
+    #[cfg(test)]
+    warmed_step(entry, &collection.id);
+    match crate::facet_index::make(entry, collection, timeout, &view) {
+        Ok(index) => {
+            if index.boxes_cut() {
+                out.unindexed.push(collection.id.clone());
+            } else if !index.has_boxes() {
+                out.boxless.push(collection.id.clone());
+            }
+            crate::facet_index::keep(entry, &view, version, &collection.id, index);
+            out.indexed += 1;
+        }
+        Err(e) => out
+            .failed
+            .push(format!("{} values: {}", collection.id, e.1)),
+    }
+    true
+}
+
+/// The steps of each dataset's warm-ups, for the tests: the collections whose facet index it
+/// made, and `(counts)` where it starts counting facets.
+#[cfg(test)]
+static WARM_STEPS: LazyLock<Mutex<HashMap<u64, Vec<String>>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+fn warmed_step(entry: &Entry, step: &str) {
+    lock(&WARM_STEPS)
+        .entry(entry.id)
+        .or_default()
+        .push(step.to_owned());
+}
+
+/// The highest zoom whose collections the warm-up makes the facet indexes of before it counts
+/// any facet (#870): a first screen of the whole network is then drawn from them, with no
+/// query, minutes before the warm-up ends.
+const FIRST_ZOOM: u32 = 5;
+
+/// The time after which the warm-up starts no more of those first indexes (#870); one it has
+/// started is finished. The rest are made after the counts, with the others.
+const FIRST_LIMIT: Duration = Duration::from_secs(60);
 
 /// The right to warm the map of one dataset again, held while it is warmed: two warm-ups of
 /// the same data at once count everything twice and slow each other and the requests down,
@@ -1272,6 +1430,17 @@ pub(crate) fn route(
     // or rows gets a tag of the answer's bytes instead, made once they are: the data version
     // would tell it when hidden data changed (#203).
     let answer = format!("\u{0}answer:{layer}?{}", canonical(params));
+    // The facet filters are the same for every tile of a query, and kept for the next tiles (#871), unless
+    // they read the tile or the data: an area joined within the tile, a box or words found
+    // in the store's indexes; or a caller limited to some graphs or rows.
+    let reused = grants.is_none()
+        && ["area", "bbox", "q"]
+            .iter()
+            .all(|k| params.get(k).is_none());
+    let query = reused.then(|| {
+        let ids: Vec<&str> = shown.iter().map(|c| c.id.as_str()).collect();
+        format!("{answer}\u{0}{}", ids.join("\u{0}"))
+    });
     let building_tag = version.map(|v| answer_tag(entry, grants, v, &answer, z, x, y));
     let tag = building_tag.clone().filter(|_| grants.is_none());
     let matched = |tag: &str| {
@@ -1340,32 +1509,117 @@ pub(crate) fn route(
     // Facet filters of the collections, and with them the cache key's layer name: a bare
     // `{key}=value` on each collection with the facet, `all` tiles too, as `/tiles/features`
     // and the facets take it (#733).
-    let mut filters: HashMap<&str, Filter> = HashMap::new();
-    // An area of another layer is joined only within the tile.
-    let window = tile_window(z, x, y);
+    let kept = query.as_ref().and_then(|query| {
+        lock(&entry.map.tiles.filters)
+            .iter()
+            .find(|k| {
+                std::ptr::eq(k.collections.as_ptr(), Arc::as_ptr(&collections)) && k.query == *query
+            })
+            .map(|k| Arc::clone(&k.filters))
+    });
+    let filters: Arc<HashMap<String, Filter>> = match kept {
+        Some(kept) => kept,
+        None => {
+            let mut filters = HashMap::new();
+            // An area of another layer is joined only within the tile.
+            let window = tile_window(z, x, y);
+            for c in &shown {
+                let scope = scope_filter(
+                    entry,
+                    view,
+                    c,
+                    &collections,
+                    Some(&window),
+                    params,
+                    false,
+                    timeout,
+                )?;
+                let filter = facet_filter(c, params, true, None, &scope)?;
+                if !filter.sparql.is_empty() || filter.color.is_some() || !filter.props.is_empty() {
+                    filters.insert(c.id.clone(), filter);
+                }
+            }
+            let filters = Arc::new(filters);
+            if let Some(query) = query {
+                let mut kept = lock(&entry.map.tiles.filters);
+                if kept.len() == KEPT_FILTERS {
+                    kept.pop_front();
+                }
+                kept.push_back(KeptFilters {
+                    collections: Arc::downgrade(&collections),
+                    query,
+                    filters: Arc::clone(&filters),
+                });
+            }
+            filters
+        }
+    };
+    // While the collections are made again after a write that kept the shapes, the data
+    // version as it is.
+    let rewarming = match (version, made_for) {
+        (None, Some(made_for)) => data_version(state, entry).filter(|now| now.1 == made_for.1),
+        _ => None,
+    };
+    // The facet index each collection's tile is drawn from (#870), and the data version its
+    // tile is kept for. The index of the data as it is, kept for it; while the collections
+    // are made again after a write, that is the index the warm-up brought up to date from the
+    // one before (#508), with these collections, and its tiles are kept for the data as it is
+    // too, where they were thrown away. Until it is, the last index before the write, when it
+    // was made from a collection that reads the same, for the default view: its tiles show
+    // the data before the write, until the warm-up brings the index up to date (a few seconds
+    // after a small write), rather than each layer taking a query, and are kept for no version
+    // (nor tagged with one); that warm-up is started.
+    let mut indexes: HashMap<
+        &str,
+        (
+            Arc<crate::facet_index::Index>,
+            Option<crate::ogc::DataVersion>,
+        ),
+    > = HashMap::new();
+    let mut last_used = false;
     for c in &shown {
-        let scope = scope_filter(entry, view, c, &collections, Some(&window), params, false)?;
-        let filter = facet_filter(c, params, true, None, &scope)?;
-        if !filter.sparql.is_empty() || filter.color.is_some() || !filter.props.is_empty() {
-            filters.insert(&c.id, filter);
+        let Some(now) = version.or(rewarming.filter(|_| previewed.is_none())) else {
+            continue;
+        };
+        let drawn_from = crate::facet_index::of(entry, view, now, &c.id)
+            .map(|i| (i, Some(now)))
+            .or_else(|| {
+                // The default view's alone: the warm-up brings no limited view's index up to
+                // date, so a limited reader's last one would answer until it ends, also with
+                // features a write took out of its view.
+                if view.fingerprint().is_some() {
+                    return None;
+                }
+                let (_, last) = crate::facet_index::before(entry, view, now, &c.id)?;
+                last.made_from(c).then_some((last, None))
+            });
+        if let Some(drawn_from) = drawn_from {
+            last_used |= drawn_from.1.is_none();
+            indexes.insert(&c.id, drawn_from);
         }
     }
+    if last_used {
+        warm_in_background(state, entry);
+        // Nor is the answer tagged or kept as that of the data as it is.
+        headers.retain(|(name, _)| *name != "ETag");
+    }
+    // The data version a collection's tile is kept for: see `indexes`; that of the request's
+    // collections when it is read with its query.
+    let kept_for = |c: &Collection| match indexes.get(c.id.as_str()) {
+        Some((_, v)) => *v,
+        None => version,
+    };
     let key = |c: &Collection| {
         let name = match filters.get(c.id.as_str()) {
             Some(f) => format!("{}?{}", c.id, f.signature),
             None => c.id.clone(),
         };
-        version.map(|v| (entry.id, grants, v, name, z, x, y))
+        kept_for(c).map(|v| (entry.id, grants, v, name, z, x, y))
     };
     // While the collections are made again after a write, the unfiltered tiles that the write
     // left as they were, carried over to the data as it is once the facet index was brought up
     // to date (#596), answer too: they were drawn from the same features.
-    let carried = match (version, made_for) {
-        (None, Some(made_for)) if grants.is_none() => {
-            data_version(state, entry).filter(|now| now.1 == made_for.1)
-        }
-        _ => None,
-    };
+    let carried = rewarming.filter(|_| grants.is_none());
     let mut tiles: HashMap<&str, Arc<Vec<u8>>> = HashMap::new();
     {
         let mut cache = entry
@@ -1398,10 +1652,9 @@ pub(crate) fn route(
     let mut found: HashMap<&str, (Arc<crate::facet_index::Index>, Vec<u32>)> = HashMap::new();
     let (empty, missing): (Vec<&Collection>, Vec<&Collection>) =
         missing.into_iter().partition(|c| {
-            let Some((index, positions)) = version.and_then(|v| {
-                let index = crate::facet_index::of(entry, view, v, &c.id)?;
+            let Some((index, positions)) = indexes.get(c.id.as_str()).and_then(|(index, _)| {
                 let positions = index.near(&near, THIN_FROM)?;
-                Some((index, positions))
+                Some((Arc::clone(index), positions))
             }) else {
                 return false;
             };
@@ -1434,10 +1687,13 @@ pub(crate) fn route(
     }
     // A query names the features near the tile only when it may draw them all: more are
     // read from the window, as an index that found too many did before (#597).
+    // A query names them only from the index of the data as it is: the last one before a
+    // write misses what the write added.
+    let current = |id: &str| indexes.get(id).is_some_and(|(_, v)| v.is_some());
     let candidates: HashMap<&str, Vec<String>> = found
         .iter()
         .filter(|(id, (_, positions))| {
-            positions.len() <= MAX_FEATURES && missing.iter().any(|c| c.id == **id)
+            current(id) && positions.len() <= MAX_FEATURES && missing.iter().any(|c| c.id == **id)
         })
         .map(|(id, (index, positions))| (*id, positions.iter().map(|i| index.name(*i)).collect()))
         .collect();
@@ -1449,22 +1705,37 @@ pub(crate) fn route(
     let budget = Budget::of(state, entry);
     // The features of a text filter, found once for the layers it filters (#771): it finds
     // those the text index matches, which a layer's facet index then tests as its facets.
-    let mut searched: HashMap<&str, (HashSet<Arc<str>>, Taken)> = HashMap::new();
+    // Found once for the data as it is, for every tile, feature list and facet count that
+    // asks (#935); a tile finds its own when they are more than may be kept, or the data has
+    // no version.
+    let searched_in = version.or(rewarming);
+    let mut searched: HashMap<&str, (Arc<matches::Matches>, Option<Taken>)> = HashMap::new();
     for c in &from_index {
-        if let Some(pattern) = filters.get(c.id.as_str()).and_then(|f| f.search.as_deref())
-            && !searched.contains_key(pattern)
+        if let Some(search) = filters.get(c.id.as_str()).and_then(|f| f.search.as_ref())
+            && !searched.contains_key(search.pattern.as_str())
         {
-            let found = text_matches(entry, pattern, timeout, view, &budget, &c.id, (z, x, y))?;
-            searched.insert(pattern, found);
+            let shared = match searched_in {
+                Some(v) => matches::shared(entry, view, v, search, timeout)?,
+                None => None,
+            };
+            let found = match shared {
+                Some(found) => (found, None),
+                None => {
+                    let (found, taken) =
+                        text_matches(entry, search, timeout, view, &budget, &c.id, (z, x, y))?;
+                    (Arc::new(found), Some(taken))
+                }
+            };
+            searched.insert(search.pattern.as_str(), found);
         }
     }
     for c in &from_index {
         let (index, positions) = &found[c.id.as_str()];
         let filter = filters.get(c.id.as_str());
         let among = filter
-            .and_then(|f| f.search.as_deref())
-            .and_then(|p| searched.get(p))
-            .map(|(m, _)| m);
+            .and_then(|f| f.search.as_ref())
+            .and_then(|s| searched.get(s.pattern.as_str()))
+            .map(|(m, _)| m.as_ref());
         if let Some(tile) = index_tile(c, index, positions, filter, among, z, x, y, &budget)? {
             made.push((c.id.clone(), tile));
         }
@@ -1478,7 +1749,7 @@ pub(crate) fn route(
         .into_iter()
         .chain(read.iter().filter_map(|c| {
             let (index, positions) = &found[c.id.as_str()];
-            (positions.len() <= MAX_FEATURES).then(|| {
+            (current(&c.id) && positions.len() <= MAX_FEATURES).then(|| {
                 (
                     c.id.as_str(),
                     positions.iter().map(|i| index.name(*i)).collect(),
@@ -1523,7 +1794,7 @@ pub(crate) fn route(
             body.extend_from_slice(tile);
         }
     }
-    if grants.is_some() && version.is_some() {
+    if grants.is_some() && version.is_some() && !last_used {
         let tag = content_tag(&body);
         headers.push(("ETag", tag.clone()));
         if matched(&tag) {
@@ -1546,7 +1817,7 @@ pub(crate) fn route(
     }
     if gzip && let Some(zipped) = crate::gzip(&body) {
         let zipped = Arc::new(zipped);
-        if let Some(key) = answer_key {
+        if let Some(key) = answer_key.filter(|_| !last_used) {
             entry
                 .map
                 .tiles
@@ -1914,12 +2185,16 @@ struct Filter {
     /// that read it get at most [`COMPUTED_TIMEOUT`], as the facet's own counts do.
     computed: bool,
     /// The facet filters as tests on a feature's values in the facet index (#600), which a
-    /// tile then tests without a query: None when one cannot be (a text facet, a range of
-    /// dates, a filter of the scope: graph, area, other layers).
+    /// tile then tests without a query, with those of the scope's graphs (#868): None when
+    /// one cannot be (a text facet, a range of dates, a filter of the scope other than
+    /// `bbox`, `graph` and `q`: area, other layers, datetime).
     tests: Option<Vec<Test>>,
     /// With `tests`, the pattern over `?f` of a text filter (`q`), whose features a tile
     /// finds once and tests in the facet index too (#771).
-    search: Option<String>,
+    search: Option<matches::Search>,
+    /// With `tests`, the window of a `bbox` (CRS84 WKT), which a tile tests on the features'
+    /// boxes and geometries in the facet index (#868).
+    window: Option<String>,
 }
 
 impl Filter {
@@ -2049,13 +2324,25 @@ fn facet_filter(
     };
     let mut sparql = scope.sparql.clone();
     let mut computed = false;
-    // Tests in the facet index when the scope has no filter, or only a text filter, whose
-    // features are found once and tested there too (#771).
-    let text_only = scope
-        .search
-        .as_ref()
-        .is_some_and(|(_, part)| scope.sparql == *part);
-    let mut tests: Option<Vec<Test>> = (scope.sparql.is_empty() || text_only).then(Vec::new);
+    // Tests in the facet index when the scope has no filters but those it tests too: a box,
+    // tested on the features' boxes and geometries, and graphs, on their named graphs (#868);
+    // and a text filter, whose features are found once and tested there (#771). The scope's
+    // SPARQL is then those filters' parts alone, in the order `scope_filter` writes them.
+    let indexed = scope.sparql
+        == [
+            scope.window.as_ref().map_or("", |(_, p)| p.as_str()),
+            scope.graphs.as_ref().map_or("", |(_, p)| p.as_str()),
+            scope.search.as_ref().map_or("", |(_, p)| p.as_str()),
+        ]
+        .concat();
+    let mut tests: Option<Vec<Test>> = indexed.then(Vec::new);
+    if let (Some(t), Some((graphs, _))) = (tests.as_mut(), &scope.graphs) {
+        t.push(Test::Values {
+            key: crate::facet_index::GRAPHS.to_owned(),
+            texts: graphs.clone(),
+            missing: false,
+        });
+    }
     for (i, facet) in collection.facets.iter().enumerate() {
         if except == Some(facet.key.as_str()) {
             continue;
@@ -2248,7 +2535,11 @@ fn facet_filter(
     out.computed = computed;
     out.search = tests
         .is_some()
-        .then(|| scope.search.as_ref().map(|(pattern, _)| pattern.clone()))
+        .then(|| scope.search.as_ref().map(|(search, _)| search.clone()))
+        .flatten();
+    out.window = tests
+        .is_some()
+        .then(|| scope.window.as_ref().map(|(wkt, _)| wkt.clone()))
         .flatten();
     out.tests = tests;
     if except.is_none() {
@@ -2496,7 +2787,14 @@ struct Scope {
     /// The `q` text filter: the pattern over `?f` that finds the features with every word,
     /// and its part of `sparql`. A tile tests it in the facet index on the features the
     /// pattern finds (#771), rather than read the whole collection with its query.
-    search: Option<(String, String)>,
+    search: Option<(matches::Search, String)>,
+    /// The `graph` filter: its graphs (bare IRIs) and its part of `sparql`. A tile tests it
+    /// in the facet index (#868), on the named graphs each feature has a triple in.
+    graphs: Option<(HashSet<String>, String)>,
+    /// The `area` filter of a geometry (WKT or an IRI) as a test, and its part of `sparql`:
+    /// a collection's facet index finds the features it keeps from their boxes and geometries
+    /// (#879), as the window's.
+    area: Option<(crate::area::AreaTest, String)>,
 }
 
 /// The parameters of [`scope_filter`], which a facet of the same key takes only as
@@ -2521,6 +2819,7 @@ const SCOPE_GRAPHS: usize = 100;
 ///
 /// `window`: the tile's area (CRS84 WKT), which bounds the join of an `area=layer:{id}`.
 /// `many`: for counts over the whole collection rather than a tile's features.
+#[allow(clippy::too_many_arguments)]
 fn scope_filter(
     entry: &Entry,
     view: &View,
@@ -2529,13 +2828,16 @@ fn scope_filter(
     window: Option<&str>,
     params: &Params,
     many: bool,
+    timeout: Option<Duration>,
 ) -> Result<Scope, HttpError> {
     let mut out = Scope::default();
     let mut out_located = false;
     let mut out_search = None;
+    let mut out_graphs = None;
     // Any filter besides `graph`.
     let mut other = false;
     let mut bbox_window = None;
+    let mut area_test = None;
     let mut sign = |part: String| {
         if !out.signature.is_empty() {
             out.signature.push('&');
@@ -2559,11 +2861,12 @@ fn scope_filter(
         out_located = true;
         other = true;
     }
-    if let Some(area) =
-        crate::area::area_filter(entry, view, collection, layers, window, params, many)?
-    {
+    if let Some(area) = crate::area::area_filter(
+        entry, view, collection, layers, window, params, many, timeout,
+    )? {
         sparql.push_str(&area.sparql);
         sign(area.signature);
+        area_test = area.test.map(|t| (t, area.sparql));
         out_located = true;
         other = true;
     }
@@ -2595,8 +2898,11 @@ fn scope_filter(
             .iter()
             .map(|g| format!("{{ GRAPH {g} {{ ?f ?scopeP ?scopeO }} }}"))
             .collect();
-        sparql.push_str(&format!(" FILTER EXISTS {{ {} }}", each.join(" UNION ")));
+        let part = format!(" FILTER EXISTS {{ {} }}", each.join(" UNION "));
+        sparql.push_str(&part);
         sign(format!("graph={}", iris.join(",")));
+        let bare = iris.iter().map(|g| g[1..g.len() - 1].to_owned()).collect();
+        out_graphs = Some((bare, part));
     }
     if let Some(datetime) = params.get("datetime").filter(|d| !d.is_empty()) {
         // Checked even for a collection without a time, so a wrong value is always a 400.
@@ -2608,12 +2914,14 @@ fn scope_filter(
         }
     }
     if let Some(q) = params.get("q") {
-        // Words only, as the search box takes them: the index's own syntax stays out.
+        // Words only, as the search box takes them: the index's own syntax stays out. In
+        // lower case, as the index finds them: one search, kept and shared, for `Line` and
+        // `line` (#935).
         let words: Vec<String> = q
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| !w.is_empty())
             .take(SCOPE_WORDS)
-            .map(str::to_owned)
+            .map(str::to_lowercase)
             .collect();
         if let Some((last, rest)) = words.split_last() {
             // The paths of the collection's text facets whose literals hang off another node
@@ -2644,16 +2952,30 @@ fn scope_filter(
                 }
                 parts.join(" UNION ")
             };
-            let searches: Vec<String> = rest
+            let searches: Vec<(String, String)> = rest
                 .iter()
+                .map(String::to_owned)
+                .chain([format!("{last}*")])
                 .enumerate()
-                .map(|(i, w)| word(i, w))
-                .chain([word(rest.len(), &format!("{last}*"))])
+                .map(|(i, w)| {
+                    let pattern = word(i, &w);
+                    (w, pattern)
+                })
                 .collect();
-            let pattern = searches.join(" ");
+            let pattern = searches
+                .iter()
+                .map(|(_, p)| p.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
             let part = format!(" {{ SELECT DISTINCT ?f WHERE {{ {pattern} }} }}");
             sparql.push_str(&part);
-            out_search = Some((pattern, part));
+            out_search = Some((
+                matches::Search {
+                    pattern,
+                    words: searches,
+                },
+                part,
+            ));
             sign(format!("q={}", words.join(" ")));
             other = true;
         }
@@ -2662,7 +2984,9 @@ fn scope_filter(
     out.located = out_located;
     out.graphs_only = !other;
     out.window = bbox_window;
+    out.area = area_test;
     out.search = out_search;
+    out.graphs = out_graphs;
     Ok(out)
 }
 
@@ -2877,6 +3201,7 @@ fn indexed_facet(
     index: &crate::facet_index::Index,
     positions: &[u32],
     bins: Option<usize>,
+    colored: bool,
 ) -> Option<serde_json::Value> {
     use serde_json::json;
     if facet.range {
@@ -2899,7 +3224,14 @@ fn indexed_facet(
             if let Some(n) = facet.color_by {
                 out["colorBy"] = n.into();
             }
-            if let Some(classes) = legend(facet, bins, span.min, span.max) {
+            // The map coloured by it: its legend, as the tiles colour each feature by its
+            // highest number (#880). Else the classes of its legend or of `bins`.
+            let classes = if colored {
+                Some(color_classes(&facet.classes, span.min, span.max))
+            } else {
+                legend(facet, bins, span.min, span.max)
+            };
+            if let Some(classes) = classes {
                 out["classes"] = classes_json(&classes, Some(&class_counts(&classes, &maxima)));
             }
             return Some(out);
@@ -3018,7 +3350,7 @@ fn measure_facets(
     stale_for: Option<crate::ogc::DataVersion>,
 ) -> Result<(), HttpError> {
     let members = collection.members("?f");
-    let scope = scope_filter(entry, view, collection, layers, None, params, true)?;
+    let scope = scope_filter(entry, view, collection, layers, None, params, true, timeout)?;
     let all = facet_filter(collection, params, true, None, &scope)?;
     // Unfiltered (or under a graph alone), as the counts themselves are kept: kept for the
     // data version. Measuring RINF's 289,389 running tracks takes about 0.2 s.
@@ -3337,6 +3669,25 @@ fn measure_answer(
 /// on every filter change, and would otherwise wait the whole time again each time.
 /// `warming`: called by [`warm`], whose counts under a graph filter alone are kept for the
 /// data version (#478); a request's are not.
+/// The features a box or an area keeps (None when the index cannot tell), and that filter's
+/// part of the scope's SPARQL.
+type Located = (Option<Vec<u32>>, String);
+
+/// The features of the scope's box, or else of its area of a geometry (#879), as `index` finds
+/// them (None when it cannot), with that filter's part of the scope's SPARQL; None without
+/// either filter. An area's test ends at `deadline` (#879).
+fn located_in(
+    index: &crate::facet_index::Index,
+    scope: &Scope,
+    deadline: Option<std::time::Instant>,
+) -> Result<Option<Located>, HttpError> {
+    Ok(match (&scope.window, &scope.area) {
+        (Some((window, part)), _) => Some((index.in_window(window), part.clone())),
+        (None, Some((test, part))) => Some((index.related(test, deadline)?, part.clone())),
+        _ => None,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn counted_facets(
     entry: &Entry,
@@ -3357,7 +3708,7 @@ fn counted_facets(
         " FILTER EXISTS {{ {} }}",
         collection.geometry.pattern("?f", "?w")
     );
-    let scope = scope_filter(entry, view, collection, layers, None, params, true)?;
+    let scope = scope_filter(entry, view, collection, layers, None, params, true, timeout)?;
     let all = facet_filter(collection, params, true, None, &scope)?;
     // Even classes with counts for the range facets without `tts:colorClasses` (#590).
     let bins = match params.get("bins") {
@@ -3444,7 +3795,7 @@ fn counted_facets(
                 if facet.text {
                     Some(json!({ "key": facet.key, "title": facet.title, "text": true }))
                 } else {
-                    indexed_facet(facet, &before, &met, bins)
+                    indexed_facet(facet, &before, &met, bins, false)
                 }
             })
             .collect();
@@ -3469,6 +3820,96 @@ fn counted_facets(
     }
     // The request's query memory, shared by the queries below, of which up to [`PARALLEL`]
     // facets and the features without a geometry run at once (#771).
+    // Without a filter, a colour or `bins=` changes only the range facets they give classes:
+    // the rest is the counts kept for this data version, which the warm-up made, and those
+    // facets are counted in the facet index over every feature the map draws (#880). Their
+    // queries ran out of memory on RINF's 289,389 running tracks; counting all 40 of their
+    // facets again in the index took 0.3 s.
+    let kept_plain: Option<serde_json::Value> = version
+        .filter(|_| all.sparql.is_empty() && scope.graphs_only && !scope.located)
+        .and_then(|v| {
+            entry
+                .map
+                .tiles
+                .unfiltered
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&(entry.id, view.fingerprint(), v, kept_as.clone()))
+                .cloned()
+        });
+    if let Some(mut answer) = kept_plain.clone()
+        && let Some(index) = version
+            .and_then(|v| crate::facet_index::of(entry, view, v, &collection.id))
+            .filter(|i| i.has_boxes() && i.covers(collection))
+        && let Some(facets) = answer["facets"].as_array_mut()
+        && facets.len() == collection.facets.len()
+    {
+        let mut positions: Option<Vec<u32>> = None;
+        let mut all_counted = true;
+        for (slot, facet) in facets.iter_mut().zip(&collection.facets) {
+            let colored = all.color_key.as_deref() == Some(facet.key.as_str());
+            if !facet.range || slot["key"] != facet.key.as_str() {
+                continue;
+            }
+            if !colored && (bins.is_none() || !facet.classes.is_empty()) {
+                continue;
+            }
+            let positions = positions.get_or_insert_with(|| index.drawn_positions());
+            match indexed_facet(facet, &index, positions, bins, colored) {
+                Some(out) => *slot = out,
+                None => {
+                    all_counted = false;
+                    break;
+                }
+            }
+        }
+        if all_counted {
+            if let Some(positions) = positions {
+                *used = Some((Arc::clone(&index), positions));
+            }
+            return Ok(answer);
+        }
+    }
+    // A box's features found from their boxes in this version's facet index, when the index
+    // answers the box (the box alone, or few enough features to test the other filters on).
+    // An area of a geometry the same way, from the boxes and the geometries the index holds
+    // (#879): its query took 3 s for a polygon over RINF's operational points, and 7 s for
+    // the tracks within 2 km of a point. With the part of the scope's SPARQL it answers.
+    let deadline = timeout.map(|t| std::time::Instant::now() + t);
+    let current = version
+        .and_then(|v| crate::facet_index::of(entry, view, v, &collection.id))
+        .filter(|i| i.has_boxes() && i.covers(collection));
+    let located_met: Option<(Arc<crate::facet_index::Index>, Vec<u32>, String)> = match current {
+        Some(index) => match located_in(&index, &scope, deadline)? {
+            Some((Some(met), part))
+                if all.sparql.len() == part.len() || met.len() <= KEPT_INDEXED_WINDOW =>
+            {
+                Some((index, met, part))
+            }
+            _ => None,
+        },
+        None => None,
+    };
+    // The features and those without a geometry, too, are the kept counts' (#880): their two
+    // queries took 2 s on RINF's running tracks. Under a box (or an area, #879) the facet index
+    // answers, they are not counted (#887): the answer does not show them, and their queries made every box's
+    // facets of RINF's running tracks take 1.5 s after a start, against 30 ms once a write had
+    // left them out. A box counted with queries still runs them, as its few features without a
+    // geometry are then named in place of the geometry test in each query (#946).
+    let kept_counts: Option<(u64, u64)> = kept_plain
+        .or_else(|| {
+            located_met.as_ref()?;
+            let v = version?;
+            entry
+                .map
+                .tiles
+                .unfiltered
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&(entry.id, view.fingerprint(), v, collection.id.clone()))
+                .cloned()
+        })
+        .and_then(|counts| Some((counts["features"].as_u64()?, counts["unlocated"].as_u64()?)));
     let view = &view.share(PARALLEL + 1);
     let number = |t: &Option<Term>| match t {
         Some(Term::Literal(l)) => l.value().parse::<u64>().unwrap_or(0),
@@ -3492,29 +3933,56 @@ fn counted_facets(
     // geometry is their own or their section's; #946, 14 of RINF's 408,033 running tracks
     // without one made the first facets take 48 s). Both queries are cached across filters.
     let none = Filter::default();
-    let total = count(&none, "")?;
+    let total = match kept_counts {
+        Some((features, unlocated)) => features + unlocated,
+        None => count(&none, "")?,
+    };
     // Distinct: a feature typed in several graphs is one feature, as the counts have it.
-    let undrawn = run(
-        entry,
-        &format!(
-            "SELECT DISTINCT ?f WHERE {{ {members} FILTER NOT EXISTS {{ {} }} }} LIMIT {}",
-            collection.geometry.pattern("?f", "?w"),
-            UNDRAWN_NAMED + 1
-        ),
-        timeout,
-        view,
-    )?;
-    let named: Option<Vec<String>> = (undrawn.len() <= UNDRAWN_NAMED)
-        .then(|| {
-            undrawn
-                .iter()
-                .map(|r| match r.first() {
-                    Some(Some(Term::NamedNode(n))) => Some(format!("<{}>", n.as_str())),
-                    _ => None,
+    // Kept for the data version (#879): they are the same whatever the filters.
+    let undrawn_key = version.map(|v| (entry.id, view.fingerprint(), v, collection.id.clone()));
+    let kept_undrawn = undrawn_key
+        .as_ref()
+        .and_then(|key| lock(&entry.map.tiles.undrawn).get(key).cloned());
+    let named: Option<Vec<String>> = match (kept_counts, kept_undrawn) {
+        // Not named: `drawn` keeps its test, for the facets still counted with queries.
+        (Some(_), _) => None,
+        (None, Some(kept)) => kept.as_ref().clone(),
+        // In order: the id executor reads the few without one then, where under a limit alone
+        // the evaluator tests each feature (#889: 0.05 s instead of 0.3 for 313,280 signals).
+        (None, None) => {
+            let undrawn = run(
+                entry,
+                &format!(
+                    "SELECT DISTINCT ?f WHERE {{ {members} FILTER NOT EXISTS {{ {} }} }} ORDER BY ?f LIMIT {}",
+                    collection.geometry.pattern("?f", "?w"),
+                    UNDRAWN_NAMED + 1
+                ),
+                timeout,
+                view,
+            )?;
+            let named: Option<Vec<String>> = (undrawn.len() <= UNDRAWN_NAMED)
+                .then(|| {
+                    undrawn
+                        .iter()
+                        .map(|r| match r.first() {
+                            Some(Some(Term::NamedNode(n))) => Some(format!("<{}>", n.as_str())),
+                            _ => None,
+                        })
+                        .collect()
                 })
-                .collect()
-        })
-        .flatten();
+                .flatten();
+            if let Some(key) = undrawn_key {
+                let mut kept = lock(&entry.map.tiles.undrawn);
+                // The dataset's older data versions are answered no more.
+                kept.retain(|k, _| k.0 != key.0 || k.2 == key.2);
+                if kept.len() >= UNFILTERED_KEPT {
+                    kept.clear();
+                }
+                kept.insert(key, Arc::new(named.clone()));
+            }
+            named
+        }
+    };
     let undrawn_named = named.clone();
     let drawable = match named {
         Some(named) => {
@@ -3525,7 +3993,10 @@ fn counted_facets(
             };
             total.saturating_sub(named.len() as u64)
         }
-        None => count(&none, &drawn)?,
+        None => match kept_counts {
+            Some((features, _)) => features,
+            None => count(&none, &drawn)?,
+        },
     };
     // The features the filters keep, by name when they are few (#257): the other facets count
     // over them, rather than each testing the filters on every feature of the class again (a
@@ -3569,8 +4040,34 @@ fn counted_facets(
     // A window's features found from their boxes in the index (#483): its query took 0.2 to
     // 0.4 s a collection on RINF's Norway, a geometry test per way. The other filters (a
     // graph, the facets') are then tested on those features only.
-    let windowed: Option<Vec<u32>> = match (&index, &scope.window) {
-        (Some(index), Some((window, part))) => match index.in_window(window) {
+    let located: Option<Located> = match (&index, located_met) {
+        (Some(index), Some((i, met, part))) if Arc::ptr_eq(&i, index) => Some((Some(met), part)),
+        (Some(index), _) => located_in(index, &scope, deadline)?,
+        _ => None,
+    };
+    // A text filter's features, found once for the data as it is and shared by the
+    // collections, tiles and lists that ask (#935), tested in the index with the other
+    // filters: its query per collection searched the text index again each time. Over the
+    // features the map draws, or those the box meets.
+    let shared_search: Option<Arc<matches::Matches>> =
+        match (&index, all.search.as_ref(), version.or(stale_for)) {
+            (Some(index), Some(search), Some(v)) if index.has_boxes() && all.answered_by(index) => {
+                matches::shared(entry, view, v, search, timeout)?
+            }
+            _ => None,
+        };
+    let searched_base: Option<Vec<u32>> = match (&index, &shared_search, &located) {
+        (Some(_), Some(_), Some((Some(met), _))) => Some(met.clone()),
+        (Some(index), Some(_), None) => Some(index.drawn_positions()),
+        _ => None,
+    };
+    let searched_kept: Option<Vec<u32>> = match (&index, &shared_search, &searched_base) {
+        (Some(index), Some(found), Some(base)) => kept_in_index(index, base, found, &all),
+        _ => None,
+    };
+    let windowed: Option<Vec<u32>> = match (&index, located) {
+        _ if searched_kept.is_some() => searched_kept,
+        (Some(index), Some((met, part))) => match met {
             Some(met) if all.sparql.len() == part.len() => Some(met),
             Some(met) if met.is_empty() => Some(met),
             Some(met) if met.len() <= KEPT_INDEXED_WINDOW => {
@@ -3624,12 +4121,26 @@ fn counted_facets(
             })
             .flatten()
     };
-    let positions: Option<Vec<u32>> = windowed.or_else(|| {
-        index
-            .as_ref()
-            .zip(all_kept.as_ref())
-            .map(|(index, kept)| index.positions(kept.iter().map(String::as_str)))
-    });
+    let positions: Option<Vec<u32>> = windowed
+        .or_else(|| {
+            index
+                .as_ref()
+                .zip(all_kept.as_ref())
+                .map(|(index, kept)| index.positions(kept.iter().map(String::as_str)))
+        })
+        .or_else(|| {
+            // No filter, with a colour or bins (#880): every feature the map draws, counted in
+            // the index. Without them the counts are kept for the data version anyway.
+            index
+                .as_ref()
+                .filter(|index| {
+                    all.sparql.is_empty()
+                        && (all.color_key.is_some() || bins.is_some())
+                        && index.has_boxes()
+                        && index.covers(collection)
+                })
+                .map(|index| index.drawn_positions())
+        });
     // For `measure=` (#591): the features the filters keep, in the index they were found in.
     if let (Some(index), Some(positions)) = (&index, &positions) {
         *used = Some((Arc::clone(index), positions.clone()));
@@ -3650,12 +4161,37 @@ fn counted_facets(
     } else {
         None
     };
-    let unlocated_apart = (!scope.located && unlocated.is_none()).then(|| match &undrawn_named {
-        Some(named) => format!(" VALUES ?f {{ {} }}", named.join(" ")),
-        None => format!(
-            " FILTER NOT EXISTS {{ {} }}",
-            collection.geometry.pattern("?f", "?w")
+    // With a shared text search (#935), those of the features without a geometry it found,
+    // tested on the other filters without searching again.
+    let searched_undrawn: Option<Vec<String>> = match (&shared_search, &undrawn_named) {
+        (Some(found), Some(named)) if unlocated.is_none() && !scope.located => Some(
+            named
+                .iter()
+                .filter(|n| found.contains(n.trim_start_matches('<').trim_end_matches('>')))
+                .cloned()
+                .collect(),
         ),
+        _ => None,
+    };
+    if searched_undrawn.as_ref().is_some_and(Vec::is_empty) {
+        unlocated = Some(0);
+    }
+    let unsearched = match (&searched_undrawn, &scope.search) {
+        (Some(_), Some((_, part))) => Some(Filter {
+            sparql: all.sparql.replacen(part.as_str(), "", 1),
+            computed: all.computed,
+            ..Filter::default()
+        }),
+        _ => None,
+    };
+    let unlocated_apart = (!scope.located && unlocated.is_none()).then(|| {
+        match searched_undrawn.as_ref().or(undrawn_named.as_ref()) {
+            Some(named) => format!(" VALUES ?f {{ {} }}", named.join(" ")),
+            None => format!(
+                " FILTER NOT EXISTS {{ {} }}",
+                collection.geometry.pattern("?f", "?w")
+            ),
+        }
     });
     let kept_values = kept
         .as_ref()
@@ -3696,11 +4232,35 @@ fn counted_facets(
             return Some(out);
         }
         // Counted in the collection's facet index (#483), over the features the filters keep,
-        // when no filter of its own leaves out others.
-        if other.signature == all.signature
-            && all.color_key.as_deref() != Some(facet.key.as_str())
+        // when no filter of its own leaves out others. The facet the map is coloured by too,
+        // with its legend (#880): its query over all of RINF's running tracks ran out of
+        // memory. A colour is no filter: `other`, made without the facet's own filters, has
+        // none in its signature, so its filters are the same when its SPARQL is.
+        if (other.signature == all.signature
+            || (all.color_key.is_some() && other.sparql == all.sparql))
             && let (Some(index), Some(positions)) = (&index, &positions)
-            && let Some(out) = indexed_facet(facet, index, positions, bins)
+            && let Some(out) = indexed_facet(
+                facet,
+                index,
+                positions,
+                bins,
+                all.color_key.as_deref() == Some(facet.key.as_str()),
+            )
+        {
+            return Some(out);
+        }
+        // A facet with filters of its own under a shared text search (#935): its other
+        // filters, the search's among them, tested in the index too.
+        if let (Some(index), Some(found), Some(base)) = (&index, &shared_search, &searched_base)
+            && other.search.is_some()
+            && let Some(kept) = kept_in_index(index, base, found, other)
+            && let Some(out) = indexed_facet(
+                facet,
+                index,
+                &kept,
+                bins,
+                all.color_key.as_deref() == Some(facet.key.as_str()),
+            )
         {
             return Some(out);
         }
@@ -3903,7 +4463,7 @@ fn counted_facets(
     let apart = std::thread::scope(|scope| {
         let apart = unlocated_apart
             .as_deref()
-            .map(|undrawn| scope.spawn(|| count(&all, undrawn)));
+            .map(|undrawn| scope.spawn(|| count(unsearched.as_ref().unwrap_or(&all), undrawn)));
         for _ in 0..workers {
             scope.spawn(|| {
                 loop {
@@ -3967,6 +4527,8 @@ fn counted_facets(
         .as_array()
         .map_or(0, |f| f.iter().filter(|f| f.get("error").is_some()).count());
     let counted = failures <= remembered.load(std::sync::atomic::Ordering::Relaxed);
+    // Nothing of a request that was stopped is kept (#878): its queries failed with its end.
+    view.check()?;
     // A graph's counts only as the warm-up makes them, one graph at a time: those of any other
     // graphs a request names would fill the map, and its clearing drop the warmed ones.
     if let Some(key) = unfiltered.filter(|_| warming || scope.signature.is_empty())
@@ -4649,7 +5211,7 @@ const KEPT_NAMED_IN_GRAPHS: usize = 50_000;
 fn make_tiles(
     entry: &Entry,
     collections: &[&Collection],
-    filters: &HashMap<&str, Filter>,
+    filters: &HashMap<String, Filter>,
     candidates: &HashMap<&str, Vec<String>>,
     z: u32,
     x: u32,
@@ -5058,7 +5620,7 @@ fn group_tiles(
 /// ([`Budget`]) until the tile is made, and the query runs under the request's query memory.
 fn text_matches(
     entry: &Entry,
-    pattern: &str,
+    search: &matches::Search,
     timeout: Option<Duration>,
     view: &View,
     budget: &Budget,
@@ -5068,27 +5630,43 @@ fn text_matches(
     let mut taken = budget.take(0, id, z, x, y)?;
     let step = TAKE_STEP.min(budget.limit / 8).max(1);
     let mut pending = 0;
-    let mut found: HashSet<Arc<str>> = HashSet::new();
-    crate::ogc::try_each_row(
-        entry,
-        &format!("SELECT DISTINCT ?f WHERE {{ {pattern} }}"),
-        timeout,
-        view,
-        |row| {
-            if let Some(Some(Term::NamedNode(f))) = row.first() {
-                // The name, its `Arc` and its slot in the set, roughly.
-                pending += f.as_str().len() + 16 + 2 * size_of::<Arc<str>>();
-                found.insert(f.as_str().into());
-                if pending >= step {
-                    taken.grow(budget, pending, id, z, x, y)?;
-                    pending = 0;
-                }
-            }
-            Ok(())
-        },
-    )?;
+    let found = matches::find(entry, view, search, timeout, &mut |bytes| {
+        pending += bytes;
+        if pending >= step {
+            taken.grow(budget, pending, id, z, x, y)?;
+            pending = 0;
+        }
+        Ok(())
+    })?;
     taken.grow(budget, pending, id, z, x, y)?;
     Ok((found, taken))
+}
+
+/// The features at `base` in `index` that a text search found (`found`, shared, #935) and
+/// that pass `filter`'s other tests there, as a tile tests them ([`index_tile`]). None when
+/// the index cannot test `filter`.
+fn kept_in_index(
+    index: &crate::facet_index::Index,
+    base: &[u32],
+    found: &HashSet<Arc<str>>,
+    filter: &Filter,
+) -> Option<Vec<u32>> {
+    let tests = filter.tests.as_deref()?;
+    if !filter.answered_by(index) {
+        return None;
+    }
+    Some(
+        base.iter()
+            .copied()
+            .filter(|&i| {
+                found.contains(index.iri(i))
+                    && tests.iter().all(|test| {
+                        let values = index.values_at(test.key(), i).unwrap_or_default();
+                        test.passes(&values)
+                    })
+            })
+            .collect(),
+    )
 }
 
 /// The layer of `collection` drawn from its facet index (#599): the features at `positions`
@@ -5123,17 +5701,30 @@ fn index_tile(
             carried.push((key.as_str(), key.as_str(), *range));
         }
     }
-    let mut passing: Vec<u32> = positions
-        .iter()
-        .copied()
-        .filter(|&i| {
-            among.is_none_or(|m| m.contains(index.iri(i)))
-                && tests.iter().all(|test| {
-                    let values = index.values_at(test.key(), i).unwrap_or_default();
-                    test.passes(&values)
-                })
-        })
-        .collect();
+    // A `bbox`'s window, tested on the features' boxes and geometries (#868).
+    let bbox = match filter.and_then(|f| f.window.as_deref()) {
+        Some(wkt) => match crate::facet_index::Window::of(wkt) {
+            Some(w) => Some(w),
+            None => return Ok(None),
+        },
+        None => None,
+    };
+    let mut passing: Vec<u32> = Vec::new();
+    for &i in positions {
+        let kept = among.is_none_or(|m| m.contains(index.iri(i)))
+            && tests.iter().all(|test| {
+                let values = index.values_at(test.key(), i).unwrap_or_default();
+                test.passes(&values)
+            });
+        if !kept {
+            continue;
+        }
+        match bbox.as_ref().map(|w| index.meets(i, w)) {
+            None | Some(Some(true)) => passing.push(i),
+            Some(Some(false)) => {}
+            Some(None) => return Ok(None),
+        }
+    }
     if passing.len() > MAX_FEATURES {
         // One per pixel of the tile by the centre of the feature's box, then per two pixels
         // and so on (#597): a spread of the layer, where the first ones were a region of it.
@@ -5231,6 +5822,68 @@ fn merge_below(collection: &Collection) -> u32 {
     collection.merge_below.unwrap_or(MERGE_BELOW)
 }
 
+/// The shape of a tile geometry as numbers, equal for two geometries exactly when they are
+/// (the same kinds of parts, with the same coordinates), to find the features drawn on the same
+/// pixels without writing each out as text (#871).
+fn shape_key(g: &geo::Geometry<f64>) -> Vec<u64> {
+    use geo::{Coord, Geometry, LineString, Polygon};
+    fn line(l: &LineString<f64>, key: &mut Vec<u64>) {
+        key.push(l.0.len() as u64);
+        for c in &l.0 {
+            coord(*c, key);
+        }
+    }
+    fn coord(c: Coord<f64>, key: &mut Vec<u64>) {
+        key.extend([c.x.to_bits(), c.y.to_bits()]);
+    }
+    fn polygon(p: &Polygon<f64>, key: &mut Vec<u64>) {
+        line(p.exterior(), key);
+        key.push(p.interiors().len() as u64);
+        for r in p.interiors() {
+            line(r, key);
+        }
+    }
+    let mut key = Vec::new();
+    match g {
+        Geometry::Point(p) => {
+            key.push(0);
+            coord(p.0, &mut key);
+        }
+        Geometry::MultiPoint(m) => {
+            key.extend([1, m.0.len() as u64]);
+            for p in &m.0 {
+                coord(p.0, &mut key);
+            }
+        }
+        Geometry::LineString(l) => {
+            key.push(2);
+            line(l, &mut key);
+        }
+        Geometry::MultiLineString(m) => {
+            key.extend([3, m.0.len() as u64]);
+            for l in &m.0 {
+                line(l, &mut key);
+            }
+        }
+        Geometry::Polygon(p) => {
+            key.push(4);
+            polygon(p, &mut key);
+        }
+        Geometry::MultiPolygon(m) => {
+            key.extend([5, m.0.len() as u64]);
+            for p in &m.0 {
+                polygon(p, &mut key);
+            }
+        }
+        // Not in a tile: their text, as before.
+        other => {
+            key.push(6);
+            key.extend(format!("{other:?}").bytes().map(u64::from));
+        }
+    }
+    key
+}
+
 /// The layer `id` of tile `z`/`x`/`y` with `order`'s features; below zoom `merge_below`, one
 /// feature smaller than a pixel per pixel (#597).
 fn encode_layer(
@@ -5272,7 +5925,7 @@ fn encode_layer(
     let mut features = Vec::with_capacity(order.len());
     // At low zooms, the index in `features` of the feature at each position, so a later one
     // there replaces it.
-    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut at: HashMap<Vec<u64>, usize> = HashMap::new();
     // Below MERGE_BELOW, the index in `features` of the small feature in each pixel.
     let mut in_pixel: HashMap<(i64, i64), usize> = HashMap::new();
     for f in &order {
@@ -5295,7 +5948,7 @@ fn encode_layer(
         let small = merge && rect.is_some_and(|r| r.width() < PIXEL && r.height() < PIXEL);
         let replaces = if low {
             // In whole tile units already: equal shapes are drawn on the same pixels.
-            let key = format!("{geometry:?}");
+            let key = shape_key(&geometry);
             match at.get(&key) {
                 Some(i) => Some(*i),
                 None => {
@@ -5910,6 +6563,7 @@ mod tests {
             of_graphs: 0,
             indexed: 0,
             unindexed: Vec::new(),
+            boxless: Vec::new(),
             updated: 0,
             carried: 0,
         };
@@ -5967,6 +6621,211 @@ mod tests {
         assert!(!kept(later, 4.4, 50.8));
     }
 
+    /// After a write, a tile is drawn from the facet index before the write, not kept, until
+    /// the index is brought up to date; then from that one, and kept for the data as it is
+    /// (#870).
+    #[test]
+    fn after_a_write_tiles_are_drawn_from_the_last_index_until_the_new_one_is_made() {
+        use super::{Arc, Duration, lock, warm};
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-last-index");
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:a a ex:Station ; geo:hasGeometry ex:ga . ex:ga geo:asWKT \"POINT(4.4 50.8)\"^^geo:wktLiteral .\n\
+                 ex:b a ex:Station ; geo:hasGeometry ex:gb . ex:gb geo:asWKT \"POINT(10.0 45.0)\"^^geo:wktLiteral .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let z = MERGE_BELOW;
+        let (x, y) = tile_of(z, 10.0, 45.0);
+        // The tile over b, and whether it came with a tag.
+        let tile = || -> (Vec<u8>, bool) {
+            let r = ureq::get(&format!("{base}/kg/tiles/Station/{z}/{x}/{y}.mvt"))
+                .call()
+                .unwrap();
+            assert_eq!(r.status(), 200);
+            let tagged = r.header("ETag").is_some();
+            let mut body = Vec::new();
+            std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
+            (body, tagged)
+        };
+        let kept = |v| {
+            lock(&entry.map.tiles.cache)
+                .tiles
+                .keys()
+                .any(|k| k.2 == v && k.3 == "Station" && (k.4, k.5, k.6) == (z, x, y))
+        };
+        let b = "http://example.com/b";
+        let shows = |body: &[u8]| body.windows(b.len()).any(|w| w == b.as_bytes());
+        let before = crate::ogc::data_version(&state, &entry).unwrap();
+        assert!(crate::facet_index::has(
+            &entry,
+            &View::default(),
+            before,
+            "Station"
+        ));
+        // As while the warm-up after a write makes the collections again: the kept ones answer.
+        crate::ogc::set_rebuilding(&entry, Reader::Map, true);
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", "Bearer t")
+            .set("Content-Type", "application/sparql-update")
+            .send_string("DELETE WHERE { <http://example.com/b> ?p ?o }")
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let now = crate::ogc::data_version(&state, &entry).unwrap();
+        assert_ne!(now, before);
+        // Drawn from the index before the write: b, which the write removed, is still there;
+        // neither kept nor tagged. The request starts the warm-up that brings the index up to
+        // date.
+        let (body, tagged) = tile();
+        assert!(shows(&body), "drawn from the last index");
+        assert!(!tagged);
+        assert!(!kept(now) && !kept(before));
+        let up_to_date = |v| {
+            for _ in 0..3000 {
+                if crate::facet_index::has(&entry, &View::default(), v, "Station") {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no index for {v:?}");
+        };
+        up_to_date(now);
+        // Then the removed feature is gone, and the tile is kept for the data as it is, also
+        // while the collections from before the write answer.
+        let (body, _) = tile();
+        assert!(!shows(&body), "drawn from the index of the data as it is");
+        assert!(kept(now));
+        crate::ogc::set_rebuilding(&entry, Reader::Map, false);
+        // Once the warm-up the first tile started has ended: one still running would leave
+        // the next tile none to start, and nothing would bring the index up to date.
+        drop(loop {
+            if let Some(slot) = super::warm_slot(&entry) {
+                break slot;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        });
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let (body, tagged) = tile();
+        assert!(!shows(&body) && tagged);
+        // Collections made again at once, before the index: the last index draws too.
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", "Bearer t")
+            .set("Content-Type", "application/sparql-update")
+            .send_string(
+                "PREFIX geo: <http://www.opengis.net/ont/geosparql#> \
+                 INSERT DATA { <http://example.com/b> a <http://example.com/Station> ; \
+                 geo:hasGeometry <http://example.com/gb> . <http://example.com/gb> geo:asWKT \
+                 \"POINT(10.0 45.0)\"^^geo:wktLiteral }",
+            )
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let later = crate::ogc::data_version(&state, &entry).unwrap();
+        let (_, made_for) = crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        assert_eq!(made_for, Some(later));
+        let (body, tagged) = tile();
+        assert!(!shows(&body) && !tagged, "drawn from the last index");
+        assert!(!kept(later));
+        up_to_date(later);
+        let (body, _) = tile();
+        assert!(
+            shows(&body),
+            "the added feature, once the index is up to date"
+        );
+        assert!(kept(later));
+    }
+
+    /// After a start, the warm-up makes the facet indexes of the collections drawn at the
+    /// lowest zooms before it counts facets, and the others after, lowest zoom first (#870).
+    #[test]
+    fn the_warm_up_indexes_what_the_lowest_zooms_draw_first() {
+        use super::{Arc, Duration, WARM_STEPS, lock, warm};
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-first-zooms");
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:a a ex:Apple ; geo:hasGeometry ex:ga . ex:ga geo:asWKT \"POINT(4.4 50.8)\"^^geo:wktLiteral .\n\
+                 ex:m a ex:Mango ; geo:hasGeometry ex:gm . ex:gm geo:asWKT \"POINT(4.5 50.8)\"^^geo:wktLiteral .\n\
+                 ex:z a ex:Zebra ; geo:hasGeometry ex:gz . ex:gz geo:asWKT \"POINT(10.0 45.0)\"^^geo:wktLiteral .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        // Apples from zoom 12 on, mangos from zoom 9, zebras at every zoom.
+        let shapes = |method: &str, path: &str| {
+            ureq::request(method, &format!("{base}/$/datasets/kg/shapes{path}"))
+                .set("Authorization", "Bearer t")
+        };
+        shapes("POST", "/customise").call().unwrap();
+        for (class, zoom) in [("Apple", 12), ("Mango", 9)] {
+            let file = shapes("GET", &format!("/files/{class}.ttl"))
+                .call()
+                .unwrap()
+                .into_string()
+                .unwrap();
+            let edited = file.replacen(
+                "tts:color",
+                &format!("tts:minZoom {zoom} ;\n    tts:color"),
+                1,
+            );
+            assert_ne!(edited, file);
+            shapes("PUT", &format!("/files/{class}.ttl"))
+                .send_string(&edited)
+                .unwrap();
+        }
+        // Once no other warm-up of it runs (the server's own after its start, say).
+        let _slot = loop {
+            if let Some(slot) = super::warm_slot(&entry) {
+                break slot;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        lock(&WARM_STEPS).remove(&entry.id);
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let steps = lock(&WARM_STEPS).remove(&entry.id).unwrap_or_default();
+        assert_eq!(steps, ["Zebra", "(counts)", "Mango", "Apple"]);
+    }
+
     #[test]
     fn one_warm_up_of_a_dataset_at_a_time() {
         let entry = |name: &str| {
@@ -6002,6 +6861,65 @@ mod tests {
             feature_number("http://data.europa.eu/949/tunnel/0fc55bc6a3"),
             154_522_281_420
         );
+    }
+
+    /// The facet filters of a tile request are kept for the next tiles of the same query
+    /// (#871), and made again for another query, other collections, or a filter that reads
+    /// the tile or the data.
+    #[test]
+    fn tiles_of_one_query_share_its_facet_filters() {
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:a a ex:Station ; geo:hasGeometry [ geo:asWKT \"POINT(4.4 50.8)\"^^geo:wktLiteral ] .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let get = |path: &str| {
+            let r = ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap();
+            assert_eq!(r.status(), 200, "{path}");
+        };
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let kept = || {
+            lock(&entry.map.tiles.filters)
+                .iter()
+                .map(|k| (k.query.clone(), Arc::as_ptr(&k.filters)))
+                .collect::<Vec<_>>()
+        };
+        get("all/3/4/2.mvt?collection=Station");
+        let first = kept();
+        assert_eq!(first.len(), 1);
+        // Another tile of the query, at the same zoom: the same filters.
+        get("all/3/4/3.mvt?collection=Station");
+        assert_eq!(kept(), first);
+        // Another query: its own.
+        get("all/3/4/2.mvt?collection=Station&datetime=2020-01-01/..");
+        assert_eq!(kept().len(), 2);
+        // A box reads the store's indexes: not kept.
+        get("all/3/4/2.mvt?collection=Station&bbox=4,50,5,51");
+        assert_eq!(kept().len(), 2);
+        // Dropped with the other tile caches.
+        entry.map.tiles.clear();
+        assert!(kept().is_empty());
     }
 
     /// Deleting a dataset frees its map caches with it (#584): they are its entry's, not a
@@ -6683,6 +7601,17 @@ mod tests {
         }
         let engine = Engine::new_tripletrail();
         engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        // Named graphs for `graph=` (#868): t2 in both, t1 only as an object, others in none.
+        engine
+            .load(
+                RdfFormat::TriG,
+                "@prefix ex: <http://example.com/> .\n\
+                 ex:g1 { ex:t0 ex:source \"a\" . ex:t2 ex:source \"a\" . ex:t4 ex:source \"a\" . \
+                 ex:t5 ex:source \"a\" . ex:x ex:near ex:t1 . }\n\
+                 ex:g2 { ex:t2 ex:source \"b\" . ex:t3 ex:source \"b\" . ex:t6 ex:source \"b\" . }\n"
+                    .as_bytes(),
+            )
+            .unwrap();
         let server = crate::Server::bind(
             "127.0.0.1:0",
             vec![("kg".to_owned(), engine)],
@@ -6739,7 +7668,17 @@ mod tests {
             "q=ne&Track.speed.missing=true",
             "q=old&color.Track=speed&prop.Track=gauge",
             "q=nothing",
+            // Graphs and boxes (#868): alone, together, with facets, a text and a colour.
+            "graph=http://example.com/g1",
+            "graph=http://example.com/g2&graph=http://example.com/g1&color.Track=speed",
+            "graph=http://example.com/g2&Track.gauge=http://example.com/standard&prop.Track=speed",
+            "graph=http://example.com/none",
+            "graph=http://example.com/g1&q=line",
+            "bbox=4.30,50.80,4.309,50.815",
+            "bbox=4.3005,50.80,4.3125,50.8051&graph=http://example.com/g1&color.Track=gauge",
+            "bbox=0,0,1,1",
         ];
+        let has_q = |q: &str| q.split('&').any(|kv| kv.starts_with("q="));
         let params_of = |q: &str| {
             crate::Params(
                 q.split('&')
@@ -6763,12 +7702,13 @@ mod tests {
                     Some(&window),
                     &params,
                     false,
+                    None,
                 )
                 .unwrap();
                 let filter = facet_filter(track, &params, false, None, &scope).unwrap();
                 assert!(filter.answered_by(&index), "{q}");
-                assert_eq!(filter.search.is_some(), q.starts_with("q="), "{q}");
-                let among = filter.search.as_deref().map(|p| {
+                assert_eq!(filter.search.is_some(), has_q(q), "{q}");
+                let among = filter.search.as_ref().map(|p| {
                     let budget = Budget::unlimited();
                     text_matches(&entry, p, None, &view, &budget, "Track", (z, x, y))
                         .unwrap()
@@ -6832,19 +7772,33 @@ mod tests {
         };
         let queries = || entry.stats.own_queries.load(Ordering::Relaxed);
         let before = queries();
-        for q in cases.iter().filter(|q| !q.starts_with("q=")) {
+        for q in cases.iter().filter(|q| !has_q(q)) {
             get(&format!("all/10/524/343.mvt?{q}"));
         }
         assert_eq!(queries(), before, "a filtered tile ran a query");
-        for q in cases.iter().filter(|q| q.starts_with("q=")) {
+        // A search once for its words, then shared by the next tiles (#935).
+        let mut searched = HashSet::new();
+        for q in cases.iter().filter(|q| has_q(q)) {
             let before = queries();
             get(&format!("all/10/524/343.mvt?{q}"));
-            assert_eq!(queries(), before + 1, "{q}: its search alone");
+            let words = q.split('&').find(|kv| kv.starts_with("q=")).unwrap();
+            let new = u64::from(searched.insert(words.to_lowercase()));
+            assert_eq!(queries(), before + new, "{q}: its search alone, once");
         }
         let before = queries();
         let text = "Track.note.text=old";
         let params = params_of(text);
-        let scope = scope_filter(&entry, &view, track, &collections, None, &params, false).unwrap();
+        let scope = scope_filter(
+            &entry,
+            &view,
+            track,
+            &collections,
+            None,
+            &params,
+            false,
+            None,
+        )
+        .unwrap();
         assert!(
             !facet_filter(track, &params, false, None, &scope)
                 .unwrap()
@@ -6852,6 +7806,86 @@ mod tests {
         );
         get(&format!("all/10/524/343.mvt?{text}"));
         assert!(queries() > before, "a text filter: the query");
+        // A write to a graph: the index brought up to date from this one has t0 in it too
+        // (#868), and its tiles are those of their queries.
+        drop(_slot);
+        let r = ureq::post(&format!("{base}/kg/update"))
+            .set("Authorization", "Bearer t")
+            .set("Content-Type", "application/sparql-update")
+            .send_string(
+                "INSERT DATA { GRAPH <http://example.com/g2> { \
+                 <http://example.com/t0> <http://example.com/source> \"c\" } }",
+            )
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let warmed = warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        assert!(warmed.updated > 0, "brought up to date");
+        let (collections, version) =
+            crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        let track = collections.iter().find(|c| c.id == "Track").unwrap();
+        let index = crate::facet_index::of(&entry, &view, version.unwrap(), "Track").unwrap();
+        let t0 = index.positions(["http://example.com/t0"])[0];
+        let mut graphs: Vec<String> = index
+            .values_at(crate::facet_index::GRAPHS, t0)
+            .unwrap()
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
+        graphs.sort();
+        assert_eq!(
+            graphs,
+            ["<http://example.com/g1>", "<http://example.com/g2>"],
+            "t0's graphs"
+        );
+        let params = params_of("graph=http://example.com/g2");
+        let (z, x, y) = (10, 524, 343);
+        let scope = scope_filter(
+            &entry,
+            &view,
+            track,
+            &collections,
+            None,
+            &params,
+            false,
+            None,
+        )
+        .unwrap();
+        let filter = facet_filter(track, &params, false, None, &scope).unwrap();
+        assert!(filter.answered_by(&index));
+        let positions = index.near(&tile_rect(z, x, y), MAX_FEATURES).unwrap();
+        let from_index = index_tile(
+            track,
+            &index,
+            &positions,
+            Some(&filter),
+            None,
+            z,
+            x,
+            y,
+            &Budget::unlimited(),
+        )
+        .unwrap()
+        .unwrap();
+        let holds = |f: &str| from_index.windows(f.len()).any(|w| w == f.as_bytes());
+        assert!(holds("example.com/t0"), "t0 drawn in g2");
+        let queried = group_tiles(
+            &entry,
+            &[track],
+            None,
+            &filter.sparql,
+            None,
+            &[],
+            z,
+            x,
+            y,
+            None,
+            &view,
+            &Budget::unlimited(),
+        )
+        .unwrap()
+        .remove(0)
+        .1;
+        assert_eq!(from_index, queried);
     }
 
     /// See [`the_feature_table_holds_what_a_tile_draws`]: t2's drawn geometry has `t2`'s
@@ -6934,5 +7968,593 @@ mod tests {
         assert_eq!(vertices("t4"), (1, 4.5));
         assert_eq!(vertices("t5"), (5, 4.1));
         assert!(index.bytes() > 0);
+    }
+
+    /// A map coloured by a facet, and `bins=`, are counted in the facet index once the
+    /// warm-up made it, with the same answer as the queries and none of their per-facet queries
+    /// (#880): over all of RINF's running tracks the colour's query ran out of memory.
+    #[test]
+    fn colour_and_bins_are_counted_in_the_facet_index() {
+        use std::sync::atomic::Ordering;
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-colour-from-index");
+        let mut ttl = String::from(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+        );
+        for i in 0..60u32 {
+            // Some tracks with two speeds (coloured by the highest), some with none.
+            let speeds = match i % 4 {
+                0 => String::new(),
+                1 => format!(" ex:speed {} ;", 20 + i * 3),
+                2 => format!(" ex:speed {}, {} ;", 10 + i, 100 + i * 2),
+                _ => format!(" ex:speed {} ;", 300 - i),
+            };
+            ttl.push_str(&format!(
+                "ex:t{i} a ex:Track ;{speeds} ex:kind \"k{}\" ; \
+                 geo:hasGeometry [ geo:asWKT \"POINT({} {})\"^^geo:wktLiteral ] .\n",
+                i % 5,
+                4.0 + f64::from(i) * 0.01,
+                50.0 + f64::from(i % 7) * 0.01
+            ));
+        }
+        // Two tracks without a geometry: the map draws them in no class.
+        ttl.push_str("ex:u1 a ex:Track ; ex:speed 55 ; ex:kind \"k1\" .\n");
+        ttl.push_str("ex:u2 a ex:Track ; ex:speed 250 ; ex:kind \"k9\" .\n");
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let shapes = "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map .\n\
+             <urn:my:track> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+               sh:property [ sh:path ex:speed ; tts:key \"speed\" ; tts:facet tts:Facet-Range ] ,\n\
+                 [ sh:path ex:speed ; tts:key \"band\" ; tts:facet tts:Facet-Range ;\n\
+                   tts:colorClasses ( [ tts:upTo 100 ; rdfs:label \"slow\" ] [ rdfs:label \"fast\" ] ) ] ,\n\
+                 [ sh:path ex:kind ; tts:key \"kind\" ; tts:facet tts:Facet-Values ] .\n";
+        let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(shapes)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let queries = || entry.stats.own_queries.load(Ordering::Relaxed);
+        let facets = |q: &str| -> serde_json::Value {
+            let r = ureq::get(&format!("{base}/kg/tiles/facets/track?{q}"))
+                .call()
+                .unwrap();
+            let mut answer: serde_json::Value =
+                serde_json::from_str(&r.into_string().unwrap()).unwrap();
+            // Not part of the counts.
+            answer.as_object_mut().unwrap().remove("query");
+            answer
+        };
+        let cases = [
+            "color=speed",
+            "color=band",
+            "color=kind",
+            "bins=4",
+            "color=speed&bins=3",
+            "color=band&kind=k2",
+            "bins=5&track.kind=k1&track.kind=k3",
+        ];
+        // Counted with queries, before the warm-up made the index.
+        let queried: Vec<serde_json::Value> = cases.iter().map(|q| facets(q)).collect();
+        let speed = queried[0]["facets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["key"] == "speed")
+            .unwrap()
+            .clone();
+        assert!(
+            speed["classes"].as_array().is_some_and(|c| c.len() > 2),
+            "{speed}"
+        );
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let _slot = warm_slot(&entry).expect("no warm-up runs");
+        let view = View::default();
+        let (_, version) = crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        assert!(crate::facet_index::of(&entry, &view, version.unwrap(), "track").is_some());
+        // The same answers from the index, with no query: the features and those without a
+        // geometry are the kept counts'. Without a filter; a filter's features are found with
+        // their query, as before.
+        let plain_before = queries();
+        facets("");
+        let kept = queries() - plain_before;
+        for (q, want) in cases.iter().zip(&queried) {
+            let before = queries();
+            let got = facets(q);
+            assert_eq!(&got, want, "{q}");
+            if !q.contains("kind=") {
+                assert!(
+                    queries() - before <= kept,
+                    "{q}: {} queries",
+                    queries() - before
+                );
+            }
+        }
+    }
+
+    /// A box's facets are counted from the facet index the warm-up made, with no query: the
+    /// features of the whole collection, and those without a geometry, are not counted (#887). Their two queries made every box's facets of RINF's running tracks
+    /// take 1.5 s after a start, until a write.
+    #[test]
+    fn a_box_s_facets_after_the_warm_up_take_no_query() {
+        use std::sync::atomic::Ordering;
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-box-facets-kept-counts");
+        let mut ttl = String::from(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+        );
+        for i in 0..40u32 {
+            ttl.push_str(&format!(
+                "ex:t{i} a ex:Track ; ex:kind \"k{}\" ; \
+                 geo:hasGeometry [ geo:asWKT \"POINT({} 50.5)\"^^geo:wktLiteral ] .\n",
+                i % 3,
+                4.0 + f64::from(i) * 0.05,
+            ));
+        }
+        // A track without a geometry, which no box keeps.
+        ttl.push_str("ex:u1 a ex:Track ; ex:kind \"k1\" .\n");
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let queries = || entry.stats.own_queries.load(Ordering::Relaxed);
+        let facets = |q: &str| -> serde_json::Value {
+            let r = ureq::get(&format!("{base}/kg/tiles/facets/Track?{q}"))
+                .call()
+                .unwrap();
+            serde_json::from_str(&r.into_string().unwrap()).unwrap()
+        };
+        let boxes = [
+            "bbox=4.0,50.0,4.5,51.0",
+            "bbox=5.0,50.0,6.0,51.0",
+            "bbox=0,0,1,1",
+        ];
+        // Counted with queries, before the warm-up made the index.
+        let queried: Vec<serde_json::Value> = boxes.iter().map(|q| facets(q)).collect();
+        assert_eq!(queried[0]["features"], 11, "{}", queried[0]);
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let _slot = warm_slot(&entry).expect("no warm-up runs");
+        let (_, version) = crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        assert!(
+            crate::facet_index::of(&entry, &View::default(), version.unwrap(), "Track").is_some()
+        );
+        for (q, want) in boxes.iter().zip(&queried) {
+            let before = queries();
+            let got = facets(q);
+            assert_eq!(&got, want, "{q}");
+            assert_eq!(queries() - before, 0, "{q}");
+        }
+    }
+
+    /// The warm-up names a collection whose facet index holds no boxes though its time did
+    /// not run out (#887): one with geometries in another CRS.
+    #[test]
+    fn the_warm_up_names_a_collection_without_boxes() {
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-boxless");
+        let engine = Engine::new_tripletrail();
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+                 ex:a a ex:Station ; geo:hasGeometry ex:ga . ex:ga geo:asWKT \"POINT(4.4 50.8)\"^^geo:wktLiteral .\n\
+                 ex:l a ex:Lamberted ; geo:hasGeometry ex:gl . ex:gl geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000 170000)\"^^geo:wktLiteral .\n\
+                 ex:l2 a ex:Lamberted .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        // Its queries' answers kept, to show which queries a request runs.
+        engine.set_result_cache(16 << 20);
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let warmed = warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        assert_eq!(warmed.boxless, ["Lamberted"]);
+        assert!(warmed.unindexed.is_empty());
+        // Its box filters are counted with queries, which name its features without a
+        // geometry rather than test each feature for one (#946): the kept counts the warm-up
+        // made are not taken there, so its queries are those it runs without them.
+        let _slot = warm_slot(&entry).expect("no warm-up runs");
+        let facets = || -> serde_json::Value {
+            let r = ureq::get(&format!(
+                "{base}/kg/tiles/facets/Lamberted?bbox=4.0,50.0,5.0,51.0"
+            ))
+            .call()
+            .unwrap();
+            serde_json::from_str(&r.into_string().unwrap()).unwrap()
+        };
+        let (_, version) = crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        let key = (
+            entry.id,
+            View::default().fingerprint(),
+            version.unwrap(),
+            "Lamberted".to_owned(),
+        );
+        assert!(
+            entry
+                .map
+                .tiles
+                .unfiltered
+                .lock()
+                .unwrap()
+                .contains_key(&key)
+        );
+        let with_kept = facets();
+        let kept = entry.map.tiles.unfiltered.lock().unwrap().remove(&key);
+        let misses = entry.engine.result_cache_stats().misses;
+        let without_kept = facets();
+        assert_eq!(with_kept, without_kept);
+        assert_eq!(entry.engine.result_cache_stats().misses, misses, "{kept:?}");
+    }
+
+    #[test]
+    fn shape_keys_are_equal_for_the_same_shape_only() {
+        use geo::{Geometry, LineString, MultiPoint, Point};
+        let line = |c: &[(f64, f64)]| Geometry::LineString(LineString::from(c.to_vec()));
+        let a = line(&[(1.0, 2.0), (3.0, 4.0)]);
+        assert_eq!(shape_key(&a), shape_key(&a.clone()));
+        assert_ne!(shape_key(&a), shape_key(&line(&[(1.0, 2.0), (3.0, 5.0)])));
+        assert_ne!(shape_key(&a), shape_key(&line(&[(3.0, 4.0), (1.0, 2.0)])));
+        // A point and a multipoint of it are drawn alike but were never the same key.
+        let p = Geometry::Point(Point::new(1.0, 2.0));
+        let m = Geometry::MultiPoint(MultiPoint(vec![Point::new(1.0, 2.0)]));
+        assert_ne!(shape_key(&p), shape_key(&m));
+        assert_ne!(shape_key(&p), shape_key(&line(&[(1.0, 2.0)])));
+    }
+
+    /// The facets under an `area` of a geometry (#879) are counted in the facet index once
+    /// the warm-up made it, from the features' boxes and geometries, with no query, and are
+    /// those its queries counted before: a polygon, a point and a distance, each relation, and
+    /// a feature whose geometries are a point and a line, through either way of its path.
+    #[test]
+    fn facets_under_an_area_are_counted_in_the_index() {
+        use std::sync::atomic::Ordering;
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("facets-area-index");
+        let wkt = |w: &str| format!("\"{w}\"^^geo:wktLiteral");
+        let ttl = format!(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             ex:sec1 ex:own [ geo:asWKT {sec1} ] .\n\
+             ex:t1 a ex:Track ; ex:kind \"a\" ; ex:own [ geo:asWKT {t1} ] .\n\
+             ex:t2 a ex:Track ; ex:kind \"b\" ; ex:partOf ex:sec1 .\n\
+             ex:t3 a ex:Track ; ex:kind \"a\" ; ex:own [ geo:asWKT {t3a} ], [ geo:asWKT {t3b} ] .\n\
+             ex:t4 a ex:Track ; ex:kind \"b\" ; ex:own [ geo:asWKT {t4} ] .\n\
+             ex:t5 a ex:Track ; ex:kind \"c\" ; ex:own [ geo:asWKT {t5} ] .\n\
+             ex:t6 a ex:Track ; ex:kind \"c\" .\n",
+            sec1 = wkt("LINESTRING(4.0 50.0, 4.2 50.2)"),
+            t1 = wkt("LINESTRING(4.05 50.0, 4.05 50.3)"),
+            t3a = wkt("POINT(4.6 50.6)"),
+            t3b = wkt("LINESTRING(4.15 50.05, 4.18 50.08)"),
+            t4 = wkt("POINT(4.3 50.1)"),
+            t5 = wkt("POLYGON((4.5 50.5, 4.7 50.5, 4.7 50.7, 4.5 50.7, 4.5 50.5))"),
+        );
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let shapes = "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map .\n\
+             <urn:my:track> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ;\n\
+               tts:geometry [ sh:path [ sh:alternativePath ( ( ex:own geo:asWKT ) ( ex:partOf ex:own geo:asWKT ) ) ] ] ;\n\
+               sh:property [ sh:path ex:kind ; tts:key \"kind\" ; tts:facet tts:Facet-Values ] .\n";
+        let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(shapes)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let facets = |query: &str| -> serde_json::Value {
+            let r = ureq::get(&format!("{base}/kg/tiles/facets/track?{query}"))
+                .call()
+                .unwrap();
+            let mut out: serde_json::Value =
+                serde_json::from_str(&r.into_string().unwrap()).unwrap();
+            out.as_object_mut().unwrap().remove("query");
+            out
+        };
+        let polygon =
+            "POLYGON((4.1%2050.0,%204.4%2050.0,%204.4%2050.2,%204.1%2050.2,%204.1%2050.0))";
+        let queries: Vec<String> = vec![
+            format!("area={polygon}"),
+            format!("area={polygon}&rel=within"),
+            format!("area={polygon}&rel=contains"),
+            format!("area={polygon}&rel=disjoint"),
+            format!("area={polygon}&rel=crosses"),
+            "area=POINT(4.6%2050.6)".to_owned(),
+            "area=POINT(4.6%2050.6)&rel=within".to_owned(),
+            "area=POINT(4.3%2050.1)&rel=dwithin&dist=10000".to_owned(),
+            "area=POINT(4.3%2050.1)&rel=dwithin&dist=20000".to_owned(),
+            "area=LINESTRING(4.0%2050.1,%204.3%2050.1)&rel=dwithin&dist=500".to_owned(),
+        ];
+        let counted = |query: &str| facets(query)["features"].as_u64().unwrap();
+        // The features without a geometry (t6) are read once for the data version, not again
+        // for each filter: a second filtered request runs fewer queries than the first.
+        let ran = || entry.stats.own_queries.load(Ordering::Relaxed);
+        let ran_by = |query: &str| {
+            let before = ran();
+            assert_eq!(counted(query), 2, "{query}");
+            ran() - before
+        };
+        let first = ran_by("kind=b");
+        assert!(
+            ran_by("kind=a") < first,
+            "the features without a geometry again"
+        );
+        // Spot checks of the queries' answers: the polygon meets sec1 (t2), t3's line and t4;
+        // t1 and t5 are apart from it (t6 has no geometry); t3's point and t5 meet the point.
+        assert_eq!(counted(&queries[0]), 3);
+        assert_eq!(counted(&queries[3]), 2);
+        assert_eq!(counted(&queries[5]), 2);
+        let by_queries: Vec<serde_json::Value> = queries.iter().map(|q| facets(q)).collect();
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        // No warm-up in the background while the queries are counted.
+        let _slot = warm_slot(&entry).expect("no warm-up runs");
+        for (query, before) in queries.iter().zip(&by_queries) {
+            let ran_before = ran();
+            assert_eq!(&facets(query), before, "{query}");
+            assert_eq!(ran(), ran_before, "{query}: a query ran");
+        }
+        // With a facet filter too: the area's features from the index, the filter on those.
+        let both = format!("area={polygon}&kind=a");
+        let ran_before = ran();
+        assert_eq!(facets(&both)["features"], 1, "t3");
+        assert!(ran() > ran_before, "the facet filter's query");
+    }
+
+    /// An area's exact test in the facet index ends at the request's deadline (#879), with
+    /// the `503` of a query's timeout: an exact distance to a long line can take tens of
+    /// milliseconds a feature, and a large area meets many.
+    #[test]
+    fn an_area_in_the_facet_index_ends_at_the_deadline() {
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("facets-area-deadline");
+        let mut ttl = String::from(
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+        );
+        for i in 0..200 {
+            let x = 4.0 + f64::from(i) * 0.001;
+            ttl.push_str(&format!(
+                "ex:t{i} a ex:Track ; geo:hasGeometry [ geo:asWKT \
+                 \"LINESTRING({x} 50.0, {x} 50.01)\"^^geo:wktLiteral ] .\n"
+            ));
+        }
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let shapes = "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map .\n\
+             <urn:my:track> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] .\n";
+        let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(shapes)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let (_, version) = crate::ogc::fresh_collections(&state, &entry, Reader::Map).unwrap();
+        let index =
+            crate::facet_index::of(&entry, &View::default(), version.unwrap(), "track").unwrap();
+        let test = crate::area::AreaTest {
+            wkt: "LINESTRING(4.0 50.005, 4.3 50.005)".to_owned(),
+            window: "POLYGON((3.9 49.9, 4.4 49.9, 4.4 50.1, 3.9 50.1, 3.9 49.9))".to_owned(),
+            function: "http://www.opengis.net/def/function/geosparql/distance".to_owned(),
+            dist: Some(1000.0),
+            disjoint: false,
+        };
+        let all = index
+            .related(&test, None)
+            .unwrap()
+            .expect("tested in the index");
+        assert_eq!(all.len(), 200);
+        let far = std::time::Instant::now() + Duration::from_secs(600);
+        assert_eq!(index.related(&test, Some(far)).unwrap(), Some(all));
+        let past = std::time::Instant::now();
+        let error = index.related(&test, Some(past)).unwrap_err();
+        assert_eq!((error.0, error.1.as_str()), (503, crate::TIMED_OUT));
+    }
+
+    /// A text filter's features are found once for the data version and shared by the
+    /// collections, the facets, the feature list and the tiles that ask (#935), with the same
+    /// answers as their queries before the warm-up: also under a facet filter, a box, and for
+    /// the features without a geometry.
+    #[test]
+    fn a_text_search_is_shared_by_the_facets_list_and_tiles() {
+        use std::sync::atomic::Ordering;
+        use tripletrail::Engine;
+        use tripletrail::oxigraph::io::RdfFormat;
+        let dir = tripletrail_testdir::tempdir("tiles-shared-search");
+        let ttl = "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             ex:t1 a ex:Track ; rdfs:label \"Old line\" ; ex:kind \"a\" ; geo:hasGeometry [ geo:asWKT \"POINT(4.0 50.0)\"^^geo:wktLiteral ] .\n\
+             ex:t2 a ex:Track ; rdfs:label \"New line\" ; ex:kind \"b\" ; geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .\n\
+             ex:t3 a ex:Track ; rdfs:label \"Line three\" ; ex:kind \"a\" ; geo:hasGeometry [ geo:asWKT \"LINESTRING(4.1 50.1, 4.2 50.2)\"^^geo:wktLiteral ] .\n\
+             ex:t4 a ex:Track ; rdfs:label \"Other\" ; ex:kind \"b\" ; geo:hasGeometry [ geo:asWKT \"POINT(4.05 50.05)\"^^geo:wktLiteral ] .\n\
+             ex:t5 a ex:Track ; rdfs:label \"Line five\" ; ex:kind \"c\" .\n\
+             ex:t6 a ex:Track ; ex:kind \"c\" .\n\
+             ex:s1 a ex:Site ; rdfs:label \"Line site\" ; geo:hasGeometry [ geo:asWKT \"POINT(4.06 50.06)\"^^geo:wktLiteral ] .\n\
+             ex:s2 a ex:Site ; rdfs:label \"Depot\" ; geo:hasGeometry [ geo:asWKT \"POINT(4.07 50.07)\"^^geo:wktLiteral ] .\n";
+        let engine = Engine::new_tripletrail();
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let server = crate::Server::bind(
+            "127.0.0.1:0",
+            vec![("kg".to_owned(), engine)],
+            crate::Options {
+                threads: 2,
+                admin_token: Some("t".to_owned()),
+                location: Some(dir.join("data")),
+                ..crate::Options::default()
+            },
+        )
+        .unwrap();
+        let base = format!("http://{}", server.address());
+        let state = Arc::clone(&server.state);
+        server.spawn();
+        let shapes = "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map .\n\
+             <urn:my:track> a sh:NodeShape ; sh:targetClass ex:Track ; tts:key \"track\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+               sh:property [ sh:path ex:kind ; tts:key \"kind\" ; tts:facet tts:Facet-Values ] .\n\
+             <urn:my:site> a sh:NodeShape ; sh:targetClass ex:Site ; tts:key \"site\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] .\n";
+        let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/mine.ttl"))
+            .set("Authorization", "Bearer t")
+            .send_string(shapes)
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let entry = Arc::clone(&state.registry.read().unwrap().datasets["kg"]);
+        let get = |path: &str| -> Vec<u8> {
+            let r = ureq::get(&format!("{base}/kg/tiles/{path}"))
+                .call()
+                .unwrap();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut r.into_reader(), &mut bytes).unwrap();
+            bytes
+        };
+        let json = |path: &str| -> serde_json::Value {
+            let mut out: serde_json::Value = serde_json::from_slice(&get(path)).unwrap();
+            for c in out["collections"].as_array_mut().into_iter().flatten() {
+                c.as_object_mut().unwrap().remove("query");
+            }
+            out
+        };
+        let both = "collection=track&collection=site";
+        let cases = [
+            "q=line",
+            "q=line&track.kind=a",
+            "q=line&track.kind=c",
+            "q=old",
+            "q=nothing",
+            "q=line&bbox=3.9,49.9,4.15,50.15",
+            "q=line&track.kind=b&bbox=3.9,49.9,4.6,50.6",
+        ];
+        let answers = |q: &str| {
+            (
+                json(&format!("facets?{both}&{q}")),
+                json(&format!("features?{both}&{q}")),
+                get(&format!("all/5/16/10.mvt?{both}&{q}")),
+            )
+        };
+        let by_queries: Vec<_> = cases.iter().map(|q| answers(q)).collect();
+        assert_eq!(by_queries[0].0["features"], 4, "{}", by_queries[0].0);
+        assert_eq!(by_queries[0].1["total"], 5, "{}", by_queries[0].1);
+        warm(&state, &entry, Duration::from_secs(60)).unwrap();
+        let _slot = warm_slot(&entry).expect("no warm-up runs");
+        for (q, before) in cases.iter().zip(&by_queries) {
+            let after = answers(q);
+            assert_eq!(after.0, before.0, "facets {q}");
+            assert_eq!(after.1, before.1, "features {q}");
+            assert_eq!(after.2, before.2, "tile {q}");
+        }
+        // Each search was found once, for both collections and all three: kept.
+        assert_eq!(entry.map.matches.len(), 3);
+        // Again, with other filters: no search, the facets counted in the index.
+        let ran = || entry.stats.own_queries.load(Ordering::Relaxed);
+        let ran_by = |path: &str| {
+            let before = ran();
+            get(path);
+            ran() - before
+        };
+        let plain = ran_by(&format!("facets?{both}&track.kind=b"));
+        let searched = ran_by(&format!("facets?{both}&q=line&track.kind=b"));
+        assert!(
+            searched <= plain,
+            "{searched} queries with q, {plain} without"
+        );
+        // Only t5, the one feature without a geometry the search found, is tested.
+        assert_eq!(ran_by(&format!("features?{both}&q=line&track.kind=b")), 1);
+        assert_eq!(
+            ran_by(&format!("all/4/8/5.mvt?{both}&q=line&track.kind=b")),
+            0
+        );
+        assert_eq!(entry.map.matches.len(), 3);
     }
 }
