@@ -56,6 +56,9 @@ window.TripleTrailMap = (function () {
   let when = ""; // the time shown (`datetime`, map-share.js), or "" for every time
   let preview = null; // the id of proposed shapes it is drawn with (/{ds}/tiles/preview/{id}), or null
   let labelStrip = null; // what the shapes take out of labels (tts:labelStrip), or null
+  /** Tile URL template `tiles` with filter query `q`: after its own query (its `?v=`, #869), if
+   *  it has one. */
+  const withQuery = (tiles, q) => (q ? tiles + (tiles.includes("?") ? "&" : "?") + q : tiles);
   /** A path under the dataset's tiles, or under the preview's. */
   const tilesPath = (rest) => (preview ? "tiles/preview/" + preview + "/" : "tiles/") + rest;
   const page = () => document.getElementById("page-map");
@@ -182,7 +185,7 @@ window.TripleTrailMap = (function () {
     useBasemap(style, basemapNow);
     const tiles = style.sources.tripletrail.tiles[0];
     const q = filterQuery(state.chosen, state.colors, state.area);
-    if (q) style.sources.tripletrail.tiles = [tiles + "?" + q];
+    if (q) style.sources.tripletrail.tiles = [withQuery(tiles, q)];
     for (const l of style.layers) {
       if (l.source === "tripletrail" && state.hidden.has(l["source-layer"])) l.layout = { ...(l.layout || {}), visibility: "none" };
     }
@@ -234,7 +237,7 @@ window.TripleTrailMap = (function () {
         }
       }
       const q = filterQuery(state.chosen, state.colors, state.area);
-      map.getSource("tripletrail").setTiles([tiles + (q ? "?" + q : "")]);
+      map.getSource("tripletrail").setTiles([withQuery(tiles, q)]);
       writeState(state);
       legend(layers, collections, name, tiles, state);
     };
@@ -681,7 +684,7 @@ window.TripleTrailMap = (function () {
     const refilter = () => {
       const q = filterQuery(chosen, colors, state.area);
       const source = map && map.getSource("tripletrail");
-      if (source) source.setTiles([tiles + (q ? "?" + q : "")]);
+      if (source) source.setTiles([withQuery(tiles, q)]);
       writeState(state);
       recount();
     };
