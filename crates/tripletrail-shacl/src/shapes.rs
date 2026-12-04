@@ -141,6 +141,14 @@ pub(crate) enum Component {
     },
     /// A SHACL-SPARQL constraint (an index in [`Shapes::checks`]).
     Sparql(u32),
+    /// `sh:memberShape` (SHACL 1.2): each value is a well-formed list whose members conform.
+    MemberShape(ShapeId),
+    /// `sh:minListLength` (SHACL 1.2): each value is a well-formed list with at least n members.
+    MinListLength(usize),
+    /// `sh:maxListLength` (SHACL 1.2): each value is a well-formed list with at most n members.
+    MaxListLength(usize),
+    /// `sh:uniqueMembers true` (SHACL 1.2): each value is a well-formed list without repeats.
+    UniqueMembers,
 }
 
 impl Component {
@@ -157,7 +165,10 @@ impl Component {
             | Self::MinLength(_)
             | Self::MaxLength(_)
             | Self::LanguageIn(_)
-            | Self::UniqueLang => 1,
+            | Self::UniqueLang
+            | Self::MinListLength(_)
+            | Self::MaxListLength(_)
+            | Self::UniqueMembers => 1,
             Self::Pattern(_) => 2,
             Self::Class(_)
             | Self::Equals(_)
@@ -619,6 +630,18 @@ impl Compiler<'_> {
                 disjoint: self.flag(node, sh::QUALIFIED_VALUE_SHAPES_DISJOINT),
                 siblings: Vec::new(),
             });
+        }
+        for s in self.objects(node, sh::MEMBER_SHAPE) {
+            cs.push(Component::MemberShape(self.shape(&s, depth + 1)?));
+        }
+        if let Some(n) = self.integer(node, sh::MIN_LIST_LENGTH)? {
+            cs.push(Component::MinListLength(n));
+        }
+        if let Some(n) = self.integer(node, sh::MAX_LIST_LENGTH)? {
+            cs.push(Component::MaxListLength(n));
+        }
+        if self.flag(node, sh::UNIQUE_MEMBERS) {
+            cs.push(Component::UniqueMembers);
         }
         for c in self.objects(node, sh::SPARQL) {
             if self.flag(&c, sh::DEACTIVATED) {

@@ -180,6 +180,12 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Added
 
+- SHACL 1.2 list constraints (#725): `sh:memberShape`, `sh:minListLength`, `sh:maxListLength`
+  and `sh:uniqueMembers` check values that are RDF lists, and only a well-formed list passes
+  them. Shapes graphs can now be checked against the SHACL 1.2 draft's SHACL-for-SHACL shapes,
+  and ten more W3C SHACL 1.2 tests pass (124 of 173). See
+  [SHACL validation](docs/validation-and-reasoning.md#shacl-validation) and the guide's
+  [Check lists](docs/guide/06-validation-and-reasoning.md#check-lists).
 - TripleTrail Enterprise comes as standalone binaries too, for Linux (x86_64, aarch64), macOS (aarch64, x86_64) and Windows (x86_64), next to its image (enterprise#151). Each enterprise release is published in the public repository [tripletrail-enterprise-releases](https://github.com/Matdata-eu/tripletrail-enterprise-releases/releases), with `SHA256SUMS` and a cosign signature for every file. Without a licence a binary runs as the open edition, as the image does. See [updates](docs/enterprise.md#updates).
 
 - MCP discovery (#495): `dataset_summary` (title, description and licence from the catalog, triple count, vocabularies, classes and properties with their counts, under the caller's graphs and rows) and `example_queries` (the dataset's `--examples`) tools, and `initialize` instructions that tell an agent where to start on a dataset it doesn't know. The six existing tools are unchanged.
