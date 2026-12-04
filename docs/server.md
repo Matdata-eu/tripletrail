@@ -4388,8 +4388,11 @@ same error at once. Other failures (a memory limit) are tried again on the next 
     with all of the other layer's, and `disjoint` takes the matching features away all at
     once. The matching features are kept (32 joins, 64 MB) for the store's version and the
     caller's view, so the map's tiles and facets that ask again read them. Past 500,000
-    geometries on a side, 200,000 matching features, or features that are blank nodes, the
-    join runs as one SPARQL spatial join instead. The
+    geometries on a side, 256 MB of their terms on a side (or half of the request's query
+    memory, when less), 200,000 matching features, or features that are blank nodes, the join
+    runs as one SPARQL spatial join instead. The join ends at the request's timeout with `503`,
+    as a query does. Boxes are not split at the antimeridian: a feature across it gets a box
+    almost as wide as the world, which costs exact tests but changes no answer. The
     OGC API's items take that collection's `{id}.{key}` filters too; an unknown collection is
     `400`.
   - `rel` is one of `intersects` (the default), `within`, `contains`, `touches`, `crosses`,

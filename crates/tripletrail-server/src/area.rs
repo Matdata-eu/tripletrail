@@ -107,7 +107,9 @@ pub(crate) const LAYER: &str = "layer:";
 /// `layers`: the collections an `area=layer:{id}` may name, and `window` (CRS84 WKT) the
 /// area a tile draws, which bounds the join with such a layer. `many`: the rest of the query
 /// keeps many features (counts over a whole class), rather than a few (a tile's, a page's);
-/// it decides how `disjoint` is tested.
+/// it decides how `disjoint` is tested. `timeout`: the request's, for the work done here
+/// (an `area=layer:{id}` join).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn area_filter(
     entry: &Entry,
     view: &View,
@@ -116,6 +118,7 @@ pub(crate) fn area_filter(
     window: Option<&str>,
     params: &Params,
     many: bool,
+    timeout: Option<Duration>,
 ) -> Result<Option<AreaFilter>, HttpError> {
     let Some(area) = params.get("area").filter(|a| !a.trim().is_empty()) else {
         if params.get("rel").is_some() || params.get("dist").is_some() {
@@ -143,7 +146,7 @@ pub(crate) fn area_filter(
             layers,
             window,
         };
-        return layer_filter(entry, view, &on, id.trim(), rel, dist, params).map(Some);
+        return layer_filter(entry, view, &on, id.trim(), rel, dist, params, timeout).map(Some);
     }
     let geometry = area_geometry(entry, view, area.trim())?;
     let Term::Literal(literal) = wkt_literal(&geometry, &Crs::Crs84) else {
@@ -206,6 +209,7 @@ struct LayerArea<'a> {
 /// geometries meet in a spatial join, which the spatial index answers. The matching features
 /// are worked out once for the query, never per feature (`disjoint` takes them away with
 /// MINUS); in a tile, only those in its window, against all of the other layer's.
+#[allow(clippy::too_many_arguments)]
 fn layer_filter(
     entry: &Entry,
     view: &View,
@@ -214,6 +218,7 @@ fn layer_filter(
     rel: Rel,
     dist: f64,
     params: &Params,
+    timeout: Option<Duration>,
 ) -> Result<AreaFilter, HttpError> {
     let collection = on.collection;
     let other = on
@@ -266,7 +271,7 @@ fn layer_filter(
         rel,
         dist,
     };
-    if let Some(matched) = join.matching(entry, view)? {
+    if let Some(matched) = join.matching(entry, view, timeout)? {
         let sparql = match rel {
             Rel::Disjoint => format!(" MINUS {{ {matched} }}"),
             _ => format!(" {matched}"),
@@ -291,6 +296,13 @@ fn layer_filter(
 const MAX_JOINED: usize = 500_000;
 /// Most matching features a [`Join`] lists in its `VALUES`; past it the join runs in SPARQL.
 const MAX_MATCHED: usize = 200_000;
+/// Most bytes of terms a side of a [`Join`] holds, at most half of the request's query memory;
+/// past it the join runs in SPARQL.
+const MAX_SIDE_BYTES: usize = 256 << 20;
+/// What a geometry read takes besides its terms' text: the terms and its box.
+const PLACED_BYTES: usize = std::mem::size_of::<Placed>();
+/// How many exact tests a [`Join`] makes between looks at its deadline.
+const TESTS_PER_CHECK: u32 = 1024;
 /// How many joins [`Join::matching`] keeps, the last used first.
 const KEPT_JOINS: usize = 32;
 /// The bytes of `VALUES` the kept joins may hold together.
@@ -324,6 +336,7 @@ impl Join {
         &self,
         entry: &Entry,
         view: &View,
+        timeout: Option<Duration>,
     ) -> Result<Option<std::sync::Arc<String>>, HttpError> {
         use std::hash::{Hash, Hasher};
         let generation = match entry.engine.store() {
@@ -346,7 +359,7 @@ impl Join {
         {
             return Ok(Some(found));
         }
-        let Some(matched) = self.compute(entry, view)? else {
+        let Some(matched) = self.compute(entry, view, timeout)? else {
             return Ok(None);
         };
         let matched = std::sync::Arc::new(matched);
@@ -359,17 +372,42 @@ impl Join {
         Ok(Some(matched))
     }
 
-    fn compute(&self, entry: &Entry, view: &View) -> Result<Option<String>, HttpError> {
+    /// Within `timeout`, else `503` as the SPARQL join would.
+    fn compute(
+        &self,
+        entry: &Entry,
+        view: &View,
+        timeout: Option<Duration>,
+    ) -> Result<Option<String>, HttpError> {
+        let deadline = timeout.map(|t| std::time::Instant::now() + t);
+        let left = || -> Result<Option<Duration>, HttpError> {
+            match deadline.map(|d| d.checked_duration_since(std::time::Instant::now())) {
+                None => Ok(None),
+                Some(Some(left)) if !left.is_zero() => Ok(Some(left)),
+                Some(_) => Err(HttpError(503, crate::TIMED_OUT.to_owned())),
+            }
+        };
+        // The two sides are read at once, each with half of the request's query memory, and
+        // each holds at most that much (or [`MAX_SIDE_BYTES`]) of terms.
+        let view = view.share(2);
+        let side_bytes = view
+            .query_memory
+            .filter(|&b| b > 0)
+            .map_or(MAX_SIDE_BYTES, |b| {
+                usize::try_from(b).unwrap_or(usize::MAX).min(MAX_SIDE_BYTES)
+            });
+        let view = &view;
         // A feature takes the geometries of the first way that gives it any, as
         // `Ways::pattern` reads them.
         let read = |queries: &[String], widen: f64| -> Result<Option<Vec<Placed>>, HttpError> {
             let mut placed = Vec::new();
+            let mut bytes = 0;
             let mut earlier: std::collections::HashSet<Term> = std::collections::HashSet::new();
             for query in queries {
                 let rows = run(
                     entry,
                     &format!("{query} LIMIT {}", MAX_JOINED + 1),
-                    None,
+                    left()?,
                     view,
                 )?;
                 let mut this_way = Vec::new();
@@ -390,8 +428,9 @@ impl Join {
                     else {
                         continue;
                     };
+                    bytes += term_bytes(&f) + term_bytes(&w) + PLACED_BYTES;
                     placed.push((f, w, widened(r, widen)));
-                    if placed.len() > MAX_JOINED {
+                    if placed.len() > MAX_JOINED || bytes > side_bytes {
                         return Ok(None);
                     }
                 }
@@ -441,6 +480,9 @@ impl Join {
         let mut matched: Vec<&Term> = Vec::new();
         let mut done: std::collections::HashSet<&Term> = std::collections::HashSet::new();
         let mut candidates = Vec::new();
+        // Exact tests since the deadline was last looked at.
+        let mut tested = 0u32;
+        let mut timed_out = None;
         for (f, w, r) in &mine {
             if done.contains(f) {
                 continue;
@@ -448,8 +490,22 @@ impl Join {
             grid.candidates(r, &mut candidates);
             if candidates.iter().any(|&i| {
                 let (b, bw, br) = &theirs[i];
-                b != f && boxes_meet(r, br) && holds(w, bw)
+                if b == f || !boxes_meet(r, br) {
+                    return false;
+                }
+                tested += 1;
+                if tested >= TESTS_PER_CHECK {
+                    tested = 0;
+                    if let Err(e) = left() {
+                        timed_out = Some(e);
+                        return true;
+                    }
+                }
+                holds(w, bw)
             }) {
+                if let Some(e) = timed_out {
+                    return Err(e);
+                }
                 done.insert(f);
                 matched.push(f);
                 if matched.len() > MAX_MATCHED {
@@ -464,6 +520,15 @@ impl Join {
         }
         values.push_str(" }");
         Ok(Some(values))
+    }
+}
+
+/// The bytes of a term's text.
+fn term_bytes(term: &Term) -> usize {
+    match term {
+        Term::NamedNode(n) => n.as_str().len(),
+        Term::Literal(l) => l.value().len() + l.datatype().as_str().len(),
+        other => other.to_string().len(),
     }
 }
 

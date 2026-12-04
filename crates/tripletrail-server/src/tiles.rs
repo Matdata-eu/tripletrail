@@ -1344,7 +1344,16 @@ pub(crate) fn route(
     // An area of another layer is joined only within the tile.
     let window = tile_window(z, x, y);
     for c in &shown {
-        let scope = scope_filter(entry, view, c, &collections, Some(&window), params, false)?;
+        let scope = scope_filter(
+            entry,
+            view,
+            c,
+            &collections,
+            Some(&window),
+            params,
+            false,
+            timeout,
+        )?;
         let filter = facet_filter(c, params, true, None, &scope)?;
         if !filter.sparql.is_empty() || filter.color.is_some() || !filter.props.is_empty() {
             filters.insert(&c.id, filter);
@@ -2544,6 +2553,7 @@ const SCOPE_GRAPHS: usize = 100;
 ///
 /// `window`: the tile's area (CRS84 WKT), which bounds the join of an `area=layer:{id}`.
 /// `many`: for counts over the whole collection rather than a tile's features.
+#[allow(clippy::too_many_arguments)]
 fn scope_filter(
     entry: &Entry,
     view: &View,
@@ -2552,6 +2562,7 @@ fn scope_filter(
     window: Option<&str>,
     params: &Params,
     many: bool,
+    timeout: Option<Duration>,
 ) -> Result<Scope, HttpError> {
     let mut out = Scope::default();
     let mut out_located = false;
@@ -2583,9 +2594,9 @@ fn scope_filter(
         out_located = true;
         other = true;
     }
-    if let Some(area) =
-        crate::area::area_filter(entry, view, collection, layers, window, params, many)?
-    {
+    if let Some(area) = crate::area::area_filter(
+        entry, view, collection, layers, window, params, many, timeout,
+    )? {
         sparql.push_str(&area.sparql);
         sign(area.signature);
         out_located = true;
@@ -3046,7 +3057,7 @@ fn measure_facets(
     stale_for: Option<crate::ogc::DataVersion>,
 ) -> Result<(), HttpError> {
     let members = collection.members("?f");
-    let scope = scope_filter(entry, view, collection, layers, None, params, true)?;
+    let scope = scope_filter(entry, view, collection, layers, None, params, true, timeout)?;
     let all = facet_filter(collection, params, true, None, &scope)?;
     // Unfiltered (or under a graph alone), as the counts themselves are kept: kept for the
     // data version. Measuring RINF's 289,389 running tracks takes about 0.2 s.
@@ -3385,7 +3396,7 @@ fn counted_facets(
         " FILTER EXISTS {{ {} }}",
         collection.geometry.pattern("?f", "?w")
     );
-    let scope = scope_filter(entry, view, collection, layers, None, params, true)?;
+    let scope = scope_filter(entry, view, collection, layers, None, params, true, timeout)?;
     let all = facet_filter(collection, params, true, None, &scope)?;
     // Even classes with counts for the range facets without `tts:colorClasses` (#590).
     let bins = match params.get("bins") {
@@ -6825,6 +6836,7 @@ mod tests {
                     Some(&window),
                     &params,
                     false,
+                    None,
                 )
                 .unwrap();
                 let filter = facet_filter(track, &params, false, None, &scope).unwrap();
@@ -6906,7 +6918,17 @@ mod tests {
         let before = queries();
         let text = "Track.note.text=old";
         let params = params_of(text);
-        let scope = scope_filter(&entry, &view, track, &collections, None, &params, false).unwrap();
+        let scope = scope_filter(
+            &entry,
+            &view,
+            track,
+            &collections,
+            None,
+            &params,
+            false,
+            None,
+        )
+        .unwrap();
         assert!(
             !facet_filter(track, &params, false, None, &scope)
                 .unwrap()
@@ -6947,7 +6969,17 @@ mod tests {
         );
         let params = params_of("graph=http://example.com/g2");
         let (z, x, y) = (10, 524, 343);
-        let scope = scope_filter(&entry, &view, track, &collections, None, &params, false).unwrap();
+        let scope = scope_filter(
+            &entry,
+            &view,
+            track,
+            &collections,
+            None,
+            &params,
+            false,
+            None,
+        )
+        .unwrap();
         let filter = facet_filter(track, &params, false, None, &scope).unwrap();
         assert!(filter.answered_by(&index));
         let positions = index.near(&tile_rect(z, x, y), MAX_FEATURES).unwrap();

@@ -3775,6 +3775,52 @@ fn select_by_location_joins_large_layers_by_their_boxes() {
     assert_eq!(out["features"].as_u64().unwrap(), near);
 }
 
+/// A join of layers whose boxes all meet, while their features do not, ends at the request's
+/// timeout with `503`, as the SPARQL join did: long parallel features, such as tracks beside
+/// tracks, test every pair.
+#[test]
+fn select_by_location_join_ends_at_the_timeout() {
+    let dir = tripletrail_testdir::tempdir("ogc-layer-join-timeout");
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n",
+    );
+    // Diagonal lines half a degree long, side by side: each box meets every other box.
+    for i in 0..4000 {
+        let x = 4.0 + 0.00001 * f64::from(i);
+        for (class, dx) in [("Site", 0.0), ("Mast", 0.000005)] {
+            let x = x + dx;
+            ttl.push_str(&format!(
+                "ex:{class}{i} a ex:{class} ; geo:hasGeometry [ geo:asWKT \"LINESTRING({x} 50, {} 50.5)\"^^geo:wktLiteral ] .\n",
+                x + 0.5
+            ));
+        }
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            location: Some(dir.join("data")),
+            timeout: Some(Duration::from_secs(2)),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let started = std::time::Instant::now();
+    let (code, _, out) = get(&format!(
+        "{base}/kg/tiles/facets/Site?area=layer:Mast&rel=intersects"
+    ));
+    let took = started.elapsed();
+    assert_eq!(code, 503, "{out}");
+    // 16 million exact tests take minutes; the deadline is looked at every thousand.
+    assert!(took < Duration::from_secs(30), "{took:?}");
+}
+
 /// A tile with `area=layer:{id}` gives each feature the same answer as the items, in every
 /// tile it crosses: a road a degree long crosses a link drawn between two points
 /// (`tts:lineBetween`) in one place only, far outside most of the tiles that draw the road.
