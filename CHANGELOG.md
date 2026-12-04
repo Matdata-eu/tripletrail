@@ -326,6 +326,13 @@ versions may change the store format and the API; the release notes say how to u
   one. A caller who sees some graphs or rows has their own. A search that finds more than the
   budget is made by each request, as before. Under the memory quota the kept searches go first
   after the kept tiles. See [vector tiles](docs/server.md#vector-tiles).
+- A map text search (`q=`) of several words finds its words one at a time, rarest first (#939,
+  part of #932). It joined one search per word, holding every feature of its commonest word:
+  `q=272000-1` on a store of eight infrastructure managers' RINF data held the 125,000 features
+  with a `1` and ran past the map's time limit. The words are now counted in the text index,
+  the rarest is searched, and each next word is tested only among the features found so far,
+  by name (or, past 50,000 of them, read whole and kept where they meet). The features found
+  are the same. See [vector tiles](docs/server.md#vector-tiles).
 
 ## 0.3.4 - 2026-12-03
 

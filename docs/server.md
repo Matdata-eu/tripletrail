@@ -4423,6 +4423,12 @@ same error at once. Other failures (a memory limit) are tried again on the next 
   tile with `q`, alone or beside facet filters the index answers, runs one query, the search,
   and tests the features it finds in the facet index (#771), and the collection is not read
   whole. A zoomed-out tile with `q` read every feature of the collection with its query before.
+  A `q` of several words is searched one word at a time (#939): the words are counted in the
+  text index, the rarest is searched (in the features' own texts and at the end of the text
+  facets' paths), and each next word is tested only among the features found so far, named
+  2,000 at a time (past 50,000 features, the word is read whole and the features found in
+  both kept). The features found are the same as with one query of every word, which held
+  every feature of the commonest word.
   The search is made once for the caller's view and the data version and shared (#935): by
   the tiles, by `/tiles/facets`, whose collections count the features it found in their facet
   indexes (those without a geometry it found are tested with one query that does not search

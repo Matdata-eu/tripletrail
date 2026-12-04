@@ -340,8 +340,8 @@ fn kept(
     // and facets (#935), tested with the other filters in the index of this version: those
     // with a geometry (or in the box), and those without one, named, tested with a query
     // that does not search again.
-    let searched = match (&index, all.search.as_deref(), &scope.search, version) {
-        (Some(index), Some(pattern), Some((_, part)), Some(v))
+    let searched = match (&index, all.search.as_ref(), &scope.search, version) {
+        (Some(index), Some(search), Some((_, part)), Some(v))
             if !stale && all.answered_by(index) =>
         {
             let undrawn = match &scope.window {
@@ -356,7 +356,7 @@ fn kept(
             };
             match (undrawn, base) {
                 (Some(undrawn), Some(base)) => {
-                    super::matches::shared(entry, view, v, pattern, timeout)?
+                    super::matches::shared(entry, view, v, search, timeout)?
                         .map(|found| (found, undrawn, base, part))
                 }
                 _ => None,
