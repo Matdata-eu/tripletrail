@@ -819,7 +819,9 @@ fn a_style_draws_each_collection_over_the_tiles() {
     assert_eq!((status, kind.as_str()), (200, "application/json"));
     assert_eq!(style["version"], 8);
     // The tile URL names the data it shows (#869).
-    let token = style["metadata"]["tripletrail:tileVersion"].as_str().unwrap();
+    let token = style["metadata"]["tripletrail:tileVersion"]
+        .as_str()
+        .unwrap();
     assert_eq!(
         style["sources"]["tripletrail"]["tiles"][0],
         format!("{base}/kg/tiles/all/{{z}}/{{x}}/{{y}}.mvt?v={token}")
