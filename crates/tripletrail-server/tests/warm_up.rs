@@ -155,7 +155,7 @@ fn the_warm_up_counts_each_named_graph_too() {
     server.spawn();
     let done = handle.warm_map("kg").unwrap();
     assert!(
-        done.starts_with("map ready: 1 collections and their facets in "),
+        done.starts_with("map ready: 1 collection and its facets in "),
         "{done}"
     );
     assert!(
@@ -255,7 +255,10 @@ fn the_map_is_made_again_once_a_load_is_over() {
     // The load is seen first, and warmed at the call after, once the dataset kept still.
     assert!(handle.rewarm_map("kg", &mut watch).is_none());
     let done = handle.rewarm_map("kg", &mut watch).unwrap().unwrap();
-    assert!(done.starts_with("map ready: 1 collections"), "{done}");
+    assert!(
+        done.starts_with("map ready: 1 collection and its facets"),
+        "{done}"
+    );
     assert!(handle.rewarm_map("kg", &mut watch).is_none());
     let facets: serde_json::Value = serde_json::from_str(
         &ureq::get(&format!("{base}/kg/tiles/facets/Station"))
@@ -820,7 +823,7 @@ fn after_a_write_the_facet_index_is_brought_up_to_date_as_a_new_one_would_be_mad
     let check = |data: &str, what: &str| {
         let done = handle.warm_map("kg").unwrap();
         assert!(
-            done.contains("facet values of 1 collections brought up to date"),
+            done.contains("facet values of 1 collection brought up to date"),
             "{what}: {done}"
         );
         let (cold, _) = served(data, false);
