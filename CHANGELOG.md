@@ -9,6 +9,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- An online compaction (`POST /$/compact/{ds}`, and the automatic one) sorts its quads within
+  a quarter of the dataset's `maxMemory`, of `--memory-limit`, or of the machine's memory
+  without either, and on disk past it (#888). It sorted every quad in memory when no
+  `--memory-limit` was set, the default: 2.5 GB more heap for RINF's eight countries. Under
+  `--memory-limit 2G` it now takes 334 MB more, in 16.5 s. See
+  [online compaction](docs/store.md).
+
 - Map tiles with `graph=` or `bbox=` (alone, together, or beside `q` and facet filters) are
   drawn from the warmed facet index with no query (#868): the index also holds the named graphs
   each feature has triples in, kept up to date after writes, and tests a box on the features'

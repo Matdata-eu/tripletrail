@@ -640,7 +640,10 @@ For a dataset on disk, it then drops the terms that deletes left in the dictiona
 dataset goes on answering. Unlike `tdb2.tdbcompact`, you don't need to stop the server: only
 at the very end, while the new data is switched in, do writes and queries to the dataset
 wait, usually for well under a second, and the first map or spatial queries afterwards
-rebuild their indexes.
+rebuild their indexes. It sorts the data again within a quarter of the dataset's `maxMemory`,
+of `--memory-limit`, or of the machine's memory when neither is set; a larger dataset is
+sorted on disk past that, so a compaction never takes more memory than that on top of what
+the server holds.
 
 You don't have to call it from cron at all: the server also compacts a dataset by itself
 once a quarter of its terms are dead and they take 64 MB or more, at a moment it is not being

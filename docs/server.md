@@ -2561,7 +2561,10 @@ version.
   (the current one less what the dead terms take); it is tried again ten minutes later, as
   after a compaction that gave up. `--auto-compact false` turns it off. `/$/stats/{name}`
   shows the last count (`deadTerms`: `terms`, `dead`, `share`, `bytes`, `counted`) and the
-  compactions (`compactions`: `runs`, `gaveUp`, `skipped`, `bytesFreed`). Read replicas and
+  compactions (`compactions`: `runs`, `gaveUp`, `skipped`, `bytesFreed`). A compaction,
+  automatic or asked for, sorts the data within a quarter of the dataset's `maxMemory` or of
+  `--memory-limit`, the lower, or of the machine's memory (or cgroup limit) with neither, and
+  on disk past it (#888, see [the store](store.md)). Read replicas and
   in-memory datasets are never compacted. In the configuration file the options are
   `auto-compact`, `auto-compact-share`, `auto-compact-bytes` and `auto-compact-window`.
 - **Request log**: `--log-requests` (on in the Docker image) writes one JSON line per request
