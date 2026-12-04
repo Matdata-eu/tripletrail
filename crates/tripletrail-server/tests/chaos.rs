@@ -304,14 +304,26 @@ fn cluster(test: &str, dir: &Path, c_location: Option<&Path>) -> Vec<Member> {
         m.start();
         members.push(m);
     }
-    until("a to be elected", Duration::from_secs(60), || {
-        role(&members[0].base()) == 200
-    });
-    until(
-        "b and c to copy the dataset",
-        Duration::from_secs(60),
-        || count(&members[1].base()).is_some() && count(&members[2].base()).is_some(),
-    );
+    // With the members' logs when it takes too long (#904: once in 50 runs, b and c had not
+    // copied the dataset after 60 s).
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while role(&members[0].base()) != 200 {
+        assert!(
+            Instant::now() < deadline,
+            "waited 60 s for a to be elected\n{}",
+            logs(&members)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while count(&members[1].base()).is_none() || count(&members[2].base()).is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "waited 60 s for b and c to copy the dataset\n{}",
+            logs(&members)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     members
 }
 
