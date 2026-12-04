@@ -193,6 +193,14 @@ versions may change the store format and the API; the release notes say how to u
   `TripleTrail-Tile-Version` header. A write, a shapes change, a restart or a reload of the
   access configuration gives a new token. `v` is not a filter; a client that builds its own
   tile URLs adds its filters after it with `&`. See [vector tiles](docs/server.md#vector-tiles).
+- Browsers and CDNs keep map tiles (#869, part 2): a tile asked with the current tile version
+  is answered `Cache-Control: public, max-age=3600, immutable` to an anonymous caller (a CDN
+  or proxy in front keeps it too) and `private, max-age=3600, immutable` to a signed-in one who
+  reads everything, so a screen of tiles seen before costs no request. A write gives new URLs,
+  so a kept tile never shows older data. Tiles without the version or with an older one, and
+  every tile of a caller limited to some graphs or rows, are asked again each time, as before.
+  `--tile-max-age` (`TRIPLETRAIL_TILE_MAX_AGE`) sets the lifetime; `0` sends `no-cache` on
+  every tile. See [vector tiles](docs/server.md#vector-tiles).
 
 - TripleTrail Enterprise comes as standalone binaries too, for Linux (x86_64, aarch64), macOS (aarch64, x86_64) and Windows (x86_64), next to its image (enterprise#151). Each enterprise release is published in the public repository [tripletrail-enterprise-releases](https://github.com/Matdata-eu/tripletrail-enterprise-releases/releases), with `SHA256SUMS` and a cosign signature for every file. Without a licence a binary runs as the open edition, as the image does. See [updates](docs/enterprise.md#updates).
 
