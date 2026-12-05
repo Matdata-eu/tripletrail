@@ -308,7 +308,7 @@ impl Engine {
         match focus {
             None => v.report(&mut tally),
             Some(node) => {
-                for &s in compiled.targeted() {
+                for &s in v.targeted() {
                     if v.is_target(node, s) {
                         v.report_focus(node, s, &mut tally);
                     }

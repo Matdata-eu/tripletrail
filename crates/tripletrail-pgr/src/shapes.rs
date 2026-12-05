@@ -70,7 +70,7 @@ impl Check {
         emit: &mut dyn FnMut(ValidationResult<'a>),
     ) {
         if self.named.is_empty() {
-            for &s in self.shapes.targeted() {
+            for &s in v.targeted() {
                 if v.is_target(focus, s) {
                     v.report_focus(focus, s, emit);
                 }
