@@ -218,6 +218,12 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Added
 
+- Python: `Engine.load` and `Engine.bulk_load` take `lenient=`, as pyoxigraph's, and a
+  document that does not parse raises `SyntaxError` there instead of `RuntimeError` (#968).
+  `Engine.flush()` (nothing to do: each write is in the log on disk) and `Engine.optimize()`
+  (a checkpoint) exist, and `Store.read_only(path)` opens a store read-only, as in pyoxigraph;
+  `engine.read_only` still says whether an engine was opened so (#969).
+
 - Map tile URLs name the data they show (#869, part 1): `/{ds}/tiles/style.json` gives the
   dataset's tile version as `metadata."tripletrail:tileVersion"` and in its tile URL
   (`…/{z}/{x}/{y}.mvt?v={token}`), `GET /{ds}/tiles/version` answers the current one (with a
@@ -303,6 +309,13 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Fixed
 
+- The map's facets of several collections with a search no longer fail as a whole under a
+  small query memory (#994). Each collection's share of the request's `--query-memory` could be
+  too small for its search (with every layer of RINF's eight countries on, 26 MB of 1 GiB), so
+  the whole request answered `503` or `400` while each collection alone answered. Such a
+  collection is now counted again alone with the request's whole limit, and one still too large
+  is marked under `uncounted` (and shows "–" beside its layer) while the others are counted. See
+  [vector tiles](docs/server.md#vector-tiles).
 - The vehicle filter of routing never goes unchecked without a word (#949): a `pgr:vehicle` with
   no value for any of the rules (in the default graph, `pgr:data_graph` or the rules graph) was
   routed as if there were no rules, and is now an error that says where the values are read.

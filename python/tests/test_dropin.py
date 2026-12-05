@@ -1,5 +1,6 @@
 """tripletrail.Engine in place of pyoxigraph.Store (issue #55)."""
 
+import gc
 import io
 import re
 
@@ -205,3 +206,36 @@ def test_union_default_graph():
     assert len(list(e.query(f"SELECT * WHERE {{ ?s <{EX}p> ?o }}"))) == 2
     e.update(f"INSERT {{ ?s <{EX}q> ?o }} WHERE {{ ?s <{EX}p> ?o }}")
     assert len(list(e.quads_for_pattern(None, ox.NamedNode(EX + "q"), None, ox.DefaultGraph()))) == 2
+
+
+def test_lenient_load_and_syntax_error(tmp_path):
+    """`lenient=` on load and bulk_load, and SyntaxError for a document that does not parse, as pyoxigraph (#968)."""
+    bad = tmp_path / "bad.nt"
+    bad.write_text('<http://a> <http://p> "x" .\n<http://a b> <http://p> "y" .\n')
+    store = ox.Store()
+    with pytest.raises(SyntaxError):
+        store.bulk_load(path=str(bad), format=ox.RdfFormat.N_TRIPLES)
+    store = ox.Store()
+    store.bulk_load(path=str(bad), format=ox.RdfFormat.N_TRIPLES, lenient=True)
+    assert len(store) == 2
+    other = ox.Store()
+    other.load(bad.read_bytes(), ox.RdfFormat.N_TRIPLES, lenient=True)
+    assert len(other) == 2
+
+
+def test_flush_optimize_and_read_only(tmp_path):
+    """`flush()`, `optimize()` and `Store.read_only(path)`, as pyoxigraph (#969)."""
+    quad = ox.Quad(ox.NamedNode("http://a"), ox.NamedNode("http://p"), ox.Literal("x"))
+    store = ox.Store(str(tmp_path / "db"))
+    store.add(quad)
+    store.flush()
+    store.optimize()
+    assert not store.read_only
+    del store
+    gc.collect()
+    ro = ox.Store.read_only(str(tmp_path / "db"))
+    assert ro.read_only
+    assert list(ro) == [quad]
+    memory = ox.Store()
+    memory.flush()
+    memory.optimize()

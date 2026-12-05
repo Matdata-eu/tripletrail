@@ -21,7 +21,9 @@ a geometry: here Station and Section.
   layer's filters and the drawn area, whether its filter panel is open or not. Features without
   a geometry are not in it: when there are any, and no area is drawn, the line under the layer
   says how many, as "· 2 without a location". While a count is made again, the one before shows
-  dimmed, and a count that failed shows "–" with the error as its tooltip.
+  dimmed, and a count that failed shows "–" with the error as its tooltip. So does a layer
+  too large to count within the dataset's query memory while the others are counted (a search
+  with every layer on, under a small `--query-memory`): the other layers keep their counts.
 - **Filters**: each layer has facets for its properties with counts (electrified, maximum
   speed), and a range for numbers (length).
 - **Colour by** draws a layer in a colour per value of a facet, with a key. A facet's
