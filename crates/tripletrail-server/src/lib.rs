@@ -2489,12 +2489,12 @@ fn boundary(content_type: &str) -> Option<&str> {
     })
 }
 
+/// A part of an upload, with its RDF format when its Content-Type or file name says it.
+type FormPart<'a> = (Option<rdf_formats::Format>, &'a [u8]);
+
 /// The parts of a `multipart/form-data` body, with the RDF format of each: its own
 /// Content-Type, or else the extension of its file name; `None` when neither says.
-fn multipart<'a>(
-    body: &'a [u8],
-    boundary: &str,
-) -> Result<Vec<(Option<rdf_formats::Format>, &'a [u8])>, HttpError> {
+fn multipart<'a>(body: &'a [u8], boundary: &str) -> Result<Vec<FormPart<'a>>, HttpError> {
     let delimiter = format!("--{boundary}");
     let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     let bad = |what: &str| HttpError::bad_request(format!("multipart/form-data: {what}"));

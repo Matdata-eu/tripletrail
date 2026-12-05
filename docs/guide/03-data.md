@@ -143,6 +143,9 @@ tripletrail query --location db --dataset social --query 'SELECT ?name WHERE { ?
 "Bob"@en
 ```
 
+`--from-graph IRI` loads only that named graph of the file. On a running server, "Add data"
+takes a `.rete` file as it takes the other RDF files (below).
+
 TripleTrail reads the `.rete` formats `0x07` and `0x08`. The format can still change before
 rete 1.0. A file in another format, or one that uses derived IRIs, stops the load with a message
 that names it. Convert such a file with `rete export data.rete --format nq > data.nq`, and load

@@ -431,7 +431,12 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   with the file. The progress line counts the gigabytes of those tiles read, out of all of
   them, and the `load step` lines are as for any file. A malformed file stops the load with
   `malformed .rete file: …`; no block of more than 16 MB is read or decompressed. Named
-  graphs keep their names; `--graph` names the graph the default graph goes to. Formats `0x07` and `0x08` are read. Another format, or an `0x08` file with derived
+  graphs keep their names; `--graph` names the graph the default graph goes to, and
+  `load --from-graph IRI` loads only that named graph, with its name. A Graph Store upload
+  (`POST` or `PUT /{ds}/data`, alone or as a part of a form) is read as a `.rete` file when
+  it starts with the magic, whatever its `Content-Type` (`application/octet-stream` will do);
+  it is read in memory, within `--max-upload`, and its N-Quads text can be several times its
+  size. The web UI's "Add data" sends `.rete` files that way. Formats `0x07` and `0x08` are read. Another format, or an `0x08` file with derived
   IRIs, is refused with a message that names it and suggests `rete export --format nq`.
 - `tripletrail load` makes a new dataset that keeps a WKT literal only in binary form when
   its text can be written back from the geometry exactly (#152, from #370's `--render-wkt`):
