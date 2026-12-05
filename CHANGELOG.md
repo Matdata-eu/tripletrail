@@ -309,6 +309,11 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Fixed
 
+- The function matrix gives the measured time of `tt:hasPeriod` over many subjects (#1025):
+  about 40 µs per entity (7.5 s for 200,000 generated intervals, 63 s for 1.5 million), where
+  it said half a second for 1.5 million validity links. Speeding it up is #1029. See
+  [function matrix](docs/function-matrix.md).
+
 - The map's facets of several collections with a search no longer fail as a whole under a
   small query memory (#994). Each collection's share of the request's `--query-memory` could be
   too small for its search (with every layer of RINF's eight countries on, 26 MB of 1 GiB), so
