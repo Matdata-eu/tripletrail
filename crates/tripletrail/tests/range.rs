@@ -121,7 +121,7 @@ fn explain_says_what_was_decided() {
         .explain(&format!("{P}SELECT ?s WHERE {{ ?lr ex:km ?km FILTER(?km >= 100 && ?km <= 100+0.5) ?s ex:ref ?lr }}"))
         .unwrap();
     assert!(
-        sum.contains("range ?km in [100, 100.5]") && sum.contains(": inject"),
+        sum.contains("range ?km in [100, 100.5") && sum.contains(": inject"),
         "{sum}"
     );
     // Inside GRAPH ?g, and with FROM, no column applies.
@@ -282,5 +282,52 @@ fn date_and_date_time_ranges_give_the_same_rows() {
     for (q, edge) in [(8, "/tz1>"), (9, "/tz2>")] {
         let got = rows(&engine, &format!("{P}{}", queries[q]));
         assert!(got.iter().any(|r| r.contains(edge)), "{got:?}");
+    }
+}
+
+/// A bound computed in `f64` can be far from the exact one, `(1e16 + 1.5) - 1e16` is 2 there:
+/// the range must still hold every value the FILTER keeps (#965).
+#[test]
+fn computed_bounds_lose_no_rows() {
+    let data = format!(
+        "{}ex:a ex:km 1.7 . ex:g ex:km 1.5 . ex:h ex:km 2.5 .\n",
+        data()
+    );
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let check = |filter: &str| {
+        let q = format!("{P}SELECT ?lr ?km WHERE {{ ?lr ex:km ?km FILTER({filter}) }}");
+        assert_eq!(rows(&engine, &q), reference(&data, &q), "{q}");
+    };
+    check("?km >= (10000000000000000 + 1.5) - 10000000000000000 && ?km <= 2.6");
+    check("?km >= 1.5 && ?km <= (10000000000000000 + 2.5) - 10000000000000000");
+    check("?km >= 1.5 * 10000000000000001 / 10000000000000001 && ?km <= 2.6");
+    check("?km >= (0.1 + 0.2) * 5 && ?km <= 0.3 * 10 - 0.5");
+    // Generated: a bound written as a large constant plus the value, minus the constant.
+    let mut seed = 965u64;
+    let mut next = |n: u64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    for _ in 0..40 {
+        let big = 10u64.pow(next(18) as u32);
+        let low = next(2000) as f64 / 10.0;
+        let high = low + next(30) as f64 / 10.0;
+        let op = ["+", "*"][next(2) as usize];
+        let (lo, hi) = if op == "+" {
+            (
+                format!("({big} + {low}) - {big}"),
+                format!("{high} + {big} - {big}"),
+            )
+        } else {
+            (
+                format!("{low} * {big} / {big}"),
+                format!("{big} * {high} / {big}"),
+            )
+        };
+        check(&format!("?km >= {lo} && ?km <= {hi}"));
+        check(&format!("?km > {lo} && ?km < {hi}"));
     }
 }
