@@ -290,7 +290,7 @@ fn date_and_date_time_ranges_give_the_same_rows() {
 #[test]
 fn computed_bounds_lose_no_rows() {
     let data = format!(
-        "{}ex:a ex:km 1.7 . ex:g ex:km 1.5 . ex:h ex:km 2.5 .\n",
+        "{}ex:a ex:km 1.7 . ex:g ex:km 1.5 . ex:h ex:km 2.5 . ex:d1 ex:km 0.000000000033333333 .\n",
         data()
     );
     let engine = Engine::new_tripletrail();
@@ -303,6 +303,9 @@ fn computed_bounds_lose_no_rows() {
     check("?km >= 1.5 && ?km <= (10000000000000000 + 2.5) - 10000000000000000");
     check("?km >= 1.5 * 10000000000000001 / 10000000000000001 && ?km <= 2.6");
     check("?km >= (0.1 + 0.2) * 5 && ?km <= 0.3 * 10 - 0.5");
+    // A decimal quotient or product is cut at 18 fractional digits, below the f64 one.
+    check("?km >= 1.0 / 30000000000.0 && ?km <= 0.0001");
+    check("?km >= 0.000000001 * 0.000000033333333 && ?km <= 0.0001");
     // Generated: a bound written as a large constant plus the value, minus the constant.
     let mut seed = 965u64;
     let mut next = |n: u64| {
