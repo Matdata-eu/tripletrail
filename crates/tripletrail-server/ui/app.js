@@ -640,6 +640,29 @@
     return matguiLoading;
   }
 
+  // A SPARQL update's answer is the server's HTML page (as Fuseki's, for other clients): no
+  // result view draws it, so MatGUI would show its "Could not render results with the Table
+  // plugin" banner over the raw HTML. This view draws that answer as one line instead (#995).
+  // An update that fails is an error answer, which MatGUI's own error view keeps.
+  function registerUpdateResult() {
+    const Yasr = window.Yasgui && window.Yasgui.Yasr;
+    if (!Yasr || Yasr.plugins.updateResult) return;
+    class UpdateResult {
+      constructor(yasr) { this.yasr = yasr; this.priority = 15; this.hideFromSelection = true; }
+      canHandleResults() {
+        const r = this.yasr.results;
+        if (!r || r.hasError()) return false;
+        if (!/text\/html/.test(r.getContentType() || "")) return false;
+        return /Update succeeded/.test(r.getOriginalResponseAsString() || "");
+      }
+      draw() {
+        this.yasr.resultsEl.append(el("p", { class: "update-result", role: "status" }, "Update succeeded."));
+      }
+      getIcon() { return el("span"); }
+    }
+    Yasr.registerPlugin("updateResult", UpdateResult);
+  }
+
   // A Workbench workspace is queried as "workspace:<id>" (from the Workbench's Open in MatGUI).
   const WS = "workspace:";
   const serviceOf = (name, service) => name.startsWith(WS)
@@ -662,6 +685,7 @@
     try { await loadMatgui(); } catch (e) { $("#yasgui").replaceChildren(el("p", { class: "error loading" }, e.message)); return; }
     if (!yasgui) {
       $("#yasgui").replaceChildren();
+      registerUpdateResult();
       yasgui = new window.Yasgui($("#yasgui"), {
         requestConfig: { endpoint: endpointOf(name), method: "POST", headers: () => viewAs.headers() },
         copyEndpointOnNewTab: true,

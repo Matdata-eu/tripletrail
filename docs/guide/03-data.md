@@ -227,6 +227,9 @@ https://example.org/rail#S03,200
 https://example.org/rail#S04,200
 ```
 
+On the Query page of the web UI, an update runs like a query: one that succeeds says
+"Update succeeded." under the editor, and one that fails shows the server's error.
+
 From the command line, send an update the same way as a query, as `update=`:
 
 <!-- test: run -->

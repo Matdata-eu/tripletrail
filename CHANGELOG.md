@@ -290,6 +290,11 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Fixed
 
+- The Query page says "Update succeeded." in one line after a successful SPARQL update (#995),
+  where it showed MatGUI's "Could not render results with the Table plugin" banner over the
+  server's raw HTML answer. A failed update still shows its error; other clients still get the
+  HTML answer.
+
 - The map's facets of several collections with a search no longer fail as a whole under a
   small query memory (#994). Each collection's share of the request's `--query-memory` could be
   too small for its search (with every layer of RINF's eight countries on, 26 MB of 1 GiB), so
