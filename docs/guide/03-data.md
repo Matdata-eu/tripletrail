@@ -143,6 +143,53 @@ tripletrail query --location db --dataset social --query 'SELECT ?name WHERE { ?
 "Bob"@en
 ```
 
+`--from-graph IRI` loads only that named graph of the file, which keeps its name; the default
+graph and the other named graphs are left out. `dataset.rete`, also from rete's examples, has a
+default graph and the named graphs `http://ex/social` and `http://ex/profile`. Load only the
+profiles:
+
+<!-- test: run -->
+```sh
+tripletrail load --location db --dataset people --from-graph http://ex/profile dataset.rete
+```
+
+<!-- test: run -->
+```sh
+tripletrail query --location db --dataset people --query 'SELECT ?g (COUNT(*) AS ?n) WHERE { { GRAPH ?g { ?s ?p ?o } } UNION { ?s ?p ?o BIND("default" AS ?g) } } GROUP BY ?g'
+```
+
+<!-- test: output contains -->
+```text
+<http://ex/profile>	2
+```
+
+A graph that the file does not have stops the load with an error:
+
+<!-- test: run fails -->
+```sh
+tripletrail load --location db --dataset people --from-graph http://ex/places dataset.rete
+```
+
+<!-- test: output contains -->
+```text
+the .rete file has no named graph <http://ex/places>
+```
+
+So does `--from-graph` on a file that is not a `.rete` file:
+
+<!-- test: run fails -->
+```sh
+tripletrail load --location db --dataset people --from-graph http://ex/profile network.ttl
+```
+
+<!-- test: output contains -->
+```text
+--from-graph reads .rete files only, not network.ttl
+```
+
+`--graph` does not go with `--from-graph`: the graph keeps its own name. On a running server,
+"Add data" takes a `.rete` file as it takes the other RDF files (below).
+
 TripleTrail reads the `.rete` formats `0x07` and `0x08`. The format can still change before
 rete 1.0. A file in another format, or one that uses derived IRIs, stops the load with a message
 that names it. Convert such a file with `rete export data.rete --format nq > data.nq`, and load

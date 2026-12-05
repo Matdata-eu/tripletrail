@@ -98,7 +98,7 @@ This product includes software developed by third parties:
 - Three example files of rete (https://github.com/caviri/rete), at commit cd0087b,
   copied to crates/tripletrail-server/tests/rete-fixtures (dataset, social and
   causal, with the N-Triples and N-Quads they were built from) and to
-  docs/guide/data/social.rete, under the Apache License 2.0.
+  docs/guide/data (social.rete and dataset.rete), under the Apache License 2.0.
 
 - The Rust crates listed in Cargo.lock and python/Cargo.lock, under their own
   licenses (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, MPL-2.0,

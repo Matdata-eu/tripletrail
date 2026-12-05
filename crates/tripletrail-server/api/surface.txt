@@ -148,6 +148,7 @@ cli load
 cli load --bbox
 cli load --class
 cli load --dataset [default: ds]
+cli load --from-graph
 cli load --graph
 cli load --keep-wkt-text
 cli load --location
