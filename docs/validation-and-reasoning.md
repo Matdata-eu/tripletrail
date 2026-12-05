@@ -124,9 +124,18 @@ skolemise):
   ttsh:shapeStatistics <urn:tripletrail:shape-statistics:...:0> .
 <urn:tripletrail:shape-statistics:...:0> ttsh:shape ex:PersonShape ;
   ttsh:shapeIri ex:PersonShape ;
+  ttsh:validationMilliseconds 41.207 ;
   ttsh:focusNodes 1200 ; ttsh:valueNodes 1200 ;
   ttsh:distinctFocusNodes 1200 ; ttsh:failingFocusNodes 37 .
 ```
+
+A targeted shape also gets `ttsh:validationMilliseconds` (#938), an `xsd:decimal`: the wall
+time validation took on that shape, from finding its focus nodes to checking the last one,
+with the shapes they reach through `sh:property`, `sh:node`, `sh:and`, ... and its SPARQL
+constraints, but not the time spent writing its results. Shapes run one after the other, so
+the times add up to about the whole validation (without the rules' inference); sort by it to
+find the shapes to make faster. A shape reached only from other shapes has no time of its
+own: it is in theirs. A validation of one focus node gives no times.
 
 `ttsh:shapeIri` names the shape the same way in every run, to compare runs. A shape with an IRI
 is its own IRI. A blank node shape, such as a property shape written inline as
@@ -145,8 +154,10 @@ report is unchanged. In Rust, `Shape::iri`, `ShapeCount::iri` and
 
 `ttsh:` is `http://w3id.org/tripletrail/shacl#`; in Python, `report.shape_counts` holds one dict
 per shape (`shape`, `shape_iri`, `property`, `focus_nodes`, `value_nodes`,
-`distinct_focus_nodes`, `failing_focus_nodes`); the server's JSON answer has `shapeIri`,
-`distinctFocusNodes` and `failingFocusNodes`.
+`distinct_focus_nodes`, `failing_focus_nodes`, `validation_milliseconds`, `None` for a shape
+that is not targeted); the server's JSON answer has `shapeIri`, `distinctFocusNodes`,
+`failingFocusNodes` and `validationMilliseconds` (`null` for a shape that is not targeted).
+In Rust it is `ShapeCount::validation_time`.
 
 ### Run summary and cell index
 

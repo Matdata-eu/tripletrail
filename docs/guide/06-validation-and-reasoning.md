@@ -84,6 +84,20 @@ ttsh:shapeIri <https://example.org/rail#SectionShape-1928b564a0725f04> ;
 
 The name changes only when that property shape changes.
 
+A shape that a target selects, as `ex:SectionShape` here, also gets the milliseconds it took,
+its property shapes included, so that on a large graph you can sort the shapes by time and
+start with the slowest:
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data network.ttl --shapes shapes.ttl --stats
+```
+
+<!-- test: output contains -->
+```text
+ttsh:validationMilliseconds
+```
+
 The report also sums the run up: how many results and failing focus nodes it has in all, and one
 `ttsh:cell` for each rule, severity and constraint component with results, which links to its
 first results as `ttsh:sample`. Here there is one cell, the speed warning:

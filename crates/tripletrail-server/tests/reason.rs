@@ -166,6 +166,12 @@ fn validate_a_workspace_after_its_rules() {
     assert!(r["shapeIri"].as_str().unwrap().starts_with("http"), "{r}");
     let again = json_of(ureq::post(&url).call().unwrap());
     assert_eq!(again["results"][0]["key"], json!(key));
+    // A targeted shape has its time in milliseconds, a shape it reaches none (#938).
+    let shapes = v["shapes"].as_array().unwrap();
+    assert!(
+        shapes.iter().any(|c| c["validationMilliseconds"].is_f64()),
+        "{shapes:?}"
+    );
     // The summary: one cell, whose sample is that result.
     let s = &v["summary"];
     assert_eq!(
