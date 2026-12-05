@@ -429,7 +429,9 @@ or `sh:in` (every edge value is one of the vehicle's). An edge without a value p
 `compat:whenMissing compat:Fail`; `compat:noneValue` names a vehicle value meaning "also runs
 where the edge has none" (a bi-mode train on a line without a contact line), and
 `compat:factor` scales the vehicle's value for a numeric comparison (units). A rule the
-vehicle has no value for is not checked.
+vehicle has no value for is not checked; a vehicle with no value for any rule (one that is
+not where validation reads, below) is an error, `pgr:vehicle … has none of the values the rules
+… compare`, rather than a route that ignores the rules (#949).
 
 Categories that are ordered rather than numbers (weight classes, EN 15528 line categories)
 are compared through `compat:rank`: one or more paths, read in the rules graph, from a
@@ -526,7 +528,10 @@ every shape named with `pgr:shape <iri>` whatever its targets. The focus node is
 the `?c_*` column named by `pgr:focus "c_track"` (the track behind an edge, say); a row
 without one passes, and an edge is left out when any of its rows fails. Validation reads the
 default graph, or `pgr:data_graph <iri>`; a vehicle's values are read there and in the rules
-graph. The validator is SHACL Core (in the `tripletrail-shacl` crate): every target and path, and
+graph. With `--union-default-graph` the default graph is every graph read as one (a triple in
+several graphs once), so data and vehicles split over named graphs (one per data provider, say)
+are validated without `pgr:data_graph` (#949); a caller limited to some graphs still cannot use
+the shape filters. The validator is SHACL Core (in the `tripletrail-shacl` crate): every target and path, and
 `sh:class`, `sh:datatype`, `sh:nodeKind`, `sh:minCount`, `sh:maxCount`, the four ranges,
 `sh:minLength`, `sh:maxLength`, `sh:pattern`, `sh:languageIn`, `sh:uniqueLang`, `sh:equals`,
 `sh:disjoint`, `sh:lessThan`, `sh:lessThanOrEquals`, `sh:not`, `sh:and`, `sh:or`, `sh:xone`,
