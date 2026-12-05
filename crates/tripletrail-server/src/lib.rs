@@ -182,6 +182,10 @@ impl Basemap {
     pub const DEFAULT_MAXZOOM: u8 = 19;
 }
 
+/// How long a connection may stay idle before the server closes it, unless the options say
+/// otherwise (`--keep-alive-timeout`).
+pub const DEFAULT_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// A running server's settings.
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -190,6 +194,10 @@ pub struct Options {
     pub timeout: Option<Duration>,
     /// Worker threads answering requests.
     pub threads: usize,
+    /// How long a connection may send nothing, between requests or within one, before it is
+    /// closed (#1037); `None` keeps it open until the client closes it. Each open connection
+    /// holds a thread.
+    pub keep_alive_timeout: Option<Duration>,
     /// Adds `Access-Control-Allow-Origin: *` and answers CORS preflight requests.
     pub cors: bool,
     /// Without [`Options::cors`]: the origins (`https://example.com`) whose cross-origin
@@ -434,6 +442,7 @@ impl Default for Options {
             strict_crs: false,
             sync_replicas: 0,
             sync_timeout: std::time::Duration::from_secs(10),
+            keep_alive_timeout: Some(DEFAULT_KEEP_ALIVE_TIMEOUT),
             functions: Default::default(),
             indexed: IndexedPredicates::default(),
             text_properties: Vec::new(),
@@ -957,7 +966,11 @@ impl Server {
                 (inner, Some(public))
             }
         };
-        let http = tiny_http::Server::from_listener(http_listener, None)?;
+        let http = tiny_http::Server::from_listener_with_idle(
+            http_listener,
+            None,
+            options.keep_alive_timeout,
+        )?;
         let threads = options.threads.max(1);
         let auth = options
             .auth_config

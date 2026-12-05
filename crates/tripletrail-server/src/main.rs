@@ -1220,6 +1220,10 @@ struct ServeQueryArgs {
     /// Worker threads.
     #[arg(long, env = "TRIPLETRAIL_THREADS", default_value_t = default_threads())]
     threads: usize,
+    /// Close a connection that sends nothing for this many seconds, between requests or within
+    /// one (0: keep it open until the client closes it). Each open connection holds a thread.
+    #[arg(long, env = "TRIPLETRAIL_KEEP_ALIVE_TIMEOUT", default_value_t = 60.0)]
+    keep_alive_timeout: f64,
     /// Threads of the pool that large joins, OPTIONAL, MINUS and EXISTS on ids run on (0: as
     /// many as cores; 1: each query on its own thread only). Queries share this pool, so
     /// concurrent queries don't start more; it is separate from the store's background work.
@@ -2817,6 +2821,7 @@ fn serve(args: ServeArgs) -> Result<()> {
             ServeQueryArgs {
                 timeout,
                 threads,
+                keep_alive_timeout,
                 query_threads,
                 strict_crs,
                 bd72_grid,
@@ -3099,6 +3104,9 @@ fn serve(args: ServeArgs) -> Result<()> {
         tripletrail::set_query_memory(bytes);
     }
     tripletrail::set_lookup_joins(lookup_joins);
+    let keep_alive_timeout = Duration::try_from_secs_f64(keep_alive_timeout)
+        .map_err(|_| "--keep-alive-timeout takes a positive number of seconds, or 0")?;
+    let keep_alive_timeout = (!keep_alive_timeout.is_zero()).then_some(keep_alive_timeout);
     #[cfg(feature = "replication")]
     let sync_timeout = Duration::try_from_secs_f64(sync_timeout)
         .map_err(|_| "--sync-timeout takes a positive number of seconds")?;
@@ -3390,6 +3398,7 @@ fn serve(args: ServeArgs) -> Result<()> {
         Options {
             timeout,
             threads,
+            keep_alive_timeout,
             config_file: config,
             cors: cors_all,
             cors_origins,
