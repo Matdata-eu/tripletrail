@@ -5170,7 +5170,18 @@ fn target_graph(params: &Params) -> Result<Option<GraphName>, HttpError> {
 /// An upload's part: its format and its text.
 type Part<'a> = (RdfFormat, std::borrow::Cow<'a, [u8]>);
 
-fn upload_parts<'a>(request: &Request, body: &'a [u8]) -> Result<Vec<Part<'a>>, HttpError> {
+/// The longest N-Quads text an uploaded `.rete` file may decode to (#505): 32 times
+/// `--max-upload` when that is set, and 1 GiB at most.
+fn rete_text_limit(max_upload: Option<usize>) -> usize {
+    const MAX: usize = 1 << 30;
+    max_upload.map_or(MAX, |m| m.saturating_mul(32).min(MAX))
+}
+
+fn upload_parts<'a>(
+    request: &Request,
+    body: &'a [u8],
+    max_upload: Option<usize>,
+) -> Result<Vec<Part<'a>>, HttpError> {
     let media =
         content_type(request).ok_or_else(|| HttpError(415, "Missing Content-Type".to_owned()))?;
     let parts = if media == "multipart/form-data" {
@@ -5189,9 +5200,18 @@ fn upload_parts<'a>(request: &Request, body: &'a [u8]) -> Result<Vec<Part<'a>>, 
         .into_iter()
         .map(|(format, part)| match format {
             // A .rete file (#505) is known by its magic, whatever its Content-Type says.
-            _ if rete::is_rete(part) => rete::nquads_of(part)
+            _ if rete::is_rete(part) => rete::nquads_of(part, rete_text_limit(max_upload))
                 .map(|nquads| (RdfFormat::NQuads, std::borrow::Cow::Owned(nquads)))
-                .map_err(HttpError::bad_request),
+                .map_err(|e| match e {
+                    rete::Upload::TooLarge(limit) => HttpError(
+                        413,
+                        format!(
+                            "The N-Quads text of the .rete file is larger than the limit of \
+                             {limit} bytes; load it with tripletrail load"
+                        ),
+                    ),
+                    rete::Upload::Bad(e) => HttpError::bad_request(e),
+                }),
             Some(format) => rdf_formats::as_oxigraph(format, part).map_err(HttpError::bad_request),
             None => Err(HttpError::bad_request(
                 "multipart/form-data: a part of an unknown RDF format",
@@ -5230,7 +5250,7 @@ fn graph_store_rows(
         Method::Put | Method::Post => {
             let body = read_bytes(request, max_upload)?;
             let mut quads = Vec::new();
-            for (format, part) in upload_parts(request, &body)? {
+            for (format, part) in upload_parts(request, &body, max_upload)? {
                 let mut parser = RdfParser::from_format(format).rename_blank_nodes();
                 if let GraphName::NamedNode(n) = &graph {
                     parser = parser
@@ -5417,7 +5437,7 @@ pub(crate) fn graph_store(
         },
         Method::Put | Method::Post => {
             let body = read_bytes(request, max_upload)?;
-            let parts = upload_parts(request, &body)?;
+            let parts = upload_parts(request, &body, max_upload)?;
             let replace = *method == Method::Put;
             let created = match &target {
                 Some(g) => !exists(g)?,

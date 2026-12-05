@@ -132,8 +132,9 @@ enum Command {
         /// Named graph for the triples (default graph if omitted).
         #[arg(long)]
         graph: Option<String>,
-        /// Load only this named graph of a .rete file, with its name (#505).
-        #[arg(long, value_name = "IRI")]
+        /// Load only this named graph of a .rete file, with its name (#505). It keeps its
+        /// name, so --graph does not go with it.
+        #[arg(long, value_name = "IRI", conflicts_with = "graph")]
         from_graph: Option<String>,
         #[command(flatten)]
         parquet: ParquetArgs,

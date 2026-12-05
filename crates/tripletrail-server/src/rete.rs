@@ -57,13 +57,28 @@ fn bad(what: &str) -> String {
     format!("malformed .rete file: {what}")
 }
 
-/// A `.rete` file held in memory (an upload) as N-Quads text.
-pub fn nquads_of(bytes: &[u8]) -> Result<Vec<u8>> {
+/// Why an upload's `.rete` file was not read.
+#[derive(Debug)]
+pub enum Upload {
+    /// Its N-Quads text is longer than this many bytes.
+    TooLarge(usize),
+    /// It is not a `.rete` file TripleTrail reads, or it is malformed.
+    Bad(String),
+}
+
+/// A `.rete` file held in memory (an upload) as N-Quads text, of at most `limit` bytes: the
+/// text of a few bytes of tiles can be much longer, so it is bounded on its own.
+pub fn nquads_of(bytes: &[u8], limit: usize) -> std::result::Result<Vec<u8>, Upload> {
     let mut out = Vec::new();
-    Rete::from_reader(std::io::Cursor::new(bytes))?
+    Rete::from_reader(std::io::Cursor::new(bytes))
+        .map_err(Upload::Bad)?
         .into_nquads(UPLOAD_CACHE)
+        .take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
         .read_to_end(&mut out)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| Upload::Bad(e.to_string()))?;
+    if out.len() > limit {
+        return Err(Upload::TooLarge(limit));
+    }
     Ok(out)
 }
 
@@ -466,6 +481,7 @@ impl<R: Read + Seek> Rete<R> {
             out: Vec::new(),
             pos: 0,
             only: None,
+            other_graphs: Default::default(),
         }
     }
 }
@@ -518,6 +534,8 @@ pub struct NQuads<R = File> {
     pos: usize,
     /// With [`NQuads::only_graph`]: the graph's token, and its id once a row named it.
     only: Option<(String, Option<u64>)>,
+    /// With [`NQuads::only_graph`]: the ids of other graphs, so each is looked up once.
+    other_graphs: std::collections::HashSet<u64>,
 }
 
 impl<R: Read + Seek> NQuads<R> {
@@ -592,10 +610,15 @@ impl<R: Read + Seek> NQuads<R> {
         if let Some(id) = id {
             return Ok(*id == g);
         }
+        if g == 0 || self.other_graphs.contains(&g) {
+            return Ok(false);
+        }
         let iri = iri.clone();
         let yes = *self.token(1, g)? == *iri;
         if yes && let Some((_, id)) = &mut self.only {
             *id = Some(g);
+        } else if !yes {
+            self.other_graphs.insert(g);
         }
         Ok(yes)
     }
@@ -689,6 +712,12 @@ impl<R: Read + Seek> NQuads<R> {
                 self.write_term(1, g)?;
             }
             self.out.extend_from_slice(b".\n");
+        }
+        // A graph the file does not hold is a mistake, not an empty load.
+        if self.out.is_empty()
+            && let Some((iri, None)) = &self.only
+        {
+            return Err(format!("the .rete file has no named graph {iri}"));
         }
         Ok(!self.out.is_empty())
     }
@@ -793,6 +822,34 @@ mod tests {
             .collect();
         assert_eq!(read.len(), 2);
         assert!(social.iter().all(|q| read.contains(*q)));
+    }
+
+    #[test]
+    fn a_graph_the_file_lacks_is_an_error() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rete-fixtures");
+        let mut text = String::new();
+        let e = Rete::open(&dir.join("dataset.rete"))
+            .unwrap()
+            .into_nquads(1 << 20)
+            .only_graph("http://ex/nothing")
+            .read_to_string(&mut text)
+            .unwrap_err();
+        assert!(
+            e.to_string().contains("no named graph <http://ex/nothing>"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn an_upload_s_text_is_bounded() {
+        // dataset.rete (20 KB) decodes to a few hundred bytes of N-Quads: a limit below
+        // that stops it, one at its length does not.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rete-fixtures");
+        let bytes = std::fs::read(dir.join("dataset.rete")).unwrap();
+        let text = nquads_of(&bytes, usize::MAX).unwrap();
+        assert!(text.len() > 100);
+        assert!(matches!(nquads_of(&bytes, 100), Err(Upload::TooLarge(100))));
+        assert_eq!(nquads_of(&bytes, text.len()).unwrap(), text);
     }
 
     #[test]

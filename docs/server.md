@@ -432,12 +432,17 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   them, and the `load step` lines are as for any file. A malformed file stops the load with
   `malformed .rete file: …`; no block of more than 16 MB is read or decompressed. Named
   graphs keep their names; `--graph` names the graph the default graph goes to, and
-  `load --from-graph IRI` loads only that named graph, with its name. A Graph Store upload
+  `load --from-graph IRI` loads only that named graph, with its name (so `--graph` does not
+  go with it). A file without that graph stops the load with `the .rete file has no named
+  graph <IRI>`, and `--from-graph` on another format is an error. A Graph Store upload
   (`POST` or `PUT /{ds}/data`, alone or as a part of a form) is read as a `.rete` file when
-  it starts with the magic, whatever its `Content-Type` (`application/octet-stream` will do);
-  it is read in memory, within `--max-upload`, and its N-Quads text can be several times its
-  size. The web UI's "Add data" sends `.rete` files that way. Formats `0x07` and `0x08` are read. Another format, or an `0x08` file with derived
-  IRIs, is refused with a message that names it and suggests `rete export --format nq`.
+  it starts with the magic, whatever its `Content-Type` (`application/octet-stream` will do).
+  It is read in memory: the file within `--max-upload`, and its N-Quads text, which can be
+  many times its size, within 32 times `--max-upload` and 1 GiB at most; a longer text is
+  answered with 413 (load such a file with `tripletrail load`). The web UI's "Add data"
+  sends `.rete` files that way. Formats `0x07` and `0x08` are read. Another format, or an
+  `0x08` file with derived IRIs, is refused with a message that names it and suggests
+  `rete export --format nq`.
 - `tripletrail load` makes a new dataset that keeps a WKT literal only in binary form when
   its text can be written back from the geometry exactly (#152, from #370's `--render-wkt`):
   about the size of the text less on disk, and coordinates with at most 9 decimals are kept as
