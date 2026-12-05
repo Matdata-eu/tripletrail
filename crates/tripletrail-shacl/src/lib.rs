@@ -181,6 +181,8 @@ pub mod vocab {
             UNIQUE_MEMBERS = "uniqueMembers",
             ROOT_CLASS = "rootClass",
             SINGLE_LINE = "singleLine",
+            REIFIER_SHAPE = "reifierShape",
+            REIFICATION_REQUIRED = "reificationRequired",
             SOME_VALUE = "someValue",
             UNIQUE_VALUES_FOR = "uniqueValuesFor",
             EQUALS = "equals",
@@ -252,6 +254,8 @@ pub mod vocab {
 
     pub mod rdf {
         use oxigraph::model::NamedNodeRef;
+        pub const REIFIES: NamedNodeRef<'static> =
+            NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies");
         pub const TYPE: NamedNodeRef<'static> =
             NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
         pub const FIRST: NamedNodeRef<'static> =

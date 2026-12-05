@@ -243,6 +243,45 @@ fn shacl_1_2_core_constraints() {
 }
 
 #[test]
+fn rdf_1_2_terms() {
+    // #855. sh:reifierShape: each reifier of the triple to a value conforms; with
+    // sh:reificationRequired, a value needs one. An inverse path reifies the triple the
+    // other way round.
+    let data = r#"ex:a ex:age 23 {| ex:source ex:Doc |} .
+        ex:b ex:age 30 ~ ex:r1 {| ex:note "no source" |} .
+        ex:c ex:age 40 .
+        ex:d ex:age 50 {| ex:source ex:Doc |} ~ ex:r2 .
+        ex:r2 ex:source ex:Other ."#;
+    let s =
+        "sh:path ex:age ; sh:reifierShape [ sh:property [ sh:path ex:source ; sh:minCount 1 ] ]";
+    assert_eq!(
+        conforms(s, data, &["a", "b", "c", "d"]),
+        [true, false, true, true]
+    );
+    let required = format!("{s} ; sh:reificationRequired true");
+    assert_eq!(
+        conforms(&required, data, &["a", "b", "c", "d"]),
+        [true, false, false, true]
+    );
+    let s = "sh:path [ sh:inversePath ex:age ] ; sh:reificationRequired true ; \
+        sh:reifierShape [ sh:property [ sh:path ex:source ; sh:minCount 1 ] ]";
+    assert_eq!(
+        conforms(s, "ex:x ex:age ex:y {| ex:source ex:Doc |} .", &["y"]),
+        [true]
+    );
+    assert_eq!(conforms(s, "ex:x ex:age ex:y .", &["y"]), [false]);
+    // sh:nodeKind sh:TripleTerm.
+    let terms = "ex:r1 rdf:reifies <<( ex:a ex:age 23 )>> . ex:r2 rdf:reifies ex:NotATriple .";
+    let s = "sh:path rdf:reifies ; sh:nodeKind sh:TripleTerm";
+    assert_eq!(conforms(s, terms, &["r1", "r2"]), [true, false]);
+    // sh:uniqueLang: the base direction is part of what must be unique.
+    let langs = r#"ex:a ex:label "A"@ar, "A"@ar--ltr, "A"@ar--rtl .
+        ex:b ex:label "A"@ar--ltr, "B"@AR--ltr ."#;
+    let s = "sh:path ex:label ; sh:uniqueLang true";
+    assert_eq!(conforms(s, langs, &["a", "b"]), [true, false]);
+}
+
+#[test]
 fn logic() {
     let s = "sh:not [ sh:path ex:p ; sh:minCount 2 ]";
     assert_eq!(conforms(s, DATA, &["a", "b"]), [false, true]);

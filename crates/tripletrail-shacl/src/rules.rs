@@ -1770,6 +1770,10 @@ impl<'a> Reads<'a> {
                 | Component::Property(x)
                 | Component::SomeValue(x) => self.shape(*x)?,
                 Component::RootClass(_) => self.add(rdfs::SUB_CLASS_OF.as_str()),
+                Component::ReifierShape { shape, .. } => {
+                    self.add(crate::vocab::rdf::REIFIES.as_str());
+                    self.shape(*shape)?
+                }
                 Component::UniqueValuesFor { properties, .. } => {
                     properties.iter().for_each(|p| self.add(p.as_str()))
                 }
