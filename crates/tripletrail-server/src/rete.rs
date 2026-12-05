@@ -465,6 +465,7 @@ impl<R: Read + Seek> Rete<R> {
             row: 0,
             out: Vec::new(),
             pos: 0,
+            only: None,
         }
     }
 }
@@ -515,9 +516,19 @@ pub struct NQuads<R = File> {
     row: usize,
     out: Vec<u8>,
     pos: usize,
+    /// With [`NQuads::only_graph`]: the graph's token, and its id once a row named it.
+    only: Option<(String, Option<u64>)>,
 }
 
 impl<R: Read + Seek> NQuads<R> {
+    /// Only the quads of the named graph `iri`, which keep its name; the default graph is
+    /// left out (#505).
+    pub fn only_graph(mut self, iri: &str) -> Self {
+        self.only = Some((format!("<{iri}>"), None));
+        self.next_tile = self.rete.spo.len();
+        self
+    }
+
     /// The stored bytes of the tiles read so far, of [`Rete::tile_bytes`].
     pub fn progress(&self) -> Arc<AtomicU64> {
         self.progress.clone()
@@ -552,6 +563,14 @@ impl<R: Read + Seek> NQuads<R> {
     }
 
     fn write_term(&mut self, si: usize, id: u64) -> Result<()> {
+        let t = self.token(si, id)?;
+        self.out.extend_from_slice(triple_terms(&t).as_bytes());
+        self.out.push(b' ');
+        Ok(())
+    }
+
+    /// The token of `id` in the role `si` (1 subject or graph, 2 object, 3 predicate).
+    fn token(&mut self, si: usize, id: u64) -> Result<Box<str>> {
         let (si, local) = match si {
             // A subject or graph: shared, then subject-only; an object: shared, then object-only.
             1 | 2 if id <= self.rete.shared => (0, id),
@@ -559,12 +578,26 @@ impl<R: Read + Seek> NQuads<R> {
             _ => (si, id),
         };
         let (terms, first) = self.term(si, local)?;
-        let t = terms
+        terms
             .get(usize::try_from(local - first).unwrap_or(usize::MAX))
-            .ok_or_else(|| bad("term id past its chunk"))?;
-        self.out.extend_from_slice(triple_terms(t).as_bytes());
-        self.out.push(b' ');
-        Ok(())
+            .cloned()
+            .ok_or_else(|| bad("term id past its chunk"))
+    }
+
+    /// Whether a row of graph `g` is written.
+    fn wanted(&mut self, g: u64) -> Result<bool> {
+        let Some((iri, id)) = &self.only else {
+            return Ok(true);
+        };
+        if let Some(id) = id {
+            return Ok(*id == g);
+        }
+        let iri = iri.clone();
+        let yes = *self.token(1, g)? == *iri;
+        if yes && let Some((_, id)) = &mut self.only {
+            *id = Some(g);
+        }
+        Ok(yes)
     }
 
     /// Decode the next tile's rows into `rows`; false at the end.
@@ -646,6 +679,9 @@ impl<R: Read + Seek> NQuads<R> {
                 continue;
             };
             self.row += 1;
+            if !self.wanted(g)? {
+                continue;
+            }
             self.write_term(1, s)?;
             self.write_term(3, p)?;
             self.write_term(2, o)?;
@@ -737,6 +773,26 @@ mod tests {
             assert!(!expected.is_empty());
             assert_eq!(read, expected, "{name}");
         }
+    }
+
+    #[test]
+    fn reads_one_named_graph() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rete-fixtures");
+        let rete = Rete::open(&dir.join("dataset.rete")).unwrap();
+        let read = dataset(
+            RdfFormat::NQuads,
+            rete.into_nquads(1 << 20).only_graph("http://ex/social"),
+        );
+        let expected = dataset(
+            RdfFormat::NQuads,
+            File::open(dir.join("dataset.nq")).unwrap(),
+        );
+        let social: Vec<_> = expected
+            .iter()
+            .filter(|q| q.graph_name.to_string() == "<http://ex/social>")
+            .collect();
+        assert_eq!(read.len(), 2);
+        assert!(social.iter().all(|q| read.contains(*q)));
     }
 
     #[test]
