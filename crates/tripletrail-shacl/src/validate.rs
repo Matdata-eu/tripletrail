@@ -11,7 +11,7 @@ use crate::shapes::{
 };
 use crate::sparql::{Bindings, Evaluator, QueryData, Runner, plain_evaluator, var};
 use crate::value::{compare, has_datatype, lang_matches, string_of};
-use crate::vocab::{rdf, rdfs};
+use crate::vocab::{rdf, rdfs, sh};
 use oxigraph::model::{NamedNode, Term};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::{Borrow, Cow};
@@ -88,6 +88,11 @@ pub struct Validator<'a> {
     id_subclass: RefCell<FxHashMap<(TermId, TermId), bool>>,
     /// The ids of `rdf:type` and `rdfs:subClassOf`, once looked up.
     id_vocab: [OnceCell<Option<TermId>>; 2],
+    /// The shapes with targets, and those the data graph names with `sh:shape` (SHACL 1.2),
+    /// once looked up.
+    targeted: OnceCell<Vec<ShapeId>>,
+    /// Whether the data graph has `sh:shape` triples, once looked up.
+    names_shapes: OnceCell<bool>,
 }
 
 impl<'a> Validator<'a> {
@@ -111,7 +116,41 @@ impl<'a> Validator<'a> {
             id_plans: RefCell::default(),
             id_subclass: RefCell::default(),
             id_vocab: Default::default(),
+            targeted: OnceCell::new(),
+            names_shapes: OnceCell::new(),
         }
+    }
+
+    /// Whether some node of the data graph names a shape with `sh:shape`.
+    fn names_shapes(&self) -> bool {
+        *self.names_shapes.get_or_init(|| {
+            let mut pairs = Vec::new();
+            self.data.triples(None, Some(sh::SHAPE), None, &mut pairs);
+            !pairs.is_empty()
+        })
+    }
+
+    /// The shapes that may have focus nodes: those with targets, and those a node of the
+    /// data graph names with `sh:shape` (SHACL 1.2's explicit shape targets).
+    pub fn targeted(&self) -> &[ShapeId] {
+        self.targeted.get_or_init(|| {
+            let mut out = self.shapes.targeted().to_vec();
+            let mut pairs = Vec::new();
+            self.data.with_predicate(sh::SHAPE, &mut pairs);
+            if pairs.is_empty() {
+                return out;
+            }
+            let known: FxHashSet<ShapeId> = out.iter().copied().collect();
+            let mut named: Vec<ShapeId> = pairs
+                .iter()
+                .filter_map(|(_, shape)| self.shapes.shape(shape))
+                .filter(|s| !known.contains(s))
+                .collect();
+            named.sort_unstable();
+            named.dedup();
+            out.extend(named);
+            out
+        })
     }
 
     /// Runs SHACL-SPARQL queries with evaluators made by `evaluator` (with custom functions).
@@ -174,12 +213,17 @@ impl<'a> Validator<'a> {
 
     /// Whether `focus` is a target of `shape`.
     pub fn is_target(&self, focus: &Term, shape: ShapeId) -> bool {
-        self.shapes.get(shape).targets.iter().any(|t| match t {
+        let s = self.shapes.get(shape);
+        if self.names_shapes() && self.data.contains(focus, sh::SHAPE, &s.node) {
+            return true;
+        }
+        s.targets.iter().any(|t| match t {
             Target::Node(n) => n == focus,
             Target::Class(c) => self.instance_of(focus, c),
             Target::SubjectsOf(p) => self.data.has_object(focus, p.as_ref()),
             Target::ObjectsOf(p) => self.data.has_subject(p.as_ref(), focus),
             Target::Sparql(i) => self.sparql_targets(*i).contains(focus),
+            Target::Where(w) => self.check_any(focus, *w),
         })
     }
 
@@ -221,7 +265,7 @@ impl<'a> Validator<'a> {
         if self.shapes.checks.is_empty() {
             return;
         }
-        for &s in self.shapes.targeted() {
+        for &s in self.targeted() {
             let targets: Vec<&Term> = foci
                 .iter()
                 .map(Borrow::borrow)
@@ -358,10 +402,29 @@ impl<'a> Validator<'a> {
                 }
                 r
             };
-            let size = if check.batch { SPARQL_BATCH } else { 1 };
+            // More focus nodes than one batch: a whole check runs once, unbound, and keeps
+            // the solutions of the focus nodes among them.
+            let whole =
+                check.whole && check.batch && !check.bind_value && foci.len() > SPARQL_BATCH;
+            let size = if whole {
+                foci.len()
+            } else if check.batch {
+                SPARQL_BATCH
+            } else {
+                1
+            };
             for chunk in foci.chunks(size) {
-                let mut b = Bindings::new(variables.clone());
-                b.rows = chunk.iter().map(|f| row(f)).collect();
+                let mut b = Bindings::new(if whole { Vec::new() } else { variables.clone() });
+                b.rows = if whole {
+                    vec![Vec::new()]
+                } else {
+                    chunk.iter().map(|f| row(f)).collect()
+                };
+                let among: FxHashSet<&Term> = if whole {
+                    chunk.iter().copied().collect()
+                } else {
+                    FxHashSet::default()
+                };
                 match runner.select(&check.query, b) {
                     Ok(solutions) => {
                         // Each solution is a result of the focus node it binds `$this` to
@@ -374,6 +437,9 @@ impl<'a> Validator<'a> {
                                 Some(t) if check.batch => t,
                                 _ => chunk[0],
                             };
+                            if whole && !among.contains(focus) {
+                                continue;
+                            }
                             let value = s
                                 .get("value")
                                 .cloned()
@@ -450,8 +516,7 @@ impl<'a> Validator<'a> {
 
     /// Whether `focus` conforms to every shape that targets it.
     pub fn conforms(&self, focus: &Term) -> bool {
-        self.shapes
-            .targeted()
+        self.targeted()
             .iter()
             .all(|&s| !self.is_target(focus, s) || self.check_any(focus, s))
     }
@@ -465,6 +530,8 @@ impl<'a> Validator<'a> {
     fn nodes_of_targets(&self, shape: ShapeId, focus_graph: Option<&dyn DataGraph>) -> Vec<Term> {
         let mut out = Vec::new();
         let g = focus_graph.unwrap_or(self.data);
+        // Explicit shape targets (SHACL 1.2): the nodes that name the shape with `sh:shape`.
+        g.subjects(sh::SHAPE, &self.shapes.get(shape).node, &mut out);
         for t in &self.shapes.get(shape).targets {
             match t {
                 Target::Node(n) => out.push(n.clone()),
@@ -482,6 +549,12 @@ impl<'a> Validator<'a> {
                     let mut pairs = Vec::new();
                     g.with_predicate(p.as_ref(), &mut pairs);
                     out.extend(pairs.into_iter().map(|(_, o)| o));
+                }
+                Target::Where(w) => {
+                    let mut nodes = Vec::new();
+                    self.where_candidates(*w, g, &mut nodes);
+                    dedup(&mut nodes);
+                    out.extend(nodes.into_iter().filter(|n| self.check_any(n, *w)));
                 }
                 Target::Sparql(i) => {
                     let found = self.sparql_targets(*i);
@@ -508,11 +581,131 @@ impl<'a> Validator<'a> {
         out
     }
 
+    /// The properties `sh:closed sh:ByTypes` allows `v` through its types (`rdf:type` in the
+    /// data graph): those [`by_types`] gives each. Empty for a shape closed with `true`.
+    fn allowed_by_types(
+        &self,
+        v: &Term,
+        by_types: Option<&FxHashMap<Term, FxHashSet<NamedNode>>>,
+    ) -> FxHashSet<NamedNode> {
+        let mut out = FxHashSet::default();
+        if let Some(by_types) = by_types {
+            let mut types = Vec::new();
+            self.data.objects(v, rdf::TYPE, &mut types);
+            for t in &types {
+                if let Some(props) = by_types.get(t) {
+                    out.extend(props.iter().cloned());
+                }
+            }
+        }
+        out
+    }
+
+    /// The nodes of `g` that may conform to shape `w` of an `sh:targetWhere`: those
+    /// [`Validator::narrow_where`] gives, else every subject and object of `g`, read one
+    /// predicate at a time into a set (the distinct nodes, not every triple, are held).
+    pub(crate) fn where_candidates(&self, w: ShapeId, g: &dyn DataGraph, out: &mut Vec<Term>) {
+        if self.narrow_where(w, g, out, 0) {
+            return;
+        }
+        let mut predicates = Vec::new();
+        g.predicates(&mut predicates);
+        predicates.sort_unstable();
+        predicates.dedup();
+        let mut nodes: FxHashSet<Term> = FxHashSet::default();
+        let mut pairs = Vec::new();
+        for p in &predicates {
+            pairs.clear();
+            g.with_predicate(p.as_ref(), &mut pairs);
+            for (s, o) in pairs.drain(..) {
+                nodes.insert(s);
+                nodes.insert(o);
+            }
+        }
+        out.extend(nodes);
+    }
+
+    /// Appends to `out` a superset of the nodes of `g` that conform to shape `w`, and returns
+    /// `true`, when a constraint of `w` bounds them: for a node shape its `sh:hasValue`,
+    /// `sh:in` or `sh:class`, or any bounded shape of its `sh:node`, `sh:and` or `sh:property`;
+    /// for a property shape whose path is a predicate or its inverse, `sh:minCount` of 1 or
+    /// more or `sh:hasValue` (the subjects, or objects, of that predicate). Returns `false`
+    /// (and appends nothing) otherwise.
+    fn narrow_where(
+        &self,
+        w: ShapeId,
+        g: &dyn DataGraph,
+        out: &mut Vec<Term>,
+        depth: usize,
+    ) -> bool {
+        let s = self.shapes.get(w);
+        if s.deactivated || depth > 16 {
+            return false;
+        }
+        if let Some(path) = &s.path {
+            let (p, inverse) = match path {
+                Path::Predicate(p) => (p, false),
+                Path::Inverse(inner) => match inner.as_ref() {
+                    Path::Predicate(p) => (p, true),
+                    _ => return false,
+                },
+                _ => return false,
+            };
+            let required = s.components.iter().any(|c| match c {
+                Component::MinCount(n) => *n >= 1,
+                Component::HasValue(_) => true,
+                _ => false,
+            });
+            if !required {
+                return false;
+            }
+            let mut pairs = Vec::new();
+            g.with_predicate(p.as_ref(), &mut pairs);
+            out.extend(pairs.into_iter().map(|(s, o)| if inverse { o } else { s }));
+            return true;
+        }
+        for c in &s.components {
+            match c {
+                Component::HasValue(v) => {
+                    out.push(v.clone());
+                    return true;
+                }
+                Component::In(values) => {
+                    out.extend(values.iter().cloned());
+                    return true;
+                }
+                Component::Class(classes) => {
+                    for c in classes {
+                        for class in self.subclasses(c) {
+                            g.subjects(rdf::TYPE, &class, out);
+                        }
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        // A node conforms to each of these, so any bounded one bounds the shape.
+        for c in &s.components {
+            let members: &[ShapeId] = match c {
+                Component::Node(m) | Component::Property(m) => std::slice::from_ref(m),
+                Component::And(ms) => ms,
+                _ => continue,
+            };
+            for &m in members {
+                if self.narrow_where(m, g, out, depth + 1) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Validates the whole data graph: every focus node of every targeted shape. Returns the
     /// `(focus node, shape)` pairs that do not conform; empty when the graph conforms.
     pub fn validate(&self) -> Vec<(Term, ShapeId)> {
         let mut out = Vec::new();
-        for &s in self.shapes.targeted() {
+        for &s in self.targeted() {
             if let Some((ids, foci)) = self.focus_ids(s) {
                 self.prefetch_ids(ids, s, &foci);
                 out.extend(
@@ -548,7 +741,7 @@ impl<'a> Validator<'a> {
     /// finding its focus nodes to checking the last one, with the shapes it reaches, but not
     /// the time `emit` takes.
     pub fn report(&self, emit: &mut dyn FnMut(ValidationResult<'a>)) {
-        for &s in self.shapes.targeted() {
+        for &s in self.targeted() {
             let start = Instant::now();
             let mut emitting = Duration::ZERO;
             self.report_shape(s, &mut |r| {
@@ -625,7 +818,7 @@ impl<'a> Validator<'a> {
     pub fn shape_counts(&self) -> Vec<ShapeCount> {
         let mut counts = vec![(0usize, 0usize); self.shapes.len()];
         let mut distinct: Vec<FxHashSet<u64>> = vec![FxHashSet::default(); self.shapes.len()];
-        for &s in self.shapes.targeted() {
+        for &s in self.targeted() {
             for focus in self.focus_nodes(s) {
                 self.count(&focus, s, 0, &mut counts, &mut distinct);
             }
@@ -793,14 +986,18 @@ impl<'a> Validator<'a> {
                     }
                     continue;
                 }
-                Component::Closed { allowed } => {
+                Component::Closed { allowed, by_types } => {
                     // One result per statement of a property that is not allowed, with the
                     // property as path and its object as value.
                     let component = core_component("Closed");
                     for v in &values {
+                        let typed = self.allowed_by_types(v, by_types.as_deref());
                         let mut out = Vec::new();
                         self.data.outgoing(v, &mut out);
-                        for (p, o) in out.into_iter().filter(|(p, _)| !allowed.contains(p)) {
+                        for (p, o) in out
+                            .into_iter()
+                            .filter(|(p, _)| !allowed.contains(p) && !typed.contains(p))
+                        {
                             emit(ValidationResult {
                                 focus_node: focus.clone(),
                                 result_path: Some(Cow::Owned(Path::Predicate(p))),
@@ -1215,10 +1412,12 @@ impl<'a> Validator<'a> {
                     })
                 })
             }
-            Component::Closed { allowed } => values.iter().all(|v| {
+            Component::Closed { allowed, by_types } => values.iter().all(|v| {
+                let typed = self.allowed_by_types(v, by_types.as_deref());
                 let mut out = Vec::new();
                 self.data.outgoing(v, &mut out);
-                out.iter().all(|(p, _)| allowed.contains(p))
+                out.iter()
+                    .all(|(p, _)| allowed.contains(p) || typed.contains(p))
             }),
             Component::Not(s) => values.iter().all(|v| !conforms(v, *s)),
             Component::And(list) => values.iter().all(|v| list.iter().all(|s| conforms(v, *s))),

@@ -372,6 +372,71 @@ does not conform in
 without the key's values is not compared, so add `sh:minCount 1` on the key's property when
 every station needs a code.
 
+### Shapes as classes, closed by type, and targets by condition
+
+SHACL 1.2 also lets a class be its own shape, and close a node over the properties its types
+declare. A `sh:ShapeClass` is a class and a node shape at once, so its instances are checked
+against it. With `sh:closed sh:ByTypes`, a node may only use `rdf:type` and the properties
+declared for its types, their superclasses and the shapes that target them. `sh:targetWhere`
+picks the focus nodes by a shape instead of a class: here, the stations that have a platform.
+Save as `typed-shapes.ttl`:
+
+<!-- test: file typed-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+ex:Stop a sh:ShapeClass ;
+  sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
+  sh:closed sh:ByTypes .
+ex:Station a sh:ShapeClass ;
+  rdfs:subClassOf ex:Stop ;
+  sh:property [ sh:path ex:platform ] ;
+  sh:closed sh:ByTypes .
+
+ex:PlatformsNumbered a sh:NodeShape ;
+  sh:targetWhere [ sh:class ex:Station ;
+                   sh:property [ sh:path ex:platform ; sh:minCount 1 ] ] ;
+  sh:property [ sh:path ex:platform ; sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ] .
+```
+
+and this as `stops.ttl`, where a halt (a stop, not a station) has a platform, a station has
+no name, and another station's platform is not a number. Which nodes are instances of a class
+is read from the data, so the data says that a station is a stop:
+
+<!-- test: file stops.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+ex:Station rdfs:subClassOf ex:Stop .
+ex:Hansbeke a ex:Stop ; ex:name "Hansbeke" ; ex:platform 1 .
+ex:Aalter a ex:Station ; ex:platform 1 , 2 .
+ex:Brugge a ex:Station ; ex:name "Brugge" ; ex:platform "A" .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data stops.ttl --shapes typed-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:focusNode <https://example.org/rail#Hansbeke> ;
+sh:sourceConstraintComponent sh:ClosedConstraintComponent ;
+sh:focusNode <https://example.org/rail#Aalter> ;
+sh:sourceConstraintComponent sh:MinCountConstraintComponent ;
+sh:value "A" ;
+does not conform in
+```
+
+Hansbeke may not have a platform, because only `ex:Station` declares it. Aalter is a stop
+through `rdfs:subClassOf`, so it needs a name, and it may use `ex:name` because `ex:Stop`, the
+superclass, declares it. Brugge is a target of `ex:PlatformsNumbered`
+because it has a platform. A node in the data can also name the shape it should conform to
+with `sh:shape`.
+
 ### Values the shapes graph supplies
 
 A property shape can give values that the data leaves out. `sh:defaultValue` stands in when a
@@ -464,6 +529,63 @@ A variable the row leaves unbound stays as written. The parameters of a constrai
 you declare yourself fill in the same way, as `{$min}` for its `ex:min` parameter. Rows that
 would make the same result (the same focus node, value, path and message), as a query that
 joins through several paths returns, give it once.
+
+### Periods that cannot be read
+
+A validity written with OWL-Time can be wrong in ways no datatype check sees: an end before
+its beginning, or one instant written twice (as a date and as a date-time) with values that do
+not agree. Such a period has no value for `tt:hasPeriod`, so the entity silently drops out of
+every "valid at" query. `tts:orderedPeriod true` on a property shape finds them. Save as
+`validity-shapes.ttl`:
+
+<!-- test: file validity-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix tts: <http://w3id.org/tripletrail/shapes#> .
+
+ex:ValidityShape a sh:NodeShape ;
+  sh:targetSubjectsOf ex:validity ;
+  sh:property [ sh:path ex:validity ; tts:orderedPeriod true ] .
+```
+
+and this as `validities.ttl`, where one section ends before it begins and another's start is
+written as two different days:
+
+<!-- test: file validities.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix time: <http://www.w3.org/2006/time#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex:S30 ex:validity [
+  time:hasBeginning [ time:inXSDDate "2024-01-01"^^xsd:date ] ;
+  time:hasEnd [ time:inXSDDate "2030-12-31"^^xsd:date ] ] .
+ex:S31 ex:validity [
+  time:hasBeginning [ time:inXSDDate "2026-01-01"^^xsd:date ] ;
+  time:hasEnd [ time:inXSDDate "2025-12-31"^^xsd:date ] ] .
+ex:S32 ex:validity [
+  time:hasBeginning [ time:inXSDDate "2024-03-02"^^xsd:date ;
+                      time:inXSDDateTimeStamp "2024-03-01T00:00:00Z"^^xsd:dateTimeStamp ] ] .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data validities.ttl --shapes validity-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:resultMessage "The period begins at 2026-01-01T00:00:00Z, not before its end, which runs until 2026-01-01T00:00:00Z" .
+sh:resultMessage "The writings 2024-03-02 and 2024-03-01T00:00:00Z of one instant have no instant in common" .
+sh:sourceConstraintComponent <http://w3id.org/tripletrail/shapes#OrderedPeriodConstraintComponent> ;
+```
+
+A day as the end covers that whole day, so S31's end runs until the start of 2026-01-01. A beginning
+on the same day as the end is fine; a date-time end is the end itself, so an interval from and
+to the same instant is reported. The writings are compared as `time:inXSDDateTimeStamp`,
+`inXSDDateTime`, `inXSDDate`, `inXSDgYearMonth` and `inXSDgYear`: a date and a date-time on
+that day agree.
 
 ### Read vocabularies without checking them
 

@@ -266,6 +266,69 @@ fn compatibility_report_per_vehicle() {
     );
 }
 
+/// Route mode (#953): with pgr:start_vid and pgr:end_vid, the report routes without the
+/// rules and checks the route's edges step by step, while `rail:route` detours.
+#[test]
+fn compatibility_report_route_mode() {
+    let e = road_engine();
+    let report = |params: &str| -> Vec<String> {
+        let q = format!(
+            r#"SELECT ?seq ?edge ?agg ?conforms ?rule WHERE {{
+            SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] pgr:function rail:compatibilityReport ; {} {params}
+               pgr:seq ?seq ; pgr:edge ?edge ; pgr:agg_cost ?agg ; pgr:conforms ?conforms ;
+               pgr:rule ?rule .
+            {ROAD_EDGES} }} }}"#,
+            vehicle("heavy")
+        );
+        rows(&e, &q)
+            .unwrap_or_else(|err| panic!("{err}\n{q}"))
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|c| {
+                        c.as_deref().map_or("-".to_owned(), |s| {
+                            s.parse::<f64>().map_or(s.to_owned(), |n| n.to_string())
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    };
+    // The direct route A-B-C-D: s2 fails the height rule; agg_cost is the cost up to the edge.
+    assert_eq!(
+        report("pgr:start_vid ex:A ; pgr:end_vid ex:D ;"),
+        [
+            "1 s1 0 true -",
+            "2 s2 1 false -",
+            "2 s2 1 false heightRule",
+            "3 s3 2 true -",
+        ]
+    );
+    // rail:route with the same vehicle takes the long way round.
+    assert_eq!(drive(&e, &vehicle("heavy")), ["s6", "s7"]);
+    // Through via vertices: A, E, D (agg_cost is that of the whole route).
+    assert_eq!(
+        report("pgr:via ex:A ; pgr:via ex:E ; pgr:via ex:D ;"),
+        [
+            "1 s1 0 true -",
+            "2 s4 1 false -",
+            "2 s4 1 false weightRule",
+            "3 s5 3 true -",
+            "4 s3 5 true -",
+        ]
+    );
+    // One end alone, or both ends with via vertices, is an error.
+    let q = format!(
+        r#"SELECT ?edge WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+        [] pgr:function rail:compatibilityReport ; pgr:start_vid ex:A ; pgr:edge ?edge .
+        {ROAD_EDGES} }} }}"#
+    );
+    let err = rows(&e, &q).unwrap_err();
+    assert!(err.contains("pgr:start_vid and pgr:end_vid"), "{err}");
+}
+
 /// Roads and vehicles in a named graph (#949): the filter, reading the default graph, would
 /// find no vehicle values and route unfiltered; it fails instead, and works with
 /// `pgr:data_graph` or with the union of all graphs as the default graph.

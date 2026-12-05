@@ -222,7 +222,13 @@ Brussels-Central,Brussels-South,1880
 ```
 
 The spatial index turns such a filter into a search of the index rather than a comparison of
-every pair, so the same query stays fast on millions of geometries.
+every pair, so the same query stays fast on millions of geometries. It does so too when a
+`BIND` computes the distance and the `FILTER` compares it
+(`BIND(geof:distance(?p, ?q, uom:metre) AS ?d) FILTER(?d < 2500)`), or when the bound, the unit
+or the point comes from a `BIND` of a constant or a `VALUES` block of one row
+(`VALUES ?max { 2500 } FILTER(geof:distance(?p, ?q, uom:metre) < ?max)`). A distance changed
+before it is compared, such as `geof:distance(...) / 1000 AS ?km` then `?km < 30`, is not
+recognised: compare the distance itself.
 
 The index is built the first time a query needs it (or at start, on a server) and saved with
 the dataset each time its writes are written into a new checkpoint. A server that starts again
@@ -335,6 +341,19 @@ POINT(204511.47 160549.38),POINT(704511.84 660556.36)
 Coordinates in a national grid are good to about a metre where the grid's datum is not ETRS89
 (Lambert 72's BD72, for one): TripleTrail shifts them with the EPSG's 7-parameter transformation,
 as PROJ does without its grid files.
+
+For Belgian Lambert 72 you can give the grid file the Belgian institute (NGI) publishes for it,
+and the coordinates are then good to about a centimetre instead of 10 to 30. Download PROJ's copy,
+`be_ign_bd72lb72_etrs89lb08.tif`, from <https://cdn.proj.org/be_ign_bd72lb72_etrs89lb08.tif>
+(or use NGI's `bd72lb72_etrs89lb08.gsb`), and start the server with it:
+
+```sh
+tripletrail serve --location data --bd72-grid be_ign_bd72lb72_etrs89lb08.tif
+```
+
+Other commands, and the Python package, read the file `TRIPLETRAIL_BD72_GRID` names. The grid is
+licensed under CC-BY 4.0, which is why TripleTrail does not ship it. Without it, the first query
+that converts Lambert 72 prints a warning saying that the 7-parameter shift is used.
 
 ## Kilometres along a line
 

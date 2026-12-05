@@ -70,7 +70,7 @@ impl Check {
         emit: &mut dyn FnMut(ValidationResult<'a>),
     ) {
         if self.named.is_empty() {
-            for &s in self.shapes.targeted() {
+            for &s in v.targeted() {
                 if v.is_target(focus, s) {
                     v.report_focus(focus, s, emit);
                 }
@@ -445,7 +445,8 @@ fn triple_rows<'a>(triples: impl Iterator<Item = oxigraph::model::TripleRef<'a>>
         .collect()
 }
 
-/// The columns of `rail:compatibilityReport`.
+/// The columns of `rail:compatibilityReport`. `seq` and `agg_cost` are those of route mode's
+/// steps (#953), unbound in edge mode; `conforms` is whether the row's edge passes.
 pub(crate) const REPORT_COLUMNS: &[&str] = &[
     "edge",
     "focus_node",
@@ -454,7 +455,124 @@ pub(crate) const REPORT_COLUMNS: &[&str] = &[
     "value",
     "vehicle_value",
     "message",
+    "seq",
+    "agg_cost",
+    "conforms",
 ];
+
+/// Where [`REPORT_COLUMNS`] has `seq`, `agg_cost` and `conforms`.
+const SEQ: usize = 7;
+const AGG_COST: usize = 8;
+const CONFORMS: usize = 9;
+
+/// The rule inputs of a report, ready to check edges with.
+struct Reporter<'a> {
+    network: &'a Network,
+    request: &'a Request,
+    evaluator: &'a Evaluator,
+    data: StoreGraph,
+    checks: Checks,
+    /// The edges `pgr:constraint` rejects.
+    rejected: Option<Vec<bool>>,
+    /// The focus node of each row of the network, as an index in `foci`.
+    row_focus: Vec<Option<u32>>,
+    foci: Vec<&'a Term>,
+}
+
+impl<'a> Reporter<'a> {
+    fn new(
+        store: &Dataset,
+        union: bool,
+        evaluator: &'a Evaluator,
+        network: &'a Network,
+        request: &'a Request,
+    ) -> Result<Self, PgrError> {
+        let data = data_graph(store, union, request);
+        let checks = if request.shapes.is_some() || request.vehicle.is_some() {
+            checks(store, union, evaluator, request, &data)?
+        } else {
+            Checks {
+                checks: Vec::new(),
+                inferred: Inferred::new(),
+                reads: BTreeSet::new(),
+                any: false,
+                compiled: None,
+            }
+        };
+        let rejected = match &request.constraint {
+            Some(c) => Some(network.constraint_rejects(c)?),
+            None => None,
+        };
+        let (row_focus, foci) = foci(network, request)?;
+        Ok(Self {
+            network,
+            request,
+            evaluator,
+            data,
+            checks,
+            rejected,
+            row_focus,
+            foci,
+        })
+    }
+
+    /// The row of an edge that `pgr:constraint` rejects.
+    fn constraint_row(&self, edge: u32, focus: Option<&Term>) -> Row {
+        let mut row = vec![None; REPORT_COLUMNS.len()];
+        row[0] = Some(self.network.graph.edges[edge as usize].clone());
+        row[1] = focus.cloned();
+        row[6] = self
+            .request
+            .constraint
+            .as_ref()
+            .map(|c| Literal::from(format!("pgr:constraint {c} is false")).into());
+        row[CONFORMS] = Some(Literal::from(false).into());
+        row
+    }
+
+    fn rejects(&self, edge: u32) -> bool {
+        self.rejected.as_ref().is_some_and(|r| r[edge as usize])
+    }
+
+    /// The failing results of each focus node of `batch`, as rows without the edge.
+    fn results(&self, batch: &[&Term]) -> Result<Vec<Vec<Row>>, PgrError> {
+        let mut found: Vec<Vec<Row>> = vec![Vec::new(); batch.len()];
+        let Checks {
+            checks,
+            inferred,
+            compiled,
+            ..
+        } = &self.checks;
+        if checks.is_empty() {
+            return Ok(found);
+        }
+        let ev = Ev(self.evaluator);
+        self.data.read(|g| {
+            let with_inferred = Union(vec![g, inferred]);
+            let g: &dyn DataGraph = if inferred.is_empty() {
+                g
+            } else {
+                &with_inferred
+            };
+            let validators: Vec<Validator<'_>> =
+                checks.iter().map(|c| c.validator(g, &ev)).collect();
+            for (c, v) in checks.iter().zip(&validators) {
+                c.prefetch(v, batch);
+                let rules = compiled.as_ref().filter(|_| c.rules);
+                for (k, focus) in batch.iter().enumerate() {
+                    c.report(v, focus, &mut |r| {
+                        result_rows(&r, rules, g, &mut found[k]);
+                    });
+                }
+            }
+            validators
+                .iter()
+                .find_map(Validator::take_error)
+                .map_or(Ok(()), |e| Err(shacl(e)))
+        })?;
+        Ok(found)
+    }
+}
 
 /// `rail:compatibilityReport`, edge mode (#952): for every edge of the network that the
 /// request's filter would leave out, one row per failing result ([`REPORT_COLUMNS`]): the
@@ -472,42 +590,12 @@ pub(crate) fn report_table(
     limit: Option<usize>,
 ) -> Result<Vec<Row>, PgrError> {
     let limit = limit.unwrap_or(usize::MAX);
-    let data = data_graph(store, union, request);
-    let Checks {
-        checks,
-        inferred,
-        compiled,
-        ..
-    } = if request.shapes.is_some() || request.vehicle.is_some() {
-        checks(store, union, evaluator, request, &data)?
-    } else {
-        Checks {
-            checks: Vec::new(),
-            inferred: Inferred::new(),
-            reads: BTreeSet::new(),
-            any: false,
-            compiled: None,
-        }
-    };
-    let rejected = match &request.constraint {
-        Some(c) => Some(network.constraint_rejects(c)?),
-        None => None,
-    };
-    let constraint_row = |edge: u32, focus: Option<&Term>| -> Row {
-        let mut row = vec![None; REPORT_COLUMNS.len()];
-        row[0] = Some(network.graph.edges[edge as usize].clone());
-        row[1] = focus.cloned();
-        row[6] = request
-            .constraint
-            .as_ref()
-            .map(|c| Literal::from(format!("pgr:constraint {c} is false")).into());
-        row
-    };
-    let (row_focus, foci) = foci(network, request)?;
+    let reporter = Reporter::new(store, union, evaluator, network, request)?;
+    let (row_focus, foci) = (&reporter.row_focus, &reporter.foci);
     // The edges of each focus node, each once, in the order of the rows.
     let mut edges_of: Vec<Vec<u32>> = vec![Vec::new(); foci.len()];
     let mut unfocused = Vec::new();
-    for (r, focus) in network.graph.rows.iter().zip(&row_focus) {
+    for (r, focus) in network.graph.rows.iter().zip(row_focus) {
         let list = match focus {
             Some(f) => &mut edges_of[*f as usize],
             None => &mut unfocused,
@@ -518,38 +606,11 @@ pub(crate) fn report_table(
     }
     let mut out = Vec::new();
     for (start, batch) in (0..).step_by(BATCH).zip(foci.chunks(BATCH)) {
-        // The failing results of each focus node of the batch, as rows without the edge.
-        let mut found: Vec<Vec<Row>> = vec![Vec::new(); batch.len()];
-        if !checks.is_empty() {
-            let ev = Ev(evaluator);
-            data.read(|g| {
-                let with_inferred = Union(vec![g, &inferred]);
-                let g: &dyn DataGraph = if inferred.is_empty() {
-                    g
-                } else {
-                    &with_inferred
-                };
-                let validators: Vec<Validator<'_>> =
-                    checks.iter().map(|c| c.validator(g, &ev)).collect();
-                for (c, v) in checks.iter().zip(&validators) {
-                    c.prefetch(v, batch);
-                    let rules = compiled.as_ref().filter(|_| c.rules);
-                    for (k, focus) in batch.iter().enumerate() {
-                        c.report(v, focus, &mut |r| {
-                            result_rows(&r, rules, g, &mut found[k]);
-                        });
-                    }
-                }
-                validators
-                    .iter()
-                    .find_map(Validator::take_error)
-                    .map_or(Ok(()), |e| Err(shacl(e)))
-            })?;
-        }
+        let found = reporter.results(batch)?;
         for (k, rows) in found.into_iter().enumerate() {
             for &edge in &edges_of[start + k] {
-                if rejected.as_ref().is_some_and(|r| r[edge as usize]) {
-                    out.push(constraint_row(edge, Some(foci[start + k])));
+                if reporter.rejects(edge) {
+                    out.push(reporter.constraint_row(edge, Some(foci[start + k])));
                 }
                 for row in &rows {
                     let mut row = row.clone();
@@ -563,15 +624,77 @@ pub(crate) fn report_table(
             }
         }
     }
-    if let Some(r) = &rejected {
-        out.extend(
-            unfocused
-                .iter()
-                .filter(|&&e| r[e as usize])
-                .map(|&e| constraint_row(e, None)),
-        );
-    }
+    out.extend(
+        unfocused
+            .iter()
+            .filter(|&&e| reporter.rejects(e))
+            .map(|&e| reporter.constraint_row(e, None)),
+    );
     out.truncate(limit);
+    Ok(out)
+}
+
+/// `rail:compatibilityReport`, route mode (#953): for each step of a route found without the
+/// rules (`steps`: the edge's id in the network and the cost of the route up to it), one row
+/// with `seq`, `edge`, `agg_cost` and `conforms`, then one row per failing result of its
+/// edge, as in edge mode, with the same `seq` and `agg_cost`.
+pub(crate) fn report_route_table(
+    store: &Dataset,
+    union: bool,
+    evaluator: &Evaluator,
+    network: &Network,
+    request: &Request,
+    steps: &[(u32, Option<Term>)],
+) -> Result<Vec<Row>, PgrError> {
+    let reporter = Reporter::new(store, union, evaluator, network, request)?;
+    // The first row of each edge gives its focus node.
+    let mut focus_of: HashMap<u32, Option<u32>> = HashMap::new();
+    for (r, f) in network.graph.rows.iter().zip(&reporter.row_focus) {
+        focus_of.entry(r.id).or_insert(*f);
+    }
+    // The route's focus nodes, each once, checked together.
+    let mut index: HashMap<u32, usize> = HashMap::new();
+    let mut batch: Vec<&Term> = Vec::new();
+    for &(edge, _) in steps {
+        if let Some(Some(f)) = focus_of.get(&edge) {
+            index.entry(*f).or_insert_with(|| {
+                batch.push(reporter.foci[*f as usize]);
+                batch.len() - 1
+            });
+        }
+    }
+    let mut found = Vec::new();
+    for part in batch.chunks(BATCH) {
+        found.extend(reporter.results(part)?);
+    }
+    let mut out = Vec::new();
+    for (seq, (edge, agg_cost)) in steps.iter().enumerate() {
+        let seq: Term = Literal::from((seq + 1) as i64).into();
+        let edge = *edge;
+        let mut failing = Vec::new();
+        let focus = focus_of.get(&edge).copied().flatten();
+        if reporter.rejects(edge) {
+            failing.push(reporter.constraint_row(edge, focus.map(|f| reporter.foci[f as usize])));
+        }
+        if let Some(k) = focus.and_then(|f| index.get(&f)) {
+            for row in &found[*k] {
+                let mut row = row.clone();
+                row[0] = Some(network.graph.edges[edge as usize].clone());
+                failing.push(row);
+            }
+        }
+        let mut step = vec![None; REPORT_COLUMNS.len()];
+        step[0] = Some(network.graph.edges[edge as usize].clone());
+        step[1] = focus.map(|f| reporter.foci[f as usize].clone());
+        step[CONFORMS] = Some(Literal::from(failing.is_empty()).into());
+        out.push(step);
+        out.extend(failing);
+        for row in out.iter_mut().rev().take_while(|r| r[SEQ].is_none()) {
+            row[SEQ] = Some(seq.clone());
+            row[AGG_COST] = agg_cost.clone();
+        }
+    }
+    out.truncate(request.limit.unwrap_or(usize::MAX));
     Ok(out)
 }
 
@@ -621,6 +744,9 @@ fn result_rows(
                 value.clone(),
                 v.clone(),
                 message.clone(),
+                None,
+                None,
+                Some(Literal::from(false).into()),
             ]);
         }
     }

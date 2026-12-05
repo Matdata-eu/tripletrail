@@ -83,6 +83,52 @@ constant node expressions here; a blank node value of either is ignored. In SHAC
 `sh:defaultValue` did not take part in validation, so a shape that has it can now report what
 it did not before.
 
+SHACL 1.2's targets and shape typing work too (#856):
+
+- `sh:targetWhere` takes a shape, and the nodes of the data graph that conform to it are the
+  focus nodes. Only some nodes are tried when the shape bounds them: a node shape with
+  `sh:class` (its instances), `sh:hasValue` or `sh:in` (those values); a property shape whose
+  path is a predicate or `sh:inversePath` of one, with `sh:minCount` 1 or more or `sh:hasValue`
+  (the subjects, or objects, of that predicate); or a node shape whose `sh:property`,
+  `sh:node` or `sh:and` reaches one of these. Without such a condition every distinct subject
+  and object of the data graph is tried: they are collected one predicate at a time into a set,
+  which holds each node once (about the memory of the data's distinct terms, not of its
+  triples), and each is checked against the shape. On a large store, give the shape a
+  condition. Such a shape also makes validation read every predicate, so a pgRouting shape
+  filter that uses it is dropped on any write.
+- A node that names a shape with `sh:shape` in the data graph is a focus node of that shape.
+- `sh:ShapeClass` is a node shape and a class at once: its instances in the data are its
+  focus nodes, as for a node that is both `rdfs:Class` and `sh:NodeShape`.
+- `sh:closed sh:ByTypes` closes a node over the properties of its types. Each `rdf:type` of the
+  value node contributes the properties of the `sh:property` shapes of that class, of its
+  superclasses (`rdfs:subClassOf`), of the shapes that target it with `sh:targetClass`, and of
+  the shapes those reach through `sh:node`. `rdf:type` and `sh:ignoredProperties` are allowed
+  too. A class is followed to its superclasses and targeting shapes only when the shapes graph
+  declares it `rdfs:Class`, `owl:Class` or `sh:ShapeClass`; a class declared only in the data
+  graph contributes just its own `sh:property` shapes, if any.
+
+`tts:orderedPeriod true` (#313; `tts:` is `http://w3id.org/tripletrail/shapes#`) on a property
+shape checks the temporal entities its path leads to, read as `tt:hasPeriod` reads them
+([function matrix](function-matrix.md)): the value node, or each `time:hasTime` of it. There is
+one result, with the entity as `sh:value`, for each interval whose earliest beginning
+(`time:hasBeginning`, `dcat:startDate`, `schema:startDate`) is not before its latest end
+(`time:hasEnd`, `dcat:endDate`, `schema:endDate`); an end written as a date, month or year
+covers its whole span, and an end written as a date-time is the end itself. There is one
+result for each two XSD writings of one instant (`time:inXSDDateTimeStamp`, `inXSDDateTime`,
+`inXSDDate`, `inXSDgYearMonth`, `inXSDgYear`; the value node, its beginning or end) that have no
+instant in common, with the first by property name as `sh:value` and both in the message. `tt:hasPeriod` gives
+the first no period and the second its most precise writing, so without the check they drop out
+of "valid at" queries unnoticed. The results' `sh:sourceConstraintComponent` is
+`tts:OrderedPeriodConstraintComponent`; a `sh:message` on the shape replaces the default
+messages. The checks are queries that use the `tt:` period functions, so they need the
+TripleTrail engine, as every validation through the CLI, server and Python does; a node shape
+ignores the parameter. With more focus nodes than one batch (4,096), each check runs once over
+the whole data graph rather than once per batch, as `tt:hasPeriod` reads the periods of all
+entities at once either way. On 1.5 million generated validity intervals (7.2 million
+triples: dates on both sides, a tenth open-ended), `tripletrail validate` with this one shape
+takes 4 min 17 s on 4 cores, about four times the 63 s that `?x ex:validity/tt:hasPeriod ?p`
+takes on the same store: the interval check reads the periods of both sides.
+
 On the tripletrail store, validation reads the data by term ids (#711): focus nodes, paths,
 `sh:class` (with its subclasses), `sh:hasValue`, `sh:in`, `sh:nodeKind`, `sh:minCount` and
 `sh:maxCount`, `sh:equals`, `sh:disjoint`, `sh:subsetOf`, `sh:closed`, `sh:node`,

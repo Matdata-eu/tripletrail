@@ -915,6 +915,19 @@ impl Request {
                     "the via functions need at least two pgr:via vertices".into(),
                 ));
             }
+        } else if function == PgrFunction::CompatibilityReport {
+            // Route mode (#953): a route from pgr:start_vid to pgr:end_vid, or through the
+            // pgr:via vertices, as rail:route and pgr_dijkstraVia find it.
+            let ends = !start_vids.is_empty() || !end_vids.is_empty();
+            if (start_vids.is_empty() != end_vids.is_empty())
+                || (ends && !vias.is_empty())
+                || vias.len() == 1
+            {
+                return Err(PgrError::Request(
+                    "rail:compatibilityReport checks a route with pgr:start_vid and pgr:end_vid, or with two or more pgr:via, or every edge with neither"
+                        .into(),
+                ));
+            }
         } else if !vias.is_empty() {
             return Err(PgrError::Request(
                 "pgr:via is only for pgr_dijkstraVia and pgr_trspVia".into(),
