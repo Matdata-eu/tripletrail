@@ -466,12 +466,12 @@ tripletrail validate --data validities.ttl --shapes validity-shapes.ttl
 
 <!-- test: output contains -->
 ```text
-sh:resultMessage "The period begins at 2026-01-01T00:00:00Z, not before it ends at 2026-01-01T00:00:00Z" .
+sh:resultMessage "The period begins at 2026-01-01T00:00:00Z, not before its end, which runs until 2026-01-01T00:00:00Z" .
 sh:resultMessage "The writings 2024-03-02 and 2024-03-01T00:00:00Z of one instant have no instant in common" .
 sh:sourceConstraintComponent <http://w3id.org/tripletrail/shapes#OrderedPeriodConstraintComponent> ;
 ```
 
-A day as the end covers that whole day, so S31's end is the start of 2026-01-01. A beginning
+A day as the end covers that whole day, so S31's end runs until the start of 2026-01-01. A beginning
 on the same day as the end is fine; a date-time end is the end itself, so an interval from and
 to the same instant is reported. The writings are compared as `time:inXSDDateTimeStamp`,
 `inXSDDateTime`, `inXSDDate`, `inXSDgYearMonth` and `inXSDgYear`: a date and a date-time on

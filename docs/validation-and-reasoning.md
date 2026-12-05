@@ -84,13 +84,18 @@ one result, with the entity as `sh:value`, for each interval whose earliest begi
 covers its whole span, and an end written as a date-time is the end itself. There is one
 result for each two XSD writings of one instant (`time:inXSDDateTimeStamp`, `inXSDDateTime`,
 `inXSDDate`, `inXSDgYearMonth`, `inXSDgYear`; the value node, its beginning or end) that have no
-instant in common, with the first as `sh:value` and both in the message. `tt:hasPeriod` gives
+instant in common, with the first by property name as `sh:value` and both in the message. `tt:hasPeriod` gives
 the first no period and the second its most precise writing, so without the check they drop out
 of "valid at" queries unnoticed. The results' `sh:sourceConstraintComponent` is
 `tts:OrderedPeriodConstraintComponent`; a `sh:message` on the shape replaces the default
 messages. The checks are queries that use the `tt:` period functions, so they need the
 TripleTrail engine, as every validation through the CLI, server and Python does; a node shape
-ignores the parameter.
+ignores the parameter. With more focus nodes than one batch (4,096), each check runs once over
+the whole data graph rather than once per batch, as `tt:hasPeriod` reads the periods of all
+entities at once either way. On 1.5 million generated validity intervals (7.2 million
+triples: dates on both sides, a tenth open-ended), `tripletrail validate` with this one shape
+takes 4 min 17 s on 4 cores, about four times the 63 s that `?x ex:validity/tt:hasPeriod ?p`
+takes on the same store: the interval check reads the periods of both sides.
 
 On the tripletrail store, validation reads the data by term ids (#711): focus nodes, paths,
 `sh:class` (with its subclasses), `sh:hasValue`, `sh:in`, `sh:nodeKind`, `sh:minCount` and

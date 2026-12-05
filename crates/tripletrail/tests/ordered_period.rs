@@ -101,22 +101,22 @@ fn a_beginning_not_before_the_end_is_a_result() {
             (
                 "dcat",
                 "node",
-                "The period begins at 2021-01-01T00:00:00Z, not before it ends at 2021-01-01T00:00:00Z"
+                "The period begins at 2021-01-01T00:00:00Z, not before its end, which runs until 2021-01-01T00:00:00Z"
             ),
             (
                 "empty",
                 "node",
-                "The period begins at 2021-01-01T00:00:00Z, not before it ends at 2021-01-01T00:00:00Z"
+                "The period begins at 2021-01-01T00:00:00Z, not before its end, which runs until 2021-01-01T00:00:00Z"
             ),
             (
                 "reversed",
                 "node",
-                "The period begins at 2021-01-01T00:00:00Z, not before it ends at 2020-01-02T00:00:00Z"
+                "The period begins at 2021-01-01T00:00:00Z, not before its end, which runs until 2020-01-02T00:00:00Z"
             ),
             (
                 "viaTime",
                 "node",
-                "The period begins at 2022-01-01T00:00:00Z, not before it ends at 2022-01-01T00:00:00Z"
+                "The period begins at 2022-01-01T00:00:00Z, not before its end, which runs until 2022-01-01T00:00:00Z"
             ),
         ]
     );
@@ -159,4 +159,68 @@ fn a_shape_message_replaces_the_default_and_false_turns_it_off() {
     assert!(found.iter().all(|(_, _, m)| m == "Unreadable validity"));
     let off = SHAPES.replace("tts:orderedPeriod true", "tts:orderedPeriod false");
     assert!(results(&off).is_empty());
+}
+
+#[test]
+fn a_node_shape_ignores_the_parameter() {
+    let node = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.com/> .
+@prefix tts: <http://w3id.org/tripletrail/shapes#> .
+ex:S a sh:NodeShape ; sh:targetObjectsOf ex:validity ; tts:orderedPeriod true .
+"#;
+    assert!(results(node).is_empty());
+}
+
+/// With more focus nodes than one batch, the check runs once over the whole data graph and
+/// keeps the results of the focus nodes: the same results as batch by batch.
+#[test]
+fn many_focus_nodes_give_the_same_results() {
+    let mut data = String::from(
+        "@prefix ex: <http://example.com/> . @prefix time: <http://www.w3.org/2006/time#> .\n\
+         @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n",
+    );
+    for i in 0..5000 {
+        let end = if i % 1000 == 7 { 2019 } else { 2030 };
+        data.push_str(&format!(
+            "ex:e{i} ex:validity [ time:hasBeginning [ time:inXSDgYear \"2020\"^^xsd:gYear ] ; \
+             time:hasEnd [ time:inXSDgYear \"{end}\"^^xsd:gYear ] ] .\n"
+        ));
+    }
+    // Subjects of the path that no shape targets are left out.
+    data.push_str(
+        "ex:other ex:validity [ time:hasBeginning [ time:inXSDgYear \"2020\"^^xsd:gYear ] ; \
+         time:hasEnd [ time:inXSDgYear \"2019\"^^xsd:gYear ] ] .\n",
+    );
+    let shapes = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.com/> .
+@prefix tts: <http://w3id.org/tripletrail/shapes#> .
+ex:S a sh:NodeShape ; sh:targetNode ex:x ;
+  sh:property [ sh:path ex:validity ; tts:orderedPeriod true ] .
+"#;
+    let targets: String = (0..5000).map(|i| format!(" , ex:e{i}")).collect();
+    let shapes = shapes.replace(
+        "sh:targetNode ex:x",
+        &format!("sh:targetNode ex:x{targets}"),
+    );
+    let e = Engine::new_tripletrail();
+    e.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let name = NamedNode::new("http://example.com/shapes").unwrap();
+    e.load_into(name.clone(), RdfFormat::Turtle, shapes.as_bytes())
+        .unwrap();
+    let mut foci = Vec::new();
+    e.validate_results(&name, GraphNameRef::DefaultGraph, &mut |r| {
+        foci.push(r.focus_node.to_string());
+    })
+    .unwrap();
+    foci.sort();
+    assert_eq!(
+        foci,
+        [
+            "<http://example.com/e1007>",
+            "<http://example.com/e2007>",
+            "<http://example.com/e3007>",
+            "<http://example.com/e4007>",
+            "<http://example.com/e7>",
+        ]
+    );
 }

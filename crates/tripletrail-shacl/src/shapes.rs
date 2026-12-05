@@ -87,6 +87,11 @@ pub(crate) struct SparqlCheck {
     pub bind_value: bool,
     /// `$this` is projected, so one query can check many focus nodes.
     pub batch: bool,
+    /// Runs once over the whole data graph, unbound, when there are more focus nodes than
+    /// one batch, and its solutions are kept for the focus nodes among them: for built-in
+    /// checks whose query reads every subject anyway (`tt:hasPeriod` reads the periods of all
+    /// entities at once), which per batch would make validation quadratic.
+    pub whole: bool,
     /// The constraint component it checks: `sh:SPARQLConstraintComponent` or the SPARQL-based
     /// constraint component's node.
     pub source: Term,
@@ -748,8 +753,9 @@ impl Compiler<'_> {
                     tts::ORDERED_PERIOD_CONSTRAINT_COMPONENT.into(),
                 )?;
                 if let Component::Sparql(k) = check {
-                    self.shapes.checks[k as usize].messages =
-                        vec![oxigraph::model::Literal::new_simple_literal(message).into()];
+                    let c = &mut self.shapes.checks[k as usize];
+                    c.messages = vec![oxigraph::model::Literal::new_simple_literal(message).into()];
+                    c.whole = true;
                 }
                 cs.push(check);
             }
@@ -890,6 +896,7 @@ impl Compiler<'_> {
             ask: false,
             bind_value,
             batch,
+            whole: false,
             source,
             messages,
             constraint,
@@ -974,6 +981,7 @@ impl Compiler<'_> {
                 ask: true,
                 bind_value: false,
                 batch: true,
+                whole: false,
                 source: def.node.clone(),
                 messages: self.objects(&v.node, sh::MESSAGE),
                 constraint: None,
@@ -1358,7 +1366,7 @@ SELECT $this ?value ?beginning ?end WHERE {
     } GROUP BY $this ?value ?x }
   FILTER(?beginning >= ?end)
 }"#,
-        "The period begins at {?beginning}, not before it ends at {?end}",
+        "The period begins at {?beginning}, not before its end, which runs until {?end}",
     ),
     (
         r#"PREFIX time: <http://www.w3.org/2006/time#>
