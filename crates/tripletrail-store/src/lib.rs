@@ -3661,8 +3661,9 @@ impl<'a> Transaction<'a> {
         });
         let mut removed = 0;
         for ids in found.into_iter().flatten() {
-            // A quad given twice is removed the first time.
-            if self.pending.get(&ids) != Some(&false) {
+            // Checked again: a quad given twice is removed the first time, also one this
+            // transaction added (gone from `pending` then, and not in `base`).
+            if self.has(&ids) {
                 self.remove_ids(ids);
                 removed += 1;
             }
