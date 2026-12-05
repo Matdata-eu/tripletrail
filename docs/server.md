@@ -480,12 +480,17 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   many connections at once. When a connection cannot be set up, for example with no descriptor
   or thread left, it is closed and the server goes on accepting others, and stderr says `dropped N connection(s) that could not be set up:
   …` at most once a minute.
-- The server runs without transparent huge pages, for the whole process (#1045): its
-  allocator asks for none and the process opts out of the system's (`PR_SET_THP_DISABLE`), and
-  the log says `transparent huge pages: off` at start. With them, each thread's first
-  allocations took a 2 MiB huge page, so an idle connection cost about 490 KB instead of about
-  75 KB (1,000 idle connections: 528 MB, against 108 MB). `MIMALLOC_ALLOW_THP=1` in the
-  environment turns them back on. This applies to every command (`load` too), and only on Linux.
+- Memory per connection: each open connection's thread takes about 490 KB once it has
+  answered a request, mostly because the allocator puts each thread's first allocations in a
+  2 MiB transparent huge page. `MIMALLOC_ALLOW_THP=0` in the server's environment turns huge
+  pages off for the whole process (the allocator asks for none, and the process opts out of
+  the system's), and a connection then takes about 75 KB: 1,000 idle connections took 528 MB
+  with huge pages and 105 MB without (#1045). The server does not set it itself because it
+  costs time elsewhere: on the spatial benchmark's large dataset (4 cores, median of 3) the routing
+  queries ran 13 to 22% slower without huge pages, while BSBM's explore and BI mixes ran
+  about 15% faster, and bulk loads took from 5% less to 13% more time. Set it for a server that holds many idle
+  connections and does little routing; `--keep-alive-timeout` (above) bounds how many it
+  holds.
 - `--threads` (4 by default) is the number of worker threads that answer requests.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
