@@ -121,10 +121,14 @@ pub(crate) enum Component {
     UniqueLang,
     /// The classes of which each value is an instance: one, or any of a SHACL 1.2 list.
     Class(Vec<Term>),
-    Equals(NamedNode),
-    Disjoint(NamedNode),
-    LessThan(NamedNode),
-    LessThanOrEquals(NamedNode),
+    /// `sh:equals`, `sh:disjoint`, `sh:lessThan`, `sh:lessThanOrEquals`: compare the values
+    /// with those of another path from the focus node (a property, or in SHACL 1.2 any path).
+    Equals(Path),
+    Disjoint(Path),
+    LessThan(Path),
+    LessThanOrEquals(Path),
+    /// `sh:subsetOf` (SHACL 1.2): each value is also a value of the path from the focus node.
+    SubsetOf(Path),
     Closed {
         allowed: FxHashSet<NamedNode>,
     },
@@ -178,6 +182,7 @@ impl Component {
             | Self::Disjoint(_)
             | Self::LessThan(_)
             | Self::LessThanOrEquals(_)
+            | Self::SubsetOf(_)
             | Self::Closed { .. } => 3,
             Self::Sparql(_) => 5,
             _ => 4,
@@ -308,9 +313,8 @@ impl Shapes {
                     Component::Equals(p)
                     | Component::Disjoint(p)
                     | Component::LessThan(p)
-                    | Component::LessThanOrEquals(p) => {
-                        out.insert(p.as_str().to_owned());
-                    }
+                    | Component::LessThanOrEquals(p)
+                    | Component::SubsetOf(p) => p.predicates(&mut out),
                     Component::Closed { .. } => return None,
                     _ => {}
                 }
@@ -612,13 +616,14 @@ impl Compiler<'_> {
             cs.push(Component::Class(self.one_or_list(value)?));
         }
         for (p, make) in [
-            (sh::EQUALS, Component::Equals as fn(NamedNode) -> Component),
+            (sh::EQUALS, Component::Equals as fn(Path) -> Component),
             (sh::DISJOINT, Component::Disjoint),
             (sh::LESS_THAN, Component::LessThan),
             (sh::LESS_THAN_OR_EQUALS, Component::LessThanOrEquals),
+            (sh::SUBSET_OF, Component::SubsetOf),
         ] {
             for o in self.objects(node, p) {
-                cs.push(make(self.iri(node, p, o)?));
+                cs.push(make(Path::parse(self.g, &o)?));
             }
         }
         if self.flag(node, sh::CLOSED) {

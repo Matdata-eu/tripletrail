@@ -828,6 +828,7 @@ impl<'a> Validator<'a> {
                 Component::LanguageIn(_) => ("LanguageIn", true),
                 Component::Class(_) => ("Class", true),
                 Component::Disjoint(_) => ("Disjoint", true),
+                Component::SubsetOf(_) => ("SubsetOf", true),
                 Component::LessThan(_) => ("LessThan", true),
                 Component::LessThanOrEquals(_) => ("LessThanOrEquals", true),
                 Component::Closed { .. } => ("Closed", true),
@@ -995,11 +996,9 @@ impl<'a> Validator<'a> {
             .count()
     }
 
-    fn objects(&self, focus: &Term, p: &oxigraph::model::NamedNode) -> Vec<Term> {
-        let mut out = Vec::new();
-        self.data.objects(focus, p.as_ref(), &mut out);
-        dedup(&mut out);
-        out
+    /// The values of `focus` through the other path of a property pair constraint.
+    fn objects(&self, focus: &Term, p: &Path) -> Vec<Term> {
+        p.values(self.data, focus)
     }
 
     fn component(&self, c: &Component, focus: &Term, values: &[Term], depth: usize) -> bool {
@@ -1063,6 +1062,10 @@ impl<'a> Validator<'a> {
             Component::Disjoint(p) => {
                 let others = self.objects(focus, p);
                 values.iter().all(|v| !others.contains(v))
+            }
+            Component::SubsetOf(p) => {
+                let others = self.objects(focus, p);
+                values.iter().all(|v| others.contains(v))
             }
             Component::LessThan(p) | Component::LessThanOrEquals(p) => {
                 let strict = matches!(c, Component::LessThan(_));

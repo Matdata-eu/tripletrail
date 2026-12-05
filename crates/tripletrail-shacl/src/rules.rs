@@ -1762,7 +1762,8 @@ impl<'a> Reads<'a> {
                 Component::Equals(p)
                 | Component::Disjoint(p)
                 | Component::LessThan(p)
-                | Component::LessThanOrEquals(p) => self.add(p.as_str()),
+                | Component::LessThanOrEquals(p)
+                | Component::SubsetOf(p) => self.add_path(p),
                 Component::Closed { .. } => return None,
                 Component::Not(x) | Component::Node(x) | Component::Property(x) => {
                     self.shape(*x)?
