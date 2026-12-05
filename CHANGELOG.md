@@ -9,6 +9,19 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- A `UNION` after a `VALUES` block (`VALUES ?f { … } { ?a :p ?f . ?a :q* ?x } UNION { … }`)
+  costs about the sum of its branches run alone with the same values (#987). The id executor
+  looked each branch up from the block's rows, but a branch that is a join, of triples and a
+  property path, was evaluated over the whole store first; it now starts from those values
+  too. 26 branches with `^:p/:q*` paths on 1.4M triples (development build): no matching
+  value 260 ms → 3 ms, one value 345 ms → 275 ms, the sum of its branches 268 ms.
+
+- Small queries cost less fixed time per request (#971). A query goes to the pool thread that
+  ran the last one, on a warm core, rather than to the one asleep longest; the SPARQL parser and
+  its custom aggregates are built once rather than per query; and `NOW()` reads the local time
+  zone only when a query calls it. Server CPU for `ASK {}` over keep-alive HTTP went from
+  94-104 µs to 68-74 µs, and its median latency from 0.17 to 0.14 ms (4 cores).
+
 - An update that deletes many quads (`DELETE … WHERE`, `DELETE DATA`, `CLEAR`, `DROP`, a Graph
   Store Protocol `PUT`) looks their terms up and checks them in the store on every core, as an
   insert does, not one by one (#966). Deleting 50,000 whole subjects (550,000 quads) from a

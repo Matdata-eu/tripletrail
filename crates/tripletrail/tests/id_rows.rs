@@ -3897,6 +3897,93 @@ fn unions_and_filters_from_the_rows_before_them_are_the_evaluators() {
     }
 }
 
+/// A branch of a `UNION` that is a join, with paths, starts from the rows of the `VALUES`
+/// before it (#987), not from every match of its first part: the same rows as the
+/// evaluator's for no, one, a few and more than 64 values, `UNDEF`, branches whose path alone
+/// meets the values, and branches that share nothing with them.
+#[test]
+fn union_branches_with_joins_and_paths_start_from_values_as_the_evaluator() {
+    let engine = Engine::new_tripletrail();
+    let mut data = String::from("@prefix ex: <http://example.org/> .\n");
+    for i in 0..1500 {
+        let (a, b, c) = ((i * 7 + 1) % 1500, (i * 13 + 5) % 1500, (i + 1) % 1500);
+        data.push_str(&format!(
+            "ex:n{i} ex:p ex:n{a} ; ex:q ex:n{b} ; ex:label \"n{i}\" .\n"
+        ));
+        if i % 4 == 0 {
+            data.push_str(&format!("ex:n{i} ex:next ex:n{c} .\n"));
+        }
+    }
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let many = format!(
+        "VALUES ?f {{ {} }}",
+        (0..100)
+            .map(|i| format!("ex:n{}", i * 11))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let seeds = [
+        "VALUES ?f { ex:nothing }",
+        "VALUES ?f { ex:n4 }",
+        "VALUES ?f { ex:n0 ex:n8 ex:n9 ex:nothing }",
+        "VALUES (?f ?l) { (ex:n4 UNDEF) (UNDEF \"n9\") (ex:n12 \"n13\") }",
+        many.as_str(),
+    ];
+    let branches = [
+        "{ ?f ex:p/ex:q ?x . ?x ex:label ?l }",
+        "{ ?f ^ex:p/ex:next* ?x . ?x ex:label ?l }",
+        "{ ?a ex:q ?f . ?a ex:next+ ?x . ?x ex:label ?l }",
+        "{ ?f ex:next* ?x . ?x ex:label ?l }",
+        "{ ?x ex:label ?l . ?x ex:next ?y . ?f ex:p ?y }",
+        "{ ?x ex:next ?y . ?y ex:label ?l }",
+    ];
+    let prefix = "PREFIX ex: <http://example.org/>";
+    for seed in seeds {
+        for body in [
+            format!("{seed} {}", branches.join(" UNION ")),
+            format!("{seed} {} UNION {}", branches[1], branches[2]),
+            format!("{seed} {} UNION {}", branches[3], branches[5]),
+        ] {
+            let q = format!("{prefix} SELECT * WHERE {{ {body} }}");
+            let run =
+                |executor: &str| rows(&engine, &format!("#pragma tt.executor {executor}\n{q}"));
+            assert_eq!(run("ids"), run("spareval"), "{q}");
+        }
+    }
+}
+
+/// The plan of #987: with a chain of 3,000 nodes, a branch's path over the whole store
+/// (`?a ex:next+ ?x`, 4.5 million rows) took the id executor 4.5 s in a test build before
+/// the rows of `VALUES` were joined with it; from them, it reads ten rows in milliseconds,
+/// well under the 2 s bound on a slow runner too.
+#[test]
+fn a_union_branch_after_values_does_not_read_its_path_over_the_store() {
+    let engine = Engine::new_tripletrail();
+    let mut data = String::from("@prefix ex: <http://example.org/> .\n");
+    for i in 0..3000 {
+        data.push_str(&format!(
+            "ex:n{i} ex:q ex:n{i} ; ex:next ex:n{} ; ex:label \"n{i}\" .\n",
+            i + 1
+        ));
+    }
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let q = "PREFIX ex: <http://example.org/> SELECT * WHERE { VALUES ?f { ex:n2990 } \
+             { ?a ex:q ?f . ?a ex:next+ ?x . ?x ex:label ?l } UNION { ?f ex:label ?l } }";
+    let started = std::time::Instant::now();
+    let ids = rows(&engine, &format!("#pragma tt.executor ids\n{q}"));
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    assert_eq!(ids.len(), 10);
+    assert_eq!(
+        ids,
+        rows(&engine, &format!("#pragma tt.executor spareval\n{q}"))
+    );
+    let plan = engine
+        .explain(&format!("#pragma tt.executor ids\n{q}"))
+        .unwrap();
+    assert!(plan.contains(r#""executor":"ids""#), "not on ids: {plan}");
+}
+
 /// `COUNT` of a `UNION` or a `FILTER` joined with a small `VALUES` block counts the rows
 /// looked up from the block (#770), as the evaluator counts them; a join of basic graph
 /// patterns with a block keeps its counts from the store's indexes.
