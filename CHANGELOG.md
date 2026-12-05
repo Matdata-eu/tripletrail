@@ -309,6 +309,13 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Fixed
 
+- The server keeps accepting connections when a connection cannot be set up, such as when no
+  file descriptor is left (#1035). The accept thread used to stop, and every later connection
+  was refused until a restart. Now that connection is dropped, the thread pauses briefly while
+  the errors last and goes on, and stderr reports the dropped connections at most once a
+  minute. At start the server raises its soft open-file limit to the hard limit and logs it
+  (`open file limit: N`); each connection takes three file descriptors.
+
 - The function matrix gives the measured time of `tt:hasPeriod` over many subjects (#1025):
   about 40 µs per entity (7.5 s for 200,000 generated intervals, 63 s for 1.5 million), where
   it said half a second for 1.5 million validity links. Speeding it up is #1029. See

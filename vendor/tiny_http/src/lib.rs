@@ -291,11 +291,15 @@ impl Server {
             let tasks_pool = util::TaskPool::new();
 
             log::debug!("Running accept thread");
+            // tripletrail (#1035): an error on one connection, or a failed accept (such as no
+            // file descriptor left), drops that connection and the loop goes on, after a pause
+            // that grows while the errors last; it is reported at most once a minute.
+            let mut errors = util::AcceptErrors::default();
             while !inside_close_trigger.load(Relaxed) {
                 let new_client = match server.accept() {
                     Ok((sock, _)) => {
                         use util::RefinedTcpStream;
-                        let (read_closable, write_closable) = match ssl {
+                        let pair = match ssl {
                             None => RefinedTcpStream::new(sock),
                             #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
                             Some(ref ssl) => {
@@ -312,7 +316,16 @@ impl Server {
                             Some(ref _ssl) => unreachable!(),
                         };
 
-                        Ok(ClientConnection::new(write_closable, read_closable))
+                        match pair.and_then(|(r, w)| ClientConnection::new(w, r)) {
+                            Ok(client) => {
+                                errors.ok();
+                                Ok(client)
+                            }
+                            Err(e) => {
+                                errors.failed(&e);
+                                continue;
+                            }
+                        }
                     }
                     Err(e) => Err(e),
                 };
@@ -341,8 +354,10 @@ impl Server {
 
                     Err(e) => {
                         log::error!("Error accepting new client: {}", e);
-                        inside_messages.push(e.into());
-                        break;
+                        if inside_close_trigger.load(Relaxed) {
+                            break;
+                        }
+                        errors.failed(&e);
                     }
                 }
             }

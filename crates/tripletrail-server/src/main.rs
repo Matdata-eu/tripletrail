@@ -2739,6 +2739,43 @@ fn database_sources(
     Ok(sources)
 }
 
+/// The soft limit on open files, raised to the hard limit (#1035): every connection takes
+/// file descriptors, and the soft limit is often far below what the system allows.
+#[cfg(unix)]
+fn raise_open_file_limit() -> Option<libc::rlim_t> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit and setrlimit only read and write the struct they are given.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+        return None;
+    }
+    if limit.rlim_cur < limit.rlim_max {
+        let raised = libc::rlimit {
+            rlim_cur: limit.rlim_max,
+            rlim_max: limit.rlim_max,
+        };
+        // macOS refuses more than OPEN_MAX (10240) when the hard limit is unlimited.
+        let fallback = libc::rlimit {
+            rlim_cur: limit.rlim_max.min(10240),
+            rlim_max: limit.rlim_max,
+        };
+        for wanted in [raised, fallback] {
+            if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const wanted) } == 0 {
+                limit.rlim_cur = wanted.rlim_cur;
+                break;
+            }
+        }
+    }
+    Some(limit.rlim_cur)
+}
+
+#[cfg(not(unix))]
+fn raise_open_file_limit() -> Option<u64> {
+    None
+}
+
 fn serve(args: ServeArgs) -> Result<()> {
     let ServeArgs {
         data:
@@ -3518,6 +3555,11 @@ fn serve(args: ServeArgs) -> Result<()> {
         if https { "https" } else { "http" },
         server.address()
     );
+    if let Some(files) = raise_open_file_limit() {
+        eprintln!(
+            "open file limit: {files} (each connection takes three, next to the stores' files)"
+        );
+    }
     if !https && server.has_password_users() && !server.address().ip().is_loopback() {
         eprintln!(
             "warning: users sign in with passwords over plain HTTP: put the server behind \

@@ -455,6 +455,12 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   datum shift (#527): NGI's NTv2 file `bd72lb72_etrs89lb08.gsb` or PROJ-data's
   `be_ign_bd72lb72_etrs89lb08.tif`. The server does not start with a file that is not that
   grid. The grid is CC-BY 4.0 and not bundled (see [spatial.md](spatial.md)).
+- Each connection takes three file descriptors (#1035). At start the server raises its soft
+  open-file limit (`ulimit -n`) to the hard limit and logs `open file limit: N`; raise the hard
+  limit (systemd's `LimitNOFILE`, Docker's `--ulimit nofile`) for many connections at once.
+  When a connection cannot be set up, for example with no descriptor left, it is closed and
+  the server goes on accepting others, and stderr says `dropped N connection(s) that could not
+  be set up: …` at most once a minute.
 - `--threads` (4 by default) is the number of worker threads that answer requests.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
