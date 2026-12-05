@@ -49,11 +49,17 @@ uom:metre }`, `BIND(C AS ?p)`), and as the distance itself when a `BIND` compute
 the `BIND` stands. The `BIND`s stay, so their variables are still returned. Bindings under an
 `OPTIONAL`, a `UNION`, a `MINUS` or a sub-select, and `VALUES` blocks of more rows, are not
 read: the FILTER keeps the variable, and so is a `BIND` of an expression over the distance
-(`geof:distance(...) / 1000`). On 40,000 random points in a 0.5° box (a development build, the
-join's 42,424 pairs within 30 m), the forms with a constant bound or unit answer in the time of
-the inline FILTER (0.4-0.5 s) and the distance `BIND` in that of the inline FILTER with the same
-`BIND` (1.5 s, the `BIND` computing each row's distance), where all of them ran past a 15 s
-timeout before. `geof:sfWithin(?a, geof:buffer(?b, d, u))` is not read as a distance.
+(`geof:distance(...) / 1000`) or a distance `BIND` whose variable another pattern of the group
+also binds (where the `BIND` fails, that pattern gives the variable its value). On 40,000
+random points in a 0.5° box (a release build on 4 cores, the median of five runs,
+`--result-cache-mb 0`), the join's 42,424 pairs within 30 m take 60 ms
+inline; within 2x of that are the bound from a `VALUES` (72 ms) or a `BIND` (73 ms) and the
+unit from a `BIND` (60 ms). The distance `BIND` takes 184 ms, about 3x: the rewrite answers the
+join as fast, but the `BIND` that stays computes each row's distance, as it does next to the
+inline FILTER (206 ms). Selections of the 5 points within 300 m of a constant point take 1.0
+ms inline and 0.8-1.2 ms through a distance `BIND`, a `BIND` of the point or a `VALUES` of it.
+Before, the joins ran past a 15 s timeout and the selections took 83-108 ms (#727).
+`geof:sfWithin(?a, geof:buffer(?b, d, u))` is not read as a distance.
 
 It then replaces `FILTER(e) { P }` with `FILTER(e') { VALUES ?w { candidates } P }`. Every
 candidate has passed the test itself, on the geometry parsed once for the index, so the test is

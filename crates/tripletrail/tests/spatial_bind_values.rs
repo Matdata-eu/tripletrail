@@ -128,9 +128,43 @@ fn bindings_that_are_not_fixed_are_not_substituted() {
         // In its own group, the BIND is evaluated before ?wb is bound: ?d stays unbound.
         "{ ?a geo:hasGeometry/geo:asWKT ?wa2 BIND(geof:distance(?wa2, ?wb, uom:metre) AS ?d) } FILTER(?d < 60)",
     ] {
-        check(
-            &e,
-            &format!("SELECT ?a ?b WHERE {{ {JOIN} {body} }} LIMIT 2000"),
-        );
+        // No LIMIT: the scan and the rewrite may return rows in another order.
+        check(&e, &format!("SELECT ?a ?b WHERE {{ {JOIN} {body} }}"));
     }
+    // A distance BIND that fails (an unknown unit) leaves ?d to another pattern of the group,
+    // which the FILTER then compares: not the distance.
+    e.load(
+        RdfFormat::Turtle,
+        "@prefix ex: <http://example.com/> . ex:x1 ex:len 5 . ex:x2 ex:len 500 .".as_bytes(),
+    )
+    .unwrap();
+    let body = "BIND(geof:distance(?wa, ?wb, ex:noUnit) AS ?d) ?x ex:len ?d FILTER(?d < 60)";
+    let q = format!("SELECT (COUNT(*) AS ?n) WHERE {{ {JOIN} {body} }}");
+    assert_eq!(
+        sorted(&e, &q),
+        ["\"160000\"^^<http://www.w3.org/2001/XMLSchema#integer>"]
+    );
+    check(&e, &q);
+}
+
+/// The variable of a distance BIND is returned, with the distance the scan gives it.
+#[test]
+fn the_distance_of_a_bind_is_returned() {
+    let e = engine();
+    let (n, indexed) = check(
+        &e,
+        &format!(
+            "SELECT ?a ?b ?d WHERE {{ {JOIN} BIND(geof:distance(?wa, ?wb, uom:metre) AS ?d) FILTER(?d < 60) }}"
+        ),
+    );
+    assert!(indexed && n > 400, "{n}");
+    let point = r#""POINT(4.41 50.805)"^^geo:wktLiteral"#;
+    let (n, indexed) = check(
+        &e,
+        &format!(
+            "SELECT ?a ?d WHERE {{ ?a geo:hasGeometry/geo:asWKT ?wa . \
+             BIND(geof:distance(?wa, {point}, uom:metre) AS ?d) FILTER(?d < 120) }}"
+        ),
+    );
+    assert!(indexed && n > 3, "{n}");
 }

@@ -926,6 +926,9 @@ impl Fixed {
     fn of(p: &GraphPattern) -> Self {
         let mut out = Self::default();
         out.add(p);
+        // A distance BIND that fails leaves its variable unbound, for another pattern of the
+        // group to bind: only a variable the BIND alone binds is the distance everywhere.
+        out.distances.retain(|v, _| binders(p, v) == 1);
         out
     }
 
@@ -1020,6 +1023,30 @@ impl Fixed {
 
     fn is_empty(&self) -> bool {
         self.constants.is_empty() && self.distances.is_empty()
+    }
+}
+
+/// How many patterns of `p` may bind `v`: triple patterns, paths, BINDs and VALUES that name
+/// it, and the groups and subqueries that return it.
+fn binders(p: &GraphPattern, v: &Variable) -> usize {
+    use GraphPattern as G;
+    match p {
+        G::Bgp { patterns } => patterns
+            .iter()
+            .filter(|t| in_scope(&bgp(vec![(*t).clone()])).contains(v))
+            .count(),
+        G::Join { left, right } | G::Union { left, right } | G::LeftJoin { left, right, .. } => {
+            binders(left, v) + binders(right, v)
+        }
+        G::Extend {
+            inner, variable, ..
+        } => binders(inner, v) + usize::from(variable == v),
+        G::Filter { inner, .. }
+        | G::Distinct { inner }
+        | G::Reduced { inner }
+        | G::Slice { inner, .. }
+        | G::OrderBy { inner, .. } => binders(inner, v),
+        other => usize::from(in_scope(other).contains(v)),
     }
 }
 
