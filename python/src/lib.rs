@@ -1311,11 +1311,6 @@ impl PyEngine {
         ReadOnly
     }
 
-    /// Whether the engine was opened with `open_read_only`.
-    fn is_read_only(&self) -> bool {
-        self.inner.is_read_only()
-    }
-
     /// Keeps the results of repeated SELECT and ASK queries, up to `bytes` of memory (0, the
     /// default, turns it off), until the next write. Only on the tripletrail store.
     fn set_result_cache(&self, bytes: usize) {
