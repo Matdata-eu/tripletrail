@@ -1225,6 +1225,12 @@ struct ServeQueryArgs {
     /// as before 0.4.0) instead of transforming the second geometry into the first's CRS.
     #[arg(long, env = "TRIPLETRAIL_STRICT_CRS")]
     strict_crs: bool,
+    /// The BD72 → ETRS89 grid (EPSG:8369) for Belgian Lambert 72 (EPSG:31370): NGI's NTv2
+    /// file bd72lb72_etrs89lb08.gsb, or PROJ-data's be_ign_bd72lb72_etrs89lb08.tif. About
+    /// 1 cm instead of the 7-parameter datum shift's 10 to 30 cm. Not bundled: its licence is
+    /// CC-BY 4.0. Other commands read the same variable.
+    #[arg(long, env = "TRIPLETRAIL_BD72_GRID", value_name = "FILE")]
+    bd72_grid: Option<PathBuf>,
     /// Allow cross-origin requests from these origins (e.g. https://example.com); repeat
     /// for several. Alone or with '*', from every origin (Access-Control-Allow-Origin: *),
     /// which any web page can then use to send updates unless --update-token is set.
@@ -2731,6 +2737,7 @@ fn serve(args: ServeArgs) -> Result<()> {
                 threads,
                 query_threads,
                 strict_crs,
+                bd72_grid,
                 cors,
                 allowed_hosts,
                 open: open_for_changes,
@@ -2916,6 +2923,15 @@ fn serve(args: ServeArgs) -> Result<()> {
                 fx_graphs,
             },
     } = args;
+    // Before any dataset opens: the boxes a store saves are derived with the grid (#527).
+    if let Some(path) = bd72_grid.filter(|p| !p.as_os_str().is_empty()) {
+        let [w, s, e, n] =
+            tripletrail::geo::set_bd72_grid(&path).map_err(|e| format!("--bd72-grid: {e}"))?;
+        eprintln!(
+            "Belgian Lambert 72 through the BD72 grid {} ({w:.2}° to {e:.2}° E, {s:.2}° to {n:.2}° N)",
+            path.display()
+        );
+    }
     // Before any dataset opens: what a read-write open does with a store of an older
     // TripleTrail (#517).
     tripletrail::store::set_upgrade_policy(match upgrade {

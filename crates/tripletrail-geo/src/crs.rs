@@ -169,6 +169,144 @@ fn national() -> &'static (Vec<Option<proj4rs::Proj>>, proj4rs::Proj) {
     })
 }
 
+/// The EPSG code of Belgian Lambert 72, on BD72, which the BD72 → ETRS89 grid serves (#527).
+const BD72_LAMBERT: u32 = 31370;
+
+/// The BD72 → ETRS89 grid (EPSG:8369) given by [`set_bd72_grid`], or else read from the file
+/// `TRIPLETRAIL_BD72_GRID` names when first needed; `None` without one (then a warning, once).
+static BD72_GRID: std::sync::OnceLock<Option<crate::grid::Grid>> = std::sync::OnceLock::new();
+
+/// Uses the BD72 → ETRS89 NTv2 grid in `path` (`.gsb`, or PROJ's GeoTIFF `.tif`) for Belgian
+/// Lambert 72 (EPSG:31370), good to about 1 cm instead of the 7-parameter datum shift's
+/// 10 to 30 cm (#527). The grid is not bundled: its licence (CC-BY 4.0) asks for
+/// attribution. Returns the area it covers (west, south, east, north, in degrees); an error
+/// for a file that is not such a grid, or when a grid is already in use (set once, before
+/// the first conversion).
+pub fn set_bd72_grid(path: &std::path::Path) -> Result<[f64; 4], String> {
+    let grid = crate::grid::Grid::read(path)?;
+    let area = bd72_area(&grid)?;
+    BD72_GRID
+        .set(Some(grid))
+        .map_err(|_| "a BD72 grid is already in use".to_owned())?;
+    Ok(area)
+}
+
+/// The area `grid` covers, or an error when it is not over Belgium.
+fn bd72_area(grid: &crate::grid::Grid) -> Result<[f64; 4], String> {
+    let area = grid.area();
+    let [w, s, e, n] = crate::national::NATIONAL
+        .iter()
+        .find(|n| n.code == BD72_LAMBERT)
+        .map_or([2.5, 49.5, 6.4, 51.51], |n| n.area);
+    if area[0] > e || area[2] < w || area[1] > n || area[3] < s {
+        return Err("the grid does not cover Belgium, so it is not the BD72 grid".into());
+    }
+    Ok(area)
+}
+
+/// The BD72 grid in use, if any: on first use without [`set_bd72_grid`], the one
+/// `TRIPLETRAIL_BD72_GRID` names. Without one, warns once that Belgian Lambert 72 is
+/// converted with the 7-parameter datum shift.
+fn bd72_grid() -> Option<&'static crate::grid::Grid> {
+    let grid = bd72_loaded();
+    if grid.is_none() {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            eprintln!(
+                "warning: Belgian Lambert 72 (EPSG:31370) is converted with the 7-parameter \
+                 datum shift, 10 to 30 cm off; give the BD72 grid \
+                 (bd72lb72_etrs89lb08.gsb, or PROJ's be_ign_bd72lb72_etrs89lb08.tif) with \
+                 --bd72-grid or TRIPLETRAIL_BD72_GRID for about 1 cm"
+            );
+        });
+    }
+    grid
+}
+
+/// The BD72 grid in use, loaded from `TRIPLETRAIL_BD72_GRID` on first use, without a warning
+/// when there is none.
+fn bd72_loaded() -> Option<&'static crate::grid::Grid> {
+    BD72_GRID
+        .get_or_init(|| {
+            let path = std::env::var_os("TRIPLETRAIL_BD72_GRID").filter(|p| !p.is_empty())?;
+            match crate::grid::Grid::read(std::path::Path::new(&path))
+                .and_then(|g| bd72_area(&g).map(|_| g))
+            {
+                Ok(grid) => Some(grid),
+                Err(e) => {
+                    eprintln!("warning: TRIPLETRAIL_BD72_GRID: {e}; not used");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+/// The stamp of the transformations in use, saved with the boxes a store derives in the
+/// lon/lat frame ([`frame_box`]): [`TRANSFORM_VERSION`], and in the high 32 bits a hash of
+/// the BD72 grid in use (0 without one), so that boxes derived with or without it, or with
+/// another grid, are derived again (#527).
+pub fn transform_stamp() -> u64 {
+    u64::from(TRANSFORM_VERSION) | u64::from(bd72_loaded().map_or(0, |g| g.fingerprint())) << 32
+}
+
+/// Belgian Lambert 72 on BD72 without a datum shift, and BD72 longitude/latitude, for the
+/// grid; `None` if `proj4rs` cannot read them.
+fn bd72_projs() -> Option<&'static (proj4rs::Proj, proj4rs::Proj)> {
+    static PROJS: std::sync::OnceLock<Option<(proj4rs::Proj, proj4rs::Proj)>> =
+        std::sync::OnceLock::new();
+    PROJS
+        .get_or_init(|| {
+            let n = crate::national::NATIONAL
+                .iter()
+                .find(|n| n.code == BD72_LAMBERT)?;
+            let plain: Vec<&str> = n
+                .proj4
+                .split_whitespace()
+                .filter(|p| !p.starts_with("+towgs84="))
+                .collect();
+            Some((
+                proj4rs::Proj::from_proj_string(&plain.join(" ")).ok()?,
+                proj4rs::Proj::from_proj_string("+proj=longlat +ellps=intl +no_defs").ok()?,
+            ))
+        })
+        .as_ref()
+}
+
+/// [`forward`] to the national CRS `at` through the BD72 grid: `None` unless it is Belgian
+/// Lambert 72, a grid is in use and holds `c` (WGS 84 longitude/latitude in degrees, taken as
+/// ETRS89).
+fn bd72_forward(at: usize, c: Coord<f64>) -> Option<Coord<f64>> {
+    bd72_forward_with(c, bd72_grid_for(at)?)
+}
+
+fn bd72_forward_with(c: Coord<f64>, grid: &crate::grid::Grid) -> Option<Coord<f64>> {
+    let (lcc, longlat) = bd72_projs()?;
+    let (lon, lat) = grid.inverse(c.x, c.y)?;
+    let (x, y) = proj4(longlat, lcc, (lon.to_radians(), lat.to_radians()));
+    Some(Coord { x, y })
+}
+
+/// [`inverse`] from the national CRS `at` through the BD72 grid, as [`bd72_forward`].
+fn bd72_inverse(at: usize, c: Coord<f64>) -> Option<Coord<f64>> {
+    bd72_inverse_with(c, bd72_grid_for(at)?)
+}
+
+fn bd72_inverse_with(c: Coord<f64>, grid: &crate::grid::Grid) -> Option<Coord<f64>> {
+    let (lcc, longlat) = bd72_projs()?;
+    let (lon, lat) = proj4(lcc, longlat, (c.x, c.y));
+    let (lon, lat) = grid.forward(lon.to_degrees(), lat.to_degrees())?;
+    Some(Coord { x: lon, y: lat })
+}
+
+/// The BD72 grid, when the national CRS `at` is Belgian Lambert 72.
+fn bd72_grid_for(at: usize) -> Option<&'static crate::grid::Grid> {
+    if crate::national::NATIONAL.get(at)?.code != BD72_LAMBERT {
+        return None;
+    }
+    bd72_grid()
+}
+
 /// `c` converted by `proj4rs` from `src` to `dst` (radians for longitude/latitude); NaN if
 /// it fails.
 fn proj4(src: &proj4rs::Proj, dst: &proj4rs::Proj, c: (f64, f64)) -> (f64, f64) {
@@ -563,6 +701,9 @@ pub(crate) fn forward(p: Projection, c: Coord<f64>) -> Coord<f64> {
                     y: f64::NAN,
                 };
             };
+            if let Some(c) = bd72_forward(at, c) {
+                return c;
+            }
             let (x, y) = proj4(wgs84, p, (c.x.to_radians(), c.y.to_radians()));
             Coord { x, y }
         }
@@ -612,6 +753,9 @@ pub(crate) fn inverse(p: Projection, c: Coord<f64>) -> Coord<f64> {
                     y: f64::NAN,
                 };
             };
+            if let Some(c) = bd72_inverse(at, c) {
+                return c;
+            }
             let (lon, lat) = proj4(p, wgs84, (c.x, c.y));
             Coord {
                 x: normal_longitude(lon.to_degrees()),
@@ -803,6 +947,132 @@ mod tests {
     fn pt(g: Geometry<f64>) -> Coord<f64> {
         let Geometry::Point(p) = g else { panic!() };
         p.0
+    }
+
+    #[test]
+    fn bd72_lambert_goes_through_the_grid() {
+        // A grid of one shift over Belgium: Lambert 72 is projected on BD72 without the
+        // 7-parameter shift, then moved by the grid's offsets (#527).
+        let grid = crate::grid::Grid::constant([2.0, 49.0, 7.0, 52.0], -3.6, 7.2);
+        let (lcc, longlat) = bd72_projs().unwrap();
+        let c = Coord {
+            x: 150_000.0,
+            y: 170_000.0,
+        };
+        let (lon, lat) = proj4(lcc, longlat, (c.x, c.y));
+        let moved = bd72_inverse_with(c, &grid).unwrap();
+        let expected = Coord {
+            x: lon.to_degrees() + 0.002,
+            y: lat.to_degrees() - 0.001,
+        };
+        assert!(close(moved, expected, 1e-9), "{moved:?}");
+        let back = bd72_forward_with(moved, &grid).unwrap();
+        assert!(close(back, c, 1e-5), "{back:?}");
+        // Outside the grid, no answer: the 7-parameter shift is used instead.
+        let far = Coord { x: 10.0, y: 60.0 };
+        assert_eq!(bd72_forward_with(far, &grid), None);
+        // Only Lambert 72 uses it.
+        let lambert_2008 = crate::national::NATIONAL
+            .iter()
+            .position(|n| n.code == 3812)
+            .unwrap();
+        assert!(bd72_grid_for(lambert_2008).is_none());
+    }
+
+    /// With `TRIPLETRAIL_TEST_BD72_GRID` naming the BD72 grid (PROJ-data's
+    /// `be_ign_bd72lb72_etrs89lb08.tif`, CC-BY 4.0, not in this repository), Lambert 72 gives
+    /// PROJ 9.4's EPSG:31370 → EPSG:4258 (the grid, EPSG:8369) to the millimetre. 30,000
+    /// random points across Belgium agreed to 0.01 mm (#527).
+    #[test]
+    fn bd72_grid_matches_proj() {
+        let Some(path) = std::env::var_os("TRIPLETRAIL_TEST_BD72_GRID") else {
+            return;
+        };
+        let grid = crate::grid::Grid::read(std::path::Path::new(&path)).unwrap();
+        // Lambert 72 x, y; ETRS89 longitude, latitude; Lambert 2008 x, y.
+        let reference: [[f64; 6]; 8] = [
+            [
+                293_751.812,
+                233_602.095,
+                6.434_260_285_2,
+                51.394_127_417_0,
+                793_742.809_51,
+                733_619.266_85,
+            ],
+            [
+                240_396.206,
+                173_944.206,
+                5.652_987_708_0,
+                50.868_832_977_0,
+                740_394.722_76,
+                673_955.399_46,
+            ],
+            [
+                208_499.654,
+                52_978.100,
+                5.181_070_715_9,
+                49.785_463_964_4,
+                708_512.678_16,
+                552_986.402_84,
+            ],
+            [
+                236_421.599,
+                88_405.290,
+                5.576_749_787_8,
+                50.100_531_207_1,
+                736_430.191_65,
+                588_416.616_85,
+            ],
+            [
+                232_473.557,
+                17_642.499,
+                5.506_411_352_4,
+                49.464_973_423_2,
+                732_490.740_77,
+                517_653.988_06,
+            ],
+            [
+                66_582.213,
+                81_340.089,
+                3.204_258_982_7,
+                50.037_463_062_6,
+                566_593.085_51,
+                581_331.124_56,
+            ],
+            [
+                152_648.692,
+                245_961.301,
+                4.406_923_709_3,
+                51.523_181_636_6,
+                652_639.483_67,
+                745_961.522_70,
+            ],
+            [
+                254_166.966,
+                237_220.208,
+                5.866_718_273_6,
+                51.435_176_326_7,
+                754_157.880_43,
+                737_232.637_61,
+            ],
+        ];
+        let lambert_2008 = projection(&epsg(3812)).unwrap();
+        for r in reference {
+            let l72 = Coord { x: r[0], y: r[1] };
+            let ll = bd72_inverse_with(l72, &grid).unwrap();
+            // A ten-millionth of a degree is about a centimetre.
+            assert!(
+                close(ll, Coord { x: r[2], y: r[3] }, 1e-8),
+                "{ll:?} for {r:?}"
+            );
+            let l08 = forward(lambert_2008, ll);
+            assert!(
+                close(l08, Coord { x: r[4], y: r[5] }, 0.001),
+                "{l08:?} for {r:?}"
+            );
+            let back = bd72_forward_with(inverse(lambert_2008, l08), &grid).unwrap();
+            assert!(close(back, l72, 0.001), "{back:?} for {r:?}");
+        }
     }
 
     #[test]

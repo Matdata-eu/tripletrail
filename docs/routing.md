@@ -498,6 +498,9 @@ edge it gives, and returns one row per failing result, in the order of the edges
 | `pgr:value` | the edge's value, one row each (for `sh:hasValue` and `sh:minCount`, the values it has); unbound when it has none |
 | `pgr:vehicle_value` | the vehicle's value the rule compares with, one row each |
 | `pgr:message` | the shape's `sh:message` (see above), or `pgr:constraint <expression> is false` |
+| `pgr:seq` | route mode: the step, from 1 |
+| `pgr:agg_cost` | route mode: the cost of the route up to the step's edge |
+| `pgr:conforms` | whether the row's edge passes: `false` on every edge mode row and on a route's failing rows |
 
 ```sparql
 SELECT ?edge ?rule ?value ?vehicle_value ?message WHERE {
@@ -522,6 +525,30 @@ routing functions take a vehicle variable the same way, one route per vehicle). 
 319,200 road edges with three rules, the report on every edge took 1.1 s (46,740 rows), with
 `LIMIT 100` 0.2 s; the filter's check of the same edges takes 0.4 s.
 
+With `pgr:start_vid` and `pgr:end_vid`, or with two or more `pgr:via` vertices, the report
+is in route mode (#953): it finds the route `pgr_dijkstra` (or `pgr_dijkstraVia`) finds on
+the network without the rules and without `pgr:constraint`, the route the vehicle would take
+if it were allowed everywhere, and checks that route's edges, step by step. Each step gives
+one row with `pgr:seq`, `pgr:edge`, `pgr:agg_cost` and `pgr:conforms` (the other columns
+unbound), followed by one row per failing result of its edge, as in edge mode, with the same
+`pgr:seq` and `pgr:agg_cost`. The rows of the vertices where a route or a leg ends are left
+out. With the bridge above, the truck's direct route from `ex:A` to `ex:D` (over `ex:s1`, `ex:s2` and
+`ex:s3`, 1 each) gives
+
+```text
+seq  edge   agg_cost  conforms  rule
+1    ex:s1  0         true
+2    ex:s2  1         false
+2    ex:s2  1         false     ex:height
+3    ex:s3  2         true
+```
+
+while `rail:route` with the same truck takes the long way round. The guide works through the
+same on a network in the RINF vocabulary, with the profile's gauge rule:
+[Which vehicles may go](guide/05-routing.md#which-vehicles-may-go). One end alone, or the ends
+with `pgr:via`, is an error. The route's edges are checked together, as in edge mode, and a `LIMIT`
+passed in keeps the first rows of the route's report.
+
 Shapes can also be written by hand: `pgr:shapes <graph>` validates each edge's focus node
 against the shapes of a named graph, by their targets (`sh:targetClass`, ...), or against
 every shape named with `pgr:shape <iri>` whatever its targets. The focus node is `?id`, or
@@ -538,8 +565,8 @@ the shape filters. The validator is SHACL Core (in the `tripletrail-shacl` crate
 `sh:node`, `sh:property`, `sh:qualifiedValueShape`, `sh:closed`, `sh:hasValue` and `sh:in`, and
 the SHACL 1.2 list constraints `sh:memberShape`, `sh:minListLength`, `sh:maxListLength` and
 `sh:uniqueMembers`;
-and SHACL-SPARQL, below. It says whether an edge conforms, not why (for the reasons, see
-validation reports under [SHACL validation](validation-and-reasoning.md#shacl-validation)). Shapes are compiled once and each distinct focus node is checked once, with
+and SHACL-SPARQL, below. The filter says whether an edge conforms; `rail:compatibilityReport`, above,
+says why. Shapes are compiled once and each distinct focus node is checked once, with
 direct lookups in the store, on several threads. The filtered graph is cached with the
 network like a constraint's (with `pgr:engine "ch"`, the hierarchy is customized for it), by
 shapes graph, or by rules graph and vehicle; it is dropped when a write touches a predicate
