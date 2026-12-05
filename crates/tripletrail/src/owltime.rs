@@ -616,6 +616,10 @@ fn add_duration(start: i64, d: &Term) -> Option<i64> {
     .start
 }
 
+// ---------------------------------------------------------------------------------------------
+// On term ids
+// ---------------------------------------------------------------------------------------------
+
 /// Whether `aggregates` is the one aggregate [`step`] makes: [`PARTS`] of the five variables
 /// packed by `tt:aggregateArguments`. Their columns' variables, in that order.
 fn parts_of(aggregates: &[(Variable, AggregateExpression)]) -> Option<(&Variable, [&Variable; 5])> {
@@ -662,6 +666,7 @@ pub(crate) fn group_on_ids(
     }
     let t = eval.eval(inner)?;
     let arg_cols: Vec<usize> = args.iter().map(|v| t.col(v)).collect::<Option<_>>()?;
+    // No `MAX_GROUPS` bound: there is one group per entity, and every entity's period is wanted.
     let groups = crate::idtree::group_rows(&t, keys, usize::MAX)?;
     let snapshot = eval.snapshot;
     let offset = eval.time_offset;
@@ -933,7 +938,3 @@ mod tests {
         );
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// On term ids
-// ---------------------------------------------------------------------------------------------
