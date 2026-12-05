@@ -156,6 +156,19 @@ pub(crate) enum Component {
     MaxListLength(usize),
     /// `sh:uniqueMembers true` (SHACL 1.2): each value is a well-formed list without repeats.
     UniqueMembers,
+    /// `sh:rootClass` (SHACL 1.2): each value is an IRI that is one of the classes or a SHACL
+    /// subclass of one.
+    RootClass(Vec<Term>),
+    /// `sh:singleLine true` (SHACL 1.2): no value is a literal with a line break.
+    SingleLine,
+    /// `sh:someValue` (SHACL 1.2): at least one value conforms to the shape.
+    SomeValue(ShapeId),
+    /// `sh:uniqueValuesFor` (SHACL 1.2): no other target node of `shape` (the shape that holds
+    /// it) has exactly the same values of `properties` as a value.
+    UniqueValuesFor {
+        shape: ShapeId,
+        properties: Vec<NamedNode>,
+    },
 }
 
 impl Component {
@@ -175,7 +188,8 @@ impl Component {
             | Self::UniqueLang
             | Self::MinListLength(_)
             | Self::MaxListLength(_)
-            | Self::UniqueMembers => 1,
+            | Self::UniqueMembers
+            | Self::SingleLine => 1,
             Self::Pattern(_) => 2,
             Self::Class(_)
             | Self::Equals(_)
@@ -183,6 +197,7 @@ impl Component {
             | Self::LessThan(_)
             | Self::LessThanOrEquals(_)
             | Self::SubsetOf(_)
+            | Self::RootClass(_)
             | Self::Closed { .. } => 3,
             Self::Sparql(_) => 5,
             _ => 4,
@@ -309,7 +324,10 @@ impl Shapes {
             }
             for c in &s.components {
                 match c {
-                    Component::Class(_) => classes = true,
+                    Component::Class(_) | Component::RootClass(_) => classes = true,
+                    Component::UniqueValuesFor { properties, .. } => {
+                        out.extend(properties.iter().map(|p| p.as_str().to_owned()));
+                    }
                     Component::Equals(p)
                     | Component::Disjoint(p)
                     | Component::LessThan(p)
@@ -675,6 +693,26 @@ impl Compiler<'_> {
         }
         if self.flag(node, sh::UNIQUE_MEMBERS) {
             cs.push(Component::UniqueMembers);
+        }
+        for value in self.objects(node, sh::ROOT_CLASS) {
+            cs.push(Component::RootClass(self.one_or_list(value)?));
+        }
+        if self.flag(node, sh::SINGLE_LINE) {
+            cs.push(Component::SingleLine);
+        }
+        for s in self.objects(node, sh::SOME_VALUE) {
+            cs.push(Component::SomeValue(self.shape(&s, depth + 1)?));
+        }
+        for value in self.objects(node, sh::UNIQUE_VALUES_FOR) {
+            let properties = self
+                .one_or_list(value)?
+                .into_iter()
+                .map(|t| self.iri(node, sh::UNIQUE_VALUES_FOR, t))
+                .collect::<Result<_, _>>()?;
+            cs.push(Component::UniqueValuesFor {
+                shape: id,
+                properties,
+            });
         }
         for c in self.objects(node, sh::SPARQL) {
             if self.flag(&c, sh::DEACTIVATED) {

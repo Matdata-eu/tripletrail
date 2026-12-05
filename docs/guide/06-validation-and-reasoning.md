@@ -298,6 +298,66 @@ does not conform in
 Each value that is not on the other path is one result. `sh:subsetOf` on a node shape checks
 the focus node itself.
 
+### Unique keys, root classes and single lines
+
+SHACL 1.2 adds a few constraints that need a query or a SPARQL constraint in SHACL 1.0.
+`sh:uniqueValuesFor` makes one property, or a combination of them, a key among the shape's
+targets; `sh:singleLine true` forbids line breaks in a name; `sh:rootClass` keeps a value
+within a class hierarchy; and `sh:someValue` asks for at least one value of a kind. Save as
+`station-shapes.ttl`:
+
+<!-- test: file station-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+ex:StationShape a sh:NodeShape ;
+  sh:targetClass ex:Station ;
+  sh:uniqueValuesFor ex:code ;
+  sh:property [ sh:path ex:name ; sh:singleLine true ] ;
+  sh:property [ sh:path ex:kind ; sh:rootClass ex:StationKind ] ;
+  sh:property [ sh:path ex:platform ; sh:someValue [ sh:class ex:AccessiblePlatform ] ] .
+```
+
+and this as `stations-1-2.ttl`, where Gent and Brugge share a code, Brugge's name has a line
+break, its kind is not a kind of station, and Oostende has no accessible platform:
+
+<!-- test: file stations-1-2.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+ex:Junction rdfs:subClassOf ex:StationKind .
+ex:Gent a ex:Station ; ex:code "FGSP" ; ex:name "Gent-Sint-Pieters" ; ex:kind ex:Junction ;
+  ex:platform ex:G1 .
+ex:G1 a ex:AccessiblePlatform .
+ex:Brugge a ex:Station ; ex:code "FGSP" ; ex:name "Brugge\nstation" ; ex:kind ex:Track ;
+  ex:platform ex:B1 .
+ex:B1 a ex:AccessiblePlatform .
+ex:Oostende a ex:Station ; ex:code "FOST" ; ex:name "Oostende" ; ex:kind ex:StationKind ;
+  ex:platform ex:O1 .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data stations-1-2.ttl --shapes station-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:sourceConstraintComponent sh:UniqueValuesForConstraintComponent ;
+sh:sourceConstraintComponent sh:SingleLineConstraintComponent ;
+sh:value <https://example.org/rail#Track> ;
+sh:sourceConstraintComponent sh:RootClassConstraintComponent ;
+sh:focusNode <https://example.org/rail#Oostende> ;
+sh:sourceConstraintComponent sh:SomeValueConstraintComponent ;
+does not conform in
+```
+
+`sh:uniqueValuesFor` gives a result for both Gent and Brugge, without `sh:value`. A node
+without the key's values is not compared, so add `sh:minCount 1` on the key's property when
+every station needs a code.
+
 ### Rules in SPARQL, with messages that name the problem
 
 When a rule is easier to write as a query, a `sh:sparql` constraint runs a `SELECT` for each
