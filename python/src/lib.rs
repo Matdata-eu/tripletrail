@@ -1536,6 +1536,10 @@ impl PyValidationReport {
                 d.set_item("value_nodes", c.value_nodes)?;
                 d.set_item("distinct_focus_nodes", c.distinct_focus_nodes)?;
                 d.set_item("failing_focus_nodes", c.failing_focus_nodes)?;
+                d.set_item(
+                    "validation_milliseconds",
+                    c.validation_time.map(|t| t.as_secs_f64() * 1000.0),
+                )?;
                 Ok(d)
             })
             .collect()

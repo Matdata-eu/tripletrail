@@ -54,6 +54,21 @@ fn shapes_count_their_distinct_and_failing_focus_nodes() {
     assert_eq!(of("Name"), (3, 2, 1));
     assert!(results > 0);
 
+    // Only the targeted shape has a time of its own (#938); the others' is in it.
+    let time = |name: &str| {
+        let shape: Term = NamedNode::new(format!("http://example.com/{name}"))
+            .unwrap()
+            .into();
+        counts
+            .iter()
+            .find(|c| c.shape == shape)
+            .unwrap()
+            .validation_time
+    };
+    assert!(time("Car").is_some());
+    assert_eq!(time("Owner"), None);
+    assert_eq!(time("Person"), None);
+
     // Without statistics there are no counts.
     let none = e
         .validate_counted(&shapes, GraphNameRef::DefaultGraph, false, &mut |_| {})

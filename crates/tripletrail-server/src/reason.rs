@@ -133,6 +133,7 @@ pub(crate) fn validate(
                 "valueNodes": c.value_nodes,
                 "distinctFocusNodes": c.distinct_focus_nodes,
                 "failingFocusNodes": c.failing_focus_nodes,
+                "validationMilliseconds": c.validation_time.map(|t| t.as_secs_f64() * 1000.0),
             })
         })
         .collect();

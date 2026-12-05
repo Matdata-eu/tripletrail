@@ -159,6 +159,11 @@ pub struct ShapeCount {
     /// `failing_focus_nodes / distinct_focus_nodes` is the shape's failure rate. Filled in by
     /// [`FailingFocusNodes::fill`]; 0 until then.
     pub failing_focus_nodes: usize,
+    /// For a targeted shape, the time [`crate::Validator::report`] took to check its focus
+    /// nodes, with the shapes they reach, and not counting the time spent writing the results
+    /// (#938). `None` for the other shapes, whose time is in that of the shapes that reach
+    /// them, and when the report was not made (`Validator::validate`).
+    pub validation_time: Option<std::time::Duration>,
 }
 
 /// A 64-bit hash of a term, the same in every run: sets of nodes keep hashes, not terms, so
@@ -444,7 +449,8 @@ impl ReportWriter {
     /// Writes the counts of [`crate::Validator::shape_counts`] on the report:
     /// `ttsh:shapeStatistics` to one IRI node per shape (not a blank node, for pipelines that
     /// skolemise), with `ttsh:shape`, `ttsh:shapeIri`, `ttsh:focusNodes`, `ttsh:valueNodes`,
-    /// `ttsh:distinctFocusNodes` and `ttsh:failingFocusNodes`.
+    /// `ttsh:distinctFocusNodes` and `ttsh:failingFocusNodes`, and for a targeted shape
+    /// `ttsh:validationMilliseconds` (an `xsd:decimal`, see [`ShapeCount::validation_time`]).
     pub fn statistics(&mut self, counts: &[ShapeCount], sink: &mut dyn FnMut(Triple)) {
         use crate::vocab::ttsh;
         let run = BlankNode::default();
@@ -460,6 +466,16 @@ impl ReportWriter {
             ));
             sink(Triple::new(node.clone(), ttsh::SHAPE, c.shape.clone()));
             sink(Triple::new(node.clone(), ttsh::SHAPE_IRI, c.iri.clone()));
+            if let Some(t) = c.validation_time {
+                sink(Triple::new(
+                    node.clone(),
+                    ttsh::VALIDATION_MILLISECONDS,
+                    Literal::new_typed_literal(
+                        format!("{:.3}", t.as_secs_f64() * 1000.0),
+                        oxigraph::model::vocab::xsd::DECIMAL,
+                    ),
+                ));
+            }
             sink(Triple::new(
                 node.clone(),
                 ttsh::FOCUS_NODES,
