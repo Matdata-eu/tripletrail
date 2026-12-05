@@ -15,6 +15,12 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Performance
 
+- Small queries cost less fixed time per request (#971). A query goes to the pool thread that
+  ran the last one, on a warm core, rather than to the one asleep longest; the SPARQL parser and
+  its custom aggregates are built once rather than per query; and `NOW()` reads the local time
+  zone only when a query calls it. Server CPU for `ASK {}` over keep-alive HTTP went from
+  94-104 µs to 68-74 µs, and its median latency from 0.17 to 0.14 ms (4 cores).
+
 - An update that deletes many quads (`DELETE … WHERE`, `DELETE DATA`, `CLEAR`, `DROP`, a Graph
   Store Protocol `PUT`) looks their terms up and checks them in the store on every core, as an
   insert does, not one by one (#966). Deleting 50,000 whole subjects (550,000 quads) from a

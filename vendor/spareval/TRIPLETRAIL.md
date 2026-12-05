@@ -108,6 +108,9 @@ version the rest of the workspace uses).
 15. **A cancellation token can have a parent** (#878, `src/eval.rs`, `CancellationToken::child`):
    a child token is cancelled when it or any token it came from is, so the queries of one
    request each keep their own time limit and all stop when the request does.
+16. **`NOW()` is read on its first call** (#971, `src/eval.rs`, `SimpleEvaluator::now`): the
+   local time (whose time zone costs a file read) was read for every query; it is now read when
+   a query first calls `NOW()`, and every call of that query still gets the same value.
 
 To move to a newer spareval: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test derived_datatypes`.
