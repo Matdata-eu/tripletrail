@@ -148,6 +148,12 @@ const PARSE_BLOCK: usize = 64 << 20;
 #[cfg(test)]
 const PARSE_BLOCK: usize = 100;
 const COMPACT_AT: usize = 65_536;
+/// An entailment that changes this many quads is folded into the segments at its commit,
+/// whatever the delta holds (#1036): left in the delta, the derived graph (the whole kept
+/// entailment, at start) made every read after each later write go through tens of
+/// thousands of delta keys. The entailment itself read the whole store, so the fold costs
+/// it no more than it already took.
+const FOLD_ENTAILED: usize = 4096;
 /// A transaction that takes longer than this logs where its time went (#437).
 const SLOW_COMMIT: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -1023,7 +1029,7 @@ impl Store {
                 }
             }
             let pending: Vec<([u64; 4], bool)> = txn.finish().into_iter().collect();
-            store.commit(&pending, false, &mut writer)?;
+            store.commit(&pending, false, false, &mut writer)?;
         }
         Ok(())
     }
@@ -1370,10 +1376,13 @@ impl Store {
         if !txn.entailed
             && let Some((into, regime)) = self.kept_entailment()
         {
-            txn.maintain(into.as_ref(), regime);
+            // On half the cores (#1036): reads answer meanwhile, from the last commit, and an
+            // OWL 2 RL removal entails the whole store again.
+            maintain_pool().install(|| txn.maintain(into.as_ref(), regime));
         }
         // As a list, without the map's spare capacity: it is the log, the commit and the
         // changes returned.
+        let fold = txn.fold;
         let pending: Vec<([u64; 4], bool)> = txn.finish().into_iter().collect();
         let changed = start.elapsed();
         // Group commit (#709): the log is synced after the writer lock is let go, so that
@@ -1392,7 +1401,7 @@ impl Store {
             durable = Some((Arc::clone(&disk.durable), ticket));
         }
         let logged = start.elapsed();
-        let applied = self.commit(&pending, true, &mut writer)?;
+        let applied = self.commit(&pending, true, fold, &mut writer)?;
         let generation = applied.generation;
         drop(writer);
         let applied_at = start.elapsed();
@@ -1454,11 +1463,13 @@ impl Store {
         ))
     }
 
-    /// Applies a transaction's writes. The caller holds the writer lock.
+    /// Applies a transaction's writes. The caller holds the writer lock. `fold`: into the
+    /// segments, however small the delta (see [`FOLD_ENTAILED`]).
     fn commit(
         &self,
         pending: &[([u64; 4], bool)],
         may_checkpoint: bool,
+        fold: bool,
         writer: &mut Option<persist::Disk>,
     ) -> Result<Applied, StoreError> {
         let mut applied = Applied::default();
@@ -1466,7 +1477,8 @@ impl Store {
             return Ok(applied);
         }
         self.note_write();
-        if self.inner.d().quads.read_unpoisoned().delta_len() + pending.len() >= COMPACT_AT {
+        if fold || self.inner.d().quads.read_unpoisoned().delta_len() + pending.len() >= COMPACT_AT
+        {
             // A write that fills the delta is folded into the segments with it in one pass,
             // outside the lock so readers aren't held up; only this writer changes quads.
             let data = self.inner.d();
@@ -2129,7 +2141,7 @@ impl Store {
                 let dict = data.dict.read_unpoisoned();
                 disk.append(&pending, |q| decode_quad(&dict, q))?;
             }
-            self.commit(&pending, true, writer)?;
+            self.commit(&pending, true, false, writer)?;
             steps.since("write", writing);
             return Ok(added);
         }
@@ -3344,6 +3356,9 @@ pub struct Transaction<'a> {
     /// [`Transaction::entail_rdfs`] ran into the graph the store keeps its entailment in: it
     /// needs no maintenance.
     entailed: bool,
+    /// An entailment changed at least [`FOLD_ENTAILED`] quads: the commit folds them into the
+    /// segments rather than leaving them in the delta (#1036).
+    fold: bool,
     /// Under row rules (#202): every quad the transaction is asked to add is judged by this
     /// filter, whether or not it is there already, and the first it hides is kept in
     /// `refused`, so adding an existing hidden quad is refused like any other.
@@ -3358,6 +3373,7 @@ impl<'a> Transaction<'a> {
             interner: Interner::new(store),
             pending: FxHashMap::default(),
             entailed: false,
+            fold: false,
             judge: None,
             refused: None,
         }
@@ -3515,6 +3531,7 @@ impl<'a> Transaction<'a> {
         }
         changes.extend(old.map(|q| ([q[0], q[1], q[2], g], false)));
         drop(view);
+        self.fold |= changes.len() >= FOLD_ENTAILED;
         let added = changes.iter().filter(|c| c.1).count();
         let out = entail::Entailed {
             triples: derived.len(),
@@ -3742,6 +3759,23 @@ const LOOKUP_CHUNK: usize = 64;
 /// Below this many quads, [`Transaction::insert_all`] inserts them one by one on the calling
 /// thread.
 const SMALL_WRITE: usize = 4 * LOOKUP_CHUNK;
+
+/// The threads that keep a kept entailment up to date with each write (#1036): half the
+/// cores, so that reads, which go on from the last commit meanwhile, have the others.
+#[allow(
+    clippy::expect_used,
+    reason = "as rayon's global pool: a pool that cannot start its threads is out of resources"
+)]
+fn maintain_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads((rayon::current_num_threads() / 2).max(1))
+            .thread_name(|i| format!("tripletrail-entail-{i}"))
+            .build()
+            .expect("the entailment threads start")
+    })
+}
 
 /// Threads for looking up the terms and quads of a write in a store on disk (#437). On a
 /// store just opened, each lookup can wait on a read of the disk, ~1 ms on a network volume,
@@ -6299,6 +6333,56 @@ mod tests {
         let bad = format!("{ttl}e:x e:p .\n");
         assert!(store.bulk_load(RdfFormat::Turtle, bad.as_bytes()).is_err());
         assert_eq!(store.len(), 200);
+    }
+
+    /// #1036: an entailment of thousands of triples is folded into the segments at its commit,
+    /// not left in the delta every later read goes through; a small write after it is not.
+    #[test]
+    fn a_large_entailment_is_folded_at_its_commit() {
+        let store = Store::new();
+        let mut ttl = String::from(
+            "@prefix e: <http://e/> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             e:C rdfs:subClassOf e:D .\n",
+        );
+        for i in 0..5000 {
+            ttl.push_str(&format!("e:x{i} a e:C .\n"));
+        }
+        store
+            .transaction(|t| {
+                for q in RdfParser::from_format(RdfFormat::Turtle).for_slice(ttl.as_bytes()) {
+                    t.insert(q.unwrap().as_ref());
+                }
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        let into = NamedNode::new_unchecked("urn:inferred");
+        store.set_entailment(Some(into.clone()), entail::Regime::Rdfs);
+        let entailed = store
+            .transaction(|t| Ok::<_, StoreError>(t.entail(into.as_ref(), entail::Regime::Rdfs)))
+            .unwrap();
+        assert!(entailed.added >= FOLD_ENTAILED, "{entailed:?}");
+        let delta = || store.inner.d().quads.read_unpoisoned().delta_len();
+        assert_eq!(delta(), 0);
+        // A small write, with its entailment, stays in the delta.
+        store
+            .transaction(|t| {
+                t.insert(QuadRef::new(
+                    NamedNodeRef::new_unchecked("http://e/y"),
+                    oxigraph::model::vocab::rdf::TYPE,
+                    NamedNodeRef::new_unchecked("http://e/C"),
+                    GraphNameRef::DefaultGraph,
+                ));
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        assert!((1..FOLD_ENTAILED).contains(&delta()), "{}", delta());
+        assert!(store.contains(QuadRef::new(
+            NamedNodeRef::new_unchecked("http://e/y"),
+            oxigraph::model::vocab::rdf::TYPE,
+            NamedNodeRef::new_unchecked("http://e/D"),
+            into.as_ref(),
+        )));
     }
 }
 

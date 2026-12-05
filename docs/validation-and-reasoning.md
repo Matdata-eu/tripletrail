@@ -270,6 +270,16 @@ commit, so a query never sees data without its entailment:
 Moved to another graph, the old one is emptied. Stopped (`None`), the graph stays as it is,
 as data that no longer follows writes.
 
+**Reads during a write.** Writes to a dataset run one at a time, each with its entailment, on
+half the cores; reads go on meanwhile and answer from the last commit, with the entailment of
+that commit (#1036). The server takes a write (an update, a Graph Store write, an upload) off
+its `--threads` workers, so writes waiting for the one before them never hold every worker
+while reads queue. An entailment that changes 4,096 triples or more (the first one, a change
+of the schema) is folded into the store at its commit rather than kept among the changes since
+the last fold, which every read goes through. Users suite, small size (0.23 M triples), 1,000
+users with 5 % writes, 4 cores with the load generator: point reads at p95 0.8 ms without
+inference, 0.9 ms with RDFS (97 ms before) and 1.5 ms with OWL 2 RL (294 ms before).
+
 On 1.5 million quads with 9.3 million entailed triples, an update of a few triples takes
 about 1 ms more than without; inserting 10,000 triples 330 ms and deleting them 570 ms in all.
 
@@ -319,6 +329,8 @@ entailment as `--rdfs` keeps the RDFS one:
   graph and a bulk load entail the whole dataset again.
 
 OWL 2 RL has no delete and rederive here: on a large dataset, keep removals for batches.
+Reads do not wait for such a removal: they answer from the commit before it (see Reads during
+a write, above).
 Entailing into the kept graph under the other regime is refused.
 
 The W3C SPARQL 1.1 Entailment Regimes tests run in CI on the materialized entailment: 39 of
