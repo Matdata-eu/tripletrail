@@ -151,6 +151,18 @@ fn write_key(dir: &Path, origin: [u64; 2], key: [u64; 2], delta: u64) -> io::Res
     write_whole(&dir.join(KEY_FILE), |w| w.write_all(&bytes))
 }
 
+/// The transform stamp the spatial index saved for the checkpoint in `dir` was built with
+/// (#523), if there is one ([`tripletrail_geo::transform_stamp`]).
+pub fn saved_transform_stamp(dir: &Path) -> Option<u64> {
+    use std::io::Read as _;
+    let (origin, _, _) = read_key(dir)?;
+    let mut file = File::open(file_of(dir, origin)?).ok()?;
+    let (mut magic, mut stamp) = ([0; 8], [0; 8]);
+    file.read_exact(&mut magic).ok()?;
+    file.read_exact(&mut stamp).ok()?;
+    (&magic == MAGIC).then_some(u64::from_le_bytes(stamp))
+}
+
 /// The origin, checkpoint key and delta number `dir/spatial.key` holds, if it reads whole.
 fn read_key(dir: &Path) -> Option<([u64; 2], [u64; 2], u64)> {
     let bytes = std::fs::read(dir.join(KEY_FILE)).ok()?;
@@ -520,10 +532,17 @@ impl SpatialIndex {
         let body = map.len() - 8;
         let mut reader = Reader { map: &map, at: 8 };
         let header: Vec<u64> = (0..9).map(|_| reader.u64()).collect::<Option<_>>()?;
-        if header[0] != tripletrail_geo::transform_stamp()
-            || header[1] != predicates_hash(&predicates)
-            || [header[2], header[3]] != origin
-        {
+        let now = tripletrail_geo::transform_stamp();
+        if header[0] != now {
+            eprintln!(
+                "tripletrail-spatial: the saved spatial index was built with the \
+                 transformations of {}, this build has {}: building it again",
+                tripletrail_geo::describe_transform_stamp(header[0]),
+                tripletrail_geo::describe_transform_stamp(now)
+            );
+            return None;
+        }
+        if header[1] != predicates_hash(&predicates) || [header[2], header[3]] != origin {
             return None;
         }
         let (mut non_literals, mut skipped) = (header[4] as usize, header[5] as usize);

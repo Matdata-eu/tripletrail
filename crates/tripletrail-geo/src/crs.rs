@@ -250,6 +250,18 @@ pub fn transform_stamp() -> u64 {
     u64::from(TRANSFORM_VERSION) | u64::from(bd72_loaded().map_or(0, |g| g.fingerprint())) << 32
 }
 
+/// A transform stamp ([`transform_stamp`]) in words, as `tripletrail disk-usage` and the
+/// messages of a rebuild show it (#523): `version 1, BD72 grid 1a2b3c4d`, or `version 1, no
+/// BD72 grid`.
+pub fn describe_transform_stamp(stamp: u64) -> String {
+    let (version, grid) = (stamp & 0xffff_ffff, stamp >> 32);
+    if grid == 0 {
+        format!("version {version}, no BD72 grid")
+    } else {
+        format!("version {version}, BD72 grid {grid:08x}")
+    }
+}
+
 /// Belgian Lambert 72 on BD72 without a datum shift, and BD72 longitude/latitude, for the
 /// grid; `None` if `proj4rs` cannot read them.
 fn bd72_projs() -> Option<&'static (proj4rs::Proj, proj4rs::Proj)> {
@@ -451,7 +463,7 @@ fn oxiri_like(s: &str) -> bool {
 /// of another version. Bump it by hand with any change that can move a transformed coordinate:
 /// a `proj4rs` or `crs-definitions` update, [`crate::national`], the projections computed here,
 /// or the densification of [`frame_box`]. The test `the_transform_version_is_pinned` hashes
-/// the definitions and fails until it is bumped.
+/// the definitions and the two crates' versions, and fails until it is bumped.
 pub const TRANSFORM_VERSION: u32 = 1;
 
 /// The longest edge [`frame_box`] transforms without densifying it, in metres.
@@ -1557,13 +1569,24 @@ mod tests {
         for code in REGISTRY_SKIP {
             eat(&code.to_le_bytes());
         }
+        // The versions of the crates that transform (#523): an update fails here too, so
+        // that a change of their code, which the definitions above do not show, bumps the
+        // version once checked.
+        let lock = include_str!("../../../Cargo.lock");
+        for name in ["proj4rs", "crs-definitions"] {
+            let at = lock
+                .find(&format!("name = \"{name}\"\nversion = "))
+                .unwrap_or_else(|| panic!("{name} in Cargo.lock"));
+            let version = lock[at..].lines().nth(1).unwrap();
+            eat(version.as_bytes());
+        }
         eat(&FRAME_EDGE.to_le_bytes());
         eat(&FRAME_PAD.to_le_bytes());
         eat(&POLAR.to_le_bytes());
         eat(&FRAME_POLE_PAD.to_le_bytes());
         assert_eq!(
             (TRANSFORM_VERSION, format!("{h:016x}")),
-            (1, "0055c45ba5fcfcac".to_owned()),
+            (1, "fe51875951a3231c".to_owned()),
             "the transformations changed: bump TRANSFORM_VERSION and pin the new hash"
         );
     }
