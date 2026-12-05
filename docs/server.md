@@ -2843,7 +2843,11 @@ version.
   queries the request runs at once (up to 4 collections of a tile, up to 5 facets of a
   collection). Before, each of them had the whole limit: a tile of 31 collections with a
   text filter read on 4 threads, id joins and evaluator apart, could hold eight times
-  `--query-memory`. Past its share a query fails, and the request answers `503`. The facet
+  `--query-memory`. Past its share a query fails, and the request answers `503`, except for
+  the facets of several collections (#994): a collection whose share was too small is counted
+  again alone, with the request's whole limit, once the others are done, and one that is still
+  too large (or runs past the request's timeout then) is marked rather than failing the rest
+  (see `uncounted` under the facets of several collections). The facet
   indexes of the map, kept for every request, are made under `--query-memory` alone.
 - **Lookup joins**: `--lookup-joins` (`TRIPLETRAIL_LOOKUP_JOINS`, on by default; `--lookup-joins
   false` turns it off, and `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off` are accepted; an
@@ -4499,7 +4503,10 @@ same error at once. Other failures (a memory limit) are tried again on the next 
 - `/{ds}/tiles/facets?collection=A&collection=B` counts several collections in one request
   (#92, up to 64): `collections` holds each one's answer, as `/{ds}/tiles/facets/{id}` gives
   it; `features` their sum; `unlocated` the sum of theirs (`null` when every one is `null`);
-  and `shared` the facets whose key more than one of them has,
+  `uncounted`, when there are any, the collections whose facets could not be counted within
+  the query memory (#994; each with `"counted": false`, `features` and `unlocated` `null`, no
+  facets, and the `error`; a full-text search too broad even for the whole limit is still the
+  `400` it is alone); and `shared` the facets whose key more than one of them has,
   with `collections` naming them. A shared values facet adds up the counts of each value (its
   50 most frequent kept, `more` when any collection had more; then the sums are lower bounds,
   as each collection counts only its own 50 most frequent values), a range takes the lowest
