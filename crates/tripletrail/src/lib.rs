@@ -1854,6 +1854,13 @@ impl Engine {
     /// A SPARQL parser that knows the custom aggregates; with `make_line`, `st:ST_MakeLine`
     /// with one argument is the aggregate (as in PostGIS) rather than the two-argument function.
     fn parser(make_line: bool) -> spargebra::SparqlParser {
+        // Built once (#971): the registries of custom aggregates took 8 % of a small query.
+        static PARSERS: std::sync::LazyLock<[spargebra::SparqlParser; 2]> =
+            std::sync::LazyLock::new(|| [Engine::build_parser(false), Engine::build_parser(true)]);
+        PARSERS[usize::from(make_line)].clone()
+    }
+
+    fn build_parser(make_line: bool) -> spargebra::SparqlParser {
         let mut parser = spargebra::SparqlParser::new().with_aggregate_arguments(
             NamedNode::new_unchecked(statagg::ARGUMENTS),
             statagg::taking_arguments(),
