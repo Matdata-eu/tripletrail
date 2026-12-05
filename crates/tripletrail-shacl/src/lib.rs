@@ -60,7 +60,7 @@ pub use inferred::Inferred;
 pub use path::Path;
 pub use report::{
     CELL_SAMPLES, Cell, Cells, FINDING_KEYS_HELD, FailingFocusNodes, ReportWriter, Sample,
-    ShapeCount, Summary, ValidationResult,
+    ShapeCount, Summary, ValidationResult, disallows_conformance,
 };
 pub use rules::{
     Inference, Origin, PLAN_EDGES, Plan, PlanEdge, PlanGroup, PlanRule, PlanSink, RuleRun,
@@ -185,6 +185,8 @@ pub mod vocab {
             UNIQUE_MEMBERS = "uniqueMembers",
             ROOT_CLASS = "rootClass",
             SINGLE_LINE = "singleLine",
+            REIFIER_SHAPE = "reifierShape",
+            REIFICATION_REQUIRED = "reificationRequired",
             SOME_VALUE = "someValue",
             UNIQUE_VALUES_FOR = "uniqueValuesFor",
             EQUALS = "equals",
@@ -237,6 +239,9 @@ pub mod vocab {
             MESSAGE = "message",
             SEVERITY = "severity",
             VIOLATION = "Violation",
+            DEBUG = "Debug",
+            TRACE = "Trace",
+            CONFORMANCE_DISALLOWS = "conformanceDisallows",
             VALIDATION_REPORT = "ValidationReport",
             VALIDATION_RESULT = "ValidationResult",
             CONFORMS = "conforms",
@@ -256,6 +261,8 @@ pub mod vocab {
 
     pub mod rdf {
         use oxigraph::model::NamedNodeRef;
+        pub const REIFIES: NamedNodeRef<'static> =
+            NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies");
         pub const TYPE: NamedNodeRef<'static> =
             NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
         pub const FIRST: NamedNodeRef<'static> =

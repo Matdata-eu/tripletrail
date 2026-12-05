@@ -224,3 +224,32 @@ ex:S a sh:NodeShape ; sh:targetNode ex:x ;
         ]
     );
 }
+
+/// An annotation of the `tts:orderedPeriod` triple gives its results their own severity,
+/// as for the built-in parameters (#857).
+#[test]
+fn an_annotation_gives_the_check_its_own_severity() {
+    let shapes = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.com/> .
+@prefix tts: <http://w3id.org/tripletrail/shapes#> .
+ex:S a sh:NodeShape ; sh:targetSubjectsOf ex:validity ;
+  sh:property [ sh:path ex:validity ; tts:orderedPeriod true {| sh:severity sh:Warning |} ] .
+"#;
+    let e = Engine::new_tripletrail();
+    e.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+    let name = NamedNode::new("http://example.com/shapes").unwrap();
+    e.load_into(name.clone(), RdfFormat::Turtle, shapes.as_bytes())
+        .unwrap();
+    let mut severities = Vec::new();
+    e.validate_results(&name, GraphNameRef::DefaultGraph, &mut |r| {
+        severities.push(r.severity.to_string());
+    })
+    .unwrap();
+    assert_eq!(severities.len(), 6);
+    assert!(
+        severities
+            .iter()
+            .all(|s| s == "<http://www.w3.org/ns/shacl#Warning>"),
+        "{severities:?}"
+    );
+}

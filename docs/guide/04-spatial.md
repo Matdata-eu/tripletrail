@@ -644,6 +644,60 @@ WGS 84 (see [How geometries are written](#how-geometries-are-written)), so a cop
 from ETRS89 data is ETRS89 coordinates in longitude and latitude order, which is what web maps
 draw. Every supported system is in [spatial functions](../spatial.md).
 
+## Exchange with GeoParquet
+
+GeoParquet is how DuckDB, GeoPandas, QGIS and GDAL exchange features. `tripletrail export`
+writes the results of a `SELECT` as a GeoParquet file: one column per variable, and the
+geometries in a geometry column that carries its coordinate system. A column has one system, so
+geometries in several systems either become one column per system, with `--split-crs`, or are
+transformed to one, with `--crs EPSG:31370`. Here Antwerp and Ghent are in Lambert 72 and the
+other stations in longitude and latitude:
+
+<!-- test: run -->
+```sh
+tripletrail export --data network.ttl --split-crs stations.parquet --query '
+  PREFIX ex:   <https://example.org/rail#>
+  PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+  PREFIX st:   <http://w3id.org/tripletrail/st#>
+  SELECT ?code ?geometry WHERE {
+    ?station a ex:Station ; ex:code ?code ; geo:hasGeometry/geo:asWKT ?wkt .
+    BIND(IF(?code IN ("ANT", "GNT"), st:ST_SnapToGrid(st:ST_Transform(?wkt, 31370), 1), ?wkt)
+         AS ?geometry)
+  }'
+```
+
+<!-- test: output contains -->
+```text
+10 rows, geometry columns: geometry_crs84, geometry_epsg31370
+```
+
+The file is GeoParquet 2.0: each geometry column has Parquet's own `GEOMETRY` type with its
+system (`EPSG:31370` here), which DuckDB and other readers take as the column's type, and the
+`geo` metadata GeoParquet 1.x readers use. Loading it gives each geometry back in its own
+system, under `geo:hasGeometry`, and the other columns as `urn:x-tripletrail:column:<name>`
+(`load --predicate-prefix` and `--subject` choose the IRIs):
+
+<!-- test: run -->
+```sh
+tripletrail query --data stations.parquet --format csv --query '
+  PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+  SELECT ?code ?wkt WHERE {
+    ?f <urn:x-tripletrail:column:code> ?code ; geo:hasGeometry/geo:asWKT ?wkt
+    FILTER(?code IN ("ANT", "BXC"))
+  } ORDER BY ?code'
+```
+
+<!-- test: output contains -->
+```text
+code,wkt
+ANT,<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(153657 211918)
+BXC,POINT(4.3571 50.8456)
+```
+
+A file whose geometry column has no system (GeoParquet's `crs: null`) is loaded with the
+geometries tagged `<http://www.opengis.net/def/crs/OGC/0/unknown>`, not as longitude and
+latitude, and `load` warns. See [GeoParquet](../geoparquet.md) for the options.
+
 ## What you learnt
 
 - Geometries are WKT literals reached with `geo:hasGeometry/geo:asWKT`.
@@ -656,6 +710,8 @@ draw. Every supported system is in [spatial functions](../spatial.md).
 - A feature can keep a geometry per coordinate system: the surveyed original as
   `geo:hasDefaultGeometry`, and copies made with `geof:transform` and marked
   `prov:wasDerivedFrom`.
+- `tripletrail export` writes GeoParquet, one geometry column per system with `--split-crs`, and
+  `load` reads it back.
 
 Every function, with what it supports, is in [spatial functions](../spatial.md) and the
 [function matrix](../function-matrix.md).
