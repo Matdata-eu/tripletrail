@@ -48,7 +48,7 @@ pub use compact::{Compacted, OnlineCompaction, OnlineOutcome, Reading};
 pub use dataset::{Dataset, DatasetError, QuadIter, RowView};
 pub use dict::KindUsage;
 pub use labels::BlankNodes;
-pub use persist::{LogEntry, STORE_FORMAT, Version};
+pub use persist::{LogEntry, STORE_FORMAT, Version, transform_stamps};
 pub use restore::{RestorePoint, Rollback};
 pub use upgrade::{
     FORMAT_STEPS, FileVersion, FormatStep, PlannedStep, StepKind, StoreInfo, UpgradePolicy,

@@ -1173,6 +1173,7 @@ pub(crate) fn open(
         // A cache of parsed geometries: if missing (an older checkpoint) or unreadable, the
         // literals are parsed from their text.
         let (geoms, linkable) = read_geometries(&dir, true);
+        note_stale_stamps(&dir);
         for piece in &mut pieces {
             piece.geoms = linkable.get(&geoms_name(&piece.file)).copied();
         }
@@ -1218,6 +1219,62 @@ pub(crate) fn open(
     };
     io::Seek::seek(&mut disk.wal, io::SeekFrom::End(0))?;
     Ok((dict, quads, saved, disk, log))
+}
+
+/// The transform stamps of the derived spatial data of the store in `dir` (#523): the
+/// directory of its current checkpoint, and the stamp each geometries file there was saved
+/// with ([`tripletrail_geo::transform_stamp`]; only files of format 4 have one). `None`
+/// without a checkpoint. Reads the files' trailers only.
+pub fn transform_stamps(dir: &Path) -> Option<(PathBuf, Vec<u64>)> {
+    let cp = current_checkpoint(dir)?;
+    let stamps = geometry_stamps(&cp);
+    Some((cp, stamps))
+}
+
+/// The transform stamps of the geometries files of the checkpoint in `dir`, in order.
+fn geometry_stamps(dir: &Path) -> Vec<u64> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let Ok(Some(sums)) = read_sums(dir) else {
+        return Vec::new();
+    };
+    (0..)
+        .map(|n| geoms_name(&dict_piece_name(n)))
+        .take_while(|n| sums.contains_key(n))
+        .filter_map(|name| {
+            let mut file = File::open(dir.join(name)).ok()?;
+            let mut magic = [0; 8];
+            file.read_exact(&mut magic).ok()?;
+            if &magic != GEO_MAGIC4 {
+                return None;
+            }
+            // The trailer's fifth word.
+            file.seek(SeekFrom::End(-(GEO4_TRAILER as i64) + 32)).ok()?;
+            let mut word = [0; 8];
+            file.read_exact(&mut word).ok()?;
+            Some(u64::from_le_bytes(word))
+        })
+        .collect()
+}
+
+/// Says once, at open, that the frame boxes of the checkpoint in `dir` were derived with
+/// other transformations and are derived again (#523).
+fn note_stale_stamps(dir: &Path) {
+    let now = tripletrail_geo::transform_stamp();
+    let mut stale: Vec<u64> = geometry_stamps(dir)
+        .into_iter()
+        .filter(|&s| s != now)
+        .collect();
+    stale.dedup();
+    for s in stale {
+        eprintln!(
+            "tripletrail-store: the geometries' lon/lat boxes in {} were derived with the \
+             transformations of {}, this build has {}: deriving them again (saved at the next \
+             checkpoint)",
+            dir.display(),
+            tripletrail_geo::describe_transform_stamp(s),
+            tripletrail_geo::describe_transform_stamp(now)
+        );
+    }
 }
 
 /// The directory of the current checkpoint of the store in `dir`, if it has one.

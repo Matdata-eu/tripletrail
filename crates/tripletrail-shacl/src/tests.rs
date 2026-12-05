@@ -259,6 +259,45 @@ fn constant_values_and_default_value() {
 }
 
 #[test]
+fn rdf_1_2_terms() {
+    // #855. sh:reifierShape: each reifier of the triple to a value conforms; with
+    // sh:reificationRequired, a value needs one. An inverse path reifies the triple the
+    // other way round.
+    let data = r#"ex:a ex:age 23 {| ex:source ex:Doc |} .
+        ex:b ex:age 30 ~ ex:r1 {| ex:note "no source" |} .
+        ex:c ex:age 40 .
+        ex:d ex:age 50 {| ex:source ex:Doc |} ~ ex:r2 .
+        ex:r2 ex:source ex:Other ."#;
+    let s =
+        "sh:path ex:age ; sh:reifierShape [ sh:property [ sh:path ex:source ; sh:minCount 1 ] ]";
+    assert_eq!(
+        conforms(s, data, &["a", "b", "c", "d"]),
+        [true, false, true, true]
+    );
+    let required = format!("{s} ; sh:reificationRequired true");
+    assert_eq!(
+        conforms(&required, data, &["a", "b", "c", "d"]),
+        [true, false, false, true]
+    );
+    let s = "sh:path [ sh:inversePath ex:age ] ; sh:reificationRequired true ; \
+        sh:reifierShape [ sh:property [ sh:path ex:source ; sh:minCount 1 ] ]";
+    assert_eq!(
+        conforms(s, "ex:x ex:age ex:y {| ex:source ex:Doc |} .", &["y"]),
+        [true]
+    );
+    assert_eq!(conforms(s, "ex:x ex:age ex:y .", &["y"]), [false]);
+    // sh:nodeKind sh:TripleTerm.
+    let terms = "ex:r1 rdf:reifies <<( ex:a ex:age 23 )>> . ex:r2 rdf:reifies ex:NotATriple .";
+    let s = "sh:path rdf:reifies ; sh:nodeKind sh:TripleTerm";
+    assert_eq!(conforms(s, terms, &["r1", "r2"]), [true, false]);
+    // sh:uniqueLang: the base direction is part of what must be unique.
+    let langs = r#"ex:a ex:label "A"@ar, "A"@ar--ltr, "A"@ar--rtl .
+        ex:b ex:label "A"@ar--ltr, "B"@AR--ltr ."#;
+    let s = "sh:path ex:label ; sh:uniqueLang true";
+    assert_eq!(conforms(s, langs, &["a", "b"]), [true, false]);
+}
+
+#[test]
 fn logic() {
     let s = "sh:not [ sh:path ex:p ; sh:minCount 2 ]";
     assert_eq!(conforms(s, DATA, &["a", "b"]), [false, true]);
@@ -1060,4 +1099,46 @@ fn cells_group_results_by_rule_severity_and_component() {
             .iter()
             .all(|x| x.key != 0 && x.node.is_none())
     );
+}
+
+#[test]
+fn constraint_annotations_and_conformance() {
+    // #857: a severity or deactivation on one constraint's triple; sh:Debug and sh:Trace
+    // results leave the data conforming unless sh:conformanceDisallows says otherwise.
+    use crate::ReportWriter;
+    let shapes_graph = graph(
+        r#"
+        ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:severity sh:Info ;
+            sh:property ex:P1 {| sh:severity sh:Debug |} , ex:P2 , ex:P3 {| sh:deactivated true |} .
+        ex:P1 sh:path ex:p ; sh:minCount 5 .
+        ex:P2 sh:path ex:p ; sh:maxCount 1 ; sh:datatype xsd:string {| sh:severity sh:Trace |} .
+        ex:P3 sh:path ex:p ; sh:maxCount 0 .
+        "#,
+    );
+    let data = graph("ex:a ex:p 1, 2 .");
+    let shapes = Shapes::compile(&shapes_graph).unwrap();
+    let v = Validator::new(&shapes, &data);
+    let run = |writer: ReportWriter| {
+        let mut writer = writer;
+        let mut severities = Vec::new();
+        v.report(&mut |r| {
+            severities.push(r.severity.to_string());
+            writer.result(&r, &mut |_| {});
+        });
+        severities.sort();
+        (severities, writer.finish(&mut |_| {}))
+    };
+    let sh = |l: &str| format!("<http://www.w3.org/ns/shacl#{l}>");
+    // P1's minCount and P2's maxCount are Violations: a property shape's results carry its
+    // own severity, so the Debug on `sh:property ex:P1` changes nothing. Each value fails
+    // P2's datatype as Trace, and P3, deactivated on its triple, gives nothing.
+    let (severities, conforms) = run(ReportWriter::new());
+    assert_eq!(
+        severities,
+        [sh("Trace"), sh("Trace"), sh("Violation"), sh("Violation")]
+    );
+    assert!(!conforms);
+    // Only Debug disallowed: the Violations and Traces are allowed.
+    let only: Vec<Term> = vec![NamedNode::new_unchecked("http://www.w3.org/ns/shacl#Debug").into()];
+    assert!(run(ReportWriter::new().with_conformance_disallows(only)).1);
 }

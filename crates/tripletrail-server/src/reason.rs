@@ -112,10 +112,15 @@ pub(crate) fn validate(
     let limit = number(params, "limit", 1_000_000)?.unwrap_or(RESULTS);
     let mut results = Vec::new();
     let mut total = 0usize;
+    // Results of a severity that makes the data not conform (all but sh:Debug and sh:Trace).
+    let mut disallowed = 0usize;
     let mut cells = tripletrail::shacl::Cells::default();
     let counts = engine
         .validate_counted(&target.shapes, data, true, &mut |r| {
             total += 1;
+            if tripletrail::shacl::disallows_conformance(r.severity) {
+                disallowed += 1;
+            }
             cells.add(&r);
             if results.len() < limit {
                 results.push(result_json(&r));
@@ -145,7 +150,7 @@ pub(crate) fn validate(
     Ok(json_reply(
         200,
         &json!({
-            "conforms": total == 0,
+            "conforms": disallowed == 0,
             "resultCount": total,
             "results": results,
             "truncated": total > results.len(),

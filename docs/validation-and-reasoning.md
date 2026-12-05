@@ -44,8 +44,10 @@ tripletrail validate --data kg.ttl --shapes shapes.ttl --report report.ttl   # i
 tripletrail validate --location /data/tripletrail --dataset kg --shapes-graph https://example.com/shapes
 ```
 
-The command exits with status 1 when the data does not conform (warnings included, as
-`sh:conforms` is defined); the report goes to standard output as Turtle without `--report`.
+The command exits with status 1 when the data does not conform (warnings and infos
+included, as `sh:conforms` is defined; results of SHACL 1.2's `sh:Debug` and `sh:Trace`
+severities leave it conforming); the report goes to standard output as Turtle without
+`--report`.
 
 Lookup data (#91), such as the vocabularies, code lists and ontologies that `sh:class`, paths
 and SPARQL constraints read, can be read without being validated: `--lookup FILE` (repeatable;
@@ -128,6 +130,27 @@ entities at once either way. On 1.5 million generated validity intervals (7.2 mi
 triples: dates on both sides, a tenth open-ended), `tripletrail validate` with this one shape
 takes 4 min 17 s on 4 cores, about four times the 63 s that `?x ex:validity/tt:hasPeriod ?p`
 takes on the same store: the interval check reads the periods of both sides.
+
+For RDF 1.2 data (#855), `sh:reifierShape` on a property shape whose path is a property (or
+the inverse of one) checks the reifiers of each statement it reads: every `?r` with
+`?r rdf:reifies <<( focus p value )>>` (written `focus p value {| ... |}` or `~ ?r` in Turtle)
+must conform to the shape, with one result per reifier that does not, the value as `sh:value`
+and the reifier's own results as `sh:detail`s. With `sh:reificationRequired true` a value
+without any reifier is a result too. `sh:nodeKind sh:TripleTerm` accepts triple terms (alone,
+or in a list of kinds), and `sh:uniqueLang` treats a base direction as part of the language:
+`"A"@ar--ltr` and `"A"@ar--rtl` may both be there, two `@ar--ltr` values may not.
+
+As in SHACL 1.2 (#857), one constraint can have a severity or be deactivated on its own, by
+an RDF 1.2 annotation of its triple: `sh:datatype xsd:integer {| sh:severity sh:Warning |}`
+gives that constraint's results `sh:Warning` whatever the shape's `sh:severity`, and
+`sh:property ex:AgeShape {| sh:deactivated true |}` leaves that one constraint out. A
+constraint whose parameter has several values (two `sh:datatype`s on one shape, say) takes an
+annotation only when it is on a shape (`sh:property`, `sh:node`, ...) or a `sh:sparql`
+constraint, whose value tells them apart. The severities `sh:Debug` and `sh:Trace` are reported
+like the others but leave `sh:conforms true` (and the server's `conforms`). In Rust,
+`ReportWriter::with_conformance_disallows` sets the severities that make the data not
+conform, and the report says which (`sh:conformanceDisallows`): `[sh:Violation]` lets data with
+only warnings conform.
 
 On the tripletrail store, validation reads the data by term ids (#711): focus nodes, paths,
 `sh:class` (with its subclasses), `sh:hasValue`, `sh:in`, `sh:nodeKind`, `sh:minCount` and
