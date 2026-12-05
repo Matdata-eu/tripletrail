@@ -911,6 +911,127 @@ fn distance_plan(call: &Expression, bound: &Expression, cmp: fn(f64) -> Cmp) -> 
     })
 }
 
+/// What a group fixes for its FILTER (#727): the variables bound to the same constant in every
+/// row (a `BIND` of a constant, a `VALUES` block of one row), and those bound by a `BIND` of a
+/// distance whose arguments are all bound where it is evaluated. Only the group's own
+/// mandatory parts count: not what is under an `OPTIONAL`, a `UNION`, a `MINUS` or a
+/// sub-select.
+#[derive(Default)]
+struct Fixed {
+    constants: HashMap<Variable, Expression>,
+    distances: HashMap<Variable, Expression>,
+}
+
+impl Fixed {
+    fn of(p: &GraphPattern) -> Self {
+        let mut out = Self::default();
+        out.add(p);
+        out
+    }
+
+    fn add(&mut self, p: &GraphPattern) {
+        use GraphPattern as G;
+        match p {
+            G::Join { left, right } => {
+                self.add(left);
+                self.add(right);
+            }
+            G::LeftJoin { left, .. } | G::Filter { inner: left, .. } => self.add(left),
+            G::Extend {
+                inner,
+                variable,
+                expression,
+            } => {
+                self.add(inner);
+                match expression {
+                    Expression::Literal(_) | Expression::NamedNode(_) => {
+                        self.constants
+                            .entry(variable.clone())
+                            .or_insert_with(|| expression.clone());
+                    }
+                    Expression::FunctionCall(f, _) if custom(f).is_some_and(is_distance) => {
+                        // Bound before the BIND is evaluated, or the BIND leaves the variable
+                        // unbound where the FILTER would compute the distance.
+                        // (`certain` leaves out what a BIND binds, so its constants count too.)
+                        let mut vars = HashSet::new();
+                        let bound = certain(inner);
+                        let constants = Fixed::of(inner).constants;
+                        if expression_variables(expression, &mut vars)
+                            && vars
+                                .iter()
+                                .all(|v| bound.contains(v) || constants.contains_key(v))
+                        {
+                            self.distances
+                                .entry(variable.clone())
+                                .or_insert_with(|| expression.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            G::Values {
+                variables,
+                bindings,
+            } if bindings.len() == 1 => {
+                for (v, t) in variables.iter().zip(&bindings[0]) {
+                    let e = match t {
+                        Some(GroundTerm::Literal(l)) => Expression::Literal(l.clone()),
+                        Some(GroundTerm::NamedNode(n)) => Expression::NamedNode(n.clone()),
+                        _ => continue,
+                    };
+                    self.constants.entry(v.clone()).or_insert(e);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `e` with the fixed variables replaced: the constants by their value, a distance by
+    /// its call (with the constants in its arguments). Inside `EXISTS` and `BOUND`, and in
+    /// the expressions it does not walk, the variables stay.
+    fn substitute(&self, e: &Expression) -> Expression {
+        use Expression as E;
+        let s = |e: &Expression| Box::new(self.substitute(e));
+        let all = |l: &[Expression]| l.iter().map(|e| self.substitute(e)).collect();
+        match e {
+            E::Variable(v) => match (self.constants.get(v), self.distances.get(v)) {
+                (Some(c), _) => c.clone(),
+                (None, Some(call)) => self.substitute(call),
+                (None, None) => e.clone(),
+            },
+            E::And(a, b) => E::And(s(a), s(b)),
+            E::Or(a, b) => E::Or(s(a), s(b)),
+            E::Not(a) => E::Not(s(a)),
+            E::Equal(a, b) => E::Equal(s(a), s(b)),
+            E::Greater(a, b) => E::Greater(s(a), s(b)),
+            E::GreaterOrEqual(a, b) => E::GreaterOrEqual(s(a), s(b)),
+            E::Less(a, b) => E::Less(s(a), s(b)),
+            E::LessOrEqual(a, b) => E::LessOrEqual(s(a), s(b)),
+            E::Add(a, b) => E::Add(s(a), s(b)),
+            E::Subtract(a, b) => E::Subtract(s(a), s(b)),
+            E::Multiply(a, b) => E::Multiply(s(a), s(b)),
+            E::Divide(a, b) => E::Divide(s(a), s(b)),
+            E::UnaryPlus(a) => E::UnaryPlus(s(a)),
+            E::UnaryMinus(a) => E::UnaryMinus(s(a)),
+            E::FunctionCall(f, args) => E::FunctionCall(f.clone(), all(args)),
+            _ => e.clone(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.constants.is_empty() && self.distances.is_empty()
+    }
+}
+
+/// The distance functions [`distance_plan`] plans.
+fn is_distance(iri: &str) -> bool {
+    iri.strip_prefix(GEOF) == Some("distance")
+        || matches!(
+            iri.strip_prefix(ST),
+            Some("ST_Distance" | "ST_DistanceSphere")
+        )
+}
+
 /// Whether every value of `var` in `pattern` is the object of a `geo:asWKT` triple, so the
 /// index holds all of them (the nearest-neighbour rewrite needs every value, see
 /// [`Knn::bounded`]).
@@ -3521,6 +3642,15 @@ impl<'a> Rewriter<'a> {
             },
             G::Filter { expr, inner } => {
                 let expr = self.walk_exists(expr);
+                // A distance, its bound or its unit given through a BIND or a one-row VALUES
+                // of the group is read as written in the FILTER (#727), so the tests below
+                // find it; the BINDs stay and bind their variables as before.
+                let fixed = Fixed::of(&inner);
+                let expr = if fixed.is_empty() {
+                    expr
+                } else {
+                    fixed.substitute(&expr)
+                };
                 let inner = self.walk(*inner);
                 // A FILTER applies to its whole group, BINDs included: the BINDs it does not
                 // read are applied after it, so the tests see the group's join itself (and its

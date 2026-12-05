@@ -40,6 +40,21 @@ them anyway and the candidate block loses no row. Nearest-neighbour queries need
 | `st:ST_DWithinSphere(?w, C, d)`, `st:ST_DistanceSphere(?w, C) < d` | envelope of `C` grown by `d` metres |
 | `st:ST_DWithin(?w, C, d)`, `st:ST_Distance(?w, C) < d` | envelope of `C` grown by `d` CRS units |
 
+The distance, its bound, its unit or the constant geometry may also come through a variable of
+the FILTER's own group (#727), as people often write them: the variable is read as its value
+when the group binds it the same in every row, by a `BIND` of a constant or a `VALUES` block of
+one row (`BIND(30 AS ?d) FILTER(geof:distance(?wa, ?wb, uom:metre) < ?d)`, `VALUES ?u {
+uom:metre }`, `BIND(C AS ?p)`), and as the distance itself when a `BIND` computes it
+(`BIND(geof:distance(?wa, ?wb, uom:metre) AS ?d) FILTER(?d < 30)`) from variables bound where
+the `BIND` stands. The `BIND`s stay, so their variables are still returned. Bindings under an
+`OPTIONAL`, a `UNION`, a `MINUS` or a sub-select, and `VALUES` blocks of more rows, are not
+read: the FILTER keeps the variable, and so is a `BIND` of an expression over the distance
+(`geof:distance(...) / 1000`). On 40,000 random points in a 0.5° box (a development build, the
+join's 42,424 pairs within 30 m), the forms with a constant bound or unit answer in the time of
+the inline FILTER (0.4-0.5 s) and the distance `BIND` in that of the inline FILTER with the same
+`BIND` (1.5 s, the `BIND` computing each row's distance), where all of them ran past a 15 s
+timeout before. `geof:sfWithin(?a, geof:buffer(?b, d, u))` is not read as a distance.
+
 It then replaces `FILTER(e) { P }` with `FILTER(e') { VALUES ?w { candidates } P }`. Every
 candidate has passed the test itself, on the geometry parsed once for the index, so the test is
 taken out of `e` (`e'` is the rest of the FILTER, and without a rest there is no FILTER): every
