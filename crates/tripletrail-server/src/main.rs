@@ -154,8 +154,8 @@ enum Command {
         /// already in binary form stay so until a checkpoint rewrites them).
         #[arg(long)]
         keep_wkt_text: bool,
-        /// Files (format from the extension: .ttl, .nt, .nq, .trig, .rdf..., and .parquet
-        /// for GeoParquet).
+        /// Files (format from the extension: .ttl, .nt, .nq, .trig, .rdf..., .parquet for
+        /// GeoParquet, and .rete).
         files: Vec<PathBuf>,
     },
     /// RDFS or OWL 2 RL entailment: the triples the rules derive (by default RDFS: rdfs2, 3,
@@ -2230,6 +2230,18 @@ impl<R: std::io::Read> std::io::Read for Counted<'_, R> {
     }
 }
 
+/// The dictionary chunks a `.rete` load keeps decoded (#505).
+const RETE_CACHE: usize = 256 << 20;
+
+/// Whether the file starts with the `.rete` magic.
+fn is_rete_file(path: &Path) -> bool {
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .is_ok_and(|()| tripletrail_server::rete::is_rete(&magic))
+}
+
 fn load_file_with(
     engine: &Engine,
     path: &Path,
@@ -2247,8 +2259,6 @@ fn load_file_with(
         #[cfg(not(feature = "geoparquet"))]
         return Err("GeoParquet needs the geoparquet feature".into());
     }
-    let format = tripletrail_server::rdf_formats::Format::from_extension(extension)
-        .ok_or_else(|| format!("unknown RDF format for {}", path.display()))?;
     let parser = |format| -> Result<RdfParser> {
         let parser = RdfParser::from_format(format);
         Ok(match graph {
@@ -2256,6 +2266,24 @@ fn load_file_with(
             None => parser,
         })
     };
+    let format = tripletrail_server::rdf_formats::Format::from_extension(extension);
+    // A .rete file (#505), by its extension or its magic, is read as N-Quads.
+    if extension.eq_ignore_ascii_case("rete") || (format.is_none() && is_rete_file(path)) {
+        let started = std::time::Instant::now();
+        let rete = tripletrail_server::rete::Rete::open(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        engine.load(
+            parser(RdfFormat::NQuads)?,
+            std::io::BufReader::with_capacity(1 << 20, rete.into_nquads(RETE_CACHE)),
+        )?;
+        eprintln!(
+            "loaded {} in {:.1} s",
+            path.display(),
+            started.elapsed().as_secs_f64()
+        );
+        return Ok(());
+    }
+    let format = format.ok_or_else(|| format!("unknown RDF format for {}", path.display()))?;
     let started = std::time::Instant::now();
     match format {
         tripletrail_server::rdf_formats::Format::Rdf(format) => {

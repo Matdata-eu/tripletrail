@@ -422,6 +422,15 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   more (#898).
   `Store::load_steps()` gives them to code that loads through the store. See
   [store.md](store.md#where-a-bulk-load-spends-its-time-730).
+- `tripletrail load` (and every command that loads files: `serve --load`, `query --data`,
+  `validate --data`, ...) reads a `.rete` file (#505), the single-file RDF format of the
+  [rete](https://github.com/caviri/rete) project, by its `.rete` extension or by its `RETE`
+  magic when the extension says nothing. It is read as N-Quads would be: the default graph's
+  SPO tiles and the named graphs' SPOG tiles, with their terms from the front-coded dictionary,
+  which is read one chunk at a time and kept in a cache of 256 MB, so memory does not grow
+  with the file. Named graphs keep their names; `--graph` names the graph the default graph
+  goes to. Formats `0x07` and `0x08` are read. Another format, or an `0x08` file with derived
+  IRIs, is refused with a message that names it and suggests `rete export --format nq`.
 - `tripletrail load` makes a new dataset that keeps a WKT literal only in binary form when
   its text can be written back from the geometry exactly (#152, from #370's `--render-wkt`):
   about the size of the text less on disk, and coordinates with at most 9 decimals are kept as
