@@ -20,9 +20,9 @@ fn write_limits(path: &Path, busy_max: usize) {
         path,
         format!(
             r#"{{
-  "default": {{ "queueTimeout": 0.3 }},
+  "default": {{ "queueTimeout": 1.5 }},
   "datasets": {{
-    "busy": {{ "maxConcurrent": {busy_max}, "maxQueued": 1, "maxTimeout": 1 }},
+    "busy": {{ "maxConcurrent": {busy_max}, "maxQueued": 1, "maxTimeout": 3 }},
     "free": {{ "maxRows": 2 }}
   }}
 }}"#
@@ -44,6 +44,10 @@ fn chain() -> String {
 }
 
 const SLOW: &str = "SELECT (COUNT(*) AS ?n) WHERE { ?a <http://example.com/p>* ?b }";
+
+/// The paths of two steps of the closure, 4.5 billion: they take minutes to count, so the
+/// dataset's cap of a few seconds always stops them (#990).
+const SLOWER: &str = "SELECT (COUNT(*) AS ?n) WHERE { ?a <http://example.com/p>* ?b . ?b <http://example.com/p>* ?c }";
 
 #[test]
 fn dataset_limits() {
@@ -73,14 +77,16 @@ fn dataset_limits() {
             .unwrap();
     }
 
-    // The slow query asks for 100 s but the dataset caps it at 1 s.
+    // The slow query asks for 100 s but the dataset caps it at 3 s. The waits below are
+    // compared with the queue timeout (1.5 s), which is well inside that cap, not with a fixed
+    // bound: a busy runner took 468 ms for an `ASK {}` (#990).
     let started = Instant::now();
     let holder = {
         let url = format!("{base}/busy/query");
         thread::spawn(move || {
             status(
                 ureq::get(&url)
-                    .query("query", SLOW)
+                    .query("query", SLOWER)
                     .query("timeout", "100")
                     .call(),
             )
@@ -97,7 +103,8 @@ fn dataset_limits() {
             (status(r), t.elapsed())
         })
     };
-    thread::sleep(Duration::from_millis(20));
+    // Long enough for it to be queued, well inside its wait.
+    thread::sleep(Duration::from_millis(200));
     // With the queue full, the next is refused at once, with Retry-After.
     let t = Instant::now();
     match ureq::get(&format!("{base}/busy/query"))
@@ -110,11 +117,7 @@ fn dataset_limits() {
         }
         other => panic!("expected 429, got {:?}", other.map(|r| r.status())),
     }
-    assert!(
-        t.elapsed() < Duration::from_millis(250),
-        "{:?}",
-        t.elapsed()
-    );
+    let refused = t.elapsed();
 
     // Another dataset still answers at once.
     let t = Instant::now();
@@ -126,19 +129,21 @@ fn dataset_limits() {
         ),
         200
     );
-    assert!(
-        t.elapsed() < Duration::from_millis(250),
-        "{:?}",
-        t.elapsed()
-    );
+    let free = t.elapsed();
 
     let (code, waited) = waiter.join().unwrap();
     assert_eq!(code, 429);
-    assert!(waited >= Duration::from_millis(250), "{waited:?}");
+    assert!(waited >= Duration::from_millis(1500), "{waited:?}");
+    // Neither waited for a turn: the queue was full, and the other dataset has its own turns.
+    assert!(
+        refused < waited,
+        "refused after {refused:?}, queued {waited:?}"
+    );
+    assert!(free < waited, "answered after {free:?}, queued {waited:?}");
     assert_eq!(holder.join().unwrap(), 503);
     let took = started.elapsed();
     assert!(
-        took < Duration::from_secs(5),
+        took < Duration::from_secs(30),
         "the cap did not apply: {took:?}"
     );
 
@@ -181,7 +186,7 @@ fn dataset_limits() {
     .unwrap();
     let busy = &stats["datasets"]["/busy"];
     assert_eq!(busy["limits"]["maxConcurrent"], 1);
-    assert_eq!(busy["limits"]["maxTimeout"], 1.0);
+    assert_eq!(busy["limits"]["maxTimeout"], 3.0);
     assert_eq!(busy["rejectedBusy"], 2);
     assert_eq!(busy["queuedTotal"], 1);
     assert_eq!(busy["running"], 0);
@@ -341,7 +346,9 @@ fn anonymous_callers_behind_a_proxy() {
     let limits = dir.join("limits.json");
     std::fs::write(
         &limits,
-        r#"{"callers": {"anonymous": {"requestsPerMinute": 60, "burst": 1}}}"#,
+        // One request a minute: no bucket refills while the test runs, however slow (a second
+        // request one second apart got a 200, #990).
+        r#"{"callers": {"anonymous": {"requestsPerMinute": 1, "burst": 1}}}"#,
     )
     .unwrap();
     let server = Server::bind(
