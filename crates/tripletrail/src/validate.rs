@@ -319,8 +319,13 @@ impl Engine {
             Inferred::new()
         };
         // The store's default graph alone: built-in checks read it through the store's
-        // query engine (#1032).
-        ev.checks = data_name.is_default_graph() && lookups.is_empty() && inferred.is_empty();
+        // query engine (#1032). Not when that engine's queries read the union of the graphs
+        // as the default graph: the validator reads the default graph only.
+        ev.checks = data_name.is_default_graph()
+            && !self.union_default_graph()
+            && !store.union_default_graph()
+            && lookups.is_empty()
+            && inferred.is_empty();
         let with_inferred = Union(vec![g, &inferred]);
         let g: &dyn DataGraph = if inferred.is_empty() {
             g
@@ -442,7 +447,7 @@ impl Engine {
             } else {
                 Inferred::new()
             };
-            ev.checks = inferred.is_empty();
+            ev.checks = inferred.is_empty() && !engine.union_default_graph();
             let with_inferred = Union(vec![g, &inferred]);
             let g: &dyn DataGraph = if inferred.is_empty() {
                 g
