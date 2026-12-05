@@ -357,6 +357,15 @@ pub struct ReportWriter {
     report: BlankNode,
     conforms: bool,
     cells: Option<Cells>,
+    /// `sh:conformanceDisallows`: the severities a result of makes the data not conform;
+    /// `None` for SHACL 1.2's default (every severity but `sh:Debug` and `sh:Trace`).
+    disallows: Option<Vec<Term>>,
+}
+
+/// Whether a result of `severity` makes the data not conform by default: every severity but
+/// SHACL 1.2's `sh:Debug` and `sh:Trace`.
+pub fn disallows_conformance(severity: &Term) -> bool {
+    severity.as_ref() != sh::DEBUG.into() && severity.as_ref() != sh::TRACE.into()
 }
 
 impl Default for ReportWriter {
@@ -371,7 +380,16 @@ impl ReportWriter {
             report: BlankNode::default(),
             conforms: true,
             cells: None,
+            disallows: None,
         }
+    }
+
+    /// Only results of these severities make the data not conform, and the report says so
+    /// (`sh:conformanceDisallows`, SHACL 1.2): `[sh:Violation]` lets data with warnings
+    /// conform.
+    pub fn with_conformance_disallows(mut self, severities: Vec<Term>) -> Self {
+        self.disallows = Some(severities);
+        self
     }
 
     /// Also gathers the run's [`Cells`] as results are written, for [`ReportWriter::statistics`]
@@ -382,7 +400,12 @@ impl ReportWriter {
     }
 
     pub fn result(&mut self, r: &ValidationResult<'_>, sink: &mut dyn FnMut(Triple)) {
-        self.conforms = false;
+        if match &self.disallows {
+            Some(severities) => severities.contains(r.severity),
+            None => disallows_conformance(r.severity),
+        } {
+            self.conforms = false;
+        }
         let node = BlankNode::default();
         sink(Triple::new(self.report.clone(), sh::RESULT, node.clone()));
         r.write(&node, sink);
@@ -499,9 +522,17 @@ impl ReportWriter {
         }
     }
 
-    /// Writes the report node; returns whether the data conforms (no results at all,
-    /// whatever their severity, as SHACL defines it).
+    /// Writes the report node; returns whether the data conforms: no results of a severity
+    /// it disallows (every severity but `sh:Debug` and `sh:Trace`, unless
+    /// [`ReportWriter::with_conformance_disallows`] says otherwise).
     pub fn finish(self, sink: &mut dyn FnMut(Triple)) -> bool {
+        for s in self.disallows.iter().flatten() {
+            sink(Triple::new(
+                self.report.clone(),
+                sh::CONFORMANCE_DISALLOWS,
+                s.clone(),
+            ));
+        }
         sink(Triple::new(
             self.report.clone(),
             rdf::TYPE,

@@ -1084,3 +1084,45 @@ fn cells_group_results_by_rule_severity_and_component() {
             .all(|x| x.key != 0 && x.node.is_none())
     );
 }
+
+#[test]
+fn constraint_annotations_and_conformance() {
+    // #857: a severity or deactivation on one constraint's triple; sh:Debug and sh:Trace
+    // results leave the data conforming unless sh:conformanceDisallows says otherwise.
+    use crate::ReportWriter;
+    let shapes_graph = graph(
+        r#"
+        ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:severity sh:Info ;
+            sh:property ex:P1 {| sh:severity sh:Debug |} , ex:P2 , ex:P3 {| sh:deactivated true |} .
+        ex:P1 sh:path ex:p ; sh:minCount 5 .
+        ex:P2 sh:path ex:p ; sh:maxCount 1 ; sh:datatype xsd:string {| sh:severity sh:Trace |} .
+        ex:P3 sh:path ex:p ; sh:maxCount 0 .
+        "#,
+    );
+    let data = graph("ex:a ex:p 1, 2 .");
+    let shapes = Shapes::compile(&shapes_graph).unwrap();
+    let v = Validator::new(&shapes, &data);
+    let run = |writer: ReportWriter| {
+        let mut writer = writer;
+        let mut severities = Vec::new();
+        v.report(&mut |r| {
+            severities.push(r.severity.to_string());
+            writer.result(&r, &mut |_| {});
+        });
+        severities.sort();
+        (severities, writer.finish(&mut |_| {}))
+    };
+    let sh = |l: &str| format!("<http://www.w3.org/ns/shacl#{l}>");
+    // P1's minCount and P2's maxCount are Violations: a property shape's results carry its
+    // own severity, so the Debug on `sh:property ex:P1` changes nothing. Each value fails
+    // P2's datatype as Trace, and P3, deactivated on its triple, gives nothing.
+    let (severities, conforms) = run(ReportWriter::new());
+    assert_eq!(
+        severities,
+        [sh("Trace"), sh("Trace"), sh("Violation"), sh("Violation")]
+    );
+    assert!(!conforms);
+    // Only Debug disallowed: the Violations and Traces are allowed.
+    let only: Vec<Term> = vec![NamedNode::new_unchecked("http://www.w3.org/ns/shacl#Debug").into()];
+    assert!(run(ReportWriter::new().with_conformance_disallows(only)).1);
+}
