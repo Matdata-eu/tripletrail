@@ -309,6 +309,12 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
   collection is now counted again alone with the request's whole limit, and one still too large
   is marked under `uncounted` (and shows "–" beside its layer) while the others are counted. See
   [vector tiles](docs/server.md#vector-tiles).
+
+- The Query page says "Update succeeded." in one line after a successful SPARQL update (#995),
+  where it showed MatGUI's "Could not render results with the Table plugin" banner over the
+  server's raw HTML answer. A failed update still shows its error; other clients still get the
+  HTML answer.
+
 - The vehicle filter of routing never goes unchecked without a word (#949): a `pgr:vehicle` with
   no value for any of the rules (in the default graph, `pgr:data_graph` or the rules graph) was
   routed as if there were no rules, and is now an error that says where the values are read.
