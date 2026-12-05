@@ -100,7 +100,8 @@ on the default graph. `GRAPH ?g` and queries with `FROM` don't use them.
 `engine.save(dir)` writes the data to a new dataset directory, and
 `Engine::open_read_only(dir)` opens one memory-mapped and read-only (writes fail), with no load
 step; `Engine::open_tripletrail(dir)` opens the same directory read-write. In Python:
-`engine.save(path)`, `Engine.open_read_only(path)` and `engine.read_only`.
+`engine.save(path)`, `Engine.open_read_only(path)` (or `Store.read_only(path)`, as in
+pyoxigraph) and `engine.read_only`.
 
 Validation, rules and entailment from the library are in
 [validation-and-reasoning.md](validation-and-reasoning.md), GeoParquet in

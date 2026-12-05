@@ -9,6 +9,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- A `UNION` after a `VALUES` block (`VALUES ?f { … } { ?a :p ?f . ?a :q* ?x } UNION { … }`)
+  costs about the sum of its branches run alone with the same values (#987). The id executor
+  looked each branch up from the block's rows, but a branch that is a join, of triples and a
+  property path, was evaluated over the whole store first; it now starts from those values
+  too. 26 branches with `^:p/:q*` paths on 1.4M triples (development build): no matching
+  value 260 ms → 3 ms, one value 345 ms → 275 ms, the sum of its branches 268 ms.
+
 - An update that deletes many quads (`DELETE … WHERE`, `DELETE DATA`, `CLEAR`, `DROP`, a Graph
   Store Protocol `PUT`) looks their terms up and checks them in the store on every core, as an
   insert does, not one by one (#966). Deleting 50,000 whole subjects (550,000 quads) from a
@@ -204,6 +211,12 @@ versions may change the store format and the API; the release notes say how to u
   first minutes of a start take fewer queries.
 
 ### Added
+
+- Python: `Engine.load` and `Engine.bulk_load` take `lenient=`, as pyoxigraph's, and a
+  document that does not parse raises `SyntaxError` there instead of `RuntimeError` (#968).
+  `Engine.flush()` (nothing to do: each write is in the log on disk) and `Engine.optimize()`
+  (a checkpoint) exist, and `Store.read_only(path)` opens a store read-only, as in pyoxigraph;
+  `engine.read_only` still says whether an engine was opened so (#969).
 
 - Map tile URLs name the data they show (#869, part 1): `/{ds}/tiles/style.json` gives the
   dataset's tile version as `metadata."tripletrail:tileVersion"` and in its tile URL

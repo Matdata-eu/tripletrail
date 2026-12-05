@@ -323,32 +323,7 @@ impl Eval<'_> {
         }
         let t = match p {
             GraphPattern::Bgp { patterns } => self.bgp(patterns)?,
-            GraphPattern::Join { .. } => {
-                // The parts joined, paths last: they start from the values the others give.
-                // Each next part shares a variable with those joined before when one does:
-                // `?f a ex:S . ?t ex:p ?v` beside a path from `?f` to `?t` is two parts, the
-                // path between them, not the product of all sections and all values (#257).
-                let mut parts = Vec::new();
-                joined_parts(p, &mut parts);
-                let mut parts: Vec<std::borrow::Cow<'_, GraphPattern>> =
-                    parts.into_iter().flat_map(bgp_components).collect();
-                parts.sort_by_key(|p| matches!(&**p, GraphPattern::Path { .. }));
-                let mut t = self.eval(&parts.remove(0))?;
-                while !parts.is_empty() {
-                    let next = parts
-                        .iter()
-                        .position(|part| {
-                            let mut shared = false;
-                            part.on_in_scope_variable(|v| shared |= t.col(v).is_some());
-                            shared
-                        })
-                        .unwrap_or(0);
-                    let part = parts.remove(next);
-                    let r = self.right(&t, &part)?;
-                    t = join(&t, &r, self.cancelled)?;
-                }
-                t
-            }
+            GraphPattern::Join { .. } => self.join_parts(p, None)?,
             GraphPattern::LeftJoin {
                 left,
                 right,
@@ -1729,9 +1704,50 @@ impl Eval<'_> {
         self.filter(expr, t)
     }
 
+    /// The solutions of the join `p`: its parts joined, paths last, as they start from the
+    /// values the others give. Each next part shares a variable with those joined before when
+    /// one does: `?f a ex:S . ?t ex:p ?v` beside a path from `?f` to `?t` is two parts, the
+    /// path between them, not the product of all sections and all values (#257). With
+    /// `seed`, only those compatible with its rows ([`Self::right`]): the first part is one
+    /// that shares a variable with them, looked up from their values, and the others follow
+    /// from it (#987).
+    fn join_parts(&self, p: &GraphPattern, seed: Option<&Table>) -> Option<Table> {
+        let shares = |part: &GraphPattern, t: &Table| {
+            let mut shared = false;
+            part.on_in_scope_variable(|v| shared |= t.col(v).is_some());
+            shared
+        };
+        let mut parts = Vec::new();
+        joined_parts(p, &mut parts);
+        let mut parts: Vec<std::borrow::Cow<'_, GraphPattern>> =
+            parts.into_iter().flat_map(bgp_components).collect();
+        parts.sort_by_key(|p| matches!(&**p, GraphPattern::Path { .. }));
+        let mut t = match seed {
+            Some(seed) => {
+                let first = parts
+                    .iter()
+                    .position(|part| shares(part, seed))
+                    .unwrap_or(0);
+                self.right(seed, &parts.remove(first))?
+            }
+            None => self.eval(&parts.remove(0))?,
+        };
+        while !parts.is_empty() {
+            let next = parts.iter().position(|part| shares(part, &t)).unwrap_or(0);
+            let part = parts.remove(next);
+            let r = self.right(&t, &part)?;
+            t = join(&t, &r, self.cancelled)?;
+        }
+        Some(t)
+    }
+
     fn right(&self, t: &Table, p: &GraphPattern) -> Option<Table> {
         match p {
             GraphPattern::Bgp { patterns } => self.bgp_from(patterns, Some(t)),
+            // The parts of a join from `t`'s rows too: a branch of a `UNION` that `VALUES`
+            // binds (`VALUES ?f { … } { ?a :p ?f . ?a :q* ?x } UNION { … }`) looks its parts
+            // up from those values, not every `?a` with all its paths (#987).
+            GraphPattern::Join { .. } => self.join_parts(p, Some(t)),
             GraphPattern::Path {
                 subject,
                 path,
