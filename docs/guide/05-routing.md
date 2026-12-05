@@ -186,7 +186,40 @@ seq,station,km
 6,Antwerp-Central,102
 ```
 
-Without the constraint the route is the direct section, 60 km. Constraints can combine
+Without the constraint the route is the direct section, 60 km. To see why a route is not
+taken, `rail:compatibilityReport` with a start and an end routes without the constraint and
+checks each section of that route: one row per step, with `pgr:conforms`, and a row with a
+`pgr:message` for each reason a section fails.
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX rail: <http://w3id.org/tripletrail/rail#>
+SELECT ?seq ?line ?conforms ?message WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] pgr:function rail:compatibilityReport ;
+       pgr:start_vid ex:GNT ; pgr:end_vid ex:ANT ; pgr:directed false ;
+       pgr:constraint "?c_electrified" ;
+       pgr:seq ?seq ; pgr:edge ?section ; pgr:conforms ?conforms ; pgr:message ?message .
+    { SELECT ?id ?source ?target ?cost ?c_electrified WHERE {
+        ?id a ex:Section ; ex:from ?source ; ex:to ?target ;
+            ex:lengthKm ?cost ; ex:electrified ?c_electrified .
+    } }
+  }
+  ?section ex:line ?line .
+}
+ORDER BY ?seq ?message
+```
+
+<!-- test: output -->
+```text
+seq,line,conforms,message
+1,59,false,
+1,59,false,pgr:constraint ?c_electrified is false
+```
+
+Constraints can combine
 several columns, such as `"?c_gauge = 1435 && ?c_axleLoad >= 22.5"`. Rules about which
 vehicle may use which track can also be written in SHACL and read from the data: see
 [compatibility](../routing.md#compatibility-shacl).
