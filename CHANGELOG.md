@@ -296,6 +296,14 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Fixed
 
+- The map's facets of several collections with a search no longer fail as a whole under a
+  small query memory (#994). Each collection's share of the request's `--query-memory` could be
+  too small for its search (with every layer of RINF's eight countries on, 26 MB of 1 GiB), so
+  the whole request answered `503` or `400` while each collection alone answered. Such a
+  collection is now counted again alone with the request's whole limit, and one still too large
+  is marked under `uncounted` (and shows "–" beside its layer) while the others are counted. See
+  [vector tiles](docs/server.md#vector-tiles).
+
 - The Query page says "Update succeeded." in one line after a successful SPARQL update (#995),
   where it showed MatGUI's "Could not render results with the Table plugin" banner over the
   server's raw HTML answer. A failed update still shows its error; other clients still get the
