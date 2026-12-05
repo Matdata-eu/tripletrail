@@ -75,6 +75,21 @@ target node of the shape has exactly the same values of them; the target nodes c
 shape's own targets in the whole data graph, also when the shape is reached through `sh:node`
 or only part of the data is validated, and a node without any of the values is unique).
 
+SHACL 1.2's targets and shape typing work too (#856):
+
+- `sh:targetWhere` takes a shape, and the nodes of the data graph that conform to it are the
+  focus nodes. When that shape is a node shape with `sh:class`, `sh:hasValue` or `sh:in`, only
+  those instances or values are tried. Otherwise every subject and object of the data is
+  tried, so prefer one of these.
+- A node that names a shape with `sh:shape` in the data graph is a focus node of that shape.
+- `sh:ShapeClass` is a node shape and a class at once: its instances in the data are its
+  focus nodes, as for a node that is both `rdfs:Class` and `sh:NodeShape`.
+- `sh:closed sh:ByTypes` closes a node over the properties of its types. Each `rdf:type` of the
+  value node contributes the properties of the `sh:property` shapes of that class, of its
+  superclasses (`rdfs:subClassOf`), of the shapes that target it with `sh:targetClass`, and of
+  the shapes those reach through `sh:node`. `rdf:type` and `sh:ignoredProperties` are allowed
+  too.
+
 On the tripletrail store, validation reads the data by term ids (#711): focus nodes, paths,
 `sh:class` (with its subclasses), `sh:hasValue`, `sh:in`, `sh:nodeKind`, `sh:minCount` and
 `sh:maxCount`, `sh:equals`, `sh:disjoint`, `sh:subsetOf`, `sh:closed`, `sh:node`,

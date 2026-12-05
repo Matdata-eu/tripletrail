@@ -359,6 +359,55 @@ fn targets_and_full_validation() {
 }
 
 #[test]
+fn shacl_1_2_targets_and_closed_by_types() {
+    // #856: sh:targetWhere, sh:shape in the data, sh:ShapeClass and sh:closed sh:ByTypes.
+    let shapes = graph(
+        "ex:Adult a sh:NodeShape ;
+           sh:targetWhere [ sh:class ex:Person ; sh:property [ sh:path ex:age ; sh:minInclusive 18 ; sh:minCount 1 ] ] ;
+           sh:property [ sh:path ex:votedFor ; sh:minCount 1 ] .
+         ex:Named a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+         ex:Person a sh:ShapeClass ; sh:property [ sh:path ex:age ] ; sh:property [ sh:path ex:name ] ;
+           sh:closed sh:ByTypes .
+         ex:Voter a rdfs:Class ; rdfs:subClassOf ex:Person ; sh:property [ sh:path ex:votedFor ] .
+         ex:VoterExtra a sh:NodeShape ; sh:targetClass ex:Voter ; sh:node [ a sh:NodeShape ; sh:property [ sh:path ex:ward ] ] .",
+    );
+    let data = graph(
+        "ex:Voter rdfs:subClassOf ex:Person .
+         ex:kid a ex:Person ; ex:age 12 ; ex:name \"Kid\" .
+         ex:adult a ex:Person ; ex:age 30 ; ex:name \"Adult\" .
+         ex:voter a ex:Voter ; ex:age 40 ; ex:name \"Voter\" ; ex:votedFor ex:x ; ex:ward 3 .
+         ex:stray a ex:Person ; ex:age 50 ; ex:name \"Stray\" ; ex:votedFor ex:x ; ex:ward 4 .
+         ex:thing ex:label \"named\" ; sh:shape ex:Named .",
+    );
+    let s = Shapes::compile(&shapes).unwrap();
+    let expected = [
+        // An adult without a vote.
+        "<http://example.com/adult> <http://example.com/Adult>",
+        // Not a voter, so neither ex:votedFor nor ex:ward is one of its types' properties.
+        "<http://example.com/stray> <http://example.com/Person>",
+        // Names ex:Named in the data, and has no ex:name.
+        "<http://example.com/thing> <http://example.com/Named>",
+    ];
+    let (_store, stored) = crate::tests_ids::stored(&data);
+    for v in [Validator::new(&s, &data), Validator::new(&s, &stored)] {
+        let mut bad: Vec<String> = v
+            .validate()
+            .into_iter()
+            .map(|(f, id)| format!("{f} {}", s.get(id).node))
+            .collect();
+        bad.sort();
+        assert_eq!(bad, expected);
+        assert!(!v.conforms(&ex("thing")));
+        assert!(v.conforms(&ex("kid")));
+        assert!(v.conforms(&ex("voter")));
+        assert!(v.is_target(&ex("adult"), s.shape(&ex("Adult")).unwrap()));
+        assert!(!v.is_target(&ex("kid"), s.shape(&ex("Adult")).unwrap()));
+    }
+    // A sh:targetWhere may target any node, so validation may read any predicate.
+    assert!(s.reads().is_none());
+}
+
+#[test]
 fn errors() {
     let g = graph("ex:S sh:path ex:p ; sh:pattern \"(\" .");
     assert!(Shapes::compile_with(&g, &[ex("S")]).is_err());

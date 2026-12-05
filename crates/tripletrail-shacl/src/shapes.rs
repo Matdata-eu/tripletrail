@@ -71,6 +71,8 @@ pub(crate) enum Target {
     /// A SPARQL-based target (an index in [`Shapes::target_queries`]): the `?this` of its
     /// solutions.
     Sparql(u32),
+    /// `sh:targetWhere` (SHACL 1.2): the nodes of the data graph that conform to this shape.
+    Where(ShapeId),
 }
 
 /// A SPARQL-based constraint, or a constraint of a SPARQL-based constraint component.
@@ -131,6 +133,9 @@ pub(crate) enum Component {
     SubsetOf(Path),
     Closed {
         allowed: FxHashSet<NamedNode>,
+        /// `sh:closed sh:ByTypes` (SHACL 1.2): the properties each type of the focus node
+        /// allows besides `allowed` and `rdf:type` (see [`Compiler::properties_by_type`]).
+        by_types: Option<std::sync::Arc<FxHashMap<Term, FxHashSet<NamedNode>>>>,
     },
     Not(ShapeId),
     And(Vec<ShapeId>),
@@ -230,13 +235,17 @@ impl Shapes {
             g,
             shapes: Self::default(),
             components: Rc::new(Vec::new()),
+            by_type: None,
         };
         c.components = Rc::new(c.components()?);
         let mut candidates = Vec::new();
         let mut pairs = Vec::new();
         g.with_predicate(rdf::TYPE, &mut pairs);
         for (s, o) in pairs.drain(..) {
-            if o.as_ref() == sh::NODE_SHAPE.into() || o.as_ref() == sh::PROPERTY_SHAPE.into() {
+            if o.as_ref() == sh::NODE_SHAPE.into()
+                || o.as_ref() == sh::PROPERTY_SHAPE.into()
+                || o.as_ref() == sh::SHAPE_CLASS.into()
+            {
                 candidates.push(s);
             }
         }
@@ -245,6 +254,7 @@ impl Shapes {
             sh::TARGET_CLASS,
             sh::TARGET_SUBJECTS_OF,
             sh::TARGET_OBJECTS_OF,
+            sh::TARGET_WHERE,
             sh::TARGET,
         ] {
             g.with_predicate(p, &mut pairs);
@@ -316,6 +326,8 @@ impl Shapes {
             for t in &s.targets {
                 match t {
                     Target::Node(_) | Target::Sparql(_) => {}
+                    // Any node of the data graph may be one.
+                    Target::Where(_) => return None,
                     Target::Class(_) => classes = true,
                     Target::SubjectsOf(p) | Target::ObjectsOf(p) => {
                         out.insert(p.as_str().to_owned());
@@ -351,6 +363,8 @@ struct Compiler<'a> {
     shapes: Shapes,
     /// The SPARQL-based constraint components of the shapes graph.
     components: Rc<Vec<ComponentDef>>,
+    /// [`Compiler::properties_by_type`], once a shape needs it.
+    by_type: Option<std::sync::Arc<FxHashMap<Term, FxHashSet<NamedNode>>>>,
 }
 
 /// A SPARQL-based constraint component (`sh:ConstraintComponent`).
@@ -523,6 +537,9 @@ impl Compiler<'_> {
                 t,
             )?));
         }
+        for t in self.objects(node, sh::TARGET_WHERE) {
+            targets.push(Target::Where(self.shape(&t, depth + 1)?));
+        }
         for t in self.objects(node, sh::TARGET) {
             let q = self.target_query(&t)?;
             self.shapes.target_queries.push(q);
@@ -538,7 +555,9 @@ impl Compiler<'_> {
         let is_shape = types.iter().any(|t| {
             t.as_ref() == sh::NODE_SHAPE.into() || t.as_ref() == sh::PROPERTY_SHAPE.into()
         });
-        if is_class && is_shape {
+        // `sh:ShapeClass` (SHACL 1.2) is a subclass of both `rdfs:Class` and `sh:NodeShape`.
+        let shape_class = types.iter().any(|t| t.as_ref() == sh::SHAPE_CLASS.into());
+        if (is_class && is_shape) || shape_class {
             targets.push(Target::Class(node.clone()));
         }
 
@@ -644,14 +663,24 @@ impl Compiler<'_> {
                 cs.push(make(Path::parse(self.g, &o)?));
             }
         }
-        if self.flag(node, sh::CLOSED) {
+        let by_types = self
+            .objects(node, sh::CLOSED)
+            .iter()
+            .any(|t| t.as_ref() == sh::BY_TYPES.into());
+        if self.flag(node, sh::CLOSED) || by_types {
             let mut allowed = FxHashSet::default();
             for l in self.objects(node, sh::IGNORED_PROPERTIES) {
                 for t in list(self.g, &l)? {
                     allowed.insert(self.iri(node, sh::IGNORED_PROPERTIES, t)?);
                 }
             }
-            cs.push(Component::Closed { allowed });
+            let by_types = if by_types {
+                allowed.insert(rdf::TYPE.into_owned());
+                Some(self.properties_by_type())
+            } else {
+                None
+            };
+            cs.push(Component::Closed { allowed, by_types });
         }
         for s in self.objects(node, sh::NOT) {
             cs.push(Component::Not(self.shape(&s, depth + 1)?));
@@ -1110,6 +1139,69 @@ impl Compiler<'_> {
         Err(bad(format!("{e} is not a supported node expression")))
     }
 
+    /// For `sh:closed sh:ByTypes` (SHACL 1.2): for each node of the shapes graph a type can
+    /// name, the IRI properties SHACL's `collectProperties` reaches from it: those of its
+    /// `sh:property/sh:path`; for a class, those of its superclasses and of the shapes that
+    /// target it with `sh:targetClass`; for a node shape, those of its `sh:node` shapes. Nodes
+    /// that reach none are left out.
+    fn properties_by_type(&mut self) -> std::sync::Arc<FxHashMap<Term, FxHashSet<NamedNode>>> {
+        if let Some(m) = &self.by_type {
+            return std::sync::Arc::clone(m);
+        }
+        let g = self.g;
+        let mut keys = FxHashSet::default();
+        let mut pairs = Vec::new();
+        for (p, subjects) in [
+            (sh::PROPERTY, true),
+            (rdfs::SUB_CLASS_OF, true),
+            (sh::NODE, true),
+            (sh::TARGET_CLASS, false),
+        ] {
+            g.with_predicate(p, &mut pairs);
+            keys.extend(pairs.drain(..).map(|(s, o)| if subjects { s } else { o }));
+        }
+        let typed = |s: &Term, kinds: &[NamedNodeRef<'_>]| {
+            let mut types = Vec::new();
+            g.objects(s, rdf::TYPE, &mut types);
+            types
+                .iter()
+                .any(|t| kinds.iter().any(|k| *t == Term::from(k.into_owned())))
+        };
+        let owl_class = NamedNodeRef::new_unchecked("http://www.w3.org/2002/07/owl#Class");
+        let mut out = FxHashMap::default();
+        for key in keys {
+            let mut props = FxHashSet::default();
+            let mut seen = FxHashSet::default();
+            let mut stack = vec![key.clone()];
+            let mut found = Vec::new();
+            while let Some(s) = stack.pop() {
+                if !seen.insert(s.clone()) {
+                    continue;
+                }
+                found.clear();
+                g.objects(&s, sh::PROPERTY, &mut found);
+                for p in &found {
+                    if let Some(Term::NamedNode(path)) = g.object(p, sh::PATH) {
+                        props.insert(path);
+                    }
+                }
+                if typed(&s, &[rdfs::CLASS, owl_class, sh::SHAPE_CLASS]) {
+                    g.objects(&s, rdfs::SUB_CLASS_OF, &mut stack);
+                    g.subjects(sh::TARGET_CLASS, &s, &mut stack);
+                }
+                if typed(&s, &[sh::NODE_SHAPE, sh::SHAPE_CLASS]) {
+                    g.objects(&s, sh::NODE, &mut stack);
+                }
+            }
+            if !props.is_empty() {
+                out.insert(key, props);
+            }
+        }
+        let out = std::sync::Arc::new(out);
+        self.by_type = Some(std::sync::Arc::clone(&out));
+        out
+    }
+
     /// Fills in what needs every shape compiled: the properties a closed shape allows, and the
     /// siblings of disjoint qualified value shapes.
     fn finish(&mut self) {
@@ -1127,7 +1219,7 @@ impl Compiler<'_> {
                 .collect();
             if s.components
                 .iter()
-                .any(|c| matches!(c, Component::Closed { .. }))
+                .any(|c| matches!(c, Component::Closed { by_types: None, .. }))
             {
                 let allowed: Vec<NamedNode> = properties
                     .iter()
@@ -1155,7 +1247,11 @@ impl Compiler<'_> {
         }
         for (i, allowed) in allowed_of {
             for c in &mut self.shapes.shapes[i].components {
-                if let Component::Closed { allowed: a } = c {
+                if let Component::Closed {
+                    allowed: a,
+                    by_types: None,
+                } = c
+                {
                     a.extend(allowed.iter().cloned());
                 }
             }
