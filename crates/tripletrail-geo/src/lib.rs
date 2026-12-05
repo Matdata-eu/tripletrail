@@ -43,9 +43,9 @@ mod wkt_out;
 pub use tripletrail_routing::cancel;
 
 pub use crs::{
-    NO_BD72_GRID, TRANSFORM_VERSION, crs_arg, describe_transform_stamp, frame_box,
-    is_supported as is_supported_crs, metres_per_unit, set_bd72_grid, transform, transform_geom,
-    transform_stamp,
+    NO_BD72_GEOMETRY, NO_BD72_GRID, TRANSFORM_VERSION, crs_arg, describe_transform_stamp,
+    frame_box, is_supported as is_supported_crs, metres_per_unit, set_bd72_grid, stamp_is_current,
+    transform, transform_geom, transform_stamp, transform_stamp_for, uses_bd72_grid,
 };
 pub use dggs::H3_LITERAL;
 pub use functions::{

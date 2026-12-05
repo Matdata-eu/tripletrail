@@ -356,9 +356,11 @@ Other commands, and the Python package, read `TRIPLETRAIL_BD72_GRID`.
 
 A dataset on disk keeps the boxes it derives from projected coordinates, and its spatial index,
 with a note of the transformations that built them: the version of TripleTrail's conversions
-and the grid in use. Opened with other transformations, with or without the grid or after an
-upgrade that changes a conversion, it builds them again, says so on standard error, and
-answers as a fresh load would. `tripletrail disk-usage` shows the note:
+and, when it holds Lambert 72 geometries, the grid in use. Opened with other transformations,
+with or without the grid or after an upgrade that changes a conversion, it builds them again,
+says so on standard error, and answers as a fresh load would. A dataset with no Lambert 72
+geometry keeps them whatever the grid. `tripletrail disk-usage` shows the note; this network has
+no Lambert 72 geometry:
 
 <!-- test: run -->
 ```sh
@@ -369,7 +371,7 @@ tripletrail disk-usage --location data --dataset stamped
 <!-- test: output contains -->
 ```text
 transformations: this build has version 1, BD72 grid 488fb079
-  lon/lat boxes built with version 1, BD72 grid 488fb079: current
+  lon/lat boxes built with version 1, no BD72 geometry: current
 ```
 
 ## Kilometres along a line

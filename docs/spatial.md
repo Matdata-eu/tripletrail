@@ -356,8 +356,12 @@ worst, as TripleTrail did before 1.1 without a grid file. A file the variable na
 the grid is warned of on standard error, and the grid built in is used. A store saves the boxes it
 derives in the lon/lat index frame, and its spatial index, with a stamp of the transformations
 (`TRANSFORM_VERSION` and the grid in use), so starting with, without or with another grid, or a
-build whose conversions changed, derives them again (#523); a store made by an earlier
-TripleTrail without `--bd72-grid` does so once at its first open with 1.1, which has the grid
+build whose conversions changed, derives them again (#523). The grid only names the stamp of data
+that holds a Lambert 72 (EPSG:31370) geometry (#1033): other data is stamped `no BD72 geometry`
+and stays current with any grid, and a file saved by an earlier build with another grid is kept
+once its records show no Lambert 72 geometry (the open reads the CRS of each projected
+geometry for that). So only a store with Lambert 72 geometries made by an earlier TripleTrail
+without `--bd72-grid` derives them again, once, at its first open with 1.1, which has the grid
 built in. The open says so on standard error
 (`the geometries' lon/lat boxes in … were derived with the transformations of version 1, no
 BD72 grid, this build has version 1, BD72 grid 488fb079: deriving them again`, and `the saved

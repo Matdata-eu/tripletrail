@@ -265,6 +265,43 @@ pub fn transform_stamp() -> u64 {
     u64::from(TRANSFORM_VERSION) | u64::from(bd72_grid().map_or(0, |g| g.fingerprint())) << 32
 }
 
+/// The high 32 bits of the stamp of derived data that holds no geometry the BD72 grid converts
+/// ([`transform_stamp_for`]): it stays current with any grid or none (#1033).
+pub const NO_BD72_GEOMETRY: u32 = u32::MAX;
+
+/// The stamp to save with derived data (#523, #1033): [`transform_stamp`] when it holds a
+/// geometry that goes through the BD72 grid ([`uses_bd72_grid`]), else [`TRANSFORM_VERSION`]
+/// with [`NO_BD72_GEOMETRY`], so that the grid in use (built in, another, or none) does not
+/// make it stale.
+pub fn transform_stamp_for(holds_bd72: bool) -> u64 {
+    if holds_bd72 {
+        transform_stamp()
+    } else {
+        u64::from(TRANSFORM_VERSION) | u64::from(NO_BD72_GEOMETRY) << 32
+    }
+}
+
+/// Whether derived data saved with `saved` is current for this build (#523, #1033): saved
+/// with this build's stamp, or with this [`TRANSFORM_VERSION`] and holding no geometry the
+/// BD72 grid converts. `holds_bd72` says whether it holds one; it is asked only when the
+/// stamp alone does not tell (data saved by an earlier build with another grid or none).
+pub fn stamp_is_current(saved: u64, holds_bd72: impl FnOnce() -> bool) -> bool {
+    if saved == transform_stamp() {
+        return true;
+    }
+    if saved & 0xffff_ffff != u64::from(TRANSFORM_VERSION) {
+        return false;
+    }
+    saved >> 32 == u64::from(NO_BD72_GEOMETRY) || !holds_bd72()
+}
+
+/// Whether geometries in `crs` convert through the BD72 grid when one is in use (#1033):
+/// Belgian Lambert 72, EPSG:31370.
+pub fn uses_bd72_grid(crs: &Crs) -> bool {
+    matches!(projection(crs), Some(Projection::National(at))
+        if crate::national::NATIONAL.get(at).is_some_and(|n| n.code == BD72_LAMBERT))
+}
+
 /// A transform stamp ([`transform_stamp`]) in words, as `tripletrail disk-usage` and the
 /// messages of a rebuild show it (#523): `version 1, BD72 grid 1a2b3c4d`, or `version 1, no
 /// BD72 grid`.
@@ -272,6 +309,8 @@ pub fn describe_transform_stamp(stamp: u64) -> String {
     let (version, grid) = (stamp & 0xffff_ffff, stamp >> 32);
     if grid == 0 {
         format!("version {version}, no BD72 grid")
+    } else if grid == u64::from(NO_BD72_GEOMETRY) {
+        format!("version {version}, no BD72 geometry")
     } else {
         format!("version {version}, BD72 grid {grid:08x}")
     }
@@ -965,6 +1004,34 @@ mod tests {
 
     fn epsg(code: u32) -> Crs {
         Crs::Other(format!("{EPSG}{code}"))
+    }
+
+    /// #1033: only Lambert 72 goes through the BD72 grid, and a stamp of other data stays
+    /// current whatever the grid, as one of an earlier grid does for data without Lambert 72.
+    #[test]
+    fn stamps_name_the_grid_only_for_bd72_data() {
+        assert!(uses_bd72_grid(&epsg(31370)));
+        assert!(uses_bd72_grid(&Crs::Other(format!("{EPSG}031370"))));
+        for other in [3812, 32631, 2193, 4326] {
+            assert!(!uses_bd72_grid(&epsg(other)), "{other}");
+        }
+        assert!(!uses_bd72_grid(&Crs::Crs84));
+        let version = u64::from(TRANSFORM_VERSION);
+        let marker = transform_stamp_for(false);
+        assert_eq!(marker, version | 0xffff_ffff << 32);
+        assert_eq!(transform_stamp_for(true), transform_stamp());
+        assert_eq!(
+            describe_transform_stamp(marker),
+            "version 1, no BD72 geometry"
+        );
+        let never = || -> bool { unreachable!("asked whether it holds BD72") };
+        assert!(stamp_is_current(marker, never));
+        assert!(stamp_is_current(transform_stamp(), never));
+        let other_grid = version | 0x1234 << 32;
+        assert!(stamp_is_current(other_grid, || false));
+        assert!(!stamp_is_current(other_grid, || true));
+        assert!(!stamp_is_current(version + 1, never));
+        assert!(!stamp_is_current((version + 1) | 0xffff_ffff << 32, never));
     }
 
     fn close(a: Coord<f64>, b: Coord<f64>, tol: f64) -> bool {

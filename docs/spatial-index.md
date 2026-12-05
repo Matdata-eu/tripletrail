@@ -500,7 +500,8 @@ about none) are read back from the dictionary at open.
   (no write in the log), for the same indexed predicates and transform version: `spatial.key`
   holds the file's origin (the checkpoint it was written for) and the checkpoint's key
   (generation and timeline) with a CRC-32; the index file's header holds its origin, a hash of
-  the indexed predicates and the transform stamp, and a CRC-32 of the whole file closes it.
+  the indexed predicates and the transform stamp (as a geometries file's, #1033: the grid only
+  counts when the index's projected CRSs hold EPSG:31370), and a CRC-32 of the whole file closes it.
   `spatial.key` also names the delta, if any, which is checked the same way and must belong
   to that full file. Anything else, a damaged or cut-short file too, and the index is built as
   before. The delta's changes are read onto the heap, as a write's patches are, and counted

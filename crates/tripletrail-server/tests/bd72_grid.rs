@@ -158,7 +158,8 @@ fn serve_refuses_a_file_that_is_not_the_grid() {
 /// A store loaded without a grid (`none`) and opened with one (#523): `disk-usage` says the lon/lat
 /// boxes were built with other transformations, the open says it derives them again, and a
 /// spatial query answers as on a fresh load with the grid. Opened without the grid again, the
-/// spatial index saved with it is built again.
+/// spatial index saved with it is built again. A store with no Lambert 72 geometry keeps what
+/// it saved whatever the grid (#1033).
 #[test]
 fn derived_spatial_data_follows_the_transformations() {
     let dir = tripletrail_testdir::tempdir("bd72-grid-stamp");
@@ -169,6 +170,14 @@ fn derived_spatial_data_follows_the_transformations() {
 @prefix ex: <http://example.com/> .
 ex:point geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000 170000)"^^geo:wktLiteral .
 ex:square geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POLYGON((149000 169000, 151000 169000, 151000 171000, 149000 171000, 149000 169000))"^^geo:wktLiteral .
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("other.ttl"),
+        r#"@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+@prefix ex: <http://example.com/> .
+ex:point geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/3812> POINT(650000 670000)"^^geo:wktLiteral .
 "#,
     )
     .unwrap();
@@ -241,6 +250,40 @@ ORDER BY ?f"#;
         stderr.contains("were derived with the transformations of version 1, no BD72 grid, this build has version 1, BD72 grid "),
         "{stderr}"
     );
+
+    // No Lambert 72 geometry: saved without the grid, current with it.
+    run(false, &["load", "--location", "other", "other.ttl"]);
+    let usage = text(&run(true, &["disk-usage", "--location", "other"]).stdout);
+    assert!(
+        usage.contains("lon/lat boxes built with version 1, no BD72 geometry: current"),
+        "{usage}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&run(true, &["disk-usage", "--location", "other", "--json"]).stdout)
+            .unwrap();
+    assert_eq!(json["transforms"]["current"], true, "{json}");
+    assert_eq!(json["transforms"]["geometries"][0], "ffffffff00000001");
+    let opened = run(
+        true,
+        &[
+            "query",
+            "--location",
+            "other",
+            "--format",
+            "csv",
+            "--query",
+            "PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+SELECT ?f WHERE { ?f geo:asWKT ?w
+  FILTER(geof:sfIntersects(?w, \"POLYGON((4 50, 6 50, 6 52, 4 52, 4 50))\"^^geo:wktLiteral)) }",
+        ],
+    );
+    assert_eq!(
+        text(&opened.stdout).lines().collect::<Vec<_>>(),
+        ["f", "http://example.com/point"]
+    );
+    let stderr = text(&opened.stderr);
+    assert!(!stderr.contains("transformations"), "{stderr}");
 
     // Without the grid: the point is outside the window, whatever was saved with the grid.
     let without = run(false, &on_store);
