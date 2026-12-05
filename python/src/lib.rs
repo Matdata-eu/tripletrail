@@ -1395,11 +1395,17 @@ impl ReadOnly {
         match obj.filter(|o| !o.is_none()) {
             Some(engine) => {
                 let engine = engine.cast::<PyEngine>()?;
-                engine.get().inner.is_read_only().into_bound_py_any(engine.py())
+                engine
+                    .get()
+                    .inner
+                    .is_read_only()
+                    .into_bound_py_any(engine.py())
             }
             None => match owner {
                 Some(class) => class.getattr("open_read_only"),
-                None => Err(PyTypeError::new_err("read_only needs an engine or its class")),
+                None => Err(PyTypeError::new_err(
+                    "read_only needs an engine or its class",
+                )),
             },
         }
     }
