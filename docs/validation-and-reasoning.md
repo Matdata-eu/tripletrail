@@ -121,8 +121,8 @@ the whole data graph rather than once per batch, as `tt:hasPeriod` reads the per
 entities at once either way. On 1.5 million generated validity intervals (7.2 million
 triples: dates on both sides, a tenth open-ended), `tripletrail validate` with this one shape
 takes 4 min 50 s on 4 cores: the interval check reads the periods of both sides, and SHACL
-checks run on the validator's own SPARQL evaluator, which reads periods about seven times more
-slowly than the query engine's id executor (8.6 s for `?x ex:validity/tt:hasPeriod ?p` on the
+checks run on the validator's own SPARQL evaluator, which reads periods about five times more
+slowly than the query engine's id executor (11.2 s for `?x ex:validity/tt:hasPeriod ?p` on the
 same data, #1029; #1032 is to run these checks on it too).
 
 For RDF 1.2 data (#855), `sh:reifierShape` on a property shape whose path is a property (or
