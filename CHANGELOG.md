@@ -316,6 +316,12 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
   minute. At start the server raises its soft open-file limit to the hard limit and logs it
   (`open file limit: N`); each connection takes three file descriptors.
 
+- Idle connections no longer hold their thread for good (#1037). A connection that sends
+  nothing for `--keep-alive-timeout` seconds (60 by default, 0 for none) is closed, and an
+  idle connection takes about 75 KB instead of about 490 KB: transparent huge pages are off
+  for the allocator (`MIMALLOC_ALLOW_THP=1` turns them back on), and a connection's thread
+  has a 256 KiB stack.
+
 - The function matrix gives the measured time of `tt:hasPeriod` over many subjects (#1025):
   about 40 µs per entity (7.5 s for 200,000 generated intervals, 63 s for 1.5 million), where
   it said half a second for 1.5 million validity links. Speeding it up is #1029. See

@@ -38,6 +38,28 @@ fn purge_freed_memory_sooner() {
         unsafe { libmimalloc_sys::mi_option_set(MI_OPTION_PURGE_DELAY, 100) };
     }
 }
+
+/// mimalloc v3's `allow_thp` option (v2 numbers it 37; the test below checks it).
+#[cfg(feature = "mimalloc")]
+const MI_OPTION_ALLOW_THP: libmimalloc_sys::mi_option_t = 43;
+
+/// No transparent huge pages (#1037): with them, each thread's first allocations touched a
+/// 2 MiB page, so 1,000 idle connections (a thread each) took 528 MB, against 105 MB without.
+/// This is what `MIMALLOC_ALLOW_THP=0` does when mimalloc starts, which is before `main`: the
+/// process opts out of the system's huge pages, and mimalloc asks for none. A
+/// `MIMALLOC_ALLOW_THP` in the environment still wins.
+#[cfg(feature = "mimalloc")]
+fn no_huge_pages() {
+    if std::env::var_os("MIMALLOC_ALLOW_THP").is_none() {
+        // SAFETY: as in `purge_freed_memory_sooner`.
+        unsafe { libmimalloc_sys::mi_option_set(MI_OPTION_ALLOW_THP, 0) };
+        // SAFETY: a flag of this process's memory; it fails only on kernels before 3.15.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0)
+        };
+    }
+}
 #[cfg(test)]
 mod api_surface;
 mod offline;
@@ -1216,6 +1238,10 @@ struct ServeQueryArgs {
     /// Worker threads.
     #[arg(long, env = "TRIPLETRAIL_THREADS", default_value_t = default_threads())]
     threads: usize,
+    /// Close a connection that sends nothing for this many seconds, between requests or within
+    /// one (0: keep it open until the client closes it). Each open connection holds a thread.
+    #[arg(long, env = "TRIPLETRAIL_KEEP_ALIVE_TIMEOUT", default_value_t = 60.0)]
+    keep_alive_timeout: f64,
     /// Threads of the pool that large joins, OPTIONAL, MINUS and EXISTS on ids run on (0: as
     /// many as cores; 1: each query on its own thread only). Queries share this pool, so
     /// concurrent queries don't start more; it is separate from the store's background work.
@@ -2801,6 +2827,7 @@ fn serve(args: ServeArgs) -> Result<()> {
             ServeQueryArgs {
                 timeout,
                 threads,
+                keep_alive_timeout,
                 query_threads,
                 strict_crs,
                 bd72_grid,
@@ -3080,6 +3107,9 @@ fn serve(args: ServeArgs) -> Result<()> {
         tripletrail::set_query_memory(bytes);
     }
     tripletrail::set_lookup_joins(lookup_joins);
+    let keep_alive_timeout = Duration::try_from_secs_f64(keep_alive_timeout)
+        .map_err(|_| "--keep-alive-timeout takes a positive number of seconds, or 0")?;
+    let keep_alive_timeout = (!keep_alive_timeout.is_zero()).then_some(keep_alive_timeout);
     #[cfg(feature = "replication")]
     let sync_timeout = Duration::try_from_secs_f64(sync_timeout)
         .map_err(|_| "--sync-timeout takes a positive number of seconds")?;
@@ -3371,6 +3401,7 @@ fn serve(args: ServeArgs) -> Result<()> {
         Options {
             timeout,
             threads,
+            keep_alive_timeout,
             config_file: config,
             cors: cors_all,
             cors_origins,
@@ -3752,7 +3783,10 @@ fn serve(args: ServeArgs) -> Result<()> {
 
 fn main() -> Result<()> {
     #[cfg(feature = "mimalloc")]
-    purge_freed_memory_sooner();
+    {
+        purge_freed_memory_sooner();
+        no_huge_pages();
+    }
     // Queries are parsed, planned and evaluated recursively, and a thread's default stack
     // (2 MB) holds about 1,000 levels; a query deep enough aborts the process (#483). Every
     // thread that does not set a stack size of its own, and this command's main work, gets
@@ -5446,6 +5480,28 @@ mod tests {
         );
         purge_freed_memory_sooner();
         assert_eq!(get(), 100);
+    }
+
+    /// The option set is mimalloc's `allow_thp`: on (1) before, off after (#1037), and the
+    /// process has opted out of huge pages.
+    #[cfg(feature = "mimalloc")]
+    #[test]
+    fn no_huge_pages_for_threads() {
+        use super::{MI_OPTION_ALLOW_THP, no_huge_pages};
+        if std::env::var_os("MIMALLOC_ALLOW_THP").is_some() {
+            return;
+        }
+        // SAFETY: reads an option.
+        let get = || unsafe { libmimalloc_sys::mi_option_get(MI_OPTION_ALLOW_THP) };
+        assert_eq!(get(), 1, "mimalloc's allow_thp is option 43, on by default");
+        no_huge_pages();
+        assert_eq!(get(), 0);
+        // SAFETY: reads a flag of this process.
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            unsafe { libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0) },
+            1
+        );
     }
 
     #[test]

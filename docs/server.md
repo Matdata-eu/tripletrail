@@ -456,7 +456,13 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   `be_ign_bd72lb72_etrs89lb08.tif`. The server does not start with a file that is not that
   grid. The grid is CC-BY 4.0 and not bundled (see [spatial.md](spatial.md)).
 - Each connection takes three file descriptors and a thread of its own while it stays open
-  (#1035; fewer threads is #1037). At start the server raises its soft open-file limit (`ulimit
+  (#1035). A connection that sends nothing for `--keep-alive-timeout` seconds
+  (`TRIPLETRAIL_KEEP_ALIVE_TIMEOUT`, 60 by default; 0 keeps it open until the client closes
+  it), between requests or in the middle of one, is closed and gives its thread back (#1037).
+  An answer still being computed is sent before the connection closes. An idle connection
+  takes about 75 KB of memory: the server turns off transparent huge pages for its allocator,
+  which otherwise gave each connection's thread a 2 MiB page (1,000 idle connections took
+  528 MB, and 105 MB without); `MIMALLOC_ALLOW_THP=1` turns them back on. At start the server raises its soft open-file limit (`ulimit
   -n`) to the hard limit and logs `open file limit: N`; raise the hard limit (systemd's
   `LimitNOFILE`, Docker's `--ulimit nofile`) for many connections at once. When a connection
   cannot be set up, for example with no descriptor or thread left, it is closed and the server
