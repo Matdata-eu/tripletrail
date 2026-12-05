@@ -151,6 +151,7 @@ pub(crate) fn columns(f: PgrFunction) -> Option<&'static [&'static str]> {
         F::PickDeliver | F::PickDeliverEuclidean => crate::vrp::PICK_DELIVER_COLUMNS,
         F::VrpOneDepot => crate::vrp::ONE_DEPOT_COLUMNS,
         F::CompatibilityShapes | F::ShaclRules => &["subject", "predicate", "object"],
+        F::CompatibilityReport => crate::shapes::REPORT_COLUMNS,
         F::NetworkInfo => NETWORK_INFO,
         F::Version => &["pgr_version|version"],
         F::FullVersion => &[

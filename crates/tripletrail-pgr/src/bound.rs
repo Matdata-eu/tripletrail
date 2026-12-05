@@ -105,6 +105,84 @@ pub fn pairs(table: &Table, start: &Variable, end: &Variable) -> Option<Vec<(Ter
     Some(out)
 }
 
+/// The rows of values by the value of `variable`, in the order each first comes (#952); a
+/// row that leaves it unbound goes with none.
+pub fn groups(table: &Table, variable: &Variable) -> Vec<(Term, Table)> {
+    let Some(i) = table.variables.iter().position(|v| v == variable) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(Term, Table)> = Vec::new();
+    let mut at: HashMap<Term, usize> = HashMap::new();
+    for row in &table.rows {
+        let Some(value) = &row[i] else { continue };
+        let n = *at.entry(value.clone()).or_insert_with(|| {
+            out.push((
+                value.clone(),
+                Table {
+                    variables: table.variables.clone(),
+                    rows: Vec::new(),
+                },
+            ));
+            out.len() - 1
+        });
+        out[n].1.rows.push(row.clone());
+    }
+    out
+}
+
+/// `pattern` with `variable` as the object of its triples replaced by `value`.
+pub fn substitute(pattern: &GraphPattern, variable: &Variable, value: &Term) -> GraphPattern {
+    match pattern {
+        GraphPattern::Join { left, right } => GraphPattern::Join {
+            left: Box::new(substitute(left, variable, value)),
+            right: Box::new(substitute(right, variable, value)),
+        },
+        GraphPattern::Bgp { patterns } => GraphPattern::Bgp {
+            patterns: patterns
+                .iter()
+                .map(|t| match &t.object {
+                    TermPattern::Variable(v) if v == variable => {
+                        let mut t = t.clone();
+                        t.object = object(value.clone());
+                        t
+                    }
+                    _ => t.clone(),
+                })
+                .collect(),
+        },
+        other => other.clone(),
+    }
+}
+
+/// The rows of `table` without `variable`, as a `VALUES` block (each row once); `None` when
+/// no other variable is left.
+pub fn values_without(table: &Table, variable: &Variable) -> Option<GraphPattern> {
+    let keep: Vec<usize> = (0..table.variables.len())
+        .filter(|&i| table.variables[i] != *variable)
+        .collect();
+    if keep.is_empty() {
+        return None;
+    }
+    let mut bindings: Vec<Vec<Option<GroundTerm>>> = Vec::new();
+    for row in &table.rows {
+        let r: Vec<Option<GroundTerm>> = keep
+            .iter()
+            .map(|&i| match &row[i] {
+                Some(Term::NamedNode(n)) => Some(GroundTerm::NamedNode(n.clone())),
+                Some(Term::Literal(l)) => Some(GroundTerm::Literal(l.clone())),
+                _ => None,
+            })
+            .collect();
+        if !bindings.contains(&r) {
+            bindings.push(r);
+        }
+    }
+    Some(GraphPattern::Values {
+        variables: keep.iter().map(|&i| table.variables[i].clone()).collect(),
+        bindings,
+    })
+}
+
 /// What binds the parameter variables, taken out of a SERVICE pattern.
 #[derive(Debug, Default)]
 pub struct Bindings {
@@ -160,17 +238,21 @@ pub fn triple(
     predicate: &oxigraph::model::NamedNode,
     value: Term,
 ) -> spargebra::term::TriplePattern {
-    let object = match value {
+    spargebra::term::TriplePattern {
+        subject: TermPattern::BlankNode(spargebra::term::BlankNode::default()),
+        predicate: NamedNodePattern::NamedNode(predicate.clone()),
+        object: object(value),
+    }
+}
+
+/// A value as the object of a triple pattern.
+fn object(value: Term) -> TermPattern {
+    match value {
         Term::NamedNode(n) => TermPattern::NamedNode(n),
         Term::Literal(l) => TermPattern::Literal(l),
         Term::BlankNode(b) => TermPattern::BlankNode(b),
         #[allow(unreachable_patterns, reason = "with RDF 1.2, a term may be a triple")]
         _ => TermPattern::Variable(Variable::new_unchecked("unsupported")),
-    };
-    spargebra::term::TriplePattern {
-        subject: TermPattern::BlankNode(spargebra::term::BlankNode::default()),
-        predicate: NamedNodePattern::NamedNode(predicate.clone()),
-        object,
     }
 }
 

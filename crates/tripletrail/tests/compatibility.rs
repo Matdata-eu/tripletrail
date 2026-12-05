@@ -129,6 +129,143 @@ fn vehicle(v: &str) -> String {
     format!("pgr:vehicle ex:{v} ; pgr:rules ex:roadRules ;")
 }
 
+/// `rail:compatibilityReport` rows under `params`, as `edge rule path value vehicle_value
+/// message` (#952).
+fn report(e: &Engine, params: &str, edges: &str) -> Result<Vec<String>, String> {
+    let q = format!(
+        r#"SELECT ?edge ?rule ?path ?value ?vv ?message WHERE {{
+        SERVICE <http://w3id.org/tripletrail/pgr> {{
+        [] pgr:function rail:compatibilityReport ; {params}
+           pgr:edge ?edge ; pgr:rule ?rule ; pgr:path ?path ; pgr:value ?value ;
+           pgr:vehicle_value ?vv ; pgr:message ?message .
+        {edges} }} }}"#
+    );
+    // Numbers as the shortest decimal: a store may keep 4.0 as 4.
+    let short = |s: &Option<String>| {
+        s.as_deref().map_or("-".to_owned(), |s| {
+            if let Ok(n) = s.parse::<f64>() {
+                return n.to_string();
+            }
+            s.replace("https://wiki.openstreetmap.org/wiki/Key:", "")
+                .replace("http://example.com/", "")
+                .replace(['<', '>'], "")
+        })
+    };
+    Ok(rows(e, &q)?
+        .iter()
+        .map(|r| {
+            let mut fields: Vec<String> = r[..5].iter().map(short).collect();
+            fields.push(r[5].clone().unwrap_or_default());
+            fields.join(" ")
+        })
+        .collect())
+}
+
+#[test]
+fn compatibility_report_lists_failing_edges() {
+    let e = road_engine();
+    let sorted = |mut v: Vec<String>| {
+        v.sort();
+        v
+    };
+    // A 30 t, 4.0 m truck: the 3.8 m bridge over s2 and the 12 t limit of s4.
+    assert_eq!(
+        sorted(report(&e, &vehicle("heavy"), ROAD_EDGES).unwrap()),
+        [
+            "s2 heightRule (maxheight|(passesUnder/maxheight)) 3.8 4 vehicle height 4 > edge \
+             (maxheight|(passesUnder/maxheight))",
+            "s4 weightRule maxweight 12 30 vehicle weight 30 > edge maxweight",
+        ]
+    );
+    // The query's LIMIT goes into the SERVICE: the report stops at the first row.
+    let q = format!(
+        r#"SELECT ?edge WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+        [] pgr:function rail:compatibilityReport ; {} pgr:edge ?edge .
+        {ROAD_EDGES} }} }} LIMIT 1"#,
+        vehicle("heavy")
+    );
+    assert_eq!(rows(&e, &q).unwrap().len(), 1);
+    assert_eq!(e.last_routing_stats().result_rows, 1);
+    // pgr:constraint too, and a car fails no rule.
+    let edges = ROAD_EDGES.replace("BIND(?cost", "BIND(?cost AS ?c_len) BIND(?cost");
+    let edges = edges.replace("?reverse_cost WHERE", "?reverse_cost ?c_len WHERE");
+    assert_eq!(
+        sorted(
+            report(
+                &e,
+                &format!("{} pgr:constraint \"?c_len < 4\" ;", vehicle("car")),
+                &edges
+            )
+            .unwrap()
+        ),
+        [
+            "s6 - - - - pgr:constraint ?c_len < 4 is false",
+            "s7 - - - - pgr:constraint ?c_len < 4 is false"
+        ]
+    );
+}
+
+/// A vehicle given as a variable (#952): one report per vehicle, each row naming its own.
+#[test]
+fn compatibility_report_per_vehicle() {
+    let e = road_engine();
+    let q = |values_inside: bool| {
+        let values = "VALUES ?v { ex:heavy ex:long ex:car }";
+        let (before, inside) = if values_inside {
+            ("", values)
+        } else {
+            (values, "")
+        };
+        format!(
+            r#"SELECT ?v ?edge ?rule WHERE {{ {before}
+            SERVICE <http://w3id.org/tripletrail/pgr> {{ {inside}
+            [] pgr:function rail:compatibilityReport ; pgr:vehicle ?v ; pgr:rules ex:roadRules ;
+               pgr:edge ?edge ; pgr:rule ?rule .
+            {ROAD_EDGES} }} }} ORDER BY ?v ?edge"#
+        )
+    };
+    for inside in [true, false] {
+        let rows: Vec<String> = rows(&e, &q(inside))
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r.iter()
+                    .map(|c| c.clone().unwrap())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "heavy s2 heightRule",
+                "heavy s4 weightRule",
+                "long s2 heightRule",
+                "long s5 lengthRule",
+            ],
+            "VALUES inside the SERVICE: {inside}"
+        );
+    }
+    // The routing functions take it too: each vehicle its own route (the last row of each,
+    // at the end vertex, has no edge).
+    let q = format!(
+        r#"SELECT ?v ?edge WHERE {{ VALUES ?v {{ ex:car ex:heavy }}
+        SERVICE <http://w3id.org/tripletrail/pgr> {{
+        [] pgr:function rail:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+           pgr:vehicle ?v ; pgr:rules ex:roadRules ; pgr:seq ?seq ; pgr:edge ?edge .
+        {ROAD_EDGES} }} }} ORDER BY ?v ?seq"#
+    );
+    let routes: Vec<String> = rows(&e, &q)
+        .unwrap()
+        .iter()
+        .filter_map(|r| Some(format!("{} {}", r[0].as_ref()?, r[1].as_ref()?)))
+        .collect();
+    assert_eq!(
+        routes,
+        ["car s1", "car s2", "car s3", "heavy s6", "heavy s7"]
+    );
+}
+
 #[test]
 fn trucks_take_compatible_roads() {
     let e = road_engine();
@@ -327,6 +464,31 @@ const SEGMENT_EDGES: &str = r#"
 { SELECT ?id ?source ?target ?cost ?reverse_cost ?c_track WHERE {
     ?c_track ex:from ?source ; ex:to ?target ; ex:len ?cost . BIND(?cost AS ?reverse_cost)
     BIND(IRI(CONCAT(STR(?c_track), "-seg")) AS ?id) } }"#;
+
+/// The report on hand-written shapes: the rule is the failing shape, here a property shape of
+/// `ex:Electric` (a blank node); the focus node is the `pgr:focus` column.
+#[test]
+fn compatibility_report_on_shapes() {
+    let e = track_engine();
+    let q = format!(
+        r#"SELECT ?edge ?focus ?path ?value WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+        [] pgr:function rail:compatibilityReport ; pgr:shapes ex:shapes ; pgr:focus "c_track" ;
+           pgr:edge ?edge ; pgr:focus_node ?focus ; pgr:rule ?rule ; pgr:path ?path ;
+           pgr:value ?value .
+        {SEGMENT_EDGES} }} }} ORDER BY ?edge ?path"#
+    );
+    let got: Vec<String> = rows(&e, &q)
+        .unwrap()
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|c| c.clone().unwrap_or("-".into()))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    assert_eq!(got, ["t3-seg t3 electrified -", "t6-seg t6 gauge 1668",]);
+}
 
 #[test]
 fn shapes_filter_edges() {
@@ -728,5 +890,23 @@ fn compatibility_on_a_large_grid() {
     time(
         "truck, ch, cached",
         "pgr:vehicle ex:truck ; pgr:rules ex:roadRules ; pgr:engine \"ch\" ;",
-    );
+    ); // rail:compatibilityReport (#952), edge mode over the whole grid, and with a LIMIT.
+    for limit in ["", "LIMIT 100"] {
+        let q = format!(
+            r#"SELECT ?edge ?rule ?value WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] pgr:function rail:compatibilityReport ; pgr:directed false ;
+               pgr:vehicle ex:truck ; pgr:rules ex:roadRules ;
+               pgr:edge ?edge ; pgr:rule ?rule ; pgr:value ?value . {edge_set} }} }} {limit}"#
+        );
+        let start = std::time::Instant::now();
+        let r = rows(&e, &q).unwrap();
+        let total = start.elapsed();
+        let s = e.last_routing_stats();
+        println!(
+            "report {limit:?}: {} rows, total {total:?}, report {:?}, per edge {:.2} µs",
+            r.len(),
+            s.search,
+            s.search.as_secs_f64() * 1e6 / edges as f64
+        );
+    }
 }

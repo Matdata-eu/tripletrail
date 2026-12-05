@@ -468,15 +468,57 @@ to inspect them or `INSERT` them into a graph.
 A compiled shape keeps the rule it came from: each property shape has `rdfs:seeAlso` the rule
 (a `compat:field` or `compat:selectBy` sub-rule's shapes name the rule of their record) and an
 `sh:message` written from the rule and the vehicle's values, the comparison that fails before
-the edge's value: `vehicle height 4.0 > edge maxheight` (the edge's value, 3.8, is the result's
+the edge's value: `vehicle height 4 > edge maxheight` (the edge's value, 3.8, is the result's
 `sh:value`), `vehicle energySupplySystem DC3kV not among edge
 contactLineSystem/energySupplySystem, or the edge has none`, `no edge trackLoadCapability
-record passes for vehicle 90`. Paths and values show their local names. In the
+record passes for vehicle 90`. Paths and values show their local names, numbers in their
+shortest form (`4`, whether the store keeps `4.0` or `4`). In the
 `tripletrail-shacl` crate, `compat::Compiled::source_of` maps a validation result (or, for a
 rule whose missing value passes, which is an `sh:or` of the vehicle's node shape, the first of
 its details) to the rule and the vehicle's values, and `Validator::report_foci` gives the
 report on a list of focus nodes (the edges of a route) with the SHACL-SPARQL constraints run
 once for all of them. The routing filter itself stays the conform-only check.
+
+#### Why an edge is left out: `rail:compatibilityReport`
+
+The filter says whether an edge conforms, not why. `rail:compatibilityReport` takes the
+filter's inputs (`pgr:vehicle` with `pgr:rules`, or `pgr:shapes` and `pgr:shape`, with
+`pgr:focus`, `pgr:data_graph` and `pgr:constraint`) and the same edge sub-select, checks every
+edge it gives, and returns one row per failing result, in the order of the edges (the
+`pgr:constraint` rows of edges without a focus node come last):
+
+| Column | Value |
+|---|---|
+| `pgr:edge` | the edge (`?id`) |
+| `pgr:focus_node` | the node checked: `?id`, or the `pgr:focus` column |
+| `pgr:rule` | the `compat:Rule` (a sub-rule's failures name the rule of its record), or the failing shape of `pgr:shapes` (often a blank property shape); unbound for `pgr:constraint` |
+| `pgr:path` | the edge path: a predicate's IRI, another path in SPARQL syntax |
+| `pgr:value` | the edge's value, one row each (for `sh:hasValue` and `sh:minCount`, the values it has); unbound when it has none |
+| `pgr:vehicle_value` | the vehicle's value the rule compares with, one row each |
+| `pgr:message` | the shape's `sh:message` (see above), or `pgr:constraint <expression> is false` |
+
+```sparql
+SELECT ?edge ?rule ?value ?vehicle_value ?message WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] pgr:function rail:compatibilityReport ; pgr:vehicle ex:truck ; pgr:rules ex:roadRules ;
+       pgr:edge ?edge ; pgr:rule ?rule ; pgr:value ?value ;
+       pgr:vehicle_value ?vehicle_value ; pgr:message ?message .
+    { SELECT ?id ?source ?target ?cost WHERE { ?id a ex:Road ; ex:from ?source ; ex:to ?target ; ex:len ?cost } }
+  }
+}
+```
+
+For the truck above this gives, among others, `ex:s2 ex:height 3.8 4 "vehicle height 4 > edge
+(maxheight|(passesUnder/maxheight))"`: the 3.8 m bridge. The edge sub-select may restrict the
+edges to a corridor, a line or a route computed before. A query that is only this `SERVICE`
+passes its `LIMIT` (and `OFFSET`) in, and the check stops once that many rows are found. A
+result gives one row per edge value and vehicle value, so it can give several rows, and the
+`LIMIT` counts rows, not edges. The
+vehicle can be a variable, bound by `VALUES` or a sub-select inside the `SERVICE` or by the
+pattern before it: each vehicle gets its own report, its rows binding the variable (the
+routing functions take a vehicle variable the same way, one route per vehicle). On a grid of
+319,200 road edges with three rules, the report on every edge took 1.1 s (46,740 rows), with
+`LIMIT 100` 0.2 s; the filter's check of the same edges takes 0.4 s.
 
 Shapes can also be written by hand: `pgr:shapes <graph>` validates each edge's focus node
 against the shapes of a named graph, by their targets (`sh:targetClass`, ...), or against
