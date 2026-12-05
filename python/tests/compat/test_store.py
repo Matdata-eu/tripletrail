@@ -463,7 +463,6 @@ class TestStore(unittest.TestCase):
         self.assertEqual(list(store), [])
 
     @unittest.skipIf(is_wasm, "Not supported with WASM")
-    @unittest.skip("tripletrail: tripletrail opens read-only with Engine.open_read_only(path); read_only is a property")
     def test_read_only(self) -> None:
         quad = Quad(foo, bar, baz, graph)
         with TemporaryDirectory() as dir:
