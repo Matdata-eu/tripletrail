@@ -9,6 +9,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- A query whose patterns sit in `GRAPH ?g { … }` no longer looks a triple up by the graph alone
+  (#970): the planner linked every pattern through `?g`, so a long property path such as
+  `?ref era:includes/rdf:rest*/rdf:first/(era:startsAt|era:endsAt)/era:hasTopoCoordinate/era:onLinearElement ?e`
+  read every `era:includes` triple of the graph for each row, alone or in a `UNION`. It now
+  joins by subjects and objects first, as it does in a named graph. On 40 graphs (6.6 million
+  quads), that path filtered to two graphs takes 0.32 s; it ran for more than 2 minutes.
+
 - A numeric range FILTER whose bound is arithmetic on constants (`?l <= 1234 + 5`, as a client
   builds it from a parameter) is answered from the value-ordered index, as a bound written as one
   number is (#965). It was evaluated row by row over the whole predicate. On 1M assets, about
