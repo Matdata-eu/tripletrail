@@ -42,10 +42,16 @@ e.update("INSERT { ... } WHERE { ... FILTER(geof:sfWithin(?w, ...)) }", timeout=
 - `update(u, *, base_iri=None, prefixes=None, timeout=None)`, `explain(q)` (plan with row
   counts and timings, as JSON).
 - `load(input=None, format=None, *, path=None, base_iri=None, to_graph=None,
-  rename_blank_nodes=False)` (or `bulk_load`): bulk load from bytes, str, a file object or a
-  path. `format` is an `RdfFormat`, media type or extension. Blank node labels are kept, as
-  pyoxigraph's `Store.load` keeps them; `rename_blank_nodes=True` gives the document its own
-  blank nodes, as `tripletrail load`, the server's uploads and Jena do.
+  rename_blank_nodes=False, lenient=False)` (or `bulk_load`): bulk load from bytes, str, a file
+  object or a path. `format` is an `RdfFormat`, media type or extension. Blank node labels are
+  kept, as pyoxigraph's `Store.load` keeps them; `rename_blank_nodes=True` gives the document
+  its own blank nodes, as `tripletrail load`, the server's uploads and Jena do. `lenient=True`
+  skips some validation (of IRIs, among others), as in pyoxigraph. A document that does not
+  parse raises `SyntaxError`.
+- `flush()` does nothing: each write is already in the store's log on disk when it returns.
+  `optimize()` folds that log into a new checkpoint of a store on disk.
+- `Store.read_only(path)` (or `Engine.open_read_only(path)`) opens a dataset directory for
+  reading only; on an engine, `read_only` says whether it was opened so.
 - `dump(output=None, format=None, *, from_graph=None, base_iri=None, prefixes=None)`. A format
   of triples (Turtle, N-Triples, RDF/XML) without `from_graph` writes the default graph when
   the store has no named graph (pyoxigraph refuses); with named graphs it is an error that
@@ -69,9 +75,8 @@ e.update("INSERT { ... } WHERE { ... FILTER(geof:sfWithin(?w, ...)) }", timeout=
   all graphs, as Fuseki's `unionDefaultGraph`.
 
 RDF 1.2 triple terms and directional language strings work as in pyoxigraph. Not supported:
-`custom_functions` and `custom_aggregate_functions` in `query`, `Store.read_only(path)` (use
-`Engine.open_read_only(path)`), `backup`, `flush` and `optimize`, and SPARQL `LOAD` (no HTTP
-client). Two differences remain with the TripleTrail store (the default; `Engine(store="oxigraph")` behaves as pyoxigraph):
+`custom_functions` and `custom_aggregate_functions` in `query`, `backup` (use `save(path)`),
+and SPARQL `LOAD` (no HTTP client). Two differences remain with the TripleTrail store (the default; `Engine(store="oxigraph")` behaves as pyoxigraph):
 
 - **Literals keep their lexical form.** Oxigraph stores typed literals in canonical form, so
   `100.0` (`xsd:decimal`) reads back as `"100"`, `"01"^^xsd:integer` as `"1"`, `1.5e0` as

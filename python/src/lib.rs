@@ -27,10 +27,18 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 fn to_py_err(e: tripletrail::Error) -> PyErr {
+    use tripletrail::oxigraph::io::RdfParseError;
+    use tripletrail::oxigraph::store::LoaderError;
+    use tripletrail::store::{DatasetError, StoreError};
     let message = e.to_string();
     match e {
         tripletrail::Error::Syntax(_) => PySyntaxError::new_err(message),
         tripletrail::Error::Loader(_) => PySyntaxError::new_err(message),
+        // A document that does not parse, as pyoxigraph raises it (#968): `SyntaxError`.
+        tripletrail::Error::Dataset(
+            DatasetError::Store(StoreError::Parse(RdfParseError::Syntax(_)))
+            | DatasetError::Loader(LoaderError::Parsing(RdfParseError::Syntax(_))),
+        ) => PySyntaxError::new_err(message),
         tripletrail::Error::Storage(_) => PyIOError::new_err(message),
         _ if message.contains("cancelled") => {
             pyo3::exceptions::PyTimeoutError::new_err("The operation took longer than its timeout")
@@ -498,8 +506,10 @@ impl PyEngine {
     /// if omitted). `to_graph` puts the triples in that named graph. Blank node labels are
     /// kept, as pyoxigraph's `Store.load` keeps them, so a dump can be loaded in parts;
     /// `rename_blank_nodes=True` gives the document its own blank nodes, as `tripletrail load`
-    /// and Jena do.
-    #[pyo3(signature = (input = None, format = None, *, path = None, base_iri = None, to_graph = None, rename_blank_nodes = false))]
+    /// and Jena do. `lenient=True` skips some validation, of IRIs among others, as pyoxigraph's
+    /// `lenient` does (#968): faster, at the cost of maybe storing invalid data. A document
+    /// that does not parse raises `SyntaxError`.
+    #[pyo3(signature = (input = None, format = None, *, path = None, base_iri = None, to_graph = None, rename_blank_nodes = false, lenient = false))]
     #[allow(clippy::too_many_arguments)]
     fn load(
         &self,
@@ -510,6 +520,7 @@ impl PyEngine {
         base_iri: Option<&str>,
         to_graph: Option<&Bound<'_, PyAny>>,
         rename_blank_nodes: bool,
+        lenient: bool,
     ) -> PyResult<()> {
         let blank_nodes = if rename_blank_nodes {
             tripletrail::BlankNodes::PerLoad
@@ -524,6 +535,9 @@ impl PyEngine {
         }
         if let Some(g) = to_graph {
             parser = parser.with_default_graph(graph_from_py(g)?);
+        }
+        if lenient {
+            parser = parser.lenient();
         }
         let engine = self.inner.clone();
         match (input, path) {
@@ -685,7 +699,7 @@ impl PyEngine {
     }
 
     /// The same as `load`, under pyoxigraph's bulk-loading name.
-    #[pyo3(signature = (input = None, format = None, *, path = None, base_iri = None, to_graph = None, rename_blank_nodes = false))]
+    #[pyo3(signature = (input = None, format = None, *, path = None, base_iri = None, to_graph = None, rename_blank_nodes = false, lenient = false))]
     #[allow(clippy::too_many_arguments)]
     fn bulk_load(
         &self,
@@ -696,6 +710,7 @@ impl PyEngine {
         base_iri: Option<&str>,
         to_graph: Option<&Bound<'_, PyAny>>,
         rename_blank_nodes: bool,
+        lenient: bool,
     ) -> PyResult<()> {
         self.load(
             py,
@@ -705,7 +720,25 @@ impl PyEngine {
             base_iri,
             to_graph,
             rename_blank_nodes,
+            lenient,
         )
+    }
+
+    /// Nothing to do, for code written for pyoxigraph (#969): each write is in the store's
+    /// log, synced to disk, when it returns, and `Engine.open_read_only(path)` in another
+    /// process reads the log too.
+    fn flush(&self) {}
+
+    /// Folds the write-ahead log of a store on disk into a new checkpoint, as pyoxigraph's
+    /// `optimize` compacts its files (#969); nothing for an in-memory or read-only store. The
+    /// GIL is released meanwhile.
+    fn optimize(&self, py: Python<'_>) -> PyResult<()> {
+        let engine = self.inner.clone();
+        py.detach(move || match engine.store() {
+            tripletrail::store::Dataset::TripleTrail(store) => store.checkpoint(),
+            _ => Ok(()),
+        })
+        .map_err(|e| PyIOError::new_err(e.to_string()))
     }
 
     /// Runs an RML, R2RML or YARRRML mapping over files and adds the quads it makes to the
@@ -1270,9 +1303,16 @@ impl PyEngine {
         self.inner.set_union_default_graph(union);
     }
 
+    /// On an engine, whether it was opened with `open_read_only`. On the class,
+    /// `Store.read_only(path)` opens a dataset directory for reading only, as pyoxigraph's
+    /// does (#969): the same as `Engine.open_read_only(path)`.
+    #[classattr]
+    fn read_only() -> ReadOnly {
+        ReadOnly
+    }
+
     /// Whether the engine was opened with `open_read_only`.
-    #[getter]
-    fn read_only(&self) -> bool {
+    fn is_read_only(&self) -> bool {
         self.inner.is_read_only()
     }
 
@@ -1341,6 +1381,30 @@ fn open(_: &std::path::Path) -> Result<Store, tripletrail::oxigraph::store::Stor
 }
 
 /// The quads of a scan, as `Quad`s, read as Python asks for them.
+/// `Engine.read_only`: a bool on an engine, `Engine.open_read_only` on the class (#969).
+#[pyclass(module = "tripletrail", frozen)]
+struct ReadOnly;
+
+#[pymethods]
+impl ReadOnly {
+    fn __get__<'py>(
+        &self,
+        obj: Option<&Bound<'py, PyAny>>,
+        owner: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        match obj.filter(|o| !o.is_none()) {
+            Some(engine) => {
+                let engine = engine.cast::<PyEngine>()?;
+                engine.get().inner.is_read_only().into_bound_py_any(engine.py())
+            }
+            None => match owner {
+                Some(class) => class.getattr("open_read_only"),
+                None => Err(PyTypeError::new_err("read_only needs an engine or its class")),
+            },
+        }
+    }
+}
+
 #[pyclass(name = "QuadIter", module = "tripletrail", frozen)]
 struct PyQuadIter {
     inner: std::sync::Mutex<QuadIter>,

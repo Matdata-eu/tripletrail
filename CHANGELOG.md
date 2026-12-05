@@ -205,6 +205,12 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Added
 
+- Python: `Engine.load` and `Engine.bulk_load` take `lenient=`, as pyoxigraph's, and a
+  document that does not parse raises `SyntaxError` there instead of `RuntimeError` (#968).
+  `Engine.flush()` (nothing to do: each write is in the log on disk) and `Engine.optimize()`
+  (a checkpoint) exist, and `Store.read_only(path)` opens a store read-only, as in pyoxigraph;
+  `engine.read_only` still says whether an engine was opened so (#969).
+
 - Map tile URLs name the data they show (#869, part 1): `/{ds}/tiles/style.json` gives the
   dataset's tile version as `metadata."tripletrail:tileVersion"` and in its tile URL
   (`…/{z}/{x}/{y}.mvt?v={token}`), `GET /{ds}/tiles/version` answers the current one (with a
