@@ -303,6 +303,11 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Fixed
 
+- The function matrix gives the measured time of `tt:hasPeriod` over many subjects (#1025):
+  about 40 µs per entity (7.5 s for 200,000 generated intervals, 63 s for 1.5 million), where
+  it said half a second for 1.5 million validity links. Speeding it up is #1029. See
+  [function matrix](docs/function-matrix.md).
+
 - The Query page says "Update succeeded." in one line after a successful SPARQL update (#995),
   where it showed MatGUI's "Could not render results with the Table plugin" banner over the
   server's raw HTML answer. A failed update still shows its error; other clients still get the
