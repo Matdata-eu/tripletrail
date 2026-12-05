@@ -1244,7 +1244,15 @@ pub(crate) fn route(
         let slots: Vec<Mutex<Option<Result<serde_json::Value, HttpError>>>> =
             chosen.iter().map(|_| Mutex::new(None)).collect();
         // The request's query memory, shared by the collections counted at once (#771).
+        let whole = view;
         let view = &view.share(chosen.len().clamp(1, PARALLEL));
+        let left = || match deadline {
+            Some(d) => match d.checked_duration_since(std::time::Instant::now()) {
+                Some(left) if !left.is_zero() => Ok(Some(left)),
+                _ => Err(HttpError(503, crate::TIMED_OUT.to_owned())),
+            },
+            None => Ok(None),
+        };
         std::thread::scope(|scope| {
             for _ in 0..chosen.len().clamp(1, PARALLEL) {
                 scope.spawn(|| {
@@ -1253,14 +1261,7 @@ pub(crate) fn route(
                         let Some(c) = chosen.get(i) else {
                             break;
                         };
-                        let result = match deadline {
-                            Some(d) => match d.checked_duration_since(std::time::Instant::now()) {
-                                Some(left) if !left.is_zero() => Ok(Some(left)),
-                                _ => Err(HttpError(503, crate::TIMED_OUT.to_owned())),
-                            },
-                            None => Ok(None),
-                        }
-                        .and_then(|left| {
+                        let result = left().and_then(|left| {
                             facet_counts(
                                 entry,
                                 c,
@@ -1273,7 +1274,9 @@ pub(crate) fn route(
                                 false,
                             )
                         });
-                        let failed = result.is_err();
+                        // A collection whose share of the query memory is too small is counted
+                        // again below, alone (#994): the others go on.
+                        let failed = result.as_ref().is_err_and(|e| !out_of_memory(e));
                         *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
                         if failed {
                             // The others stop at their next collection.
@@ -1285,8 +1288,35 @@ pub(crate) fn route(
             }
         });
         let mut each = Vec::with_capacity(chosen.len());
-        for slot in slots {
+        for (slot, c) in slots.into_iter().zip(&chosen) {
             match slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                // Too large for its share (#994): counted alone, with the request's whole query
+                // memory, once the others are done; still too large, it is marked, not counted,
+                // rather than fail the facets of every collection.
+                Some(Err(e)) if out_of_memory(&e) && chosen.len() > 1 => {
+                    let alone = left().and_then(|left| {
+                        facet_counts(
+                            entry,
+                            c,
+                            &collections,
+                            params,
+                            left,
+                            whole,
+                            version,
+                            stale_for,
+                            false,
+                        )
+                    });
+                    match alone {
+                        // Or past the request's deadline, which the retry may run into. A search
+                        // too broad for the whole query memory is the 400 it is alone: more or
+                        // longer words answer it.
+                        Err(e) if e.0 == 503 => each.push(uncounted(c, &e)),
+                        alone => each.push(alone?),
+                    }
+                }
+                // Alone already: marked as above.
+                Some(Err(e)) if e.0 == 503 && out_of_memory(&e) => each.push(uncounted(c, &e)),
                 Some(result) => each.push(result?),
                 None => return Err(HttpError(503, crate::TIMED_OUT.to_owned())),
             }
@@ -4769,6 +4799,27 @@ const MAX_FACET_COLLECTIONS: usize = 64;
 /// collection lists only its own 50 most frequent values), a range's lowest `min`, highest
 /// `max` and its counts added up (when all its bounds are numbers, or all text such as dates,
 /// and it has one unit). A feature of two of the classes is counted in each.
+/// Whether `e` is a query past its query memory (a 503), or a full-text search whose matches
+/// are (a 400): what more query memory would answer.
+fn out_of_memory(e: &HttpError) -> bool {
+    (e.0 == 503 && e.1.contains("more memory than its limit"))
+        || (e.0 == 400 && e.1.starts_with("full-text search:") && e.1.contains("query memory"))
+}
+
+/// The answer for a collection of a facets request whose facets could not be counted within
+/// the query memory (#994): no counts, and why.
+fn uncounted(collection: &Collection, e: &HttpError) -> serde_json::Value {
+    serde_json::json!({
+        "collection": collection.id,
+        "title": collection.title,
+        "features": null,
+        "unlocated": null,
+        "facets": [],
+        "counted": false,
+        "error": e.1,
+    })
+}
+
 fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
     use serde_json::{Value, json};
     let total: u64 = each.iter().filter_map(|c| c["features"].as_u64()).sum();
@@ -4929,6 +4980,15 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
         json!({ "collections": each, "features": total, "unlocated": unlocated, "shared": shared });
     if each.iter().any(|c| c.get("km").is_some()) {
         out["km"] = sum_km(each.iter().map(|c| &c["km"]));
+    }
+    // The collections not counted within the query memory (#994): `features` leaves them out.
+    let uncounted: Vec<&Value> = each
+        .iter()
+        .filter(|c| c["counted"] == false)
+        .map(|c| &c["collection"])
+        .collect();
+    if !uncounted.is_empty() {
+        out["uncounted"] = json!(uncounted);
     }
     out
 }
