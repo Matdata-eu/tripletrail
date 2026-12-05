@@ -309,7 +309,9 @@ impl Validator<'_> {
             .components
             .iter()
             .map(|c| match c {
-                Component::HasValue(t) | Component::Class(t) => id(t.as_ref()),
+                Component::HasValue(t) => id(t.as_ref()),
+                // The classes the store holds (an instance of one it does not hold is none).
+                Component::Class(classes) => set(&mut classes.iter().map(Term::as_ref)),
                 Component::Equals(p) | Component::Disjoint(p) => id(p.as_ref().into()),
                 Component::In(terms) => set(&mut terms.iter().map(Term::as_ref)),
                 Component::Closed { allowed } => {
@@ -415,22 +417,32 @@ impl Validator<'_> {
                     by_terms()
                 }
             }
-            Component::Datatype(dt) => {
-                let dt = dt.as_str();
+            Component::Datatype(types) => {
                 let mut rest = false;
                 for &v in values {
-                    match has_datatype(v, dt) {
-                        Some(false) => return false,
-                        Some(true) => {}
-                        None => rest = true,
+                    // Of any of the types, none of them, or not known on the id alone.
+                    let mut unknown = false;
+                    let mut any = false;
+                    for dt in types {
+                        match has_datatype(v, dt.as_str()) {
+                            Some(true) => any = true,
+                            Some(false) => {}
+                            None => unknown = true,
+                        }
+                    }
+                    if !any {
+                        if !unknown {
+                            return false;
+                        }
+                        rest = true;
                     }
                 }
                 !rest || by_terms()
             }
-            Component::Class(_) => {
-                let class = one;
-                values.iter().all(|&v| self.instance_of_id(ids, v, class))
-            }
+            Component::Class(_) => values.iter().all(|&v| {
+                set.iter()
+                    .any(|&class| self.instance_of_id(ids, v, Some(class)))
+            }),
             Component::Equals(_) => {
                 let others = objects(one);
                 others.len() == values.len() && values.iter().all(|v| others.contains(v))

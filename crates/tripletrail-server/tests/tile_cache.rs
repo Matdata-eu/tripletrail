@@ -70,6 +70,11 @@ fn get(url: &str, headers: &[(&str, &str)]) -> Answer {
 
 /// A server on `ttl`, with its base URL.
 fn served(ttl: &str) -> String {
+    served_with(ttl, Options::default().tile_max_age)
+}
+
+/// A server on `ttl` with `--tile-max-age` `max_age`, with its base URL.
+fn served_with(ttl: &str, max_age: u64) -> String {
     let engine = Engine::new_tripletrail();
     engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
     let server = Server::bind(
@@ -77,6 +82,7 @@ fn served(ttl: &str) -> String {
         vec![("kg".to_owned(), engine)],
         Options {
             threads: 8,
+            tile_max_age: max_age,
             ..Options::default()
         },
     )
@@ -273,4 +279,62 @@ fn the_tile_urls_name_the_data_they_show() {
     let new = json(&after)["tileVersion"].as_str().unwrap().to_owned();
     assert_ne!(new, token);
     assert_eq!(after.version.as_deref(), Some(new.as_str()));
+}
+
+#[test]
+fn a_tile_asked_with_the_current_version_is_kept_for_the_max_age() {
+    let base = served(&stations(300));
+    let token = |base: &str| {
+        let v = get(&format!("{base}/kg/tiles/version"), &[]);
+        serde_json::from_slice::<serde_json::Value>(&v.body).unwrap()["tileVersion"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let v = token(&base);
+    let url = format!("{base}/kg/tiles/all/12/2093/1374.mvt?color.Station=kind&v={v}");
+    let first = get(&url, &[]);
+    assert_eq!(first.status, 200);
+    let kept = Some("public, max-age=3600, immutable");
+    assert_eq!(first.cache.as_deref(), kept);
+    // Its 304, and the gzipped answer the cache keeps, say the same.
+    let tag = first.tag.clone().expect("an ETag");
+    let again = get(&url, &[("If-None-Match", &tag)]);
+    assert_eq!((again.status, again.cache.as_deref()), (304, kept));
+    for _ in 0..2 {
+        let zipped = get(&url, &[("Accept-Encoding", "gzip")]);
+        assert_eq!(zipped.cache.as_deref(), kept);
+    }
+    // After a write, the old version's tiles are asked again each time, and so are the new
+    // one's until the collections are made again for the new data; then they are kept.
+    ureq::post(&format!("{base}/kg/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string("PREFIX ex: <http://example.com/> INSERT DATA { ex:s0 ex:kind ex:k9 }")
+        .unwrap();
+    assert_eq!(get(&url, &[]).cache.as_deref(), Some("no-cache"));
+    let new = token(&base);
+    assert_ne!(new, v);
+    let url = format!("{base}/kg/tiles/all/12/2093/1374.mvt?color.Station=kind&v={new}");
+    let mut kept_after = false;
+    for _ in 0..100 {
+        let after = get(&url, &[]);
+        assert_eq!(after.status, 200);
+        match after.cache.as_deref() {
+            Some("no-cache") => assert!(after.tag.is_none(), "a tag but not kept"),
+            control => {
+                assert_eq!(control, kept);
+                kept_after = true;
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(kept_after, "never kept after the write");
+    // With --tile-max-age 0, as before: every tile is asked again.
+    let base = served_with(&stations(30), 0);
+    let v = token(&base);
+    let zero = get(&format!("{base}/kg/tiles/all/12/2093/1374.mvt?v={v}"), &[]);
+    assert_eq!(zero.status, 200);
+    assert!(zero.tag.is_some());
+    assert_eq!(zero.cache.as_deref(), Some("no-cache"));
 }
