@@ -19,7 +19,8 @@
 //! `sh:qualifiedMinCount`, `sh:qualifiedMaxCount`, `sh:qualifiedValueShapesDisjoint`),
 //! `sh:closed` (with `sh:ignoredProperties`), `sh:hasValue` and `sh:in`; and `sh:deactivated`.
 //! The SHACL 1.2 list constraints too: `sh:memberShape`, `sh:minListLength`, `sh:maxListLength`
-//! and `sh:uniqueMembers`, on well-formed lists only (#725).
+//! and `sh:uniqueMembers`, on well-formed lists only (#725); `sh:subsetOf`, and any path as
+//! the other side of `sh:equals`, `sh:disjoint`, `sh:lessThan` and `sh:lessThanOrEquals` (#853).
 //!
 //! SHACL-SPARQL: SPARQL-based constraints (`sh:sparql` with `sh:select`, `sh:prefixes` and
 //! `sh:deactivated`; `$this`, `$PATH`, `$currentShape` and `$shapesGraph`), SPARQL-based
@@ -165,6 +166,7 @@ pub mod vocab {
             DISJOINT = "disjoint",
             LESS_THAN = "lessThan",
             LESS_THAN_OR_EQUALS = "lessThanOrEquals",
+            SUBSET_OF = "subsetOf",
             NOT = "not",
             AND = "and",
             OR = "or",

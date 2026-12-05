@@ -1,7 +1,7 @@
 //! Checking focus nodes by term ids (#711), when the data graph is a graph of the tripletrail
 //! store ([`DataGraph::ids`]): paths are followed on ids, and `sh:class`, `sh:hasValue`,
 //! `sh:in`, `sh:nodeKind`, `sh:datatype` of inline literals, counts, `sh:equals`,
-//! `sh:disjoint`, `sh:closed` and the shape-based constraints compare ids, so that the
+//! `sh:disjoint`, `sh:subsetOf`, `sh:closed` and the shape-based constraints compare ids, so that the
 //! values are not decoded and the focus nodes and predicates not looked up at each step.
 //! The other constraints read the values as terms, decoded once per focus node and shape.
 //! Equal ids are the same term, so the answer is the term path's ([`Validator::check`]); the
@@ -31,6 +31,8 @@ enum Constant {
     None,
     Id(Option<TermId>),
     Set(FxHashSet<TermId>),
+    /// The other path of `sh:equals`, `sh:disjoint` or `sh:subsetOf`.
+    Path(IdPath),
 }
 
 enum IdPath {
@@ -312,7 +314,9 @@ impl Validator<'_> {
                 Component::HasValue(t) => id(t.as_ref()),
                 // The classes the store holds (an instance of one it does not hold is none).
                 Component::Class(classes) => set(&mut classes.iter().map(Term::as_ref)),
-                Component::Equals(p) | Component::Disjoint(p) => id(p.as_ref().into()),
+                Component::Equals(p) | Component::Disjoint(p) | Component::SubsetOf(p) => {
+                    Constant::Path(IdPath::new(ids, p))
+                }
                 Component::In(terms) => set(&mut terms.iter().map(Term::as_ref)),
                 Component::Closed { allowed } => {
                     set(&mut allowed.iter().map(|p| p.as_ref().into()))
@@ -389,10 +393,11 @@ impl Validator<'_> {
             Constant::Set(s) => s,
             _ => &empty,
         };
-        let objects = |p: Option<TermId>| {
+        // The values of the focus node through the other path of a pair constraint.
+        let others = || {
             let mut out = Vec::new();
-            if let Some(p) = p {
-                ids.object_ids(d.focus, p, &mut out);
+            if let Constant::Path(p) = constant {
+                p.eval(ids, &[d.focus], true, &mut out);
                 dedup(&mut out);
             }
             out
@@ -444,12 +449,16 @@ impl Validator<'_> {
                     .any(|&class| self.instance_of_id(ids, v, Some(class)))
             }),
             Component::Equals(_) => {
-                let others = objects(one);
+                let others = others();
                 others.len() == values.len() && values.iter().all(|v| others.contains(v))
             }
             Component::Disjoint(_) => {
-                let others = objects(one);
+                let others = others();
                 values.iter().all(|v| !others.contains(v))
+            }
+            Component::SubsetOf(_) => {
+                let others = others();
+                values.iter().all(|v| others.contains(v))
             }
             Component::Closed { .. } => {
                 let allowed = set;

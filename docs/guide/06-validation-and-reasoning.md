@@ -252,6 +252,52 @@ The result's `sh:value` is the list itself. A value that is not a well-formed li
 without `rdf:first` or `rdf:rest`, with two of either, or a list that loops) fails every list
 constraint, whatever its bounds.
 
+### Compare values with another path
+
+`sh:equals`, `sh:disjoint`, `sh:lessThan` and `sh:lessThanOrEquals` compare a property's values
+with the values of another path from the same focus node, and SHACL 1.2's `sh:subsetOf` checks
+that each value is also one of them. The other path can be a property or, as in SHACL 1.2, any
+path. Save as `train-shapes.ttl`: a train calls only at stations of its line:
+
+<!-- test: file train-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+ex:TrainShape a sh:NodeShape ;
+  sh:targetClass ex:Train ;
+  sh:property [
+    sh:path ex:callsAt ;
+    sh:subsetOf ( ex:line ex:station ) ] .
+```
+
+and this as `trains.ttl`, with one train that calls at a station off its line:
+
+<!-- test: file trains.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+
+ex:L50 ex:station ex:Gent , ex:Brugge , ex:Oostende .
+ex:IC1 a ex:Train ; ex:line ex:L50 ; ex:callsAt ex:Gent , ex:Brugge .
+ex:IC2 a ex:Train ; ex:line ex:L50 ; ex:callsAt ex:Gent , ex:Kortrijk .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data trains.ttl --shapes train-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:focusNode <https://example.org/rail#IC2> ;
+sh:sourceConstraintComponent sh:SubsetOfConstraintComponent ;
+sh:value <https://example.org/rail#Kortrijk> ;
+does not conform in
+```
+
+Each value that is not on the other path is one result. `sh:subsetOf` on a node shape checks
+the focus node itself.
+
 ### Rules in SPARQL, with messages that name the problem
 
 When a rule is easier to write as a query, a `sh:sparql` constraint runs a `SELECT` for each

@@ -61,21 +61,26 @@ As in SHACL 1.2, `sh:datatype`, `sh:nodeKind` and `sh:class` also take a list (#
 conforms when it has one of the datatypes, is of one of the node kinds, or is an instance of
 one of the classes, and fails with a single result otherwise.
 
+As in SHACL 1.2, `sh:equals`, `sh:disjoint`, `sh:lessThan` and `sh:lessThanOrEquals` take any
+property path as the other side, not only a property, and `sh:subsetOf` (#853), on node and
+property shapes, requires each value node to be a value of its path from the focus node too
+(one result per value node that is not).
+
 On the tripletrail store, validation reads the data by term ids (#711): focus nodes, paths,
 `sh:class` (with its subclasses), `sh:hasValue`, `sh:in`, `sh:nodeKind`, `sh:minCount` and
-`sh:maxCount`, `sh:equals`, `sh:disjoint`, `sh:closed`, `sh:node`, `sh:property`, `sh:not`,
-`sh:and`, `sh:or`, `sh:xone` and qualified shapes compare ids, and `sh:datatype` does for
-IRIs, blank nodes, strings and the numbers and booleans stored in their id. A value is decoded
-only for the constraints that read its text or value (ranges, lengths, patterns, languages,
-other datatypes, lists, SPARQL) and for the results of a failing focus node. Ids are the same term
-when equal, so the report is the same as read by terms. The ERA's RINF shapes without their
-SPARQL constraints on the RINF data of Norway (1.7 million triples with the ERA vocabulary
-and code lists, 408 shapes, 3 million focus node checks) validate in 1.3 s instead of 3.0 s
-(the median of five runs, the same report); with their SPARQL constraints, which run as
-queries, in 10.4 s instead of 11.8 s.
-Data read with Oxigraph's store, or with rules' inferred triples, is read by terms as before.
-From Python, `Engine.validate(shapes_graph, *, data_graph=None, report_graph=None)` returns a
-report with `conforms`, `results` (dicts, ready for `pandas.DataFrame`) and `serialize()`.
+`sh:maxCount`, `sh:equals`, `sh:disjoint`, `sh:subsetOf`, `sh:closed`, `sh:node`,
+`sh:property`, `sh:not`, `sh:and`, `sh:or`, `sh:xone` and qualified shapes compare ids, and
+`sh:datatype` does for IRIs, blank nodes, strings and the numbers and booleans stored in their
+id. A value is decoded only for the constraints that read its text or value (ranges, lengths,
+patterns, languages, other datatypes, lists, SPARQL) and for the results of a failing focus
+node. Ids are the same term when equal, so the report is the same as read by terms. The ERA's
+RINF shapes without their SPARQL constraints on the RINF data of Norway (1.7 million triples
+with the ERA vocabulary and code lists, 408 shapes, 3 million focus node checks) validate in
+1.3 s instead of 3.0 s (the median of five runs, the same report); with their SPARQL
+constraints, which run as queries, in 10.4 s instead of 11.8 s. Data read with Oxigraph's
+store, or with rules' inferred triples, is read by terms as before. From Python,
+`Engine.validate(shapes_graph, *, data_graph=None, report_graph=None)` returns a report with
+`conforms`, `results` (dicts, ready for `pandas.DataFrame`) and `serialize()`.
 
 For a non-conformance rate per shape, `--stats` (`statistics=True` in Python,
 `Engine::validate_counted` in Rust) also counts the focus and value nodes each shape was

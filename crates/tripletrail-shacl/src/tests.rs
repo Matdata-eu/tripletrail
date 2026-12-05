@@ -179,6 +179,31 @@ fn property_pairs() {
 }
 
 #[test]
+fn property_pairs_with_a_path_and_subset_of() {
+    // SHACL 1.2 (#853): the other side is any path. a -> b -> c -> a by ex:next.
+    let s = "sh:path ex:q ; sh:equals ( ex:next ex:next ex:next ex:q )";
+    assert_eq!(conforms(s, DATA, &["a", "b", "c"]), [true, true, true]);
+    let s = "sh:path ex:q ; sh:equals ( ex:next ex:q )";
+    assert_eq!(conforms(s, DATA, &["a", "b"]), [false, false]);
+    let s = "sh:path ex:q ; sh:disjoint ( ex:next ex:p )";
+    // a: q 2, b's p 5; b: q 5, c's p "five"; c: q 1, a's p 1, 2.
+    assert_eq!(conforms(s, DATA, &["a", "b", "c"]), [true, true, false]);
+    let s = "sh:path ex:q ; sh:lessThan ( [ sh:inversePath ex:next ] ex:q )";
+    // The q of the node before: a 2 < c's 1, b 5 < a's 2, c 1 < b's 5.
+    assert_eq!(conforms(s, DATA, &["a", "b", "c"]), [false, false, true]);
+    let s = "sh:path ex:q ; sh:lessThanOrEquals ( ex:next ex:q )";
+    assert_eq!(conforms(s, DATA, &["a", "b"]), [true, false]);
+    // sh:subsetOf: each value is a value of the other path too.
+    let s = "sh:path ex:q ; sh:subsetOf ex:p";
+    assert_eq!(conforms(s, DATA, &["a", "b", "c"]), [true, true, false]);
+    let s = "sh:path ex:p ; sh:subsetOf ex:q";
+    assert_eq!(conforms(s, DATA, &["a", "b", "z"]), [false, true, true]);
+    // On a node shape, the focus node is the value.
+    let s = "sh:subsetOf [ sh:oneOrMorePath ex:next ]";
+    assert_eq!(conforms(s, DATA, &["a", "d"]), [true, false]);
+}
+
+#[test]
 fn logic() {
     let s = "sh:not [ sh:path ex:p ; sh:minCount 2 ]";
     assert_eq!(conforms(s, DATA, &["a", "b"]), [false, true]);
