@@ -750,3 +750,79 @@ fn the_shacl_service_answers_as_fuseki_does() {
     assert_eq!(post("", "application/x-unknown", SHAPES).unwrap_err(), 415);
     assert_eq!(status(ureq::get(&format!("{base}/kg/shacl")).call()), 405);
 }
+
+/// #1036: with a kept OWL 2 RL entailment, each removal entails the whole dataset again. The
+/// writes queue on the dataset's writer lock; a read sent while they run answers from the last
+/// commit before the first write is done, rather than waiting for a worker (the server has
+/// two) that a write holds.
+#[test]
+fn reads_answer_while_entailing_writes_queue() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    // A chain under a transitive property: its closure, about n²/2 triples, is entailed again
+    // by every removal.
+    let n = 400;
+    let mut data = String::from(
+        "PREFIX ex: <http://example.com/> PREFIX owl: <http://www.w3.org/2002/07/owl#>\n\
+         INSERT DATA { ex:next a owl:TransitiveProperty .\n",
+    );
+    for i in 0..n {
+        data.push_str(&format!(
+            "ex:n{i} ex:next ex:n{} . ex:n{i} ex:mark ex:m{i} .\n",
+            i + 1
+        ));
+    }
+    data.push('}');
+    let engine = Engine::new_tripletrail();
+    engine.update(&data).unwrap();
+    engine
+        .set_entailment(
+            Some(tripletrail::oxigraph::model::NamedNode::new("urn:inferred").unwrap()),
+            tripletrail::store::entail::Regime::OwlRl,
+        )
+        .unwrap();
+    let (base, _dir) = start(vec![("ds".into(), engine)]);
+    let writes = 4;
+    let done = Arc::new(AtomicUsize::new(0));
+    let started = Instant::now();
+    let writers: Vec<_> = (0..writes)
+        .map(|i| {
+            let (base, done) = (base.clone(), Arc::clone(&done));
+            std::thread::spawn(move || {
+                let r = ureq::post(&format!("{base}/ds/update"))
+                    .set("Content-Type", "application/sparql-update")
+                    .send_string(&format!(
+                        "DELETE DATA {{ <http://example.com/n{i}> <http://example.com/mark> \
+                         <http://example.com/m{i}> }}"
+                    ));
+                assert!((200..300).contains(&status(r)));
+                done.fetch_add(1, Ordering::SeqCst);
+            })
+        })
+        .collect();
+    // The writes are in: each takes a worker before #1036.
+    std::thread::sleep(Duration::from_millis(300));
+    let query = "SELECT (COUNT(*) AS ?n) WHERE { <http://example.com/n0> ?p ?o }";
+    let read = Instant::now();
+    let r = ureq::get(&format!("{base}/ds/query"))
+        .query("query", query)
+        .set("Accept", "application/sparql-results+json")
+        .call()
+        .unwrap();
+    let read = read.elapsed();
+    let finished = done.load(Ordering::SeqCst);
+    let answer = json_of(r);
+    assert!(
+        answer["results"]["bindings"][0]["n"]["value"].is_string(),
+        "{answer}"
+    );
+    for w in writers {
+        w.join().unwrap();
+    }
+    let all = started.elapsed();
+    assert_eq!(
+        finished, 0,
+        "the read ({read:?}) waited for {finished} of the {writes} writes ({all:?} in all)"
+    );
+}

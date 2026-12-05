@@ -1138,6 +1138,21 @@ impl Server {
                 spawn_deep(move || {
                     while !state.stopping.load(Ordering::Relaxed) {
                         match http.recv_timeout(Duration::from_millis(250)) {
+                            Ok(Some(request)) if writes_off_workers(&request) => {
+                                // Off the workers (#1036): a write waits for the dataset's
+                                // writer lock behind the writes before it, which a kept
+                                // entailment makes long, and would hold a worker meanwhile;
+                                // with every worker so held, reads queued behind writes
+                                // instead of answering from the last commit.
+                                let state = Arc::clone(&state);
+                                let running = Running::new(&state);
+                                run_deep(move || {
+                                    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+                                        handle(&state, request)
+                                    }));
+                                    drop(running);
+                                });
+                            }
                             Ok(Some(request)) => {
                                 // `handle` answers a panic itself; this keeps the worker
                                 // alive should sending the answer panic too.
@@ -1625,6 +1640,38 @@ pub(crate) struct UpdateGate {
 
 /// Counts a request as running until dropped.
 struct InFlight<'a>(&'a AtomicUsize);
+
+/// A request handed to a thread of its own, counted in flight from the hand-over on, so that a
+/// shutdown in between waits for it.
+struct Running(Arc<State>);
+
+impl Running {
+    fn new(state: &Arc<State>) -> Self {
+        state.in_flight.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(state))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Whether `request` may write (#1036): any method but GET, HEAD and OPTIONS, except a POST
+/// to a SPARQL query endpoint (`…/query`, `…/sparql`), which reads. A read taken for a write
+/// only runs on a thread of its own.
+fn writes_off_workers(request: &Request) -> bool {
+    use tiny_http::Method;
+    match request.method() {
+        Method::Get | Method::Head | Method::Options => false,
+        Method::Post => {
+            let path = request.url().split(['?', '#']).next().unwrap_or_default();
+            !(path.ends_with("/query") || path.ends_with("/sparql"))
+        }
+        _ => true,
+    }
+}
 
 impl<'a> InFlight<'a> {
     fn new(counter: &'a AtomicUsize) -> Self {
