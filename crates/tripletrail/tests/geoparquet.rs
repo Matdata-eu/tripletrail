@@ -120,7 +120,7 @@ fn geo_metadata() {
     let file = export(&source(), &ExportOptions::default());
     let reader = parquet_metadata(&file);
     let geo: serde_json::Value = serde_json::from_str(&reader).unwrap();
-    assert_eq!(geo["version"], "1.1.0");
+    assert_eq!(geo["version"], "2.0.0");
     assert_eq!(geo["primary_column"], "geometry");
     let column = &geo["columns"]["geometry"];
     assert_eq!(column["encoding"], "WKB");
@@ -244,4 +244,240 @@ fn mixed_crs_column_is_refused() {
         )
         .unwrap_err();
     assert!(e.to_string().contains("one CRS"), "{e}");
+    assert!(e.to_string().contains("--split-crs"), "{e}");
+}
+
+/// Lambert 72 and CRS84 under one variable (#530).
+fn mixed() -> Engine {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+            <http://example.org/x> <http://example.org/id> "x" ; geo:asWKT "POINT(4.35 50.85)"^^geo:wktLiteral .
+            <http://example.org/y> <http://example.org/id> "y" ; geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000 170000)"^^geo:wktLiteral ."#
+                .as_bytes(),
+        )
+        .unwrap();
+    engine
+}
+
+const MIXED: &str = "SELECT ?id ?w WHERE { ?s <http://example.org/id> ?id ; <http://www.opengis.net/ont/geosparql#asWKT> ?w } ORDER BY ?id";
+
+/// The Parquet logical type of each column, as the schema prints it.
+fn logical_types(file: &[u8]) -> Vec<String> {
+    use tripletrail::geoparquet::parquet::file::reader::{FileReader, SerializedFileReader};
+    let reader = SerializedFileReader::new(Bytes::from(file.to_vec())).unwrap();
+    let schema = reader.metadata().file_metadata().schema_descr_ptr();
+    schema
+        .columns()
+        .iter()
+        .map(|c| format!("{} {:?}", c.path().string(), c.logical_type_ref()))
+        .collect()
+}
+
+#[test]
+fn split_crs_writes_a_geometry_column_per_crs() {
+    let engine = mixed();
+    let mut file = Vec::new();
+    let stats = engine
+        .export_geoparquet(
+            MIXED,
+            &mut file,
+            &ExportOptions {
+                split_crs: true,
+                ..ExportOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(stats.geometry_columns, ["w_crs84", "w_epsg31370"]);
+    // The Parquet GEOMETRY type: CRS84 as Parquet's default (no crs), Lambert 72 by its code.
+    let types = logical_types(&file);
+    assert!(
+        types.contains(&"w_crs84 Some(Geometry(GeometryType { crs: None }))".to_owned()),
+        "{types:?}"
+    );
+    assert!(
+        types.contains(
+            &"w_epsg31370 Some(Geometry(GeometryType { crs: Some(\"EPSG:31370\") }))".to_owned()
+        ),
+        "{types:?}"
+    );
+    let geo: serde_json::Value = serde_json::from_str(&parquet_metadata(&file)).unwrap();
+    assert_eq!(geo["version"], "2.0.0");
+    assert_eq!(geo["primary_column"], "w_crs84");
+    assert!(geo["columns"]["w_crs84"].get("crs").is_none());
+    assert_eq!(
+        geo["columns"]["w_epsg31370"]["crs"]["id"],
+        serde_json::json!({"authority": "EPSG", "code": 31370})
+    );
+    // Read back: each row's geometry in its CRS, in the column of that CRS.
+    let target = Engine::new_tripletrail();
+    target
+        .load_geoparquet(Bytes::from(file), &mapping())
+        .unwrap();
+    let got = rows(
+        &target,
+        "SELECT ?id ?w WHERE { ?s <http://example.org/id> ?id ; <http://www.opengis.net/ont/geosparql#hasGeometry>/<http://www.opengis.net/ont/geosparql#asWKT> ?w } ORDER BY ?id",
+    );
+    assert_eq!(
+        got,
+        [
+            [
+                "\"x\"",
+                "\"POINT(4.35 50.85)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>"
+            ],
+            [
+                "\"y\"",
+                "\"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000 170000)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>"
+            ],
+        ]
+    );
+}
+
+#[test]
+fn crs_option_transforms_every_geometry() {
+    let mut file = Vec::new();
+    let stats = mixed()
+        .export_geoparquet(
+            MIXED,
+            &mut file,
+            &ExportOptions {
+                crs: Some("http://www.opengis.net/def/crs/EPSG/0/31370".into()),
+                ..ExportOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(stats.geometry_columns, ["w"]);
+    let geo: serde_json::Value = serde_json::from_str(&parquet_metadata(&file)).unwrap();
+    assert_eq!(geo["columns"]["w"]["crs"]["id"]["code"], 31370);
+    let target = Engine::new_tripletrail();
+    target
+        .load_geoparquet(Bytes::from(file), &ImportMapping::default())
+        .unwrap();
+    let got = rows(
+        &target,
+        "SELECT ?w WHERE { ?g <http://www.opengis.net/ont/geosparql#asWKT> ?w } ORDER BY ?w",
+    );
+    assert_eq!(got.len(), 2);
+    assert!(
+        got.iter()
+            .all(|r| r[0].starts_with("\"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(")),
+        "{got:?}"
+    );
+}
+
+/// `crs: null` is an unknown CRS, not CRS84 (#530), and the epoch is kept on each geometry.
+#[test]
+fn null_crs_is_unknown_and_epoch_round_trips() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+            <http://example.org/x> geo:asWKT "<http://www.opengis.net/def/crs/OGC/0/unknown> POINT(10 20)"^^geo:wktLiteral ."#
+                .as_bytes(),
+        )
+        .unwrap();
+    let mut file = Vec::new();
+    engine
+        .export_geoparquet(
+            "SELECT ?w WHERE { ?s <http://www.opengis.net/ont/geosparql#asWKT> ?w }",
+            &mut file,
+            &ExportOptions {
+                epoch: Some(2021.47),
+                ..ExportOptions::default()
+            },
+        )
+        .unwrap();
+    let geo: serde_json::Value = serde_json::from_str(&parquet_metadata(&file)).unwrap();
+    assert_eq!(geo["columns"]["w"]["crs"], serde_json::Value::Null);
+    assert_eq!(geo["columns"]["w"]["epoch"], 2021.47);
+    // srid:0 on the Parquet type.
+    assert!(
+        logical_types(&file)
+            .contains(&"w Some(Geometry(GeometryType { crs: Some(\"srid:0\") }))".to_owned()),
+        "{:?}",
+        logical_types(&file)
+    );
+    let target = Engine::new_tripletrail();
+    let stats = target
+        .load_geoparquet(
+            Bytes::from(file),
+            &ImportMapping {
+                predicate_prefix: "http://example.org/".into(),
+                ..ImportMapping::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(stats.unknown_crs_columns, ["w"]);
+    let got = rows(
+        &target,
+        "SELECT ?w ?epoch WHERE { ?g <http://www.opengis.net/ont/geosparql#asWKT> ?w ; <http://example.org/epoch> ?epoch }",
+    );
+    assert_eq!(
+        got,
+        [[
+            "\"<http://www.opengis.net/def/crs/OGC/0/unknown> POINT(10 20)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>",
+            "\"2021.47\"^^<http://www.w3.org/2001/XMLSchema#double>"
+        ]]
+    );
+}
+
+/// A file with the Parquet GEOMETRY type and no `geo` metadata, as some writers give it: its
+/// columns are read as geometries, in the CRS of their type (#530).
+#[test]
+fn native_geometry_columns_without_geo_metadata() {
+    use std::sync::Arc;
+    use tripletrail::geoparquet::parquet::arrow::ArrowWriter;
+    use tripletrail::geoparquet::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    // Our own file, rewritten without its key-value metadata.
+    let mut file = Vec::new();
+    mixed()
+        .export_geoparquet(
+            MIXED,
+            &mut file,
+            &ExportOptions {
+                split_crs: true,
+                bbox_column: false,
+                ..ExportOptions::default()
+            },
+        )
+        .unwrap();
+    let reader = ParquetRecordBatchReaderBuilder::try_new(Bytes::from(file))
+        .unwrap()
+        .build()
+        .unwrap();
+    let batches: Vec<_> = reader.map(Result::unwrap).collect();
+    let schema = Arc::new(
+        batches[0]
+            .schema()
+            .as_ref()
+            .clone()
+            .with_metadata(std::collections::HashMap::<String, String>::new()),
+    );
+    let mut bare = Vec::new();
+    let mut w = ArrowWriter::try_new(&mut bare, schema.clone(), None).unwrap();
+    for b in &batches {
+        w.write(&b.clone().with_schema(schema.clone()).unwrap())
+            .unwrap();
+    }
+    w.close().unwrap();
+    let target = Engine::new_tripletrail();
+    target
+        .load_geoparquet(Bytes::from(bare.clone()), &ImportMapping::default())
+        .unwrap();
+    let got = rows(
+        &target,
+        "SELECT ?w WHERE { ?g <http://www.opengis.net/ont/geosparql#asWKT> ?w } ORDER BY ?w",
+    );
+    assert_eq!(
+        got,
+        [
+            [
+                "\"<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000 170000)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>"
+            ],
+            ["\"POINT(4.35 50.85)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral>"],
+        ]
+    );
 }

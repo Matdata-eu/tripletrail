@@ -1,0 +1,1 @@
+- GeoParquet import reads a geometry column with `crs: null` as an unknown CRS, as the specification says, not as CRS84: its geometries are tagged `<http://www.opengis.net/def/crs/OGC/0/unknown>` and `load` warns (#530). `query --data` and the other commands that load a `.parquet` file without `load`'s options no longer fail on its non-geometry columns.
