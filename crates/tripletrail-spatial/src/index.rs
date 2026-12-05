@@ -10,7 +10,9 @@ use tripletrail_store::{Dataset, DatasetError, TermId};
 
 mod mapped;
 mod saved;
-pub use saved::{KEY_FILE as SAVED_KEY_FILE, SavedIndex, file_of as saved_file_of};
+pub use saved::{
+    KEY_FILE as SAVED_KEY_FILE, SavedIndex, file_of as saved_file_of, saved_transform_stamp,
+};
 mod tree;
 use tree::Tree;
 

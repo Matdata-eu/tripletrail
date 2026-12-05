@@ -5088,7 +5088,11 @@ node already stored, give it an IRI, or load its triples in one file.
   TripleTrail storage. The index of key ends (`dict.idx`) is not in the dictionary's count. Keys
   written since the last checkpoint are counted with the dictionary but are still in
   `wal.log`, not `dict.bin`: the output says so when the log is not empty (`keysInLog` in
-  JSON).
+  JSON). Its last lines give the transformations (#523): this build's, and those the saved lon/lat
+  boxes of the geometries and the saved spatial index were built with, each `current` or
+  derived again at the next open (`transforms` in JSON: `build`, `geometries`, one stamp per
+  geometries file, `spatialIndex`, `current`; stamps as 16 hex digits, the version in the low 32
+  bits and the BD72 grid's hash in the high ones).
 - `tripletrail convert files…` reads RDF files as a stream and writes them as N-Quads, in `--to`,
   or in the format of `--output`. `--syntax` names the input format when the extensions
   don't, and `--base` the base IRI. `--validate` only checks each file and prints its first

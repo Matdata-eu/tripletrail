@@ -1,6 +1,8 @@
 //! `serve --bd72-grid` and `TRIPLETRAIL_BD72_GRID` (#527): Belgian Lambert 72 converts through
 //! the BD72 → ETRS89 grid the user gives, and without one through the 7-parameter shift, with a
 //! warning. The real grid (CC-BY 4.0) is not in this repository; a grid of one shift stands in.
+//! A store whose derived spatial data was built with other transformations builds it again
+//! (#523).
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -145,5 +147,98 @@ fn serve_refuses_a_file_that_is_not_the_grid() {
     assert!(
         stderr.contains("Error: --bd72-grid: x.ttl: not an NTv2 (.gsb) or GeoTIFF (.tif) grid"),
         "{stderr}"
+    );
+}
+
+/// A store loaded without the grid and opened with it (#523): `disk-usage` says the lon/lat
+/// boxes were built with other transformations, the open says it derives them again, and a
+/// spatial query answers as on a fresh load with the grid. Opened without the grid again, the
+/// spatial index saved with it is built again.
+#[test]
+fn derived_spatial_data_follows_the_transformations() {
+    let dir = tripletrail_testdir::tempdir("bd72-grid-stamp");
+    std::fs::write(dir.join("bd72.gsb"), constant_grid()).unwrap();
+    std::fs::write(
+        dir.join("data.ttl"),
+        r#"@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+@prefix ex: <http://example.com/> .
+ex:point geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(150000 170000)"^^geo:wktLiteral .
+ex:square geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POLYGON((149000 169000, 151000 169000, 151000 171000, 149000 171000, 149000 169000))"^^geo:wktLiteral .
+"#,
+    )
+    .unwrap();
+    let run = |grid: bool, args: &[&str]| -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tripletrail"));
+        command
+            .current_dir(&dir)
+            .env_remove("TRIPLETRAIL_BD72_GRID");
+        if grid {
+            command.env("TRIPLETRAIL_BD72_GRID", "bd72.gsb");
+        }
+        let out = command.args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    };
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    run(false, &["load", "--location", "db", "data.ttl"]);
+
+    // A small window around where the grid puts the point (0.002° east and 0.001° north of
+    // the 7-parameter shift's 4.3688, 50.8404): the square always, the point with the grid.
+    let window = r#"PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+SELECT ?f WHERE { ?f geo:asWKT ?w
+  FILTER(geof:sfIntersects(?w, "POLYGON((4.3694 50.8419, 4.3696 50.8419, 4.3696 50.8421, 4.3694 50.8421, 4.3694 50.8419))"^^geo:wktLiteral)) }
+ORDER BY ?f"#;
+    let on_store = [
+        "query",
+        "--location",
+        "db",
+        "--format",
+        "csv",
+        "--query",
+        window,
+    ];
+    let fresh = run(
+        true,
+        &[
+            "query", "--data", "data.ttl", "--format", "csv", "--query", window,
+        ],
+    );
+    assert_eq!(
+        text(&fresh.stdout).lines().collect::<Vec<_>>(),
+        ["f", "http://example.com/point", "http://example.com/square"]
+    );
+
+    let usage = text(&run(true, &["disk-usage", "--location", "db"]).stdout);
+    assert!(
+        usage.contains("transformations: this build has version 1, BD72 grid ")
+            && usage.contains(
+                "lon/lat boxes built with version 1, no BD72 grid: derived again at the next open"
+            ),
+        "{usage}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&run(true, &["disk-usage", "--location", "db", "--json"]).stdout)
+            .unwrap();
+    assert_eq!(json["transforms"]["current"], false, "{json}");
+    assert_eq!(json["transforms"]["geometries"][0], "0000000000000001");
+
+    let with = run(true, &on_store);
+    assert_eq!(text(&with.stdout), text(&fresh.stdout));
+    let stderr = text(&with.stderr);
+    assert!(
+        stderr.contains("were derived with the transformations of version 1, no BD72 grid, this build has version 1, BD72 grid "),
+        "{stderr}"
+    );
+
+    // Without the grid: the point is outside the window, whatever was saved with the grid.
+    let without = run(false, &on_store);
+    assert_eq!(
+        text(&without.stdout).lines().collect::<Vec<_>>(),
+        ["f", "http://example.com/square"]
     );
 }
