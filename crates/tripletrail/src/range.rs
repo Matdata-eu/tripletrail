@@ -562,10 +562,13 @@ fn constant(e: &Expression) -> Option<(Space, f64, f64)> {
 
 /// The value of arithmetic on numeric literals in `f64`, with a bound on its distance from the
 /// exact value: each literal and each operation rounds by at most `f64::EPSILON` relative (twice
-/// the half unit in the last place it can be off by), and errors grow through the operations
-/// as interval arithmetic says.
+/// the half unit in the last place it can be off by), a product or quotient also by the 1e-18
+/// at which the evaluator cuts a decimal, and errors grow through the operations as interval
+/// arithmetic says.
 fn folded(e: &Expression) -> Option<(f64, f64)> {
     let round = |v: f64| v.abs() * f64::EPSILON;
+    // An xsd:decimal product or quotient is cut at 18 fractional digits by the evaluator.
+    let cut = 1e-18;
     let (v, error) = match e {
         Expression::Literal(l) => {
             let v = value(Space::Number, l)?;
@@ -583,7 +586,7 @@ fn folded(e: &Expression) -> Option<(f64, f64)> {
         Expression::Multiply(a, b) => {
             let ((x, ex), (y, ey)) = (folded(a)?, folded(b)?);
             let v = x * y;
-            (v, x.abs() * ey + y.abs() * ex + ex * ey + round(v))
+            (v, x.abs() * ey + y.abs() * ex + ex * ey + round(v) + cut)
         }
         Expression::Divide(a, b) => {
             let ((x, ex), (y, ey)) = (folded(a)?, folded(b)?);
@@ -595,7 +598,7 @@ fn folded(e: &Expression) -> Option<(f64, f64)> {
             let v = x / y;
             (
                 v,
-                (x.abs() * ey + y.abs() * ex) / (y.abs() * (y.abs() - ey)) + round(v),
+                (x.abs() * ey + y.abs() * ex) / (y.abs() * (y.abs() - ey)) + round(v) + cut,
             )
         }
         Expression::UnaryPlus(a) => folded(a)?,
