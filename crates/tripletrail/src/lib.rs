@@ -3081,7 +3081,15 @@ impl Engine {
         let columns: Option<&idtree::Columns> = (graph == GraphSelector::Default
             && dataset.is_none_or(|d| d.default_graph_graphs().is_none()))
         .then_some(&column);
-        let (query, counted) = count::rewrite(query, &view, graph, &cancelled, columns, None);
+        let (query, counted) = count::rewrite(
+            query,
+            &view,
+            graph,
+            &cancelled,
+            columns,
+            None,
+            self.time_offset(),
+        );
         // The id executor (#11), as for a caller who sees everything: the whole query from
         // tables of ids read through the view, when they cover it (#889).
         if executor_ids() && !Hints::current().id_rewrites_off {
@@ -3092,6 +3100,7 @@ impl Engine {
                 graph,
                 columns,
                 named: None,
+                time_offset: self.time_offset(),
             };
             if let Some(answer) = direct::answer(&query, &eval) {
                 self.view_shortcuts
@@ -3099,7 +3108,7 @@ impl Engine {
                 return Viewed::Answer(direct::results(Arc::new(answer)));
             }
         }
-        let (query, read) = rows::rewrite(query, &view, graph, &cancelled);
+        let (query, read) = rows::rewrite(query, &view, graph, &cancelled, self.time_offset());
         self.view_shortcuts
             .fetch_add((counted + read) as u64, Ordering::Relaxed);
         Viewed::Query(query)
@@ -3346,6 +3355,7 @@ impl Engine {
                     &|| self.is_cancelled(),
                     columns,
                     (graph == GraphSelector::All).then_some(at),
+                    self.time_offset(),
                 )
                 .0;
                 // The id executor (#11): the whole query from tables of ids, if they cover it.
@@ -3359,6 +3369,7 @@ impl Engine {
                         columns,
                         // GRAPH over the union reads the graphs as they are (#437).
                         named: (graph == GraphSelector::All).then_some(at),
+                        time_offset: self.time_offset(),
                     };
                     if let Some(answer) = direct::answer(&query, &eval) {
                         self.check_cancelled()?;
@@ -3369,7 +3380,14 @@ impl Engine {
                         return Ok(triples);
                     }
                 }
-                query = rows::rewrite(query, &snapshot, graph, &|| self.is_cancelled()).0;
+                query = rows::rewrite(
+                    query,
+                    &snapshot,
+                    graph,
+                    &|| self.is_cancelled(),
+                    self.time_offset(),
+                )
+                .0;
                 if graph == GraphSelector::Default {
                     measures::warm(&query, &snapshot, &|| self.is_cancelled());
                 }
@@ -3576,6 +3594,7 @@ impl Engine {
                     &|| self.is_cancelled(),
                     columns,
                     (graph == GraphSelector::All).then_some(at),
+                    self.time_offset(),
                 )
                 .0;
                 // Which executor answers it (#11), as run_query_scoped decides.
@@ -3588,6 +3607,7 @@ impl Engine {
                         columns,
                         // GRAPH over the union reads the graphs as they are (#437).
                         named: (graph == GraphSelector::All).then_some(at),
+                        time_offset: self.time_offset(),
                     };
                     executor = Some(
                         if direct::answer(&query, &eval).is_some()
@@ -3599,7 +3619,14 @@ impl Engine {
                         },
                     );
                 }
-                query = rows::rewrite(query, &snapshot, graph, &|| self.is_cancelled()).0;
+                query = rows::rewrite(
+                    query,
+                    &snapshot,
+                    graph,
+                    &|| self.is_cancelled(),
+                    self.time_offset(),
+                )
+                .0;
             }
         }
         let dataset = match &narrowed {
@@ -5257,6 +5284,7 @@ impl Engine {
                     graph,
                     columns: None,
                     named: None,
+                    time_offset: self.time_offset(),
                 };
                 // Not evaluated on ids after all: every row, for the query's FILTER.
                 match eval.filtered(&expr, table) {

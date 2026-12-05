@@ -306,6 +306,9 @@ pub(crate) struct Eval<'a> {
     /// graphs, which would hide a graph's own copy. `None`: `GRAPH` over the union is left to
     /// the evaluator.
     pub(crate) named: Option<&'a Snapshot>,
+    /// The offset, in minutes, at which `tt:hasPeriod` reads values without a timezone
+    /// ([`crate::Engine::set_time_offset`]).
+    pub(crate) time_offset: i64,
 }
 
 /// The value-ordered numeric objects of a predicate, built on first use.
@@ -482,6 +485,15 @@ impl Eval<'_> {
                     && !matches!(&**inner, GraphPattern::Bgp { patterns } if patterns.is_empty()) =>
             {
                 self.named(name, inner)?
+            }
+            // The `GROUP` of `tt:hasPeriod` (#1029), while the id executor answers whole
+            // queries (#11).
+            GraphPattern::Group {
+                inner,
+                variables,
+                aggregates,
+            } if crate::executor_ids() => {
+                crate::owltime::group_on_ids(self, inner, variables, aggregates)?
             }
             // `BIND`, while the id executor answers whole queries (#11).
             GraphPattern::Extend {
@@ -929,6 +941,7 @@ impl Eval<'_> {
             graph: GraphSelector::Graph(g),
             columns: None,
             named: None,
+            time_offset: self.time_offset,
         };
         let v = match name {
             NamedNodePattern::NamedNode(n) => {

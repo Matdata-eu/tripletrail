@@ -261,3 +261,60 @@ fn the_last_step_of_a_path_and_with_other_patterns() {
     assert!(!all.iter().any(|r| r.starts_with("backwards ")), "{all:?}");
     assert!(!all.iter().any(|r| r.starts_with("track ")), "{all:?}");
 }
+
+#[test]
+fn dates_with_a_time_zone_or_at_the_dataset_offset() {
+    // The id executor reads a stored date from its id (#1029); the periods must be the
+    // evaluator's, with and without a time zone, at the default offset and another one.
+    let e = engine();
+    e.load(
+        RdfFormat::Turtle,
+        r#"@prefix ex: <http://example.com/> .
+        @prefix time: <http://www.w3.org/2006/time#> .
+        @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+        ex:zoned time:inXSDDate "2022-12-11+02:00"^^xsd:date .
+        ex:utc time:inXSDDate "2022-12-11Z"^^xsd:date .
+        ex:span time:hasBeginning [ time:inXSDDate "2022-12-11-05:00"^^xsd:date ] ;
+            time:hasEnd [ time:inXSDDate "2022-12-31"^^xsd:date ] .
+        ex:mixed time:inXSDDate "2022-12-11"^^xsd:date ;
+            time:inXSDDateTimeStamp "2022-12-11T08:00:00Z"^^xsd:dateTimeStamp ."#
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        period(&e, "zoned"),
+        ["2022-12-10T22:00:00Z/2022-12-11T22:00:00Z"]
+    );
+    assert_eq!(
+        period(&e, "utc"),
+        ["2022-12-11T00:00:00Z/2022-12-12T00:00:00Z"]
+    );
+    assert_eq!(
+        period(&e, "span"),
+        ["2022-12-11T05:00:00Z/2023-01-01T00:00:00Z"]
+    );
+    assert_eq!(
+        period(&e, "mixed"),
+        ["2022-12-11T08:00:00Z/2022-12-11T08:00:00.001Z"]
+    );
+    // At UTC+1, a date without a zone starts an hour earlier; one with a zone does not move.
+    e.set_time_offset(60);
+    assert_eq!(
+        period(&e, "date"),
+        ["2022-12-10T23:00:00Z/2022-12-11T23:00:00Z"]
+    );
+    assert_eq!(
+        period(&e, "span"),
+        ["2022-12-11T05:00:00Z/2022-12-31T23:00:00Z"]
+    );
+    assert_eq!(
+        period(&e, "zoned"),
+        ["2022-12-10T22:00:00Z/2022-12-11T22:00:00Z"]
+    );
+    // Everything at once, both executors.
+    let all = rows(
+        &e,
+        "SELECT ?x ?p WHERE { ?x tt:hasPeriod ?p FILTER(isIRI(?x)) }",
+    );
+    assert!(all.len() > 20, "{all:?}");
+}

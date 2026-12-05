@@ -41,6 +41,7 @@ pub(crate) fn rewrite(
     snapshot: &Snapshot,
     graph: tripletrail_store::GraphSelector,
     cancelled: &(dyn Fn() -> bool + Sync),
+    time_offset: i64,
 ) -> (Query, usize) {
     // `#pragma tt.id-rewrites off` (#238).
     if crate::Hints::current().id_rewrites_off {
@@ -53,6 +54,7 @@ pub(crate) fn rewrite(
             graph,
             columns: None,
             named: None,
+            time_offset,
         },
         done: 0,
         seeded: Vec::new(),

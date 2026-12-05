@@ -76,6 +76,7 @@ pub(crate) fn table(
             graph: GraphSelector::Graph(snapshot.term_id(name.as_ref().into())?),
             columns: None,
             named: None,
+            time_offset: eval.time_offset,
         };
         return picked(inner, by, keep, distinct, &within, &|p| {
             columns(p, Some(name))
