@@ -146,6 +146,24 @@ pub(crate) fn crs_tag(record: &[u8]) -> Option<u8> {
     }
 }
 
+/// Whether `record` is in a CRS whose transform goes through the BD72 grid when one is in
+/// use (#1033, [`tripletrail_geo::uses_bd72_grid`]): EPSG:31370, by its table tag or by an IRI
+/// in full. Reads the CRS only.
+pub(crate) fn uses_bd72_grid(record: &[u8]) -> bool {
+    match crs_tag(record) {
+        Some(OTHER) => plain(record).is_some_and(|plain| {
+            let mut r = Reader(plain.get(1..).unwrap_or_default());
+            r.len()
+                .and_then(|n| r.take(n))
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .is_some_and(|iri| tripletrail_geo::uses_bd72_grid(&Crs::from_iri(iri)))
+        }),
+        // An EPSG code outside the table is never 31370, the table's first entry.
+        Some(tag) => table_code(tag) == Some(31370),
+        None => false,
+    }
+}
+
 /// Whether `record` names its CRS by an IRI in full that [`encode`] now writes as a short tag
 /// (#456): a record written before the CRS table, which a checkpoint writes again shorter.
 pub(crate) fn long_tag(record: &[u8]) -> bool {
@@ -667,6 +685,21 @@ impl SavedPart {
     /// The part with its saved frame boxes (#522).
     pub(crate) fn with_frames(self, frames: SavedFrames) -> Self {
         Self { frames, ..self }
+    }
+
+    /// Whether a record of `ordinals` goes through the BD72 grid (#1033,
+    /// [`uses_bd72_grid`]): reads each one's CRS, from this part or, for a record a compact
+    /// dictionary key holds, from `compact`. One found in neither counts as one that does.
+    pub(crate) fn holds_bd72<'a>(
+        &'a self,
+        ordinals: &[u32],
+        compact: &dyn Fn(u32) -> Option<&'a [u8]>,
+    ) -> bool {
+        ordinals.iter().any(|&o| {
+            self.record(o)
+                .or_else(|| compact(o))
+                .is_none_or(uses_bd72_grid)
+        })
     }
 
     fn record(&self, ordinal: u32) -> Option<&[u8]> {

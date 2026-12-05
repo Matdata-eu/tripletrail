@@ -335,7 +335,8 @@ fn xy(v: &str) -> (f64, f64) {
 }
 
 /// National CRSs with their datum shifts (#740): Belgian Lambert 72 and 2008, through
-/// `st:ST_Transform` and `geof:transform`, as PROJ gives them (Brussels, Grand-Place).
+/// `st:ST_Transform` and `geof:transform`, as PROJ gives them with the BD72 grid (Brussels,
+/// Grand-Place).
 #[test]
 fn transform_national_crss() {
     let e = Engine::new().unwrap();
@@ -349,7 +350,8 @@ fn transform_national_crss() {
         l72.starts_with("<http://www.opengis.net/def/crs/EPSG/0/31370> "),
         "{l72}"
     );
-    near(&l72, 148_846.056, 170_701.569);
+    // Through the BD72 grid built in (#1033).
+    near(&l72, 148_846.027, 170_701.447);
     let l08 = value(
         &e,
         &format!("geof:transform({grand_place}, <http://www.opengis.net/def/crs/EPSG/0/3812>)"),

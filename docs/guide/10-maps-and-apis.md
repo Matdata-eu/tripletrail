@@ -1099,7 +1099,7 @@ curl -s http://localhost:7878/ds/sparql -H 'Accept: text/csv' --data-urlencode \
 <!-- test: output -->
 ```text
 w
-<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(149179.3617754487 170566.12911798153)
+<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(149179.33117414662 170566.00660707802)
 ```
 
 ### Count the classes of a coloured map

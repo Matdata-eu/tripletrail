@@ -431,6 +431,10 @@ pub(crate) fn covered(p: &GraphPattern) -> bool {
             expression: Some(e),
         } => crate::idtree::filter_covered(e) && covered(left) && covered(right),
         G::Filter { expr, inner } => crate::idtree::filter_covered(expr) && covered(inner),
+        // The grouping `tt:hasPeriod` is rewritten to, evaluated on ids (#1029).
+        G::Group {
+            inner, aggregates, ..
+        } if crate::owltime::parts_of(aggregates).is_some() => covered(inner),
         other => crate::rows::covered(other),
     }
 }
