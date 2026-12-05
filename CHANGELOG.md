@@ -21,6 +21,13 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
   read every `era:includes` triple of the graph for each row, alone or in a `UNION`. It now
   joins by subjects and objects first, as it does in a named graph. On 40 graphs (6.6 million
   quads), that path filtered to two graphs takes 0.32 s; it ran for more than 2 minutes.
+
+- A numeric range FILTER whose bound is arithmetic on constants (`?l <= 1234 + 5`, as a client
+  builds it from a parameter) is answered from the value-ordered index, as a bound written as one
+  number is (#965). It was evaluated row by row over the whole predicate. On 1M assets, about
+  1,000 rows by length with their code and name went from 97 ms to 2.4-3.3 ms, as fast as the
+  subquery form, also after 5,000 small writes. See [the library](docs/library.md).
+
 - The map's facets under an `area` given as a geometry (WKT or an IRI) are counted in the
   collection's facet index, from the features' boxes and geometries, with no query (#879), and
   under any other filter (`q`, a facet's) the features without a geometry are read once for the

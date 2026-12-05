@@ -11,11 +11,12 @@ use crate::network::{FilterReads, Network};
 use crate::request::Request;
 use crate::service::PgrError;
 use crate::tables::Row;
-use oxigraph::model::{GraphName, GraphNameRef, NamedNode, Term};
+use oxigraph::model::{GraphName, GraphNameRef, Literal, NamedNode, Term};
 use oxigraph::sparql::SparqlEvaluator;
 use std::collections::{BTreeSet, HashMap};
 use tripletrail_shacl::{
-    DataGraph, Inference, Inferred, ShapeId, Shapes, StoreGraph, Union, Validator, compat,
+    DataGraph, Inference, Inferred, Path, ShapeId, Shapes, StoreGraph, Union, ValidationResult,
+    Validator, compat,
 };
 use tripletrail_store::Dataset;
 
@@ -36,6 +37,8 @@ fn shacl(e: tripletrail_shacl::ShaclError) -> PgrError {
 struct Check {
     shapes: Shapes,
     named: Vec<ShapeId>,
+    /// Whether the shapes are a vehicle's compiled rules ([`Checks::compiled`]).
+    rules: bool,
     /// The shapes graph (`$shapesGraph` in SHACL-SPARQL), for shapes read from the store.
     graph: Option<(NamedNode, StoreGraph)>,
 }
@@ -55,6 +58,26 @@ impl Check {
         } else {
             for &s in &self.named {
                 v.prefetch_for(s, foci);
+            }
+        }
+    }
+
+    /// Why `focus` fails the check, as the report validator gives it.
+    fn report<'a>(
+        &'a self,
+        v: &Validator<'a>,
+        focus: &Term,
+        emit: &mut dyn FnMut(ValidationResult<'a>),
+    ) {
+        if self.named.is_empty() {
+            for &s in self.shapes.targeted() {
+                if v.is_target(focus, s) {
+                    v.report_focus(focus, s, emit);
+                }
+            }
+        } else {
+            for &s in &self.named {
+                v.report_focus(focus, s, emit);
             }
         }
     }
@@ -138,7 +161,49 @@ pub(crate) fn rejects(
         .clone()
         .map_or(GraphName::DefaultGraph, Into::into);
     let data = StoreGraph::new(store, data_name.as_ref());
+    let Checks {
+        checks,
+        inferred,
+        reads,
+        any,
+        compiled: _,
+    } = checks(store, evaluator, request, &data)?;
+    let (row_focus, foci) = foci(network, request)?;
+    let ok = validate(&checks, &data, &inferred, evaluator, &foci)?;
+    for (r, focus) in network.graph.rows.iter().zip(row_focus) {
+        // A row without a focus node has nothing to check.
+        if focus.is_some_and(|f| !ok[f as usize]) {
+            disabled[r.id as usize] = true;
+        }
+    }
+    let reads = if any {
+        FilterReads::Any
+    } else {
+        FilterReads::Predicates(reads)
+    };
+    Ok((disabled, reads))
+}
+
+/// The checks a request asks for (`pgr:shapes`, `pgr:vehicle`), with what they read.
+struct Checks {
+    checks: Vec<Check>,
+    /// What the shapes graph's rules infer, kept in memory.
+    inferred: Inferred,
+    reads: BTreeSet<String>,
+    /// Whether the shapes may read any predicate.
+    any: bool,
+    /// The vehicle's compiled rules, for the report to name them.
+    compiled: Option<compat::Compiled>,
+}
+
+fn checks(
+    store: &Dataset,
+    evaluator: &Evaluator,
+    request: &Request,
+    data: &StoreGraph,
+) -> Result<Checks, PgrError> {
     let mut checks = Vec::new();
+    let mut compiled_rules = None;
     let mut reads = BTreeSet::new();
     let mut any = false;
     let mut add_reads = |shapes: &Shapes, reads: &mut BTreeSet<String>| match shapes.reads() {
@@ -159,7 +224,7 @@ pub(crate) fn rejects(
             return Err(PgrError::Request(format!("no SHACL shapes in graph {g}")));
         }
         if shapes.has_rules() {
-            inferred = infer(&shapes, g, &graph, &data, evaluator)?;
+            inferred = infer(&shapes, g, &graph, data, evaluator)?;
         }
         add_reads(&shapes, &mut reads);
         let mut predicates = Vec::new();
@@ -169,13 +234,15 @@ pub(crate) fn rejects(
         checks.push(Check {
             shapes,
             named,
+            rules: false,
             graph: Some((g.clone(), graph)),
         });
     }
     if let (Some(vehicle), Some(rules)) = (&request.vehicle, &request.rules) {
         let rules_graph = StoreGraph::new(store, rules.as_ref().into());
-        let vehicles = Union(vec![&data, &inferred, &rules_graph]);
-        let compiled = compat::compile(&rules_graph, &vehicles, vehicle, None).map_err(shacl)?;
+        let vehicles = Union(vec![data, &inferred, &rules_graph]);
+        let c = compat::compile(&rules_graph, &vehicles, vehicle, None).map_err(shacl)?;
+        let compiled = compiled_rules.insert(c);
         if compiled.checked + compiled.skipped == 0 {
             return Err(PgrError::Request(format!(
                 "no compatibility rules in graph {rules}"
@@ -184,7 +251,7 @@ pub(crate) fn rejects(
         let shapes = Shapes::compile_with(&compiled.graph, std::slice::from_ref(&compiled.shape))
             .map_err(shacl)?;
         add_reads(&shapes, &mut reads);
-        reads.extend(compiled.reads);
+        reads.extend(std::mem::take(&mut compiled.reads));
         let Some(shape) = shapes.shape(&compiled.shape) else {
             return Err(PgrError::Request(format!(
                 "the shape {} did not compile",
@@ -195,11 +262,26 @@ pub(crate) fn rejects(
         checks.push(Check {
             shapes,
             named,
+            rules: true,
             graph: None,
         });
     }
 
-    // The focus node of every row, validated once each.
+    Ok(Checks {
+        checks,
+        inferred,
+        reads,
+        any,
+        compiled: compiled_rules,
+    })
+}
+
+/// The focus node of every row of the network (`?id`, or the `pgr:focus` column), as an
+/// index into the distinct focus nodes, in the order they first come.
+fn foci<'n>(
+    network: &'n Network,
+    request: &Request,
+) -> Result<(Vec<Option<u32>>, Vec<&'n Term>), PgrError> {
     let column = match &request.focus {
         Some(name) => Some(
             network
@@ -227,19 +309,7 @@ pub(crate) fn rejects(
             })
         }));
     }
-    let ok = validate(&checks, &data, &inferred, evaluator, &foci)?;
-    for (r, focus) in network.graph.rows.iter().zip(row_focus) {
-        // A row without a focus node has nothing to check.
-        if focus.is_some_and(|f| !ok[f as usize]) {
-            disabled[r.id as usize] = true;
-        }
-    }
-    let reads = if any {
-        FilterReads::Any
-    } else {
-        FilterReads::Predicates(reads)
-    };
-    Ok((disabled, reads))
+    Ok((row_focus, foci))
 }
 
 /// Whether each focus node passes every check, on several threads for many nodes. The data
@@ -357,4 +427,196 @@ fn triple_rows<'a>(triples: impl Iterator<Item = oxigraph::model::TripleRef<'a>>
             ]
         })
         .collect()
+}
+
+/// The columns of `rail:compatibilityReport`.
+pub(crate) const REPORT_COLUMNS: &[&str] = &[
+    "edge",
+    "focus_node",
+    "rule",
+    "path",
+    "value",
+    "vehicle_value",
+    "message",
+];
+
+/// `rail:compatibilityReport`, edge mode (#952): for every edge of the network that the
+/// request's filter would leave out, one row per failing result ([`REPORT_COLUMNS`]): the
+/// edge, its focus node, the rule (the `compat:Rule`, or the shape of `pgr:shapes`), the
+/// path, the edge's value (one row each; unbound when it has none), the vehicle's value
+/// (one row each) and the message. An edge `pgr:constraint` rejects has a row with the
+/// constraint as message. In the order of the edges, at most `limit` rows: validation stops
+/// once that many are found.
+pub(crate) fn report_table(
+    store: &Dataset,
+    evaluator: &Evaluator,
+    network: &Network,
+    request: &Request,
+    limit: Option<usize>,
+) -> Result<Vec<Row>, PgrError> {
+    let limit = limit.unwrap_or(usize::MAX);
+    let data_name: GraphName = request
+        .data_graph
+        .clone()
+        .map_or(GraphName::DefaultGraph, Into::into);
+    let data = StoreGraph::new(store, data_name.as_ref());
+    let Checks {
+        checks,
+        inferred,
+        compiled,
+        ..
+    } = if request.shapes.is_some() || request.vehicle.is_some() {
+        checks(store, evaluator, request, &data)?
+    } else {
+        Checks {
+            checks: Vec::new(),
+            inferred: Inferred::new(),
+            reads: BTreeSet::new(),
+            any: false,
+            compiled: None,
+        }
+    };
+    let rejected = match &request.constraint {
+        Some(c) => Some(network.constraint_rejects(c)?),
+        None => None,
+    };
+    let constraint_row = |edge: u32, focus: Option<&Term>| -> Row {
+        let mut row = vec![None; REPORT_COLUMNS.len()];
+        row[0] = Some(network.graph.edges[edge as usize].clone());
+        row[1] = focus.cloned();
+        row[6] = request
+            .constraint
+            .as_ref()
+            .map(|c| Literal::from(format!("pgr:constraint {c} is false")).into());
+        row
+    };
+    let (row_focus, foci) = foci(network, request)?;
+    // The edges of each focus node, each once, in the order of the rows.
+    let mut edges_of: Vec<Vec<u32>> = vec![Vec::new(); foci.len()];
+    let mut unfocused = Vec::new();
+    for (r, focus) in network.graph.rows.iter().zip(&row_focus) {
+        let list = match focus {
+            Some(f) => &mut edges_of[*f as usize],
+            None => &mut unfocused,
+        };
+        if !list.contains(&r.id) {
+            list.push(r.id);
+        }
+    }
+    let mut out = Vec::new();
+    for (start, batch) in (0..).step_by(BATCH).zip(foci.chunks(BATCH)) {
+        // The failing results of each focus node of the batch, as rows without the edge.
+        let mut found: Vec<Vec<Row>> = vec![Vec::new(); batch.len()];
+        if !checks.is_empty() {
+            let ev = Ev(evaluator);
+            data.read(|g| {
+                let with_inferred = Union(vec![g, &inferred]);
+                let g: &dyn DataGraph = if inferred.is_empty() {
+                    g
+                } else {
+                    &with_inferred
+                };
+                let validators: Vec<Validator<'_>> =
+                    checks.iter().map(|c| c.validator(g, &ev)).collect();
+                for (c, v) in checks.iter().zip(&validators) {
+                    c.prefetch(v, batch);
+                    let rules = compiled.as_ref().filter(|_| c.rules);
+                    for (k, focus) in batch.iter().enumerate() {
+                        c.report(v, focus, &mut |r| {
+                            result_rows(&r, rules, g, &mut found[k]);
+                        });
+                    }
+                }
+                validators
+                    .iter()
+                    .find_map(Validator::take_error)
+                    .map_or(Ok(()), |e| Err(shacl(e)))
+            })?;
+        }
+        for (k, rows) in found.into_iter().enumerate() {
+            for &edge in &edges_of[start + k] {
+                if rejected.as_ref().is_some_and(|r| r[edge as usize]) {
+                    out.push(constraint_row(edge, Some(foci[start + k])));
+                }
+                for row in &rows {
+                    let mut row = row.clone();
+                    row[0] = Some(network.graph.edges[edge as usize].clone());
+                    out.push(row);
+                }
+            }
+            if out.len() >= limit {
+                out.truncate(limit);
+                return Ok(out);
+            }
+        }
+    }
+    if let Some(r) = &rejected {
+        out.extend(
+            unfocused
+                .iter()
+                .filter(|&&e| r[e as usize])
+                .map(|&e| constraint_row(e, None)),
+        );
+    }
+    out.truncate(limit);
+    Ok(out)
+}
+
+/// The rows of one failing result (without the edge): one per value of the edge and of the
+/// vehicle. The path and value are the result's, or else those of its first detail with a
+/// path (a compiled rule whose missing value passes is an `sh:or` of the node shape); a
+/// result without a value (`sh:hasValue`, `sh:minCount`) shows the edge's values.
+fn result_rows(
+    r: &ValidationResult<'_>,
+    rules: Option<&compat::Compiled>,
+    g: &dyn DataGraph,
+    out: &mut Vec<Row>,
+) {
+    fn with_path<'r, 'a>(r: &'r ValidationResult<'a>) -> Option<&'r ValidationResult<'a>> {
+        if r.result_path.is_some() {
+            return Some(r);
+        }
+        r.details.iter().find_map(with_path)
+    }
+    let source = rules.and_then(|c| c.source_of(r));
+    let rule = source.map_or_else(|| r.source_shape.clone(), |s| s.rule.clone());
+    let at = with_path(r).unwrap_or(r);
+    let path = at.result_path.as_deref();
+    let values: Vec<Option<Term>> = match (&at.value, path) {
+        (Some(v), _) if !(at.result_path.is_none() && *v == r.focus_node) => vec![Some(v.clone())],
+        (_, Some(p)) => {
+            let v: Vec<Option<Term>> = p.values(g, &r.focus_node).into_iter().map(Some).collect();
+            if v.is_empty() { vec![None] } else { v }
+        }
+        _ => vec![None],
+    };
+    let vehicle: Vec<Option<Term>> = match source {
+        Some(s) if !s.vehicle_values.is_empty() => {
+            s.vehicle_values.iter().cloned().map(Some).collect()
+        }
+        _ => vec![None],
+    };
+    let path = path.map(path_term);
+    let message = compat::Compiled::message_of(r).map(|m| Term::from(Literal::from(m)));
+    for value in &values {
+        for v in &vehicle {
+            out.push(vec![
+                None,
+                Some(r.focus_node.clone()),
+                Some(rule.clone()),
+                path.clone(),
+                value.clone(),
+                v.clone(),
+                message.clone(),
+            ]);
+        }
+    }
+}
+
+/// A path as a report shows it: a predicate as its IRI, any other path in SPARQL syntax.
+fn path_term(p: &Path) -> Term {
+    match p.as_predicate() {
+        Some(n) => n.clone().into(),
+        None => Literal::from(p.to_sparql()).into(),
+    }
 }

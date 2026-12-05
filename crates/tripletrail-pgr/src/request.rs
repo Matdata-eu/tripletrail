@@ -110,6 +110,8 @@ pub enum PgrFunction {
     ParetoRoutes,
     /// `rail:shaclRules`: the triples the SHACL-AF rules of a shapes graph infer.
     ShaclRules,
+    /// `rail:compatibilityReport`: which edge fails which rule of the filter, and why (#952).
+    CompatibilityReport,
 }
 
 impl PgrFunction {
@@ -178,6 +180,7 @@ impl PgrFunction {
                     | Self::CompatibilityShapes
                     | Self::NetworkInfo
                     | Self::ShaclRules
+                    | Self::CompatibilityReport
             )
     }
 
@@ -411,9 +414,16 @@ impl PgrFunction {
             "networkInfo" => Self::NetworkInfo,
             "paretoRoutes" => Self::ParetoRoutes,
             "shaclRules" => Self::ShaclRules,
+            "compatibilityReport" => Self::CompatibilityReport,
             _ => return None,
         })
     }
+}
+
+/// Whether a SERVICE pattern of the pgr service takes the query's `LIMIT` (#952): a
+/// `rail:compatibilityReport`, whose rows are found edge by edge and may stop early.
+pub fn takes_limit(pattern: &GraphPattern) -> bool {
+    Request::parse(pattern).is_ok_and(|r| r.function == PgrFunction::CompatibilityReport)
 }
 
 /// Where the edge set comes from.
@@ -429,6 +439,9 @@ pub enum EdgeSource {
 #[derive(Debug, Clone)]
 pub struct Request {
     pub function: PgrFunction,
+    /// At most this many rows are asked for: the query's `LIMIT` (and `OFFSET`) passed into
+    /// the SERVICE, for `rail:compatibilityReport` (#952).
+    pub limit: Option<usize>,
     /// The edge set; `None` only for functions that read none (pgr_TSP, pgr_version, ...).
     pub edges: Option<EdgeSource>,
     pub restrictions: Option<GraphPattern>,
@@ -1054,6 +1067,7 @@ impl Request {
             ));
         }
         if constraint.is_some()
+            && function != PgrFunction::CompatibilityReport
             && (function.is_graph_analysis() || function.is_flow() || function.without_edges())
         {
             return Err(PgrError::Request(
@@ -1101,7 +1115,18 @@ impl Request {
                 ));
             }
         } else {
+            if function == PgrFunction::CompatibilityReport
+                && constraint.is_none()
+                && shapes.is_none()
+                && vehicle.is_none()
+            {
+                return Err(PgrError::Request(
+                    "rail:compatibilityReport checks pgr:vehicle with pgr:rules, pgr:shapes or pgr:constraint"
+                        .into(),
+                ));
+            }
             if (shapes.is_some() || vehicle.is_some())
+                && function != PgrFunction::CompatibilityReport
                 && (function.is_graph_analysis() || function.is_flow() || function.without_edges())
             {
                 return Err(PgrError::Request(
@@ -1125,6 +1150,7 @@ impl Request {
             }
         }
         Ok(Self {
+            limit: None,
             constraint,
             shapes,
             shape_nodes,

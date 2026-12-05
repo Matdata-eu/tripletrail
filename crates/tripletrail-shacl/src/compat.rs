@@ -305,14 +305,22 @@ fn short_path(path: &Path) -> String {
     }
 }
 
-/// The part of an IRI after its last `#` or `/`.
+/// The part of an IRI after its last `#`, `/` or `:` (`osm:maxheight` for
+/// `https://wiki.openstreetmap.org/wiki/Key:maxheight`), or the IRI when that is empty.
 fn local(iri: &str) -> &str {
-    iri.rfind(['#', '/']).map_or(iri, |i| &iri[i + 1..])
+    match iri.rfind(['#', '/', ':']).map(|i| &iri[i + 1..]) {
+        Some(l) if !l.is_empty() => l,
+        _ => iri,
+    }
 }
 
-/// A value as a message shows it: a literal's text, an IRI's local name.
+/// A value as a message shows it: a number as the shortest decimal (`4.0` and `4` both
+/// `4`, whatever form the store keeps), another literal's text, an IRI's local name.
 fn short_value(t: &Term) -> String {
     match t {
+        Term::Literal(l) if l.datatype() != oxigraph::model::vocab::xsd::STRING => {
+            number(t).map_or_else(|| l.value().to_owned(), |n| n.to_string())
+        }
         Term::Literal(l) => l.value().to_owned(),
         Term::NamedNode(n) => local(n.as_str()).to_owned(),
         t => t.to_string(),

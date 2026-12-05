@@ -200,7 +200,7 @@ network built from one. That contract is unchanged in the target state.
 | Named networks (`pgr:Network` with `pgr:edgeQuery`, kept across unrelated writes, saved with `Engine::with_network_dir`) | | ✅ | The server persists networks and hierarchies with the store and reloads them at open; a `/$/status` ready state. The plan's `CREATE NETWORK` SPARQL Update syntax is not built (networks are RDF resources instead). | ✅ #69 |
 | `pgr:networkInfo` | T | ✅ | | |
 | `rail:route`, `rail:reachable`, `pgr:constraint` on every path function | T | ✅ | | |
-| `pgr:shapes`, `pgr:vehicle` + `pgr:rules` (`compat:`), `rail:compatibilityShapes`, `rail:shaclRules` | T | ✅ | | |
+| `pgr:shapes`, `pgr:vehicle` + `pgr:rules` (`compat:`), `rail:compatibilityShapes`, `rail:compatibilityReport`, `rail:shaclRules` | T | ✅ | | |
 | `rail:routeHierarchical`, `rail:refine` | T | ✅ | | |
 | `rail:routeGeometry`, `rail:routeAsList` | S | ✅ | | |
 | `rail:routeAt` (time-dependent) | T | ✅ | | |
