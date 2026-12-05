@@ -486,12 +486,19 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   pages off for the whole process (the allocator asks for none, and the process opts out of
   the system's), and a connection then takes about 75 KB: 1,000 idle connections took 528 MB
   with huge pages and 105 MB without (#1045). The server does not set it itself because it
-  costs time elsewhere: on the spatial benchmark's large dataset (4 cores, median of 3) the routing
-  queries ran 13 to 22% slower without huge pages, while BSBM's explore and BI mixes ran
-  about 15% faster, and bulk loads took from 5% less to 13% more time. Set it for a server that holds many idle
-  connections and does little routing; `--keep-alive-timeout` (above) bounds how many it
-  holds.
-- `--threads` (4 by default) is the number of worker threads that answer requests.
+  costs time elsewhere: on the spatial benchmark's large dataset (measured in a local 4-core
+  container, median of 3) the routing queries ran 13 to 22% slower without huge pages, while
+  BSBM's explore and BI mixes ran about 15% faster, and bulk loads took from 5% less to 13%
+  more time. Set it for a server that holds many idle connections and does little routing;
+  `--keep-alive-timeout` (above) bounds how many it holds.
+- `--threads` (4 by default) is the number of worker threads that answer requests, and also
+  the number of write threads that the requests taking a dataset's writer lock are handed to,
+  where they wait in a queue (#1036): a SPARQL update (to `…/update`, or to `…/sparql` or the
+  dataset with `Content-Type: application/sparql-update`), an RDF Patch, a Graph Store write
+  (`…/data`) and a REST API write. Writes to a dataset wait for one another, and a few slow
+  ones (with a kept entailment, say) would otherwise hold every worker while reads queue
+  behind them. However many writes wait, they hold no more than `--threads` threads; other
+  requests, POSTs that only read included, run on the workers.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
   `MINUS`, `EXISTS`, `FILTER`, `GROUP BY` and the aggregates of its groups run on, for one
