@@ -75,6 +75,12 @@ fn range_filters_give_the_same_rows() {
         "SELECT ?lr ?km WHERE { ?lr ex:km ?km . FILTER(?km >= 199 && ?km <= \"INF\"^^xsd:double && isLiteral(?km)) }",
         "SELECT (COUNT(*) AS ?n) WHERE { ?lr ex:km ?km . FILTER(?km >= 10 && ?km <= 11) }",
         "SELECT ?lr WHERE { ?lr ex:km ?km . OPTIONAL { ?lr ex:line ?l } FILTER(?km >= 10 && ?km <= 11) }",
+        // Bounds computed from constants (#965), and a division by zero that no value passes.
+        "SELECT ?s ?km WHERE { ?lr ex:km ?km FILTER(?km >= 100 && ?km <= 100+2.5) ?s ex:ref ?lr ; a ex:Signal }",
+        "SELECT ?lr WHERE { ?lr ex:km ?km . FILTER(?km > -(-50) * 2 - 0.5 && ?km < 303 / 3 && ?km != +100.5) }",
+        "SELECT ?lr WHERE { ?lr ex:km ?km . FILTER(?km >= \"1e2\"^^xsd:double + 1 && ?km <= 102) }",
+        "SELECT ?lr WHERE { ?lr ex:km ?km . FILTER(?km >= 100 && ?km <= 102 / 0) }",
+        "SELECT ?lr WHERE { ?lr ex:km ?km . FILTER(?km >= 100 && ?km <= 1.0e0 / 0) }",
     ];
     for q in queries {
         let q = format!("{P}{q}");
@@ -110,6 +116,14 @@ fn explain_says_what_was_decided() {
         .explain(&format!("{P}SELECT ?s WHERE {{ ?s ex:ref ?lr . ?lr ex:km ?km . FILTER(?km >= 0 && ?km <= 150) }}"))
         .unwrap();
     assert!(wide.contains(": filter"), "{wide}");
+    // A bound computed from constants, as a client builds one from a parameter (#965).
+    let sum = engine
+        .explain(&format!("{P}SELECT ?s WHERE {{ ?lr ex:km ?km FILTER(?km >= 100 && ?km <= 100+0.5) ?s ex:ref ?lr }}"))
+        .unwrap();
+    assert!(
+        sum.contains("range ?km in [100, 100.5") && sum.contains(": inject"),
+        "{sum}"
+    );
     // Inside GRAPH ?g, and with FROM, no column applies.
     let graph = engine
         .explain(&format!("{P}SELECT ?s WHERE {{ GRAPH ?g {{ ?s ex:km ?km }} FILTER(?km >= 100 && ?km <= 100.5) }}"))
@@ -268,5 +282,55 @@ fn date_and_date_time_ranges_give_the_same_rows() {
     for (q, edge) in [(8, "/tz1>"), (9, "/tz2>")] {
         let got = rows(&engine, &format!("{P}{}", queries[q]));
         assert!(got.iter().any(|r| r.contains(edge)), "{got:?}");
+    }
+}
+
+/// A bound computed in `f64` can be far from the exact one, `(1e16 + 1.5) - 1e16` is 2 there:
+/// the range must still hold every value the FILTER keeps (#965).
+#[test]
+fn computed_bounds_lose_no_rows() {
+    let data = format!(
+        "{}ex:a ex:km 1.7 . ex:g ex:km 1.5 . ex:h ex:km 2.5 . ex:d1 ex:km 0.000000000033333333 .\n",
+        data()
+    );
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+    let check = |filter: &str| {
+        let q = format!("{P}SELECT ?lr ?km WHERE {{ ?lr ex:km ?km FILTER({filter}) }}");
+        assert_eq!(rows(&engine, &q), reference(&data, &q), "{q}");
+    };
+    check("?km >= (10000000000000000 + 1.5) - 10000000000000000 && ?km <= 2.6");
+    check("?km >= 1.5 && ?km <= (10000000000000000 + 2.5) - 10000000000000000");
+    check("?km >= 1.5 * 10000000000000001 / 10000000000000001 && ?km <= 2.6");
+    check("?km >= (0.1 + 0.2) * 5 && ?km <= 0.3 * 10 - 0.5");
+    // A decimal quotient or product is cut at 18 fractional digits, below the f64 one.
+    check("?km >= 1.0 / 30000000000.0 && ?km <= 0.0001");
+    check("?km >= 0.000000001 * 0.000000033333333 && ?km <= 0.0001");
+    // Generated: a bound written as a large constant plus the value, minus the constant.
+    let mut seed = 965u64;
+    let mut next = |n: u64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    for _ in 0..40 {
+        let big = 10u64.pow(next(18) as u32);
+        let low = next(2000) as f64 / 10.0;
+        let high = low + next(30) as f64 / 10.0;
+        let op = ["+", "*"][next(2) as usize];
+        let (lo, hi) = if op == "+" {
+            (
+                format!("({big} + {low}) - {big}"),
+                format!("{high} + {big} - {big}"),
+            )
+        } else {
+            (
+                format!("{low} * {big} / {big}"),
+                format!("{big} * {high} / {big}"),
+            )
+        };
+        check(&format!("?km >= {lo} && ?km <= {hi}"));
+        check(&format!("?km > {lo} && ?km < {hi}"));
     }
 }

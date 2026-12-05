@@ -78,7 +78,8 @@ writes to `ex:km`: the literals in the range become a `VALUES` block the pattern
 when the range is small next to the rest of the pattern (`explain` lists the decision). On 313 k
 line references, "between km 100 and 100.2 on any line" takes 1.6 ms instead of 556 ms, and
 "km above 199.9" 0.6 ms instead of 86 ms; with a selective line constant the pattern keeps
-starting from the line (5 ms either way).
+starting from the line (5 ms either way). A bound may be arithmetic on constants, as a client
+builds it from a parameter (`?km <= 100 + 0.2`, #965).
 
 The same index answers `ORDER BY ?v LIMIT k` when `?v` is the object of one triple pattern
 with a constant predicate whose objects are all numbers (`?t a ex:Track ; ex:speed ?v ;
