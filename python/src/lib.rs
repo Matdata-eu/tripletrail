@@ -1113,7 +1113,8 @@ impl PyEngine {
     /// binary file object), or returns its bytes. Geometry literal columns become WKB geometry
     /// columns with their CRS (GeoParquet 2.0: the Parquet GEOMETRY type); the first one gets
     /// a `bbox` covering column. `projjson` is the PROJJSON to write for a CRS other than CRS84
-    /// and EPSG:4326; `crs` (an IRI) transforms every geometry to that CRS; `split_crs` writes a
+    /// and EPSG:4326; `crs` (an IRI, `EPSG:<code>` or `CRS84`) transforms every geometry to
+    /// that CRS; `split_crs` writes a
     /// variable whose geometries are in several CRSs as one column per CRS; `epoch` is the
     /// coordinate epoch (a decimal year). The GIL is released meanwhile.
     #[cfg(feature = "geoparquet")]

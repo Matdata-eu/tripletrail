@@ -73,7 +73,8 @@ pub struct ExportOptions {
     /// no PROJ database here). Without it, such a column gets a PROJJSON object holding only
     /// the CRS's `id`, which some readers (pyproj, GeoPandas) refuse.
     pub projjson: Option<String>,
-    /// The CRS (an IRI) to transform every geometry to (#530); a geometry that does not
+    /// The CRS to transform every geometry to (#530): an IRI, `EPSG:<code>` or `CRS84` (see
+    /// [`crs_iri`]); a geometry that does not
     /// transform is an error. Without it, geometries keep their own CRS.
     pub crs: Option<String>,
     /// A geometry variable whose values are in several CRSs becomes one column per CRS (#530),
@@ -313,7 +314,8 @@ fn projjson(crs: &Crs, custom: Option<&str>) -> Result<Option<Value>, Error> {
 
 /// The `crs` of the Parquet `GEOMETRY` type of a column in `crs`: `None` for an unknown CRS
 /// (written `srid:0`), otherwise `authority:code`, or the PROJJSON given for a CRS without
-/// one. CRS84 and EPSG:4326 are written as Parquet's default, no `crs`.
+/// one. CRS84 and EPSG:4326 are given as `OGC:CRS84` and `EPSG:4326`, which the Parquet writer
+/// takes as longitude and latitude and leaves out as the type's default: no `crs`.
 fn parquet_crs(crs: &Crs, custom: Option<&str>) -> Option<String> {
     match crs {
         Crs::Crs84 => Some("OGC:CRS84".into()),
@@ -330,6 +332,18 @@ fn parquet_crs(crs: &Crs, custom: Option<&str>) -> Option<String> {
                 (_, p) => p.map(str::to_owned),
             }
         }
+    }
+}
+
+/// The CRS IRI that `crs` names: `EPSG:<code>` (an EPSG code), `CRS84` or `OGC:CRS84`, or
+/// an IRI, taken as is.
+pub fn crs_iri(crs: &str) -> String {
+    match crs.strip_prefix("EPSG:") {
+        Some(code) => format!("{EPSG}{code}"),
+        None if crs == "CRS84" || crs == "OGC:CRS84" => {
+            "http://www.opengis.net/def/crs/OGC/1.3/CRS84".to_owned()
+        }
+        None => crs.to_owned(),
     }
 }
 
@@ -415,7 +429,7 @@ fn geometry_columns(
     options: &ExportOptions,
 ) -> Result<Vec<OutColumn>, Error> {
     let name = &names[c];
-    let target = options.crs.as_deref().map(Crs::from_iri);
+    let target = options.crs.as_deref().map(|c| Crs::from_iri(&crs_iri(c)));
     let mut geometries = Vec::with_capacity(rows.len());
     for (i, row) in rows.iter().enumerate() {
         let g = row[c].as_ref().and_then(parse_wkt_literal_uncached);

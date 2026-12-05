@@ -367,6 +367,41 @@ fn crs_option_transforms_every_geometry() {
     );
 }
 
+/// `crs` takes `EPSG:<code>` and `CRS84` as well as an IRI; on the Parquet type, CRS84 and
+/// EPSG:4326 are both the default, longitude and latitude (no `crs`), and the `geo` metadata
+/// tells them apart (#530).
+#[test]
+fn crs_option_names_and_parquet_crs_of_wgs84() {
+    let export = |crs: &str| {
+        let mut file = Vec::new();
+        mixed()
+            .export_geoparquet(
+                MIXED,
+                &mut file,
+                &ExportOptions {
+                    crs: Some(crs.into()),
+                    ..ExportOptions::default()
+                },
+            )
+            .unwrap();
+        file
+    };
+    let file = export("EPSG:4326");
+    assert_eq!(
+        logical_types(&file)[1],
+        "w Some(Geometry(GeometryType { crs: None }))"
+    );
+    let geo: serde_json::Value = serde_json::from_str(&parquet_metadata(&file)).unwrap();
+    assert_eq!(geo["columns"]["w"]["crs"]["id"]["code"], 4326);
+    let file = export("CRS84");
+    assert_eq!(
+        logical_types(&file)[1],
+        "w Some(Geometry(GeometryType { crs: None }))"
+    );
+    let geo: serde_json::Value = serde_json::from_str(&parquet_metadata(&file)).unwrap();
+    assert!(geo["columns"]["w"].get("crs").is_none());
+}
+
 /// `crs: null` is an unknown CRS, not CRS84 (#530), and the epoch is kept on each geometry.
 #[test]
 fn null_crs_is_unknown_and_epoch_round_trips() {

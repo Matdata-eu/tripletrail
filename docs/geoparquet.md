@@ -3,13 +3,16 @@
 With the `geoparquet` feature (on by default in the `tripletrail` binary and the Python package),
 `engine.export_geoparquet(query, writer, &options)` writes the results of a `SELECT` as a
 GeoParquet 2.0 file, and `engine.load_geoparquet(reader, &mapping)` loads one as triples.
+Export wrote GeoParquet 1.1 (WKB in plain binary columns, `geo` version `1.1.0`) before #530;
+it now writes GeoParquet 2.0.0, final since November 2026, whose geometry columns are
+of Parquet's `GEOMETRY` type. Import reads both.
 
 - **Export**: one column per variable, typed from its values (integers as `INT64`,
   `xsd:decimal` as `DECIMAL(38, s)`, doubles, booleans, anything else as text). A column whose
   values are all geometry literals is a WKB geometry column of Parquet's `GEOMETRY` logical type
   (GeoParquet 2.0, #530), with its CRS on the type: none for CRS84 and EPSG:4326 (Parquet's
-  default, longitude and latitude), `EPSG:<code>` (or `ExportOptions::projjson`) for another
-  CRS, `srid:0` for an unknown one (`<http://www.opengis.net/def/crs/OGC/0/unknown>`). The `geo`
+  default, longitude and latitude: the writer leaves out either name), `EPSG:<code>` (or
+  `ExportOptions::projjson`) for another CRS, `srid:0` for an unknown one (`<http://www.opengis.net/def/crs/OGC/0/unknown>`). The `geo`
   metadata (version `2.0.0`) restates it as PROJJSON (none for CRS84; EPSG:4326's in full;
   another CRS's from `ExportOptions::projjson`, or a PROJJSON holding only its `id`, which
   GeoPandas refuses; `null` for unknown), with the geometry types, the extent and, with
@@ -19,7 +22,7 @@ GeoParquet 2.0 file, and `engine.load_geoparquet(reader, &mapping)` loads one as
   A variable whose geometries are in several CRSs is an error, unless `--split-crs`
   (`ExportOptions::split_crs`) writes one column per CRS, `<variable>_<crs>` (`geom_crs84`,
   `geom_epsg31370`, `geom_unknown`), each row's geometry in the column of its CRS and null in
-  the others, or `--crs <IRI or EPSG:code>` (`ExportOptions::crs`) transforms every geometry to
+  the others, or `--crs <IRI, EPSG:code or CRS84>` (`ExportOptions::crs`, Python `crs=`) transforms every geometry to
   one CRS (a geometry that does not transform is an error naming its row).
 - **Import**: each row gets a subject from an IRI template (`http://example.org/station/{id}`,
   values percent-encoded, or `{+feature}` for a column of IRIs, used as is), a

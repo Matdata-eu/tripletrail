@@ -2132,18 +2132,6 @@ fn load_geoparquet(
     Ok(())
 }
 
-/// A CRS given on the command line as an IRI, or as `EPSG:<code>`.
-#[cfg(feature = "geoparquet")]
-fn crs_iri(crs: &str) -> String {
-    match crs.strip_prefix("EPSG:") {
-        Some(code) => format!("http://www.opengis.net/def/crs/EPSG/0/{code}"),
-        None if crs == "CRS84" || crs == "OGC:CRS84" => {
-            "http://www.opengis.net/def/crs/OGC/1.3/CRS84".to_owned()
-        }
-        None => crs.to_owned(),
-    }
-}
-
 #[cfg(feature = "geoparquet")]
 fn export(
     engine: &Engine,
@@ -4408,7 +4396,7 @@ fn run() -> Result<()> {
             let options = tripletrail::geoparquet::ExportOptions {
                 row_group_size,
                 projjson: projjson.map(std::fs::read_to_string).transpose()?,
-                crs: crs.as_deref().map(crs_iri),
+                crs: crs.clone(),
                 split_crs,
                 epoch,
                 ..tripletrail::geoparquet::ExportOptions::default()
