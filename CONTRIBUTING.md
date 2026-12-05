@@ -125,7 +125,9 @@ approach; to work on an open issue, say so in a comment on it.
   or page of the web UI) updates the [user guide](docs/guide/README.md) where it shows that
   part, or adds to it, and the reference page in `docs/` that describes it, and adds its
   CHANGELOG entry as a file of its own in [`changelog.d/`](changelog.d/README.md) (not in
-  `CHANGELOG.md`, so that pull requests don't conflict on it). The guide's examples
+  `CHANGELOG.md`, so that pull requests don't conflict on it). A fix for a release branch
+  edits that branch's `CHANGELOG.md`, and until v0.4.0 is tagged a v0.4.0 item's pull request
+  on main edits main's `## 0.4.0` section directly, with no fragment. The guide's examples
   run in CI (`cargo test -p tripletrail-server --test guide`), so a change that alters an answer
   the guide shows fails until the guide follows; see the guide's README for how its blocks are
   tested.
@@ -172,12 +174,15 @@ approach; to work on an open issue, say so in a comment on it.
    to create and approve pull requests" (Settings → Actions → General); without it, run
    `make-fixture.sh 1.2.3 path/to/tripletrail-1.2.3` yourself and open the pull request. See
    [docs/store.md](docs/store.md) ("Upgrades in place").
-6. After a minor release (`1.2.0`) is tagged on main, move main to the next minor's development
-   version, `1.3.0-dev`: in `[workspace.package]` of `Cargo.toml`, `python/Cargo.toml` and
+6. When a minor release (`1.2.0`) is tagged on main, or its branch `release/1.2.x` is cut from
+   main before the tag, move main to the development version of the next release it works
+   towards, `1.3.0-dev` (after `release/0.4.x`, which ships 0.4.0 and 1.0, main says
+   `1.1.0-dev`, #950): in `[workspace.package]` of `Cargo.toml`, `python/Cargo.toml` and
    `clients/js/package.json`, then `cargo update -w` for `Cargo.lock`, `python/Cargo.lock` and
    `fuzz/Cargo.lock`. A build from main then says it is newer than every release, and a test
    fails when it says an older one (#900). Patch releases (`1.2.1`) are cut from the
-   `release/1.2.x` branch and leave main's version as it is. `release-notes.sh --check` asks a
+   `release/1.2.x` branch and leave main's version as it is. A fix for such a release lands on
+   main first, then goes to `release/1.2.x` in a backport pull request. `release-notes.sh --check` asks a
    `-dev` version for no CHANGELOG section or What's new entry, and the "Release" workflow
    refuses a `-dev` tag: a release sets its own version first (step 1).
 

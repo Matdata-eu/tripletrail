@@ -444,7 +444,7 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
   `MINUS`, `EXISTS`, `FILTER`, `GROUP BY` and the aggregates of its groups run on, for one
   query, and so do spatial joins, the passes that parse or test geometries, the geometry
-  measures and the aggregates of them (#728); the queries share it, and 1 keeps each query on
+  measures and the aggregates of them (#728), and the layers of a busy map tile (#922); the queries share it, and 1 keeps each query on
   its own thread. A query starts no threads of its own: its thread works, and the pool's
   threads help when they are free, so queries at once share the cores instead of each taking
   them all. The answers, and their order, are the same with any number. Building the
@@ -4187,6 +4187,12 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   z9 tile over Paris goes from 5,857 features in 395 KB to 4,106 in 201 KB, and nine tiles
   of every class around Paris, Frankfurt, Brussels and Zurich from zoom 8 to 12 take 30% to
   73% fewer bytes.
+- The layers of an `all` tile that are drawn from the map's index are drawn at once, on the
+  `--query-threads` pool, the largest first, when there are two or more of them with 5,000 or
+  more features near the tile in all (#922); a tile with fewer is drawn on its request's
+  thread. The bytes are the same either way, and `--query-threads 1` draws them one at a
+  time. On RINF's eight countries, with no tile cache, the p95 of the z5 tiles of every class
+  fell from 39 ms to 26 ms and of the z6 tiles from 22 ms to 17 ms (four cores).
 - A client whose `Accept-Encoding` takes gzip gets tiles gzipped (level 3; level 5 for an
   answer of a megabyte or more, such as a page of features), as it does the
   styles, facets, counts and searches under `/{ds}/tiles/` and every answer of the OGC API
@@ -4239,7 +4245,8 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   refused with `413` and the bytes it needed; one that fits but finds the rest held by other
   builds gets `503`, to ask again. A tile under the budget is the same as without one.
 - A tile answer has a weak `ETag` (#595), made from the data version, the caller's grants,
-  the layer, the tile and every query parameter (in any order), with `Cache-Control: no-cache`.
+  the layer, the tile and every query parameter (in any order), with `Cache-Control: no-cache`
+  unless it may be kept (below).
   A request whose `If-None-Match` names it gets `304` with no body, before any tile is looked
   up or drawn, so a browser or a proxy in front revalidates its tiles cheaply. A caller who
   reads only some graphs or rows gets `private, no-cache` and a tag of the answer's bytes, as
@@ -4263,6 +4270,23 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   and `/tiles/facets/{collection}`) and search's answers carry the token in the header
   `TripleTrail-Tile-Version` too (exposed to other origins by CORS). Both are `null` or left out
   for a store that keeps no generation.
+- A tile asked with the current tile version (`v=`, as the style's URL has it) may be kept
+  without asking again for `--tile-max-age` seconds (`TRIPLETRAIL_TILE_MAX_AGE`, 3600 by
+  default; DR 0014), when its answer has the data version's tag: the caller reads every graph
+  and row, and the tile is of the data as it is (not while the collections are made again
+  after a write, nor drawn from the index before it, nor a preview). An anonymous caller's
+  answer says `Cache-Control: public, max-age=N, immutable`, so a CDN or proxy in front keeps
+  it too; a signed-in caller's says `private, max-age=N, immutable`, for the browser alone, as
+  a shared cache would hand it to whoever asks the same URL. Every other answer is asked
+  again each time, as above: one without `v` or with another one (`no-cache`), and any answer
+  to a caller limited to some graphs or rows (`private, no-cache`, never kept by a shared
+  cache). Its `304` says the same as its `200`. `--tile-max-age 0` sends `no-cache` on every
+  tile; the version, its endpoint and header stay. A kept URL is never stale, as a write gives
+  new URLs; `N` only bounds how long a client that never looks at the version shows older
+  data. Tightening access does not reach copies already made: tiles an anonymous caller got
+  before a reload limited anonymous access stay in shared caches and browsers for at most
+  `N` (the reload gives a new version, so pages move off them). Purge the CDN after
+  tightening access, or run with `--tile-max-age 0` where that window matters.
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.

@@ -1559,6 +1559,11 @@ struct ServeOpsArgs {
     /// client closes the connection.
     #[arg(long, env = "TRIPLETRAIL_MAP_TIMEOUT", default_value_t = 60.0)]
     map_timeout: f64,
+    /// How long browsers and shared caches may keep a map tile, in seconds, when its URL names
+    /// the data it shows (`?v=` of the style's tile URL): `public` for anonymous callers,
+    /// `private` for signed-in ones who read everything. 0: every tile says `no-cache`.
+    #[arg(long, env = "TRIPLETRAIL_TILE_MAX_AGE", default_value_t = tripletrail_server::DEFAULT_TILE_MAX_AGE)]
+    tile_max_age: u64,
     /// Compact the dictionary of a read-write dataset on disk by itself, at an idle moment,
     /// once the terms no quad uses any more pass --auto-compact-share and
     /// --auto-compact-bytes (#760). On by default; `--auto-compact false` leaves it to
@@ -2773,6 +2778,7 @@ fn serve(args: ServeArgs) -> Result<()> {
                 log_requests,
                 shutdown_grace,
                 map_timeout,
+                tile_max_age,
                 auto_compact,
                 auto_compact_share,
                 auto_compact_bytes,
@@ -3320,6 +3326,7 @@ fn serve(args: ServeArgs) -> Result<()> {
                 Ok(d) => Some(d),
                 Err(_) => return Err("--map-timeout takes a positive number of seconds".into()),
             },
+            tile_max_age,
             auto_compact: tripletrail_server::auto_compact::Options {
                 enabled: auto_compact,
                 min_share: if (0.0..=100.0).contains(&auto_compact_share) {

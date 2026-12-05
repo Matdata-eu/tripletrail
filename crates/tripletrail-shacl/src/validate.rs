@@ -1022,9 +1022,9 @@ impl<'a> Validator<'a> {
                 };
                 kind & mask != 0
             }),
-            Component::Datatype(dt) => values
-                .iter()
-                .all(|v| matches!(v, Term::Literal(l) if has_datatype(l, dt.as_str()))),
+            Component::Datatype(types) => values.iter().all(|v| {
+                matches!(v, Term::Literal(l) if types.iter().any(|dt| has_datatype(l, dt.as_str())))
+            }),
             Component::MinExclusive(b) => range(b, |o| o == Ordering::Greater),
             Component::MinInclusive(b) => range(b, |o| o != Ordering::Less),
             Component::MaxExclusive(b) => range(b, |o| o == Ordering::Less),
@@ -1053,7 +1053,9 @@ impl<'a> Validator<'a> {
                     _ => true,
                 })
             }
-            Component::Class(class) => values.iter().all(|v| self.instance_of(v, class)),
+            Component::Class(classes) => values
+                .iter()
+                .all(|v| classes.iter().any(|class| self.instance_of(v, class))),
             Component::Equals(p) => {
                 let others = self.objects(focus, p);
                 others.len() == values.len() && values.iter().all(|v| others.contains(v))

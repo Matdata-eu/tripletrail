@@ -257,6 +257,13 @@ See [read replicas](../server.md#read-replicas).
   so a page reloaded while a slow map request runs does not keep a worker thread busy. This
   holds for plain HTTP, for the server's own TLS (`--tls-cert`), and behind a reverse proxy that
   closes its connection when its client leaves (nginx and Caddy do). `0` lifts the limit.
+- `--tile-max-age 3600` (the default) lets browsers keep a map tile for an hour without asking
+  again, and a CDN or proxy in front keep those anonymous callers ask for, when the tile's URL
+  names the data it shows (`?v=`, as the Map page asks). A write gives new URLs, so a kept tile
+  is never of older data. Signed-in callers' tiles are kept by their browser only, and those of
+  a caller limited to some graphs or rows are not kept at all. Tightening anonymous access does
+  not reach tiles already kept: purge the CDN then, or run with `0`, which asks the server
+  about every tile again.
 - `--max-rows 100000` caps the rows of one answer.
 - `--query-memory 2G` bounds the memory of one query. `queryMemory` in the limits file sets
   a lower limit for one dataset, and a request may ask for less with `query-memory`. A map

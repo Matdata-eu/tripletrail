@@ -1137,6 +1137,7 @@ pub(crate) fn route(
     timeout: Option<Duration>,
     view: &View,
     lang: &str,
+    anonymous: bool,
 ) -> Result<Reply, HttpError> {
     let (rest, previewed, base) = match rest {
         // A preview's id is 32 hex digits, which no tile's zoom is: a collection whose id is
@@ -1462,15 +1463,21 @@ pub(crate) fn route(
     let matched = |tag: &str| {
         crate::request_header(request, "If-None-Match").is_some_and(|v| matches_tag(v, tag))
     };
-    let mut headers = vec![(
-        "Cache-Control",
-        if grants.is_some() {
-            "private, no-cache"
-        } else {
-            "no-cache"
-        }
-        .to_owned(),
-    )];
+    // Asked with the tile version of the data the answer is of (#869): of `version` itself,
+    // so a write between the two can't name older tiles by a newer version.
+    let current = version.is_some_and(|v| {
+        params.get(TILE_VERSION_KEY) == Some(tile_version_of(state, entry, v).as_str())
+    });
+    let cache_control = |tagged: bool| {
+        tile_cache_control(
+            state.options.tile_max_age,
+            tagged,
+            current,
+            anonymous,
+            grants.is_some(),
+        )
+    };
+    let mut headers = vec![("Cache-Control", cache_control(tag.is_some()))];
     let not_modified = |headers: Vec<(&'static str, String)>| {
         let mut reply = Reply::empty(304);
         reply.headers = headers;
@@ -1617,7 +1624,8 @@ pub(crate) fn route(
     if last_used {
         warm_in_background(state, entry);
         // Nor is the answer tagged or kept as that of the data as it is.
-        headers.retain(|(name, _)| *name != "ETag");
+        headers.retain(|(name, _)| *name != "ETag" && *name != "Cache-Control");
+        headers.push(("Cache-Control", cache_control(false)));
     }
     // The data version a collection's tile is kept for: see `indexes`; that of the request's
     // collections when it is read with its query.
@@ -1745,18 +1753,23 @@ pub(crate) fn route(
             searched.insert(search.pattern.as_str(), found);
         }
     }
-    for c in &from_index {
+    let draw = |c: &Collection| {
         let (index, positions) = &found[c.id.as_str()];
         let filter = filters.get(c.id.as_str());
         let among = filter
             .and_then(|f| f.search.as_ref())
             .and_then(|s| searched.get(s.pattern.as_str()))
             .map(|(m, _)| m.as_ref());
-        // Drawn and encoded from the index, a step of the request (#885).
-        let drawn = view.step("draw from index", || {
+        // Drawn and encoded from the index, a step of the request (#885); layers drawn at
+        // once each add their own time to it.
+        view.step("draw from index", || {
             index_tile(c, index, positions, filter, among, z, x, y, &budget)
-        });
-        if let Some(tile) = drawn? {
+        })
+    };
+    let near = |c: &&Collection| found[c.id.as_str()].1.len();
+    let drawn = drawn_in_parallel(&from_index, near, |c| draw(c));
+    for (c, tile) in from_index.iter().zip(drawn) {
+        if let Some(tile) = tile? {
             made.push((c.id.clone(), tile));
         }
     }
@@ -1871,8 +1884,12 @@ fn canonical(params: &Params) -> String {
 /// the access configuration (a reload may limit what anonymous callers read). None when the
 /// store keeps no data version.
 pub(crate) fn tile_version(state: &State, entry: &Entry) -> Option<String> {
+    Some(tile_version_of(state, entry, data_version(state, entry)?))
+}
+
+/// The [tile version](tile_version) of `entry` at data version `version`.
+fn tile_version_of(state: &State, entry: &Entry, version: crate::ogc::DataVersion) -> String {
     use std::hash::{Hash, Hasher};
-    let version = data_version(state, entry)?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     env!("CARGO_PKG_VERSION").hash(&mut hasher);
     entry.attached.hash(&mut hasher);
@@ -1883,7 +1900,29 @@ pub(crate) fn tile_version(state: &State, entry: &Entry) -> Option<String> {
         .as_ref()
         .map(crate::auth::Auth::loads)
         .hash(&mut hasher);
-    Some(format!("{:016x}", hasher.finish()))
+    format!("{:016x}", hasher.finish())
+}
+
+/// The `Cache-Control` of a tile answer (#869, DR 0014). One that may be kept for
+/// `--tile-max-age` without asking again (`immutable`) has the data version's tag (`tagged`:
+/// a caller who reads everything, of the data as it is, not drawn from the index before a
+/// write, no preview) and was asked with the tile version of that data (`current`): `public`
+/// for an anonymous caller, `private` for a signed-in one, whose tile a shared cache must not
+/// hand to others. Any other answer is asked again each time: `private` for a caller limited
+/// to some graphs or rows.
+fn tile_cache_control(
+    max_age: u64,
+    tagged: bool,
+    current: bool,
+    anonymous: bool,
+    limited: bool,
+) -> String {
+    match (max_age, tagged && current, anonymous, limited) {
+        (_, _, _, true) => "private, no-cache".to_owned(),
+        (1.., true, true, false) => format!("public, max-age={max_age}, immutable"),
+        (1.., true, false, false) => format!("private, max-age={max_age}, immutable"),
+        _ => "no-cache".to_owned(),
+    }
 }
 
 /// The data version as `style.json` shows it, for citing (#37): the store's write generation,
@@ -5321,6 +5360,48 @@ const KEPT_INDEXED_WINDOW: usize = 50_000;
 /// [`KEPT_NAMED`] when the only filter is `graph` (#478).
 const KEPT_NAMED_IN_GRAPHS: usize = 50_000;
 
+/// Features near a tile from which its layers drawn from their facet indexes are drawn on
+/// several threads (#922): below it, starting them costs more than it saves.
+const DRAWN_IN_PARALLEL: usize = 5_000;
+
+/// `draw` of each of `layers`, in their order: on up to [`PARALLEL`] threads of the query
+/// pool when they hold at least [`DRAWN_IN_PARALLEL`] features `near` the tile (#922), the
+/// largest layers first, else here one after another. `--query-threads 1` keeps them here.
+fn drawn_in_parallel<L: Sync, T: Send>(
+    layers: &[L],
+    near: impl Fn(&L) -> usize,
+    draw: impl Fn(&L) -> T + Sync,
+) -> Vec<T> {
+    let sizes: Vec<usize> = layers.iter().map(near).collect();
+    if layers.len() < 2 || sizes.iter().sum::<usize>() < DRAWN_IN_PARALLEL {
+        return layers.iter().map(draw).collect();
+    }
+    let mut order: Vec<usize> = (0..layers.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(sizes[i]));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<T>>> = layers.iter().map(|_| Mutex::new(None)).collect();
+    tripletrail::store::par::workers(PARALLEL.min(layers.len()), || {
+        loop {
+            let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(&i) = order.get(n) else { break };
+            let drawn = draw(&layers[i]);
+            *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(drawn);
+        }
+    });
+    #[allow(
+        clippy::expect_used,
+        reason = "the caller's thread takes every layer left"
+    )]
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+                .expect("every layer is drawn")
+        })
+        .collect()
+}
+
 /// The layer tiles of `collections`, by collection id. Collections that read their geometry
 /// through the same path share one query (with `VALUES` over their classes), so the spatial
 /// index is asked once; those groups run on up to [`PARALLEL`] threads.
@@ -7325,6 +7406,33 @@ mod tests {
             entry.map.tiles.bytes() < all,
             "measured answers not counted"
         );
+    }
+
+    #[test]
+    fn layers_drawn_in_parallel_come_back_in_their_order() {
+        // Few features: drawn here, in order.
+        let here = std::thread::current().id();
+        let small = drawn_in_parallel(
+            &[1, 2, 3],
+            |_| 10,
+            |n| (*n * 2, std::thread::current().id()),
+        );
+        assert_eq!(small.iter().map(|d| d.0).collect::<Vec<_>>(), [2, 4, 6]);
+        assert!(small.iter().all(|d| d.1 == here));
+        // Many: each layer once, in the layers' order whichever thread drew it.
+        let layers: Vec<usize> = (0..31).collect();
+        let drawn = drawn_in_parallel(
+            &layers,
+            |n| DRAWN_IN_PARALLEL / 10 * (n % 4),
+            |n| {
+                std::thread::sleep(Duration::from_millis(2));
+                *n * 3
+            },
+        );
+        assert_eq!(drawn, layers.iter().map(|n| n * 3).collect::<Vec<_>>());
+        // One layer, however large, is drawn here.
+        let one = drawn_in_parallel(&[7], |_| usize::MAX / 2, |_| std::thread::current().id());
+        assert_eq!(one, [here]);
     }
 
     #[test]
