@@ -56,7 +56,7 @@ impl Period {
         (self.start.unwrap_or(i64::MIN), self.end.unwrap_or(i64::MAX))
     }
 
-    fn is_instant(self) -> bool {
+    pub(crate) fn is_instant(self) -> bool {
         matches!((self.start, self.end), (Some(s), Some(e)) if e - s == 1)
     }
 
@@ -580,7 +580,7 @@ fn boolean(b: bool) -> Term {
     Literal::from(b).into()
 }
 
-fn stamp_term(ms: i64) -> Term {
+pub(crate) fn stamp_term(ms: i64) -> Term {
     Literal::new_typed_literal(stamp(ms), xsd::DATE_TIME_STAMP).into()
 }
 

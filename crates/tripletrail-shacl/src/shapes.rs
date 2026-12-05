@@ -101,6 +101,13 @@ pub(crate) struct SparqlCheck {
     /// checks whose query reads every subject anyway (`tt:hasPeriod` reads the periods of all
     /// entities at once), which per batch would make validation quadratic.
     pub whole: bool,
+    /// A built-in check that runs on the evaluator's own store when it has one and the data
+    /// graph is that store's ([`crate::Evaluator::select_check`], #1032): its query engine
+    /// reads `tt:hasPeriod` on ids, and only the focus nodes' periods.
+    pub on_store: bool,
+    /// For the interval check of `tts:orderedPeriod`, its path as SPARQL: the evaluator may
+    /// give its solutions itself ([`crate::Evaluator::ordered_period`], #1032).
+    pub ordered_period: Option<String>,
     /// The constraint component it checks: `sh:SPARQLConstraintComponent` or the SPARQL-based
     /// constraint component's node.
     pub source: Term,
@@ -908,7 +915,7 @@ impl Compiler<'_> {
             cs.push(check);
         }
         if path.is_some() && self.flag(node, tts::ORDERED_PERIOD) {
-            for (text, message) in ORDERED_PERIOD {
+            for (i, (text, message)) in ORDERED_PERIOD.into_iter().enumerate() {
                 let query = sparql::parse(text, &[], path.as_ref(), node)?;
                 let check = self.select_check(
                     id,
@@ -923,6 +930,10 @@ impl Compiler<'_> {
                     let c = &mut self.shapes.checks[k as usize];
                     c.messages = vec![oxigraph::model::Literal::new_simple_literal(message).into()];
                     c.whole = true;
+                    c.on_store = true;
+                    if i == 0 {
+                        c.ordered_period = path.as_ref().map(|p| p.to_sparql());
+                    }
                 }
                 cs.push(check);
             }
@@ -1091,6 +1102,8 @@ impl Compiler<'_> {
             bind_value,
             batch,
             whole: false,
+            on_store: false,
+            ordered_period: None,
             source,
             messages,
             constraint,
@@ -1176,6 +1189,8 @@ impl Compiler<'_> {
                 bind_value: false,
                 batch: true,
                 whole: false,
+                on_store: false,
+                ordered_period: None,
                 source: def.node.clone(),
                 messages: self.objects(&v.node, sh::MESSAGE),
                 constraint: None,
@@ -1603,6 +1618,9 @@ fn regex(pattern: &str, flags: &str) -> Result<Regex, ShaclError> {
 /// 2. Two XSD writings of one instant (the value node, its beginning or end, or those of a
 ///    `time:hasTime` of it) that have no instant in common: one result for each such pair,
 ///    the first writing as `sh:value`.
+///
+/// The evaluator may answer the first itself ([`crate::Evaluator::ordered_period`]): it must
+/// give the same solutions.
 const ORDERED_PERIOD: [(&str, &str); 2] = [
     (
         r#"PREFIX time: <http://www.w3.org/2006/time#>
