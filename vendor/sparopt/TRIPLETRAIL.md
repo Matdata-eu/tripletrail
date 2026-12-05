@@ -151,6 +151,17 @@ the 13 that timed out after 300 s now take 0.3 to 37 s.
     minimum of at least 1, else a billion, as for `+` and `*` paths. `Cargo.toml` takes spargebra from
     `../spargebra`, so the variant is there when sparopt's tests are built alone.
 
+23. **A graph variable alone does not link a lookup** (in `src/optimizer.rs`,
+    `reorder_joins`, `graph_only_variables` and `has_common_variables_except`, #970). In
+    `GRAPH ?g { … }` every quad and path pattern shares `?g`, which the greedy join order took as
+    a link: `?ref :includes ?l` came right after a first step it shared nothing else with, and
+    for each row read every `:includes` triple of that row's graph. A variable that an operand
+    has only as a graph name now links it only when no other operand is linked by a subject or
+    an object, as with a constant graph. `GRAPH ?g { ?ref
+    :includes/rdf:rest*/rdf:first/(:startsAt|:endsAt)/:hasTopoCoordinate/:onLinearElement ?e }`
+    filtered to two of 40 graphs (6.6 million quads): over 120 s → 0.32 s; over all 40 graphs,
+    4.2 s.
+
 The tests are in `src/optimizer.rs` (`tripletrail_tests`); run them with
 `cargo test --manifest-path vendor/sparopt/Cargo.toml --features sep-0006 --lib`.
 

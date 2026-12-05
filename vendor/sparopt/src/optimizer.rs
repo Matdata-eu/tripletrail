@@ -994,6 +994,13 @@ impl Optimizer {
                     .zip(&to_reorder_binds)
                     .map(|(t, b)| driving_types(t, b, input_types))
                     .collect::<Vec<_>>();
+                // tripletrail: the variables each operand has only as a graph name (#970). Every
+                // pattern in `GRAPH ?g { … }` shares `?g`, which selects a whole graph: a lookup
+                // by it alone reads every triple of the predicate in that graph for each row.
+                // Linked only by them, an operand comes after those linked by a subject or an
+                // object, as with a constant graph.
+                let to_reorder_graph_only =
+                    to_reorder.iter().map(graph_only_variables).collect::<Vec<_>>();
 
                 // We do greedy join reordering
                 let mut output_cartesian_product_joins = Vec::new();
@@ -1014,10 +1021,11 @@ impl Optimizer {
                             (0..to_reorder.len())
                                 .filter(|j| {
                                     *j != i
-                                        && has_common_variables(
+                                        && has_common_variables_except(
                                             &to_reorder_driving[i],
                                             &to_reorder_types[*j],
                                             input_types,
+                                            &to_reorder_graph_only[*j],
                                         )
                                         && is_fit_for_for_loop_join(
                                             &to_reorder[*j],
@@ -1102,11 +1110,36 @@ impl Optimizer {
                     while let Some(next_id) = if crate::estimate::given_up() {
                         None
                     } else {
+                        let linked = |i: &usize, except: &GraphOnly| {
+                            has_common_variables_except(
+                                &output_types,
+                                &to_reorder_types[*i],
+                                input_types,
+                                except,
+                            ) || (cfg!(feature = "sep-0006")
+                                && has_common_variables_except(
+                                    &output_driving,
+                                    &to_reorder_types[*i],
+                                    input_types,
+                                    except,
+                                )
+                                && is_fit_for_for_loop_join(
+                                    &to_reorder[*i],
+                                    input_types,
+                                    &output_driving,
+                                ))
+                        };
+                        // tripletrail: those linked by a subject or an object first (#970).
+                        let by_terms = not_yet_reordered_ids
+                            .iter()
+                            .enumerate()
+                            .any(|(i, v)| *v && linked(&i, &to_reorder_graph_only[i]));
                         not_yet_reordered_ids
                         .iter()
                         .enumerate()
                         .filter(|(_, v)| **v)
                         .map(|(i, _)| i)
+                        .filter(|i| !by_terms || linked(i, &to_reorder_graph_only[*i]))
                         .filter(|i| {
                             has_common_variables(&output_types, &to_reorder_types[*i], input_types)
                                 // tripletrail: or linked by a BIND variable, as a lookup only.
@@ -1712,6 +1745,113 @@ fn has_common_variables(
     })
 }
 
+/// tripletrail: variables that are only graph names, as `GRAPH ?g` gives them (#970).
+type GraphOnly = Vec<Variable>;
+
+/// tripletrail: [`has_common_variables`], not counting the variables of `except`.
+fn has_common_variables_except(
+    left: &VariableTypes,
+    right: &VariableTypes,
+    input_types: &VariableTypes,
+    except: &GraphOnly,
+) -> bool {
+    if except.is_empty() {
+        return has_common_variables(left, right, input_types);
+    }
+    let (small, large) = smaller_first(left, right);
+    small.iter().any(|(variable, small_type)| {
+        !small_type.undef
+            && !large.get(variable).undef
+            && input_types.get(variable).undef
+            && !except.contains(variable)
+    })
+}
+
+/// tripletrail: the variables of `pattern` that are the graph name of its quad and path
+/// patterns and appear nowhere else in it (#970). Patterns other than joins, unions, filters and
+/// those two are taken as using all their variables, so none of theirs is graph-only.
+fn graph_only_variables(pattern: &GraphPattern) -> GraphOnly {
+    fn walk<'a>(p: &'a GraphPattern, graph: &mut Vec<&'a Variable>, other: &mut Vec<&'a Variable>) {
+        // A quoted triple's variables are taken as used: its pattern is walked whole.
+        let simple = |t: &GroundTermPattern| {
+            matches!(
+                t,
+                GroundTermPattern::Variable(_)
+                    | GroundTermPattern::NamedNode(_)
+                    | GroundTermPattern::Literal(_)
+            )
+        };
+        let term = |t: &'a GroundTermPattern, other: &mut Vec<&'a Variable>| {
+            if let GroundTermPattern::Variable(v) = t {
+                other.push(v);
+            }
+        };
+        match p {
+            GraphPattern::QuadPattern { subject, object, .. }
+            | GraphPattern::Path { subject, object, .. }
+                if !simple(subject) || !simple(object) =>
+            {
+                p.lookup_used_variables(&mut |v| other.push(v));
+            }
+            GraphPattern::QuadPattern {
+                subject,
+                predicate,
+                object,
+                graph_name,
+            } => {
+                term(subject, other);
+                term(object, other);
+                if let NamedNodePattern::Variable(v) = predicate {
+                    other.push(v);
+                }
+                if let Some(NamedNodePattern::Variable(v)) = graph_name {
+                    graph.push(v);
+                }
+            }
+            GraphPattern::Path {
+                subject,
+                object,
+                graph_name,
+                ..
+            } => {
+                term(subject, other);
+                term(object, other);
+                if let Some(NamedNodePattern::Variable(v)) = graph_name {
+                    graph.push(v);
+                }
+            }
+            GraphPattern::Join { left, right, .. } => {
+                walk(left, graph, other);
+                walk(right, graph, other);
+            }
+            GraphPattern::Union { inner } => {
+                for i in inner {
+                    walk(i, graph, other);
+                }
+            }
+            #[cfg(feature = "sep-0006")]
+            GraphPattern::Lateral { left, right } => {
+                walk(left, graph, other);
+                walk(right, graph, other);
+            }
+            GraphPattern::Filter { inner, expression } => {
+                walk(inner, graph, other);
+                expression.lookup_used_variables(&mut |v| other.push(v));
+            }
+            pattern => pattern.lookup_used_variables(&mut |v| other.push(v)),
+        }
+    }
+    let (mut graph, mut other) = (Vec::new(), Vec::new());
+    walk(pattern, &mut graph, &mut other);
+    let mut out: GraphOnly = Vec::new();
+    for v in graph {
+        if !other.contains(&v) && !out.contains(v) {
+            out.push(v.clone());
+        }
+    }
+    out
+}
+
 /// tripletrail: the two in the order to iterate the first and look up in the second.
 fn smaller_first<'a>(
     a: &'a VariableTypes,
@@ -2184,6 +2324,44 @@ mod tripletrail_tests {
         );
         let estimated = crate::estimate::with_estimator(std::rc::Rc::new(Counts), || plan(q));
         assert!(first(&estimated).unwrap().contains("type"), "{estimated:?}");
+    }
+
+    /// In `GRAPH ?g { … }` every pattern shares `?g`, which is no key to look a triple up by
+    /// (#970): `?ref :includes ?l` came right after the first step joined by `?g` alone, and
+    /// read every `:includes` triple of the graph for each row (over 10 minutes on 41 million
+    /// triples). It comes after `?l rdf:rest* ?n`, which links it by `?l`, as in a named graph.
+    #[test]
+    fn a_graph_variable_alone_does_not_link_a_lookup() {
+        struct Counts;
+        impl crate::estimate::Estimator for Counts {
+            fn triples(
+                &self,
+                subject: crate::estimate::Slot<'_>,
+                predicate: &oxrdf::NamedNode,
+                object: crate::estimate::Slot<'_>,
+            ) -> Option<usize> {
+                use crate::estimate::Slot;
+                Some(match (predicate.as_str(), subject, object) {
+                    (_, Slot::Bound, _) | (_, _, Slot::Bound) => 1,
+                    ("http://e/includes", _, _) => 800,
+                    ("http://e/first", _, _) => 2_400,
+                    _ => 4_800,
+                })
+            }
+        }
+        for graph in ["?g", "<http://e/g1>"] {
+            let q = format!(
+                "SELECT * WHERE {{ GRAPH {graph} {{ ?ref <http://e/includes>/<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>*/<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>/<http://e/at>/<http://e/on> ?e }} }}"
+            );
+            let p = crate::estimate::with_estimator(std::rc::Rc::new(Counts), || plan(&q));
+            let text = format!("{p:?}");
+            let includes = text.find("http://e/includes").unwrap();
+            let rest = text.find("22-rdf-syntax-ns#rest").unwrap();
+            let first = text.find("22-rdf-syntax-ns#first").unwrap();
+            // Either the chain starts from `:includes`, or `:includes` comes after the closure
+            // that links it.
+            assert!(includes < first || includes > rest, "{graph}: {p:?}");
+        }
     }
 
     /// A property path is sized from the data too (#732): `?f a :Tunnel . ?f
