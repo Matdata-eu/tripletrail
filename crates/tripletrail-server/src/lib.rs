@@ -5196,28 +5196,42 @@ fn upload_parts<'a>(
             .ok_or_else(|| HttpError(415, format!("Unsupported content type {media}")))?;
         vec![(Some(format), body)]
     };
-    parts
-        .into_iter()
-        .map(|(format, part)| match format {
+    read_parts(parts, rete_text_limit(max_upload))
+}
+
+/// Each part as the text of an RDF format; the N-Quads text of all `.rete` parts together is
+/// at most `budget` bytes (#505).
+fn read_parts<'a>(parts: Vec<FormPart<'a>>, budget: usize) -> Result<Vec<Part<'a>>, HttpError> {
+    let mut left = budget;
+    let mut out = Vec::with_capacity(parts.len());
+    for (format, part) in parts {
+        out.push(match format {
             // A .rete file (#505) is known by its magic, whatever its Content-Type says.
-            _ if rete::is_rete(part) => rete::nquads_of(part, rete_text_limit(max_upload))
-                .map(|nquads| (RdfFormat::NQuads, std::borrow::Cow::Owned(nquads)))
-                .map_err(|e| match e {
-                    rete::Upload::TooLarge(limit) => HttpError(
+            _ if rete::is_rete(part) => {
+                let nquads = rete::nquads_of(part, left).map_err(|e| match e {
+                    rete::Upload::TooLarge(_) => HttpError(
                         413,
                         format!(
-                            "The N-Quads text of the .rete file is larger than the limit of \
-                             {limit} bytes; load it with tripletrail load"
+                            "The N-Quads text of the .rete files is larger than the limit of \
+                             {budget} bytes; load them with tripletrail load"
                         ),
                     ),
                     rete::Upload::Bad(e) => HttpError::bad_request(e),
-                }),
-            Some(format) => rdf_formats::as_oxigraph(format, part).map_err(HttpError::bad_request),
-            None => Err(HttpError::bad_request(
-                "multipart/form-data: a part of an unknown RDF format",
-            )),
-        })
-        .collect()
+                })?;
+                left -= nquads.len();
+                (RdfFormat::NQuads, std::borrow::Cow::Owned(nquads))
+            }
+            Some(format) => {
+                rdf_formats::as_oxigraph(format, part).map_err(HttpError::bad_request)?
+            }
+            None => {
+                return Err(HttpError::bad_request(
+                    "multipart/form-data: a part of an unknown RDF format",
+                ));
+            }
+        });
+    }
+    Ok(out)
 }
 
 /// Graph Store Protocol writes under row rules (#202): they name one graph, `PUT` and
@@ -5605,6 +5619,29 @@ pub(crate) fn io_message(e: &std::io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The N-Quads text of all `.rete` parts of an upload shares one limit (#505).
+    #[test]
+    fn rete_parts_share_one_text_limit() {
+        let rete = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/rete-fixtures/dataset.rete"),
+        )
+        .unwrap();
+        let one = crate::rete::nquads_of(&rete, usize::MAX).unwrap().len();
+        let parts = || vec![(None, rete.as_slice()), (None, rete.as_slice())];
+        assert_eq!(
+            super::read_parts(vec![(None, rete.as_slice())], one)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(super::read_parts(parts(), 2 * one).unwrap().len(), 2);
+        let Err(e) = super::read_parts(parts(), 2 * one - 1) else {
+            panic!("two parts went past the limit");
+        };
+        assert_eq!(e.0, 413);
+    }
+
     use super::*;
 
     /// Only requests to a dataset wait for its compaction's cutover (#760).
