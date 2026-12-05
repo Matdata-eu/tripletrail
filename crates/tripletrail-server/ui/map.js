@@ -678,6 +678,14 @@ window.TripleTrailMap = (function () {
       const shown = counts.get(c.id);
       if (!shown) return;
       shown.count.classList.remove("map-counting");
+      // Not counted within the query memory (#994): a dash, and why, as for a failed request.
+      if (out.counted === false) {
+        shown.count.textContent = "–";
+        shown.count.title = "Not counted: " + (out.error || "too large for the query memory");
+        shown.unlocated.textContent = "";
+        shown.unlocated.hidden = true;
+        return;
+      }
       shown.count.removeAttribute("title");
       shown.count.textContent = ui.fmtNum(out.features);
       const apart = typeof out.unlocated === "number" && out.unlocated > 0 ? out.unlocated : 0;

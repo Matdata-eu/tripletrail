@@ -290,6 +290,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Fixed
 
+- The map's facets of several collections with a search no longer fail as a whole under a
+  small query memory (#994). Each collection's share of the request's `--query-memory` could be
+  too small for its search (with every layer of RINF's eight countries on, 26 MB of 1 GiB), so
+  the whole request answered `503` or `400` while each collection alone answered. Such a
+  collection is now counted again alone with the request's whole limit, and one still too large
+  is marked under `uncounted` (and shows "–" beside its layer) while the others are counted. See
+  [vector tiles](docs/server.md#vector-tiles).
 - The vehicle filter of routing never goes unchecked without a word (#949): a `pgr:vehicle` with
   no value for any of the rules (in the default graph, `pgr:data_graph` or the rules graph) was
   routed as if there were no rules, and is now an error that says where the values are read.
