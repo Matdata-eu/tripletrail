@@ -1357,7 +1357,8 @@ scratch store (#401):
   `messages`, `key` (the [finding key](validation-and-reasoning.md#finding-keys), 32
   hexadecimal digits), and for a failure of `sh:node`, `sh:and`, `sh:or`, `sh:xone` or `sh:qualifiedValueShape` its `details`: the
   value node's results against the nested shapes, as `sh:detail` gives them), `shapes` (focus and
-  value nodes each shape was checked against), `summary` (the run's
+  value nodes each shape was checked against, and for a targeted shape
+  `validationMilliseconds`, the time it took), `summary` (the run's
   [summary and cell index](validation-and-reasoning.md#run-summary-and-cell-index):
   `results`, `failingFocusNodes`, `bySeverity`, and `cells` with `shapeIri`, `severity`,
   `component`, `results`, `failingFocusNodes` and `samples`) and `coverage`: `untargetedClasses`, the
