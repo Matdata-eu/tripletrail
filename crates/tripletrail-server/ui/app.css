@@ -244,6 +244,7 @@ progress { width: 100%; height: 6px; accent-color: var(--brand-fill); margin-top
 .query-bar select { font-weight: 600; color: var(--text); min-width: 180px; }
 #yasgui { min-height: 70vh; }
 #yasgui .loading { padding: 24px; }
+#yasgui .update-result { margin: 12px 0; padding: 8px 12px; border-left: 3px solid var(--ok); }
 
 /* map page (#139) */
 .page-map { gap: 8px; }
