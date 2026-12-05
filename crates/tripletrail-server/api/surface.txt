@@ -90,12 +90,15 @@ cli entail --location
 cli entail --output
 cli entail --regime [default: rdfs]
 cli export
+cli export --crs
 cli export --data
 cli export --dataset [default: ds]
+cli export --epoch
 cli export --location
 cli export --projjson
 cli export --query
 cli export --row-group-size [default: 65536]
+cli export --split-crs
 cli export --store [default: tripletrail]
 cli export <output>
 cli hash-key
