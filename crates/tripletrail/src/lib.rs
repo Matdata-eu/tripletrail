@@ -49,12 +49,12 @@ mod st_service;
 pub mod statagg;
 mod statistics;
 pub mod temporal;
-pub mod validity;
 pub mod text;
 mod topk;
 pub mod ttfn;
 pub mod udf;
 mod validate;
+pub mod validity;
 pub mod vector;
 pub mod why_empty;
 pub mod window;
@@ -4638,7 +4638,11 @@ impl Engine {
     /// server's, which follows the dataset's shapes. Answers kept from other declarations are
     /// dropped when it gives new ones (a different `Arc`).
     pub fn set_validity_source(&self, source: validity::Source) {
-        *self.validity.source.write().unwrap_or_else(|e| e.into_inner()) = Some(source);
+        *self
+            .validity
+            .source
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(source);
     }
 
     /// The validity declarations queries are parsed with now.

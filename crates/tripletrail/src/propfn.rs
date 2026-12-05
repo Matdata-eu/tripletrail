@@ -1299,7 +1299,9 @@ pub(crate) fn group(left: Option<GraphPattern>, right: GraphPattern) -> GraphPat
         if let (Kind::Valid(_), Some(s)) = (c.kind, c.subject.one()) {
             c.classes = rest
                 .iter()
-                .filter(|t| t.subject == *s && t.predicate == NamedNodePattern::NamedNode(rdf("type")))
+                .filter(|t| {
+                    t.subject == *s && t.predicate == NamedNodePattern::NamedNode(rdf("type"))
+                })
                 .filter_map(|t| match &t.object {
                     TermPattern::NamedNode(n) => Some(n.clone()),
                     _ => None,

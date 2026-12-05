@@ -834,11 +834,16 @@ pub(crate) fn declared(
     let Ok(folder) = folder(state, entry) else {
         return Ok(None);
     };
-    let pack = match pack_files(&folder)? {
+    declared_in(&folder, reader)
+}
+
+/// [`declared`], of the shapes folder `folder`.
+fn declared_in(folder: &Path, reader: Reader) -> Result<Option<Graph>, HttpError> {
+    let pack = match pack_files(folder)? {
         Some((info, files)) => Some(pack_set(&info, &files)?),
         None => None,
     };
-    let own = match own_files(&folder)? {
+    let own = match own_files(folder)? {
         Some((version, files)) => Some(own_set(version, &files, None)?),
         None => None,
     };
@@ -848,6 +853,37 @@ pub(crate) fn declared(
     };
     let all = layers.fold(first.clone(), |all, upper| shapes::overlay(&all, upper));
     Ok(Some(shapes::project(&all, Some(reader), &[])))
+}
+
+/// Gives the dataset's engine the validity its shapes declare (`tts:validity`, and the map's
+/// `tts:time`; #302), read again when its pack or own set changes.
+pub(crate) fn follow_validity(state: &State, entry: &Entry) {
+    let Some(folder) = folder_of(state, entry) else {
+        return;
+    };
+    type Kept = (
+        Option<u64>,
+        std::sync::Arc<Vec<tripletrail::validity::Declaration>>,
+    );
+    let kept: Mutex<Option<Kept>> = Mutex::new(None);
+    entry
+        .engine
+        .set_validity_source(std::sync::Arc::new(move || {
+            let stamp = shapes_stamp(&folder);
+            let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((made_for, declarations)) = kept.as_ref()
+                && *made_for == stamp
+            {
+                return std::sync::Arc::clone(declarations);
+            }
+            let declarations =
+                std::sync::Arc::new(match declared_in(&folder, Reader::OgcFeatures) {
+                    Ok(Some(shapes)) => tripletrail::validity::declarations(&shapes),
+                    _ => Vec::new(),
+                });
+            *kept = Some((stamp, std::sync::Arc::clone(&declarations)));
+            declarations
+        }));
 }
 
 /// As `projected`, with `files` in place of the dataset's own shape set: what `reader` would

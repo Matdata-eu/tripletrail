@@ -711,7 +711,8 @@ percent-encoded, so a customised set can override it by IRI) with:
   its types), map `tts:color` and `tts:minZoom`, `tts:mergeBelow` (never generated: the zoom below which a
   map tile sends one feature per pixel of those smaller than one, 13 without it), `tts:facet` (`tts:Facet-Values` for a code
   list, `tts:Facet-Range` for numbers and dates, `tts:Facet-Text` for other strings), `tts:time` (never generated: the OGC API's
-  `datetime` filter), `tts:drawOrder` (never generated: where the map draws the class), `tts:colorClasses`
+  `datetime` filter; see [validity](#validity)), `tts:validity` (never generated: where a
+  class's validity is, see [validity](#validity)), `tts:drawOrder` (never generated: where the map draws the class), `tts:colorClasses`
   with `tts:upTo` (never generated: a range facet's classes on the map), `tts:colorBy` (never
   generated: a facet's place at the top of the map's "Colour by", lowest first), map views
   (`tts:MapView`, never generated: a named lens on the map with `tts:key`, `rdfs:label`,
@@ -763,6 +764,48 @@ layer, and the signal layer still has its owner facet. A property shape hidden f
 itself is not lent (`import-atlas --hidden-from` hides the facets as well as the node shape, so
 the map's track facets do not reach the describe pages of sidings). `profile=` (IRIs, repeated or comma-separated) keeps only the node
 shapes `tts:inProfile` one of them, and those in no profile, which are in all.
+
+#### Validity
+
+A node shape of a pack or of the dataset's own set says where the validity of its classes'
+instances is with `tts:validity` (#302), never generated:
+
+```turtle
+ex:SectionValidity a sh:NodeShape ; sh:targetClass era:SectionOfLine ;
+    tts:validity [ sh:path era:validity ] .           # the path to the temporal entity
+ex:WorkValidity a sh:NodeShape ; sh:targetClass ex:Work ;
+    tts:validity [ tts:start ex:from ; tts:end ex:to ] .  # the first and last day
+```
+
+Its value is a predicate or a node with `sh:path` (any SHACL path) leading to the instance's
+temporal entity, read as `tt:hasPeriod` reads it (an OWL-Time instant or interval, however it
+is written, a DCAT period of time, a schema.org event, or what `time:hasTime` leads to), or
+leading to a date, a date-time or a `tt:period` value; or a node with `tts:start` and/or
+`tts:end` paths to the dates or date-times from and until which the instance is valid (a date
+end covers its day; a missing side or value leaves that side open). A node shape without
+`tts:validity` whose property shapes carry `tts:time` marks says the same with them
+(`tts:Time-Start`, `tts:Time-End`, or `tts:Time-Instant`, the path to the temporal value). The
+classes are the shape's `sh:targetClass`es (and the shape itself when it is a class), and
+their subclasses.
+
+The dataset's queries read it, through three property functions (`tt:` is
+`http://w3id.org/tripletrail/fn#`):
+
+- `?x tt:validity ?p`: each period `?x` is valid in, a `tt:period`, one row each when it has
+  several (versions published as one resource);
+- `?x tt:validAt ?t`: `?x` is valid at some instant of `?t` (a date: that day, at the dataset's
+  `--time-offset`; a date-time: that instant);
+- `?x tt:validDuring ?p`: `?x` is valid at some instant of the period (`"2026-01-01/.."^^tt:period`).
+
+An entity of no declared class is valid in the period of each `time:hasTime` of it, from its
+`dcat:startDate` or `schema:startDate` to its `dcat:endDate` or `schema:endDate`, and from its
+`schema:validFrom` to its `schema:validThrough`; one of a declared class only by its
+declaration. An entity with none of these is never valid at a time. With `?x a C` in the same
+group, and `C` declared, only `C`'s declaration is read. The OGC API's `datetime` keeps the
+features `tt:validDuring` keeps, so a collection with `tts:validity` or `tts:time` gives the
+same features for `datetime=2026-11-26` as `tt:validAt "2026-11-26"^^xsd:date` does. The
+declarations are read again when the pack or the own set changes; outside the server,
+`Engine::set_validity` takes them (`tripletrail::validity::declarations` reads a shapes graph).
 
 #### Querying the shapes
 
@@ -4068,14 +4111,17 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   `coordRefSys` names the CRS; otherwise `place` is `null`.
 - **Time.** `datetime` keeps the features whose time meets an instant or an interval
   (`2026-02-01`, `2026-01-01T00:00:00Z/2026-03-31`, `2026-04-01/..`, `../2025-12-31`; RFC 3339
-  dates or date-times, a date covering its whole day). A feature's time comes from the
-  property shapes marked with `tts:time`: `tts:Time-Instant` (it holds then), or
+  dates or date-times, a date covering its whole day): those `?f tt:validDuring` it, by the
+  validity the shapes declare ([validity](#validity)): `tts:validity`, or the property shapes
+  marked with `tts:time`: `tts:Time-Instant` (it holds then), or
   `tts:Time-Start` and `tts:Time-End` (a missing start or end leaves that side open, so work
   without an end still holds). An instant meets the filter when it is in the interval, a
   start and end when the two overlap; a feature without any time is left out. Values and
-  bounds without a timezone are read as UTC (RFC 3339 asks for one in `datetime`), and a date
-  with a timezone covers its day in that timezone. Generated shapes mark no time, so `datetime` is ignored until
-  the dataset's own shapes add `tts:time`, for example in a file of their own:
+  bounds without a timezone are read at the dataset's `--time-offset` (UTC by default; RFC
+  3339 asks for one in `datetime`), and a date with a timezone covers its day in that timezone.
+  JSON-FG's `time` and the temporal extent read the `tts:time` marks. Generated shapes mark no
+  time, so `datetime` is ignored until the dataset's own shapes add `tts:validity` or
+  `tts:time`, for example in a file of their own:
 
   ```turtle
   <urn:tripletrail:shape:http%3A%2F%2Fexample.com%2FWork:http%3A%2F%2Fexample.com%2Ffrom>

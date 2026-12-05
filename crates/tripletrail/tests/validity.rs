@@ -107,7 +107,9 @@ fn column(engine: &Engine, query: &str) -> Vec<String> {
 }
 
 fn names(v: &[&str]) -> Vec<String> {
-    v.iter().map(|n| format!("<http://example.com/{n}>")).collect()
+    v.iter()
+        .map(|n| format!("<http://example.com/{n}>"))
+        .collect()
 }
 
 #[test]
@@ -137,11 +139,17 @@ fn valid_at_a_day() {
     let e = engine();
     // A date is that whole day: sol1 ends on the 25th, sol2 starts on the 26th.
     assert_eq!(
-        column(&e, r#"SELECT ?s WHERE { ?s a era:SectionOfLine ; tt:validAt "2026-11-26"^^xsd:date }"#),
+        column(
+            &e,
+            r#"SELECT ?s WHERE { ?s a era:SectionOfLine ; tt:validAt "2026-11-26"^^xsd:date }"#
+        ),
         names(&["sol2", "sol3"])
     );
     assert_eq!(
-        column(&e, r#"SELECT ?s WHERE { ?s a era:OperationalPoint ; tt:validAt "2026-11-26"^^xsd:date }"#),
+        column(
+            &e,
+            r#"SELECT ?s WHERE { ?s a era:OperationalPoint ; tt:validAt "2026-11-26"^^xsd:date }"#
+        ),
         names(&["op1", "op3"])
     );
     // An instant: op3 ends at 10:00, so not at noon; t1 starts at noon.
@@ -165,7 +173,10 @@ fn valid_during_a_period() {
         names(&["d2", "e1", "op2", "sol2", "t1"])
     );
     assert_eq!(
-        column(&e, r#"SELECT ?s WHERE { ?s tt:validDuring "../2019-06-30"^^tt:period }"#),
+        column(
+            &e,
+            r#"SELECT ?s WHERE { ?s tt:validDuring "../2019-06-30"^^tt:period }"#
+        ),
         names(&["op3", "sol3"])
     );
 }
@@ -201,7 +212,10 @@ fn without_declarations_the_defaults() {
     )
     .unwrap();
     assert_eq!(
-        column(&e, r#"SELECT ?s WHERE { ?s tt:validAt "2026-11-26"^^xsd:date }"#),
+        column(
+            &e,
+            r#"SELECT ?s WHERE { ?s tt:validAt "2026-11-26"^^xsd:date }"#
+        ),
         names(&["d1", "e1", "op4"])
     );
     // Declarations set later apply to the next query, not a kept answer.
@@ -213,7 +227,10 @@ fn without_declarations_the_defaults() {
         .collect();
     e.set_validity(declarations(&shapes));
     assert_eq!(
-        column(&e, r#"SELECT ?s WHERE { ?s tt:validAt "2026-11-26"^^xsd:date }"#),
+        column(
+            &e,
+            r#"SELECT ?s WHERE { ?s tt:validAt "2026-11-26"^^xsd:date }"#
+        ),
         names(&["d1", "e1", "op1", "op3", "sol2", "sol3", "t1"])
     );
 }

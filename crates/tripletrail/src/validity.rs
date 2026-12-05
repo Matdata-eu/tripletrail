@@ -236,9 +236,7 @@ fn path(shapes: &Graph, p: TermRef<'_>, depth: usize) -> Option<PropertyPathExpr
         Some(out)
     };
     let fold = |items: Vec<P>, f: fn(Box<P>, Box<P>) -> P| {
-        items
-            .into_iter()
-            .reduce(|a, b| f(Box::new(a), Box::new(b)))
+        items.into_iter().reduce(|a, b| f(Box::new(a), Box::new(b)))
     };
     if let Some(list) = shapes.object_for_subject_predicate(node, &sh("alternativePath")) {
         return fold(members(list)?, P::Alternative);
@@ -454,7 +452,9 @@ fn sides(
         }
         args.push(Expression::Variable(v));
     }
-    let Some(any) = bound.into_iter().reduce(|a, b| Expression::Or(Box::new(a), Box::new(b)))
+    let Some(any) = bound
+        .into_iter()
+        .reduce(|a, b| Expression::Or(Box::new(a), Box::new(b)))
     else {
         return out;
     };
@@ -486,10 +486,8 @@ fn periods(
     fresh: &dyn Fn(&str) -> Variable,
 ) -> Option<GraphPattern> {
     let all = current();
-    let restricted = !classes.is_empty()
-        && classes
-            .iter()
-            .all(|c| all.iter().any(|d| d.class == *c));
+    let restricted =
+        !classes.is_empty() && classes.iter().all(|c| all.iter().any(|d| d.class == *c));
     let chosen: Vec<&Declaration> = all
         .iter()
         .filter(|d| !restricted || classes.contains(&d.class))
@@ -516,7 +514,12 @@ fn periods(
                 .map(|i| PropertyPathExpression::NamedNode(named(&i)))
                 .reduce(|a, b| PropertyPathExpression::Alternative(Box::new(a), Box::new(b)))
         };
-        let schema = |n: &str| vec![format!("http://{SCHEMA}{n}"), format!("https://{SCHEMA}{n}")];
+        let schema = |n: &str| {
+            vec![
+                format!("http://{SCHEMA}{n}"),
+                format!("https://{SCHEMA}{n}"),
+            ]
+        };
         let with_dcat = |n: &str| {
             let mut out = schema(n);
             out.push(format!("http://www.w3.org/ns/dcat#{n}"));
@@ -528,7 +531,9 @@ fn periods(
             join(
                 path_pattern(
                     x.clone(),
-                    &PropertyPathExpression::NamedNode(named("http://www.w3.org/2006/time#hasTime")),
+                    &PropertyPathExpression::NamedNode(named(
+                        "http://www.w3.org/2006/time#hasTime",
+                    )),
                     var(&t),
                 ),
                 crate::owltime::step(&var(&t), &var(p), fresh)?,

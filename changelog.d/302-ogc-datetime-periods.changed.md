@@ -1,0 +1,1 @@
+- The OGC API's and the map's `datetime` filter keeps the features `tt:validDuring` keeps (#302): it reads `tts:validity` as well as `tts:time`, and values and bounds without a timezone are read at the dataset's `--time-offset` (UTC by default, as before), so `datetime=` and `tt:validAt` give the same features.

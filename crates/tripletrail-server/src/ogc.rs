@@ -345,8 +345,12 @@ pub(crate) struct Collection {
     pub(crate) color: Option<String>,
     /// `tts:instances`: how many features the profile counted (generated shapes).
     pub(crate) instances: Option<u64>,
-    /// The paths `tts:time` marks, which `datetime` filters on.
+    /// The paths `tts:time` marks, which JSON-FG's `time` and the temporal extent read.
     time: Time,
+    /// Whether the shapes declare where the validity of the class's features is
+    /// (`tts:validity` on a node shape of the class, #302), which `datetime` filters on as
+    /// `tts:time` does.
+    validity: bool,
     /// The map views (`tts:MapView`) that show the collection, with what each sets on it.
     pub(crate) views: Vec<ViewPart>,
     /// The dataset's base IRI (`--base-iri`, when it has one): the ids of the features under
@@ -620,15 +624,17 @@ impl Time {
 }
 
 impl Collection {
-    /// Whether the shapes mark a time of the features (`tts:time`), which `datetime` filters on.
+    /// Whether the shapes say when the features are valid (`tts:time` or `tts:validity`),
+    /// which `datetime` filters on.
     pub(crate) fn has_time(&self) -> bool {
-        !self.time.is_empty()
+        !self.time.is_empty() || self.validity
     }
 
     /// The SPARQL over `?f` that keeps the features whose time meets `datetime`, as the
-    /// items' `datetime` (#37): empty when the collection has no `tts:time`.
+    /// items' `datetime` (#37): empty when the collection has neither `tts:time` nor
+    /// `tts:validity`.
     pub(crate) fn time_filter(&self, datetime: &str) -> Result<String, HttpError> {
-        time_filter(&self.time, datetime)
+        time_filter(self.has_time(), datetime)
     }
 }
 
@@ -1789,6 +1795,8 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
     };
     let mut out = Vec::new();
     let mut taken = std::collections::HashSet::new();
+    // The classes whose validity the shapes declare (#302).
+    let declared = tripletrail::validity::declarations(shapes);
     let target = sh("targetClass");
     let mut nodes: Vec<_> = shapes
         .triples_for_predicate(&target)
@@ -1948,6 +1956,7 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
             }),
             instances: text(node, &tts("instances")).and_then(|n| n.parse().ok()),
             time,
+            validity: declared.iter().any(|d| d.class.as_ref() == class),
             views: Vec::new(),
             label_strip: None,
             most_specific: matches!(
@@ -2488,7 +2497,7 @@ fn items(
         ));
     }
     if let Some(datetime) = params.get("datetime") {
-        filter.push_str(&time_filter(&collection.time, datetime)?);
+        filter.push_str(&collection.time_filter(datetime)?);
     }
     if let Some(area) = crate::area::area_filter(
         entry, view, collection, layers, None, params, false, timeout,
@@ -3016,110 +3025,64 @@ fn fg_instant(v: &oxigraph::model::Literal) -> Option<FgInstant> {
 }
 
 /// The SPARQL that keeps the features whose time meets `datetime` (an instant or an interval
-/// `start/end`, either end open with `..` or empty; RFC 3339 dates or date-times, a date covering its day). Values
-/// without a timezone are read as UTC. A feature
-/// with an instant meets it when the instant is in the interval; one with a start and an end
-/// when the two intervals overlap, a missing start or end leaving that side open. A feature
-/// without any time is left out. Without `tts:time` in the shapes, `datetime` is ignored.
-fn time_filter(time: &Time, datetime: &str) -> Result<String, HttpError> {
-    let (low, high) = interval(datetime)?;
-    if time.is_empty() {
+/// `start/end`, either end open with `..` or empty; RFC 3339 dates or date-times, a date
+/// covering its day): `?f tt:validDuring` it (#302), so the features valid at some instant of
+/// it, by the validity the shapes declare (`tts:validity`, or the `tts:time` marks: an instant,
+/// or a start and an end, a missing one leaving that side open). Values and bounds without a
+/// timezone are read at the dataset's offset (`--time-offset`, UTC by default), as `tt:validAt`
+/// reads them. A feature without any time is left out. Without `tts:time` or `tts:validity`
+/// (`has_time` false), `datetime` is checked and ignored.
+fn time_filter(has_time: bool, datetime: &str) -> Result<String, HttpError> {
+    let period = period_literal(datetime)?;
+    if !has_time {
         return Ok(String::new());
     }
-    // A date value covers its day (in its own timezone, if it has one): it begins at its
-    // start and ends at its end (the time goes between the date and its timezone). A value
-    // without a timezone is read as UTC (else it would not compare with a bound within 14 h).
-    let dt = xsd::DATE_TIME.as_str();
-    let utc = |e: String| format!("IF(TZ({e}) = \"\", <{dt}>(CONCAT(STR({e}), \"Z\")), {e})");
-    let begins = |v: &str| utc(format!("<{dt}>({v})"));
-    let ends = |v: &str| {
-        utc(format!(
-            "IF(DATATYPE({v}) = <{}>, <{dt}>(CONCAT(SUBSTR(STR({v}), 1, 10), \"T23:59:59.999\", SUBSTR(STR({v}), 11))), <{dt}>({v}))",
-            xsd::DATE.as_str()
-        ))
-    };
-    let at_least = |v: &str| low.as_ref().map(|l| format!("{} >= {l}", ends(v)));
-    let at_most = |v: &str| high.as_ref().map(|h| format!("{} <= {h}", begins(v)));
-    let all = |tests: Vec<Option<String>>| {
-        let tests: Vec<String> = tests.into_iter().flatten().collect();
-        if tests.is_empty() {
-            "true".to_owned()
-        } else {
-            tests.join(" && ")
-        }
-    };
-    let mut out = String::new();
-    let mut alternatives = Vec::new();
-    if let Some(path) = &time.instant {
-        out.push_str(&format!(" OPTIONAL {{ ?f {path} ?ti }}"));
-        alternatives.push(format!(
-            "(BOUND(?ti) && {})",
-            all(vec![at_least("?ti"), at_most("?ti")])
-        ));
-    }
-    if time.start.is_some() || time.end.is_some() {
-        let mut bound = Vec::new();
-        let mut tests = Vec::new();
-        if let Some(path) = &time.start {
-            out.push_str(&format!(" OPTIONAL {{ ?f {path} ?ts }}"));
-            bound.push("BOUND(?ts)");
-            // It starts before the interval ends.
-            tests.push(at_most("?ts").map(|t| format!("(!BOUND(?ts) || {t})")));
-        }
-        if let Some(path) = &time.end {
-            out.push_str(&format!(" OPTIONAL {{ ?f {path} ?te }}"));
-            bound.push("BOUND(?te)");
-            // It ends after the interval starts.
-            tests.push(at_least("?te").map(|t| format!("(!BOUND(?te) || {t})")));
-        }
-        alternatives.push(format!("(({}) && {})", bound.join(" || "), all(tests)));
-    }
-    out.push_str(&format!(" FILTER({})", alternatives.join(" || ")));
-    Ok(out)
+    Ok(format!(" ?f <{TT_FN}validDuring> {period} ."))
 }
 
-/// The bounds of `datetime` as `xsd:dateTime` literals, `None` for an open end. A date
-/// covers its whole day.
-fn interval(datetime: &str) -> Result<(Option<String>, Option<String>), HttpError> {
+const TT_FN: &str = "http://w3id.org/tripletrail/fn#";
+
+/// `datetime` as a SPARQL literal of its period: a `tt:period` `start/end` (`..` for an open
+/// side), or the date or date-time itself.
+fn period_literal(datetime: &str) -> Result<String, HttpError> {
     let bad = || {
         HttpError::bad_request(format!(
             "Invalid datetime {datetime}: an RFC 3339 date or date-time, or an interval start/end (.. for an open end)"
         ))
     };
-    let bound = |text: &str, end: bool| -> Result<Option<String>, HttpError> {
+    // One side: its text, and whether it is a date-time.
+    let side = |text: &str| -> Result<Option<(String, bool)>, HttpError> {
         if text.is_empty() || text == ".." {
             return Ok(None);
         }
-        // A bound without an offset (RFC 3339 asks for one) is read as UTC, like the data.
-        let literal = |mut value: String| -> Result<Option<String>, HttpError> {
-            let parsed = oxsdatatypes::DateTime::from_str(&value).map_err(|_| bad())?;
-            if parsed.timezone_offset().is_none() {
-                value.push('Z');
-            }
-            Ok(Some(format!("\"{value}\"^^<{}>", xsd::DATE_TIME.as_str())))
-        };
         if text.contains('T') || text.contains('t') {
-            literal(text.to_uppercase())
+            let text = text.to_uppercase();
+            oxsdatatypes::DateTime::from_str(&text).map_err(|_| bad())?;
+            Ok(Some((text, true)))
         } else if oxsdatatypes::Date::from_str(text).is_ok() {
-            literal(format!(
-                "{text}T{}",
-                if end { "23:59:59.999Z" } else { "00:00:00Z" }
-            ))
+            Ok(Some((text.to_owned(), false)))
         } else {
             Err(bad())
         }
     };
+    let literal = |text: &str, datatype: &str| format!("\"{text}\"^^<{datatype}>");
     match datetime.split_once('/') {
         Some((start, end)) => {
-            let low = bound(start, false)?;
-            let high = bound(end, true)?;
-            if low.is_none() && high.is_none() {
+            let (start, end) = (side(start)?, side(end)?);
+            if start.is_none() && end.is_none() {
                 return Err(bad());
             }
-            Ok((low, high))
+            let text = |s: Option<(String, bool)>| s.map_or_else(|| "..".to_owned(), |(t, _)| t);
+            Ok(literal(
+                &format!("{}/{}", text(start), text(end)),
+                &format!("{TT_FN}period"),
+            ))
         }
-        None if datetime == ".." || datetime.is_empty() => Err(bad()),
-        None => Ok((bound(datetime, false)?, bound(datetime, true)?)),
+        None => match side(datetime)? {
+            Some((text, true)) => Ok(literal(&text, xsd::DATE_TIME.as_str())),
+            Some((text, false)) => Ok(literal(&text, xsd::DATE.as_str())),
+            None => Err(bad()),
+        },
     }
 }
 

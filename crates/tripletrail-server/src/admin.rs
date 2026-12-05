@@ -1365,6 +1365,7 @@ fn add_dataset(state: &State, params: &Params) -> Result<Reply, HttpError> {
         mode,
     ));
     crate::warm_row_rules(state, &entry);
+    crate::shapes::follow_validity(state, &entry);
     registry.datasets.insert(name.clone(), entry);
     created.dir = None;
     let v = describe(&registry, &name, false);

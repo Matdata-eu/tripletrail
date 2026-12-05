@@ -854,6 +854,7 @@ impl Handle {
             mode,
         ));
         warm_row_rules(&self.state, &entry);
+        crate::shapes::follow_validity(&self.state, &entry);
         self.state
             .registry
             .write_unpoisoned()
