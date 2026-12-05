@@ -449,7 +449,9 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   - Locks are taken without poisoning: a panic inside a transaction (caught by the server)
     leaves its writes out and the store usable.
   - A write looks up its terms in the dictionary and checks its quads in the segments in
-    parallel (`Transaction::insert_all`, which `INSERT DATA` and `INSERT … WHERE` use). On a
+    parallel (`Transaction::insert_all`, which `INSERT DATA` and `INSERT … WHERE` use, and
+    `Transaction::remove_all`, which `DELETE DATA`, `DELETE … WHERE`, `CLEAR`, `DROP` and the
+    Graph Store Protocol's `PUT` use, #966). On a
     store on disk this runs on a pool of more threads than cores (`TRIPLETRAIL_LOOKUP_THREADS`,
     by default 4 per core, 32 to 128): right after a store opens, each lookup can wait on a
     read of the disk, and the reads then wait side by side rather than one after another

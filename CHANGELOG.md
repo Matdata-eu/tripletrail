@@ -15,6 +15,12 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Performance
 
+- An update that deletes many quads (`DELETE … WHERE`, `DELETE DATA`, `CLEAR`, `DROP`, a Graph
+  Store Protocol `PUT`) looks their terms up and checks them in the store on every core, as an
+  insert does, not one by one (#966). Deleting 50,000 whole subjects (550,000 quads) from a
+  5.5M-quad store on disk, 4 cores: the lookups 1.43 s → 0.37 s, the commit's "changes and
+  term lookups" step 2.36 s → 1.19 s, of which the WHERE takes 0.8 s.
+
 - A query whose patterns sit in `GRAPH ?g { … }` no longer looks a triple up by the graph alone
   (#970): the planner linked every pattern through `?g`, so a long property path such as
   `?ref era:includes/rdf:rest*/rdf:first/(era:startsAt|era:endsAt)/era:hasTopoCoordinate/era:onLinearElement ?e`
