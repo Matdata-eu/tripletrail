@@ -113,6 +113,8 @@ pub mod vocab {
             NamedNodeRef::new_unchecked("http://w3id.org/tripletrail/shacl#distinctFocusNodes");
         pub const FAILING_FOCUS_NODES: NamedNodeRef<'static> =
             NamedNodeRef::new_unchecked("http://w3id.org/tripletrail/shacl#failingFocusNodes");
+        pub const VALIDATION_MILLISECONDS: NamedNodeRef<'static> =
+            NamedNodeRef::new_unchecked("http://w3id.org/tripletrail/shacl#validationMilliseconds");
     }
 
     pub mod sh {

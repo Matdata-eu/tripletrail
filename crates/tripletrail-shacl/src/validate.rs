@@ -18,6 +18,7 @@ use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Ordering;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use tripletrail_store::TermId;
 
 /// How deep shapes may refer to shapes (through `sh:node`, `sh:property`, ...) for one focus
@@ -76,6 +77,8 @@ pub struct Validator<'a> {
     /// For `sh:uniqueValuesFor`: per shape and properties, how many of the shape's target
     /// nodes have each combination of values.
     unique_keys: RefCell<UniqueCounts>,
+    /// Per targeted shape, the time [`Validator::report`] took on its focus nodes (#938).
+    times: RefCell<FxHashMap<u32, Duration>>,
     /// For `sh:uniqueValuesFor`: the target nodes of a shape in the whole data graph.
     all_targets: RefCell<FxHashMap<u32, Rc<FxHashSet<Term>>>>,
     error: RefCell<Option<ShaclError>>,
@@ -103,6 +106,7 @@ impl<'a> Validator<'a> {
             targets: RefCell::default(),
             unique_keys: RefCell::default(),
             all_targets: RefCell::default(),
+            times: RefCell::default(),
             error: RefCell::default(),
             id_plans: RefCell::default(),
             id_subclass: RefCell::default(),
@@ -542,25 +546,42 @@ impl<'a> Validator<'a> {
     /// the members of `sh:and`, `sh:or` and `sh:xone`, and for `sh:qualifiedMinCount` the
     /// qualified shape (`sh:not` has none, its shape conforms). At most about 1,000 details
     /// (`MAX_DETAILS`) per focus node and targeted shape.
+    ///
+    /// The time each targeted shape takes is kept for [`Validator::shape_counts`]: from
+    /// finding its focus nodes to checking the last one, with the shapes it reaches, but not
+    /// the time `emit` takes.
     pub fn report(&self, emit: &mut dyn FnMut(ValidationResult<'a>)) {
         for &s in self.shapes.targeted() {
-            if let Some((ids, foci)) = self.focus_ids(s) {
-                self.prefetch_ids(ids, s, &foci);
-                for f in foci {
-                    if !self.check_id(ids, f, s, 0)
-                        && let Some(focus) = ids.term_of(f)
-                    {
-                        self.explain(&focus, s, 0, &Cell::new(MAX_DETAILS), emit);
-                    }
-                }
-                continue;
-            }
-            let foci = self.focus_nodes(s);
-            self.prefetch_for(s, &foci);
-            for focus in foci {
-                if !self.check_any(&focus, s) {
+            let start = Instant::now();
+            let mut emitting = Duration::ZERO;
+            self.report_shape(s, &mut |r| {
+                let t = Instant::now();
+                emit(r);
+                emitting += t.elapsed();
+            });
+            let took = start.elapsed().saturating_sub(emitting);
+            *self.times.borrow_mut().entry(s.0).or_default() += took;
+        }
+    }
+
+    /// [`Validator::report`] for the focus nodes of one targeted shape.
+    fn report_shape(&self, s: ShapeId, emit: &mut dyn FnMut(ValidationResult<'a>)) {
+        if let Some((ids, foci)) = self.focus_ids(s) {
+            self.prefetch_ids(ids, s, &foci);
+            for f in foci {
+                if !self.check_id(ids, f, s, 0)
+                    && let Some(focus) = ids.term_of(f)
+                {
                     self.explain(&focus, s, 0, &Cell::new(MAX_DETAILS), emit);
                 }
+            }
+            return;
+        }
+        let foci = self.focus_nodes(s);
+        self.prefetch_for(s, &foci);
+        for focus in foci {
+            if !self.check_any(&focus, s) {
+                self.explain(&focus, s, 0, &Cell::new(MAX_DETAILS), emit);
             }
         }
     }
@@ -602,7 +623,8 @@ impl<'a> Validator<'a> {
     /// the value nodes of its parent, once per parent focus node (so a node reached from two
     /// parents counts twice), and the distinct focus nodes of each shape (each once). The
     /// value nodes of a property shape are those of its path; a node shape's value node is
-    /// its focus node. The failing focus nodes are 0: see [`crate::FailingFocusNodes`].
+    /// its focus node. The failing focus nodes are 0: see [`crate::FailingFocusNodes`]. A
+    /// targeted shape also has the time [`Validator::report`] took on it.
     pub fn shape_counts(&self) -> Vec<ShapeCount> {
         let mut counts = vec![(0usize, 0usize); self.shapes.len()];
         let mut distinct: Vec<FxHashSet<u64>> = vec![FxHashSet::default(); self.shapes.len()];
@@ -613,6 +635,7 @@ impl<'a> Validator<'a> {
         }
         let shapes = self.shapes;
         let targeted: FxHashSet<u32> = shapes.targeted().iter().map(|s| s.0).collect();
+        let times = self.times.borrow();
         counts
             .into_iter()
             .enumerate()
@@ -627,6 +650,7 @@ impl<'a> Validator<'a> {
                     value_nodes,
                     distinct_focus_nodes: distinct[i].len(),
                     failing_focus_nodes: 0,
+                    validation_time: times.get(&(i as u32)).copied(),
                 }
             })
             .collect()

@@ -66,6 +66,9 @@ def test_shape_counts():
     # A shape with an IRI is its own; an inline property shape is named from its node shape.
     assert counts["http://example.com/Car"]["shape_iri"] == "http://example.com/Car"
     assert all(c["shape_iri"].startswith("http://example.com/Car#") for c in props)
+    # A targeted shape has its time in milliseconds; its property shapes' is in it (#938).
+    assert counts["http://example.com/Car"]["validation_milliseconds"] >= 0
+    assert all(c["validation_milliseconds"] is None for c in props)
     # The summary: each property shape's one result is a cell of its own.
     s = report.summary
     assert (s["results"], s["failing_focus_nodes"]) == (2, 2)
