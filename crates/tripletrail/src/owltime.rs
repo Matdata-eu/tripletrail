@@ -362,27 +362,44 @@ fn local(t: &Term, ns: &str) -> Option<String> {
     }
 }
 
+/// One part of a writing: its kind (`time:inXSDDate`, `time:year`...) and value, or the
+/// period of a whole writing already read from its value's id (#1029).
+pub(crate) enum Part {
+    Term(String, Term),
+    Known(Period),
+}
+
+/// The writings of each node of each side (`i`, `b`, `e`), the parts of each writing, keyed
+/// by the nodes' and writings' identities.
+pub(crate) type Sides<K> = BTreeMap<&'static str, BTreeMap<K, BTreeMap<K, Vec<Part>>>>;
+
+/// The side of a row, as [`writings`] names it.
+fn side_name(side: &str) -> Option<&'static str> {
+    Some(match side {
+        "i" => "i",
+        "b" => "b",
+        "e" => "e",
+        "d" => "d",
+        _ => return None,
+    })
+}
+
 /// The period of an entity's writings, each `[side, node, kind, writing, value]`.
 pub(crate) fn period_of_parts(rows: &[Vec<Term>], offset: i64) -> Option<Period> {
-    // side -> node -> writing -> (kind, value) parts
-    type Writings = BTreeMap<String, Vec<(String, Term)>>;
-    let mut sides: BTreeMap<&str, BTreeMap<String, Writings>> = BTreeMap::new();
+    let mut sides: Sides<String> = BTreeMap::new();
     let mut durations = Vec::new();
     for row in rows {
         let [side, node, kind, writing, value] = row.as_slice() else {
             continue;
         };
         let Term::Literal(side) = side else { continue };
-        let side = match side.value() {
-            "i" => "i",
-            "b" => "b",
-            "e" => "e",
-            "d" => {
-                durations.push(value.clone());
-                continue;
-            }
-            _ => continue,
+        let Some(side) = side_name(side.value()) else {
+            continue;
         };
+        if side == "d" {
+            durations.push(value.clone());
+            continue;
+        }
         let kind = match kind {
             Term::NamedNode(n) => n.as_str().to_owned(),
             _ => continue,
@@ -394,8 +411,17 @@ pub(crate) fn period_of_parts(rows: &[Vec<Term>], offset: i64) -> Option<Period>
             .or_default()
             .entry(writing.to_string())
             .or_default()
-            .push((kind, value.clone()));
+            .push(Part::Term(kind, value.clone()));
     }
+    period_of_sides(&sides, &durations, offset)
+}
+
+/// The period of an entity from its writings by side, and its durations.
+pub(crate) fn period_of_sides<K: Ord>(
+    sides: &Sides<K>,
+    durations: &[Term],
+    offset: i64,
+) -> Option<Period> {
     let node_periods = |side: &str| -> Vec<Period> {
         sides.get(side).map_or_else(Vec::new, |nodes| {
             nodes
@@ -440,7 +466,7 @@ fn end_side(p: Period) -> Option<i64> {
 
 /// The period of one instant from its writings: their intersection, or the most precise one
 /// when they have nothing in common.
-fn instant_period(writings: &BTreeMap<String, Vec<(String, Term)>>, offset: i64) -> Option<Period> {
+fn instant_period<K>(writings: &BTreeMap<K, Vec<Part>>, offset: i64) -> Option<Period> {
     let periods: Vec<Period> = writings
         .values()
         .filter_map(|parts| writing_period(parts, offset))
@@ -462,8 +488,11 @@ fn instant_period(writings: &BTreeMap<String, Vec<(String, Term)>>, offset: i64)
 }
 
 /// The period of one writing: an XSD value, a date-time description or a time position.
-fn writing_period(parts: &[(String, Term)], offset: i64) -> Option<Period> {
-    if let [(kind, value)] = parts {
+fn writing_period(parts: &[Part], offset: i64) -> Option<Period> {
+    if let [Part::Known(p)] = parts {
+        return Some(*p);
+    }
+    if let [Part::Term(kind, value)] = parts {
         let name = kind.strip_prefix(TIME).unwrap_or(kind);
         if XSD_WRITINGS.contains(&name)
             || kind.ends_with("/startDate")
@@ -507,12 +536,12 @@ fn number(t: &Term) -> Option<(i64, String)> {
 
 /// A `time:DateTimeDescription`: its parts down to its unit (by default the finest part it
 /// has), as the span of that unit.
-fn description_period(parts: &[(String, Term)], offset: i64) -> Option<Period> {
+fn description_period(parts: &[Part], offset: i64) -> Option<Period> {
     let get = |name: &str| {
-        parts
-            .iter()
-            .find(|(k, _)| k.strip_prefix(TIME) == Some(name))
-            .map(|(_, v)| v)
+        parts.iter().find_map(|p| match p {
+            Part::Term(k, v) if k.strip_prefix(TIME) == Some(name) => Some(v),
+            _ => None,
+        })
     };
     let year = number(get("year")?)?.0;
     let unit = get("unitType").and_then(|u| local(u, TIME));
@@ -585,6 +614,200 @@ fn add_duration(start: i64, d: &Term) -> Option<i64> {
         0,
     )?
     .start
+}
+
+// ---------------------------------------------------------------------------------------------
+// On term ids
+// ---------------------------------------------------------------------------------------------
+
+/// Whether `aggregates` is the one aggregate [`step`] makes: [`PARTS`] of the five variables
+/// packed by `tt:aggregateArguments`. Their columns' variables, in that order.
+pub(crate) fn parts_of(
+    aggregates: &[(Variable, AggregateExpression)],
+) -> Option<(&Variable, [&Variable; 5])> {
+    let [(out, aggregate)] = aggregates else {
+        return None;
+    };
+    let AggregateExpression::FunctionCall {
+        name: AggregateFunction::Custom(name),
+        expr: Expression::FunctionCall(Function::Custom(packer), args),
+        distinct: false,
+    } = aggregate
+    else {
+        return None;
+    };
+    if name.as_str() != PARTS || packer.as_str() != crate::statagg::ARGUMENTS {
+        return None;
+    }
+    let vars: Vec<&Variable> = args
+        .iter()
+        .map(|a| match a {
+            Expression::Variable(v) => Some(v),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    Some((out, vars.try_into().ok()?))
+}
+
+/// The `GROUP` that [`step`] makes, on term ids (#1029): the rows of its writings from the
+/// id executor, grouped by the entity on ids, and each entity's period made from its rows'
+/// terms, read once per id. The evaluator instead packs every row's five terms into one
+/// literal and parses it back, which made `tt:hasPeriod` over many subjects cost about 40 µs
+/// an entity. `None` for any other `GROUP`, or when the ids don't cover its pattern.
+pub(crate) fn group_on_ids(
+    eval: &crate::idtree::Eval<'_>,
+    inner: &GraphPattern,
+    keys: &[Variable],
+    aggregates: &[(Variable, AggregateExpression)],
+) -> Option<crate::idtree::Table> {
+    use std::collections::HashMap as FxHashMap;
+    use tripletrail_store::TermId;
+    let (out, args) = parts_of(aggregates)?;
+    if keys.is_empty() {
+        return None;
+    }
+    let t = eval.eval(inner)?;
+    let arg_cols: Vec<usize> = args.iter().map(|v| t.col(v)).collect::<Option<_>>()?;
+    // No `MAX_GROUPS` bound: there is one group per entity, and every entity's period is wanted.
+    let groups = crate::idtree::group_rows(&t, keys, usize::MAX)?;
+    let snapshot = eval.snapshot;
+    let offset = eval.time_offset;
+    let cancelled = eval.cancelled;
+    // The period of each group, on the query's threads; `Err` when an id has no term.
+    let [side_col, node_col, kind_col, writing_col, value_col] = arg_cols[..] else {
+        return None;
+    };
+    let parts = tripletrail_store::par::chunks_sized(groups.len(), 512, 256, |range| {
+        // The sides and kinds are a few terms, read once.
+        let mut names: FxHashMap<TermId, Option<&'static str>> = FxHashMap::default();
+        let mut kinds: FxHashMap<TermId, Option<String>> = FxHashMap::default();
+        let mut periods = Vec::with_capacity(range.len());
+        for g in range {
+            if g % 1024 == 0 && cancelled() {
+                return Err(());
+            }
+            let mut sides: Sides<TermId> = BTreeMap::new();
+            let mut durations = Vec::new();
+            for &r in groups.rows(g) {
+                let row = t.row(r as usize);
+                let ids = [
+                    row[side_col],
+                    row[node_col],
+                    row[kind_col],
+                    row[writing_col],
+                    row[value_col],
+                ];
+                if ids.contains(&TermId(0)) {
+                    // An unbound argument: the evaluator skips the row.
+                    continue;
+                }
+                let side = match names.get(&ids[0]) {
+                    Some(side) => *side,
+                    None => {
+                        let term = snapshot.term(ids[0]).map_err(|_| ())?;
+                        let side = match &term {
+                            Term::Literal(l) => side_name(l.value()),
+                            _ => None,
+                        };
+                        names.insert(ids[0], side);
+                        side
+                    }
+                };
+                let Some(side) = side else { continue };
+                let value = ids[4];
+                if side == "d" {
+                    durations.push(snapshot.term(value).map_err(|_| ())?);
+                    continue;
+                }
+                let kind = match kinds.entry(ids[2]) {
+                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(match snapshot.term(ids[2]).map_err(|_| ())? {
+                            Term::NamedNode(n) => Some(n.into_string()),
+                            _ => None,
+                        })
+                    }
+                };
+                let Some(kind) = kind.as_deref() else {
+                    continue;
+                };
+                // A date kept in its id: its day, without making its term.
+                let part = match date_of_id(value, offset) {
+                    Some(day) if is_xsd_writing(kind) => Part::Known(day),
+                    _ => Part::Term(kind.to_owned(), snapshot.term(value).map_err(|_| ())?),
+                };
+                sides
+                    .entry(side)
+                    .or_default()
+                    .entry(ids[1])
+                    .or_default()
+                    .entry(ids[3])
+                    .or_default()
+                    .push(part);
+            }
+            periods.push(period_of_sides(&sides, &durations, offset).map(|p| p.term()));
+        }
+        Ok(periods)
+    });
+    let width = keys.len() + 1;
+    let mut ids = Vec::with_capacity(groups.len() * width);
+    let mut unbound = false;
+    let mut g = 0;
+    for part in parts {
+        for period in part.ok()? {
+            ids.extend_from_slice(groups.key(g));
+            ids.push(match period {
+                Some(term) => snapshot.id_of(term),
+                None => {
+                    unbound = true;
+                    TermId(0)
+                }
+            });
+            g += 1;
+        }
+    }
+    let key_maybe = keys.iter().map(|k| t.col(k).is_none_or(|c| t.maybe[c]));
+    let mut maybe: Vec<bool> = key_maybe.collect();
+    maybe.push(unbound);
+    let mut vars = keys.to_vec();
+    vars.push(out.clone());
+    Some(crate::idtree::Table {
+        vars,
+        ids,
+        maybe,
+        ones: g,
+    })
+}
+
+/// Whether `kind` is one of the writings [`writing_period`] reads as the period of its value
+/// alone (an XSD writing, or a DCAT or schema.org date).
+fn is_xsd_writing(kind: &str) -> bool {
+    kind.strip_prefix(TIME)
+        .is_some_and(|name| XSD_WRITINGS.contains(&name))
+        || kind.ends_with("/startDate")
+        || kind.ends_with("/endDate")
+        || kind.starts_with(DCAT)
+}
+
+/// The period of an `xsd:date` kept in its id, as [`period_of`] reads its literal: the day,
+/// at its own timezone or else at `offset` minutes.
+fn date_of_id(id: tripletrail_store::TermId, offset: i64) -> Option<Period> {
+    let crate::idvalue::Value::DateTime {
+        date: true,
+        instant,
+        tz,
+    } = crate::idvalue::of_id(id)?
+    else {
+        return None;
+    };
+    // With a time zone the instant is UTC already; without one it is the local time read as
+    // UTC, shifted by the dataset's offset.
+    let start = if tz.is_some() {
+        instant
+    } else {
+        instant - offset * 60_000
+    };
+    Period::new(Some(start), Some(start + 86_400_000))
 }
 
 #[cfg(test)]
