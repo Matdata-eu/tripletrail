@@ -18,11 +18,11 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 - With entailment kept up to date (`serve --rdfs` or `--owl-rl`), reads no longer wait for
   writes (#1036). The server took writes on its `--threads` workers, where they waited for
   the writer lock behind each other, so a few slow entailing writes held every worker and
-  reads queued behind them; writes now run on threads of their own, and the kept entailment
-  on half the cores. The first entailment (and any of 4,096 changes or more) is folded into
+  reads queued behind them; writes now wait in a queue for write threads of their own, as
+  many as the workers, and the kept entailment runs on half the cores. The first entailment (and any of 4,096 changes or more) is folded into
   the store at its commit instead of staying among the changes every read goes through, and
   reads take those changes a chunk at a time. Users suite, small size, 1,000 users with 5 %
-  writes on 4 cores: point-read p95 97 ms → 0.9 ms with RDFS and 294 ms → 1.5 ms with OWL 2 RL
+  writes in a 4-core container with the load generator: point-read p95 97 ms → 0.9 ms with RDFS and 294 ms → 1.5 ms with OWL 2 RL
   (0.8 ms without inference). See [validation and reasoning](docs/validation-and-reasoning.md).
 
 - A `UNION` after a `VALUES` block (`VALUES ?f { … } { ?a :p ?f . ?a :q* ?x } UNION { … }`)

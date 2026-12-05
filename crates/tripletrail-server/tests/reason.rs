@@ -782,8 +782,9 @@ fn reads_answer_while_entailing_writes_queue() {
             tripletrail::store::entail::Regime::OwlRl,
         )
         .unwrap();
+    // Two workers, so two write threads: more writes than that wait in their queue.
     let (base, _dir) = start(vec![("ds".into(), engine)]);
-    let writes = 4;
+    let writes = 6;
     let done = Arc::new(AtomicUsize::new(0));
     let started = Instant::now();
     let writers: Vec<_> = (0..writes)
@@ -801,7 +802,7 @@ fn reads_answer_while_entailing_writes_queue() {
             })
         })
         .collect();
-    // The writes are in: each takes a worker before #1036.
+    // The writes are in: before #1036 each took a worker.
     std::thread::sleep(Duration::from_millis(300));
     let query = "SELECT (COUNT(*) AS ?n) WHERE { <http://example.com/n0> ?p ?o }";
     let read = Instant::now();
@@ -817,9 +818,11 @@ fn reads_answer_while_entailing_writes_queue() {
         answer["results"]["bindings"][0]["n"]["value"].is_string(),
         "{answer}"
     );
+    // Every write answers, also those that waited in the queue.
     for w in writers {
         w.join().unwrap();
     }
+    assert_eq!(done.load(Ordering::SeqCst), writes);
     let all = started.elapsed();
     assert_eq!(
         finished, 0,

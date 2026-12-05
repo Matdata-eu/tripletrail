@@ -151,7 +151,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 use threads::{Deadline, run_deep, spawn_deep};
@@ -1131,42 +1131,56 @@ impl Server {
     }
 
     fn workers(&self) -> Vec<thread::JoinHandle<()>> {
-        (0..self.threads)
+        // Writes that take a dataset's writer lock run on threads of their own, as many as the
+        // workers, and wait in a queue for them (#1036): such a write waits for the writes
+        // before it, which a kept entailment makes long, and would hold a worker meanwhile;
+        // with every worker so held, reads queued behind writes instead of answering from the
+        // last commit.
+        let (writes, queue) = mpsc::channel::<(Request, Running)>();
+        let queue = Arc::new(Mutex::new(queue));
+        let mut threads: Vec<_> = (0..self.threads)
             .map(|_| {
-                let http = Arc::clone(&self.http);
+                let queue = Arc::clone(&queue);
                 let state = Arc::clone(&self.state);
                 spawn_deep(move || {
-                    while !state.stopping.load(Ordering::Relaxed) {
-                        match http.recv_timeout(Duration::from_millis(250)) {
-                            Ok(Some(request)) if writes_off_workers(&request) => {
-                                // Off the workers (#1036): a write waits for the dataset's
-                                // writer lock behind the writes before it, which a kept
-                                // entailment makes long, and would hold a worker meanwhile;
-                                // with every worker so held, reads queued behind writes
-                                // instead of answering from the last commit.
-                                let state = Arc::clone(&state);
-                                let running = Running::new(&state);
-                                run_deep(move || {
-                                    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-                                        handle(&state, request)
-                                    }));
-                                    drop(running);
-                                });
-                            }
-                            Ok(Some(request)) => {
-                                // `handle` answers a panic itself; this keeps the worker
-                                // alive should sending the answer panic too.
-                                let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-                                    handle(&state, request)
-                                }));
-                            }
-                            Ok(None) => {}
-                            Err(_) => break,
-                        }
+                    // Ends once every worker has, and the queue is empty.
+                    while let Ok((request, running)) = queue.lock_unpoisoned().recv() {
+                        let _ = panic::catch_unwind(AssertUnwindSafe(|| handle(&state, request)));
+                        drop(running);
                     }
                 })
             })
-            .collect()
+            .collect();
+        threads.extend((0..self.threads).map(|_| {
+            let http = Arc::clone(&self.http);
+            let state = Arc::clone(&self.state);
+            let writes = writes.clone();
+            spawn_deep(move || {
+                while !state.stopping.load(Ordering::Relaxed) {
+                    match http.recv_timeout(Duration::from_millis(250)) {
+                        Ok(Some(request)) if takes_writer_lock(&request) => {
+                            // Counted in flight from here on, so that a shutdown waits for it.
+                            let running = Running::new(&state);
+                            if let Err(mpsc::SendError((request, running))) =
+                                writes.send((request, running))
+                            {
+                                handle(&state, request);
+                                drop(running);
+                            }
+                        }
+                        Ok(Some(request)) => {
+                            // `handle` answers a panic itself; this keeps the worker
+                            // alive should sending the answer panic too.
+                            let _ =
+                                panic::catch_unwind(AssertUnwindSafe(|| handle(&state, request)));
+                        }
+                        Ok(None) => {}
+                        Err(_) => break,
+                    }
+                }
+            })
+        }));
+        threads
     }
 
     /// Answers requests until the process ends.
@@ -1641,8 +1655,8 @@ pub(crate) struct UpdateGate {
 /// Counts a request as running until dropped.
 struct InFlight<'a>(&'a AtomicUsize);
 
-/// A request handed to a thread of its own, counted in flight from the hand-over on, so that a
-/// shutdown in between waits for it.
+/// A write handed to the write threads, counted in flight from the hand-over on, so that a
+/// shutdown while it waits in their queue waits for it.
 struct Running(Arc<State>);
 
 impl Running {
@@ -1658,18 +1672,41 @@ impl Drop for Running {
     }
 }
 
-/// Whether `request` may write (#1036): any method but GET, HEAD and OPTIONS, except a POST
-/// to a SPARQL query endpoint (`…/query`, `…/sparql`), which reads. A read taken for a write
-/// only runs on a thread of its own.
-fn writes_off_workers(request: &Request) -> bool {
+/// Whether `request` takes a dataset's writer lock (#1036), told from its method, path and
+/// `Content-Type` alone: a SPARQL update (to `…/update`, or with `Content-Type:
+/// application/sparql-update` to `…/sparql` or the dataset), an RDF Patch, a Graph Store write
+/// (`…/data`) and a REST API write (`…/api/…`). Other requests, a POST that only reads
+/// included, stay on the workers; so does an update sent as a form to `…/sparql`, which only
+/// its body tells from a query.
+fn takes_writer_lock(request: &Request) -> bool {
     use tiny_http::Method;
-    match request.method() {
-        Method::Get | Method::Head | Method::Options => false,
-        Method::Post => {
-            let path = request.url().split(['?', '#']).next().unwrap_or_default();
-            !(path.ends_with("/query") || path.ends_with("/sparql"))
-        }
-        _ => true,
+    if matches!(
+        request.method(),
+        Method::Get | Method::Head | Method::Options
+    ) {
+        return false;
+    }
+    let path = request.url().split(['?', '#']).next().unwrap_or_default();
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let service = match segments.as_slice() {
+        ["$", ..] => return false,
+        [_, "api", ..] => "api",
+        [service] | [_, service] => service,
+        _ => return false,
+    };
+    let sparql_update = *request.method() == Method::Post
+        && request.headers().iter().any(|h| {
+            h.field.equiv("Content-Type")
+                && h.value
+                    .as_str()
+                    .trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("application/sparql-update")
+        });
+    match service {
+        "update" | "patch" | "data" | "api" => true,
+        "sparql" => sparql_update,
+        _ => segments.len() == 1 && sparql_update,
     }
 }
 
@@ -5667,6 +5704,46 @@ pub(crate) fn io_message(e: &std::io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Only the requests that take a dataset's writer lock go to the write threads (#1036).
+    #[test]
+    fn only_writes_go_to_the_write_threads() {
+        use tiny_http::{Header, Method, TestRequest};
+        let request = |method: Method, path: &str, kind: Option<&str>| {
+            let mut r = TestRequest::new().with_method(method).with_path(path);
+            if let Some(kind) = kind {
+                r = r.with_header(Header::from_bytes("Content-Type", kind).unwrap());
+            }
+            super::takes_writer_lock(&r.into())
+        };
+        let update = Some("application/sparql-update");
+        let form = Some("application/x-www-form-urlencoded");
+        for (method, path, kind) in [
+            (Method::Post, "/ds/update", form),
+            (Method::Post, "/ds/sparql", update),
+            (Method::Post, "/ds", update),
+            (Method::Post, "/ds/patch", Some("application/rdf-patch")),
+            (Method::Put, "/ds/data?default", Some("text/turtle")),
+            (Method::Delete, "/ds/data?graph=urn:g", None),
+            (Method::Patch, "/ds/api/Track/t1", Some("application/json")),
+            (Method::Post, "/update", update),
+        ] {
+            assert!(request(method, path, kind), "{path}");
+        }
+        for (method, path, kind) in [
+            (Method::Get, "/ds/data?default", None),
+            (Method::Post, "/ds/query", form),
+            (Method::Post, "/ds/sparql", form),
+            (Method::Post, "/ds/graphql", Some("application/json")),
+            (Method::Post, "/ds/shacl", Some("text/turtle")),
+            (Method::Post, "/ds/search/similar", form),
+            (Method::Post, "/ds/mcp", Some("application/json")),
+            (Method::Post, "/$/datasets", form),
+            (Method::Options, "/ds/update", None),
+        ] {
+            assert!(!request(method, path, kind), "{path}");
+        }
+    }
+
     /// The N-Quads text of all `.rete` parts of an upload shares one limit (#505).
     #[test]
     fn rete_parts_share_one_text_limit() {
