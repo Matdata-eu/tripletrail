@@ -1,10 +1,11 @@
 //! GeoParquet import and export (cargo feature `geoparquet`).
 //!
 //! **Export** ([`Engine::export_geoparquet`]) writes the solutions of a SPARQL `SELECT` as a
-//! GeoParquet 1.1 file: one column per variable, typed from its values. Columns whose values are
-//! all geometry literals become WKB geometry columns, with their CRS, geometry types and extent
-//! in the `geo` metadata; the first one is the primary column and gets a `bbox` covering column,
-//! which lets readers skip row groups outside an area.
+//! GeoParquet 2.0 file: one column per variable, typed from its values. Columns whose values are
+//! all geometry literals become WKB geometry columns of the Parquet `GEOMETRY` type with their
+//! CRS (one column per CRS with [`ExportOptions::split_crs`]), and their CRS, geometry types and
+//! extent in the `geo` metadata; the first one is the primary column and gets a `bbox` covering
+//! column, which lets readers skip row groups outside an area.
 //!
 //! **Import** ([`Engine::load_geoparquet`]) maps each row to triples: a subject from an IRI
 //! template over the row's columns (a blank node without one), one predicate per column, and
@@ -46,6 +47,12 @@ pub use parquet;
 const GEO: &str = "http://www.opengis.net/ont/geosparql#";
 const HEX_BINARY: &str = "http://www.w3.org/2001/XMLSchema#hexBinary";
 const EPSG: &str = "http://www.opengis.net/def/crs/EPSG/0/";
+/// The CRS of a geometry whose CRS is unknown (GeoParquet's `crs: null`, Parquet's `srid:0`,
+/// PostGIS's SRID 0): planar operations only (#530).
+pub const UNKNOWN_CRS: &str = "http://www.opengis.net/def/crs/OGC/0/unknown";
+/// The Arrow extension type of a WKB geometry column, which the Parquet writer writes as the
+/// `GEOMETRY` logical type (GeoParquet 2.0).
+const WKB_EXTENSION: &str = "geoarrow.wkb";
 
 /// PROJJSON of EPSG:4326, as PROJ writes it. CRS84, the GeoParquet default, is written as no
 /// `crs` at all.
@@ -66,6 +73,15 @@ pub struct ExportOptions {
     /// no PROJ database here). Without it, such a column gets a PROJJSON object holding only
     /// the CRS's `id`, which some readers (pyproj, GeoPandas) refuse.
     pub projjson: Option<String>,
+    /// The CRS (an IRI) to transform every geometry to (#530); a geometry that does not
+    /// transform is an error. Without it, geometries keep their own CRS.
+    pub crs: Option<String>,
+    /// A geometry variable whose values are in several CRSs becomes one column per CRS (#530),
+    /// named `<variable>_<crs>` (`geom_epsg31370`, `geom_crs84`), each row's geometry in the
+    /// column of its CRS. Without it, such a variable is an error.
+    pub split_crs: bool,
+    /// The coordinate epoch (a decimal year) of every geometry column, for a dynamic CRS.
+    pub epoch: Option<f64>,
 }
 
 impl Default for ExportOptions {
@@ -74,6 +90,9 @@ impl Default for ExportOptions {
             row_group_size: 64 * 1024,
             bbox_column: true,
             projjson: None,
+            crs: None,
+            split_crs: false,
+            epoch: None,
         }
     }
 }
@@ -130,6 +149,9 @@ pub struct ImportStats {
     pub skipped_rows: usize,
     /// Geometry values that are not valid WKB, left out.
     pub invalid_geometries: usize,
+    /// The geometry columns whose CRS is unknown (`crs: null`, or `srid:0` on the Parquet
+    /// type): their geometries are tagged with [`UNKNOWN_CRS`], not CRS84 (#530).
+    pub unknown_crs_columns: Vec<String>,
 }
 
 // --- Export ------------------------------------------------------------------------------------
@@ -267,6 +289,7 @@ fn projjson(crs: &Crs, custom: Option<&str>) -> Result<Option<Value>, Error> {
     match crs {
         Crs::Crs84 => Ok(None),
         Crs::Epsg4326 => parse(EPSG_4326_PROJJSON).map(Some),
+        Crs::Other(iri) if iri == UNKNOWN_CRS => Ok(Some(Value::Null)),
         Crs::Other(_) if custom.is_some() => parse(custom.unwrap_or_default()).map(Some),
         // ETRS89 (#524) and every other CRS: by its authority and code.
         other => {
@@ -288,6 +311,55 @@ fn projjson(crs: &Crs, custom: Option<&str>) -> Result<Option<Value>, Error> {
     }
 }
 
+/// The `crs` of the Parquet `GEOMETRY` type of a column in `crs`: `None` for an unknown CRS
+/// (written `srid:0`), otherwise `authority:code`, or the PROJJSON given for a CRS without
+/// one. CRS84 and EPSG:4326 are written as Parquet's default, no `crs`.
+fn parquet_crs(crs: &Crs, custom: Option<&str>) -> Option<String> {
+    match crs {
+        Crs::Crs84 => Some("OGC:CRS84".into()),
+        Crs::Other(iri) if iri == UNKNOWN_CRS => None,
+        other => {
+            let parts: Vec<&str> = other
+                .iri()
+                .strip_prefix("http://www.opengis.net/def/crs/")
+                .map(|r| r.split('/').collect())
+                .unwrap_or_default();
+            match (parts.as_slice(), custom) {
+                ([_, _, _], Some(p)) if matches!(other, Crs::Other(_)) => Some(p.to_owned()),
+                ([authority, _, code], _) => Some(format!("{authority}:{code}")),
+                (_, p) => p.map(str::to_owned),
+            }
+        }
+    }
+}
+
+/// The suffix of a column split by CRS: `crs84`, `epsg31370`, `unknown`, or the CRS IRI's
+/// last segment.
+fn crs_suffix(crs: &Crs) -> String {
+    match crs {
+        Crs::Crs84 => "crs84".into(),
+        Crs::Other(iri) if iri == UNKNOWN_CRS => "unknown".into(),
+        other => {
+            let iri = other.iri();
+            let last = iri.rsplit(['/', '#']).next().unwrap_or(iri);
+            let last: String = last
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            match iri.strip_prefix("http://www.opengis.net/def/crs/") {
+                Some(r) if r.starts_with("EPSG/") => format!("epsg{last}"),
+                _ => last,
+            }
+        }
+    }
+}
+
 /// One exported geometry column.
 struct GeomColumn {
     crs: Option<Crs>,
@@ -298,7 +370,7 @@ struct GeomColumn {
 }
 
 impl Engine {
-    /// Runs a SPARQL `SELECT` and writes its solutions as a GeoParquet 1.1 file (see the
+    /// Runs a SPARQL `SELECT` and writes its solutions as a GeoParquet 2.0 file (see the
     /// [module documentation](crate::geoparquet)). The solutions are held in memory to type
     /// the columns.
     pub fn export_geoparquet<W: Write + Send>(
@@ -323,7 +395,88 @@ impl Engine {
     }
 }
 
-/// Writes rows of terms (`None` for unbound) as GeoParquet.
+/// A column of the file: a variable, or one CRS of a geometry variable's values.
+enum OutColumn {
+    Value(usize),
+    /// The geometries of a variable (by row) in one CRS, under a name.
+    Geometry {
+        name: String,
+        crs: Crs,
+        geometries: Vec<Option<Arc<Geom>>>,
+    },
+}
+
+/// The geometries of variable `c` as columns: transformed to `options.crs`, and one column per
+/// CRS with `options.split_crs`.
+fn geometry_columns(
+    names: &[String],
+    rows: &[Vec<Option<Term>>],
+    c: usize,
+    options: &ExportOptions,
+) -> Result<Vec<OutColumn>, Error> {
+    let name = &names[c];
+    let target = options.crs.as_deref().map(Crs::from_iri);
+    let mut geometries = Vec::with_capacity(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        let g = row[c].as_ref().and_then(parse_wkt_literal_uncached);
+        let g = match (g, &target) {
+            (Some(g), Some(to)) if g.crs != *to => Some(Arc::new(
+                tripletrail_geo::transform_geom(&g, to).ok_or_else(|| {
+                    err(format!(
+                        "row {} of column {name}: no transformation from {} to {}",
+                        i + 1,
+                        g.crs.iri(),
+                        to.iri()
+                    ))
+                })?,
+            )),
+            (g, _) => g,
+        };
+        geometries.push(g);
+    }
+    // The CRSs, in the order they first appear.
+    let mut crss: Vec<Crs> = Vec::new();
+    for g in geometries.iter().flatten() {
+        if !crss.contains(&g.crs) {
+            crss.push(g.crs.clone());
+        }
+    }
+    if crss.len() <= 1 {
+        let crs = crss.pop().or(target).unwrap_or(Crs::Crs84);
+        return Ok(vec![OutColumn::Geometry {
+            name: name.clone(),
+            crs,
+            geometries,
+        }]);
+    }
+    if !options.split_crs {
+        return Err(err(format!(
+            "column {name} mixes the CRSs {}: a GeoParquet column has one CRS; split it by CRS \
+             (--split-crs) or transform it to one (--crs)",
+            crss.iter().map(Crs::iri).collect::<Vec<_>>().join(", ")
+        )));
+    }
+    Ok(crss
+        .into_iter()
+        .map(|crs| {
+            let mut column = format!("{name}_{}", crs_suffix(&crs));
+            while names.contains(&column) {
+                column.insert(0, '_');
+            }
+            OutColumn::Geometry {
+                name: column,
+                geometries: geometries
+                    .iter()
+                    .map(|g| g.as_ref().filter(|g| g.crs == crs).cloned())
+                    .collect(),
+                crs,
+            }
+        })
+        .collect())
+}
+
+/// Writes rows of terms (`None` for unbound) as GeoParquet 2.0 (#530): geometry columns of
+/// the Parquet `GEOMETRY` type with their CRS, and the `geo` metadata.
 pub fn write_geoparquet<W: Write + Send>(
     names: &[String],
     rows: &[Vec<Option<Term>>],
@@ -339,39 +492,62 @@ pub fn write_geoparquet<W: Write + Send>(
                 .unwrap_or(Kind::String)
         })
         .collect();
-    let geometry_columns: Vec<usize> = (0..names.len())
-        .filter(|&c| kinds[c] == Kind::Geometry)
+    let mut columns = Vec::new();
+    for (c, kind) in kinds.iter().enumerate() {
+        if *kind == Kind::Geometry {
+            columns.extend(geometry_columns(names, rows, c, options)?);
+        } else {
+            columns.push(OutColumn::Value(c));
+        }
+    }
+    let column_names: Vec<&str> = columns
+        .iter()
+        .map(|col| match col {
+            OutColumn::Value(c) => names[*c].as_str(),
+            OutColumn::Geometry { name, .. } => name.as_str(),
+        })
         .collect();
-    let primary = geometry_columns.first().copied();
+    let geometry_names: Vec<String> = columns
+        .iter()
+        .filter_map(|col| match col {
+            OutColumn::Geometry { name, .. } => Some(name.clone()),
+            OutColumn::Value(_) => None,
+        })
+        .collect();
+    let primary = geometry_names.first().cloned();
 
     let mut fields = Vec::new();
     let mut arrays: Vec<ArrayRef> = Vec::new();
     let mut geo_columns = serde_json::Map::new();
     let mut primary_boxes: Vec<Option<[f64; 4]>> = Vec::new();
-    for (c, name) in names.iter().enumerate() {
-        let values = rows.iter().map(|r| r[c].as_ref());
-        let (data_type, array): (DataType, ArrayRef) = match kinds[c] {
-            Kind::Geometry => {
+    for column in &columns {
+        let (field, array): (Field, ArrayRef) = match column {
+            OutColumn::Geometry {
+                name,
+                crs,
+                geometries,
+            } => {
+                let is_primary = primary.as_ref() == Some(name);
                 let mut b = BinaryBuilder::new();
                 let mut col = GeomColumn {
-                    crs: None,
+                    crs: Some(crs.clone()),
                     types: Vec::new(),
                     unknown_types: false,
                     extent: None,
                 };
-                for v in values {
-                    let Some(g) = v.and_then(parse_wkt_literal_uncached) else {
+                for g in geometries {
+                    let Some(g) = g else {
                         b.append_null();
-                        if Some(c) == primary {
+                        if is_primary {
                             primary_boxes.push(None);
                         }
                         continue;
                     };
-                    let bbox = add_geometry(&mut col, &g, name)?;
-                    if Some(c) == primary {
+                    let bbox = add_geometry(&mut col, g, name)?;
+                    if is_primary {
                         primary_boxes.push(bbox);
                     }
-                    b.append_value(tripletrail_geo::wkb(&g));
+                    b.append_value(tripletrail_geo::wkb(g));
                 }
                 let mut meta = serde_json::Map::new();
                 meta.insert("encoding".into(), json!("WKB"));
@@ -384,74 +560,73 @@ pub fn write_geoparquet<W: Write + Send>(
                 if let Some(e) = col.extent {
                     meta.insert("bbox".into(), json!(e));
                 }
-                if let Some(p) = projjson(
-                    col.crs.as_ref().unwrap_or(&Crs::Crs84),
-                    options.projjson.as_deref(),
-                )? {
+                if let Some(p) = projjson(crs, options.projjson.as_deref())? {
                     meta.insert("crs".into(), p);
                 }
-                geo_columns.insert(name.clone(), Value::Object(meta));
-                (DataType::Binary, Arc::new(b.finish()))
-            }
-            Kind::Bool => {
-                let mut b = BooleanBuilder::new();
-                values.for_each(|v| b.append_option(v.and_then(bool_of)));
-                (DataType::Boolean, Arc::new(b.finish()))
-            }
-            Kind::Long => {
-                let mut b = Int64Builder::new();
-                values.for_each(|v| b.append_option(v.and_then(number_of::<i64>)));
-                (DataType::Int64, Arc::new(b.finish()))
-            }
-            Kind::Decimal => {
-                // Scale: the most fraction digits; precision 38 (Decimal128).
-                let parts = || {
-                    rows.iter()
-                        .filter_map(|r| r[c].as_ref())
-                        .filter_map(|t| match t {
-                            Term::Literal(l) => decimal_parts(l.value()).map(|(_, i, f)| {
-                                (
-                                    i.trim_start_matches('0').len(),
-                                    f.trim_end_matches('0').len(),
-                                )
-                            }),
-                            _ => None,
-                        })
-                };
-                let scale = parts().map(|p| p.1).max().unwrap_or(0);
-                let int = parts().map(|p| p.0).max().unwrap_or(0);
-                if scale + int <= 38 {
-                    let array = values
-                        .map(|v| v.and_then(|t| scaled_decimal(t, scale)))
-                        .collect::<arrow_array::Decimal128Array>()
-                        .with_precision_and_scale(38, scale as i8)
-                        .map_err(|e| err(e.to_string()))?;
-                    (DataType::Decimal128(38, scale as i8), Arc::new(array))
-                } else {
-                    let mut b = Float64Builder::new();
-                    values.for_each(|v| b.append_option(v.and_then(number_of::<f64>)));
-                    (DataType::Float64, Arc::new(b.finish()))
+                if let Some(epoch) = options.epoch {
+                    meta.insert("epoch".into(), json!(epoch));
                 }
+                geo_columns.insert(name.clone(), Value::Object(meta));
+                // The Parquet GEOMETRY type, with its CRS (no `crs`: unknown, srid:0).
+                let mut extension = serde_json::Map::new();
+                if let Some(c) = parquet_crs(crs, options.projjson.as_deref()) {
+                    let value = serde_json::from_str::<Value>(&c)
+                        .ok()
+                        .filter(Value::is_object)
+                        .unwrap_or(Value::String(c));
+                    extension.insert("crs".into(), value);
+                }
+                let field = Field::new(name, DataType::Binary, true).with_metadata(
+                    [
+                        ("ARROW:extension:name".to_owned(), WKB_EXTENSION.to_owned()),
+                        (
+                            "ARROW:extension:metadata".to_owned(),
+                            Value::Object(extension).to_string(),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect::<std::collections::HashMap<String, String>>(),
+                );
+                (field, Arc::new(b.finish()))
             }
-            Kind::Double => {
-                let mut b = Float64Builder::new();
-                values.for_each(|v| b.append_option(v.and_then(number_of::<f64>)));
-                (DataType::Float64, Arc::new(b.finish()))
-            }
-            Kind::String => {
-                let mut b = StringBuilder::new();
-                values.for_each(|v| b.append_option(v.map(text_of)));
-                (DataType::Utf8, Arc::new(b.finish()))
+            OutColumn::Value(c) => {
+                let c = *c;
+                let name = &names[c];
+                let values = rows.iter().map(|r| r[c].as_ref());
+                let (data_type, array): (DataType, ArrayRef) = match kinds[c] {
+                    Kind::Bool => {
+                        let mut b = BooleanBuilder::new();
+                        values.for_each(|v| b.append_option(v.and_then(bool_of)));
+                        (DataType::Boolean, Arc::new(b.finish()))
+                    }
+                    Kind::Long => {
+                        let mut b = Int64Builder::new();
+                        values.for_each(|v| b.append_option(v.and_then(number_of::<i64>)));
+                        (DataType::Int64, Arc::new(b.finish()))
+                    }
+                    Kind::Decimal => decimal_column(rows, c)?,
+                    Kind::Double => {
+                        let mut b = Float64Builder::new();
+                        values.for_each(|v| b.append_option(v.and_then(number_of::<f64>)));
+                        (DataType::Float64, Arc::new(b.finish()))
+                    }
+                    Kind::String | Kind::Geometry => {
+                        let mut b = StringBuilder::new();
+                        values.for_each(|v| b.append_option(v.map(text_of)));
+                        (DataType::Utf8, Arc::new(b.finish()))
+                    }
+                };
+                (Field::new(name, data_type, true), array)
             }
         };
-        fields.push(Field::new(name, data_type, true));
+        fields.push(field);
         arrays.push(array);
     }
 
     // The covering column of the primary geometry column.
-    if let (Some(p), true) = (primary, options.bbox_column) {
+    if let (Some(p), true) = (&primary, options.bbox_column) {
         let mut bbox_name = "bbox".to_owned();
-        while names.contains(&bbox_name) {
+        while column_names.contains(&bbox_name.as_str()) {
             bbox_name.insert(0, '_');
         }
         let corners = ["xmin", "ymin", "xmax", "ymax"];
@@ -477,7 +652,7 @@ pub fn write_geoparquet<W: Write + Send>(
             .iter()
             .map(|c| (c.to_string(), json!([bbox_name, c])))
             .collect();
-        if let Some(Value::Object(meta)) = geo_columns.get_mut(&names[p]) {
+        if let Some(Value::Object(meta)) = geo_columns.get_mut(p) {
             meta.insert("covering".into(), json!({ "bbox": covering }));
         }
     }
@@ -486,10 +661,10 @@ pub fn write_geoparquet<W: Write + Send>(
     let mut properties = WriterProperties::builder()
         .set_compression(Compression::ZSTD(ZstdLevel::default()))
         .set_max_row_group_row_count(Some(options.row_group_size.max(1)));
-    if let Some(p) = primary {
+    if let Some(p) = &primary {
         let geo = json!({
-            "version": "1.1.0",
-            "primary_column": names[p],
+            "version": "2.0.0",
+            "primary_column": p,
             "columns": geo_columns,
         });
         properties = properties
@@ -502,8 +677,41 @@ pub fn write_geoparquet<W: Write + Send>(
     w.close().map_err(|e| err(e.to_string()))?;
     Ok(ExportStats {
         rows: rows.len(),
-        geometry_columns: geometry_columns.iter().map(|&c| names[c].clone()).collect(),
+        geometry_columns: geometry_names,
     })
+}
+
+/// An `xsd:decimal` column: Decimal128 with the most fraction digits as its scale, or
+/// doubles when the values need more than 38 digits.
+fn decimal_column(rows: &[Vec<Option<Term>>], c: usize) -> Result<(DataType, ArrayRef), Error> {
+    let values = rows.iter().map(|r| r[c].as_ref());
+    let parts = || {
+        rows.iter()
+            .filter_map(|r| r[c].as_ref())
+            .filter_map(|t| match t {
+                Term::Literal(l) => decimal_parts(l.value()).map(|(_, i, f)| {
+                    (
+                        i.trim_start_matches('0').len(),
+                        f.trim_end_matches('0').len(),
+                    )
+                }),
+                _ => None,
+            })
+    };
+    let scale = parts().map(|p| p.1).max().unwrap_or(0);
+    let int = parts().map(|p| p.0).max().unwrap_or(0);
+    if scale + int <= 38 {
+        let array = values
+            .map(|v| v.and_then(|t| scaled_decimal(t, scale)))
+            .collect::<arrow_array::Decimal128Array>()
+            .with_precision_and_scale(38, scale as i8)
+            .map_err(|e| err(e.to_string()))?;
+        Ok((DataType::Decimal128(38, scale as i8), Arc::new(array)))
+    } else {
+        let mut b = Float64Builder::new();
+        values.for_each(|v| b.append_option(v.and_then(number_of::<f64>)));
+        Ok((DataType::Float64, Arc::new(b.finish())))
+    }
 }
 
 /// Adds a geometry to its column's metadata; returns its bounding box.
@@ -560,11 +768,15 @@ fn add_geometry(col: &mut GeomColumn, g: &Geom, name: &str) -> Result<Option<[f6
 
 // --- Import ------------------------------------------------------------------------------------
 
-/// The CRS a GeoParquet `crs` value names (CRS84 when absent or null).
+/// The CRS a GeoParquet `crs` value names: CRS84 when absent, unknown ([`UNKNOWN_CRS`]) when
+/// null (#530).
 fn crs_of_projjson(crs: Option<&Value>) -> Result<Crs, Error> {
-    let Some(crs) = crs.filter(|c| !c.is_null()) else {
+    let Some(crs) = crs else {
         return Ok(Crs::Crs84);
     };
+    if crs.is_null() {
+        return Ok(Crs::Other(UNKNOWN_CRS.into()));
+    }
     let id = crs.get("id").or_else(|| {
         // A bound or compound CRS: the id of its base.
         crs.get("base_crs").and_then(|b| b.get("id"))
@@ -584,6 +796,35 @@ fn crs_of_projjson(crs: Option<&Value>) -> Result<Crs, Error> {
         _ => Err(err(
             "a geometry column's CRS has no id (authority and code)",
         )),
+    }
+}
+
+/// The CRS of a column of the Parquet `GEOMETRY` type, from its Arrow extension metadata:
+/// CRS84 when the type has no `crs` (Parquet's default, which the reader gives as
+/// `OGC:CRS84`), unknown when none is set (`srid:0`), else `authority:code`, `srid:<n>` (an
+/// EPSG code) or PROJJSON (#530).
+fn crs_of_native(field: &Field) -> Result<Crs, Error> {
+    let metadata: Value = field
+        .metadata()
+        .get("ARROW:extension:metadata")
+        .and_then(|m| serde_json::from_str(m).ok())
+        .unwrap_or(Value::Null);
+    match metadata.get("crs") {
+        None | Some(Value::Null) => Ok(Crs::Other(UNKNOWN_CRS.into())),
+        Some(Value::String(s)) => match s.split_once(':') {
+            Some(("OGC", "CRS84")) => Ok(Crs::Crs84),
+            Some(("EPSG", "4326")) => Ok(Crs::Epsg4326),
+            Some(("srid", "0")) => Ok(Crs::Other(UNKNOWN_CRS.into())),
+            Some(("srid" | "EPSG", code)) => Ok(Crs::from_iri(&format!("{EPSG}{code}"))),
+            Some((authority, code)) => Ok(Crs::Other(format!(
+                "http://www.opengis.net/def/crs/{authority}/0/{code}"
+            ))),
+            None => Err(err(format!(
+                "column {}: a CRS {s:?} that is neither authority:code nor PROJJSON",
+                field.name()
+            ))),
+        },
+        Some(projjson) => crs_of_projjson(Some(projjson)),
     }
 }
 
@@ -737,8 +978,18 @@ impl Engine {
                 names.sort_by_key(|n| Some(n.as_str()) != primary);
                 names
             }
-            _ => Vec::new(),
+            // No `geo` metadata: the columns of the Parquet GEOMETRY type (#530).
+            _ => schema
+                .fields()
+                .iter()
+                .filter(|f| {
+                    f.metadata().get("ARROW:extension:name").map(String::as_str)
+                        == Some(WKB_EXTENSION)
+                })
+                .map(|f| f.name().clone())
+                .collect(),
         };
+        let mut stats = ImportStats::default();
         let mut geometries = Vec::new();
         for name in &names {
             let index = schema
@@ -754,8 +1005,19 @@ impl Engine {
                     "column {name} is {encoding}-encoded: only WKB geometry columns are read"
                 )));
             }
-            let crs = crs_of_projjson(meta.and_then(|m| m.get("crs")))?;
-            geometries.push((index, crs, name.clone()));
+            // The `geo` metadata's CRS; without it, the Parquet type's.
+            let crs = match meta {
+                Some(m) => crs_of_projjson(m.get("crs"))?,
+                None => crs_of_native(schema.field(index))?,
+            };
+            if crs.iri() == UNKNOWN_CRS {
+                stats.unknown_crs_columns.push(name.clone());
+            }
+            let epoch = meta
+                .and_then(|m| m.get("epoch"))
+                .and_then(Value::as_f64)
+                .map(xsd_double);
+            geometries.push((index, crs, name.clone(), epoch));
         }
 
         let template = mapping
@@ -766,6 +1028,15 @@ impl Engine {
         // Columns that are not mapped: the geometry columns, the covering columns, and the
         // columns the subject is (`{+column}`).
         let mut skip: Vec<usize> = geometries.iter().map(|g| g.0).collect();
+        // The coordinate epoch of a column, on each of its geometries.
+        let epoch_predicate = if geometries.iter().any(|g| g.3.is_some()) {
+            Some(
+                NamedNode::new(format!("{}epoch", mapping.predicate_prefix))
+                    .map_err(|e| err(format!("the epoch predicate: {e}")))?,
+            )
+        } else {
+            None
+        };
         skip.extend(template.iter().flatten().filter_map(|p| match p {
             Part::Column(c, true) => Some(*c),
             _ => None,
@@ -801,7 +1072,6 @@ impl Engine {
         }
 
         // Row groups: those whose bbox statistics may intersect the box.
-        let mut stats = ImportStats::default();
         let mut row_groups = Vec::new();
         for (g, rg) in metadata.row_groups().iter().enumerate() {
             let keep = match (&mapping.bbox, &covering) {
@@ -877,17 +1147,17 @@ impl Engine {
                 let mut out = Row::default();
                 // Geometries first: the box filter needs them.
                 let mut row_geometries = Vec::new();
-                for (index, crs, name) in &geometries {
+                for (index, crs, name, epoch) in &geometries {
                     let Some(bytes) = bytes_at(batch.column(*index).as_ref(), row) else {
                         continue;
                     };
                     match tripletrail_geo::wkb_literal(bytes, Some(crs.clone())) {
-                        Some(t) => row_geometries.push((name, t)),
+                        Some(t) => row_geometries.push((name, t, epoch)),
                         None => out.invalid_geometries += 1,
                     }
                 }
                 if let Some(bbox) = &mapping.bbox {
-                    let inside = row_geometries.first().is_some_and(|(_, t)| {
+                    let inside = row_geometries.first().is_some_and(|(_, t, _)| {
                         parse_wkt_literal_uncached(t)
                             .and_then(|g| g.geometry.bounding_rect())
                             .is_some_and(|r| {
@@ -940,7 +1210,7 @@ impl Engine {
                         push(subject.clone(), predicates[c].clone(), o);
                     }
                 }
-                for (k, (name, literal)) in row_geometries.into_iter().enumerate() {
+                for (k, (name, literal, epoch)) in row_geometries.into_iter().enumerate() {
                     let node: NamedOrBlankNode = match &subject {
                         NamedOrBlankNode::NamedNode(n) if k == 0 => {
                             NamedNode::new_unchecked(format!("{}/geometry", n.as_str())).into()
@@ -959,6 +1229,9 @@ impl Engine {
                         rdf::TYPE.into(),
                         geometry_class.clone().into(),
                     );
+                    if let (Some(epoch), Some(p)) = (epoch, &epoch_predicate) {
+                        push(node.clone(), p.clone(), epoch.clone());
+                    }
                     push(node, as_wkt.clone(), literal);
                 }
                 out

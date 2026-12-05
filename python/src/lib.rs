@@ -1111,10 +1111,13 @@ impl PyEngine {
 
     /// Writes the results of a SPARQL SELECT as a GeoParquet file, to `output` (a path or a
     /// binary file object), or returns its bytes. Geometry literal columns become WKB geometry
-    /// columns with their CRS; the first one gets a `bbox` covering column. `projjson` is the
-    /// PROJJSON to write for a CRS other than CRS84 and EPSG:4326. The GIL is released meanwhile.
+    /// columns with their CRS (GeoParquet 2.0: the Parquet GEOMETRY type); the first one gets
+    /// a `bbox` covering column. `projjson` is the PROJJSON to write for a CRS other than CRS84
+    /// and EPSG:4326; `crs` (an IRI) transforms every geometry to that CRS; `split_crs` writes a
+    /// variable whose geometries are in several CRSs as one column per CRS; `epoch` is the
+    /// coordinate epoch (a decimal year). The GIL is released meanwhile.
     #[cfg(feature = "geoparquet")]
-    #[pyo3(signature = (query, output = None, *, row_group_size = 65536, projjson = None))]
+    #[pyo3(signature = (query, output = None, *, row_group_size = 65536, projjson = None, crs = None, split_crs = false, epoch = None))]
     fn export_geoparquet<'py>(
         &self,
         py: Python<'py>,
@@ -1122,12 +1125,18 @@ impl PyEngine {
         output: Option<&Bound<'py, PyAny>>,
         row_group_size: usize,
         projjson: Option<String>,
+        crs: Option<String>,
+        split_crs: bool,
+        epoch: Option<f64>,
     ) -> PyResult<Option<Bound<'py, PyBytes>>> {
         let engine = self.inner.clone();
         let query = query.to_owned();
         let options = tripletrail::geoparquet::ExportOptions {
             row_group_size,
             projjson,
+            crs,
+            split_crs,
+            epoch,
             ..Default::default()
         };
         let file = py

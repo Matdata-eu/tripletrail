@@ -30,7 +30,7 @@ sha1 = "0.11.0"
 arrow-array = { version = "60.1.0", optional = true }
 arrow-schema = { version = "60.1.0", optional = true }
 arrow-cast = { version = "60.1.0", optional = true }
-parquet = { version = "60.1.0", default-features = false, features = ["arrow", "snap", "zstd"], optional = true }
+parquet = { version = "60.1.0", default-features = false, features = ["arrow", "snap", "zstd", "geospatial"], optional = true }
 bytes = { version = "1", optional = true }
 serde_json = { workspace = true, optional = true }
 geo = { workspace = true, optional = true }
