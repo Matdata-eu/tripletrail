@@ -657,9 +657,10 @@ impl<'a> Validator<'a> {
         distinct[shape.0 as usize].insert(term_hash(focus));
         for c in &s.components {
             let nested: &[ShapeId] = match c {
-                Component::Property(p) | Component::Node(p) | Component::Not(p) => {
-                    std::slice::from_ref(p)
-                }
+                Component::Property(p)
+                | Component::Node(p)
+                | Component::Not(p)
+                | Component::SomeValue(p) => std::slice::from_ref(p),
                 Component::Qualified { shape, .. } => std::slice::from_ref(shape),
                 Component::And(list) | Component::Or(list) | Component::Xone(list) => list,
                 _ => continue,
