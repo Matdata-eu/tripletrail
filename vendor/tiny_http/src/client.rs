@@ -54,19 +54,20 @@ enum ReadError {
 
 impl ClientConnection {
     /// Creates a new `ClientConnection` that takes ownership of the `TcpStream`.
+    /// tripletrail (#1035): or the error of taking another handle on it.
     pub fn new(
         write_socket: RefinedTcpStream,
         mut read_socket: RefinedTcpStream,
-    ) -> ClientConnection {
+    ) -> IoResult<ClientConnection> {
         let remote_addr = read_socket.peer_addr();
         let secure = read_socket.secure();
-        let closer = write_socket.closer();
+        let closer = write_socket.closer()?;
         let socket = write_socket.socket_fd();
 
         let mut source = SequentialReaderBuilder::new(BufReader::with_capacity(1024, read_socket));
         let first_header = source.next().unwrap();
 
-        ClientConnection {
+        Ok(ClientConnection {
             source,
             sink: SequentialWriterBuilder::new(BufWriter::with_capacity(1024, write_socket)),
             remote_addr,
@@ -75,7 +76,7 @@ impl ClientConnection {
             secure,
             closer,
             socket,
-        }
+        })
     }
 
     /// true if the connection is HTTPS
