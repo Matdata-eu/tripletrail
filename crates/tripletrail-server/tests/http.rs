@@ -173,6 +173,54 @@ fn post_appends_n_triples_to_the_default_graph_and_explain_reports() {
     assert_eq!(names, ["/a", "/b"]);
 }
 
+/// A .rete file (#505) uploaded to the Graph Store is known by its first bytes, whatever its
+/// Content-Type, alone or as a part of a form; its named graphs keep their names.
+#[test]
+fn graph_store_takes_rete_files() {
+    let base = start(&["kg"], None);
+    let rete = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rete-fixtures/dataset.rete"),
+    )
+    .unwrap();
+    let r = ureq::post(&format!("{base}/kg/data"))
+        .set("Content-Type", "application/octet-stream")
+        .send_bytes(&rete)
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let count = |q: &str| {
+        let r = ureq::get(&format!("{base}/kg/query"))
+            .query("query", q)
+            .set("Accept", "text/csv")
+            .call()
+            .unwrap();
+        body(r)
+    };
+    let all = "SELECT (COUNT(*) AS ?n) WHERE { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } }";
+    assert!(count(all).contains("\r\n6"), "{}", count(all));
+    assert!(count("ASK { GRAPH <http://ex/social> { <http://ex/Alice> <http://ex/knows> <http://ex/Bob> } }").contains("true"));
+    // As a part of a form, with a name that says nothing.
+    let mut form =
+        b"--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"data.bin\"\r\n\r\n"
+            .to_vec();
+    form.extend_from_slice(&rete);
+    form.extend_from_slice(b"\r\n--XX--\r\n");
+    let r = ureq::put(&format!("{base}/kg/data"))
+        .set("Content-Type", "multipart/form-data; boundary=XX")
+        .send_bytes(&form)
+        .unwrap();
+    assert!(r.status() < 300);
+    assert!(count(all).contains("\r\n6"), "{}", count(all));
+    // A broken one is a 400 that names the problem, and changes nothing.
+    let r = ureq::post(&format!("{base}/kg/data"))
+        .set("Content-Type", "application/octet-stream")
+        .send_bytes(&rete[..200]);
+    let Err(ureq::Error::Status(400, r)) = r else {
+        panic!("a cut .rete file was taken");
+    };
+    assert!(body(r).contains(".rete"));
+    assert!(count(all).contains("\r\n6"));
+}
+
 /// RDF/JSON and TriX, as Jena reads and writes them (#831): uploaded, read back from the
 /// Graph Store, and as CONSTRUCT results.
 #[test]

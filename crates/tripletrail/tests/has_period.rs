@@ -335,3 +335,39 @@ fn the_id_executor_answers_it() {
         assert!(plan.contains(r#""executor":"ids""#), "{query}: {plan}");
     }
 }
+
+#[test]
+fn subjects_bound_before_it() {
+    // Looked up from the subjects a `VALUES` block or a pattern binds (#1032), as the evaluator
+    // gives them.
+    let e = engine();
+    assert_eq!(
+        rows(
+            &e,
+            "SELECT ?x ?p WHERE { VALUES ?x { ex:track ex:nothing } ?x ex:validity/tt:hasPeriod ?p }"
+        ),
+        ["track 2022-12-11T00:00:00Z/2079-01-01T00:00:00Z"]
+    );
+    assert_eq!(
+        rows(
+            &e,
+            "SELECT ?x ?p WHERE { VALUES ?x { ex:event ex:lasting ex:meeting } ?x tt:hasPeriod ?p }"
+        ),
+        [
+            "event 2022-12-11T00:00:00Z/2079-01-01T00:00:00Z",
+            "event 2022-12-11T10:30:00Z/2022-12-11T10:30:00.001Z",
+            "lasting 2024-01-31T00:00:00Z/2024-02-29T00:00:00Z",
+            "meeting 2006-01-01T10:30:00Z/2006-01-01T12:00:00Z"
+        ]
+    );
+    assert_eq!(
+        rows(
+            &e,
+            "SELECT ?x ?p WHERE { ?x a time:Instant . ?x tt:hasPeriod ?p }"
+        ),
+        [
+            "meetingStart 2006-01-01T10:30:00Z/2006-01-01T10:31:00Z",
+            "stamp 2022-12-11T10:30:00Z/2022-12-11T10:30:00.001Z"
+        ]
+    );
+}

@@ -2503,12 +2503,12 @@ fn boundary(content_type: &str) -> Option<&str> {
     })
 }
 
+/// A part of an upload, with its RDF format when its Content-Type or file name says it.
+type FormPart<'a> = (Option<rdf_formats::Format>, &'a [u8]);
+
 /// The parts of a `multipart/form-data` body, with the RDF format of each: its own
-/// Content-Type, or else the extension of its file name.
-fn multipart<'a>(
-    body: &'a [u8],
-    boundary: &str,
-) -> Result<Vec<(rdf_formats::Format, &'a [u8])>, HttpError> {
+/// Content-Type, or else the extension of its file name; `None` when neither says.
+fn multipart<'a>(body: &'a [u8], boundary: &str) -> Result<Vec<FormPart<'a>>, HttpError> {
     let delimiter = format!("--{boundary}");
     let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     let bad = |what: &str| HttpError::bad_request(format!("multipart/form-data: {what}"));
@@ -2543,7 +2543,6 @@ fn multipart<'a>(
                     .and_then(rdf_formats::Format::from_extension));
             }
         }
-        let format = format.ok_or_else(|| bad("a part of an unknown RDF format"))?;
         parts.push((format, &content[..end]));
         rest = &content[end + 2..];
     }
@@ -5185,7 +5184,18 @@ fn target_graph(params: &Params) -> Result<Option<GraphName>, HttpError> {
 /// An upload's part: its format and its text.
 type Part<'a> = (RdfFormat, std::borrow::Cow<'a, [u8]>);
 
-fn upload_parts<'a>(request: &Request, body: &'a [u8]) -> Result<Vec<Part<'a>>, HttpError> {
+/// The longest N-Quads text an uploaded `.rete` file may decode to (#505): 32 times
+/// `--max-upload` when that is set, and 1 GiB at most.
+fn rete_text_limit(max_upload: Option<usize>) -> usize {
+    const MAX: usize = 1 << 30;
+    max_upload.map_or(MAX, |m| m.saturating_mul(32).min(MAX))
+}
+
+fn upload_parts<'a>(
+    request: &Request,
+    body: &'a [u8],
+    max_upload: Option<usize>,
+) -> Result<Vec<Part<'a>>, HttpError> {
     let media =
         content_type(request).ok_or_else(|| HttpError(415, "Missing Content-Type".to_owned()))?;
     let parts = if media == "multipart/form-data" {
@@ -5193,17 +5203,49 @@ fn upload_parts<'a>(request: &Request, body: &'a [u8]) -> Result<Vec<Part<'a>>, 
             .and_then(boundary)
             .ok_or_else(|| HttpError::bad_request("multipart/form-data without a boundary"))?;
         multipart(body, boundary)?
+    } else if rete::is_rete(body) {
+        vec![(None, body)]
     } else {
         let format = rdf_formats::Format::from_media_type(&media)
             .ok_or_else(|| HttpError(415, format!("Unsupported content type {media}")))?;
-        vec![(format, body)]
+        vec![(Some(format), body)]
     };
-    parts
-        .into_iter()
-        .map(|(format, part)| {
-            rdf_formats::as_oxigraph(format, part).map_err(HttpError::bad_request)
-        })
-        .collect()
+    read_parts(parts, rete_text_limit(max_upload))
+}
+
+/// Each part as the text of an RDF format; the N-Quads text of all `.rete` parts together is
+/// at most `budget` bytes (#505).
+fn read_parts<'a>(parts: Vec<FormPart<'a>>, budget: usize) -> Result<Vec<Part<'a>>, HttpError> {
+    let mut left = budget;
+    let mut out = Vec::with_capacity(parts.len());
+    for (format, part) in parts {
+        out.push(match format {
+            // A .rete file (#505) is known by its magic, whatever its Content-Type says.
+            _ if rete::is_rete(part) => {
+                let nquads = rete::nquads_of(part, left).map_err(|e| match e {
+                    rete::Upload::TooLarge(_) => HttpError(
+                        413,
+                        format!(
+                            "The N-Quads text of the .rete files is larger than the limit of \
+                             {budget} bytes; load them with tripletrail load"
+                        ),
+                    ),
+                    rete::Upload::Bad(e) => HttpError::bad_request(e),
+                })?;
+                left -= nquads.len();
+                (RdfFormat::NQuads, std::borrow::Cow::Owned(nquads))
+            }
+            Some(format) => {
+                rdf_formats::as_oxigraph(format, part).map_err(HttpError::bad_request)?
+            }
+            None => {
+                return Err(HttpError::bad_request(
+                    "multipart/form-data: a part of an unknown RDF format",
+                ));
+            }
+        });
+    }
+    Ok(out)
 }
 
 /// Graph Store Protocol writes under row rules (#202): they name one graph, `PUT` and
@@ -5236,7 +5278,7 @@ fn graph_store_rows(
         Method::Put | Method::Post => {
             let body = read_bytes(request, max_upload)?;
             let mut quads = Vec::new();
-            for (format, part) in upload_parts(request, &body)? {
+            for (format, part) in upload_parts(request, &body, max_upload)? {
                 let mut parser = RdfParser::from_format(format).rename_blank_nodes();
                 if let GraphName::NamedNode(n) = &graph {
                     parser = parser
@@ -5423,7 +5465,7 @@ pub(crate) fn graph_store(
         },
         Method::Put | Method::Post => {
             let body = read_bytes(request, max_upload)?;
-            let parts = upload_parts(request, &body)?;
+            let parts = upload_parts(request, &body, max_upload)?;
             let replace = *method == Method::Put;
             let created = match &target {
                 Some(g) => !exists(g)?,
@@ -5591,6 +5633,29 @@ pub(crate) fn io_message(e: &std::io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The N-Quads text of all `.rete` parts of an upload shares one limit (#505).
+    #[test]
+    fn rete_parts_share_one_text_limit() {
+        let rete = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/rete-fixtures/dataset.rete"),
+        )
+        .unwrap();
+        let one = crate::rete::nquads_of(&rete, usize::MAX).unwrap().len();
+        let parts = || vec![(None, rete.as_slice()), (None, rete.as_slice())];
+        assert_eq!(
+            super::read_parts(vec![(None, rete.as_slice())], one)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(super::read_parts(parts(), 2 * one).unwrap().len(), 2);
+        let Err(e) = super::read_parts(parts(), 2 * one - 1) else {
+            panic!("two parts went past the limit");
+        };
+        assert_eq!(e.0, 413);
+    }
+
     use super::*;
 
     /// Only requests to a dataset wait for its compaction's cutover (#760).

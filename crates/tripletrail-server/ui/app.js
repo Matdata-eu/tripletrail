@@ -509,7 +509,7 @@
   // "Add data" (#275): one entry for any file. RDF loads through the Graph Store Protocol, with
   // progress (fetch has none for uploads); every other format goes to the Import page, which
   // drafts its lift in the file's own vocabulary.
-  const EXT_TYPES = { ttl: "text/turtle", nt: "application/n-triples", nq: "application/n-quads", trig: "application/trig", rdf: "application/rdf+xml", owl: "application/rdf+xml", xml: "application/rdf+xml", jsonld: "application/ld+json" };
+  const EXT_TYPES = { ttl: "text/turtle", nt: "application/n-triples", nq: "application/n-quads", trig: "application/trig", rdf: "application/rdf+xml", owl: "application/rdf+xml", xml: "application/rdf+xml", jsonld: "application/ld+json", rete: "application/octet-stream" };
   /** Whether a file is RDF: by its extension, and an .xml file by an rdf:RDF in its first bytes. */
   async function isRdf(file) {
     const ext = file.name.toLowerCase().split(".").pop();
@@ -541,9 +541,10 @@
     return new Promise((done, failed) => {
       const ext = file.name.toLowerCase().split(".").pop();
       const type = EXT_TYPES[ext] || file.type;
-      if (!type) { failed(new Error(file.name + ": unknown format: use .ttl, .nt, .nq, .trig, .rdf or .jsonld.")); return; }
+      if (!type) { failed(new Error(file.name + ": unknown format: use .ttl, .nt, .nq, .trig, .rdf, .jsonld or .rete.")); return; }
       const graph = $("#upload-graph").value.trim();
-      const quads = type === "application/n-quads" || type === "application/trig";
+      // A .rete file (#505) holds a dataset; the server knows it by its first bytes.
+      const quads = type === "application/n-quads" || type === "application/trig" || ext === "rete";
       const url = new URL(`/${name}/data`, location.origin);
       if (graph) url.searchParams.set("graph", graph); else if (!quads) url.searchParams.set("default", "");
       const xhr = new XMLHttpRequest();

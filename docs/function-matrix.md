@@ -410,10 +410,10 @@ id executor groups each entity's writings on term ids and reads a stored `xsd:da
 from its id (#1029), at about 7.5 µs per entity: `SELECT ?x ?p` over
 `?x ex:validity/tt:hasPeriod ?p` with 200,000 generated intervals (dates on both sides) takes
 1.5 s, and with 1.5 million 11.2 s, on 4 cores (the evaluator, `#pragma tt.executor spareval`,
-takes 7.5 s and 63 s). A constant subject (`ex:track ex:validity/tt:hasPeriod ?p`) reads only
-that one's periods (43 ms with the 200,000); a subject bound by `VALUES` or by an earlier pattern does not
-yet and reads them all (1.0 s and 11.0 s for one subject from `VALUES`, #1032), so write a
-single subject as a constant where the query allows it.
+takes 7.5 s and 63 s). A constant subject (`ex:track ex:validity/tt:hasPeriod ?p`), or
+subjects bound by a `VALUES` block or by an earlier pattern when the id executor answers the
+query (#1032), read only their own periods: one subject from `VALUES` takes about 30 ms with the 200,000 and 180 ms with the
+1.5 million, the command's start included.
 
 SPARQL's own `=` and `ORDER BY` see a `tt:period` as a literal of a datatype they do not know:
 `"2020/2021"^^tt:period` is not `=` to its canonical form, and periods sort by their text.

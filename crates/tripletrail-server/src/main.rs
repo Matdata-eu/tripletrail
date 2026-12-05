@@ -132,6 +132,10 @@ enum Command {
         /// Named graph for the triples (default graph if omitted).
         #[arg(long)]
         graph: Option<String>,
+        /// Load only this named graph of a .rete file, with its name (#505). It keeps its
+        /// name, so --graph does not go with it.
+        #[arg(long, value_name = "IRI", conflicts_with = "graph")]
+        from_graph: Option<String>,
         #[command(flatten)]
         parquet: ParquetArgs,
         /// Memory a load may use to sort its quads (e.g. 32G; suffixes K, M, G, T). A
@@ -2067,6 +2071,7 @@ fn load_file(engine: &Engine, path: &Path, graph: Option<&str>) -> Result<()> {
         engine,
         path,
         graph,
+        None,
         &ParquetArgs::default(),
         LoadSteps::IfSlow,
     )
@@ -2280,6 +2285,7 @@ fn load_file_with(
     engine: &Engine,
     path: &Path,
     graph: Option<&str>,
+    from_graph: Option<&str>,
     #[cfg_attr(not(feature = "geoparquet"), allow(unused_variables))] parquet: &ParquetArgs,
     steps: LoadSteps,
 ) -> Result<()> {
@@ -2311,7 +2317,10 @@ fn load_file_with(
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             // The progress counts the statement tiles read, of all of them.
             let size = rete.tile_bytes();
-            let nquads = rete.into_nquads(RETE_CACHE);
+            let mut nquads = rete.into_nquads(RETE_CACHE);
+            if let Some(g) = from_graph {
+                nquads = nquads.only_graph(NamedNode::new(g)?.as_str());
+            }
             let read = nquads.progress();
             with_load_progress(engine, path, size, &read, started, || {
                 engine.load(
@@ -2320,6 +2329,13 @@ fn load_file_with(
                 )?;
                 Ok(())
             })?;
+        }
+        _ if from_graph.is_some() => {
+            return Err(format!(
+                "--from-graph reads .rete files only, not {}",
+                path.display()
+            )
+            .into());
         }
         None => return Err(format!("unknown RDF format for {}", path.display()).into()),
         Some(tripletrail_server::rdf_formats::Format::Rdf(format)) => {
@@ -4130,6 +4146,7 @@ fn run() -> Result<()> {
             store,
             dataset,
             graph,
+            from_graph,
             parquet,
             memory_limit,
             render_wkt,
@@ -4160,7 +4177,14 @@ fn run() -> Result<()> {
                 (_, Some(_)) => {}
             }
             for file in &files {
-                load_file_with(&engine, file, graph.as_deref(), &parquet, LoadSteps::Always)?;
+                load_file_with(
+                    &engine,
+                    file,
+                    graph.as_deref(),
+                    from_graph.as_deref(),
+                    &parquet,
+                    LoadSteps::Always,
+                )?;
             }
             Ok(())
         }

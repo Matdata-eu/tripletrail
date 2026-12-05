@@ -52,11 +52,15 @@ const COMPONENT: &str = "http://w3id.org/tripletrail/shapes#OrderedPeriodConstra
 fn results(shapes: &str) -> Vec<(String, String, String)> {
     let e = Engine::new_tripletrail();
     e.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+    results_on(&e, shapes, GraphNameRef::DefaultGraph)
+}
+
+fn results_on(e: &Engine, shapes: &str, data: GraphNameRef<'_>) -> Vec<(String, String, String)> {
     let name = NamedNode::new("http://example.com/shapes").unwrap();
     e.load_into(name.clone(), RdfFormat::Turtle, shapes.as_bytes())
         .unwrap();
     let mut out = Vec::new();
-    e.validate_results(&name, GraphNameRef::DefaultGraph, &mut |r| {
+    e.validate_results(&name, data, &mut |r| {
         assert_eq!(
             r.source_constraint_component,
             Term::from(NamedNode::new(COMPONENT).unwrap())
@@ -252,4 +256,76 @@ ex:S a sh:NodeShape ; sh:targetSubjectsOf ex:validity ;
             .all(|s| s == "<http://www.w3.org/ns/shacl#Warning>"),
         "{severities:?}"
     );
+}
+
+#[test]
+fn the_store_and_the_validator_agree() {
+    // On the store's default graph the interval check reads the periods through the query
+    // engine (#1032); on a named graph through the validator's own evaluator. Same results,
+    // with dates in time zones and at another dataset offset too.
+    let more = r#"
+@prefix ex: <http://example.com/> .
+@prefix time: <http://www.w3.org/2006/time#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:zoned ex:validity [ time:hasBeginning [ time:inXSDDate "2020-01-02-12:00"^^xsd:date ] ;
+    time:hasEnd [ time:inXSDDate "2020-01-02+12:00"^^xsd:date ] ] .
+ex:atOffset ex:validity [ time:hasBeginning [ time:inXSDDateTime "2020-01-01T23:30:00"^^xsd:dateTime ] ;
+    time:hasEnd [ time:inXSDDate "2020-01-01"^^xsd:date ] ] .
+"#;
+    let named = NamedNode::new("http://example.com/data").unwrap();
+    for offset in [0, 60] {
+        let store = Engine::new_tripletrail();
+        let validator = Engine::new_tripletrail();
+        for text in [DATA, more] {
+            store.load(RdfFormat::Turtle, text.as_bytes()).unwrap();
+            validator
+                .load_into(named.clone(), RdfFormat::Turtle, text.as_bytes())
+                .unwrap();
+        }
+        store.set_time_offset(offset);
+        validator.set_time_offset(offset);
+        let on_store = results_on(&store, SHAPES, GraphNameRef::DefaultGraph);
+        let in_validator = results_on(&validator, SHAPES, named.as_ref().into());
+        assert_eq!(on_store, in_validator, "offset {offset}");
+        assert!(
+            on_store.iter().any(|(f, _, _)| f == "zoned"),
+            "{on_store:?}"
+        );
+    }
+}
+
+#[test]
+fn a_union_default_graph_is_validated_whole() {
+    // With the union of the graphs as the default graph, the default graph validated is that
+    // union (a copy of it), as before #1032: the interval in another graph is a result too,
+    // and the same one the validator's own evaluator gives.
+    let other = r#"
+@prefix ex: <http://example.com/> .
+@prefix time: <http://www.w3.org/2006/time#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:oneDay ex:validity [ time:hasBeginning [ time:inXSDDate "2030-01-01"^^xsd:date ] ;
+    time:hasEnd [ time:inXSDDate "2029-01-01"^^xsd:date ] ] .
+"#;
+    let other_graph = NamedNode::new("http://example.com/other").unwrap();
+    let found = |union: bool| {
+        let e = Engine::new_tripletrail();
+        e.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+        e.load_into(other_graph.clone(), RdfFormat::Turtle, other.as_bytes())
+            .unwrap();
+        e.set_union_default_graph(union);
+        results_on(&e, SHAPES, GraphNameRef::DefaultGraph)
+    };
+    let plain = found(false);
+    assert!(!plain.iter().any(|(f, _, _)| f == "oneDay"), "{plain:?}");
+    // Both graphs as one named graph: the validator's own evaluator.
+    let merged = Engine::new_tripletrail();
+    let data = NamedNode::new("http://example.com/data").unwrap();
+    for text in [DATA, other] {
+        merged
+            .load_into(data.clone(), RdfFormat::Turtle, text.as_bytes())
+            .unwrap();
+    }
+    let in_validator = results_on(&merged, SHAPES, data.as_ref().into());
+    assert!(in_validator.iter().any(|(f, _, _)| f == "oneDay"));
+    assert_eq!(found(true), in_validator);
 }
