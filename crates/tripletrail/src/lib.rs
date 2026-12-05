@@ -3968,9 +3968,7 @@ impl Engine {
                     .view()
                     .quads_for_pattern(None, None, None, Some(graph.as_ref()))
                     .collect();
-                for q in &quads {
-                    t.remove(q);
-                }
+                t.remove_all(&quads);
             }
             t.insert_all(add);
             Ok(())
@@ -4233,9 +4231,7 @@ impl Engine {
                 .collect();
             let ((), changes) = store
                 .transaction_with_changes(|t| {
-                    for q in &quads {
-                        t.remove(q.as_ref());
-                    }
+                    t.remove_all(&quads);
                     Ok::<_, tripletrail_store::StoreError>(())
                 })
                 .map_err(DatasetError::from)?;
@@ -5067,9 +5063,7 @@ impl Engine {
                         .view()
                         .quads_for_pattern(None, None, None, graph)
                         .collect();
-                    for q in &old {
-                        t.remove(q.as_ref());
-                    }
+                    t.remove_all(&old);
                 }
                 t.insert_all(quads);
                 Ok::<_, tripletrail_store::StoreError>(())
