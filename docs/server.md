@@ -425,11 +425,14 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 - `--strict-crs` (`TRIPLETRAIL_STRICT_CRS`) makes a `geof:` test or distance between
   geometries in different CRSs an error, as before 0.4.0. Without it the second geometry is
   transformed into the first's CRS (#525; see [spatial.md](spatial.md)).
-- `--threads` (4 by default) is the number of worker threads that answer requests. A request
-  that may write (any method but GET, HEAD and OPTIONS, except a POST to a `…/query` or
-  `…/sparql` endpoint) runs on a thread of its own instead (#1036): writes to a dataset wait
-  for one another, and a few slow ones (with a kept entailment, say) would otherwise hold
-  every worker while reads queue behind them.
+- `--threads` (4 by default) is the number of worker threads that answer requests, and also
+  the number of write threads that the requests taking a dataset's writer lock are handed to,
+  where they wait in a queue (#1036): a SPARQL update (to `…/update`, or to `…/sparql` or the
+  dataset with `Content-Type: application/sparql-update`), an RDF Patch, a Graph Store write
+  (`…/data`) and a REST API write. Writes to a dataset wait for one another, and a few slow
+  ones (with a kept entailment, say) would otherwise hold every worker while reads queue
+  behind them. However many writes wait, they hold no more than `--threads` threads; other
+  requests, POSTs that only read included, run on the workers.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
   `MINUS`, `EXISTS`, `FILTER`, `GROUP BY` and the aggregates of its groups run on, for one

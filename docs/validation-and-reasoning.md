@@ -271,10 +271,11 @@ Moved to another graph, the old one is emptied. Stopped (`None`), the graph stay
 as data that no longer follows writes.
 
 **Reads during a write.** Writes to a dataset run one at a time, each with its entailment, on
-half the cores; reads go on meanwhile and answer from the last commit, with the entailment of
-that commit (#1036). The server takes a write (an update, a Graph Store write, an upload) off
-its `--threads` workers, so writes waiting for the one before them never hold every worker
-while reads queue. An entailment that changes 4,096 triples or more (the first one, a change
+half the cores (at least one; the split is fixed, also while no write runs); reads go on
+meanwhile and answer from the last commit, with the entailment of that commit (#1036). The
+server hands a write (an update, an RDF Patch, a Graph Store write, a REST API write) from its
+`--threads` workers to write threads of its own, as many as the workers, where it waits in a
+queue, so writes waiting for the one before them never hold every worker while reads queue. An entailment that changes 4,096 triples or more (the first one, a change
 of the schema) is folded into the store at its commit rather than kept among the changes since
 the last fold, which every read goes through. Users suite, small size (0.23 M triples), 1,000
 users with 5 % writes, 4 cores with the load generator: point reads at p95 0.8 ms without
