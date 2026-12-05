@@ -1288,6 +1288,45 @@ fn insert_all_skips_quads_already_there_or_given_twice() {
 }
 
 #[test]
+fn remove_all_counts_the_quads_that_were_there_once() {
+    let store = Store::new();
+    let ex = |s: &str| oxigraph::model::NamedNode::new_unchecked(format!("http://example.com/{s}"));
+    let q = |i: usize| {
+        Quad::new(
+            ex(&format!("s{i}")),
+            ex("p"),
+            Literal::from(i64::try_from(i).unwrap()),
+            GraphNameRef::DefaultGraph,
+        )
+    };
+    store.extend((0..500).map(q)).unwrap();
+    let removed = store
+        .transaction(|t| {
+            assert_eq!(t.insert_all((500..550).map(q).collect()), 50);
+            // Enough to be looked up in parallel (#966): quads of the store, given twice,
+            // quads this transaction added, and quads with terms the store has never seen.
+            let mut gone: Vec<Quad> = (0..300).map(q).collect();
+            gone.extend((0..300).map(q));
+            gone.extend((500..520).map(q));
+            gone.extend((1000..1010).map(q));
+            Ok::<_, tripletrail_store::StoreError>(t.remove_all(&gone))
+        })
+        .unwrap();
+    assert_eq!(removed, 320);
+    assert_eq!(store.len(), 230);
+    assert!(!store.contains(&q(0)) && !store.contains(&q(510)));
+    assert!(store.contains(&q(300)) && store.contains(&q(549)));
+    // A few, one by one.
+    let removed = store
+        .transaction(|t| {
+            Ok::<_, tripletrail_store::StoreError>(t.remove_all(&[q(300), q(300), q(0)]))
+        })
+        .unwrap();
+    assert_eq!(removed, 1);
+    assert_eq!(store.len(), 229);
+}
+
+#[test]
 fn checkpoints_write_only_the_new_dictionary_keys() {
     let dir = temp_dir("dict-pieces");
     let quad = |i: usize| {

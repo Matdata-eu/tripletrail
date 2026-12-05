@@ -15,6 +15,11 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Performance
 
+- An update that deletes many quads (`DELETE … WHERE`, `DELETE DATA`, `CLEAR`, `DROP`, a Graph
+  Store Protocol `PUT`) looks their terms up and checks them in the store on every core, as an
+  insert does, not one by one (#966). Deleting 50,000 whole subjects (550,000 quads) from a
+  5.5M-quad store on disk, 4 cores: the lookups 1.43 s → 0.37 s, the commit's "changes and
+  term lookups" step 2.36 s → 1.19 s, of which the WHERE takes 0.8 s.
 - The map's facets under an `area` given as a geometry (WKT or an IRI) are counted in the
   collection's facet index, from the features' boxes and geometries, with no query (#879), and
   under any other filter (`q`, a facet's) the features without a geometry are read once for the

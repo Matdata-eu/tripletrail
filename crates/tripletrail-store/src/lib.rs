@@ -3643,6 +3643,34 @@ impl<'a> Transaction<'a> {
         }
     }
 
+    /// Removes quads, as [`Transaction::remove`] does one by one, but with their terms looked
+    /// up and their presence checked on every core (#966); returns how many were there.
+    pub fn remove_all(&mut self, quads: &[Quad]) -> usize {
+        use rayon::prelude::*;
+        if quads.len() < SMALL_WRITE {
+            return quads.iter().filter(|q| self.remove(q.as_ref())).count();
+        }
+        let store = self.store();
+        let found: Vec<Option<[u64; 4]>> = store.on_lookup_threads(|| {
+            let data = store.inner.d();
+            let dict = data.dict.read_unpoisoned();
+            quads
+                .par_iter()
+                .with_min_len(LOOKUP_CHUNK)
+                .map(|q| quad_ids(&dict, q.as_ref()).filter(|ids| self.has(ids)))
+                .collect()
+        });
+        let mut removed = 0;
+        for ids in found.into_iter().flatten() {
+            // A quad given twice is removed the first time.
+            if self.pending.get(&ids) != Some(&false) {
+                self.remove_ids(ids);
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     /// A read-only view of the store as this transaction sees it so far.
     /// What this transaction changed so far, as ids: each quad added (`true`) or removed
     /// (`false`), once.
