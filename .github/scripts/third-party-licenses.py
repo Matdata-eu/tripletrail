@@ -141,7 +141,8 @@ def main():
     parser.add_argument("-o", "--output", help="write here instead of standard output")
     args = parser.parse_args()
 
-    packages = linked_packages(metadata(args.manifest_path), args.package)
+    meta = metadata(args.manifest_path)
+    packages = linked_packages(meta, args.package)
     texts = {}  # digest -> (text, [crate@version, ...])
     rows, missing = [], []
     for p in packages:
@@ -193,6 +194,29 @@ def main():
         out.append("```text")
         out.append(text.replace("```", "'''"))
         out.append("```\n")
+    # Data TripleTrail's own crates embed under licences of its own (the BD72 grid, #1033):
+    # each crate's `data/README.md` and the licence texts beside it.
+    data = []
+    own = sorted((p for p in meta["packages"] if p["source"] is None), key=lambda p: p["name"])
+    for p in own:
+        folder = os.path.join(os.path.dirname(p["manifest_path"]), "data")
+        readme = os.path.join(folder, "README.md")
+        if not os.path.isfile(readme):
+            continue
+        with open(readme, encoding="utf-8") as f:
+            text = f.read().strip().removeprefix("# Bundled data").strip()
+            # Its headings under this file's.
+            text = re.sub(r"^## ", "#### ", text, flags=re.MULTILINE)
+            data.append(f"### Data in {p['name']} {p['version']}\n\n{text}\n")
+        for name in sorted(os.listdir(folder)):
+            if LICENSE_FILE.match(name):
+                with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
+                    text = f.read().strip()
+                data.append(f"##### {name}\n\n```text\n" + text.replace("```", "'''") + "\n```\n")
+    if data:
+        out.append("## Bundled data\n")
+        out.append("Data built into TripleTrail, under its own licence.\n")
+        out.extend(data)
     result = "\n".join(out)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as f:

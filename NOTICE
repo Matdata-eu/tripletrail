@@ -41,6 +41,16 @@ This product includes software developed by third parties:
   built from crs-csv (https://github.com/DanielJDufour/crs-csv), also derived
   from the EPSG Geodetic Parameter Dataset.
 
+- The BD72 -> ETRS89 datum-shift grid of Belgium (EPSG:8369),
+  be_ign_bd72lb72_etrs89lb08.tif from PROJ-data
+  (https://cdn.proj.org/be_ign_bd72lb72_etrs89lb08.tif, converted by PROJ from
+  IGN Belgium's NTv2 grid, https://www.ngi.be): (c)2014-2016 Grid created by
+  Nicolas SIMON. Built unchanged into tripletrail-geo, and so into the binaries
+  and packages, under the Creative Commons Attribution 4.0 International
+  license (https://creativecommons.org/licenses/by/4.0/); see
+  crates/tripletrail-geo/data/README.md and LICENSE-CC-BY-4.0.txt there, and
+  THIRD_PARTY_LICENSES.md in each release archive.
+
 - SPARQL Anything (https://github.com/SPARQL-Anything/sparql.anything), Copyright
   the SPARQL Anything contributors: test files of its spreadsheet, YAML,
   archive, Markdown and HTML triplifiers, copied unchanged into crates/tripletrail-fx/tests/sparql-anything

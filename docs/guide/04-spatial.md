@@ -335,31 +335,32 @@ SELECT ?lambert72 ?lambert2008 WHERE {
 <!-- test: output -->
 ```text
 lambert72,lambert2008
-POINT(204511.47 160549.38),POINT(704511.84 660556.36)
+POINT(204511.41 160549.48),POINT(704511.84 660556.36)
 ```
 
 Coordinates in a national grid are good to about a metre where the grid's datum is not ETRS89
-(Lambert 72's BD72, for one): TripleTrail shifts them with the EPSG's 7-parameter transformation,
-as PROJ does without its grid files.
+(Amersfoort for RD New, for one): TripleTrail shifts them with the EPSG's 7-parameter
+transformation, as PROJ does without its grid files.
 
-For Belgian Lambert 72 you can give the grid file the Belgian institute (NGI) publishes for it,
-and the coordinates are then good to about a centimetre instead of 10 to 30. Download PROJ's copy,
-`be_ign_bd72lb72_etrs89lb08.tif`, from <https://cdn.proj.org/be_ign_bd72lb72_etrs89lb08.tif>
-(or use NGI's `bd72lb72_etrs89lb08.gsb`), and start the server with it:
+Belgian Lambert 72 is better: TripleTrail has the grid the Belgian institute (NGI) publishes
+for BD72 built in, PROJ's copy `be_ign_bd72lb72_etrs89lb08.tif` ("(c)2014-2016 Grid created by
+Nicolas SIMON", under CC BY 4.0), so its coordinates are good to about a centimetre instead of 10
+to 30. To use your own copy of the grid (or NGI's `bd72lb72_etrs89lb08.gsb`), or `none` for the
+7-parameter shift, start the server with `--bd72-grid`:
 
 ```sh
-tripletrail serve --location data --bd72-grid be_ign_bd72lb72_etrs89lb08.tif
+tripletrail serve --location data --bd72-grid none
 ```
 
-Other commands, and the Python package, read the file `TRIPLETRAIL_BD72_GRID` names. The grid is
-licensed under CC-BY 4.0, which is why TripleTrail does not ship it. Without it, the first query
-that converts Lambert 72 prints a warning saying that the 7-parameter shift is used.
+Other commands, and the Python package, read `TRIPLETRAIL_BD72_GRID`.
 
 A dataset on disk keeps the boxes it derives from projected coordinates, and its spatial index,
 with a note of the transformations that built them: the version of TripleTrail's conversions
-and the grid in use. Opened with other transformations, with or without the grid or after an
-upgrade that changes a conversion, it builds them again, says so on standard error, and
-answers as a fresh load would. `tripletrail disk-usage` shows the note:
+and, when it holds Lambert 72 geometries, the grid in use. Opened with other transformations,
+with or without the grid or after an upgrade that changes a conversion, it builds them again,
+says so on standard error, and answers as a fresh load would. A dataset with no Lambert 72
+geometry keeps them whatever the grid. `tripletrail disk-usage` shows the note; this network has
+no Lambert 72 geometry:
 
 <!-- test: run -->
 ```sh
@@ -369,8 +370,8 @@ tripletrail disk-usage --location data --dataset stamped
 
 <!-- test: output contains -->
 ```text
-transformations: this build has version 1, no BD72 grid
-  lon/lat boxes built with version 1, no BD72 grid: current
+transformations: this build has version 1, BD72 grid 488fb079
+  lon/lat boxes built with version 1, no BD72 geometry: current
 ```
 
 ## Kilometres along a line
