@@ -231,6 +231,7 @@ class RemoteValidationReport:
                 "value_nodes": c.get("valueNodes"),
                 "distinct_focus_nodes": c.get("distinctFocusNodes"),
                 "failing_focus_nodes": c.get("failingFocusNodes"),
+                "validation_milliseconds": c.get("validationMilliseconds"),
             }
             for c in answer.get("shapes", [])
         ]
