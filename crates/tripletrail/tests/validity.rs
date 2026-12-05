@@ -135,6 +135,35 @@ fn declarations_are_read_from_the_shapes() {
 }
 
 #[test]
+fn marks_on_generated_property_shapes_name_their_class() {
+    // A set added to the generated shapes marks their property shapes by IRI only.
+    let ttl = r#"@prefix tts: <http://w3id.org/tripletrail/shapes#> .
+<urn:tripletrail:shape:http%3A%2F%2Fexample.com%2FWork:http%3A%2F%2Fexample.com%2Ffrom> tts:time tts:Time-Start .
+<urn:tripletrail:shape:http%3A%2F%2Fexample.com%2FWork:http%3A%2F%2Fexample.com%2Fto> tts:time tts:Time-End .
+"#;
+    let shapes: Graph = RdfParser::from_format(RdfFormat::Turtle)
+        .for_slice(ttl.as_bytes())
+        .map(|t| t.unwrap().into())
+        .collect::<Vec<oxigraph::model::Triple>>()
+        .into_iter()
+        .collect();
+    let found = declarations(&shapes);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].class.as_str(), "http://example.com/Work");
+    assert_eq!(
+        found[0].how,
+        tripletrail::validity::How::Sides {
+            start: Some(spargebra::algebra::PropertyPathExpression::NamedNode(
+                oxigraph::model::NamedNode::new_unchecked("http://example.com/from")
+            )),
+            end: Some(spargebra::algebra::PropertyPathExpression::NamedNode(
+                oxigraph::model::NamedNode::new_unchecked("http://example.com/to")
+            )),
+        }
+    );
+}
+
+#[test]
 fn valid_at_a_day() {
     let e = engine();
     // A date is that whole day: sol1 ends on the 25th, sol2 starts on the 26th.
@@ -233,4 +262,114 @@ fn without_declarations_the_defaults() {
         ),
         names(&["d1", "e1", "op1", "op3", "sol2", "sol3", "t1"])
     );
+}
+
+#[test]
+fn a_prepared_query_follows_new_declarations() {
+    let e = Engine::new_tripletrail();
+    e.load(
+        RdfFormat::Turtle,
+        format!("@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n{DATA}").as_bytes(),
+    )
+    .unwrap();
+    let prepared = e
+        .prepare_query(
+            &format!(
+                r#"{PREFIXES}SELECT ?s WHERE {{ ?s a era:SectionOfLine ; tt:validAt "2026-11-26"^^xsd:date }}"#
+            ),
+            None,
+        )
+        .unwrap();
+    let run = |e: &Engine| -> Vec<String> {
+        let QueryResults::Solutions(s) = e
+            .query_prepared(&prepared, tripletrail::QueryOptions::default())
+            .unwrap()
+        else {
+            panic!()
+        };
+        let mut out: Vec<String> = s.map(|s| s.unwrap()[0].to_string()).collect();
+        out.sort();
+        out
+    };
+    assert!(run(&e).is_empty());
+    let shapes: Graph = RdfParser::from_format(RdfFormat::Turtle)
+        .for_slice(SHAPES.as_bytes())
+        .map(|t| t.unwrap().into())
+        .collect::<Vec<oxigraph::model::Triple>>()
+        .into_iter()
+        .collect();
+    e.set_validity(declarations(&shapes));
+    assert_eq!(run(&e), names(&["sol2", "sol3"]));
+}
+
+#[test]
+fn a_class_in_the_group_is_not_looked_up_again() {
+    let e = engine();
+    // The group says the class: its declaration only, without rdf:type/rdfs:subClassOf* per
+    // entity. Without one, each declaration checks its class.
+    let restricted = e
+        .explain(&format!(
+            r#"{PREFIXES}SELECT ?s WHERE {{ ?s a era:SectionOfLine ; tt:validAt "2026-11-26"^^xsd:date }}"#
+        ))
+        .unwrap();
+    assert!(!restricted.contains("subClassOf"), "{restricted}");
+    let open = e
+        .explain(&format!(
+            r#"{PREFIXES}SELECT ?s WHERE {{ ?s tt:validAt "2026-11-26"^^xsd:date }}"#
+        ))
+        .unwrap();
+    assert!(open.contains("subClassOf"), "{open}");
+}
+
+#[test]
+fn sides_read_from_ids_agree_with_tt_period() {
+    // Sides of every kind, read on ids (dates and date-times inline) or by the evaluator
+    // (gYear, a dictionary literal), at an offset: the same as tt:period's reading.
+    let data = r#"@prefix ex: <http://example.com/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:a a ex:W ; ex:from "2026-11-26"^^xsd:date ; ex:to "2026-11-26"^^xsd:date .
+ex:b a ex:W ; ex:from "2026-11-26+05:00"^^xsd:date .
+ex:c a ex:W ; ex:to "2026-11-25T23:30:00"^^xsd:dateTime .
+ex:d a ex:W ; ex:from "2026-11-25T23:30:00Z"^^xsd:dateTime ; ex:to "2026-11-26T00:30:00-02:00"^^xsd:dateTime .
+ex:e a ex:W ; ex:from "2026"^^xsd:gYear .
+ex:f a ex:W ; ex:from "2026-11-27"^^xsd:date ; ex:to "2026-11-26"^^xsd:date .
+ex:g a ex:W .
+"#;
+    let shapes = r#"@prefix ex: <http://example.com/> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix tts: <http://w3id.org/tripletrail/shapes#> .
+ex:WShape a sh:NodeShape ; sh:targetClass ex:W ; tts:validity [ tts:start ex:from ; tts:end ex:to ] .
+"#;
+    let shapes: Graph = RdfParser::from_format(RdfFormat::Turtle)
+        .for_slice(shapes.as_bytes())
+        .map(|t| t.unwrap().into())
+        .collect::<Vec<oxigraph::model::Triple>>()
+        .into_iter()
+        .collect();
+    for offset in [0, 60, -150] {
+        let e = Engine::new_tripletrail();
+        e.load(RdfFormat::Turtle, data.as_bytes()).unwrap();
+        e.set_validity(declarations(&shapes));
+        e.set_time_offset(offset);
+        for when in [
+            r#""2026-11-26"^^xsd:date"#,
+            r#""2026-11-25"^^xsd:date"#,
+            r#""2026-11-26T00:10:00Z"^^xsd:dateTime"#,
+            r#""2026-11-25T23:45:00"^^xsd:dateTime"#,
+            r#""2027-03-01/.."^^tt:period"#,
+        ] {
+            let valid = column(
+                &e,
+                &format!("SELECT ?s WHERE {{ ?s a ex:W ; tt:validAt {when} }}"),
+            );
+            let by_period = column(
+                &e,
+                &format!(
+                    "SELECT DISTINCT ?s WHERE {{ ?s a ex:W OPTIONAL {{ ?s ex:from ?a }} OPTIONAL {{ ?s ex:to ?b }} \
+                     FILTER((BOUND(?a) || BOUND(?b)) && tt:periodIntersects(tt:period(?a, ?b), {when})) }}"
+                ),
+            );
+            assert_eq!(valid, by_period, "offset {offset}, {when}");
+        }
+    }
 }

@@ -636,6 +636,21 @@ impl Collection {
     pub(crate) fn time_filter(&self, datetime: &str) -> Result<String, HttpError> {
         time_filter(self.has_time(), datetime)
     }
+
+    /// [`Collection::time_filter`] as a `FILTER EXISTS` that names the collection's class
+    /// again, for a pattern whose class triple is not in the same group (the map's tiles and
+    /// facets): `tt:validDuring` then reads only that class's declared validity, for the row
+    /// at hand (#302). Empty as `time_filter` is.
+    pub(crate) fn time_exists(&self, datetime: &str) -> Result<String, HttpError> {
+        let time = self.time_filter(datetime)?;
+        if time.is_empty() {
+            return Ok(time);
+        }
+        Ok(format!(
+            " FILTER EXISTS {{ ?f a <{}> .{time} }}",
+            self.class.as_str()
+        ))
+    }
 }
 
 /// Answers `GET /{ds}/ogc/{rest}`; `base` is the absolute URL of `/{ds}/ogc`. The page is

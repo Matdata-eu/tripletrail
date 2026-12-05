@@ -144,6 +144,13 @@ pub use tripletrail_store::{BlankNodes, RowFilter};
 pub struct PreparedQuery {
     query: spargebra::Query,
     hints: Hints,
+    /// The text and base IRI, to parse again when the validity declarations (#302) change.
+    text: String,
+    base_iri: Option<String>,
+    /// The validity declarations it was parsed with, and the time offset (which the
+    /// rewrite of `tt:validAt` writes into the query).
+    validity: Arc<Vec<validity::Declaration>>,
+    offset: i64,
 }
 
 impl PreparedQuery {
@@ -2099,8 +2106,19 @@ impl Engine {
         base_iri: Option<&str>,
     ) -> Result<PreparedQuery, Error> {
         let hints = Hints::parse(query).map_err(Error::Request)?;
-        let query = self.with_validity(|| Self::parse_query_with_base(query, base_iri))?;
-        Ok(PreparedQuery { query, hints })
+        let validity = self.validity();
+        let offset = self.time_offset();
+        let parsed = validity::scoped(Arc::clone(&validity), offset, || {
+            Self::parse_query_with_base(query, base_iri)
+        })?;
+        Ok(PreparedQuery {
+            query: parsed,
+            hints,
+            text: query.to_owned(),
+            base_iri: base_iri.map(str::to_owned),
+            validity,
+            offset,
+        })
     }
 
     /// Runs a [prepared](Engine::prepare_query) query, with `options.substitutions` bound before
@@ -2112,9 +2130,19 @@ impl Engine {
         options: QueryOptions,
     ) -> Result<QueryResults<'static>, Error> {
         let reading = self.reading();
+        // Parsed with other validity declarations or another time offset (#302): parse it
+        // again with these.
+        let validity = self.validity();
+        let offset = self.time_offset();
+        let query = if Arc::ptr_eq(&validity, &prepared.validity) && offset == prepared.offset {
+            prepared.query.clone()
+        } else {
+            validity::scoped(validity, offset, || {
+                Self::parse_query_with_base(&prepared.text, prepared.base_iri.as_deref())
+            })?
+        };
         self.scope(prepared.hints, || {
-            self.query_parsed(prepared.query.clone(), options)
-                .map(|(r, _)| r)
+            self.query_parsed(query, options).map(|(r, _)| r)
         })
         .map(|r| Self::holding(self.in_crs_setting(r), reading))
     }
@@ -4654,7 +4682,7 @@ impl Engine {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let Some(source) = source else {
-            return Arc::default();
+            return Arc::clone(&self.validity.none);
         };
         let now = source();
         let mut seen = self.validity.seen.lock().unwrap_or_else(|e| e.into_inner());
@@ -4671,7 +4699,7 @@ impl Engine {
     /// Runs `parse` with this engine's validity declarations.
     fn with_validity<T>(&self, parse: impl FnOnce() -> T) -> T {
         let declarations = self.validity();
-        validity::scoped(declarations, parse)
+        validity::scoped(declarations, self.time_offset(), parse)
     }
 
     /// The offset of [`Engine::set_time_offset`], in minutes.

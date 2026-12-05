@@ -3067,9 +3067,9 @@ fn scope_filter(
     }
     if let Some(datetime) = params.get("datetime").filter(|d| !d.is_empty()) {
         // Checked even for a collection without a time, so a wrong value is always a 400.
-        let time = collection.time_filter(datetime)?;
+        let time = collection.time_exists(datetime)?;
         if !time.is_empty() {
-            sparql.push_str(&format!(" FILTER EXISTS {{{time} }}"));
+            sparql.push_str(&time);
             sign(format!("datetime={datetime}"));
             other = true;
         }

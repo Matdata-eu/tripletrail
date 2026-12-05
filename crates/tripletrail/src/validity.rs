@@ -56,6 +56,96 @@ pub enum How {
 
 /// The declarations of a shapes graph, in the order of their classes.
 pub fn declarations(shapes: &Graph) -> Vec<Declaration> {
+    match with_generated(shapes) {
+        Some(completed) => declarations_of(&completed),
+        None => declarations_of(shapes),
+    }
+}
+
+/// `shapes` with what the generated shapes say of the property shapes it marks with
+/// `tts:time` by their generated IRI (`urn:tripletrail:shape:{class}:{property}`, as the
+/// shapes documentation shows) but does not hold itself: the node shape that owns one, its
+/// target class and its path. A set the server adds to the generated shapes marks them that
+/// way, and reads the rest from shapes made from the data. `None` when nothing is missing.
+fn with_generated(shapes: &Graph) -> Option<Graph> {
+    let sh = |n: &str| NamedNode::new_unchecked(format!("{SH}{n}"));
+    let (property, path, target) = (sh("property"), sh("path"), sh("targetClass"));
+    let time = NamedNode::new_unchecked(format!("{TTS}time"));
+    let mut added = Vec::new();
+    for t in shapes.triples_for_predicate(&time) {
+        let NamedOrBlankNodeRef::NamedNode(ps) = t.subject else {
+            continue;
+        };
+        let Some((node, class, prop)) = generated_parts(ps.as_str()) else {
+            continue;
+        };
+        let ps = ps.into_owned();
+        let owned = shapes
+            .subjects_for_predicate_object(&property, &ps)
+            .next()
+            .is_some();
+        if !owned {
+            added.push(oxigraph::model::Triple::new(
+                node.clone(),
+                property.clone(),
+                ps.clone(),
+            ));
+            if shapes
+                .object_for_subject_predicate(&node, &target)
+                .is_none()
+            {
+                added.push(oxigraph::model::Triple::new(
+                    node.clone(),
+                    target.clone(),
+                    class,
+                ));
+            }
+        }
+        if shapes.object_for_subject_predicate(&ps, &path).is_none() {
+            added.push(oxigraph::model::Triple::new(ps, path.clone(), prop));
+        }
+    }
+    if added.is_empty() {
+        return None;
+    }
+    let mut out = shapes.clone();
+    for t in &added {
+        out.insert(t);
+    }
+    Some(out)
+}
+
+/// The node shape, class and property a generated property shape's IRI names.
+fn generated_parts(iri: &str) -> Option<(NamedNode, NamedNode, NamedNode)> {
+    let rest = iri.strip_prefix("urn:tripletrail:shape:")?;
+    let (class, prop) = rest.split_once(':')?;
+    let node = NamedNode::new(format!("urn:tripletrail:shape:{class}")).ok()?;
+    Some((
+        node,
+        NamedNode::new(percent_decode(class)?).ok()?,
+        NamedNode::new(percent_decode(prop)?).ok()?,
+    ))
+}
+
+/// Undoes the generated shapes' percent-encoding.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn declarations_of(shapes: &Graph) -> Vec<Declaration> {
     let tts = |n: &str| NamedNode::new_unchecked(format!("{TTS}{n}"));
     let sh = |n: &str| NamedNode::new_unchecked(format!("{SH}{n}"));
     let validity = tts("validity");
@@ -257,6 +347,8 @@ pub type Source = Arc<dyn Fn() -> Arc<Vec<Declaration>> + Send + Sync>;
 /// An engine's source of declarations, and the ones it gave last.
 #[derive(Default)]
 pub(crate) struct State {
+    /// The declarations without a source: none, as one `Arc` an engine keeps.
+    pub(crate) none: Arc<Vec<Declaration>>,
     pub(crate) source: std::sync::RwLock<Option<Source>>,
     pub(crate) seen: std::sync::Mutex<Option<Arc<Vec<Declaration>>>>,
 }
@@ -266,13 +358,20 @@ pub(crate) struct State {
 // ---------------------------------------------------------------------------------------------
 
 thread_local! {
-    static CURRENT: RefCell<Arc<Vec<Declaration>>> = RefCell::new(Arc::new(Vec::new()));
+    static CURRENT: RefCell<(Arc<Vec<Declaration>>, i64)> =
+        RefCell::new((Arc::new(Vec::new()), 0));
 }
 
-/// Runs `f` with `declarations` as the ones the validity property functions read.
-pub(crate) fn scoped<T>(declarations: Arc<Vec<Declaration>>, f: impl FnOnce() -> T) -> T {
-    let before = CURRENT.with(|c| std::mem::replace(&mut *c.borrow_mut(), declarations));
-    struct Restore(Option<Arc<Vec<Declaration>>>);
+/// Runs `f` with `declarations` as the ones the validity property functions read, and
+/// `offset` (minutes east of UTC) as the engine's time offset, which the rewrite writes into
+/// the calls it makes so that they are evaluated on ids ([`crate::temporal::SIDES_INTERSECT`]).
+pub(crate) fn scoped<T>(
+    declarations: Arc<Vec<Declaration>>,
+    offset: i64,
+    f: impl FnOnce() -> T,
+) -> T {
+    let before = CURRENT.with(|c| std::mem::replace(&mut *c.borrow_mut(), (declarations, offset)));
+    struct Restore(Option<(Arc<Vec<Declaration>>, i64)>);
     impl Drop for Restore {
         fn drop(&mut self) {
             if let Some(d) = self.0.take() {
@@ -285,7 +384,11 @@ pub(crate) fn scoped<T>(declarations: Arc<Vec<Declaration>>, f: impl FnOnce() ->
 }
 
 fn current() -> Arc<Vec<Declaration>> {
-    CURRENT.with(|c| Arc::clone(&c.borrow()))
+    CURRENT.with(|c| Arc::clone(&c.borrow().0))
+}
+
+fn current_offset() -> i64 {
+    CURRENT.with(|c| c.borrow().1)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -321,6 +424,9 @@ fn as_expression(t: &TermPattern) -> Option<Expression> {
 }
 
 fn join(left: GraphPattern, right: GraphPattern) -> GraphPattern {
+    if matches!(&left, GraphPattern::Bgp { patterns } if patterns.is_empty()) {
+        return right;
+    }
     GraphPattern::Join {
         left: Box::new(left),
         right: Box::new(right),
@@ -349,6 +455,31 @@ fn path_pattern(s: TermPattern, path: &PropertyPathExpression, o: TermPattern) -
                 object: o,
             }],
         },
+        // A sequence as a chain of triples, as the SPARQL parser writes `a/b` itself: the id
+        // executor joins those, where it leaves a path pattern under OPTIONAL to the
+        // evaluator (#302).
+        PropertyPathExpression::Sequence(a, b) => {
+            static STEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = STEP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let middle =
+                TermPattern::Variable(Variable::new_unchecked(format!("validity_step_{n}")));
+            let (a, b) = (
+                path_pattern(s, a, middle.clone()),
+                path_pattern(middle, b, o),
+            );
+            match (a, b) {
+                (GraphPattern::Bgp { patterns: mut x }, GraphPattern::Bgp { patterns: y }) => {
+                    x.extend(y);
+                    GraphPattern::Bgp { patterns: x }
+                }
+                (a, b) => join(a, b),
+            }
+        }
+        PropertyPathExpression::Reverse(p)
+            if matches!(&**p, PropertyPathExpression::NamedNode(_)) =>
+        {
+            path_pattern(o, p, s)
+        }
         _ => GraphPattern::Path {
             subject: s,
             path: path.clone(),
@@ -412,13 +543,17 @@ fn entity(
 }
 
 /// The period (`p`) from the values at `start` to those at `end` (one row per pair; a side
-/// without a value is open).
+/// without a value is open). With `when`, the pairs whose period meets it instead, `p` left
+/// unbound: the period's literal is not made (#302).
 fn sides(
     base: GraphPattern,
     x: &TermPattern,
-    start: Option<&PropertyPathExpression>,
-    end: Option<&PropertyPathExpression>,
+    (start, end): (
+        Option<&PropertyPathExpression>,
+        Option<&PropertyPathExpression>,
+    ),
     p: &Variable,
+    when: Option<&Expression>,
     fresh: &dyn Fn(&str) -> Variable,
 ) -> GraphPattern {
     // Without a pattern binding the entity, the entities with a value of either side.
@@ -461,6 +596,27 @@ fn sides(
     let mut call = args;
     let e = crate::temporal::rewrite(&format!("{TT}period"), &mut call)
         .unwrap_or_else(|| period_call(call));
+    if let Some(when) = when {
+        let Expression::FunctionCall(_, mut sides) = e else {
+            unreachable!("tt:period's rewrite is a call")
+        };
+        sides.push(when.clone());
+        sides.push(Expression::Literal(
+            oxigraph::model::Literal::new_simple_literal(crate::temporal::offset_text(
+                current_offset(),
+            )),
+        ));
+        return GraphPattern::Filter {
+            expr: Expression::And(
+                Box::new(any),
+                Box::new(Expression::FunctionCall(
+                    Function::Custom(named(crate::temporal::SIDES_INTERSECT)),
+                    sides,
+                )),
+            ),
+            inner: Box::new(out),
+        };
+    }
     with_period(
         GraphPattern::Filter {
             expr: any,
@@ -483,8 +639,20 @@ fn periods(
     x: &TermPattern,
     p: &Variable,
     classes: &[NamedNode],
+    when: Option<&Expression>,
     fresh: &dyn Fn(&str) -> Variable,
 ) -> Option<GraphPattern> {
+    // With `when`, only the periods that meet it (a side pair's not even made).
+    let meets = |found: GraphPattern| match when {
+        Some(w) => GraphPattern::Filter {
+            expr: Expression::FunctionCall(
+                Function::Custom(named(&format!("{TT}periodIntersects"))),
+                vec![Expression::Variable(p.clone()), w.clone()],
+            ),
+            inner: Box::new(found),
+        },
+        None => found,
+    };
     let all = current();
     let restricted =
         !classes.is_empty() && classes.iter().all(|c| all.iter().any(|d| d.class == *c));
@@ -494,17 +662,18 @@ fn periods(
         .collect();
     let mut branches = Vec::new();
     for d in &chosen {
-        let class = TermPattern::NamedNode(d.class.clone());
+        // The group already says the entity is of the class: no need to look again, which
+        // read `rdf:type/rdfs:subClassOf*` for every entity (#302).
+        let of_class = if restricted {
+            empty()
+        } else {
+            instance_of(x, TermPattern::NamedNode(d.class.clone()))
+        };
         branches.push(match &d.how {
-            How::Entity(path) => join(instance_of(x, class), entity(x, path, p, fresh)?),
-            How::Sides { start, end } => sides(
-                instance_of(x, class),
-                x,
-                start.as_ref(),
-                end.as_ref(),
-                p,
-                fresh,
-            ),
+            How::Entity(path) => meets(join(of_class, entity(x, path, p, fresh)?)),
+            How::Sides { start, end } => {
+                sides(of_class, x, (start.as_ref(), end.as_ref()), p, when, fresh)
+            }
         });
     }
     if !restricted {
@@ -528,7 +697,7 @@ fn periods(
         let t = fresh("validity_time");
         let own = union(vec![
             // Each time:hasTime, as tt:hasPeriod reads it.
-            join(
+            meets(join(
                 path_pattern(
                     x.clone(),
                     &PropertyPathExpression::NamedNode(named(
@@ -537,21 +706,27 @@ fn periods(
                     var(&t),
                 ),
                 crate::owltime::step(&var(&t), &var(p), fresh)?,
-            ),
+            )),
             sides(
                 empty(),
                 x,
-                alternatives(with_dcat("startDate")).as_ref(),
-                alternatives(with_dcat("endDate")).as_ref(),
+                (
+                    alternatives(with_dcat("startDate")).as_ref(),
+                    alternatives(with_dcat("endDate")).as_ref(),
+                ),
                 p,
+                when,
                 fresh,
             ),
             sides(
                 empty(),
                 x,
-                alternatives(schema("validFrom")).as_ref(),
-                alternatives(schema("validThrough")).as_ref(),
+                (
+                    alternatives(schema("validFrom")).as_ref(),
+                    alternatives(schema("validThrough")).as_ref(),
+                ),
                 p,
+                when,
                 fresh,
             ),
         ]);
@@ -595,7 +770,11 @@ pub(crate) fn step(
         return None;
     }
     let p = fresh("validity");
-    let found = periods(subject, &p, classes, fresh)?;
+    let when = match kind {
+        Kind::Validity => None,
+        Kind::ValidAt | Kind::ValidDuring => Some(as_expression(object)?),
+    };
+    let found = periods(subject, &p, classes, when.as_ref(), fresh)?;
     Some(match kind {
         Kind::Validity => match object {
             TermPattern::Variable(o) => GraphPattern::Extend {
@@ -613,14 +792,8 @@ pub(crate) fn step(
             _ => return None,
         },
         Kind::ValidAt | Kind::ValidDuring => {
-            let when = as_expression(object)?;
-            let held = GraphPattern::Filter {
-                expr: Expression::FunctionCall(
-                    Function::Custom(named(&format!("{TT}periodIntersects"))),
-                    vec![Expression::Variable(p), when],
-                ),
-                inner: Box::new(found),
-            };
+            // Each branch kept the periods that meet the time.
+            let held = found;
             // Valid when any of its validities holds: one row per entity.
             let mut keep = Vec::new();
             for t in [subject, object] {
