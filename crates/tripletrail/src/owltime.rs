@@ -622,7 +622,9 @@ fn add_duration(start: i64, d: &Term) -> Option<i64> {
 
 /// Whether `aggregates` is the one aggregate [`step`] makes: [`PARTS`] of the five variables
 /// packed by `tt:aggregateArguments`. Their columns' variables, in that order.
-fn parts_of(aggregates: &[(Variable, AggregateExpression)]) -> Option<(&Variable, [&Variable; 5])> {
+pub(crate) fn parts_of(
+    aggregates: &[(Variable, AggregateExpression)],
+) -> Option<(&Variable, [&Variable; 5])> {
     let [(out, aggregate)] = aggregates else {
         return None;
     };
@@ -798,7 +800,13 @@ fn date_of_id(id: tripletrail_store::TermId, offset: i64) -> Option<Period> {
     else {
         return None;
     };
-    let start = instant - tz.map_or(offset, i64::from) * 60_000;
+    // With a time zone the instant is UTC already; without one it is the local time read as
+    // UTC, shifted by the dataset's offset.
+    let start = if tz.is_some() {
+        instant
+    } else {
+        instant - offset * 60_000
+    };
     Period::new(Some(start), Some(start + 86_400_000))
 }
 

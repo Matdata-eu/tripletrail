@@ -318,3 +318,20 @@ fn dates_with_a_time_zone_or_at_the_dataset_offset() {
     );
     assert!(all.len() > 20, "{all:?}");
 }
+
+#[test]
+fn the_id_executor_answers_it() {
+    // The grouping of the writings runs on ids (#1029), the subject unbound or bound by
+    // `VALUES`, rather than in the evaluator.
+    let e = engine();
+    for query in [
+        "SELECT ?x ?p WHERE { ?x ex:validity/tt:hasPeriod ?p }",
+        "SELECT ?p WHERE { VALUES ?x { ex:track } ?x ex:validity/tt:hasPeriod ?p }",
+        "SELECT ?x ?p WHERE { ?x tt:hasPeriod ?p }",
+    ] {
+        let plan = e
+            .explain(&format!("{}{PREFIXES}{query}", EXECUTORS[0]))
+            .unwrap();
+        assert!(plan.contains(r#""executor":"ids""#), "{query}: {plan}");
+    }
+}
