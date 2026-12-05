@@ -405,10 +405,29 @@ impl<'a> Validator<'a> {
                 }
                 r
             };
-            let size = if check.batch { SPARQL_BATCH } else { 1 };
+            // More focus nodes than one batch: a whole check runs once, unbound, and keeps
+            // the solutions of the focus nodes among them.
+            let whole =
+                check.whole && check.batch && !check.bind_value && foci.len() > SPARQL_BATCH;
+            let size = if whole {
+                foci.len()
+            } else if check.batch {
+                SPARQL_BATCH
+            } else {
+                1
+            };
             for chunk in foci.chunks(size) {
-                let mut b = Bindings::new(variables.clone());
-                b.rows = chunk.iter().map(|f| row(f)).collect();
+                let mut b = Bindings::new(if whole { Vec::new() } else { variables.clone() });
+                b.rows = if whole {
+                    vec![Vec::new()]
+                } else {
+                    chunk.iter().map(|f| row(f)).collect()
+                };
+                let among: FxHashSet<&Term> = if whole {
+                    chunk.iter().copied().collect()
+                } else {
+                    FxHashSet::default()
+                };
                 match runner.select(&check.query, b) {
                     Ok(solutions) => {
                         // Each solution is a result of the focus node it binds `$this` to
@@ -421,6 +440,9 @@ impl<'a> Validator<'a> {
                                 Some(t) if check.batch => t,
                                 _ => chunk[0],
                             };
+                            if whole && !among.contains(focus) {
+                                continue;
+                            }
                             let value = s
                                 .get("value")
                                 .cloned()

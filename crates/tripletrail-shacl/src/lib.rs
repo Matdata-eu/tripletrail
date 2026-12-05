@@ -117,6 +117,20 @@ pub mod vocab {
             NamedNodeRef::new_unchecked("http://w3id.org/tripletrail/shacl#validationMilliseconds");
     }
 
+    /// TripleTrail's shapes vocabulary (`tts:`): the constraint components it adds.
+    pub mod tts {
+        use oxigraph::model::NamedNodeRef;
+        pub const NS: &str = "http://w3id.org/tripletrail/shapes#";
+        /// `tts:orderedPeriod true`: the temporal entities a property shape's path leads to
+        /// begin before they end, and the writings of each of their instants agree (#313).
+        pub const ORDERED_PERIOD: NamedNodeRef<'static> =
+            NamedNodeRef::new_unchecked("http://w3id.org/tripletrail/shapes#orderedPeriod");
+        pub const ORDERED_PERIOD_CONSTRAINT_COMPONENT: NamedNodeRef<'static> =
+            NamedNodeRef::new_unchecked(
+                "http://w3id.org/tripletrail/shapes#OrderedPeriodConstraintComponent",
+            );
+    }
+
     pub mod sh {
         use oxigraph::model::NamedNodeRef;
         pub const NS: &str = "http://www.w3.org/ns/shacl#";

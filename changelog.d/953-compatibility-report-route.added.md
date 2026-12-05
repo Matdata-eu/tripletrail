@@ -1,0 +1,1 @@
+- `rail:compatibilityReport` route mode (#953): with `pgr:start_vid` and `pgr:end_vid`, or two or more `pgr:via`, it routes without the rules and `pgr:constraint` and checks the route's edges step by step, with the new columns `pgr:seq`, `pgr:agg_cost` and `pgr:conforms`.
