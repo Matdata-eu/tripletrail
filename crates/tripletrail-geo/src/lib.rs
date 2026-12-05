@@ -43,7 +43,7 @@ mod wkt_out;
 pub use tripletrail_routing::cancel;
 
 pub use crs::{
-    TRANSFORM_VERSION, crs_arg, describe_transform_stamp, frame_box,
+    NO_BD72_GRID, TRANSFORM_VERSION, crs_arg, describe_transform_stamp, frame_box,
     is_supported as is_supported_crs, metres_per_unit, set_bd72_grid, transform, transform_geom,
     transform_stamp,
 };

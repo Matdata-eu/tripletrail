@@ -4,8 +4,9 @@
 //! they are interpolated bilinearly, as PROJ does.
 //!
 //! Only the Belgian BD72 → ETRS89 grid (EPSG:8369, `bd72lb72_etrs89lb08.gsb`, or PROJ's
-//! `be_ign_bd72lb72_etrs89lb08.tif`) is used, for Belgian Lambert 72 (EPSG:31370). It is not
-//! bundled: its licence (CC-BY 4.0) asks for attribution, so the user points to the file.
+//! `be_ign_bd72lb72_etrs89lb08.tif`) is used, for Belgian Lambert 72 (EPSG:31370): PROJ-data's
+//! GeoTIFF is built in (CC BY 4.0, with attribution in NOTICE, #1033), and a user's file can
+//! stand in for it.
 
 use std::io::Read;
 use std::path::Path;

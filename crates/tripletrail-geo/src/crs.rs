@@ -172,21 +172,46 @@ fn national() -> &'static (Vec<Option<proj4rs::Proj>>, proj4rs::Proj) {
 /// The EPSG code of Belgian Lambert 72, on BD72, which the BD72 → ETRS89 grid serves (#527).
 const BD72_LAMBERT: u32 = 31370;
 
-/// The BD72 → ETRS89 grid (EPSG:8369) given by [`set_bd72_grid`], or else read from the file
-/// `TRIPLETRAIL_BD72_GRID` names when first needed; `None` without one (then a warning, once).
+/// The BD72 → ETRS89 grid (EPSG:8369) given by [`set_bd72_grid`], or else the one
+/// `TRIPLETRAIL_BD72_GRID` names, or else the grid built in ([`BUNDLED_BD72_GRID`]), read when
+/// first needed; `None` when the 7-parameter datum shift was chosen (`none`).
 static BD72_GRID: std::sync::OnceLock<Option<crate::grid::Grid>> = std::sync::OnceLock::new();
 
+/// PROJ-data's `be_ign_bd72lb72_etrs89lb08.tif` (#1033): (c)2014-2016 Grid created by Nicolas
+/// SIMON, IGN Belgium, under CC BY 4.0; see `data/README.md` and NOTICE.
+const BUNDLED_BD72_GRID: &[u8] = include_bytes!("../data/be_ign_bd72lb72_etrs89lb08.tif");
+
+/// The grid built in (read once a process needs it; a test checks that it reads).
+fn bundled_bd72_grid() -> Option<crate::grid::Grid> {
+    match crate::grid::Grid::parse(BUNDLED_BD72_GRID) {
+        Ok(grid) => Some(grid),
+        Err(e) => {
+            eprintln!("warning: the built-in BD72 grid: {e}; the 7-parameter shift is used");
+            None
+        }
+    }
+}
+
+/// The word that chooses the 7-parameter datum shift over a grid, for `--bd72-grid` and
+/// `TRIPLETRAIL_BD72_GRID`.
+pub const NO_BD72_GRID: &str = "none";
+
 /// Uses the BD72 → ETRS89 NTv2 grid in `path` (`.gsb`, or PROJ's GeoTIFF `.tif`) for Belgian
-/// Lambert 72 (EPSG:31370), good to about 1 cm instead of the 7-parameter datum shift's
-/// 10 to 30 cm (#527). The grid is not bundled: its licence (CC-BY 4.0) asks for
-/// attribution. Returns the area it covers (west, south, east, north, in degrees); an error
-/// for a file that is not such a grid, or when a grid is already in use (set once, before
-/// the first conversion).
-pub fn set_bd72_grid(path: &std::path::Path) -> Result<[f64; 4], String> {
-    let grid = crate::grid::Grid::read(path)?;
-    let area = bd72_area(&grid)?;
+/// Lambert 72 (EPSG:31370) in place of the grid built in (#527, #1033), or with `path`
+/// [`NO_BD72_GRID`] the 7-parameter datum shift, 10 to 30 cm off. Returns the area the grid
+/// covers (west, south, east, north, in degrees; `None` for the datum shift); an error for a
+/// file that is not such a grid, or when a grid is already in use (set once, before the first
+/// conversion).
+pub fn set_bd72_grid(path: &std::path::Path) -> Result<Option<[f64; 4]>, String> {
+    let (grid, area) = if path.as_os_str() == NO_BD72_GRID {
+        (None, None)
+    } else {
+        let grid = crate::grid::Grid::read(path)?;
+        let area = bd72_area(&grid)?;
+        (Some(grid), Some(area))
+    };
     BD72_GRID
-        .set(Some(grid))
+        .set(grid)
         .map_err(|_| "a BD72 grid is already in use".to_owned())?;
     Ok(area)
 }
@@ -205,37 +230,27 @@ fn bd72_area(grid: &crate::grid::Grid) -> Result<[f64; 4], String> {
 }
 
 /// The BD72 grid in use, if any: on first use without [`set_bd72_grid`], the one
-/// `TRIPLETRAIL_BD72_GRID` names. Without one, warns once that Belgian Lambert 72 is
-/// converted with the 7-parameter datum shift.
+/// `TRIPLETRAIL_BD72_GRID` names (a file that is not the grid is warned of, and the grid built
+/// in used instead), none for [`NO_BD72_GRID`], else the grid built in.
 fn bd72_grid() -> Option<&'static crate::grid::Grid> {
-    let grid = bd72_loaded();
-    if grid.is_none() {
-        static WARNED: std::sync::Once = std::sync::Once::new();
-        WARNED.call_once(|| {
-            eprintln!(
-                "warning: Belgian Lambert 72 (EPSG:31370) is converted with the 7-parameter \
-                 datum shift, 10 to 30 cm off; give the BD72 grid \
-                 (bd72lb72_etrs89lb08.gsb, or PROJ's be_ign_bd72lb72_etrs89lb08.tif) with \
-                 --bd72-grid or TRIPLETRAIL_BD72_GRID for about 1 cm"
-            );
-        });
-    }
-    grid
-}
-
-/// The BD72 grid in use, loaded from `TRIPLETRAIL_BD72_GRID` on first use, without a warning
-/// when there is none.
-fn bd72_loaded() -> Option<&'static crate::grid::Grid> {
     BD72_GRID
         .get_or_init(|| {
-            let path = std::env::var_os("TRIPLETRAIL_BD72_GRID").filter(|p| !p.is_empty())?;
+            let Some(path) = std::env::var_os("TRIPLETRAIL_BD72_GRID").filter(|p| !p.is_empty())
+            else {
+                return bundled_bd72_grid();
+            };
+            if path == NO_BD72_GRID {
+                return None;
+            }
             match crate::grid::Grid::read(std::path::Path::new(&path))
                 .and_then(|g| bd72_area(&g).map(|_| g))
             {
                 Ok(grid) => Some(grid),
                 Err(e) => {
-                    eprintln!("warning: TRIPLETRAIL_BD72_GRID: {e}; not used");
-                    None
+                    eprintln!(
+                        "warning: TRIPLETRAIL_BD72_GRID: {e}; not used, the built-in BD72 grid is"
+                    );
+                    bundled_bd72_grid()
                 }
             }
         })
@@ -247,7 +262,7 @@ fn bd72_loaded() -> Option<&'static crate::grid::Grid> {
 /// the BD72 grid in use (0 without one), so that boxes derived with or without it, or with
 /// another grid, are derived again (#527).
 pub fn transform_stamp() -> u64 {
-    u64::from(TRANSFORM_VERSION) | u64::from(bd72_loaded().map_or(0, |g| g.fingerprint())) << 32
+    u64::from(TRANSFORM_VERSION) | u64::from(bd72_grid().map_or(0, |g| g.fingerprint())) << 32
 }
 
 /// A transform stamp ([`transform_stamp`]) in words, as `tripletrail disk-usage` and the
@@ -991,16 +1006,12 @@ mod tests {
         assert!(bd72_grid_for(lambert_2008).is_none());
     }
 
-    /// With `TRIPLETRAIL_TEST_BD72_GRID` naming the BD72 grid (PROJ-data's
-    /// `be_ign_bd72lb72_etrs89lb08.tif`, CC-BY 4.0, not in this repository), Lambert 72 gives
-    /// PROJ 9.4's EPSG:31370 → EPSG:4258 (the grid, EPSG:8369) to the millimetre. 30,000
-    /// random points across Belgium agreed to 0.01 mm (#527).
+    /// With the grid built in (PROJ-data's `be_ign_bd72lb72_etrs89lb08.tif`, #1033), Lambert
+    /// 72 gives PROJ 9.4's EPSG:31370 → EPSG:4258 (the grid, EPSG:8369) to the millimetre.
+    /// 30,000 random points across Belgium agreed to 0.01 mm (#527).
     #[test]
     fn bd72_grid_matches_proj() {
-        let Some(path) = std::env::var_os("TRIPLETRAIL_TEST_BD72_GRID") else {
-            return;
-        };
-        let grid = crate::grid::Grid::read(std::path::Path::new(&path)).unwrap();
+        let grid = bundled_bd72_grid().unwrap();
         // Lambert 72 x, y; ETRS89 longitude, latitude; Lambert 2008 x, y.
         let reference: [[f64; 6]; 8] = [
             [
@@ -1084,6 +1095,27 @@ mod tests {
             );
             let back = bd72_forward_with(inverse(lambert_2008, l08), &grid).unwrap();
             assert!(close(back, l72, 0.001), "{back:?} for {r:?}");
+            // With no option, the conversions themselves, to 0.01 mm (the references' last
+            // digit; 1e-10° is about 0.01 mm).
+            let p = Geometry::Point(point!(x: r[0], y: r[1]));
+            if std::env::var_os("TRIPLETRAIL_BD72_GRID").is_none() {
+                let ll = pt(transform(&p, &epsg(31370), &Crs::Crs84).unwrap());
+                assert!(
+                    close(ll, Coord { x: r[2], y: r[3] }, 1.5e-10),
+                    "{ll:?} for {r:?}"
+                );
+                let l08 = pt(transform(&p, &epsg(31370), &epsg(3812)).unwrap());
+                assert!(
+                    close(l08, Coord { x: r[4], y: r[5] }, 0.000_02),
+                    "{l08:?} for {r:?}"
+                );
+                let back = Geometry::Point(point!(x: r[4], y: r[5]));
+                let l72 = pt(transform(&back, &epsg(3812), &epsg(31370)).unwrap());
+                assert!(
+                    close(l72, Coord { x: r[0], y: r[1] }, 0.000_02),
+                    "{l72:?} for {r:?}"
+                );
+            }
         }
     }
 
@@ -1167,8 +1199,9 @@ mod tests {
             31370,
             4.45,
             50.504999999999995,
-            155763.8827316225,
-            132693.3826531889,
+            // Through the BD72 grid built in (PROJ 9.4 with it, #1033).
+            155_763.911_488,
+            132_693.407_827,
         ),
         (
             3812,
@@ -1431,18 +1464,19 @@ mod tests {
     }
 
     /// Belgian Lambert 72 and 2008 of the same place, and between each other: the BD72
-    /// shift (EPSG:15929) moves it by about 100 m.
+    /// grid (EPSG:8369; the 7-parameter shift EPSG:15929 without it) moves it by about 100 m.
     #[test]
     fn belgian_lambert() {
         // Brussels, Grand-Place.
         let g = Geometry::Point(point!(x: 4.352367, y: 50.846717));
         let l72 = transform(&g, &Crs::Crs84, &epsg(31370)).unwrap();
         let l08 = transform(&g, &Crs::Crs84, &epsg(3812)).unwrap();
-        // PROJ 9.8 with the EPSG registry's best transformations.
+        // PROJ with the EPSG registry's best transformations: for Lambert 72 the BD72 grid,
+        // built in (PROJ 9.4 with it; 148,846.056, 170,701.569 without, #1033).
         let p = pt(l72.clone());
         let expected = Coord {
-            x: 148_846.056,
-            y: 170_701.569,
+            x: 148_846.027,
+            y: 170_701.447,
         };
         assert!(close(p, expected, 0.01), "{p:?}");
         let q = pt(l08.clone());

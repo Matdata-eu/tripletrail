@@ -341,22 +341,26 @@ Grid (2100) and ETRS89-LCC (3034). They agree with PROJ to within 1 cm. CRSs on 
 transformation PROJ uses without grids, good to about a metre; ETRS89 is treated as WGS84 (they
 differ by under a metre).
 
-Belgian Lambert 72 (EPSG:31370) can go through the BD72 → ETRS89 grid instead (EPSG:8369, #527):
-`serve --bd72-grid FILE`, or `TRIPLETRAIL_BD72_GRID` for every command and the Python package.
-The file is NGI's NTv2 grid `bd72lb72_etrs89lb08.gsb` or PROJ-data's GeoTIFF form of it,
-`be_ign_bd72lb72_etrs89lb08.tif` (<https://cdn.proj.org/be_ign_bd72lb72_etrs89lb08.tif>); both
-are read in Rust (NTv2, and GeoTIFF grids in strips or tiles, uncompressed or Deflate). With it,
-31370 ↔ 4258, 4326, CRS84 and 3812 agree with PROJ 9.4's EPSG transformation to 0.01 mm (30,000
-random points across Belgium); the grid itself is good to about 1 cm. Without it, TripleTrail
-uses the 7-parameter shift, 12 cm off the grid at the median and 33 cm at worst, and warns once
-on standard error. Points outside the grid fall back to the 7-parameter shift. The grid is not
-bundled: it is licensed under [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/)
-("(c)2014-2016 Grid created by Nicolas SIMON", IGN/NGI Belgium). A store saves the boxes it
+Belgian Lambert 72 (EPSG:31370) goes through the BD72 → ETRS89 grid instead (EPSG:8369, #527),
+which is built in (#1033): PROJ-data's `be_ign_bd72lb72_etrs89lb08.tif`
+(<https://cdn.proj.org/be_ign_bd72lb72_etrs89lb08.tif>), "(c)2014-2016 Grid created by Nicolas
+SIMON", IGN/NGI Belgium, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (see
+NOTICE and `crates/tripletrail-geo/data/`). 31370 ↔ 4258, 4326, CRS84 and 3812 agree with PROJ
+9.4's EPSG transformation to 0.01 mm (30,000 random points across Belgium); the grid itself is
+good to about 1 cm. Points outside the grid fall back to the 7-parameter shift. `serve
+--bd72-grid FILE`, or `TRIPLETRAIL_BD72_GRID` for every command and the Python package, uses
+another copy of the grid: NGI's NTv2 grid `bd72lb72_etrs89lb08.gsb` or the GeoTIFF; both are
+read in Rust (NTv2, and GeoTIFF grids in strips or tiles, uncompressed or Deflate). `none`
+there uses the 7-parameter shift for every point, 12 cm off the grid at the median and 33 cm at
+worst, as TripleTrail did before 1.1 without a grid file. A file the variable names that is not
+the grid is warned of on standard error, and the grid built in is used. A store saves the boxes it
 derives in the lon/lat index frame, and its spatial index, with a stamp of the transformations
 (`TRANSFORM_VERSION` and the grid in use), so starting with, without or with another grid, or a
-build whose conversions changed, derives them again (#523): the open says so on standard error
+build whose conversions changed, derives them again (#523); a store made by an earlier
+TripleTrail without `--bd72-grid` does so once at its first open with 1.1, which has the grid
+built in. The open says so on standard error
 (`the geometries' lon/lat boxes in … were derived with the transformations of version 1, no
-BD72 grid, this build has version 1, BD72 grid 5a23dad1: deriving them again`, and `the saved
+BD72 grid, this build has version 1, BD72 grid 488fb079: deriving them again`, and `the saved
 spatial index was built with …: building it again`), and `tripletrail disk-usage` shows the
 stamps. The stored coordinates never change, so the rebuilt boxes and index answer as a fresh
 load would.
