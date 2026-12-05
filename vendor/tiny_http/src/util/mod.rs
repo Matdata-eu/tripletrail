@@ -1,3 +1,4 @@
+pub(crate) use self::accept_errors::AcceptErrors;
 pub use self::custom_stream::CustomStream;
 pub use self::equal_reader::EqualReader;
 pub use self::fused_reader::FusedReader;
@@ -5,10 +6,13 @@ pub use self::messages_queue::MessagesQueue;
 pub use self::refined_tcp_stream::RefinedTcpStream;
 pub use self::sequential::{SequentialReader, SequentialReaderBuilder};
 pub use self::sequential::{SequentialWriter, SequentialWriterBuilder};
+#[doc(hidden)]
+pub use self::task_pool::pool_survives_a_failed_thread;
 pub use self::task_pool::TaskPool;
 
 use std::str::FromStr;
 
+mod accept_errors;
 mod custom_stream;
 mod equal_reader;
 mod fused_reader;
