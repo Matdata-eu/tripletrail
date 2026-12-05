@@ -15,6 +15,13 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Performance
 
+- A `UNION` after a `VALUES` block (`VALUES ?f { … } { ?a :p ?f . ?a :q* ?x } UNION { … }`)
+  costs about the sum of its branches run alone with the same values (#987). The id executor
+  looked each branch up from the block's rows, but a branch that is a join, of triples and a
+  property path, was evaluated over the whole store first; it now starts from those values
+  too. 26 branches with `^:p/:q*` paths on 1.4M triples (development build): no matching
+  value 260 ms → 3 ms, one value 345 ms → 275 ms, the sum of its branches 268 ms.
+
 - Small queries cost less fixed time per request (#971). A query goes to the pool thread that
   ran the last one, on a warm core, rather than to the one asleep longest; the SPARQL parser and
   its custom aggregates are built once rather than per query; and `NOW()` reads the local time
