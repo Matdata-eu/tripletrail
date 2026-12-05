@@ -221,8 +221,147 @@ seq,line,conforms,message
 
 Constraints can combine
 several columns, such as `"?c_gauge = 1435 && ?c_axleLoad >= 22.5"`. Rules about which
-vehicle may use which track can also be written in SHACL and read from the data: see
-[compatibility](../routing.md#compatibility-shacl).
+vehicle may use which track can also be written in SHACL and read from the data, next.
+
+## Which vehicles may go
+
+On data in the vocabulary of the EU's register of railway infrastructure (RINF), a vehicle type
+says what it needs, a running track says what it offers, and a rule compares the two:
+`pgr:vehicle` names the vehicle, `pgr:rules` the named graph of rules, and an edge whose track
+breaks a rule is left out. Here is a small made-up network in that vocabulary, in a dataset of
+its own. The direct section from Harbour to Market is broad gauge (1668 mm); the way through
+Junction is standard gauge (1435 mm), as is the vehicle:
+
+<!-- test: file era-network.ttl -->
+```turtle
+@prefix era:   <http://data.europa.eu/949/> .
+@prefix gauge: <http://data.europa.eu/949/concepts/nominal-track-gauges/> .
+@prefix ex:    <https://example.org/rail#> .
+
+ex:HarbourMarket a era:SectionOfLine ; era:opStart ex:Harbour ; era:opEnd ex:Market ;
+  era:lengthOfSectionOfLine 15 .
+ex:HarbourJunction a era:SectionOfLine ; era:opStart ex:Harbour ; era:opEnd ex:Junction ;
+  era:lengthOfSectionOfLine 12 .
+ex:JunctionMarket a era:SectionOfLine ; era:opStart ex:Junction ; era:opEnd ex:Market ;
+  era:lengthOfSectionOfLine 10 .
+ex:MarketMill a era:SectionOfLine ; era:opStart ex:Market ; era:opEnd ex:Mill ;
+  era:lengthOfSectionOfLine 5 .
+
+ex:HarbourMarket-1 a era:RunningTrack ; era:isPartOf ex:HarbourMarket ; era:wheelSetGauge gauge:1668 .
+ex:HarbourJunction-1 a era:RunningTrack ; era:isPartOf ex:HarbourJunction ; era:wheelSetGauge gauge:1435 .
+ex:JunctionMarket-1 a era:RunningTrack ; era:isPartOf ex:JunctionMarket ; era:wheelSetGauge gauge:1435 .
+ex:MarketMill-1 a era:RunningTrack ; era:isPartOf ex:MarketMill ; era:wheelSetGauge gauge:1435 .
+
+ex:standardGauge a era:VehicleType ; era:wheelSetGauge gauge:1435 .
+```
+
+The rule, as the RINF profile shipped in
+[`profiles/rinf-compatibility.ttl`](../../profiles/rinf-compatibility.ttl) writes it (the
+profile also has rules for the energy supply, ETCS level, train protection, axle load and
+more; load the whole file the same way to use them all):
+
+<!-- test: file gauge-rule.ttl -->
+```turtle
+@prefix compat: <http://w3id.org/tripletrail/compat#> .
+@prefix era:    <http://data.europa.eu/949/> .
+@prefix rdfs:   <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix rinf:   <http://w3id.org/tripletrail/compat/rinf#> .
+@prefix sh:     <http://www.w3.org/ns/shacl#> .
+
+rinf:wheelSetGauge a compat:Rule ;
+    rdfs:label "Nominal track gauge" ;
+    compat:vehiclePath era:wheelSetGauge ;
+    compat:edgePath era:wheelSetGauge ;
+    compat:constraint sh:hasValue .
+```
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -X POST 'http://localhost:7878/$/datasets?name=era&type=mem'
+curl -s -X POST http://localhost:7878/era/data -H 'Content-Type: text/turtle' \
+  --data-binary @era-network.ttl
+curl -s -X PUT 'http://localhost:7878/era/data?graph=https://example.org/rail%23rinf' \
+  -H 'Content-Type: text/turtle' --data-binary @gauge-rule.ttl
+```
+
+Each section is an edge, and `pgr:focus "c_track"` checks its running track rather than the
+section itself. `rail:route` with the vehicle goes round by Junction:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX era:  <http://data.europa.eu/949/>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX rail: <http://w3id.org/tripletrail/rail#>
+SELECT ?seq ?section ?km WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] pgr:function rail:route ;
+       pgr:start_vid ex:Harbour ; pgr:end_vid ex:Mill ; pgr:directed false ;
+       pgr:vehicle ex:standardGauge ; pgr:rules ex:rinf ; pgr:focus "c_track" ;
+       pgr:seq ?seq ; pgr:edge ?edge ; pgr:agg_cost ?km .
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+}
+ORDER BY ?seq
+```
+
+<!-- test: output -->
+```text
+seq,section,km
+1,HarbourJunction,0
+2,JunctionMarket,12
+3,MarketMill,22
+4,,27
+```
+
+The last row is the end of the route, where there is no edge. `rail:compatibilityReport` with
+the same start and end says why: it takes the route the vehicle would take if every track
+allowed it, and checks it step by step. The failing step has a row for each rule it breaks,
+with the track's value and the vehicle's:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX era:  <http://data.europa.eu/949/>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX rail: <http://w3id.org/tripletrail/rail#>
+SELECT ?seq ?section ?conforms ?rule ?track ?vehicle WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] pgr:function rail:compatibilityReport ;
+       pgr:start_vid ex:Harbour ; pgr:end_vid ex:Mill ; pgr:directed false ;
+       pgr:vehicle ex:standardGauge ; pgr:rules ex:rinf ; pgr:focus "c_track" ;
+       pgr:seq ?seq ; pgr:edge ?edge ; pgr:conforms ?conforms ; pgr:rule ?r ;
+       pgr:value ?value ; pgr:vehicle_value ?vehicle_value .
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+  BIND(STRAFTER(STR(?r), "#") AS ?rule)
+  BIND(STRAFTER(STR(?value), "gauges/") AS ?track)
+  BIND(STRAFTER(STR(?vehicle_value), "gauges/") AS ?vehicle)
+}
+ORDER BY ?seq ?rule
+```
+
+<!-- test: output -->
+```text
+seq,section,conforms,rule,track,vehicle
+1,HarbourMarket,false,,,
+1,HarbourMarket,false,wheelSetGauge,1668,1435
+2,MarketMill,true,,,
+```
+
+`pgr:message` gives the reason in words too. Without a start and an end, the report checks
+every edge of the network instead. See [compatibility](../routing.md#compatibility-shacl) for
+how rules are written and what the profile covers.
 
 ## How far can you get
 
