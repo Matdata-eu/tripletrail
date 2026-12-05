@@ -1478,7 +1478,8 @@ struct PyValidationReport {
 
 #[pymethods]
 impl PyValidationReport {
-    /// Whether the data conforms: no results at all, whatever their severity.
+    /// Whether the data conforms: no results of a severity other than `sh:Debug` and
+    /// `sh:Trace` (SHACL 1.2).
     #[getter]
     fn conforms(&self) -> bool {
         self.conforms

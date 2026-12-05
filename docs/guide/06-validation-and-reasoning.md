@@ -483,6 +483,56 @@ superclass, declares it. Brugge is a target of `ex:PlatformsNumbered`
 because it has a platform. A node in the data can also name the shape it should conform to
 with `sh:shape`.
 
+### A severity for one constraint
+
+A shape's `sh:severity` holds for all its constraints. To make one of them a warning, annotate
+its triple, and to switch one off, annotate it with `sh:deactivated true`. Save as
+`platform-shapes.ttl`: a platform's length must be a whole number, but a decimal is only a
+warning, and the check on its name is off for now:
+
+<!-- test: file platform-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex:PlatformShape a sh:NodeShape ;
+  sh:targetClass ex:Platform ;
+  sh:property [ sh:path ex:length ; sh:minCount 1 ;
+                sh:datatype xsd:integer {| sh:severity sh:Warning |} ] ;
+  sh:property ex:NameShape {| sh:deactivated true |} .
+
+ex:NameShape sh:path ex:name ; sh:minCount 1 .
+```
+
+and this as `platforms.ttl`:
+
+<!-- test: file platforms.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+
+ex:P1 a ex:Platform ; ex:length 220.5 .
+ex:P2 a ex:Platform .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data platforms.ttl --shapes platform-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:resultSeverity sh:Warning .
+sh:sourceConstraintComponent sh:MinCountConstraintComponent ;
+sh:resultSeverity sh:Violation .
+does not conform in
+```
+
+P1's decimal length is a warning, P2's missing length a violation, and neither platform's
+missing name is reported. A result of severity `sh:Debug` or `sh:Trace` is reported too, but
+leaves the data conforming.
+
+
 ### Rules in SPARQL, with messages that name the problem
 
 When a rule is easier to write as a query, a `sh:sparql` constraint runs a `SELECT` for each

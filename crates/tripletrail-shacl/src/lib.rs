@@ -60,7 +60,7 @@ pub use inferred::Inferred;
 pub use path::Path;
 pub use report::{
     CELL_SAMPLES, Cell, Cells, FINDING_KEYS_HELD, FailingFocusNodes, ReportWriter, Sample,
-    ShapeCount, Summary, ValidationResult,
+    ShapeCount, Summary, ValidationResult, disallows_conformance,
 };
 pub use rules::{
     Inference, Origin, PLAN_EDGES, Plan, PlanEdge, PlanGroup, PlanRule, PlanSink, RuleRun,
@@ -239,6 +239,9 @@ pub mod vocab {
             MESSAGE = "message",
             SEVERITY = "severity",
             VIOLATION = "Violation",
+            DEBUG = "Debug",
+            TRACE = "Trace",
+            CONFORMANCE_DISALLOWS = "conformanceDisallows",
             VALIDATION_REPORT = "ValidationReport",
             VALIDATION_RESULT = "ValidationResult",
             CONFORMS = "conforms",

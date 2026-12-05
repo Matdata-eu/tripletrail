@@ -8,9 +8,10 @@ use tripletrail::Engine;
 use tripletrail::oxigraph::model::dataset::CanonicalizationAlgorithm;
 use tripletrail::oxigraph::model::vocab::rdf;
 use tripletrail::oxigraph::model::{
-    Graph, GraphNameRef, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, TripleRef,
+    Graph, GraphNameRef, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term, Triple, TripleRef,
 };
 use tripletrail::oxigraph::sparql::CancellationToken;
+use tripletrail::shacl::ReportWriter;
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 
@@ -44,11 +45,30 @@ pub fn validate(files: &Files, test: &Test, token: CancellationToken) -> Result<
     // results compared: the results they lead to are then not reached from the report.
     let detail = NamedNode::new_unchecked(format!("{SH}detail"));
     let mut report = Graph::new();
-    let validated = engine.validate(&shapes, GraphNameRef::NamedNode(data.as_ref()), &mut |t| {
+    let mut sink = |t: Triple| {
         if t.predicate != detail {
             report.insert(&t);
         }
+    };
+    // `sh:conformanceDisallows` comes from the expected report (SHACL 1.2's tests say so).
+    let disallows: Vec<Term> = test.report.as_ref().map_or_else(Vec::new, |r| {
+        r.iter()
+            .filter(|t| t.predicate.as_str() == format!("{SH}conformanceDisallows"))
+            .map(|t| t.object.into_owned())
+            .collect()
     });
+    let mut writer = ReportWriter::new();
+    if !disallows.is_empty() {
+        writer = writer.with_conformance_disallows(disallows);
+    }
+    let validated = engine
+        .validate_counted(
+            &shapes,
+            GraphNameRef::NamedNode(data.as_ref()),
+            false,
+            &mut |r| writer.result(&r, &mut sink),
+        )
+        .map(|_| writer.finish(&mut sink));
     let expected = match (&test.report, validated) {
         // The failure must be the shapes graph's (a query the spec refuses, say), not one of
         // loading or evaluation.

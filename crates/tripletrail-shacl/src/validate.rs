@@ -909,24 +909,30 @@ impl<'a> Validator<'a> {
             Some(p) => p.values(self.data, focus),
             None => vec![focus.clone()],
         };
-        let result =
-            |value: Option<Term>, component: Term, messages: &'a [Term]| ValidationResult {
-                focus_node: focus.clone(),
-                result_path: s.path.as_ref().map(Cow::Borrowed),
-                value,
-                source_shape: &s.node,
-                source_shape_iri: &s.iri,
-                source_constraint_component: component,
-                source_constraint: None,
-                severity: &s.severity,
-                messages: Cow::Borrowed(if s.messages.is_empty() {
-                    messages
-                } else {
-                    &s.messages
-                }),
-                details: Vec::new(),
-            };
-        for c in &s.components {
+        for (i, c) in s.components.iter().enumerate() {
+            // A severity on the constraint's own triple, else the shape's.
+            let severity: &'a Term = s
+                .severities
+                .get(i)
+                .and_then(Option::as_ref)
+                .unwrap_or(&s.severity);
+            let result =
+                |value: Option<Term>, component: Term, messages: &'a [Term]| ValidationResult {
+                    focus_node: focus.clone(),
+                    result_path: s.path.as_ref().map(Cow::Borrowed),
+                    value,
+                    source_shape: &s.node,
+                    source_shape_iri: &s.iri,
+                    source_constraint_component: component,
+                    source_constraint: None,
+                    severity,
+                    messages: Cow::Borrowed(if s.messages.is_empty() {
+                        messages
+                    } else {
+                        &s.messages
+                    }),
+                    details: Vec::new(),
+                };
             if let Component::Property(p) = c {
                 for v in &values {
                     if !self.check(v, *p, depth + 1) {
@@ -1016,7 +1022,7 @@ impl<'a> Validator<'a> {
                                 source_shape_iri: &s.iri,
                                 source_constraint_component: component.clone(),
                                 source_constraint: None,
-                                severity: &s.severity,
+                                severity,
                                 messages: Cow::Borrowed(&s.messages),
                                 details: Vec::new(),
                             });

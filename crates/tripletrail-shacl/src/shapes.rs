@@ -31,6 +31,9 @@ pub struct Shape {
     pub(crate) deactivated: bool,
     /// `sh:severity` (`sh:Violation` when absent).
     pub(crate) severity: Term,
+    /// The severity of each of `components` given on its own triple, as an RDF 1.2
+    /// annotation (`sh:datatype xsd:integer {| sh:severity sh:Warning |}`), else `None`.
+    pub(crate) severities: Vec<Option<Term>>,
     /// `sh:message`s, used for every result of the shape.
     pub(crate) messages: Vec<Term>,
     /// The shape's IRI, or for a blank node shape a stable IRI named for it (see
@@ -249,6 +252,7 @@ impl Shapes {
         let mut c = Compiler {
             g,
             shapes: Self::default(),
+            annotations: annotations(g),
             components: Rc::new(Vec::new()),
             by_type: None,
         };
@@ -377,10 +381,20 @@ impl Shapes {
 struct Compiler<'a> {
     g: &'a dyn DataGraph,
     shapes: Shapes,
+    /// The annotations of the shapes graph's triples (SHACL 1.2): `sh:deactivated` and
+    /// `sh:severity` on a reifier of a constraint's triple.
+    annotations: FxHashMap<(Term, NamedNode, Term), Annotation>,
     /// The SPARQL-based constraint components of the shapes graph.
     components: Rc<Vec<ComponentDef>>,
     /// [`Compiler::properties_by_type`], once a shape needs it.
     by_type: Option<std::sync::Arc<FxHashMap<Term, FxHashSet<NamedNode>>>>,
+}
+
+/// What a reifier of a shapes graph triple says of that one constraint.
+#[derive(Default)]
+struct Annotation {
+    deactivated: bool,
+    severity: Option<Term>,
 }
 
 /// A SPARQL-based constraint component (`sh:ConstraintComponent`).
@@ -443,10 +457,105 @@ fn bad(msg: String) -> ShaclError {
 }
 
 impl Compiler<'_> {
+    /// The objects of `s p ?o`, without those whose triple is annotated `sh:deactivated true`.
     fn objects(&self, s: &Term, p: NamedNodeRef<'_>) -> Vec<Term> {
         let mut out = Vec::new();
         self.g.objects(s, p, &mut out);
+        if !self.annotations.is_empty() {
+            out.retain(|o| {
+                !self
+                    .annotations
+                    .get(&(s.clone(), p.into_owned(), o.clone()))
+                    .is_some_and(|a| a.deactivated)
+            });
+        }
         out
+    }
+
+    /// The severity annotated on the triple of `node` that gives component `c`.
+    fn annotated_severity(&self, node: &Term, c: &Component) -> Option<Term> {
+        if self.annotations.is_empty() {
+            return None;
+        }
+        let p = self.parameter(c)?;
+        let severity = |o: &Term| {
+            self.annotations
+                .get(&(node.clone(), p.into_owned(), o.clone()))
+                .and_then(|a| a.severity.clone())
+        };
+        let by_shape = |id: &ShapeId| severity(&self.shapes.shapes[id.0 as usize].node);
+        match c {
+            Component::Not(id)
+            | Component::Node(id)
+            | Component::Property(id)
+            | Component::MemberShape(id)
+            | Component::SomeValue(id)
+            | Component::Qualified { shape: id, .. }
+            | Component::ReifierShape { shape: id, .. } => by_shape(id),
+            Component::Sparql(k) if self.shapes.checks[*k as usize].constraint.is_some() => {
+                severity(self.shapes.checks[*k as usize].constraint.as_ref()?)
+            }
+            // Otherwise when the parameter has one value: several give one component each,
+            // with nothing to tell them apart by.
+            _ => match self.objects(node, p).as_slice() {
+                [o] => severity(o),
+                _ => None,
+            },
+        }
+    }
+
+    /// The parameter of the shapes graph that gives component `c`, for its annotations.
+    fn parameter(&self, c: &Component) -> Option<NamedNodeRef<'static>> {
+        Some(match c {
+            Component::MinCount(_) => sh::MIN_COUNT,
+            Component::MaxCount(_) => sh::MAX_COUNT,
+            Component::HasValue(_) => sh::HAS_VALUE,
+            Component::In(_) => sh::IN,
+            Component::NodeKind(_) => sh::NODE_KIND,
+            Component::Datatype(_) => sh::DATATYPE,
+            Component::MinExclusive(_) => sh::MIN_EXCLUSIVE,
+            Component::MinInclusive(_) => sh::MIN_INCLUSIVE,
+            Component::MaxExclusive(_) => sh::MAX_EXCLUSIVE,
+            Component::MaxInclusive(_) => sh::MAX_INCLUSIVE,
+            Component::MinLength(_) => sh::MIN_LENGTH,
+            Component::MaxLength(_) => sh::MAX_LENGTH,
+            Component::Pattern(_) => sh::PATTERN,
+            Component::LanguageIn(_) => sh::LANGUAGE_IN,
+            Component::UniqueLang => sh::UNIQUE_LANG,
+            Component::Class(_) => sh::CLASS,
+            Component::Equals(_) => sh::EQUALS,
+            Component::Disjoint(_) => sh::DISJOINT,
+            Component::LessThan(_) => sh::LESS_THAN,
+            Component::LessThanOrEquals(_) => sh::LESS_THAN_OR_EQUALS,
+            Component::SubsetOf(_) => sh::SUBSET_OF,
+            Component::Closed { .. } => sh::CLOSED,
+            Component::Not(_) => sh::NOT,
+            Component::And(_) => sh::AND,
+            Component::Or(_) => sh::OR,
+            Component::Xone(_) => sh::XONE,
+            Component::Node(_) => sh::NODE,
+            Component::Property(_) => sh::PROPERTY,
+            Component::Qualified { .. } => sh::QUALIFIED_VALUE_SHAPE,
+            Component::MemberShape(_) => sh::MEMBER_SHAPE,
+            Component::MinListLength(_) => sh::MIN_LIST_LENGTH,
+            Component::MaxListLength(_) => sh::MAX_LIST_LENGTH,
+            Component::UniqueMembers => sh::UNIQUE_MEMBERS,
+            Component::RootClass(_) => sh::ROOT_CLASS,
+            Component::SingleLine => sh::SINGLE_LINE,
+            Component::SomeValue(_) => sh::SOME_VALUE,
+            Component::UniqueValuesFor { .. } => sh::UNIQUE_VALUES_FOR,
+            Component::ReifierShape { .. } => sh::REIFIER_SHAPE,
+            Component::Sparql(k) => {
+                let check = &self.shapes.checks[*k as usize];
+                if check.source == tts::ORDERED_PERIOD_CONSTRAINT_COMPONENT.into() {
+                    return Some(tts::ORDERED_PERIOD);
+                }
+                if check.source != sh::SPARQL_CONSTRAINT_COMPONENT.into() {
+                    return None;
+                }
+                sh::SPARQL
+            }
+        })
     }
 
     fn integer(&self, node: &Term, p: NamedNodeRef<'_>) -> Result<Option<usize>, ShaclError> {
@@ -518,6 +627,7 @@ impl Compiler<'_> {
             components: Vec::new(),
             deactivated: false,
             severity: sh::VIOLATION.into(),
+            severities: Vec::new(),
             messages: Vec::new(),
             iri: match node {
                 Term::NamedNode(n) => n.clone(),
@@ -823,7 +933,15 @@ impl Compiler<'_> {
             }
         }
         self.shapes.rules.extend(rules);
-        cs.sort_by_key(Component::cost);
+        let mut cs: Vec<(Component, Option<Term>)> = cs
+            .into_iter()
+            .map(|c| {
+                let severity = self.annotated_severity(node, &c);
+                (c, severity)
+            })
+            .collect();
+        cs.sort_by_key(|(c, _)| c.cost());
+        let (cs, severities) = cs.into_iter().unzip();
 
         let severity = self.objects(node, sh::SEVERITY).into_iter().next();
         let messages = self.objects(node, sh::MESSAGE);
@@ -831,6 +949,7 @@ impl Compiler<'_> {
         s.path = path;
         s.deactivated = deactivated;
         s.components = cs;
+        s.severities = severities;
         if let Some(severity) = severity {
             s.severity = severity;
         }
@@ -1505,3 +1624,33 @@ SELECT $this ?value ?first ?second WHERE {
         "The writings {?first} and {?second} of one instant have no instant in common",
     ),
 ];
+
+/// The `sh:deactivated` and `sh:severity` of the reifiers of the shapes graph's triples.
+fn annotations(g: &dyn DataGraph) -> FxHashMap<(Term, NamedNode, Term), Annotation> {
+    let mut out: FxHashMap<(Term, NamedNode, Term), Annotation> = FxHashMap::default();
+    let mut pairs = Vec::new();
+    g.with_predicate(rdf::REIFIES, &mut pairs);
+    for (r, t) in pairs {
+        let Term::Triple(t) = t else { continue };
+        let mut values = Vec::new();
+        g.objects(&r, sh::DEACTIVATED, &mut values);
+        let deactivated = values
+            .iter()
+            .any(|v| matches!(v, Term::Literal(l) if l.value() == "true"));
+        values.clear();
+        g.objects(&r, sh::SEVERITY, &mut values);
+        let severity = values.into_iter().next();
+        if !deactivated && severity.is_none() {
+            continue;
+        }
+        let t = *t;
+        let a = out
+            .entry((t.subject.into(), t.predicate, t.object))
+            .or_default();
+        a.deactivated |= deactivated;
+        if severity.is_some() {
+            a.severity = severity;
+        }
+    }
+    out
+}
