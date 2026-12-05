@@ -15,6 +15,12 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Performance
 
+- A query whose patterns sit in `GRAPH ?g { … }` no longer looks a triple up by the graph alone
+  (#970): the planner linked every pattern through `?g`, so a long property path such as
+  `?ref era:includes/rdf:rest*/rdf:first/(era:startsAt|era:endsAt)/era:hasTopoCoordinate/era:onLinearElement ?e`
+  read every `era:includes` triple of the graph for each row, alone or in a `UNION`. It now
+  joins by subjects and objects first, as it does in a named graph. On 40 graphs (6.6 million
+  quads), that path filtered to two graphs takes 0.32 s; it ran for more than 2 minutes.
 - The map's facets under an `area` given as a geometry (WKT or an IRI) are counted in the
   collection's facet index, from the features' boxes and geometries, with no query (#879), and
   under any other filter (`q`, a facet's) the features without a geometry are read once for the
