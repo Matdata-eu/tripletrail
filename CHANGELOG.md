@@ -257,6 +257,7 @@ versions may change the store format and the API; the release notes say how to u
   With `--union-default-graph`, `pgr:vehicle`, `pgr:shapes` and the compatibility tables were
   refused as if the caller could read only some graphs; they now validate over every graph.
   See [routing](docs/routing.md#compatibility-shacl).
+
 - A full-text search with a short or numeric last word, such as the map's `q=272000-1`, no
   longer takes memory past the query memory (#934, part of #932). A prefix of one or two
   characters held by more than 10,000 texts only ranks what the other words match, or alone
