@@ -3,8 +3,8 @@
 //! 256 MB stack (and a second one to wait for the deadline) took a fifth of the server's
 //! time on small queries.
 
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,17 +17,20 @@ const MAX_IDLE: usize = 64;
 
 type Job = Box<dyn FnOnce() + Send>;
 
+/// The waiting pool threads, the one that waited least last (#971): a job goes to the thread
+/// that ran the previous one, whose core and caches are warm, rather than to whichever a
+/// shared condition variable wakes (in practice the one asleep longest, on a cold core, which
+/// cost about 0.35 ms of a 0.6 ms small query).
 #[derive(Default)]
 struct Pool {
-    state: Mutex<PoolState>,
-    ready: Condvar,
+    idle: Mutex<Vec<Arc<Slot>>>,
 }
 
+/// Where a waiting pool thread is handed its next job.
 #[derive(Default)]
-struct PoolState {
-    jobs: VecDeque<Job>,
-    /// Threads waiting for a job.
-    idle: usize,
+struct Slot {
+    job: Mutex<Option<Job>>,
+    ready: Condvar,
 }
 
 static POOL: LazyLock<Pool> = LazyLock::new(Pool::default);
@@ -54,45 +57,60 @@ pub(crate) fn spawn_deep<F: FnOnce() + Send + 'static>(f: F) -> thread::JoinHand
 /// thread if there is one, else on a new one. `f` may block for as long as it likes (it
 /// writes a response body the client reads), since a job never waits for another.
 pub(crate) fn run_deep<F: FnOnce() + Send + 'static>(f: F) {
-    let pool = &*POOL;
-    let mut state = lock(&pool.state);
-    // Each queued job has a waiting thread of its own.
-    if state.idle > state.jobs.len() {
-        state.jobs.push_back(Box::new(f));
-        drop(state);
-        pool.ready.notify_one();
+    run_in(&POOL, f);
+}
+
+fn run_in<F: FnOnce() + Send + 'static>(pool: &'static Pool, f: F) {
+    let waiting = lock(&pool.idle).pop();
+    if let Some(slot) = waiting {
+        *lock(&slot.job) = Some(Box::new(f));
+        slot.ready.notify_one();
         return;
     }
-    drop(state);
     spawn_deep(move || {
         f();
-        let mut state = lock(&pool.state);
+        let slot = Arc::new(Slot::default());
         loop {
-            if state.idle >= MAX_IDLE {
-                return;
+            {
+                let mut idle = lock(&pool.idle);
+                if idle.len() >= MAX_IDLE {
+                    return;
+                }
+                idle.push(Arc::clone(&slot));
             }
-            state.idle += 1;
-            let job = loop {
-                if let Some(job) = state.jobs.pop_front() {
-                    break Some(job);
-                }
-                let (next, wait) = pool
-                    .ready
-                    .wait_timeout(state, IDLE)
-                    .unwrap_or_else(PoisonError::into_inner);
-                state = next;
-                if wait.timed_out() && state.jobs.is_empty() {
-                    break None;
-                }
+            let Some(job) = next_job(pool, &slot) else {
+                return;
             };
-            state.idle -= 1;
-            let Some(job) = job else { return };
-            drop(state);
             // A panic ends this thread, as it ended the thread of its own before.
             job();
-            state = lock(&pool.state);
         }
     });
+}
+
+/// The job handed to `slot`, or `None` when none came for [`IDLE`] and the thread ends.
+fn next_job(pool: &Pool, slot: &Arc<Slot>) -> Option<Job> {
+    let mut job = lock(&slot.job);
+    loop {
+        if let Some(job) = job.take() {
+            return Some(job);
+        }
+        let (next, wait) = slot
+            .ready
+            .wait_timeout(job, IDLE)
+            .unwrap_or_else(PoisonError::into_inner);
+        job = next;
+        if wait.timed_out() && job.is_none() {
+            drop(job);
+            let mut idle = lock(&pool.idle);
+            if let Some(at) = idle.iter().position(|s| Arc::ptr_eq(s, slot)) {
+                idle.remove(at);
+                return None;
+            }
+            // Taken off the stack by `run_deep`, whose job is on its way.
+            drop(idle);
+            job = lock(&slot.job);
+        }
+    }
 }
 
 /// Cancels a token at a time unless dropped first.
@@ -241,6 +259,40 @@ mod tests {
         for _ in 0..50 {
             assert_eq!(done_rx.recv_timeout(Duration::from_secs(10)), Ok(true));
         }
+    }
+
+    #[test]
+    fn a_job_runs_on_the_thread_that_waited_least() {
+        // A pool of its own, so that other tests' jobs don't take its threads.
+        let pool: &'static Pool = Box::leak(Box::default());
+        let (tx, rx) = mpsc::channel();
+        // Three threads at once, then waiting.
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(3));
+        for _ in 0..3 {
+            let (gate, tx) = (std::sync::Arc::clone(&gate), tx.clone());
+            run_in(pool, move || {
+                gate.wait();
+                tx.send(thread::current().id()).unwrap();
+            });
+        }
+        let first: Vec<_> = (0..3)
+            .map(|_| rx.recv_timeout(Duration::from_secs(10)).unwrap())
+            .collect();
+        while lock(&pool.idle).len() < 3 {
+            thread::yield_now();
+        }
+        // One job after the other: each on the thread that ran the one before.
+        let mut ran = Vec::new();
+        for _ in 0..20 {
+            let tx = tx.clone();
+            run_in(pool, move || tx.send(thread::current().id()).unwrap());
+            ran.push(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+            while lock(&pool.idle).len() < 3 {
+                thread::yield_now();
+            }
+        }
+        assert!(first.contains(&ran[0]));
+        assert!(ran.iter().all(|t| *t == ran[0]), "{ran:?}");
     }
 
     #[test]

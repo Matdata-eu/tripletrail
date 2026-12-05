@@ -129,6 +129,105 @@ fn vehicle(v: &str) -> String {
     format!("pgr:vehicle ex:{v} ; pgr:rules ex:roadRules ;")
 }
 
+/// Roads and vehicles in a named graph (#949): the filter, reading the default graph, would
+/// find no vehicle values and route unfiltered; it fails instead, and works with
+/// `pgr:data_graph` or with the union of all graphs as the default graph.
+#[test]
+fn vehicles_in_named_graphs() {
+    let e = Engine::new().unwrap();
+    e.load_into(graph_iri("roads"), RdfFormat::Turtle, ROADS.as_bytes())
+        .unwrap();
+    e.load_into(
+        graph_iri("roadRules"),
+        RdfFormat::Turtle,
+        ROAD_RULES.as_bytes(),
+    )
+    .unwrap();
+    let in_graph = ROAD_EDGES
+        .replace("WHERE {", "WHERE { GRAPH ex:roads {")
+        .replace("} }", "} } }");
+    let route = |e: &Engine, params: &str, edges: &str| {
+        rows(
+            e,
+            &format!(
+                r#"SELECT ?edge WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+                [] pgr:function rail:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ; {params}
+                   pgr:seq ?seq ; pgr:edge ?edge .
+                {edges} }} }} ORDER BY ?seq"#
+            ),
+        )
+        .map(|r| {
+            r.into_iter()
+                .filter_map(|r| r[0].clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let err = route(&e, &vehicle("heavy"), &in_graph).unwrap_err();
+    assert!(
+        err.contains("pgr:vehicle") && err.contains("nothing would be checked"),
+        "{err}"
+    );
+    let with_graph = format!("{} pgr:data_graph ex:roads ;", vehicle("heavy"));
+    assert_eq!(route(&e, &with_graph, &in_graph).unwrap(), ["s6", "s7"]);
+    // The union of all graphs as the default graph: the filter reads every graph.
+    e.set_union_default_graph(true);
+    assert_eq!(
+        route(&e, &vehicle("heavy"), ROAD_EDGES).unwrap(),
+        ["s6", "s7"]
+    );
+    assert_eq!(
+        route(&e, &vehicle("car"), ROAD_EDGES).unwrap(),
+        ["s1", "s2", "s3"]
+    );
+}
+
+/// Under the union of all graphs, a triple in two graphs counts once (#949): s1's weight
+/// limit, in two graphs, is one value for `sh:maxCount 1`.
+#[test]
+fn union_reads_a_triple_in_two_graphs_once() {
+    let e = Engine::new().unwrap();
+    e.load_into(graph_iri("roads"), RdfFormat::Turtle, ROADS.as_bytes())
+        .unwrap();
+    let limit = b"<http://example.com/s1> <https://wiki.openstreetmap.org/wiki/Key:maxweight> 40 .";
+    for g in ["roads", "copy"] {
+        e.load_into(graph_iri(g), RdfFormat::Turtle, limit.as_slice())
+            .unwrap();
+    }
+    e.load_into(
+        graph_iri("oneWeight"),
+        RdfFormat::Turtle,
+        b"<http://example.com/One> <http://www.w3.org/ns/shacl#property> [
+            <http://www.w3.org/ns/shacl#path> <https://wiki.openstreetmap.org/wiki/Key:maxweight> ;
+            <http://www.w3.org/ns/shacl#maxCount> 1 ] ."
+            .as_slice(),
+    )
+    .unwrap();
+    e.set_union_default_graph(true);
+    let q = format!(
+        r#"SELECT ?edge WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+        [] pgr:function rail:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+           pgr:shapes ex:oneWeight ; pgr:shape ex:One ; pgr:seq ?seq ; pgr:edge ?edge .
+        {ROAD_EDGES} }} }} ORDER BY ?seq"#
+    );
+    let edges: Vec<String> = rows(&e, &q)
+        .unwrap()
+        .into_iter()
+        .filter_map(|r| r[0].clone())
+        .collect();
+    assert_eq!(edges, ["s1", "s2", "s3"]);
+    // As the validator reads it: one value.
+    use tripletrail::shacl::{DataGraph, StoreGraph};
+    let mut values = Vec::new();
+    StoreGraph::all(e.store()).objects(
+        &graph_iri("s1").into(),
+        tripletrail::oxigraph::model::NamedNodeRef::new_unchecked(
+            "https://wiki.openstreetmap.org/wiki/Key:maxweight",
+        ),
+        &mut values,
+    );
+    assert_eq!(values.len(), 1, "{values:?}");
+}
+
 #[test]
 fn trucks_take_compatible_roads() {
     let e = road_engine();
@@ -145,8 +244,19 @@ fn trucks_take_compatible_roads() {
         // Tall and 18 m: s5's 15 m limit, so the long way.
         assert_eq!(route("long"), ["s6", "s7"], "{engine}");
     }
-    // An unknown vehicle has no values: no rule is checked.
-    assert_eq!(drive(&e, &vehicle("nobody")), ["s1", "s2", "s3"]);
+    // An unknown vehicle has no values: no rule would be checked, which is an error rather
+    // than a route that ignores the rules (#949).
+    let q = format!(
+        r#"SELECT ?edge WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+        [] pgr:function rail:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ; {}
+           pgr:edge ?edge . {ROAD_EDGES} }} }}"#,
+        vehicle("nobody")
+    );
+    assert!(
+        rows(&e, &q)
+            .unwrap_err()
+            .contains("nothing would be checked")
+    );
 }
 
 #[test]

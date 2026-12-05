@@ -1827,8 +1827,11 @@ impl Engine {
             Some(token) => self.pgr.with_cancellation_token(token.clone()),
             None => self.pgr.clone(),
         };
-        let pgr = match self.services_dataset() {
-            Some(d) => pgr.with_dataset(d),
+        // The union of all graphs as the default graph is no caller's limit: the shape
+        // filters then read every graph (#949).
+        let pgr = match &self.service_dataset {
+            Some(d) => pgr.with_dataset(d.clone()),
+            None if self.reads_named_graphs_as_default() => pgr.with_union_default_graph(),
             None => pgr,
         };
         match &self.service_rows {
@@ -1851,6 +1854,13 @@ impl Engine {
     /// A SPARQL parser that knows the custom aggregates; with `make_line`, `st:ST_MakeLine`
     /// with one argument is the aggregate (as in PostGIS) rather than the two-argument function.
     fn parser(make_line: bool) -> spargebra::SparqlParser {
+        // Built once (#971): the registries of custom aggregates took 8 % of a small query.
+        static PARSERS: std::sync::LazyLock<[spargebra::SparqlParser; 2]> =
+            std::sync::LazyLock::new(|| [Engine::build_parser(false), Engine::build_parser(true)]);
+        PARSERS[usize::from(make_line)].clone()
+    }
+
+    fn build_parser(make_line: bool) -> spargebra::SparqlParser {
         let mut parser = spargebra::SparqlParser::new().with_aggregate_arguments(
             NamedNode::new_unchecked(statagg::ARGUMENTS),
             statagg::taking_arguments(),

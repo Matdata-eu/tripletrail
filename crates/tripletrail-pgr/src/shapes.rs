@@ -11,7 +11,7 @@ use crate::network::{FilterReads, Network};
 use crate::request::Request;
 use crate::service::PgrError;
 use crate::tables::Row;
-use oxigraph::model::{GraphName, GraphNameRef, NamedNode, Term};
+use oxigraph::model::{GraphNameRef, NamedNode, Term};
 use oxigraph::sparql::SparqlEvaluator;
 use std::collections::{BTreeSet, HashMap};
 use tripletrail_shacl::{
@@ -119,9 +119,21 @@ fn infer(
     .map_err(shacl)
 }
 
+/// The graph the shapes validate and read vehicles in: `pgr:data_graph`, else the default
+/// graph, which is every graph read as one when the store's default graph is their union
+/// (#949).
+fn data_graph(store: &Dataset, union: bool, request: &Request) -> StoreGraph {
+    match &request.data_graph {
+        Some(g) => StoreGraph::new(store, g.as_ref().into()),
+        None if union => StoreGraph::all(store),
+        None => StoreGraph::new(store, GraphNameRef::DefaultGraph),
+    }
+}
+
 /// Which edges (by edge id) the request's filter rejects, and what the filter reads.
 pub(crate) fn rejects(
     store: &Dataset,
+    union: bool,
     evaluator: &Evaluator,
     network: &Network,
     request: &Request,
@@ -133,11 +145,7 @@ pub(crate) fn rejects(
     if request.shapes.is_none() && request.vehicle.is_none() {
         return Ok((disabled, FilterReads::Rows));
     }
-    let data_name: GraphName = request
-        .data_graph
-        .clone()
-        .map_or(GraphName::DefaultGraph, Into::into);
-    let data = StoreGraph::new(store, data_name.as_ref());
+    let data = data_graph(store, union, request);
     let mut checks = Vec::new();
     let mut reads = BTreeSet::new();
     let mut any = false;
@@ -179,6 +187,19 @@ pub(crate) fn rejects(
         if compiled.checked + compiled.skipped == 0 {
             return Err(PgrError::Request(format!(
                 "no compatibility rules in graph {rules}"
+            )));
+        }
+        if compiled.checked == 0 {
+            // Every rule skipped: routing would go unfiltered without a word (#949).
+            let read = match &request.data_graph {
+                Some(g) => format!("graph {g}"),
+                None if union => "every graph".to_owned(),
+                None => "the default graph".to_owned(),
+            };
+            return Err(PgrError::Request(format!(
+                "pgr:vehicle {vehicle} has none of the values the rules of graph {rules} compare \
+                 (read in {read} and in the rules graph), so nothing would be checked; give \
+                 the vehicle's graph as pgr:data_graph, or load it into the default graph"
             )));
         }
         let shapes = Shapes::compile_with(&compiled.graph, std::slice::from_ref(&compiled.shape))
@@ -297,16 +318,13 @@ fn validate(
 /// (`pgr:subject`, `pgr:predicate`, `pgr:object`).
 pub(crate) fn compatibility_table(
     store: &Dataset,
+    union: bool,
     request: &Request,
 ) -> Result<Vec<Row>, PgrError> {
     let (Some(vehicle), Some(rules)) = (&request.vehicle, &request.rules) else {
         unreachable!("checked by Request::parse")
     };
-    let data_name: GraphName = request
-        .data_graph
-        .clone()
-        .map_or(GraphName::DefaultGraph, Into::into);
-    let data = StoreGraph::new(store, data_name.as_ref());
+    let data = data_graph(store, union, request);
     let rules_graph = StoreGraph::new(store, GraphNameRef::NamedNode(rules.as_ref()));
     let vehicles = Union(vec![&data, &rules_graph]);
     let compiled = compat::compile(
@@ -324,17 +342,14 @@ pub(crate) fn compatibility_table(
 /// `pgr:object`). Nothing is written: `INSERT ... WHERE { SERVICE ... }` stores them.
 pub(crate) fn rules_table(
     store: &Dataset,
+    union: bool,
     evaluator: &Evaluator,
     request: &Request,
 ) -> Result<Vec<Row>, PgrError> {
     let Some(g) = &request.shapes else {
         unreachable!("checked by Request::parse")
     };
-    let data_name: GraphName = request
-        .data_graph
-        .clone()
-        .map_or(GraphName::DefaultGraph, Into::into);
-    let data = StoreGraph::new(store, data_name.as_ref());
+    let data = data_graph(store, union, request);
     let graph = StoreGraph::new(store, g.as_ref().into());
     let shapes = Shapes::compile(&graph).map_err(shacl)?;
     if !shapes.has_rules() {
