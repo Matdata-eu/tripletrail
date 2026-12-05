@@ -318,6 +318,53 @@ fn vehicles_in_named_graphs() {
     );
 }
 
+/// Under the union of all graphs, a triple in two graphs counts once (#949): s1's weight
+/// limit, in two graphs, is one value for `sh:maxCount 1`.
+#[test]
+fn union_reads_a_triple_in_two_graphs_once() {
+    let e = Engine::new().unwrap();
+    e.load_into(graph_iri("roads"), RdfFormat::Turtle, ROADS.as_bytes())
+        .unwrap();
+    let limit = b"<http://example.com/s1> <https://wiki.openstreetmap.org/wiki/Key:maxweight> 40 .";
+    for g in ["roads", "copy"] {
+        e.load_into(graph_iri(g), RdfFormat::Turtle, limit.as_slice())
+            .unwrap();
+    }
+    e.load_into(
+        graph_iri("oneWeight"),
+        RdfFormat::Turtle,
+        b"<http://example.com/One> <http://www.w3.org/ns/shacl#property> [
+            <http://www.w3.org/ns/shacl#path> <https://wiki.openstreetmap.org/wiki/Key:maxweight> ;
+            <http://www.w3.org/ns/shacl#maxCount> 1 ] ."
+            .as_slice(),
+    )
+    .unwrap();
+    e.set_union_default_graph(true);
+    let q = format!(
+        r#"SELECT ?edge WHERE {{ SERVICE <http://w3id.org/tripletrail/pgr> {{
+        [] pgr:function rail:route ; pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+           pgr:shapes ex:oneWeight ; pgr:shape ex:One ; pgr:seq ?seq ; pgr:edge ?edge .
+        {ROAD_EDGES} }} }} ORDER BY ?seq"#
+    );
+    let edges: Vec<String> = rows(&e, &q)
+        .unwrap()
+        .into_iter()
+        .filter_map(|r| r[0].clone())
+        .collect();
+    assert_eq!(edges, ["s1", "s2", "s3"]);
+    // As the validator reads it: one value.
+    use tripletrail::shacl::{DataGraph, StoreGraph};
+    let mut values = Vec::new();
+    StoreGraph::all(e.store()).objects(
+        &graph_iri("s1").into(),
+        tripletrail::oxigraph::model::NamedNodeRef::new_unchecked(
+            "https://wiki.openstreetmap.org/wiki/Key:maxweight",
+        ),
+        &mut values,
+    );
+    assert_eq!(values.len(), 1, "{values:?}");
+}
+
 #[test]
 fn trucks_take_compatible_roads() {
     let e = road_engine();
