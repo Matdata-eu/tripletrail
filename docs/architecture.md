@@ -241,7 +241,9 @@ inject a constant test or leave it to the FILTER; which side of a join probes; w
 candidate block with `LATERAL`; nested loop or sweep. `RewriteStats` and `/explain` record each
 decision. Target-state additions: the narrow side of a join is evaluated too (✅ #73), and the
 numeric range index gets estimates from the store's counts (✅ #71). The steps of a property path
-are sized from the same counts as triple patterns (✅ #732).
+are sized from the same counts as triple patterns (✅ #732). Inside `GRAPH ?g`, the shared graph variable
+does not by itself make a pattern the next lookup: patterns linked by a subject or an object come
+first, as in a named graph (✅ #970).
 
 ### 5.3 Function dispatch
 - ✅ Functions are `with_custom_function` closures over `Term`s; aggregates are custom aggregates.
