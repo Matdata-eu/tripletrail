@@ -341,6 +341,26 @@ Grid (2100) and ETRS89-LCC (3034). They agree with PROJ to within 1 cm. CRSs on 
 transformation PROJ uses without grids, good to about a metre; ETRS89 is treated as WGS84 (they
 differ by under a metre).
 
+Belgian Lambert 72 (EPSG:31370) can go through the BD72 → ETRS89 grid instead (EPSG:8369, #527):
+`serve --bd72-grid FILE`, or `TRIPLETRAIL_BD72_GRID` for every command and the Python package.
+The file is NGI's NTv2 grid `bd72lb72_etrs89lb08.gsb` or PROJ-data's GeoTIFF form of it,
+`be_ign_bd72lb72_etrs89lb08.tif` (<https://cdn.proj.org/be_ign_bd72lb72_etrs89lb08.tif>); both
+are read in Rust (NTv2, and GeoTIFF grids in strips or tiles, uncompressed or Deflate). With it,
+31370 ↔ 4258, 4326, CRS84 and 3812 agree with PROJ 9.4's EPSG transformation to 0.01 mm (30,000
+random points across Belgium); the grid itself is good to about 1 cm. Without it, TripleTrail
+uses the 7-parameter shift, 12 cm off the grid at the median and 33 cm at worst, and warns once
+on standard error. Points outside the grid fall back to the 7-parameter shift. The grid is not
+bundled: it is licensed under [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+("(c)2014-2016 Grid created by Nicolas SIMON", IGN/NGI Belgium). A store saves the boxes it
+derives in the lon/lat index frame, and its spatial index, with a stamp of the transformations
+(`TRANSFORM_VERSION` and the grid in use), so starting with, without or with another grid, or a
+build whose conversions changed, derives them again (#523): the open says so on standard error
+(`the geometries' lon/lat boxes in … were derived with the transformations of version 1, no
+BD72 grid, this build has version 1, BD72 grid 5a23dad1: deriving them again`, and `the saved
+spatial index was built with …: building it again`), and `tripletrail disk-usage` shows the
+stamps. The stored coordinates never change, so the rebuilt boxes and index answer as a fresh
+load would.
+
 The projected CRSs the [`crs-definitions`](https://crates.io/crates/crs-definitions) crate (CC0)
 has convert too (about 4,500 codes; the crate does not have every current EPSG code), with the
 datum shift its PROJ.4 definition gives: `st:ST_Transform(?wkt, 2193)` gives New Zealand TM metres,

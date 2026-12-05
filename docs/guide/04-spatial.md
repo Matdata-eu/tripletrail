@@ -222,7 +222,13 @@ Brussels-Central,Brussels-South,1880
 ```
 
 The spatial index turns such a filter into a search of the index rather than a comparison of
-every pair, so the same query stays fast on millions of geometries.
+every pair, so the same query stays fast on millions of geometries. It does so too when a
+`BIND` computes the distance and the `FILTER` compares it
+(`BIND(geof:distance(?p, ?q, uom:metre) AS ?d) FILTER(?d < 2500)`), or when the bound, the unit
+or the point comes from a `BIND` of a constant or a `VALUES` block of one row
+(`VALUES ?max { 2500 } FILTER(geof:distance(?p, ?q, uom:metre) < ?max)`). A distance changed
+before it is compared, such as `geof:distance(...) / 1000 AS ?km` then `?km < 30`, is not
+recognised: compare the distance itself.
 
 The index is built the first time a query needs it (or at start, on a server) and saved with
 the dataset each time its writes are written into a new checkpoint. A server that starts again
@@ -335,6 +341,37 @@ POINT(204511.47 160549.38),POINT(704511.84 660556.36)
 Coordinates in a national grid are good to about a metre where the grid's datum is not ETRS89
 (Lambert 72's BD72, for one): TripleTrail shifts them with the EPSG's 7-parameter transformation,
 as PROJ does without its grid files.
+
+For Belgian Lambert 72 you can give the grid file the Belgian institute (NGI) publishes for it,
+and the coordinates are then good to about a centimetre instead of 10 to 30. Download PROJ's copy,
+`be_ign_bd72lb72_etrs89lb08.tif`, from <https://cdn.proj.org/be_ign_bd72lb72_etrs89lb08.tif>
+(or use NGI's `bd72lb72_etrs89lb08.gsb`), and start the server with it:
+
+```sh
+tripletrail serve --location data --bd72-grid be_ign_bd72lb72_etrs89lb08.tif
+```
+
+Other commands, and the Python package, read the file `TRIPLETRAIL_BD72_GRID` names. The grid is
+licensed under CC-BY 4.0, which is why TripleTrail does not ship it. Without it, the first query
+that converts Lambert 72 prints a warning saying that the 7-parameter shift is used.
+
+A dataset on disk keeps the boxes it derives from projected coordinates, and its spatial index,
+with a note of the transformations that built them: the version of TripleTrail's conversions
+and the grid in use. Opened with other transformations, with or without the grid or after an
+upgrade that changes a conversion, it builds them again, says so on standard error, and
+answers as a fresh load would. `tripletrail disk-usage` shows the note:
+
+<!-- test: run -->
+```sh
+tripletrail load --location data --dataset stamped network.ttl
+tripletrail disk-usage --location data --dataset stamped
+```
+
+<!-- test: output contains -->
+```text
+transformations: this build has version 1, no BD72 grid
+  lon/lat boxes built with version 1, no BD72 grid: current
+```
 
 ## Kilometres along a line
 
@@ -607,6 +644,60 @@ WGS 84 (see [How geometries are written](#how-geometries-are-written)), so a cop
 from ETRS89 data is ETRS89 coordinates in longitude and latitude order, which is what web maps
 draw. Every supported system is in [spatial functions](../spatial.md).
 
+## Exchange with GeoParquet
+
+GeoParquet is how DuckDB, GeoPandas, QGIS and GDAL exchange features. `tripletrail export`
+writes the results of a `SELECT` as a GeoParquet file: one column per variable, and the
+geometries in a geometry column that carries its coordinate system. A column has one system, so
+geometries in several systems either become one column per system, with `--split-crs`, or are
+transformed to one, with `--crs EPSG:31370`. Here Antwerp and Ghent are in Lambert 72 and the
+other stations in longitude and latitude:
+
+<!-- test: run -->
+```sh
+tripletrail export --data network.ttl --split-crs stations.parquet --query '
+  PREFIX ex:   <https://example.org/rail#>
+  PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+  PREFIX st:   <http://w3id.org/tripletrail/st#>
+  SELECT ?code ?geometry WHERE {
+    ?station a ex:Station ; ex:code ?code ; geo:hasGeometry/geo:asWKT ?wkt .
+    BIND(IF(?code IN ("ANT", "GNT"), st:ST_SnapToGrid(st:ST_Transform(?wkt, 31370), 1), ?wkt)
+         AS ?geometry)
+  }'
+```
+
+<!-- test: output contains -->
+```text
+10 rows, geometry columns: geometry_crs84, geometry_epsg31370
+```
+
+The file is GeoParquet 2.0: each geometry column has Parquet's own `GEOMETRY` type with its
+system (`EPSG:31370` here), which DuckDB and other readers take as the column's type, and the
+`geo` metadata GeoParquet 1.x readers use. Loading it gives each geometry back in its own
+system, under `geo:hasGeometry`, and the other columns as `urn:x-tripletrail:column:<name>`
+(`load --predicate-prefix` and `--subject` choose the IRIs):
+
+<!-- test: run -->
+```sh
+tripletrail query --data stations.parquet --format csv --query '
+  PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+  SELECT ?code ?wkt WHERE {
+    ?f <urn:x-tripletrail:column:code> ?code ; geo:hasGeometry/geo:asWKT ?wkt
+    FILTER(?code IN ("ANT", "BXC"))
+  } ORDER BY ?code'
+```
+
+<!-- test: output contains -->
+```text
+code,wkt
+ANT,<http://www.opengis.net/def/crs/EPSG/0/31370> POINT(153657 211918)
+BXC,POINT(4.3571 50.8456)
+```
+
+A file whose geometry column has no system (GeoParquet's `crs: null`) is loaded with the
+geometries tagged `<http://www.opengis.net/def/crs/OGC/0/unknown>`, not as longitude and
+latitude, and `load` warns. See [GeoParquet](../geoparquet.md) for the options.
+
 ## What you learnt
 
 - Geometries are WKT literals reached with `geo:hasGeometry/geo:asWKT`.
@@ -619,6 +710,8 @@ draw. Every supported system is in [spatial functions](../spatial.md).
 - A feature can keep a geometry per coordinate system: the surveyed original as
   `geo:hasDefaultGeometry`, and copies made with `geof:transform` and marked
   `prov:wasDerivedFrom`.
+- `tripletrail export` writes GeoParquet, one geometry column per system with `--split-crs`, and
+  `load` reads it back.
 
 Every function, with what it supports, is in [spatial functions](../spatial.md) and the
 [function matrix](../function-matrix.md).

@@ -372,6 +372,212 @@ does not conform in
 without the key's values is not compared, so add `sh:minCount 1` on the key's property when
 every station needs a code.
 
+### Check statements about statements
+
+RDF 1.2 lets data say where a statement comes from by naming a reifier of it. Turtle's
+annotation syntax writes that after the statement: `{| ex:source ex:Timetable2026 |}`.
+`sh:reifierShape` checks those reifiers, and `sh:reificationRequired true` asks for at least
+one. Save as `speed-shapes.ttl`, which asks every line speed to name its source:
+
+<!-- test: file speed-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+ex:SpeedShape a sh:NodeShape ;
+  sh:targetSubjectsOf ex:maxSpeed ;
+  sh:property [
+    sh:path ex:maxSpeed ;
+    sh:reificationRequired true ;
+    sh:reifierShape [ sh:property [ sh:path ex:source ; sh:minCount 1 ] ] ] .
+```
+
+and this as `speeds.ttl`, where the second section's speed has no source:
+
+<!-- test: file speeds.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+
+ex:S40 ex:maxSpeed 120 {| ex:source ex:Timetable2026 |} .
+ex:S41 ex:maxSpeed 160 .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data speeds.ttl --shapes speed-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:focusNode <https://example.org/rail#S41> ;
+sh:sourceConstraintComponent sh:ReifierShapeConstraintComponent ;
+```
+
+A reifier that exists but lacks a source is a result too, with the reifier's own result as a
+detail. `sh:nodeKind sh:TripleTerm` checks that a value is a triple term, as the object of
+`rdf:reifies` should be.
+
+
+### Shapes as classes, closed by type, and targets by condition
+
+SHACL 1.2 also lets a class be its own shape, and close a node over the properties its types
+declare. A `sh:ShapeClass` is a class and a node shape at once, so its instances are checked
+against it. With `sh:closed sh:ByTypes`, a node may only use `rdf:type` and the properties
+declared for its types, their superclasses and the shapes that target them. `sh:targetWhere`
+picks the focus nodes by a shape instead of a class: here, the stations that have a platform.
+Save as `typed-shapes.ttl`:
+
+<!-- test: file typed-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+ex:Stop a sh:ShapeClass ;
+  sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
+  sh:closed sh:ByTypes .
+ex:Station a sh:ShapeClass ;
+  rdfs:subClassOf ex:Stop ;
+  sh:property [ sh:path ex:platform ] ;
+  sh:closed sh:ByTypes .
+
+ex:PlatformsNumbered a sh:NodeShape ;
+  sh:targetWhere [ sh:class ex:Station ;
+                   sh:property [ sh:path ex:platform ; sh:minCount 1 ] ] ;
+  sh:property [ sh:path ex:platform ; sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ] .
+```
+
+and this as `stops.ttl`, where a halt (a stop, not a station) has a platform, a station has
+no name, and another station's platform is not a number. Which nodes are instances of a class
+is read from the data, so the data says that a station is a stop:
+
+<!-- test: file stops.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+ex:Station rdfs:subClassOf ex:Stop .
+ex:Hansbeke a ex:Stop ; ex:name "Hansbeke" ; ex:platform 1 .
+ex:Aalter a ex:Station ; ex:platform 1 , 2 .
+ex:Brugge a ex:Station ; ex:name "Brugge" ; ex:platform "A" .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data stops.ttl --shapes typed-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:focusNode <https://example.org/rail#Hansbeke> ;
+sh:sourceConstraintComponent sh:ClosedConstraintComponent ;
+sh:focusNode <https://example.org/rail#Aalter> ;
+sh:sourceConstraintComponent sh:MinCountConstraintComponent ;
+sh:value "A" ;
+does not conform in
+```
+
+Hansbeke may not have a platform, because only `ex:Station` declares it. Aalter is a stop
+through `rdfs:subClassOf`, so it needs a name, and it may use `ex:name` because `ex:Stop`, the
+superclass, declares it. Brugge is a target of `ex:PlatformsNumbered`
+because it has a platform. A node in the data can also name the shape it should conform to
+with `sh:shape`.
+
+### A severity for one constraint
+
+A shape's `sh:severity` holds for all its constraints. To make one of them a warning, annotate
+its triple, and to switch one off, annotate it with `sh:deactivated true`. Save as
+`platform-shapes.ttl`: a platform's length must be a whole number, but a decimal is only a
+warning, and the check on its name is off for now:
+
+<!-- test: file platform-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex:PlatformShape a sh:NodeShape ;
+  sh:targetClass ex:Platform ;
+  sh:property [ sh:path ex:length ; sh:minCount 1 ;
+                sh:datatype xsd:integer {| sh:severity sh:Warning |} ] ;
+  sh:property ex:NameShape {| sh:deactivated true |} .
+
+ex:NameShape sh:path ex:name ; sh:minCount 1 .
+```
+
+and this as `platforms.ttl`:
+
+<!-- test: file platforms.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+
+ex:P1 a ex:Platform ; ex:length 220.5 .
+ex:P2 a ex:Platform .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data platforms.ttl --shapes platform-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:resultSeverity sh:Warning .
+sh:sourceConstraintComponent sh:MinCountConstraintComponent ;
+sh:resultSeverity sh:Violation .
+does not conform in
+```
+
+P1's decimal length is a warning, P2's missing length a violation, and neither platform's
+missing name is reported. A result of severity `sh:Debug` or `sh:Trace` is reported too, but
+leaves the data conforming.
+
+
+### Values the shapes graph supplies
+
+A property shape can give values that the data leaves out. `sh:defaultValue` stands in when a
+node has no value at all, and `sh:values` adds a value to every node, next to the ones in the
+data. Save as `speed-shapes.ttl`: a line without a speed limit counts as 160 km/h, which is
+above what the shape allows, and every line also has the speed of the network's oldest
+signalling, which must be a number:
+
+<!-- test: file speed-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+ex:LineShape a sh:NodeShape ;
+  sh:targetClass ex:Line ;
+  sh:property [ sh:path ex:maxSpeed ; sh:defaultValue 160 ; sh:maxInclusive 140 ] ;
+  sh:property [ sh:path ex:signalSpeed ; sh:values 40 ; sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ] .
+```
+
+and this as `lines.ttl`:
+
+<!-- test: file lines.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+
+ex:L50 a ex:Line ; ex:maxSpeed 120 ; ex:signalSpeed 90 .
+ex:L36 a ex:Line ; ex:signalSpeed "fast" .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data lines.ttl --shapes speed-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:value 160 ;
+sh:value "fast" ;
+does not conform in
+```
+
+L36 has no speed limit, so its value node is the default 160, which is too high; its signal
+speed "fast" is not a number. L50 conforms: its own speed limit replaces the default, and the
+added signal speed 40 is a number like its 90.
+
 ### Rules in SPARQL, with messages that name the problem
 
 When a rule is easier to write as a query, a `sh:sparql` constraint runs a `SELECT` for each
@@ -419,6 +625,63 @@ A variable the row leaves unbound stays as written. The parameters of a constrai
 you declare yourself fill in the same way, as `{$min}` for its `ex:min` parameter. Rows that
 would make the same result (the same focus node, value, path and message), as a query that
 joins through several paths returns, give it once.
+
+### Periods that cannot be read
+
+A validity written with OWL-Time can be wrong in ways no datatype check sees: an end before
+its beginning, or one instant written twice (as a date and as a date-time) with values that do
+not agree. Such a period has no value for `tt:hasPeriod`, so the entity silently drops out of
+every "valid at" query. `tts:orderedPeriod true` on a property shape finds them. Save as
+`validity-shapes.ttl`:
+
+<!-- test: file validity-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix tts: <http://w3id.org/tripletrail/shapes#> .
+
+ex:ValidityShape a sh:NodeShape ;
+  sh:targetSubjectsOf ex:validity ;
+  sh:property [ sh:path ex:validity ; tts:orderedPeriod true ] .
+```
+
+and this as `validities.ttl`, where one section ends before it begins and another's start is
+written as two different days:
+
+<!-- test: file validities.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix time: <http://www.w3.org/2006/time#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex:S30 ex:validity [
+  time:hasBeginning [ time:inXSDDate "2024-01-01"^^xsd:date ] ;
+  time:hasEnd [ time:inXSDDate "2030-12-31"^^xsd:date ] ] .
+ex:S31 ex:validity [
+  time:hasBeginning [ time:inXSDDate "2026-01-01"^^xsd:date ] ;
+  time:hasEnd [ time:inXSDDate "2025-12-31"^^xsd:date ] ] .
+ex:S32 ex:validity [
+  time:hasBeginning [ time:inXSDDate "2024-03-02"^^xsd:date ;
+                      time:inXSDDateTimeStamp "2024-03-01T00:00:00Z"^^xsd:dateTimeStamp ] ] .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data validities.ttl --shapes validity-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:resultMessage "The period begins at 2026-01-01T00:00:00Z, not before its end, which runs until 2026-01-01T00:00:00Z" .
+sh:resultMessage "The writings 2024-03-02 and 2024-03-01T00:00:00Z of one instant have no instant in common" .
+sh:sourceConstraintComponent <http://w3id.org/tripletrail/shapes#OrderedPeriodConstraintComponent> ;
+```
+
+A day as the end covers that whole day, so S31's end runs until the start of 2026-01-01. A beginning
+on the same day as the end is fine; a date-time end is the end itself, so an interval from and
+to the same instant is reported. The writings are compared as `time:inXSDDateTimeStamp`,
+`inXSDDateTime`, `inXSDDate`, `inXSDgYearMonth` and `inXSDgYear`: a date and a date-time on
+that day agree.
 
 ### Read vocabularies without checking them
 

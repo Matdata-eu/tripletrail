@@ -44,8 +44,10 @@ tripletrail validate --data kg.ttl --shapes shapes.ttl --report report.ttl   # i
 tripletrail validate --location /data/tripletrail --dataset kg --shapes-graph https://example.com/shapes
 ```
 
-The command exits with status 1 when the data does not conform (warnings included, as
-`sh:conforms` is defined); the report goes to standard output as Turtle without `--report`.
+The command exits with status 1 when the data does not conform (warnings and infos
+included, as `sh:conforms` is defined; results of SHACL 1.2's `sh:Debug` and `sh:Trace`
+severities leave it conforming); the report goes to standard output as Turtle without
+`--report`.
 
 Lookup data (#91), such as the vocabularies, code lists and ontologies that `sh:class`, paths
 and SPARQL constraints read, can be read without being validated: `--lookup FILE` (repeatable;
@@ -74,6 +76,81 @@ without `sh:value` otherwise) and `sh:uniqueValuesFor` (one property or a list: 
 target node of the shape has exactly the same values of them; the target nodes come from the
 shape's own targets in the whole data graph, also when the shape is reached through `sh:node`
 or only part of the data is validated, and a node without any of the values is unique).
+
+A property shape's value nodes can also come from the shapes graph, as in SHACL 1.2 (#858):
+`sh:values` adds its IRIs and literals to the nodes the path reaches, and `sh:defaultValue` is
+the value node when there is no other (no value on the path and none from `sh:values`). Every
+constraint of the shape then sees them, `sh:minCount` included. SHACL 1.2 Core defines only
+constant node expressions here; a blank node value of either is ignored. In SHACL 1.0
+`sh:defaultValue` did not take part in validation, so a shape that has it can now report what
+it did not before.
+
+SHACL 1.2's targets and shape typing work too (#856):
+
+- `sh:targetWhere` takes a shape, and the nodes of the data graph that conform to it are the
+  focus nodes. Only some nodes are tried when the shape bounds them: a node shape with
+  `sh:class` (its instances), `sh:hasValue` or `sh:in` (those values); a property shape whose
+  path is a predicate or `sh:inversePath` of one, with `sh:minCount` 1 or more or `sh:hasValue`
+  (the subjects, or objects, of that predicate); or a node shape whose `sh:property`,
+  `sh:node` or `sh:and` reaches one of these. Without such a condition every distinct subject
+  and object of the data graph is tried: they are collected one predicate at a time into a set,
+  which holds each node once (about the memory of the data's distinct terms, not of its
+  triples), and each is checked against the shape. On a large store, give the shape a
+  condition. Such a shape also makes validation read every predicate, so a pgRouting shape
+  filter that uses it is dropped on any write.
+- A node that names a shape with `sh:shape` in the data graph is a focus node of that shape.
+- `sh:ShapeClass` is a node shape and a class at once: its instances in the data are its
+  focus nodes, as for a node that is both `rdfs:Class` and `sh:NodeShape`.
+- `sh:closed sh:ByTypes` closes a node over the properties of its types. Each `rdf:type` of the
+  value node contributes the properties of the `sh:property` shapes of that class, of its
+  superclasses (`rdfs:subClassOf`), of the shapes that target it with `sh:targetClass`, and of
+  the shapes those reach through `sh:node`. `rdf:type` and `sh:ignoredProperties` are allowed
+  too. A class is followed to its superclasses and targeting shapes only when the shapes graph
+  declares it `rdfs:Class`, `owl:Class` or `sh:ShapeClass`; a class declared only in the data
+  graph contributes just its own `sh:property` shapes, if any.
+
+`tts:orderedPeriod true` (#313; `tts:` is `http://w3id.org/tripletrail/shapes#`) on a property
+shape checks the temporal entities its path leads to, read as `tt:hasPeriod` reads them
+([function matrix](function-matrix.md)): the value node, or each `time:hasTime` of it. There is
+one result, with the entity as `sh:value`, for each interval whose earliest beginning
+(`time:hasBeginning`, `dcat:startDate`, `schema:startDate`) is not before its latest end
+(`time:hasEnd`, `dcat:endDate`, `schema:endDate`); an end written as a date, month or year
+covers its whole span, and an end written as a date-time is the end itself. There is one
+result for each two XSD writings of one instant (`time:inXSDDateTimeStamp`, `inXSDDateTime`,
+`inXSDDate`, `inXSDgYearMonth`, `inXSDgYear`; the value node, its beginning or end) that have no
+instant in common, with the first by property name as `sh:value` and both in the message. `tt:hasPeriod` gives
+the first no period and the second its most precise writing, so without the check they drop out
+of "valid at" queries unnoticed. The results' `sh:sourceConstraintComponent` is
+`tts:OrderedPeriodConstraintComponent`; a `sh:message` on the shape replaces the default
+messages. The checks are queries that use the `tt:` period functions, so they need the
+TripleTrail engine, as every validation through the CLI, server and Python does; a node shape
+ignores the parameter. With more focus nodes than one batch (4,096), each check runs once over
+the whole data graph rather than once per batch, as `tt:hasPeriod` reads the periods of all
+entities at once either way. On 1.5 million generated validity intervals (7.2 million
+triples: dates on both sides, a tenth open-ended), `tripletrail validate` with this one shape
+takes 4 min 17 s on 4 cores, about four times the 63 s that `?x ex:validity/tt:hasPeriod ?p`
+takes on the same store: the interval check reads the periods of both sides.
+
+For RDF 1.2 data (#855), `sh:reifierShape` on a property shape whose path is a property (or
+the inverse of one) checks the reifiers of each statement it reads: every `?r` with
+`?r rdf:reifies <<( focus p value )>>` (written `focus p value {| ... |}` or `~ ?r` in Turtle)
+must conform to the shape, with one result per reifier that does not, the value as `sh:value`
+and the reifier's own results as `sh:detail`s. With `sh:reificationRequired true` a value
+without any reifier is a result too. `sh:nodeKind sh:TripleTerm` accepts triple terms (alone,
+or in a list of kinds), and `sh:uniqueLang` treats a base direction as part of the language:
+`"A"@ar--ltr` and `"A"@ar--rtl` may both be there, two `@ar--ltr` values may not.
+
+As in SHACL 1.2 (#857), one constraint can have a severity or be deactivated on its own, by
+an RDF 1.2 annotation of its triple: `sh:datatype xsd:integer {| sh:severity sh:Warning |}`
+gives that constraint's results `sh:Warning` whatever the shape's `sh:severity`, and
+`sh:property ex:AgeShape {| sh:deactivated true |}` leaves that one constraint out. A
+constraint whose parameter has several values (two `sh:datatype`s on one shape, say) takes an
+annotation only when it is on a shape (`sh:property`, `sh:node`, ...) or a `sh:sparql`
+constraint, whose value tells them apart. The severities `sh:Debug` and `sh:Trace` are reported
+like the others but leave `sh:conforms true` (and the server's `conforms`). In Rust,
+`ReportWriter::with_conformance_disallows` sets the severities that make the data not
+conform, and the report says which (`sh:conformanceDisallows`): `[sh:Violation]` lets data with
+only warnings conform.
 
 On the tripletrail store, validation reads the data by term ids (#711): focus nodes, paths,
 `sh:class` (with its subclasses), `sh:hasValue`, `sh:in`, `sh:nodeKind`, `sh:minCount` and

@@ -1699,6 +1699,8 @@ impl<'a> Reads<'a> {
                 Target::Class(c) => self.class(c),
                 Target::SubjectsOf(p) | Target::ObjectsOf(p) => self.add(p.as_str()),
                 Target::Sparql(i) => self.query(&shapes.target_queries[*i as usize].query)?,
+                // Any node of the data graph may be one.
+                Target::Where(_) => return None,
             }
         }
         Some(())
@@ -1770,6 +1772,10 @@ impl<'a> Reads<'a> {
                 | Component::Property(x)
                 | Component::SomeValue(x) => self.shape(*x)?,
                 Component::RootClass(_) => self.add(rdfs::SUB_CLASS_OF.as_str()),
+                Component::ReifierShape { shape, .. } => {
+                    self.add(crate::vocab::rdf::REIFIES.as_str());
+                    self.shape(*shape)?
+                }
                 Component::UniqueValuesFor { properties, .. } => {
                     properties.iter().for_each(|p| self.add(p.as_str()))
                 }

@@ -26,7 +26,7 @@ The Protocol and Graph Store Protocol suites replay their HTTP requests against 
 
 The SHACL suites load each test's data and shapes graphs into the store and validate with `Engine::validate`, the validator of `tripletrail validate` and `tripletrail infer`. The report must be the expected one up to blank node renaming, with the blank nodes it reaches (paths, blank node shapes) and leaving out `sh:resultMessage`, as the suite asks; a test that expects `sht:Failure` passes when validation fails. Test IRIs are those of the W3C SHACL implementation report (`urn:x-shacl-test:/…`).
 
-SHACL 1.2 Core (#734) measures how far the validator is from SHACL 1.2: its failures are known failures, each group with an issue (#725 and #855 to #859), and the 11 `sht:proposed` tests of `sh:condition` run too. The W3C names its tests like the SHACL 1.0 tests of the same name (`urn:x-shacl-test:/core/node/datatype-001`), so they are `urn:x-shacl12-test:/…` here. It is left out of the **All** row.
+SHACL 1.2 Core (#734) measures how far the validator is from SHACL 1.2: its failures are known failures, each group with an issue (#725, #858 and #859), and the 11 `sht:proposed` tests of `sh:condition` run too. The W3C names its tests like the SHACL 1.0 tests of the same name (`urn:x-shacl-test:/core/node/datatype-001`), so they are `urn:x-shacl12-test:/…` here. It is left out of the **All** row.
 
 The [GeoSPARQL Compliance Benchmark](https://github.com/OpenLinkSoftware/GeoSPARQLBenchmark) (Jovanovik, Homburg and Spasić, [2021](https://www.mdpi.com/2220-9964/10/7/487)) has 206 queries on one dataset that cover the requirements of GeoSPARQL 1.0, and is what GeoSPARQL support of RDF stores is usually measured with; OGC's executable test suite for GeoSPARQL 1.1 tests only the core so far. The dataset loads into the default graph, and a query passes when its answer is the expected one or one of the benchmark's alternatives. As in the benchmark, WKT literals compare without white space and case; GML, KML and GeoJSON literals compare without the white space between elements. The benchmark's own score, the compliance percentage, weighs each of the 30 requirements equally and shares a requirement's weight among its queries.
 
@@ -59,7 +59,7 @@ The RDF 1.1 semantics tests load the action and, under RDFS, close it with the s
 | RDF 1.2 RDF/XML | 29 | 2 | 0 | 93.5 % |
 | SHACL Core | 98 | 0 | 0 | 100.0 % |
 | SHACL-SPARQL | 22 | 0 | 0 | 100.0 % |
-| SHACL 1.2 Core | 145 | 28 | 0 | 83.8 % |
+| SHACL 1.2 Core | 163 | 10 | 0 | 94.2 % |
 | GeoSPARQL 1.0 Compliance Benchmark | 148 | 58 | 0 | 71.8 % |
 | **All** | **3016** | **72** | **39** | **97.7 %** |
 
@@ -330,12 +330,12 @@ The RDF 1.1 semantics tests load the action and, under RDFS, close it with the s
 | Tests | Passed | Failed | Not run |
 | --- | ---: | ---: | ---: |
 | core/complex | 2 | 0 | 0 |
-| core/misc | 9 | 15 | 0 |
-| core/node | 53 | 2 | 0 |
+| core/misc | 14 | 10 | 0 |
+| core/node | 55 | 0 | 0 |
 | core/path | 14 | 0 | 0 |
-| core/property | 57 | 7 | 0 |
-| core/targets | 8 | 3 | 0 |
-| core/validation-reports | 2 | 1 | 0 |
+| core/property | 64 | 0 | 0 |
+| core/targets | 11 | 0 | 0 |
+| core/validation-reports | 3 | 0 | 0 |
 
 ### Failures
 
@@ -349,24 +349,6 @@ The RDF 1.1 semantics tests load the action and, under RDFS, close it with the s
 - [condition-009](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/misc/condition-009.ttl) (core/misc): expected 9 report triples, got 16; unexpected `_:b <http://www.w3.org/ns/shacl#focusNode> <http://example.com/ns#WithoutLabel>`, `_:b <http://www.w3.org/ns/shacl#value> <http://example.com/ns#WithoutLabel>`
 - [condition-010](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/misc/condition-010.ttl) (core/misc): expected 9 report triples, got 16; unexpected `_:b <http://www.w3.org/ns/shacl#focusNode> <http://example.com/ns#OtherAddress>`
 - [condition-011](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/misc/condition-011.ttl) (core/misc): expected 10 report triples, got 17; unexpected `_:b <http://www.w3.org/ns/shacl#focusNode> <http://example.com/ns#Unflagged>`, `_:b <http://www.w3.org/ns/shacl#resultPath> <http://example.com/ns#value>`, `_:b <http://www.w3.org/ns/shacl#sourceConstraintComponent> <http://www.w3.org/ns/shacl#MaxCount…
-- [deactivated-003](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/misc/deactivated-003.ttl) (core/misc): expected 2 report triples, got 16; missing `_:b <http://www.w3.org/ns/shacl#conforms> "true"^^<http://www.w3.org/2001/XMLSchema#boolean>`; unexpected `_:b <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/shacl#ValidationResult>`, `_:b <http://www.w3.org/ns/shacl#conforms> "fal…
-- [severity-003](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/misc/severity-003.ttl) (core/misc): expected 9 report triples, got 9; missing `_:b <http://www.w3.org/ns/shacl#resultSeverity> <http://www.w3.org/ns/shacl#Warning>`; unexpected `_:b <http://www.w3.org/ns/shacl#resultSeverity> <http://www.w3.org/ns/shacl#Violation>`
-- [severity-004](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/misc/severity-004.ttl) (core/misc): expected 9 report triples, got 9; missing `_:b <http://www.w3.org/ns/shacl#conforms> "true"^^<http://www.w3.org/2001/XMLSchema#boolean>`; unexpected `_:b <http://www.w3.org/ns/shacl#conforms> "false"^^<http://www.w3.org/2001/XMLSchema#boolean>`
-- [severity-005](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/misc/severity-005.ttl) (core/misc): expected 9 report triples, got 9; missing `_:b <http://www.w3.org/ns/shacl#conforms> "true"^^<http://www.w3.org/2001/XMLSchema#boolean>`; unexpected `_:b <http://www.w3.org/ns/shacl#conforms> "false"^^<http://www.w3.org/2001/XMLSchema#boolean>`
-- [severity-006](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/misc/severity-006.ttl) (core/misc): expected 16 report triples, got 16; missing `_:b <http://www.w3.org/ns/shacl#resultSeverity> <http://www.w3.org/ns/shacl#Info>`
-- [closed-003](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/node/closed-003.ttl) (core/node): expected 10 report triples, got 2; missing `_:b <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/shacl#ValidationResult>`, `_:b <http://www.w3.org/ns/shacl#conforms> "false"^^<http://www.w3.org/2001/XMLSchema#boolean>`, `_:b <http://www.w3.org/ns/shacl#focusNode> <http://examp…
-- [closed-004](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/node/closed-004.ttl) (core/node): expected 10 report triples, got 2; missing `_:b <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/shacl#ValidationResult>`, `_:b <http://www.w3.org/ns/shacl#conforms> "false"^^<http://www.w3.org/2001/XMLSchema#boolean>`, `_:b <http://www.w3.org/ns/shacl#focusNode> <http://examp…
-- [defaultValue-001](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/property/defaultValue-001.ttl) (core/property): expected 18 report triples, got 17; missing `_:b <http://www.w3.org/ns/shacl#value> "0"^^<http://www.w3.org/2001/XMLSchema#integer>`; unexpected `_:b <http://www.w3.org/ns/shacl#sourceConstraintComponent> <http://www.w3.org/ns/shacl#MinCountConstraintComponent>`
-- [nodeKind-002](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/property/nodeKind-002.ttl) (core/property): failed: shacl: <http://example.com/ns#TestShape-reifies>: unknown sh:nodeKind <http://www.w3.org/ns/shacl#TripleTerm>
-- [reifierShape-001](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/property/reifierShape-001.ttl) (core/property): expected 10 report triples, got 2; missing `_:b <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/shacl#ValidationResult>`, `_:b <http://www.w3.org/ns/shacl#conforms> "false"^^<http://www.w3.org/2001/XMLSchema#boolean>`, `_:b <http://www.w3.org/ns/shacl#focusNode> <http://examp…
-- [reifierShape-002](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/property/reifierShape-002.ttl) (core/property): expected 10 report triples, got 2; missing `_:b <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/shacl#ValidationResult>`, `_:b <http://www.w3.org/ns/shacl#conforms> "false"^^<http://www.w3.org/2001/XMLSchema#boolean>`, `_:b <http://www.w3.org/ns/shacl#focusNode> <http://examp…
-- [reifierShape-003](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/property/reifierShape-003.ttl) (core/property): expected 18 report triples, got 2; missing `_:b <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/shacl#ValidationResult>`, `_:b <http://www.w3.org/ns/shacl#conforms> "false"^^<http://www.w3.org/2001/XMLSchema#boolean>`, `_:b <http://www.w3.org/ns/shacl#focusNode> <http://examp…
-- [uniqueLang-003](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/property/uniqueLang-003.ttl) (core/property): expected 9 report triples, got 16; unexpected `_:b <http://www.w3.org/ns/shacl#focusNode> <http://example.com/ns#ValidInstance>`
-- [values-001](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/property/values-001.ttl) (core/property): expected 18 report triples, got 9; missing `_:b <http://www.w3.org/ns/shacl#focusNode> <http://example.com/ns#Alice>`, `_:b <http://www.w3.org/ns/shacl#sourceConstraintComponent> <http://www.w3.org/ns/shacl#ClassConstraintComponent>`, `_:b <http://www.w3.org/ns/shacl#value> <http://example.com/ns#Re…
-- [shape-001](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/targets/shape-001.ttl) (core/targets): expected 9 report triples, got 2; missing `_:b <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/shacl#ValidationResult>`, `_:b <http://www.w3.org/ns/shacl#conforms> "false"^^<http://www.w3.org/2001/XMLSchema#boolean>`, `_:b <http://www.w3.org/ns/shacl#focusNode> <http://exampl…
-- [targetClassImplicit-002](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/targets/targetClassImplicit-002.ttl) (core/targets): expected 9 report triples, got 2; missing `_:b <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/shacl#ValidationResult>`, `_:b <http://www.w3.org/ns/shacl#conforms> "false"^^<http://www.w3.org/2001/XMLSchema#boolean>`, `_:b <http://www.w3.org/ns/shacl#focusNode> <http://exampl…
-- [targetWhere-001](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/targets/targetWhere-001.ttl) (core/targets): expected 9 report triples, got 2; missing `_:b <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <http://www.w3.org/ns/shacl#ValidationResult>`, `_:b <http://www.w3.org/ns/shacl#conforms> "false"^^<http://www.w3.org/2001/XMLSchema#boolean>`, `_:b <http://www.w3.org/ns/shacl#focusNode> <http://exampl…
-- [conformance-disallows-001](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/validation-reports/conformance-disallows-001.ttl) (core/validation-reports): expected 11 report triples, got 10; missing `_:b <http://www.w3.org/ns/shacl#conformanceDisallows> <http://www.w3.org/ns/shacl#Violation>`, `_:b <http://www.w3.org/ns/shacl#conforms> "true"^^<http://www.w3.org/2001/XMLSchema#boolean>`; unexpected `_:b <http://www.w3.org/ns/shacl#conforms> "false"^^<…
 
 ## GeoSPARQL 1.0 Compliance Benchmark
 

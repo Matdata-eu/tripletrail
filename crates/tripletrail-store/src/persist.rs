@@ -172,7 +172,7 @@ const GEO_MAGIC3: &[u8; 8] = b"OXGSGEO3";
 /// newer format, and parses the geometries from their keys again. After the CRS tags, the
 /// frame boxes (#522, see [`crate::geobin::frame_box`]): their ordinals (padded) and corners
 /// (4 x f32); the trailer ends with the transform stamp
-/// ([`tripletrail_geo::TRANSFORM_VERSION`]) and the frame boxes' count. A file of another
+/// ([`tripletrail_geo::transform_stamp`]) and the frame boxes' count. A file of another
 /// stamp is read without its frame boxes and written again at the next checkpoint; one with
 /// the shorter trailer that main wrote before #522 is not read (the geometries are parsed
 /// from their keys again).
@@ -1173,6 +1173,7 @@ pub(crate) fn open(
         // A cache of parsed geometries: if missing (an older checkpoint) or unreadable, the
         // literals are parsed from their text.
         let (geoms, linkable) = read_geometries(&dir, true);
+        note_stale_stamps(&dir);
         for piece in &mut pieces {
             piece.geoms = linkable.get(&geoms_name(&piece.file)).copied();
         }
@@ -1218,6 +1219,62 @@ pub(crate) fn open(
     };
     io::Seek::seek(&mut disk.wal, io::SeekFrom::End(0))?;
     Ok((dict, quads, saved, disk, log))
+}
+
+/// The transform stamps of the derived spatial data of the store in `dir` (#523): the
+/// directory of its current checkpoint, and the stamp each geometries file there was saved
+/// with ([`tripletrail_geo::transform_stamp`]; only files of format 4 have one). `None`
+/// without a checkpoint. Reads the files' trailers only.
+pub fn transform_stamps(dir: &Path) -> Option<(PathBuf, Vec<u64>)> {
+    let cp = current_checkpoint(dir)?;
+    let stamps = geometry_stamps(&cp);
+    Some((cp, stamps))
+}
+
+/// The transform stamps of the geometries files of the checkpoint in `dir`, in order.
+fn geometry_stamps(dir: &Path) -> Vec<u64> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let Ok(Some(sums)) = read_sums(dir) else {
+        return Vec::new();
+    };
+    (0..)
+        .map(|n| geoms_name(&dict_piece_name(n)))
+        .take_while(|n| sums.contains_key(n))
+        .filter_map(|name| {
+            let mut file = File::open(dir.join(name)).ok()?;
+            let mut magic = [0; 8];
+            file.read_exact(&mut magic).ok()?;
+            if &magic != GEO_MAGIC4 {
+                return None;
+            }
+            // The trailer's fifth word.
+            file.seek(SeekFrom::End(-(GEO4_TRAILER as i64) + 32)).ok()?;
+            let mut word = [0; 8];
+            file.read_exact(&mut word).ok()?;
+            Some(u64::from_le_bytes(word))
+        })
+        .collect()
+}
+
+/// Says once, at open, that the frame boxes of the checkpoint in `dir` were derived with
+/// other transformations and are derived again (#523).
+fn note_stale_stamps(dir: &Path) {
+    let now = tripletrail_geo::transform_stamp();
+    let mut stale: Vec<u64> = geometry_stamps(dir)
+        .into_iter()
+        .filter(|&s| s != now)
+        .collect();
+    stale.dedup();
+    for s in stale {
+        eprintln!(
+            "tripletrail-store: the geometries' lon/lat boxes in {} were derived with the \
+             transformations of {}, this build has {}: deriving them again (saved at the next \
+             checkpoint)",
+            dir.display(),
+            tripletrail_geo::describe_transform_stamp(s),
+            tripletrail_geo::describe_transform_stamp(now)
+        );
+    }
 }
 
 /// The directory of the current checkpoint of the store in `dir`, if it has one.
@@ -2989,7 +3046,7 @@ fn finish_geoms(
     w.write_all(&[0; 8][..pad(4 * f)])?;
     boxes.copy_frame_field(4, 16, &mut w)?;
     let tag = u64::from(boxes.crs_tag);
-    let stamp = u64::from(tripletrail_geo::TRANSFORM_VERSION);
+    let stamp = tripletrail_geo::transform_stamp();
     write_u64s(&mut w, &[ordinals.len() as u64, len, m, tag, stamp, f])?;
     finish(w)
 }
@@ -3752,7 +3809,7 @@ fn read_geometries(dir: &Path, keep_mapped: bool) -> (Option<Saved>, HashMap<Str
             at = (at + byte_len::<u32>(f, &path).ok()?).next_multiple_of(8);
             let corners: Buf<[u32; 4]> = file.buf(at, f, keep_mapped).ok()?;
             at += byte_len::<[u32; 4]>(f, &path).ok()?;
-            if word(tail + 32) == u64::from(tripletrail_geo::TRANSFORM_VERSION) {
+            if word(tail + 32) == tripletrail_geo::transform_stamp() {
                 frames = crate::geobin::SavedFrames::new(frame_ordinals, corners)?;
             } else {
                 current = false;
@@ -4454,7 +4511,7 @@ mod tests {
         let file = fs::read(&path).unwrap();
         let t = file.len() - GEO4_TRAILER;
         let word = |at: usize| u64::from_le_bytes(file[at..at + 8].try_into().unwrap());
-        assert_eq!(word(t + 32), u64::from(tripletrail_geo::TRANSFORM_VERSION));
+        assert_eq!(word(t + 32), tripletrail_geo::transform_stamp());
         assert_eq!(word(t + 40), 4, "four frame boxes");
         let rewrite = |bytes: &[u8]| {
             fs::write(&path, bytes).unwrap();

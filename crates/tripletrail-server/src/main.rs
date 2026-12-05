@@ -373,6 +373,16 @@ enum Command {
         /// EPSG:4326.
         #[arg(long)]
         projjson: Option<PathBuf>,
+        /// Transforms every geometry to this CRS (an IRI, or EPSG:<code>) before writing it.
+        #[arg(long)]
+        crs: Option<String>,
+        /// Writes a geometry variable whose values are in several CRSs as one column per CRS
+        /// (`geom_epsg31370`, `geom_crs84`) instead of refusing it.
+        #[arg(long)]
+        split_crs: bool,
+        /// The coordinate epoch of the geometries, a decimal year (2021.47), for a dynamic CRS.
+        #[arg(long)]
+        epoch: Option<f64>,
         /// The GeoParquet file to write.
         output: PathBuf,
     },
@@ -1218,6 +1228,12 @@ struct ServeQueryArgs {
     /// as before 0.4.0) instead of transforming the second geometry into the first's CRS.
     #[arg(long, env = "TRIPLETRAIL_STRICT_CRS")]
     strict_crs: bool,
+    /// The BD72 → ETRS89 grid (EPSG:8369) for Belgian Lambert 72 (EPSG:31370): NGI's NTv2
+    /// file bd72lb72_etrs89lb08.gsb, or PROJ-data's be_ign_bd72lb72_etrs89lb08.tif. About
+    /// 1 cm instead of the 7-parameter datum shift's 10 to 30 cm. Not bundled: its licence is
+    /// CC-BY 4.0. Other commands read the same variable.
+    #[arg(long, env = "TRIPLETRAIL_BD72_GRID", value_name = "FILE")]
+    bd72_grid: Option<PathBuf>,
     /// Allow cross-origin requests from these origins (e.g. https://example.com); repeat
     /// for several. Alone or with '*', from every origin (Access-Control-Allow-Origin: *),
     /// which any web page can then use to send updates unless --update-token is set.
@@ -1933,7 +1949,7 @@ struct ServeAccessArgs {
 }
 
 /// How `load` maps the rows of GeoParquet files to triples.
-#[derive(clap::Args, Clone, Default)]
+#[derive(clap::Args, Clone)]
 struct ParquetArgs {
     /// GeoParquet: the subject IRI of a row, with {column} placeholders (percent-encoded), e.g.
     /// http://example.org/station/{id}, or {+column} for a value as it is, e.g. {+feature} for
@@ -1949,6 +1965,20 @@ struct ParquetArgs {
     /// GeoParquet: only rows whose geometry intersects this box: minx,miny,maxx,maxy.
     #[arg(long)]
     bbox: Option<String>,
+}
+
+/// As `load` maps a GeoParquet file given to `query --data` and the other commands without
+/// these options: the predicates under `urn:x-tripletrail:column:` (an empty prefix made every
+/// non-geometry column an invalid predicate).
+impl Default for ParquetArgs {
+    fn default() -> Self {
+        Self {
+            subject: None,
+            predicate_prefix: "urn:x-tripletrail:column:".into(),
+            class: None,
+            bbox: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -2084,6 +2114,14 @@ fn load_geoparquet(
     let started = std::time::Instant::now();
     let file = std::fs::File::open(path).map_err(|e| file_error(path, e))?;
     let stats = engine.load_geoparquet(file, &mapping)?;
+    for column in &stats.unknown_crs_columns {
+        eprintln!(
+            "warning: {}: column {column} has no CRS (crs: null): its geometries are tagged \
+             {}, not CRS84",
+            path.display(),
+            tripletrail::geoparquet::UNKNOWN_CRS
+        );
+    }
     eprintln!(
         "loaded {} in {:.1} s: {} rows, {} triples{}{}",
         path.display(),
@@ -2109,22 +2147,15 @@ fn export(
     engine: &Engine,
     query: &str,
     output: &Path,
-    row_group_size: usize,
-    projjson: Option<&Path>,
+    options: &tripletrail::geoparquet::ExportOptions,
 ) -> Result<()> {
-    use tripletrail::geoparquet::ExportOptions;
     let query = match query.strip_prefix('@') {
         Some(file) => std::fs::read_to_string(file)?,
         None => query.to_owned(),
     };
-    let options = ExportOptions {
-        row_group_size,
-        projjson: projjson.map(std::fs::read_to_string).transpose()?,
-        ..ExportOptions::default()
-    };
     let started = std::time::Instant::now();
     let file = std::io::BufWriter::new(std::fs::File::create(output)?);
-    let stats = engine.export_geoparquet(&query, file, &options)?;
+    let stats = engine.export_geoparquet(&query, file, options)?;
     eprintln!(
         "wrote {} in {:.1} s: {} rows, geometry columns: {}",
         output.display(),
@@ -2750,6 +2781,7 @@ fn serve(args: ServeArgs) -> Result<()> {
                 threads,
                 query_threads,
                 strict_crs,
+                bd72_grid,
                 cors,
                 allowed_hosts,
                 open: open_for_changes,
@@ -2935,6 +2967,15 @@ fn serve(args: ServeArgs) -> Result<()> {
                 fx_graphs,
             },
     } = args;
+    // Before any dataset opens: the boxes a store saves are derived with the grid (#527).
+    if let Some(path) = bd72_grid.filter(|p| !p.as_os_str().is_empty()) {
+        let [w, s, e, n] =
+            tripletrail::geo::set_bd72_grid(&path).map_err(|e| format!("--bd72-grid: {e}"))?;
+        eprintln!(
+            "Belgian Lambert 72 through the BD72 grid {} ({w:.2}° to {e:.2}° E, {s:.2}° to {n:.2}° N)",
+            path.display()
+        );
+    }
     // Before any dataset opens: what a read-write open does with a store of an older
     // TripleTrail (#517).
     tripletrail::store::set_upgrade_policy(match upgrade {
@@ -4411,19 +4452,24 @@ fn run() -> Result<()> {
             query,
             row_group_size,
             projjson,
+            crs,
+            split_crs,
+            epoch,
             output,
         } => {
             let engine = open(location.as_deref(), &dataset, store)?;
             for file in &data {
                 load_file(&engine, file, None)?;
             }
-            export(
-                &engine,
-                &query,
-                &output,
+            let options = tripletrail::geoparquet::ExportOptions {
                 row_group_size,
-                projjson.as_deref(),
-            )
+                projjson: projjson.map(std::fs::read_to_string).transpose()?,
+                crs: crs.clone(),
+                split_crs,
+                epoch,
+                ..tripletrail::geoparquet::ExportOptions::default()
+            };
+            export(&engine, &query, &output, &options)
         }
         Command::Test {
             dir,

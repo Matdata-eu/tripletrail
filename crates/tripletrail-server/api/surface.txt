@@ -90,12 +90,15 @@ cli entail --location
 cli entail --output
 cli entail --regime [default: rdfs]
 cli export
+cli export --crs
 cli export --data
 cli export --dataset [default: ds]
+cli export --epoch
 cli export --location
 cli export --projjson
 cli export --query
 cli export --row-group-size [default: 65536]
+cli export --split-crs
 cli export --store [default: tripletrail]
 cli export <output>
 cli hash-key
@@ -246,6 +249,7 @@ cli serve --banner-level [env: TRIPLETRAIL_BANNER_LEVEL]
 cli serve --banner-link [env: TRIPLETRAIL_BANNER_LINK]
 cli serve --base-iri [env: TRIPLETRAIL_BASE_IRIS]
 cli serve --base-path [env: TRIPLETRAIL_BASE_PATH]
+cli serve --bd72-grid [env: TRIPLETRAIL_BD72_GRID]
 cli serve --bind [env: TRIPLETRAIL_BIND] [default: 127.0.0.1:7878]
 cli serve --catalog [env: TRIPLETRAIL_CATALOG]
 cli serve --config [env: TRIPLETRAIL_CONFIG]

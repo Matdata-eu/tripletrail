@@ -659,7 +659,8 @@ pub(crate) fn store_rollback(location: &Path, dataset: &str, force: bool) -> Res
 /// `tripletrail disk-usage` (#152): what a dataset on disk takes, by kind of file (numbered
 /// pieces and runs counted under their kind, as `dict.bin`) and, read from every key, what
 /// the dictionary's keys take by kind of term, and its dead terms, which no quad uses any more
-/// (#758). Text, or JSON with `json`.
+/// (#758), and the transformations its derived spatial data was built with (#523). Text, or
+/// JSON with `json`.
 pub(crate) fn disk_usage(location: &Path, dataset: &str, json: bool) -> Result<()> {
     let dir = location.join(dataset);
     if !dir.is_dir() {
@@ -708,9 +709,27 @@ pub(crate) fn disk_usage(location: &Path, dataset: &str, json: bool) -> Result<(
     let in_log = files
         .iter()
         .any(|(name, &bytes)| name.starts_with("wal") && name.ends_with(".log") && bytes > 0);
+    // The transformations the derived spatial data was built with (#523).
+    let build_stamp = tripletrail::geo::transform_stamp();
+    let (geometry_stamps, index_stamp) = match tripletrail::store::transform_stamps(&dir) {
+        Some((cp, stamps)) => (stamps, tripletrail::spatial::saved_transform_stamp(&cp)),
+        None => (Vec::new(), None),
+    };
+    let mut saved_stamps = geometry_stamps.clone();
+    saved_stamps.extend(index_stamp);
+    saved_stamps.sort_unstable();
+    saved_stamps.dedup();
+    let stale = saved_stamps.iter().any(|&s| s != build_stamp);
     if json {
+        let hex = |s: u64| format!("{s:016x}");
         let out = serde_json::json!({
             "dataset": dataset,
+            "transforms": {
+                "build": hex(build_stamp),
+                "geometries": geometry_stamps.iter().map(|&s| hex(s)).collect::<Vec<_>>(),
+                "spatialIndex": index_stamp.map(hex),
+                "current": !stale,
+            },
             "bytes": total,
             "files": files,
             "keysInLog": in_log,
@@ -778,6 +797,24 @@ pub(crate) fn disk_usage(location: &Path, dataset: &str, json: bool) -> Result<(
         size(dead.key_bytes),
         size(dead.geometry_bytes)
     );
+    let describe = tripletrail::geo::describe_transform_stamp;
+    println!("transformations: this build has {}", describe(build_stamp));
+    if saved_stamps.is_empty() {
+        println!("  no derived spatial data saved");
+    }
+    for &s in &saved_stamps {
+        let what = match (geometry_stamps.contains(&s), index_stamp == Some(s)) {
+            (true, true) => "lon/lat boxes and spatial index",
+            (true, false) => "lon/lat boxes",
+            _ => "spatial index",
+        };
+        let state = if s == build_stamp {
+            "current"
+        } else {
+            "derived again at the next open, saved at the next checkpoint"
+        };
+        println!("  {what} built with {}: {state}", describe(s));
+    }
     Ok(())
 }
 

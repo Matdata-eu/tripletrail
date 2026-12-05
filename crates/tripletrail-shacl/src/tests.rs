@@ -243,6 +243,61 @@ fn shacl_1_2_core_constraints() {
 }
 
 #[test]
+fn constant_values_and_default_value() {
+    // #858. sh:values adds its constants to the value nodes, also ones not in the data.
+    let s = "sh:path ex:next ; sh:values ex:Zed ; sh:minCount 2";
+    assert_eq!(conforms(s, DATA, &["a", "z"]), [true, false]);
+    let s = "sh:path ex:next ; sh:values ex:Zed ; sh:class ex:Vehicle";
+    assert_eq!(conforms(s, DATA, &["a", "z"]), [false, false]);
+    let s = "sh:path ex:next ; sh:values ex:b ; sh:maxCount 1";
+    assert_eq!(conforms(s, DATA, &["a", "c"]), [true, false]);
+    // sh:defaultValue is the value node only when there is no other.
+    let s = "sh:path ex:p ; sh:defaultValue 0 ; sh:minInclusive 1";
+    assert_eq!(conforms(s, DATA, &["a", "z"]), [true, false]);
+    let s = "sh:path ex:p ; sh:defaultValue 3 ; sh:minCount 1 ; sh:minInclusive 1";
+    assert_eq!(conforms(s, DATA, &["z"]), [true]);
+}
+
+#[test]
+fn rdf_1_2_terms() {
+    // #855. sh:reifierShape: each reifier of the triple to a value conforms; with
+    // sh:reificationRequired, a value needs one. An inverse path reifies the triple the
+    // other way round.
+    let data = r#"ex:a ex:age 23 {| ex:source ex:Doc |} .
+        ex:b ex:age 30 ~ ex:r1 {| ex:note "no source" |} .
+        ex:c ex:age 40 .
+        ex:d ex:age 50 {| ex:source ex:Doc |} ~ ex:r2 .
+        ex:r2 ex:source ex:Other ."#;
+    let s =
+        "sh:path ex:age ; sh:reifierShape [ sh:property [ sh:path ex:source ; sh:minCount 1 ] ]";
+    assert_eq!(
+        conforms(s, data, &["a", "b", "c", "d"]),
+        [true, false, true, true]
+    );
+    let required = format!("{s} ; sh:reificationRequired true");
+    assert_eq!(
+        conforms(&required, data, &["a", "b", "c", "d"]),
+        [true, false, false, true]
+    );
+    let s = "sh:path [ sh:inversePath ex:age ] ; sh:reificationRequired true ; \
+        sh:reifierShape [ sh:property [ sh:path ex:source ; sh:minCount 1 ] ]";
+    assert_eq!(
+        conforms(s, "ex:x ex:age ex:y {| ex:source ex:Doc |} .", &["y"]),
+        [true]
+    );
+    assert_eq!(conforms(s, "ex:x ex:age ex:y .", &["y"]), [false]);
+    // sh:nodeKind sh:TripleTerm.
+    let terms = "ex:r1 rdf:reifies <<( ex:a ex:age 23 )>> . ex:r2 rdf:reifies ex:NotATriple .";
+    let s = "sh:path rdf:reifies ; sh:nodeKind sh:TripleTerm";
+    assert_eq!(conforms(s, terms, &["r1", "r2"]), [true, false]);
+    // sh:uniqueLang: the base direction is part of what must be unique.
+    let langs = r#"ex:a ex:label "A"@ar, "A"@ar--ltr, "A"@ar--rtl .
+        ex:b ex:label "A"@ar--ltr, "B"@AR--ltr ."#;
+    let s = "sh:path ex:label ; sh:uniqueLang true";
+    assert_eq!(conforms(s, langs, &["a", "b"]), [true, false]);
+}
+
+#[test]
 fn logic() {
     let s = "sh:not [ sh:path ex:p ; sh:minCount 2 ]";
     assert_eq!(conforms(s, DATA, &["a", "b"]), [false, true]);
@@ -355,6 +410,117 @@ fn targets_and_full_validation() {
         s.reads()
             .unwrap()
             .contains("http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
+    );
+}
+
+#[test]
+fn shacl_1_2_targets_and_closed_by_types() {
+    // #856: sh:targetWhere, sh:shape in the data, sh:ShapeClass and sh:closed sh:ByTypes.
+    let shapes = graph(
+        "ex:Adult a sh:NodeShape ;
+           sh:targetWhere [ sh:class ex:Person ; sh:property [ sh:path ex:age ; sh:minInclusive 18 ; sh:minCount 1 ] ] ;
+           sh:property [ sh:path ex:votedFor ; sh:minCount 1 ] .
+         ex:Named a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+         ex:Person a sh:ShapeClass ; sh:property [ sh:path ex:age ] ; sh:property [ sh:path ex:name ] ;
+           sh:closed sh:ByTypes .
+         ex:Voter a rdfs:Class ; rdfs:subClassOf ex:Person ; sh:property [ sh:path ex:votedFor ] .
+         ex:VoterExtra a sh:NodeShape ; sh:targetClass ex:Voter ; sh:node [ a sh:NodeShape ; sh:property [ sh:path ex:ward ] ] .",
+    );
+    let data = graph(
+        "ex:Voter rdfs:subClassOf ex:Person .
+         ex:kid a ex:Person ; ex:age 12 ; ex:name \"Kid\" .
+         ex:adult a ex:Person ; ex:age 30 ; ex:name \"Adult\" .
+         ex:voter a ex:Voter ; ex:age 40 ; ex:name \"Voter\" ; ex:votedFor ex:x ; ex:ward 3 .
+         ex:stray a ex:Person ; ex:age 50 ; ex:name \"Stray\" ; ex:votedFor ex:x ; ex:ward 4 .
+         ex:thing ex:label \"named\" ; sh:shape ex:Named .",
+    );
+    let s = Shapes::compile(&shapes).unwrap();
+    let expected = [
+        // An adult without a vote.
+        "<http://example.com/adult> <http://example.com/Adult>",
+        // Not a voter, so neither ex:votedFor nor ex:ward is one of its types' properties.
+        "<http://example.com/stray> <http://example.com/Person>",
+        // Names ex:Named in the data, and has no ex:name.
+        "<http://example.com/thing> <http://example.com/Named>",
+    ];
+    let (_store, stored) = crate::tests_ids::stored(&data);
+    for v in [Validator::new(&s, &data), Validator::new(&s, &stored)] {
+        let mut bad: Vec<String> = v
+            .validate()
+            .into_iter()
+            .map(|(f, id)| format!("{f} {}", s.get(id).node))
+            .collect();
+        bad.sort();
+        assert_eq!(bad, expected);
+        assert!(!v.conforms(&ex("thing")));
+        assert!(v.conforms(&ex("kid")));
+        assert!(v.conforms(&ex("voter")));
+        assert!(v.is_target(&ex("adult"), s.shape(&ex("Adult")).unwrap()));
+        assert!(!v.is_target(&ex("kid"), s.shape(&ex("Adult")).unwrap()));
+    }
+    // A sh:targetWhere may target any node, so validation may read any predicate.
+    assert!(s.reads().is_none());
+    // Nodes that name a shape with sh:shape are focus nodes, so it is always read.
+    let named = Shapes::compile(&graph(
+        "ex:Named a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .",
+    ))
+    .unwrap();
+    assert!(
+        named
+            .reads()
+            .unwrap()
+            .contains("http://www.w3.org/ns/shacl#shape")
+    );
+}
+
+#[test]
+fn target_where_candidates() {
+    // #856: a property condition bounds the nodes a sh:targetWhere tries; with none, every
+    // subject and object is tried once.
+    let shapes = graph(
+        "ex:P a sh:NodeShape ; sh:targetWhere [ sh:property [ sh:path ex:age ; sh:minCount 1 ] ] .
+         ex:I a sh:NodeShape ; sh:targetWhere [ sh:property [ sh:path [ sh:inversePath ex:knows ] ; sh:hasValue ex:a ] ] .
+         ex:A a sh:NodeShape ; sh:targetWhere [ sh:and ( [ sh:nodeKind sh:IRI ] [ sh:node [ sh:property [ sh:path ex:name ; sh:minCount 2 ] ] ] ) ] .
+         ex:O a sh:NodeShape ; sh:targetWhere [ sh:property [ sh:path ex:age ; sh:maxCount 1 ] ] .",
+    );
+    let data = graph(
+        "ex:a ex:age 1 ; ex:knows ex:b .
+         ex:b ex:name \"B\" ; ex:knows ex:c .",
+    );
+    let s = Shapes::compile(&shapes).unwrap();
+    let v = Validator::new(&s, &data);
+    let candidates = |shape: &str| {
+        let where_shape = s
+            .get(s.shape(&ex(shape)).unwrap())
+            .targets
+            .iter()
+            .find_map(|t| match t {
+                crate::shapes::Target::Where(w) => Some(*w),
+                _ => None,
+            })
+            .unwrap();
+        let mut out = Vec::new();
+        v.where_candidates(where_shape, &data, &mut out);
+        let mut out: Vec<String> = out.iter().map(|t| t.to_string()).collect();
+        out.sort();
+        out
+    };
+    assert_eq!(candidates("P"), ["<http://example.com/a>"]);
+    assert_eq!(
+        candidates("I"),
+        ["<http://example.com/b>", "<http://example.com/c>"]
+    );
+    assert_eq!(candidates("A"), ["<http://example.com/b>"]);
+    // sh:maxCount alone bounds nothing: every subject and object, each once.
+    assert_eq!(
+        candidates("O"),
+        [
+            "\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>",
+            "\"B\"",
+            "<http://example.com/a>",
+            "<http://example.com/b>",
+            "<http://example.com/c>"
+        ]
     );
 }
 
@@ -933,4 +1099,46 @@ fn cells_group_results_by_rule_severity_and_component() {
             .iter()
             .all(|x| x.key != 0 && x.node.is_none())
     );
+}
+
+#[test]
+fn constraint_annotations_and_conformance() {
+    // #857: a severity or deactivation on one constraint's triple; sh:Debug and sh:Trace
+    // results leave the data conforming unless sh:conformanceDisallows says otherwise.
+    use crate::ReportWriter;
+    let shapes_graph = graph(
+        r#"
+        ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:severity sh:Info ;
+            sh:property ex:P1 {| sh:severity sh:Debug |} , ex:P2 , ex:P3 {| sh:deactivated true |} .
+        ex:P1 sh:path ex:p ; sh:minCount 5 .
+        ex:P2 sh:path ex:p ; sh:maxCount 1 ; sh:datatype xsd:string {| sh:severity sh:Trace |} .
+        ex:P3 sh:path ex:p ; sh:maxCount 0 .
+        "#,
+    );
+    let data = graph("ex:a ex:p 1, 2 .");
+    let shapes = Shapes::compile(&shapes_graph).unwrap();
+    let v = Validator::new(&shapes, &data);
+    let run = |writer: ReportWriter| {
+        let mut writer = writer;
+        let mut severities = Vec::new();
+        v.report(&mut |r| {
+            severities.push(r.severity.to_string());
+            writer.result(&r, &mut |_| {});
+        });
+        severities.sort();
+        (severities, writer.finish(&mut |_| {}))
+    };
+    let sh = |l: &str| format!("<http://www.w3.org/ns/shacl#{l}>");
+    // P1's minCount and P2's maxCount are Violations: a property shape's results carry its
+    // own severity, so the Debug on `sh:property ex:P1` changes nothing. Each value fails
+    // P2's datatype as Trace, and P3, deactivated on its triple, gives nothing.
+    let (severities, conforms) = run(ReportWriter::new());
+    assert_eq!(
+        severities,
+        [sh("Trace"), sh("Trace"), sh("Violation"), sh("Violation")]
+    );
+    assert!(!conforms);
+    // Only Debug disallowed: the Violations and Traces are allowed.
+    let only: Vec<Term> = vec![NamedNode::new_unchecked("http://www.w3.org/ns/shacl#Debug").into()];
+    assert!(run(ReportWriter::new().with_conformance_disallows(only)).1);
 }

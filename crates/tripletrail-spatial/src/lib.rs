@@ -15,6 +15,7 @@ mod sweep;
 
 pub use index::{
     IndexStats, IndexedPredicates, SAVED_KEY_FILE, SavedIndex, SpatialIndex, saved_file_of,
+    saved_transform_stamp,
 };
 pub use rewrite::{
     BUILT_IN_SERVICES, Bounded, Decision, GEOMETRY_BYTES, IdSide, Knn, RewriteStats, SideGeometry,

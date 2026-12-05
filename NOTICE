@@ -85,6 +85,11 @@ This product includes software developed by third parties:
   website/src/assets/fonts/Barlow-OFL.txt. The website's map of Europe uses
   Natural Earth country outlines (public domain).
 
+- Three example files of rete (https://github.com/caviri/rete), at commit cd0087b,
+  copied to crates/tripletrail-server/tests/rete-fixtures (dataset, social and
+  causal, with the N-Triples and N-Quads they were built from) and to
+  docs/guide/data/social.rete, under the Apache License 2.0.
+
 - The Rust crates listed in Cargo.lock and python/Cargo.lock, under their own
   licenses (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, MPL-2.0,
   Unicode-3.0, CDLA-Permissive-2.0 and others). The allowed licenses are

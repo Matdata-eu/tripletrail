@@ -7,7 +7,7 @@ use crate::path::{Path, list};
 use crate::rules::{NodeExpr, Rule, RuleKind};
 use crate::sparql::{self, ShapeQuery, var};
 use crate::value::number;
-use crate::vocab::{rdf, rdfs, sh};
+use crate::vocab::{rdf, rdfs, sh, tts};
 use oxigraph::model::{NamedNode, NamedNodeRef, Term};
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -31,8 +31,15 @@ pub struct Shape {
     pub(crate) deactivated: bool,
     /// `sh:severity` (`sh:Violation` when absent).
     pub(crate) severity: Term,
+    /// The severity of each of `components` given on its own triple, as an RDF 1.2
+    /// annotation (`sh:datatype xsd:integer {| sh:severity sh:Warning |}`), else `None`.
+    pub(crate) severities: Vec<Option<Term>>,
     /// `sh:message`s, used for every result of the shape.
     pub(crate) messages: Vec<Term>,
+    /// The constant value nodes `sh:values` adds to a property shape's value nodes.
+    pub(crate) values: Vec<Term>,
+    /// The constant `sh:defaultValue` of a property shape: its value node when it has no other.
+    pub(crate) default_value: Option<Term>,
     /// The shape's IRI, or for a blank node shape a stable IRI named for it (see
     /// [`Shape::iri`]).
     pub(crate) iri: NamedNode,
@@ -71,6 +78,8 @@ pub(crate) enum Target {
     /// A SPARQL-based target (an index in [`Shapes::target_queries`]): the `?this` of its
     /// solutions.
     Sparql(u32),
+    /// `sh:targetWhere` (SHACL 1.2): the nodes of the data graph that conform to this shape.
+    Where(ShapeId),
 }
 
 /// A SPARQL-based constraint, or a constraint of a SPARQL-based constraint component.
@@ -87,6 +96,11 @@ pub(crate) struct SparqlCheck {
     pub bind_value: bool,
     /// `$this` is projected, so one query can check many focus nodes.
     pub batch: bool,
+    /// Runs once over the whole data graph, unbound, when there are more focus nodes than
+    /// one batch, and its solutions are kept for the focus nodes among them: for built-in
+    /// checks whose query reads every subject anyway (`tt:hasPeriod` reads the periods of all
+    /// entities at once), which per batch would make validation quadratic.
+    pub whole: bool,
     /// The constraint component it checks: `sh:SPARQLConstraintComponent` or the SPARQL-based
     /// constraint component's node.
     pub source: Term,
@@ -99,6 +113,8 @@ pub(crate) struct SparqlCheck {
 pub(crate) const KIND_IRI: u8 = 1;
 pub(crate) const KIND_BLANK: u8 = 2;
 pub(crate) const KIND_LITERAL: u8 = 4;
+/// `sh:TripleTerm` (SHACL 1.2).
+pub(crate) const KIND_TRIPLE: u8 = 8;
 
 #[derive(Debug)]
 pub(crate) enum Component {
@@ -131,6 +147,9 @@ pub(crate) enum Component {
     SubsetOf(Path),
     Closed {
         allowed: FxHashSet<NamedNode>,
+        /// `sh:closed sh:ByTypes` (SHACL 1.2): the properties each type of the focus node
+        /// allows besides `allowed` and `rdf:type` (see [`Compiler::properties_by_type`]).
+        by_types: Option<std::sync::Arc<FxHashMap<Term, FxHashSet<NamedNode>>>>,
     },
     Not(ShapeId),
     And(Vec<ShapeId>),
@@ -168,6 +187,14 @@ pub(crate) enum Component {
     UniqueValuesFor {
         shape: ShapeId,
         properties: Vec<NamedNode>,
+    },
+    /// `sh:reifierShape` (SHACL 1.2) on a property shape with `path`: every reifier of the
+    /// triple from the focus node to a value (`?r rdf:reifies <<( focus p value )>>`)
+    /// conforms to `shape`; with `sh:reificationRequired true` there is at least one.
+    ReifierShape {
+        shape: ShapeId,
+        required: bool,
+        path: Path,
     },
 }
 
@@ -229,14 +256,19 @@ impl Shapes {
         let mut c = Compiler {
             g,
             shapes: Self::default(),
+            annotations: annotations(g),
             components: Rc::new(Vec::new()),
+            by_type: None,
         };
         c.components = Rc::new(c.components()?);
         let mut candidates = Vec::new();
         let mut pairs = Vec::new();
         g.with_predicate(rdf::TYPE, &mut pairs);
         for (s, o) in pairs.drain(..) {
-            if o.as_ref() == sh::NODE_SHAPE.into() || o.as_ref() == sh::PROPERTY_SHAPE.into() {
+            if o.as_ref() == sh::NODE_SHAPE.into()
+                || o.as_ref() == sh::PROPERTY_SHAPE.into()
+                || o.as_ref() == sh::SHAPE_CLASS.into()
+            {
                 candidates.push(s);
             }
         }
@@ -245,6 +277,7 @@ impl Shapes {
             sh::TARGET_CLASS,
             sh::TARGET_SUBJECTS_OF,
             sh::TARGET_OBJECTS_OF,
+            sh::TARGET_WHERE,
             sh::TARGET,
         ] {
             g.with_predicate(p, &mut pairs);
@@ -301,13 +334,14 @@ impl Shapes {
         !self.checks.is_empty() || !self.target_queries.is_empty()
     }
 
-    /// The predicates validation reads in the data graph, or `None` when it may read any
-    /// (a closed shape, SPARQL queries, or rules).
+    /// The predicates validation reads in the data graph (always `sh:shape`), or `None` when
+    /// it may read any (a closed shape, `sh:targetWhere`, SPARQL queries, or rules).
     pub fn reads(&self) -> Option<BTreeSet<String>> {
         if self.uses_sparql() || self.has_rules() {
             return None;
         }
-        let mut out = BTreeSet::new();
+        // A node of the data graph that names a shape with `sh:shape` is a focus node of it.
+        let mut out = BTreeSet::from([sh::SHAPE.as_str().to_owned()]);
         let mut classes = false;
         for s in &self.shapes {
             if let Some(p) = &s.path {
@@ -316,6 +350,8 @@ impl Shapes {
             for t in &s.targets {
                 match t {
                     Target::Node(_) | Target::Sparql(_) => {}
+                    // Any node of the data graph may be one.
+                    Target::Where(_) => return None,
                     Target::Class(_) => classes = true,
                     Target::SubjectsOf(p) | Target::ObjectsOf(p) => {
                         out.insert(p.as_str().to_owned());
@@ -349,8 +385,20 @@ impl Shapes {
 struct Compiler<'a> {
     g: &'a dyn DataGraph,
     shapes: Shapes,
+    /// The annotations of the shapes graph's triples (SHACL 1.2): `sh:deactivated` and
+    /// `sh:severity` on a reifier of a constraint's triple.
+    annotations: FxHashMap<(Term, NamedNode, Term), Annotation>,
     /// The SPARQL-based constraint components of the shapes graph.
     components: Rc<Vec<ComponentDef>>,
+    /// [`Compiler::properties_by_type`], once a shape needs it.
+    by_type: Option<std::sync::Arc<FxHashMap<Term, FxHashSet<NamedNode>>>>,
+}
+
+/// What a reifier of a shapes graph triple says of that one constraint.
+#[derive(Default)]
+struct Annotation {
+    deactivated: bool,
+    severity: Option<Term>,
 }
 
 /// A SPARQL-based constraint component (`sh:ConstraintComponent`).
@@ -413,10 +461,105 @@ fn bad(msg: String) -> ShaclError {
 }
 
 impl Compiler<'_> {
+    /// The objects of `s p ?o`, without those whose triple is annotated `sh:deactivated true`.
     fn objects(&self, s: &Term, p: NamedNodeRef<'_>) -> Vec<Term> {
         let mut out = Vec::new();
         self.g.objects(s, p, &mut out);
+        if !self.annotations.is_empty() {
+            out.retain(|o| {
+                !self
+                    .annotations
+                    .get(&(s.clone(), p.into_owned(), o.clone()))
+                    .is_some_and(|a| a.deactivated)
+            });
+        }
         out
+    }
+
+    /// The severity annotated on the triple of `node` that gives component `c`.
+    fn annotated_severity(&self, node: &Term, c: &Component) -> Option<Term> {
+        if self.annotations.is_empty() {
+            return None;
+        }
+        let p = self.parameter(c)?;
+        let severity = |o: &Term| {
+            self.annotations
+                .get(&(node.clone(), p.into_owned(), o.clone()))
+                .and_then(|a| a.severity.clone())
+        };
+        let by_shape = |id: &ShapeId| severity(&self.shapes.shapes[id.0 as usize].node);
+        match c {
+            Component::Not(id)
+            | Component::Node(id)
+            | Component::Property(id)
+            | Component::MemberShape(id)
+            | Component::SomeValue(id)
+            | Component::Qualified { shape: id, .. }
+            | Component::ReifierShape { shape: id, .. } => by_shape(id),
+            Component::Sparql(k) if self.shapes.checks[*k as usize].constraint.is_some() => {
+                severity(self.shapes.checks[*k as usize].constraint.as_ref()?)
+            }
+            // Otherwise when the parameter has one value: several give one component each,
+            // with nothing to tell them apart by.
+            _ => match self.objects(node, p).as_slice() {
+                [o] => severity(o),
+                _ => None,
+            },
+        }
+    }
+
+    /// The parameter of the shapes graph that gives component `c`, for its annotations.
+    fn parameter(&self, c: &Component) -> Option<NamedNodeRef<'static>> {
+        Some(match c {
+            Component::MinCount(_) => sh::MIN_COUNT,
+            Component::MaxCount(_) => sh::MAX_COUNT,
+            Component::HasValue(_) => sh::HAS_VALUE,
+            Component::In(_) => sh::IN,
+            Component::NodeKind(_) => sh::NODE_KIND,
+            Component::Datatype(_) => sh::DATATYPE,
+            Component::MinExclusive(_) => sh::MIN_EXCLUSIVE,
+            Component::MinInclusive(_) => sh::MIN_INCLUSIVE,
+            Component::MaxExclusive(_) => sh::MAX_EXCLUSIVE,
+            Component::MaxInclusive(_) => sh::MAX_INCLUSIVE,
+            Component::MinLength(_) => sh::MIN_LENGTH,
+            Component::MaxLength(_) => sh::MAX_LENGTH,
+            Component::Pattern(_) => sh::PATTERN,
+            Component::LanguageIn(_) => sh::LANGUAGE_IN,
+            Component::UniqueLang => sh::UNIQUE_LANG,
+            Component::Class(_) => sh::CLASS,
+            Component::Equals(_) => sh::EQUALS,
+            Component::Disjoint(_) => sh::DISJOINT,
+            Component::LessThan(_) => sh::LESS_THAN,
+            Component::LessThanOrEquals(_) => sh::LESS_THAN_OR_EQUALS,
+            Component::SubsetOf(_) => sh::SUBSET_OF,
+            Component::Closed { .. } => sh::CLOSED,
+            Component::Not(_) => sh::NOT,
+            Component::And(_) => sh::AND,
+            Component::Or(_) => sh::OR,
+            Component::Xone(_) => sh::XONE,
+            Component::Node(_) => sh::NODE,
+            Component::Property(_) => sh::PROPERTY,
+            Component::Qualified { .. } => sh::QUALIFIED_VALUE_SHAPE,
+            Component::MemberShape(_) => sh::MEMBER_SHAPE,
+            Component::MinListLength(_) => sh::MIN_LIST_LENGTH,
+            Component::MaxListLength(_) => sh::MAX_LIST_LENGTH,
+            Component::UniqueMembers => sh::UNIQUE_MEMBERS,
+            Component::RootClass(_) => sh::ROOT_CLASS,
+            Component::SingleLine => sh::SINGLE_LINE,
+            Component::SomeValue(_) => sh::SOME_VALUE,
+            Component::UniqueValuesFor { .. } => sh::UNIQUE_VALUES_FOR,
+            Component::ReifierShape { .. } => sh::REIFIER_SHAPE,
+            Component::Sparql(k) => {
+                let check = &self.shapes.checks[*k as usize];
+                if check.source == tts::ORDERED_PERIOD_CONSTRAINT_COMPONENT.into() {
+                    return Some(tts::ORDERED_PERIOD);
+                }
+                if check.source != sh::SPARQL_CONSTRAINT_COMPONENT.into() {
+                    return None;
+                }
+                sh::SPARQL
+            }
+        })
     }
 
     fn integer(&self, node: &Term, p: NamedNodeRef<'_>) -> Result<Option<usize>, ShaclError> {
@@ -488,7 +631,10 @@ impl Compiler<'_> {
             components: Vec::new(),
             deactivated: false,
             severity: sh::VIOLATION.into(),
+            severities: Vec::new(),
             messages: Vec::new(),
+            values: Vec::new(),
+            default_value: None,
             iri: match node {
                 Term::NamedNode(n) => n.clone(),
                 // Named in `Compiler::name_blank_shapes`.
@@ -523,6 +669,9 @@ impl Compiler<'_> {
                 t,
             )?));
         }
+        for t in self.objects(node, sh::TARGET_WHERE) {
+            targets.push(Target::Where(self.shape(&t, depth + 1)?));
+        }
         for t in self.objects(node, sh::TARGET) {
             let q = self.target_query(&t)?;
             self.shapes.target_queries.push(q);
@@ -538,7 +687,9 @@ impl Compiler<'_> {
         let is_shape = types.iter().any(|t| {
             t.as_ref() == sh::NODE_SHAPE.into() || t.as_ref() == sh::PROPERTY_SHAPE.into()
         });
-        if is_class && is_shape {
+        // `sh:ShapeClass` (SHACL 1.2) is a subclass of both `rdfs:Class` and `sh:NodeShape`.
+        let shape_class = types.iter().any(|t| t.as_ref() == sh::SHAPE_CLASS.into());
+        if (is_class && is_shape) || shape_class {
             targets.push(Target::Class(node.clone()));
         }
 
@@ -566,6 +717,7 @@ impl Compiler<'_> {
                         Some("BlankNodeOrIRI") => KIND_BLANK | KIND_IRI,
                         Some("BlankNodeOrLiteral") => KIND_BLANK | KIND_LITERAL,
                         Some("IRIOrLiteral") => KIND_IRI | KIND_LITERAL,
+                        Some("TripleTerm") => KIND_TRIPLE,
                         _ => 0,
                     },
                     _ => 0,
@@ -644,14 +796,24 @@ impl Compiler<'_> {
                 cs.push(make(Path::parse(self.g, &o)?));
             }
         }
-        if self.flag(node, sh::CLOSED) {
+        let by_types = self
+            .objects(node, sh::CLOSED)
+            .iter()
+            .any(|t| t.as_ref() == sh::BY_TYPES.into());
+        if self.flag(node, sh::CLOSED) || by_types {
             let mut allowed = FxHashSet::default();
             for l in self.objects(node, sh::IGNORED_PROPERTIES) {
                 for t in list(self.g, &l)? {
                     allowed.insert(self.iri(node, sh::IGNORED_PROPERTIES, t)?);
                 }
             }
-            cs.push(Component::Closed { allowed });
+            let by_types = if by_types {
+                allowed.insert(rdf::TYPE.into_owned());
+                Some(self.properties_by_type())
+            } else {
+                None
+            };
+            cs.push(Component::Closed { allowed, by_types });
         }
         for s in self.objects(node, sh::NOT) {
             cs.push(Component::Not(self.shape(&s, depth + 1)?));
@@ -700,6 +862,16 @@ impl Compiler<'_> {
         if self.flag(node, sh::SINGLE_LINE) {
             cs.push(Component::SingleLine);
         }
+        if let Some(p) = &path {
+            let required = self.flag(node, sh::REIFICATION_REQUIRED);
+            for s in self.objects(node, sh::REIFIER_SHAPE) {
+                cs.push(Component::ReifierShape {
+                    shape: self.shape(&s, depth + 1)?,
+                    required,
+                    path: p.clone(),
+                });
+            }
+        }
         for s in self.objects(node, sh::SOME_VALUE) {
             cs.push(Component::SomeValue(self.shape(&s, depth + 1)?));
         }
@@ -735,6 +907,26 @@ impl Compiler<'_> {
             )?;
             cs.push(check);
         }
+        if path.is_some() && self.flag(node, tts::ORDERED_PERIOD) {
+            for (text, message) in ORDERED_PERIOD {
+                let query = sparql::parse(text, &[], path.as_ref(), node)?;
+                let check = self.select_check(
+                    id,
+                    query,
+                    node,
+                    Vec::new(),
+                    false,
+                    node,
+                    tts::ORDERED_PERIOD_CONSTRAINT_COMPONENT.into(),
+                )?;
+                if let Component::Sparql(k) = check {
+                    let c = &mut self.shapes.checks[k as usize];
+                    c.messages = vec![oxigraph::model::Literal::new_simple_literal(message).into()];
+                    c.whole = true;
+                }
+                cs.push(check);
+            }
+        }
         for def in Rc::clone(&self.components).iter() {
             cs.extend(self.component_checks(id, node, path.as_ref(), def)?);
         }
@@ -747,14 +939,41 @@ impl Compiler<'_> {
             }
         }
         self.shapes.rules.extend(rules);
-        cs.sort_by_key(Component::cost);
+        let mut cs: Vec<(Component, Option<Term>)> = cs
+            .into_iter()
+            .map(|c| {
+                let severity = self.annotated_severity(node, &c);
+                (c, severity)
+            })
+            .collect();
+        cs.sort_by_key(|(c, _)| c.cost());
+        let (cs, severities) = cs.into_iter().unzip();
 
         let severity = self.objects(node, sh::SEVERITY).into_iter().next();
         let messages = self.objects(node, sh::MESSAGE);
+        // SHACL 1.2 node expressions at `sh:values` and `sh:defaultValue`: Core defines only
+        // constants (IRIs and literals), and only property shapes have value nodes to add to.
+        let constant = |t: &Term| !matches!(t, Term::BlankNode(_));
+        let (values, default_value) = if path.is_some() {
+            (
+                self.objects(node, sh::VALUES)
+                    .into_iter()
+                    .filter(constant)
+                    .collect(),
+                self.objects(node, sh::DEFAULT_VALUE)
+                    .into_iter()
+                    .find(constant),
+            )
+        } else {
+            (Vec::new(), None)
+        };
         let s = &mut self.shapes.shapes[id.0 as usize];
         s.path = path;
+        s.values = values;
+        s.default_value = default_value;
         s.deactivated = deactivated;
         s.components = cs;
+        s.severities = severities;
         if let Some(severity) = severity {
             s.severity = severity;
         }
@@ -845,7 +1064,8 @@ impl Compiler<'_> {
         Ok(out)
     }
 
-    /// A SELECT check (a SPARQL-based constraint or a SELECT validator) of shape `id`.
+    /// A SELECT check (a SPARQL-based constraint, a SELECT validator or a built-in check
+    /// such as [`ORDERED_PERIOD`]'s) of shape `id`.
     #[allow(clippy::too_many_arguments)]
     fn select_check(
         &mut self,
@@ -870,6 +1090,7 @@ impl Compiler<'_> {
             ask: false,
             bind_value,
             batch,
+            whole: false,
             source,
             messages,
             constraint,
@@ -954,6 +1175,7 @@ impl Compiler<'_> {
                 ask: true,
                 bind_value: false,
                 batch: true,
+                whole: false,
                 source: def.node.clone(),
                 messages: self.objects(&v.node, sh::MESSAGE),
                 constraint: None,
@@ -1110,6 +1332,69 @@ impl Compiler<'_> {
         Err(bad(format!("{e} is not a supported node expression")))
     }
 
+    /// For `sh:closed sh:ByTypes` (SHACL 1.2): for each node of the shapes graph a type can
+    /// name, the IRI properties SHACL's `collectProperties` reaches from it: those of its
+    /// `sh:property/sh:path`; for a class, those of its superclasses and of the shapes that
+    /// target it with `sh:targetClass`; for a node shape, those of its `sh:node` shapes. Nodes
+    /// that reach none are left out.
+    fn properties_by_type(&mut self) -> std::sync::Arc<FxHashMap<Term, FxHashSet<NamedNode>>> {
+        if let Some(m) = &self.by_type {
+            return std::sync::Arc::clone(m);
+        }
+        let g = self.g;
+        let mut keys = FxHashSet::default();
+        let mut pairs = Vec::new();
+        for (p, subjects) in [
+            (sh::PROPERTY, true),
+            (rdfs::SUB_CLASS_OF, true),
+            (sh::NODE, true),
+            (sh::TARGET_CLASS, false),
+        ] {
+            g.with_predicate(p, &mut pairs);
+            keys.extend(pairs.drain(..).map(|(s, o)| if subjects { s } else { o }));
+        }
+        let typed = |s: &Term, kinds: &[NamedNodeRef<'_>]| {
+            let mut types = Vec::new();
+            g.objects(s, rdf::TYPE, &mut types);
+            types
+                .iter()
+                .any(|t| kinds.iter().any(|k| *t == Term::from(k.into_owned())))
+        };
+        let owl_class = NamedNodeRef::new_unchecked("http://www.w3.org/2002/07/owl#Class");
+        let mut out = FxHashMap::default();
+        for key in keys {
+            let mut props = FxHashSet::default();
+            let mut seen = FxHashSet::default();
+            let mut stack = vec![key.clone()];
+            let mut found = Vec::new();
+            while let Some(s) = stack.pop() {
+                if !seen.insert(s.clone()) {
+                    continue;
+                }
+                found.clear();
+                g.objects(&s, sh::PROPERTY, &mut found);
+                for p in &found {
+                    if let Some(Term::NamedNode(path)) = g.object(p, sh::PATH) {
+                        props.insert(path);
+                    }
+                }
+                if typed(&s, &[rdfs::CLASS, owl_class, sh::SHAPE_CLASS]) {
+                    g.objects(&s, rdfs::SUB_CLASS_OF, &mut stack);
+                    g.subjects(sh::TARGET_CLASS, &s, &mut stack);
+                }
+                if typed(&s, &[sh::NODE_SHAPE, sh::SHAPE_CLASS]) {
+                    g.objects(&s, sh::NODE, &mut stack);
+                }
+            }
+            if !props.is_empty() {
+                out.insert(key, props);
+            }
+        }
+        let out = std::sync::Arc::new(out);
+        self.by_type = Some(std::sync::Arc::clone(&out));
+        out
+    }
+
     /// Fills in what needs every shape compiled: the properties a closed shape allows, and the
     /// siblings of disjoint qualified value shapes.
     fn finish(&mut self) {
@@ -1127,7 +1412,7 @@ impl Compiler<'_> {
                 .collect();
             if s.components
                 .iter()
-                .any(|c| matches!(c, Component::Closed { .. }))
+                .any(|c| matches!(c, Component::Closed { by_types: None, .. }))
             {
                 let allowed: Vec<NamedNode> = properties
                     .iter()
@@ -1155,7 +1440,11 @@ impl Compiler<'_> {
         }
         for (i, allowed) in allowed_of {
             for c in &mut self.shapes.shapes[i].components {
-                if let Component::Closed { allowed: a } = c {
+                if let Component::Closed {
+                    allowed: a,
+                    by_types: None,
+                } = c
+                {
                     a.extend(allowed.iter().cloned());
                 }
             }
@@ -1300,4 +1589,92 @@ fn regex(pattern: &str, flags: &str) -> Result<Regex, ShaclError> {
         pattern.to_owned()
     };
     Regex::new(&format!("{prefix}{body}")).map_err(|e| bad(format!("sh:pattern {pattern:?}: {e}")))
+}
+
+/// The checks of `tts:orderedPeriod` (#313), each a SELECT on a property shape's `$PATH` and
+/// its default message. They read periods as `?x tt:hasPeriod ?p` does (#301), with the `tt:`
+/// period functions, so they find something only on the TripleTrail engine; elsewhere the
+/// functions are unknown and every row is dropped.
+///
+/// 1. An interval (the value node, or a `time:hasTime` of it) whose earliest beginning is not
+///    before its latest end, read as `tt:hasPeriod` reads them: the start of a beginning's
+///    period, and an end's own instant when it is a date-time, else the end of its day, month
+///    or year. `tt:hasPeriod` gives such an interval no period.
+/// 2. Two XSD writings of one instant (the value node, its beginning or end, or those of a
+///    `time:hasTime` of it) that have no instant in common: one result for each such pair,
+///    the first writing as `sh:value`.
+const ORDERED_PERIOD: [(&str, &str); 2] = [
+    (
+        r#"PREFIX time: <http://www.w3.org/2006/time#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+PREFIX dcat: <http://www.w3.org/ns/dcat#>
+SELECT $this ?value ?beginning ?end WHERE {
+  { SELECT $this ?value ?x (MIN(?s) AS ?beginning) WHERE {
+      $this $PATH ?value .
+      ?value (time:hasTime)? ?x .
+      { ?x time:hasBeginning ?b . ?b tt:hasPeriod ?p }
+      UNION { ?x dcat:startDate|<http://schema.org/startDate>|<https://schema.org/startDate> ?d .
+              BIND(tt:period(?d) AS ?p) }
+      BIND(tt:periodStart(?p) AS ?s)
+    } GROUP BY $this ?value ?x }
+  { SELECT $this ?value ?x (MAX(?e) AS ?end) WHERE {
+      $this $PATH ?value .
+      ?value (time:hasTime)? ?x .
+      { ?x time:hasEnd ?n . ?n tt:hasPeriod ?p }
+      UNION { ?x dcat:endDate|<http://schema.org/endDate>|<https://schema.org/endDate> ?d .
+              BIND(tt:period(?d) AS ?p) }
+      BIND(IF(tt:isInstant(?p), tt:periodStart(?p), tt:periodEnd(?p)) AS ?e)
+    } GROUP BY $this ?value ?x }
+  FILTER(?beginning >= ?end)
+}"#,
+        "The period begins at {?beginning}, not before its end, which runs until {?end}",
+    ),
+    (
+        r#"PREFIX time: <http://www.w3.org/2006/time#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT $this ?value ?first ?second WHERE {
+  $this $PATH ?entity .
+  ?entity (time:hasTime)?/(time:hasBeginning|time:hasEnd)? ?instant .
+  ?instant ?k1 ?first .
+  ?instant ?k2 ?second .
+  FILTER(?k1 IN (time:inXSDDateTimeStamp, time:inXSDDateTime, time:inXSDDate,
+                 time:inXSDgYearMonth, time:inXSDgYear))
+  FILTER(?k2 IN (time:inXSDDateTimeStamp, time:inXSDDateTime, time:inXSDDate,
+                 time:inXSDgYearMonth, time:inXSDgYear))
+  FILTER(STR(?k1) < STR(?k2) || (?k1 = ?k2 && STR(?first) < STR(?second)))
+  FILTER(!tt:periodIntersects(?first, ?second))
+  BIND(?first AS ?value)
+}"#,
+        "The writings {?first} and {?second} of one instant have no instant in common",
+    ),
+];
+
+/// The `sh:deactivated` and `sh:severity` of the reifiers of the shapes graph's triples.
+fn annotations(g: &dyn DataGraph) -> FxHashMap<(Term, NamedNode, Term), Annotation> {
+    let mut out: FxHashMap<(Term, NamedNode, Term), Annotation> = FxHashMap::default();
+    let mut pairs = Vec::new();
+    g.with_predicate(rdf::REIFIES, &mut pairs);
+    for (r, t) in pairs {
+        let Term::Triple(t) = t else { continue };
+        let mut values = Vec::new();
+        g.objects(&r, sh::DEACTIVATED, &mut values);
+        let deactivated = values
+            .iter()
+            .any(|v| matches!(v, Term::Literal(l) if l.value() == "true"));
+        values.clear();
+        g.objects(&r, sh::SEVERITY, &mut values);
+        let severity = values.into_iter().next();
+        if !deactivated && severity.is_none() {
+            continue;
+        }
+        let t = *t;
+        let a = out
+            .entry((t.subject.into(), t.predicate, t.object))
+            .or_default();
+        a.deactivated |= deactivated;
+        if severity.is_some() {
+            a.severity = severity;
+        }
+    }
+    out
 }

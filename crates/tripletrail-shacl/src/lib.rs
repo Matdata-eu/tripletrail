@@ -60,7 +60,7 @@ pub use inferred::Inferred;
 pub use path::Path;
 pub use report::{
     CELL_SAMPLES, Cell, Cells, FINDING_KEYS_HELD, FailingFocusNodes, ReportWriter, Sample,
-    ShapeCount, Summary, ValidationResult,
+    ShapeCount, Summary, ValidationResult, disallows_conformance,
 };
 pub use rules::{
     Inference, Origin, PLAN_EDGES, Plan, PlanEdge, PlanGroup, PlanRule, PlanSink, RuleRun,
@@ -117,6 +117,20 @@ pub mod vocab {
             NamedNodeRef::new_unchecked("http://w3id.org/tripletrail/shacl#validationMilliseconds");
     }
 
+    /// TripleTrail's shapes vocabulary (`tts:`): the constraint components it adds.
+    pub mod tts {
+        use oxigraph::model::NamedNodeRef;
+        pub const NS: &str = "http://w3id.org/tripletrail/shapes#";
+        /// `tts:orderedPeriod true`: the temporal entities a property shape's path leads to
+        /// begin before they end, and the writings of each of their instants agree (#313).
+        pub const ORDERED_PERIOD: NamedNodeRef<'static> =
+            NamedNodeRef::new_unchecked("http://w3id.org/tripletrail/shapes#orderedPeriod");
+        pub const ORDERED_PERIOD_CONSTRAINT_COMPONENT: NamedNodeRef<'static> =
+            NamedNodeRef::new_unchecked(
+                "http://w3id.org/tripletrail/shapes#OrderedPeriodConstraintComponent",
+            );
+    }
+
     pub mod sh {
         use oxigraph::model::NamedNodeRef;
         pub const NS: &str = "http://www.w3.org/ns/shacl#";
@@ -133,6 +147,10 @@ pub mod vocab {
             TARGET_CLASS = "targetClass",
             TARGET_SUBJECTS_OF = "targetSubjectsOf",
             TARGET_OBJECTS_OF = "targetObjectsOf",
+            TARGET_WHERE = "targetWhere",
+            SHAPE = "shape",
+            SHAPE_CLASS = "ShapeClass",
+            BY_TYPES = "ByTypes",
             PATH = "path",
             INVERSE_PATH = "inversePath",
             ALTERNATIVE_PATH = "alternativePath",
@@ -140,6 +158,8 @@ pub mod vocab {
             ONE_OR_MORE_PATH = "oneOrMorePath",
             ZERO_OR_ONE_PATH = "zeroOrOnePath",
             DEACTIVATED = "deactivated",
+            VALUES = "values",
+            DEFAULT_VALUE = "defaultValue",
             CLASS = "class",
             DATATYPE = "datatype",
             NODE_KIND = "nodeKind",
@@ -167,6 +187,8 @@ pub mod vocab {
             UNIQUE_MEMBERS = "uniqueMembers",
             ROOT_CLASS = "rootClass",
             SINGLE_LINE = "singleLine",
+            REIFIER_SHAPE = "reifierShape",
+            REIFICATION_REQUIRED = "reificationRequired",
             SOME_VALUE = "someValue",
             UNIQUE_VALUES_FOR = "uniqueValuesFor",
             EQUALS = "equals",
@@ -219,6 +241,9 @@ pub mod vocab {
             MESSAGE = "message",
             SEVERITY = "severity",
             VIOLATION = "Violation",
+            DEBUG = "Debug",
+            TRACE = "Trace",
+            CONFORMANCE_DISALLOWS = "conformanceDisallows",
             VALIDATION_REPORT = "ValidationReport",
             VALIDATION_RESULT = "ValidationResult",
             CONFORMS = "conforms",
@@ -238,6 +263,8 @@ pub mod vocab {
 
     pub mod rdf {
         use oxigraph::model::NamedNodeRef;
+        pub const REIFIES: NamedNodeRef<'static> =
+            NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies");
         pub const TYPE: NamedNodeRef<'static> =
             NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
         pub const FIRST: NamedNodeRef<'static> =
