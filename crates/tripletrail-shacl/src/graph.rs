@@ -94,7 +94,28 @@ fn id_scan(
     out: &mut Vec<TermId>,
 ) {
     if let Some(graph) = graph {
-        out.extend(ids.quads(spo.0, spo.1, spo.2, graph).map(|q| q[at]));
+        let mut seen = Distinct::new(graph);
+        out.extend(
+            ids.quads(spo.0, spo.1, spo.2, graph)
+                .filter(|q| seen.first(q))
+                .map(|q| q[at]),
+        );
+    }
+}
+
+/// Over every graph, a triple in several graphs is read once (#949): the triples seen.
+struct Distinct(Option<std::collections::HashSet<[TermId; 3]>>);
+
+impl Distinct {
+    fn new(graph: GraphSelector) -> Self {
+        Self(matches!(graph, GraphSelector::All).then(Default::default))
+    }
+
+    /// Whether this is the first quad with its triple.
+    fn first(&mut self, q: &[TermId; 4]) -> bool {
+        self.0
+            .as_mut()
+            .is_none_or(|seen| seen.insert([q[0], q[1], q[2]]))
     }
 }
 
@@ -231,7 +252,8 @@ enum Inner {
     },
     Oxigraph {
         store: oxigraph::store::Store,
-        graph: GraphName,
+        /// `None`: every graph read as one.
+        graph: Option<GraphName>,
     },
 }
 
@@ -256,14 +278,30 @@ impl StoreGraph {
             }
             Dataset::Oxigraph(store) => Inner::Oxigraph {
                 store: store.clone(),
-                graph: graph.into_owned(),
+                graph: Some(graph.into_owned()),
+            },
+        };
+        Self { inner }
+    }
+
+    /// Every graph of the store read as one: the default graph and every named graph, a
+    /// triple in several of them once (#949), as the union default graph reads them.
+    pub fn all(dataset: &Dataset) -> Self {
+        let inner = match dataset {
+            Dataset::TripleTrail(store) => Inner::TripleTrail {
+                snapshot: Box::new(store.snapshot()),
+                graph: Some(GraphSelector::All),
+            },
+            Dataset::Oxigraph(store) => Inner::Oxigraph {
+                store: store.clone(),
+                graph: None,
             },
         };
         Self { inner }
     }
 
     /// A graph of a snapshot of the tripletrail store, or with `None` every graph of it read as
-    /// one (the default graph and every named graph; a triple in two graphs is found twice).
+    /// one (the default graph and every named graph; a triple in two graphs is found once).
     /// Read it directly, not through [`StoreGraph::read`], when the caller looks terms up in
     /// the store meanwhile: each lookup then takes the dictionary's lock on its own.
     pub fn of_snapshot(snapshot: &Snapshot, graph: Option<GraphNameRef<'_>>) -> Self {
@@ -403,7 +441,11 @@ fn scan_ids(
     ) else {
         return;
     };
+    let mut seen = Distinct::new(graph);
     for q in ids.quads(s, p, o, graph) {
+        if !seen.first(&q) {
+            continue;
+        }
         let term = |i: usize| if decode[i] { ids.term(q[i]) } else { None };
         let predicate = match term(1) {
             Some(Term::NamedNode(n)) => Some(n),
@@ -449,15 +491,21 @@ impl Scan for StoreGraph {
         match &self.inner {
             Inner::TripleTrail { snapshot, graph } => scan_ids(&**snapshot, *graph, spo, decode, f),
             Inner::Oxigraph { store, graph } => {
+                let mut seen = std::collections::HashSet::new();
                 for q in store
                     .quads_for_pattern(
                         s.and_then(subject),
                         p,
                         o.map(Term::as_ref),
-                        Some(graph.as_ref()),
+                        graph.as_ref().map(GraphName::as_ref),
                     )
                     .flatten()
                 {
+                    if graph.is_none()
+                        && !seen.insert((q.subject.clone(), q.predicate.clone(), q.object.clone()))
+                    {
+                        continue;
+                    }
                     f((
                         decode[0].then(|| q.subject.into()),
                         decode[1].then_some(q.predicate),
