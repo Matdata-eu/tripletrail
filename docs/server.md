@@ -444,7 +444,7 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
   `MINUS`, `EXISTS`, `FILTER`, `GROUP BY` and the aggregates of its groups run on, for one
   query, and so do spatial joins, the passes that parse or test geometries, the geometry
-  measures and the aggregates of them (#728); the queries share it, and 1 keeps each query on
+  measures and the aggregates of them (#728), and the layers of a busy map tile (#922); the queries share it, and 1 keeps each query on
   its own thread. A query starts no threads of its own: its thread works, and the pool's
   threads help when they are free, so queries at once share the cores instead of each taking
   them all. The answers, and their order, are the same with any number. Building the
@@ -4187,6 +4187,12 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   z9 tile over Paris goes from 5,857 features in 395 KB to 4,106 in 201 KB, and nine tiles
   of every class around Paris, Frankfurt, Brussels and Zurich from zoom 8 to 12 take 30% to
   73% fewer bytes.
+- The layers of an `all` tile that are drawn from the map's index are drawn at once, on the
+  `--query-threads` pool, the largest first, when there are two or more of them with 5,000 or
+  more features near the tile in all (#922); a tile with fewer is drawn on its request's
+  thread. The bytes are the same either way, and `--query-threads 1` draws them one at a
+  time. On RINF's eight countries, with no tile cache, the p95 of the z5 tiles of every class
+  fell from 39 ms to 26 ms and of the z6 tiles from 22 ms to 17 ms (four cores).
 - A client whose `Accept-Encoding` takes gzip gets tiles gzipped (level 3; level 5 for an
   answer of a megabyte or more, such as a page of features), as it does the
   styles, facets, counts and searches under `/{ds}/tiles/` and every answer of the OGC API
