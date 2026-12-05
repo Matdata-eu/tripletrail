@@ -20,6 +20,7 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
   its custom aggregates are built once rather than per query; and `NOW()` reads the local time
   zone only when a query calls it. Server CPU for `ASK {}` over keep-alive HTTP went from
   94-104 µs to 68-74 µs, and its median latency from 0.17 to 0.14 ms (4 cores).
+
 - A query whose patterns sit in `GRAPH ?g { … }` no longer looks a triple up by the graph alone
   (#970): the planner linked every pattern through `?g`, so a long property path such as
   `?ref era:includes/rdf:rest*/rdf:first/(era:startsAt|era:endsAt)/era:hasTopoCoordinate/era:onLinearElement ?e`
