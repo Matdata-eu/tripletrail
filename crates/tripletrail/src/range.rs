@@ -544,36 +544,68 @@ fn value(space: Space, l: &Literal) -> Option<f64> {
     )
 }
 
-/// A numeric, date or date-time constant of an expression, with its space. Arithmetic on
-/// numeric constants counts as one (`?l <= 1000 + 5`, as a client builds a bound from a
-/// parameter, #965): its value is computed in `f64`, which the widened bounds cover.
-fn constant(e: &Expression) -> Option<(Space, f64)> {
-    let number = |e: &Expression| match constant(e)? {
-        (Space::Number, v) => Some(v),
-        _ => None,
-    };
-    let v = match e {
+/// A numeric, date or date-time constant of an expression: its space, its value, and how far
+/// the value may be from the exact one. Arithmetic on numeric constants counts as one
+/// (`?l <= 1000 + 5`, as a client builds a bound from a parameter, #965); it is computed in
+/// `f64`, which can lose much more than a literal's rounding (`(1e16 + 1.5) - 1e16` gives 2),
+/// so the error is carried along and the bound is moved out by it.
+fn constant(e: &Expression) -> Option<(Space, f64, f64)> {
+    if let Expression::Literal(l) = e {
+        // A literal's own rounding is covered by the widened bounds.
+        return [Space::Number, Space::Date, Space::DateTime]
+            .into_iter()
+            .find_map(|s| Some((s, value(s, l).filter(|v| !v.is_nan())?, 0.0)));
+    }
+    let (v, error) = folded(e)?;
+    (v.is_finite() && error.is_finite()).then_some((Space::Number, v, error))
+}
+
+/// The value of arithmetic on numeric literals in `f64`, with a bound on its distance from the
+/// exact value: each literal and each operation rounds by at most `f64::EPSILON` relative (twice
+/// the half unit in the last place it can be off by), and errors grow through the operations
+/// as interval arithmetic says.
+fn folded(e: &Expression) -> Option<(f64, f64)> {
+    let round = |v: f64| v.abs() * f64::EPSILON;
+    let (v, error) = match e {
         Expression::Literal(l) => {
-            return [Space::Number, Space::Date, Space::DateTime]
-                .into_iter()
-                .find_map(|s| Some((s, value(s, l).filter(|v| !v.is_nan())?)));
+            let v = value(Space::Number, l)?;
+            (v, round(v))
         }
-        Expression::Add(a, b) => number(a)? + number(b)?,
-        Expression::Subtract(a, b) => number(a)? - number(b)?,
-        Expression::Multiply(a, b) => number(a)? * number(b)?,
-        // A division by zero is an error, which no value passes: left to the FILTER.
+        Expression::Add(a, b) | Expression::Subtract(a, b) => {
+            let ((x, ex), (y, ey)) = (folded(a)?, folded(b)?);
+            let v = if matches!(e, Expression::Add(..)) {
+                x + y
+            } else {
+                x - y
+            };
+            (v, ex + ey + round(v))
+        }
+        Expression::Multiply(a, b) => {
+            let ((x, ex), (y, ey)) = (folded(a)?, folded(b)?);
+            let v = x * y;
+            (v, x.abs() * ey + y.abs() * ex + ex * ey + round(v))
+        }
         Expression::Divide(a, b) => {
-            let d = number(b)?;
-            if d == 0.0 {
+            let ((x, ex), (y, ey)) = (folded(a)?, folded(b)?);
+            // A divisor that may be zero: no bound (a division by zero, which is an error
+            // or an infinity, is left to the FILTER).
+            if y.abs() <= ey || y == 0.0 {
                 return None;
             }
-            number(a)? / d
+            let v = x / y;
+            (
+                v,
+                (x.abs() * ey + y.abs() * ex) / (y.abs() * (y.abs() - ey)) + round(v),
+            )
         }
-        Expression::UnaryPlus(a) => number(a)?,
-        Expression::UnaryMinus(a) => -number(a)?,
+        Expression::UnaryPlus(a) => folded(a)?,
+        Expression::UnaryMinus(a) => {
+            let (v, error) = folded(a)?;
+            (-v, error)
+        }
         _ => return None,
     };
-    (!v.is_nan()).then_some((Space::Number, v))
+    (!v.is_nan() && !error.is_nan()).then_some((v, error))
 }
 
 /// What the conjuncts of a FILTER bound a variable to: `(space, low, high)`, or `None` when
@@ -582,11 +614,11 @@ type Bound = Option<(Space, f64, f64)>;
 
 /// Bounds on variables from the conjuncts of a FILTER, per variable.
 fn bounds(e: &Expression, out: &mut HashMap<Variable, Bound>) {
-    let mut add = |v: &Variable, (space, c): (Space, f64), above: bool| {
+    let mut add = |v: &Variable, (space, c, error): (Space, f64, f64), above: bool| {
         let (low, high) = if above {
-            (c, f64::INFINITY)
+            (c - error, f64::INFINITY)
         } else {
-            (f64::NEG_INFINITY, c)
+            (f64::NEG_INFINITY, c + error)
         };
         let b = out
             .entry(v.clone())
