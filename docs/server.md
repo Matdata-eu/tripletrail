@@ -450,11 +450,12 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 - `--strict-crs` (`TRIPLETRAIL_STRICT_CRS`) makes a `geof:` test or distance between
   geometries in different CRSs an error, as before 0.4.0. Without it the second geometry is
   transformed into the first's CRS (#525; see [spatial.md](spatial.md)).
-- `--bd72-grid FILE` (`TRIPLETRAIL_BD72_GRID`) converts Belgian Lambert 72 (EPSG:31370)
-  through the BD72 → ETRS89 grid (EPSG:8369), good to about 1 cm, instead of the 7-parameter
-  datum shift (#527): NGI's NTv2 file `bd72lb72_etrs89lb08.gsb` or PROJ-data's
-  `be_ign_bd72lb72_etrs89lb08.tif`. The server does not start with a file that is not that
-  grid. The grid is CC-BY 4.0 and not bundled (see [spatial.md](spatial.md)).
+- `--bd72-grid FILE` (`TRIPLETRAIL_BD72_GRID`) is the BD72 → ETRS89 grid (EPSG:8369) that
+  Belgian Lambert 72 (EPSG:31370) converts through, good to about 1 cm (#527), in place of the
+  copy built in (PROJ-data's `be_ign_bd72lb72_etrs89lb08.tif`, CC BY 4.0, #1033): NGI's NTv2
+  file `bd72lb72_etrs89lb08.gsb` or that GeoTIFF. `none` uses the 7-parameter datum shift
+  instead, 10 to 30 cm off. The server does not start with a file that is not that grid (see
+  [spatial.md](spatial.md)).
 - `--threads` (4 by default) is the number of worker threads that answer requests.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
@@ -5149,7 +5150,8 @@ node already stored, give it an IRI, or load its triples in one file.
   boxes of the geometries and the saved spatial index were built with, each `current` or
   derived again at the next open (`transforms` in JSON: `build`, `geometries`, one stamp per
   geometries file, `spatialIndex`, `current`; stamps as 16 hex digits, the version in the low 32
-  bits and the BD72 grid's hash in the high ones).
+  bits and the BD72 grid's hash in the high ones, or `ffffffff` for data with no Lambert 72
+  geometry, which stays current with any grid, #1033).
 - `tripletrail convert files…` reads RDF files as a stream and writes them as N-Quads, in `--to`,
   or in the format of `--output`. `--syntax` names the input format when the extensions
   don't, and `--base` the base IRI. `--validate` only checks each file and prints its first

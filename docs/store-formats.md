@@ -155,11 +155,13 @@ The files above hold two encodings, and these are fixed with the files that hold
   vertex (or lands off the globe), or whose box is wider than 180 degrees, gets none. The
   file ends with the frame boxes after the CRS tags (their ordinals, padded, then their
   corners), and a trailer of six `u64`: count, records' length, boxes' count, highest CRS
-  tag, **transform stamp** (`tripletrail_geo::transform_stamp`: `TRANSFORM_VERSION` in the
-  low 32 bits, a hash of the BD72 grid in use, or 0, in the high ones; `tripletrail disk-usage`
-  shows it, #523) and frame boxes' count. A
-  file of another stamp is read without its frame boxes, which are computed again when asked
-  for, and written anew at the next checkpoint. No tagged release wrote `OXGSGEO4` before, so
+  tag, **transform stamp** (`tripletrail_geo::transform_stamp_for`: `TRANSFORM_VERSION` in the
+  low 32 bits, a hash of the BD72 grid in use, or 0, in the high ones, or `0xffffffff` when no
+  record with a frame box is in EPSG:31370, #1033; `tripletrail disk-usage` shows it, #523) and
+  frame boxes' count. A file whose stamp is not current (`tripletrail_geo::stamp_is_current`:
+  another `TRANSFORM_VERSION`, or another grid with a record in EPSG:31370, which the open reads
+  the frame boxes' records' CRSs for) is read without its frame boxes, which are computed again
+  when asked for, and written anew at the next checkpoint. No tagged release wrote `OXGSGEO4` before, so
   the version did not change; a file main wrote between #456 and #522 (a trailer of four
   words) does not read as format 4 and is parsed from the keys again. The stored coordinates
   and the literals' text are unchanged: a frame box only chooses candidates.

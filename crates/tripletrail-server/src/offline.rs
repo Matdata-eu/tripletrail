@@ -715,19 +715,21 @@ pub(crate) fn disk_usage(location: &Path, dataset: &str, json: bool) -> Result<(
         Some((cp, stamps)) => (stamps, tripletrail::spatial::saved_transform_stamp(&cp)),
         None => (Vec::new(), None),
     };
+    // Each stamp with whether the data saved with it is current for this build: a stamp of
+    // other transformations can be, for data with no BD72 geometry (#1033).
     let mut saved_stamps = geometry_stamps.clone();
     saved_stamps.extend(index_stamp);
     saved_stamps.sort_unstable();
     saved_stamps.dedup();
-    let stale = saved_stamps.iter().any(|&s| s != build_stamp);
+    let stale = saved_stamps.iter().any(|&(_, current)| !current);
     if json {
         let hex = |s: u64| format!("{s:016x}");
         let out = serde_json::json!({
             "dataset": dataset,
             "transforms": {
                 "build": hex(build_stamp),
-                "geometries": geometry_stamps.iter().map(|&s| hex(s)).collect::<Vec<_>>(),
-                "spatialIndex": index_stamp.map(hex),
+                "geometries": geometry_stamps.iter().map(|&(s, _)| hex(s)).collect::<Vec<_>>(),
+                "spatialIndex": index_stamp.map(|(s, _)| hex(s)),
                 "current": !stale,
             },
             "bytes": total,
@@ -802,13 +804,16 @@ pub(crate) fn disk_usage(location: &Path, dataset: &str, json: bool) -> Result<(
     if saved_stamps.is_empty() {
         println!("  no derived spatial data saved");
     }
-    for &s in &saved_stamps {
-        let what = match (geometry_stamps.contains(&s), index_stamp == Some(s)) {
+    for &(s, current) in &saved_stamps {
+        let what = match (
+            geometry_stamps.contains(&(s, current)),
+            index_stamp == Some((s, current)),
+        ) {
             (true, true) => "lon/lat boxes and spatial index",
             (true, false) => "lon/lat boxes",
             _ => "spatial index",
         };
-        let state = if s == build_stamp {
+        let state = if current {
             "current"
         } else {
             "derived again at the next open, saved at the next checkpoint"

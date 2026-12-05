@@ -1,8 +1,7 @@
 //! `serve --bd72-grid` and `TRIPLETRAIL_BD72_GRID` (#527): Belgian Lambert 72 converts through
-//! the BD72 → ETRS89 grid the user gives, and without one through the 7-parameter shift, with a
-//! warning. The real grid (CC-BY 4.0) is not in this repository; a grid of one shift stands in.
-//! A store whose derived spatial data was built with other transformations builds it again
-//! (#523).
+//! the BD72 → ETRS89 grid built in (#1033), or one the user gives (here a grid of one shift),
+//! or with `none` through the 7-parameter shift. A store whose derived spatial data was built
+//! with other transformations builds it again (#523).
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -110,27 +109,33 @@ fn lambert_72_goes_through_the_grid_given() {
     assert!((y - 50.841_956_191_275).abs() < 1e-9, "{y}");
     assert!(!String::from_utf8_lossy(&with.stderr).contains("warning"));
 
-    // Without: the 7-parameter shift (PROJ: 4.368752140904, 50.840411283108), and a warning.
-    let without = query(&dir, None);
-    let (x, y) = point(&without);
+    // Without: the grid built in (PROJ 9.4 with it: 4.368752611523, 50.840412409412).
+    let built_in = query(&dir, None);
+    let (x, y) = point(&built_in);
+    assert!((x - BUILT_IN.0).abs() < 1e-9, "{x}");
+    assert!((y - BUILT_IN.1).abs() < 1e-9, "{y}");
+    assert!(!String::from_utf8_lossy(&built_in.stderr).contains("warning"));
+
+    // `none`: the 7-parameter shift (PROJ: 4.368752140904, 50.840411283108).
+    let none = query(&dir, Some("none"));
+    let (x, y) = point(&none);
     assert!((x - 4.368_752_140_9).abs() < 1e-8, "{x}");
     assert!((y - 50.840_411_283_1).abs() < 1e-8, "{y}");
-    let stderr = String::from_utf8_lossy(&without.stderr);
-    assert!(
-        stderr
-            .contains("warning: Belgian Lambert 72 (EPSG:31370) is converted with the 7-parameter"),
-        "{stderr}"
-    );
 
-    // A file that is not the grid: the variable warns and is not used.
+    // A file that is not the grid: the variable warns, and the grid built in is used.
     let wrong = query(&dir, Some("empty.ttl"));
     let stderr = String::from_utf8_lossy(&wrong.stderr);
     assert!(
-        stderr.contains("warning: TRIPLETRAIL_BD72_GRID: empty.ttl: not an NTv2"),
+        stderr.contains(
+            "warning: TRIPLETRAIL_BD72_GRID: empty.ttl: not an NTv2 (.gsb) or GeoTIFF (.tif) grid; not used, the built-in BD72 grid is"
+        ),
         "{stderr}"
     );
-    assert!((point(&wrong).0 - 4.368_752_140_9).abs() < 1e-8);
+    assert!((point(&wrong).0 - BUILT_IN.0).abs() < 1e-9);
 }
+
+/// Lambert 72 `POINT(150000 170000)` in longitude and latitude through the BD72 grid.
+const BUILT_IN: (f64, f64) = (4.368_752_611_523, 50.840_412_409_412);
 
 #[test]
 fn serve_refuses_a_file_that_is_not_the_grid() {
@@ -150,10 +155,11 @@ fn serve_refuses_a_file_that_is_not_the_grid() {
     );
 }
 
-/// A store loaded without the grid and opened with it (#523): `disk-usage` says the lon/lat
+/// A store loaded without a grid (`none`) and opened with one (#523): `disk-usage` says the lon/lat
 /// boxes were built with other transformations, the open says it derives them again, and a
 /// spatial query answers as on a fresh load with the grid. Opened without the grid again, the
-/// spatial index saved with it is built again.
+/// spatial index saved with it is built again. A store with no Lambert 72 geometry keeps what
+/// it saved whatever the grid (#1033).
 #[test]
 fn derived_spatial_data_follows_the_transformations() {
     let dir = tripletrail_testdir::tempdir("bd72-grid-stamp");
@@ -167,14 +173,24 @@ ex:square geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/31370> POLYGON((1490
 "#,
     )
     .unwrap();
+    std::fs::write(
+        dir.join("other.ttl"),
+        r#"@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+@prefix ex: <http://example.com/> .
+ex:point geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/3812> POINT(650000 670000)"^^geo:wktLiteral .
+"#,
+    )
+    .unwrap();
     let run = |grid: bool, args: &[&str]| -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_tripletrail"));
         command
             .current_dir(&dir)
             .env_remove("TRIPLETRAIL_BD72_GRID");
-        if grid {
-            command.env("TRIPLETRAIL_BD72_GRID", "bd72.gsb");
-        }
+        // Without the stand-in grid, none at all (not the one built in).
+        command.env(
+            "TRIPLETRAIL_BD72_GRID",
+            if grid { "bd72.gsb" } else { "none" },
+        );
         let out = command.args(args).output().unwrap();
         assert!(
             out.status.success(),
@@ -234,6 +250,40 @@ ORDER BY ?f"#;
         stderr.contains("were derived with the transformations of version 1, no BD72 grid, this build has version 1, BD72 grid "),
         "{stderr}"
     );
+
+    // No Lambert 72 geometry: saved without the grid, current with it.
+    run(false, &["load", "--location", "other", "other.ttl"]);
+    let usage = text(&run(true, &["disk-usage", "--location", "other"]).stdout);
+    assert!(
+        usage.contains("lon/lat boxes built with version 1, no BD72 geometry: current"),
+        "{usage}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_slice(&run(true, &["disk-usage", "--location", "other", "--json"]).stdout)
+            .unwrap();
+    assert_eq!(json["transforms"]["current"], true, "{json}");
+    assert_eq!(json["transforms"]["geometries"][0], "ffffffff00000001");
+    let opened = run(
+        true,
+        &[
+            "query",
+            "--location",
+            "other",
+            "--format",
+            "csv",
+            "--query",
+            "PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+SELECT ?f WHERE { ?f geo:asWKT ?w
+  FILTER(geof:sfIntersects(?w, \"POLYGON((4 50, 6 50, 6 52, 4 52, 4 50))\"^^geo:wktLiteral)) }",
+        ],
+    );
+    assert_eq!(
+        text(&opened.stdout).lines().collect::<Vec<_>>(),
+        ["f", "http://example.com/point"]
+    );
+    let stderr = text(&opened.stderr);
+    assert!(!stderr.contains("transformations"), "{stderr}");
 
     // Without the grid: the point is outside the window, whatever was saved with the grid.
     let without = run(false, &on_store);

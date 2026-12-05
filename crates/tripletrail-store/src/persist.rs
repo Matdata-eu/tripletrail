@@ -1172,8 +1172,7 @@ pub(crate) fn open(
         let (dict, quads, mut pieces) = read_checkpoint(&dir, true)?;
         // A cache of parsed geometries: if missing (an older checkpoint) or unreadable, the
         // literals are parsed from their text.
-        let (geoms, linkable) = read_geometries(&dir, true);
-        note_stale_stamps(&dir);
+        let (geoms, linkable) = read_geometries(&dir, true, Some(&dict));
         for piece in &mut pieces {
             piece.geoms = linkable.get(&geoms_name(&piece.file)).copied();
         }
@@ -1223,25 +1222,31 @@ pub(crate) fn open(
 
 /// The transform stamps of the derived spatial data of the store in `dir` (#523): the
 /// directory of its current checkpoint, and the stamp each geometries file there was saved
-/// with ([`tripletrail_geo::transform_stamp`]; only files of format 4 have one). `None`
-/// without a checkpoint. Reads the files' trailers only.
-pub fn transform_stamps(dir: &Path) -> Option<(PathBuf, Vec<u64>)> {
+/// with ([`tripletrail_geo::transform_stamp_for`]; only files of format 4 have one) with
+/// whether it is current for this build ([`tripletrail_geo::stamp_is_current`]). `None`
+/// without a checkpoint. Reads the files' trailers, and the CRSs of their records with frame
+/// boxes when the stamp alone does not tell (#1033).
+pub fn transform_stamps(dir: &Path) -> Option<(PathBuf, Vec<(u64, bool)>)> {
     let cp = current_checkpoint(dir)?;
     let stamps = geometry_stamps(&cp);
     Some((cp, stamps))
 }
 
-/// The transform stamps of the geometries files of the checkpoint in `dir`, in order.
-fn geometry_stamps(dir: &Path) -> Vec<u64> {
+/// The transform stamps of the geometries files of the checkpoint in `dir`, in order, with
+/// whether each is current.
+fn geometry_stamps(dir: &Path) -> Vec<(u64, bool)> {
     use std::io::{Read as _, Seek as _, SeekFrom};
     let Ok(Some(sums)) = read_sums(dir) else {
         return Vec::new();
     };
+    // The dictionary, for the records of compact keys: read when a stamp does not tell.
+    let dict = std::cell::OnceCell::new();
     (0..)
         .map(|n| geoms_name(&dict_piece_name(n)))
         .take_while(|n| sums.contains_key(n))
         .filter_map(|name| {
-            let mut file = File::open(dir.join(name)).ok()?;
+            let path = dir.join(name);
+            let mut file = File::open(&path).ok()?;
             let mut magic = [0; 8];
             file.read_exact(&mut magic).ok()?;
             if &magic != GEO_MAGIC4 {
@@ -1251,19 +1256,29 @@ fn geometry_stamps(dir: &Path) -> Vec<u64> {
             file.seek(SeekFrom::End(-(GEO4_TRAILER as i64) + 32)).ok()?;
             let mut word = [0; 8];
             file.read_exact(&mut word).ok()?;
-            Some(u64::from_le_bytes(word))
+            let stamp = u64::from_le_bytes(word);
+            let current = tripletrail_geo::stamp_is_current(stamp, || {
+                // Whether the file holds a BD72 geometry: read as a checkpoint's open does.
+                Mapped::open(path.clone())
+                    .ok()
+                    .and_then(|m| {
+                        let dict =
+                            dict.get_or_init(|| read_checkpoint(dir, true).ok().map(|d| d.0));
+                        read_geometries_file(&m, &path, true, dict.as_ref())
+                    })
+                    .is_none_or(|(_, current, _)| !current)
+            });
+            Some((stamp, current))
         })
         .collect()
 }
 
 /// Says once, at open, that the frame boxes of the checkpoint in `dir` were derived with
-/// other transformations and are derived again (#523).
-fn note_stale_stamps(dir: &Path) {
+/// other transformations (saved with the transform stamps `stale`) and are derived again
+/// (#523).
+fn note_stale_stamps(dir: &Path, mut stale: Vec<u64>) {
     let now = tripletrail_geo::transform_stamp();
-    let mut stale: Vec<u64> = geometry_stamps(dir)
-        .into_iter()
-        .filter(|&s| s != now)
-        .collect();
+    stale.sort_unstable();
     stale.dedup();
     for s in stale {
         eprintln!(
@@ -2006,7 +2021,7 @@ pub(crate) fn read_scratch(
     scratch: &mut Scratch,
 ) -> Result<(Dictionary, QuadIndex, Option<Saved>), StoreError> {
     let (dict, quads, mut pieces) = read_checkpoint(&scratch.dir, true)?;
-    let (geoms, linkable) = read_geometries(&scratch.dir, true);
+    let (geoms, linkable) = read_geometries(&scratch.dir, true, Some(&dict));
     for piece in &mut pieces {
         piece.geoms = linkable.get(&geoms_name(&piece.file)).copied();
     }
@@ -2416,7 +2431,8 @@ pub(crate) fn open_read_only(
     } else {
         let cp = checkpoint_dir(dir, generation);
         let (dict, quads, _) = read_checkpoint(&cp, true)?;
-        (dict, quads, read_geometries(&cp, true).0)
+        let geoms = read_geometries(&cp, true, Some(&dict)).0;
+        (dict, quads, geoms)
     };
     let (log, _, _) = read_log(&wal_path(dir, generation))?;
     Ok((dict, quads, saved, log, lock))
@@ -2890,6 +2906,8 @@ struct GeomBoxes {
     /// The frame boxes (#522): ordinals and corners.
     frame_ordinals: Vec<u32>,
     frames: Vec<[u32; 4]>,
+    /// Whether a record with a frame box goes through the BD72 grid (#1033).
+    bd72: bool,
 }
 
 impl GeomBoxes {
@@ -2907,6 +2925,7 @@ impl GeomBoxes {
         if let Some(frame) = crate::geobin::frame_box(record) {
             self.frame_ordinals.push(o);
             self.frames.push(frame);
+            self.bd72 = self.bd72 || crate::geobin::uses_bd72_grid(record);
         }
     }
 }
@@ -2924,6 +2943,8 @@ struct BoxSpill {
     frames_path: PathBuf,
     frames: BufWriter<File>,
     frame_count: u64,
+    /// Whether a record with a frame box goes through the BD72 grid (see [`GeomBoxes`]).
+    bd72: bool,
 }
 
 /// The bytes of one box in a [`BoxSpill`]: ordinal, corners, tag.
@@ -2949,6 +2970,7 @@ impl BoxSpill {
             frames_path,
             frames,
             frame_count: 0,
+            bd72: false,
         })
     }
 
@@ -2969,6 +2991,7 @@ impl BoxSpill {
             }
         }
         self.frame_count += boxes.frame_ordinals.len() as u64;
+        self.bd72 |= boxes.bd72;
         Ok(())
     }
 
@@ -3019,7 +3042,7 @@ impl Drop for BoxSpill {
 
 /// Ends a geometries file of format 4 whose `len` bytes of records are written: the
 /// ordinals, the offsets, the boxes, the frame boxes (#522), the sizes, the highest CRS tag,
-/// the transform stamp and the frame boxes' count.
+/// the transform stamp ([`tripletrail_geo::transform_stamp_for`]) and the frame boxes' count.
 fn finish_geoms(
     mut w: Summing<BufWriter<File>>,
     ordinals: &[u32],
@@ -3046,7 +3069,9 @@ fn finish_geoms(
     w.write_all(&[0; 8][..pad(4 * f)])?;
     boxes.copy_frame_field(4, 16, &mut w)?;
     let tag = u64::from(boxes.crs_tag);
-    let stamp = tripletrail_geo::transform_stamp();
+    // Without a geometry the BD72 grid converts, a stamp that stays current with any grid
+    // (#1033).
+    let stamp = tripletrail_geo::transform_stamp_for(boxes.bd72);
     write_u64s(&mut w, &[ordinals.len() as u64, len, m, tag, stamp, f])?;
     finish(w)
 }
@@ -3734,7 +3759,11 @@ fn byte_len<T>(n: u64, path: &Path) -> Result<usize, StoreError> {
 /// The saved geometries of the checkpoint in `dir`, with the sums of the files of those that
 /// a next checkpoint can link. A cache: a file that is missing, damaged or does not match its
 /// checksum is left out (its literals are parsed again from their text).
-fn read_geometries(dir: &Path, keep_mapped: bool) -> (Option<Saved>, HashMap<String, Sum>) {
+fn read_geometries(
+    dir: &Path,
+    keep_mapped: bool,
+    dict: Option<&Dictionary>,
+) -> (Option<Saved>, HashMap<String, Sum>) {
     let background = keep_mapped && checks_in_background(dir);
     let Ok(Some(sums)) = read_sums(dir) else {
         return (None, HashMap::new());
@@ -3743,7 +3772,8 @@ fn read_geometries(dir: &Path, keep_mapped: bool) -> (Option<Saved>, HashMap<Str
         .map(|n| geoms_name(&dict_piece_name(n)))
         .take_while(|n| sums.contains_key(n))
         .collect();
-    let read = |name: &String| -> Option<(SavedPart, bool)> {
+    let mut stale = Vec::new();
+    let mut read = |name: &String| -> Option<(SavedPart, bool)> {
         let path = dir.join(name);
         let file = Mapped::open(path.clone()).ok()?;
         // Of a large checkpoint, only the length: the sum is checked in the background (#436).
@@ -3752,81 +3782,10 @@ fn read_geometries(dir: &Path, keep_mapped: bool) -> (Option<Saved>, HashMap<Str
         } else {
             check_sum(Some(&sums), &file).ok()?;
         }
-        if file.map.get(..8) == Some(GEO_MAGIC.as_slice()) {
-            // Before #218: one file for the whole dictionary, not linked by the next checkpoint.
-            let (_, h) = file.header(&[GEO_MAGIC], 2).ok()?;
-            let n = h[0];
-            let at = 24;
-            let ordinals: Buf<u32> = file.buf(at, n, false).ok()?;
-            let at = at + byte_len::<u32>(n, &path).ok()?;
-            let offsets: Buf<u64> = file.buf(at, n.checked_add(1)?, false).ok()?;
-            let at = at + byte_len::<u64>(n + 1, &path).ok()?;
-            let bytes: Buf<u8> = file.buf(at, h[1], keep_mapped).ok()?;
-            let part = SavedPart::new(ordinals, offsets, bytes)?.written_before_etrs89();
-            return Some((part, false));
+        let (part, current, stamp) = read_geometries_file(&file, &path, keep_mapped, dict)?;
+        if let Some(stamp) = stamp.filter(|_| !current) {
+            stale.push(stamp);
         }
-        let magic = file.map.get(..8)?;
-        let tail_len = if magic == GEO_MAGIC4.as_slice() {
-            GEO4_TRAILER
-        } else if magic == GEO_MAGIC3.as_slice() {
-            24
-        } else if magic == GEO_MAGIC2.as_slice() {
-            16
-        } else {
-            return None;
-        };
-        let tail = file.map.len().checked_sub(tail_len).filter(|&t| t >= 8)?;
-        let word = |at: usize| le64(&file.map[at..at + 8]);
-        let (n, len) = (word(tail), word(tail + 8));
-        // Records in CRSs of a longer table than this build's: parsed from their keys again.
-        if tail_len == GEO4_TRAILER && word(tail + 24) > u64::from(crate::geobin::MAX_CRS_TAG) {
-            return None;
-        }
-        let bytes: Buf<u8> = file.buf(8, len, keep_mapped).ok()?;
-        let at = (8 + bytes.len()).next_multiple_of(8);
-        let ordinals: Buf<u32> = file.buf(at, n, keep_mapped).ok()?;
-        let at = (at + byte_len::<u32>(n, &path).ok()?).next_multiple_of(8);
-        let offsets: Buf<u64> = file.buf(at, n.checked_add(1)?, keep_mapped).ok()?;
-        let mut at = at + byte_len::<u64>(n + 1, &path).ok()?;
-        let mut boxes = SavedBoxes::default();
-        if tail_len >= 24 {
-            let m = word(tail + 16);
-            let box_ordinals: Buf<u32> = file.buf(at, m, keep_mapped).ok()?;
-            at = (at + byte_len::<u32>(m, &path).ok()?).next_multiple_of(8);
-            let corners: Buf<[u64; 4]> = file.buf(at, m, keep_mapped).ok()?;
-            at += byte_len::<[u64; 4]>(m, &path).ok()?;
-            let tags: Buf<u8> = file.buf(at, m, keep_mapped).ok()?;
-            at = (at + byte_len::<u8>(m, &path).ok()?).next_multiple_of(8);
-            boxes = SavedBoxes::new(box_ordinals, corners, tags)?;
-        }
-        // The frame boxes (#522), kept when the file's transform stamp is this build's: else
-        // computed again when asked for, and the file written again at the next checkpoint.
-        let mut frames = crate::geobin::SavedFrames::default();
-        let mut current = true;
-        if tail_len == GEO4_TRAILER {
-            let f = word(tail + 40);
-            let frame_ordinals: Buf<u32> = file.buf(at, f, keep_mapped).ok()?;
-            at = (at + byte_len::<u32>(f, &path).ok()?).next_multiple_of(8);
-            let corners: Buf<[u32; 4]> = file.buf(at, f, keep_mapped).ok()?;
-            at += byte_len::<[u32; 4]>(f, &path).ok()?;
-            if word(tail + 32) == tripletrail_geo::transform_stamp() {
-                frames = crate::geobin::SavedFrames::new(frame_ordinals, corners)?;
-            } else {
-                current = false;
-            }
-        }
-        if at != tail {
-            return None;
-        }
-        let part = SavedPart::new(ordinals, offsets, bytes)?
-            .with_boxes(boxes)
-            .with_frames(frames);
-        // Before #524, EPSG:4258 records were saved as EPSG:4326 ones.
-        let part = if tail_len < GEO4_TRAILER {
-            part.written_before_etrs89()
-        } else {
-            part
-        };
         Some((part, current))
     };
     let mut parts = Vec::new();
@@ -3839,10 +3798,112 @@ fn read_geometries(dir: &Path, keep_mapped: bool) -> (Option<Saved>, HashMap<Str
             }
         }
     }
+    note_stale_stamps(dir, stale);
     match Saved::from_parts(parts) {
         Some(saved) => (Some(saved), linkable),
         None => (None, HashMap::new()),
     }
+}
+
+/// Reads the geometries file `file` (at `path`) of a checkpoint: its records, whether they are
+/// current (a file not current is written again at the next checkpoint) and, of format 4, the
+/// transform stamp it was saved with (#523). `dict`, the checkpoint's dictionary, holds the
+/// records of compact keys, whose CRSs tell whether a file saved with another BD72 grid is
+/// current (#1033); without it, such a file is not.
+fn read_geometries_file(
+    file: &Mapped,
+    path: &Path,
+    keep_mapped: bool,
+    dict: Option<&Dictionary>,
+) -> Option<(SavedPart, bool, Option<u64>)> {
+    let path = path.to_path_buf();
+    if file.map.get(..8) == Some(GEO_MAGIC.as_slice()) {
+        // Before #218: one file for the whole dictionary, not linked by the next checkpoint.
+        let (_, h) = file.header(&[GEO_MAGIC], 2).ok()?;
+        let n = h[0];
+        let at = 24;
+        let ordinals: Buf<u32> = file.buf(at, n, false).ok()?;
+        let at = at + byte_len::<u32>(n, &path).ok()?;
+        let offsets: Buf<u64> = file.buf(at, n.checked_add(1)?, false).ok()?;
+        let at = at + byte_len::<u64>(n + 1, &path).ok()?;
+        let bytes: Buf<u8> = file.buf(at, h[1], keep_mapped).ok()?;
+        let part = SavedPart::new(ordinals, offsets, bytes)?.written_before_etrs89();
+        return Some((part, false, None));
+    }
+    let magic = file.map.get(..8)?;
+    let tail_len = if magic == GEO_MAGIC4.as_slice() {
+        GEO4_TRAILER
+    } else if magic == GEO_MAGIC3.as_slice() {
+        24
+    } else if magic == GEO_MAGIC2.as_slice() {
+        16
+    } else {
+        return None;
+    };
+    let tail = file.map.len().checked_sub(tail_len).filter(|&t| t >= 8)?;
+    let word = |at: usize| le64(&file.map[at..at + 8]);
+    let (n, len) = (word(tail), word(tail + 8));
+    // Records in CRSs of a longer table than this build's: parsed from their keys again.
+    if tail_len == GEO4_TRAILER && word(tail + 24) > u64::from(crate::geobin::MAX_CRS_TAG) {
+        return None;
+    }
+    let bytes: Buf<u8> = file.buf(8, len, keep_mapped).ok()?;
+    let at = (8 + bytes.len()).next_multiple_of(8);
+    let ordinals: Buf<u32> = file.buf(at, n, keep_mapped).ok()?;
+    let at = (at + byte_len::<u32>(n, &path).ok()?).next_multiple_of(8);
+    let offsets: Buf<u64> = file.buf(at, n.checked_add(1)?, keep_mapped).ok()?;
+    let mut at = at + byte_len::<u64>(n + 1, &path).ok()?;
+    let mut boxes = SavedBoxes::default();
+    if tail_len >= 24 {
+        let m = word(tail + 16);
+        let box_ordinals: Buf<u32> = file.buf(at, m, keep_mapped).ok()?;
+        at = (at + byte_len::<u32>(m, &path).ok()?).next_multiple_of(8);
+        let corners: Buf<[u64; 4]> = file.buf(at, m, keep_mapped).ok()?;
+        at += byte_len::<[u64; 4]>(m, &path).ok()?;
+        let tags: Buf<u8> = file.buf(at, m, keep_mapped).ok()?;
+        at = (at + byte_len::<u8>(m, &path).ok()?).next_multiple_of(8);
+        boxes = SavedBoxes::new(box_ordinals, corners, tags)?;
+    }
+    // The frame boxes (#522), kept when the file's transform stamp is current for this
+    // build (#1033: this build's, or one of the same transformations whose file holds no
+    // geometry the BD72 grid converts): else computed again when asked for, and the file
+    // written again at the next checkpoint.
+    let mut saved_frames = None;
+    let mut current = true;
+    let mut saved_stamp = None;
+    if tail_len == GEO4_TRAILER {
+        let f = word(tail + 40);
+        let frame_ordinals: Buf<u32> = file.buf(at, f, keep_mapped).ok()?;
+        at = (at + byte_len::<u32>(f, &path).ok()?).next_multiple_of(8);
+        let corners: Buf<[u32; 4]> = file.buf(at, f, keep_mapped).ok()?;
+        at += byte_len::<[u32; 4]>(f, &path).ok()?;
+        saved_frames = Some((word(tail + 32), frame_ordinals, corners));
+    }
+    if at != tail {
+        return None;
+    }
+    let part = SavedPart::new(ordinals, offsets, bytes)?.with_boxes(boxes);
+    let mut frames = crate::geobin::SavedFrames::default();
+    if let Some((stamp, frame_ordinals, corners)) = saved_frames {
+        saved_stamp = Some(stamp);
+        let compact = |o: u32| {
+            let dict = dict.filter(|d| o >= 1 && o as usize <= d.len())?;
+            dict.geometry_record(o)
+        };
+        if tripletrail_geo::stamp_is_current(stamp, || part.holds_bd72(&frame_ordinals, &compact)) {
+            frames = crate::geobin::SavedFrames::new(frame_ordinals, corners)?;
+        } else {
+            current = false;
+        }
+    }
+    let part = part.with_frames(frames);
+    // Before #524, EPSG:4258 records were saved as EPSG:4326 ones.
+    let part = if tail_len < GEO4_TRAILER {
+        part.written_before_etrs89()
+    } else {
+        part
+    };
+    Some((part, current, saved_stamp))
 }
 
 /// Reads a checkpoint. With `keep_mapped`, the dictionary and segments stay views into the
@@ -4344,7 +4405,7 @@ mod tests {
             .collect();
         drop(store);
         let cp = current_checkpoint(&dir).unwrap();
-        let (saved, _) = read_geometries(&cp, false);
+        let (saved, _) = read_geometries(&cp, false, None);
         let saved = saved.unwrap();
         for (i, &o) in ordinals.iter().enumerate() {
             let from_box = saved.bbox(o);
@@ -4379,7 +4440,7 @@ mod tests {
             })
             .collect();
         fs::write(cp.join(CHECKSUMS), sums).unwrap();
-        let saved = read_geometries(&cp, false).0.unwrap();
+        let saved = read_geometries(&cp, false, None).0.unwrap();
         for (i, &o) in ordinals.iter().enumerate() {
             assert!(saved.bbox(o).is_none());
             let record = saved.record(o).and_then(crate::geobin::bbox);
@@ -4501,7 +4562,7 @@ mod tests {
         assert!(f64::from(b[3]) > 50.55 && f64::from(b[1]) < 50.48, "{b:?}");
         drop(store);
         let cp = current_checkpoint(&dir).unwrap();
-        let saved = read_geometries(&cp, false).0.unwrap();
+        let saved = read_geometries(&cp, false, None).0.unwrap();
         for (i, id) in ids.iter().enumerate() {
             let o = id.payload() as u32;
             let want = if framed[i] { expected[i] } else { None };
@@ -4536,7 +4597,7 @@ mod tests {
         old.extend_from_slice(&file[t..t + 32]);
         assert!(m > 0 && frames_at < t);
         rewrite(&old);
-        let (saved, linkable) = read_geometries(&cp, false);
+        let (saved, linkable) = read_geometries(&cp, false, None);
         assert!(saved.is_none_or(
             |s| ids.iter().all(|id| s.record(id.payload() as u32).is_none()
                 && s.frame_box(id.payload() as u32).is_none())
@@ -4552,7 +4613,7 @@ mod tests {
         let mut other = file.clone();
         other[t + 32..t + 40].copy_from_slice(&999u64.to_le_bytes());
         rewrite(&other);
-        let (saved, linkable) = read_geometries(&cp, false);
+        let (saved, linkable) = read_geometries(&cp, false, None);
         let saved = saved.unwrap();
         assert!(!linkable.contains_key("geoms.bin"));
         for (i, id) in ids.iter().enumerate() {
@@ -4567,11 +4628,119 @@ mod tests {
         store.checkpoint().unwrap();
         drop(store);
         let cp = current_checkpoint(&dir).unwrap();
-        let saved = read_geometries(&cp, false).0.unwrap();
+        let saved = read_geometries(&cp, false, None).0.unwrap();
         for (i, id) in ids.iter().enumerate() {
             let want = if framed[i] { expected[i] } else { None };
             assert_eq!(saved.frame_box(id.payload() as u32), want, "geometry {i}");
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #1033: a geometries file with no geometry in EPSG:31370 is stamped so that any BD72 grid
+    /// keeps its frame boxes, a file of an earlier build's grid is kept when none of its records
+    /// is in EPSG:31370, and one in EPSG:31370 written out in full is stamped with the grid.
+    #[test]
+    fn geometries_files_without_bd72_keep_their_frame_boxes() {
+        use oxigraph::model::{GraphNameRef, Literal, NamedNodeRef, QuadRef};
+        let epsg = "http://www.opengis.net/def/crs/EPSG/0/";
+        let stamped =
+            |name: &str, literal: &str| -> (tripletrail_testdir::TestDir, PathBuf, u64, u32) {
+                let dir = tripletrail_testdir::tempdir(name);
+                let store = crate::Store::open(&dir).unwrap();
+                let literal = Literal::new_typed_literal(
+                    literal,
+                    NamedNodeRef::new_unchecked("http://www.opengis.net/ont/geosparql#wktLiteral"),
+                );
+                store
+                    .insert(QuadRef::new(
+                        NamedNodeRef::new_unchecked("http://example.com/g"),
+                        NamedNodeRef::new_unchecked("http://www.opengis.net/ont/geosparql#asWKT"),
+                        &literal,
+                        GraphNameRef::DefaultGraph,
+                    ))
+                    .unwrap();
+                store.checkpoint().unwrap();
+                let ordinal = store.term_id(literal.as_ref().into()).unwrap().payload() as u32;
+                drop(store);
+                let cp = current_checkpoint(&dir).unwrap();
+                let file = fs::read(cp.join("geoms.bin")).unwrap();
+                let t = file.len() - GEO4_TRAILER;
+                let stamp = u64::from_le_bytes(file[t + 32..t + 40].try_into().unwrap());
+                (dir, cp, stamp, ordinal)
+            };
+        let version = u64::from(tripletrail_geo::TRANSFORM_VERSION);
+        let (dir, cp, stamp, ordinal) = stamped(
+            "geo-no-bd72",
+            &format!("<{epsg}32631> LINESTRING(200000 5600000, 800000 5600000)"),
+        );
+        assert_eq!(stamp, tripletrail_geo::transform_stamp_for(false));
+        assert_eq!(stamp >> 32, u64::from(tripletrail_geo::NO_BD72_GEOMETRY));
+        assert_eq!(geometry_stamps(&cp), [(stamp, true)]);
+        // As an earlier build without a grid saved it: kept, as with any stamp of this version.
+        let path = cp.join("geoms.bin");
+        let mut file = fs::read(&path).unwrap();
+        let t = file.len() - GEO4_TRAILER;
+        for (saved, current) in [
+            (version, true),
+            (version | 0x1234 << 32, true),
+            (999, false),
+        ] {
+            file[t + 32..t + 40].copy_from_slice(&saved.to_le_bytes());
+            fs::write(&path, &file).unwrap();
+            let sums = fs::read_to_string(cp.join(CHECKSUMS)).unwrap();
+            let sums: String = sums
+                .lines()
+                .map(|line| match line.split(' ').next() {
+                    Some("geoms.bin") => {
+                        format!("geoms.bin {} {:08x}\n", file.len(), crc32fast::hash(&file))
+                    }
+                    _ => format!("{line}\n"),
+                })
+                .collect();
+            fs::write(cp.join(CHECKSUMS), sums).unwrap();
+            let (saved_geoms, linkable) = read_geometries(&cp, false, None);
+            assert_eq!(linkable.contains_key("geoms.bin"), current, "{saved:x}");
+            let framed = saved_geoms.unwrap().frame_box(ordinal).is_some();
+            assert_eq!(framed, current, "{saved:x}");
+            assert_eq!(geometry_stamps(&cp), [(saved, current)], "{saved:x}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+        // EPSG:31370 by an IRI the table does not name: the grid counts.
+        let (dir, cp, stamp, _) = stamped(
+            "geo-bd72-iri",
+            "<http://www.opengis.net/def/crs/EPSG/0/031370> POINT(150000 170000)",
+        );
+        assert_eq!(stamp, tripletrail_geo::transform_stamp());
+        if stamp >> 32 != 0 {
+            assert_ne!(stamp, tripletrail_geo::transform_stamp_for(false));
+        }
+        assert_eq!(geometry_stamps(&cp), [(stamp, true)]);
+        fs::remove_dir_all(&dir).unwrap();
+        // EPSG:31370 by its table tag, saved with another grid: not current.
+        let (dir, cp, _, ordinal) = stamped(
+            "geo-bd72-other",
+            &format!("<{epsg}31370> POINT(150000 170000)"),
+        );
+        let path = cp.join("geoms.bin");
+        let mut file = fs::read(&path).unwrap();
+        let t = file.len() - GEO4_TRAILER;
+        file[t + 32..t + 40].copy_from_slice(&(version | 0x1234 << 32).to_le_bytes());
+        fs::write(&path, &file).unwrap();
+        let sums = fs::read_to_string(cp.join(CHECKSUMS)).unwrap();
+        let sums: String = sums
+            .lines()
+            .map(|line| match line.split(' ').next() {
+                Some("geoms.bin") => {
+                    format!("geoms.bin {} {:08x}\n", file.len(), crc32fast::hash(&file))
+                }
+                _ => format!("{line}\n"),
+            })
+            .collect();
+        fs::write(cp.join(CHECKSUMS), sums).unwrap();
+        let (saved_geoms, linkable) = read_geometries(&cp, false, None);
+        assert!(!linkable.contains_key("geoms.bin"));
+        assert_eq!(saved_geoms.unwrap().frame_box(ordinal), None);
+        assert_eq!(geometry_stamps(&cp), [(version | 0x1234 << 32, false)]);
         fs::remove_dir_all(&dir).unwrap();
     }
 
