@@ -37,6 +37,9 @@ a geometry: here Station and Section.
   "Brussel-West".
 - **Views**, when the shapes name some, show one theme at a time: see
   [Name views of the map](#name-views-of-the-map).
+- **Fresh tiles**: the browser keeps the tiles it has seen, so panning back costs no request.
+  After a write to the dataset, the page moves to the new data by itself within 30 seconds
+  (at once when you change a filter, or come back to the tab), with no reload.
 - **Layers**: the eye beside a layer shows or hides it (**Show all** and **Hide all** do every
   layer). A layer drawn only from a closer zoom is greyed out until then, with a magnifier
   that zooms in to it. The funnel opens the layer's filters and shows how many are on.
