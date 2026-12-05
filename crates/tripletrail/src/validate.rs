@@ -18,6 +18,9 @@ struct Ev<'a> {
     engine: &'a Engine,
     /// With [`InferOptions::in_store`]: how many inferred triples are in the default graph.
     in_store: Option<std::sync::Mutex<usize>>,
+    /// Built-in checks run on the store itself ([`tripletrail_shacl::Evaluator::select_check`],
+    /// #1032): the data graph is its default graph, with nothing inferred or looked up.
+    checks: bool,
 }
 
 impl<'a> Ev<'a> {
@@ -25,6 +28,7 @@ impl<'a> Ev<'a> {
         Self {
             engine,
             in_store: None,
+            checks: false,
         }
     }
 }
@@ -67,6 +71,37 @@ impl tripletrail_shacl::Evaluator for Ev<'_> {
                 _ => Err("expected a SELECT query".into()),
             }
         }))
+    }
+
+    fn select_check(
+        &self,
+        query: &spargebra::Query,
+    ) -> Option<Result<Vec<oxigraph::sparql::QuerySolution>, String>> {
+        if !self.checks {
+            return None;
+        }
+        Some(
+            self.engine
+                .query(&query.to_string())
+                .map_err(|e| e.to_string())
+                .and_then(|r| match r {
+                    oxigraph::sparql::QueryResults::Solutions(solutions) => solutions
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|e| e.to_string()),
+                    _ => Err("expected a SELECT query".into()),
+                }),
+        )
+    }
+
+    fn ordered_period(
+        &self,
+        path: &str,
+        foci: &[oxigraph::model::Term],
+    ) -> Option<Result<Vec<oxigraph::sparql::QuerySolution>, String>> {
+        if !self.checks {
+            return None;
+        }
+        Some(crate::owltime::ordered_period(self.engine, path, foci))
     }
 
     fn focus_nodes_native(
@@ -257,6 +292,7 @@ impl Engine {
         // dictionary lock is taken at each lookup rather than for the whole run: writes with
         // new terms go on meanwhile (#942), and the validation does not see them. On a large
         // production knowledge graph this costs about 5% of the run.
+        let data_name = data;
         let data = StoreGraph::new(store.store(), data);
         let lookups: Vec<StoreGraph> = lookups
             .iter()
@@ -272,7 +308,7 @@ impl Engine {
         } else {
             &with_lookups
         };
-        let ev = Ev::new(self);
+        let mut ev = Ev::new(self);
         let inferred = if compiled.has_rules() {
             Inference::new(&compiled, g)
                 .with_evaluator(&ev)
@@ -282,6 +318,9 @@ impl Engine {
         } else {
             Inferred::new()
         };
+        // The store's default graph alone: built-in checks read it through the store's
+        // query engine (#1032).
+        ev.checks = data_name.is_default_graph() && lookups.is_empty() && inferred.is_empty();
         let with_inferred = Union(vec![g, &inferred]);
         let g: &dyn DataGraph = if inferred.is_empty() {
             g
@@ -393,7 +432,7 @@ impl Engine {
         let data = StoreGraph::new(self.store(), GraphNameRef::DefaultGraph);
         let g: &dyn DataGraph = &data;
         for (i, (shapes, engine, compiled)) in sets.iter().enumerate() {
-            let ev = Ev::new(engine);
+            let mut ev = Ev::new(engine);
             let inferred = if compiled.has_rules() {
                 Inference::new(compiled, g)
                     .with_evaluator(&ev)
@@ -403,6 +442,7 @@ impl Engine {
             } else {
                 Inferred::new()
             };
+            ev.checks = inferred.is_empty();
             let with_inferred = Union(vec![g, &inferred]);
             let g: &dyn DataGraph = if inferred.is_empty() {
                 g

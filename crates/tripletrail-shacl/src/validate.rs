@@ -425,7 +425,30 @@ impl<'a> Validator<'a> {
                 } else {
                     FxHashSet::default()
                 };
-                match runner.select(&check.query, b) {
+                // The interval check of `tts:orderedPeriod` from the evaluator itself, when
+                // it can (#1032): blank focus nodes can't be named to it.
+                // Its focus nodes are looked up a batch at a time even for a whole check: the
+                // evaluator reads only their periods.
+                let native = check.ordered_period.as_ref().and_then(|path| {
+                    if chunk.iter().any(|f| matches!(f, Term::BlankNode(_))) {
+                        return None;
+                    }
+                    let mut all = Vec::new();
+                    for part in chunk.chunks(SPARQL_BATCH) {
+                        let foci: Vec<Term> = part.iter().map(|f| (*f).clone()).collect();
+                        match runner.evaluator.ordered_period(path, &foci)? {
+                            Ok(solutions) => all.extend(solutions),
+                            Err(e) => return Some(Err(e)),
+                        }
+                    }
+                    Some(Ok(all))
+                });
+                let solutions = match native {
+                    Some(solutions) => solutions.map_err(ShaclError::Query),
+                    None if check.on_store => runner.select_on_store(&check.query, b),
+                    None => runner.select(&check.query, b),
+                };
+                match solutions {
                     Ok(solutions) => {
                         // Each solution is a result of the focus node it binds `$this` to
                         // (the only one, unbatched), kept for the report.

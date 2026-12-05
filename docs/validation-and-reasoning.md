@@ -124,14 +124,17 @@ of "valid at" queries unnoticed. The results' `sh:sourceConstraintComponent` is
 `tts:OrderedPeriodConstraintComponent`; a `sh:message` on the shape replaces the default
 messages. The checks are queries that use the `tt:` period functions, so they need the
 TripleTrail engine, as every validation through the CLI, server and Python does; a node shape
-ignores the parameter. With more focus nodes than one batch (4,096), each check runs once over
-the whole data graph rather than once per batch, as `tt:hasPeriod` reads the periods of all
-entities at once either way. On 1.5 million generated validity intervals (7.2 million
-triples: dates on both sides, a tenth open-ended), `tripletrail validate` with this one shape
-takes 4 min 50 s on 4 cores: the interval check reads the periods of both sides, and SHACL
-checks run on the validator's own SPARQL evaluator, which reads periods about five times more
-slowly than the query engine's id executor (11.2 s for `?x ex:validity/tt:hasPeriod ?p` on the
-same data, #1029; #1032 is to run these checks on it too).
+ignores the parameter. When the data graph is the store's default graph and no rules infer
+triples (#1032), the interval check reads the periods of its focus nodes through the query
+engine, a batch of 4,096 at a time, so a few focus nodes read only their own periods: one
+focus node of a 200,000-interval store takes about 40 ms with the command's start (it took
+about 22 s before). On a named data graph, or with lookup graphs or rules, the checks run on
+the validator's own SPARQL evaluator, and with more focus nodes than one batch each runs once
+over the whole data graph, as `tt:hasPeriod` there reads the periods of all entities at once
+either way. On 1.5 million generated validity intervals (7.2 million triples: dates on both
+sides, a tenth open-ended), `tripletrail validate --data … --shapes …` with this one shape
+takes 30 s on 4 cores, 25 s of it validating (4 min 50 s on the validator's own evaluator);
+200,000 take 4.3 s (31 s).
 
 For RDF 1.2 data (#855), `sh:reifierShape` on a property shape whose path is a property (or
 the inverse of one) checks the reifiers of each statement it reads: every `?r` with

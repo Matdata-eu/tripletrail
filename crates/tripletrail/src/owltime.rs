@@ -660,13 +660,48 @@ pub(crate) fn group_on_ids(
     keys: &[Variable],
     aggregates: &[(Variable, AggregateExpression)],
 ) -> Option<crate::idtree::Table> {
-    use std::collections::HashMap as FxHashMap;
-    use tripletrail_store::TermId;
-    let (out, args) = parts_of(aggregates)?;
+    parts_of(aggregates)?;
     if keys.is_empty() {
         return None;
     }
-    let t = eval.eval(inner)?;
+    group_table(eval, eval.eval(inner)?, keys, aggregates)
+}
+
+/// [`group_on_ids`] for the entities that `seed`'s rows bind (#1032): the writings of those
+/// entities only, looked up from their ids, so a few focus nodes or `VALUES` read a few
+/// entities rather than all of them. A group's rows are those with its keys, so the groups of
+/// the seed's keys are those of all the rows.
+pub(crate) fn seeded_group(
+    eval: &crate::idtree::Eval<'_>,
+    seed: &crate::idtree::Table,
+    inner: &GraphPattern,
+    keys: &[Variable],
+    aggregates: &[(Variable, AggregateExpression)],
+) -> Option<crate::idtree::Table> {
+    parts_of(aggregates)?;
+    let shared: Vec<Variable> = keys
+        .iter()
+        .filter(|k| seed.col(k).is_some())
+        .cloned()
+        .collect();
+    if keys.is_empty() || shared.is_empty() {
+        return None;
+    }
+    let seed = crate::idtree::project_table(seed, &shared);
+    let t = eval.right_of(&seed, inner)?;
+    group_table(eval, t, keys, aggregates)
+}
+
+/// The groups of `t`, the rows of the writings, by `keys`, each with its period.
+fn group_table(
+    eval: &crate::idtree::Eval<'_>,
+    t: crate::idtree::Table,
+    keys: &[Variable],
+    aggregates: &[(Variable, AggregateExpression)],
+) -> Option<crate::idtree::Table> {
+    use std::collections::HashMap as FxHashMap;
+    use tripletrail_store::TermId;
+    let (out, args) = parts_of(aggregates)?;
     let arg_cols: Vec<usize> = args.iter().map(|v| t.col(v)).collect::<Option<_>>()?;
     // No `MAX_GROUPS` bound: there is one group per entity, and every entity's period is wanted.
     let groups = crate::idtree::group_rows(&t, keys, usize::MAX)?;
@@ -808,6 +843,105 @@ fn date_of_id(id: tripletrail_store::TermId, offset: i64) -> Option<Period> {
         instant - offset * 60_000
     };
     Period::new(Some(start), Some(start + 86_400_000))
+}
+
+/// The interval check of `tts:orderedPeriod` (the first query of `ORDERED_PERIOD` in the
+/// shapes crate) on the engine's default graph (#1032): the periods of the beginnings and ends
+/// of each interval reached by `path` (SPARQL) from the focus nodes `foci`, read by one query
+/// the id executor answers, the focus nodes' periods only; then,
+/// for each interval, its earliest beginning and latest end compared here. The solutions are
+/// the query's: `?this`, `?value`, `?beginning` and `?end` (`xsd:dateTimeStamp`s).
+pub(crate) fn ordered_period(
+    engine: &crate::Engine,
+    path: &str,
+    foci: &[Term],
+) -> Result<Vec<spareval::QuerySolution>, String> {
+    let mut values = String::from("VALUES ?this {");
+    for f in foci {
+        values.push(' ');
+        values.push_str(&f.to_string());
+    }
+    values.push_str(" }");
+    let text = format!(
+        r#"PREFIX time: <http://www.w3.org/2006/time#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+PREFIX dcat: <http://www.w3.org/ns/dcat#>
+SELECT ?this ?value ?x ?side ?p WHERE {{
+  {values}
+  ?this {path} ?value .
+  ?value (time:hasTime)? ?x .
+  {{ BIND("b" AS ?side) ?x time:hasBeginning ?n . ?n tt:hasPeriod ?p }}
+  UNION {{ BIND("e" AS ?side) ?x time:hasEnd ?n . ?n tt:hasPeriod ?p }}
+  UNION {{ ?x dcat:startDate|<http://schema.org/startDate>|<https://schema.org/startDate> ?p
+           BIND("b" AS ?side) }}
+  UNION {{ ?x dcat:endDate|<http://schema.org/endDate>|<https://schema.org/endDate> ?p
+           BIND("e" AS ?side) }}
+}}"#
+    );
+    let spareval::QueryResults::Solutions(rows) = engine.query(&text).map_err(|e| e.to_string())?
+    else {
+        return Err("expected solutions".into());
+    };
+    let offset = engine.time_offset();
+    // Each interval's earliest beginning and latest end, as the check's MIN and MAX: the
+    // start of a beginning's period; an end's own instant, else the end of its span.
+    // (focus node, value, interval) to (earliest beginning, latest end).
+    type Interval = (Term, Term, Term);
+    let mut sides: std::collections::HashMap<Interval, (Option<i64>, Option<i64>)> =
+        std::collections::HashMap::new();
+    for row in rows {
+        let row = row.map_err(|e| e.to_string())?;
+        let (Some(this), Some(value), Some(x), Some(Term::Literal(side)), Some(p)) = (
+            row.get("this"),
+            row.get("value"),
+            row.get("x"),
+            row.get("side"),
+            row.get("p"),
+        ) else {
+            continue;
+        };
+        let Some(period) = crate::temporal::period_of(p, offset) else {
+            continue;
+        };
+        let entry = sides
+            .entry((this.clone(), value.clone(), x.clone()))
+            .or_default();
+        if side.value() == "b" {
+            if let Some(s) = period.start {
+                entry.0 = Some(entry.0.map_or(s, |b| b.min(s)));
+            }
+        } else {
+            let e = if period.is_instant() {
+                period.start
+            } else {
+                period.end
+            };
+            if let Some(e) = e {
+                entry.1 = Some(entry.1.map_or(e, |m| m.max(e)));
+            }
+        }
+    }
+    let variables: std::sync::Arc<[Variable]> = ["this", "value", "beginning", "end"]
+        .into_iter()
+        .map(Variable::new_unchecked)
+        .collect();
+    Ok(sides
+        .into_iter()
+        .filter_map(|((this, value, _), (b, e))| {
+            let (b, e) = (b?, e?);
+            (b >= e).then(|| {
+                spareval::QuerySolution::from((
+                    std::sync::Arc::clone(&variables),
+                    vec![
+                        Some(this),
+                        Some(value),
+                        Some(crate::temporal::stamp_term(b)),
+                        Some(crate::temporal::stamp_term(e)),
+                    ],
+                ))
+            })
+        })
+        .collect())
 }
 
 #[cfg(test)]

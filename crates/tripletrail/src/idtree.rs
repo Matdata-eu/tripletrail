@@ -472,7 +472,7 @@ impl Eval<'_> {
             }
             GraphPattern::Project { inner, variables } if crate::executor_ids() => {
                 let t = self.eval(inner)?;
-                project(t, variables)
+                project(&t, variables)
             }
             // `GRAPH`, while the id executor answers whole queries (#11): the pattern in that
             // graph, or in each graph with its name in the variable. Over a default graph that
@@ -1754,9 +1754,55 @@ impl Eval<'_> {
         Some(t)
     }
 
+    /// [`Self::right`], for the patterns of other modules (#1032).
+    pub(crate) fn right_of(&self, t: &Table, p: &GraphPattern) -> Option<Table> {
+        self.right(t, p)
+    }
+
     fn right(&self, t: &Table, p: &GraphPattern) -> Option<Table> {
         match p {
             GraphPattern::Bgp { patterns } => self.bgp_from(patterns, Some(t)),
+            // The pattern `tt:hasPeriod` is rewritten to, from `t`'s rows too: the periods of
+            // the subjects they bind, not of every subject (#1032). A projection keeps the
+            // variables it shows only, so only those are looked up from `t`; a `BIND` (here
+            // and in the branches of the writings) and a `FILTER` work row by row, on the rows
+            // looked up.
+            GraphPattern::Project { inner, variables }
+                if crate::executor_ids() && has_period_group(inner) =>
+            {
+                let shown: Vec<Variable> = variables
+                    .iter()
+                    .filter(|v| t.col(v).is_some())
+                    .cloned()
+                    .collect();
+                if shown.is_empty() {
+                    return self.eval(p);
+                }
+                let r = self.right(&project(t, &shown), inner)?;
+                Some(project(&r, variables))
+            }
+            GraphPattern::Extend {
+                inner,
+                variable,
+                expression,
+            } if crate::executor_ids() && t.col(variable).is_none() => {
+                let r = self.right(t, inner)?;
+                self.extend(r, variable, expression)
+            }
+            GraphPattern::Filter { expr, inner }
+                if crate::executor_ids() && has_period_group(inner) =>
+            {
+                let r = self.right(t, inner)?;
+                self.filter(expr, r)
+            }
+            GraphPattern::Group {
+                inner,
+                variables,
+                aggregates,
+            } if crate::executor_ids() => {
+                crate::owltime::seeded_group(self, t, inner, variables, aggregates)
+                    .or_else(|| self.eval(p))
+            }
             // The parts of a join from `t`'s rows too: a branch of a `UNION` that `VALUES`
             // binds (`VALUES ?f { … } { ?a :p ?f . ?a :q* ?x } UNION { … }`) looks its parts
             // up from those values, not every `?a` with all its paths (#987).
@@ -5321,7 +5367,24 @@ impl<'a> Pick<'a> {
 /// A key that tells computed values apart exactly (the type and the value), for the ids of
 /// `BIND`'s values; `None` for dates.
 /// The columns `variables` of `t`, in that order; one `t` doesn't have is unbound.
-fn project(t: Table, variables: &[Variable]) -> Table {
+/// Whether `p` is, under `BIND`s, `FILTER`s and projections, the `GROUP` of `tt:hasPeriod`
+/// (#1029).
+fn has_period_group(p: &GraphPattern) -> bool {
+    match p {
+        GraphPattern::Group { aggregates, .. } => crate::owltime::parts_of(aggregates).is_some(),
+        GraphPattern::Extend { inner, .. }
+        | GraphPattern::Filter { inner, .. }
+        | GraphPattern::Project { inner, .. } => has_period_group(inner),
+        _ => false,
+    }
+}
+
+/// [`project`], for other modules.
+pub(crate) fn project_table(t: &Table, variables: &[Variable]) -> Table {
+    project(t, variables)
+}
+
+fn project(t: &Table, variables: &[Variable]) -> Table {
     let cols: Vec<Option<usize>> = variables.iter().map(|v| t.col(v)).collect();
     let width = t.width();
     let rows = t.len();

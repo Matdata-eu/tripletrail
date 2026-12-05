@@ -57,6 +57,26 @@ pub trait Evaluator: Sync {
         None
     }
 
+    /// The solutions of a built-in check's `SELECT` (its focus nodes injected) on the
+    /// evaluator's own store, when the data graph is that store's and nothing is inferred
+    /// (#1032). `None` otherwise: the query then runs on the data graph with
+    /// [`Evaluator::evaluator`].
+    fn select_check(&self, _query: &Query) -> Option<Result<Vec<QuerySolution>, String>> {
+        None
+    }
+
+    /// The solutions (`$this`, `?value`, `?beginning`, `?end`) of the interval check of
+    /// `tts:orderedPeriod` on `path` (SPARQL), for the focus nodes `foci` (IRIs or literals),
+    /// computed by the evaluator on its own store when the data graph is that store's
+    /// (#1032). `None` otherwise: the check's query runs instead.
+    fn ordered_period(
+        &self,
+        _path: &str,
+        _foci: &[Term],
+    ) -> Option<Result<Vec<QuerySolution>, String>> {
+        None
+    }
+
     /// The `$this` values of a SPARQL target's `SELECT` on the evaluator's own store, after
     /// adding `inferred` there, as for [`Evaluator::construct_native`]. `None` when the
     /// evaluator has no such store.
@@ -902,6 +922,43 @@ impl Runner<'_> {
             }
         };
         Ok(query)
+    }
+
+    /// The solutions of a built-in check's SELECT query on the evaluator's own store (see
+    /// [`Evaluator::select_check`]), else as [`Runner::select`]: also when a focus node or
+    /// constant is a blank node, which a query cannot name.
+    pub fn select_on_store(
+        &self,
+        q: &ShapeQuery,
+        bindings: Bindings,
+    ) -> Result<Vec<QuerySolution>, ShaclError> {
+        let bindings = self.bind(q, bindings);
+        // Constants the query does not use (`$currentShape`, often a blank node) are left out.
+        let text = q.query.to_string();
+        let used: Vec<usize> = (0..bindings.variables.len())
+            .filter(|&i| mentions(&text, bindings.variables[i].as_str()))
+            .collect();
+        let only_used = Bindings {
+            variables: used
+                .iter()
+                .map(|&i| bindings.variables[i].clone())
+                .collect(),
+            rows: bindings
+                .rows
+                .iter()
+                .map(|r| used.iter().map(|&i| r[i].clone()).collect())
+                .collect(),
+        };
+        let blank = only_used
+            .rows
+            .iter()
+            .flatten()
+            .any(|t| matches!(t, Some(Term::BlankNode(_))));
+        if !blank && let Some(solutions) = self.evaluator.select_check(&self.query(q, &only_used)?)
+        {
+            return solutions.map_err(ShaclError::Query);
+        }
+        self.select(q, bindings)
     }
 
     /// The solutions of a SELECT query.
