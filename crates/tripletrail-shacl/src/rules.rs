@@ -1765,8 +1765,13 @@ impl<'a> Reads<'a> {
                 | Component::LessThanOrEquals(p)
                 | Component::SubsetOf(p) => self.add_path(p),
                 Component::Closed { .. } => return None,
-                Component::Not(x) | Component::Node(x) | Component::Property(x) => {
-                    self.shape(*x)?
+                Component::Not(x)
+                | Component::Node(x)
+                | Component::Property(x)
+                | Component::SomeValue(x) => self.shape(*x)?,
+                Component::RootClass(_) => self.add(rdfs::SUB_CLASS_OF.as_str()),
+                Component::UniqueValuesFor { properties, .. } => {
+                    properties.iter().for_each(|p| self.add(p.as_str()))
                 }
                 Component::And(xs) | Component::Or(xs) | Component::Xone(xs) => {
                     for x in xs {

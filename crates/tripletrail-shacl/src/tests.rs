@@ -204,6 +204,45 @@ fn property_pairs_with_a_path_and_subset_of() {
 }
 
 #[test]
+fn shacl_1_2_core_constraints() {
+    // #854. sh:rootClass: the class itself or a SHACL subclass, and an IRI.
+    let s = "sh:rootClass ex:Vehicle";
+    assert_eq!(
+        conforms(s, DATA, &["Vehicle", "Truck", "Car", "a"]),
+        [true, true, true, false]
+    );
+    let s = "sh:path ex:next ; sh:rootClass ( ex:Truck ex:Car )";
+    assert_eq!(conforms(s, DATA, &["a"]), [false]);
+    // sh:singleLine: literals without a line break; other values pass.
+    let lines = r#"ex:a ex:label "one line", ex:b . ex:b ex:label "two\nlines" .
+        ex:c ex:label "tab\tis fine" . ex:d ex:label "form\ffeed" ."#;
+    let s = "sh:path ex:label ; sh:singleLine true";
+    assert_eq!(
+        conforms(s, lines, &["a", "b", "c", "d"]),
+        [true, false, true, false]
+    );
+    let s = "sh:path ex:label ; sh:singleLine false";
+    assert_eq!(conforms(s, lines, &["b"]), [true]);
+    // sh:someValue: at least one value conforms, so none when there is no value.
+    let s = "sh:path ex:next ; sh:someValue [ sh:class ex:Car ]";
+    assert_eq!(conforms(s, DATA, &["a", "c", "d"]), [false, true, false]);
+    // sh:uniqueValuesFor: compared among the shape's own targets, whatever the focus node.
+    let ids = r#"ex:r1 a ex:Record ; ex:id "1" . ex:r2 a ex:Record ; ex:id "2" ; ex:v 1 .
+        ex:r3 a ex:Record ; ex:id "2" ; ex:v 2 . ex:r4 a ex:Record . ex:r5 a ex:Record .
+        ex:other ex:id "1" ."#;
+    let s = "sh:targetClass ex:Record ; sh:uniqueValuesFor ex:id";
+    assert_eq!(
+        conforms(s, ids, &["r1", "r2", "r3", "r4", "other"]),
+        [true, false, false, true, false]
+    );
+    let s = "sh:targetClass ex:Record ; sh:uniqueValuesFor ( ex:id ex:v )";
+    assert_eq!(
+        conforms(s, ids, &["r2", "r3", "r4", "r5"]),
+        [true, true, true, true]
+    );
+}
+
+#[test]
 fn logic() {
     let s = "sh:not [ sh:path ex:p ; sh:minCount 2 ]";
     assert_eq!(conforms(s, DATA, &["a", "b"]), [false, true]);

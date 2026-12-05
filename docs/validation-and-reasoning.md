@@ -66,6 +66,15 @@ property path as the other side, not only a property, and `sh:subsetOf` (#853), 
 property shapes, requires each value node to be a value of its path from the focus node too
 (one result per value node that is not).
 
+The other SHACL 1.2 Core constraints are supported too (#854): `sh:rootClass` (each value is
+an IRI that is one of the given classes or a SHACL subclass of one; one class or a list),
+`sh:singleLine true` (no value is a literal with a line feed, vertical tab, form feed or
+carriage return), `sh:someValue` (at least one value node conforms to the shape; one result
+without `sh:value` otherwise) and `sh:uniqueValuesFor` (one property or a list: no other
+target node of the shape has exactly the same values of them; the target nodes come from the
+shape's own targets in the whole data graph, also when the shape is reached through `sh:node`
+or only part of the data is validated, and a node without any of the values is unique).
+
 On the tripletrail store, validation reads the data by term ids (#711): focus nodes, paths,
 `sh:class` (with its subclasses), `sh:hasValue`, `sh:in`, `sh:nodeKind`, `sh:minCount` and
 `sh:maxCount`, `sh:equals`, `sh:disjoint`, `sh:subsetOf`, `sh:closed`, `sh:node`,

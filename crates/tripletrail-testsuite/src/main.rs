@@ -634,7 +634,7 @@ fn markdown(
          suite asks; a test that expects `sht:Failure` passes when validation fails. Test IRIs \
          are those of the W3C SHACL implementation report (`urn:x-shacl-test:/…`).\n\n\
          SHACL 1.2 Core (#734) measures how far the validator is from SHACL 1.2: its failures \
-         are known failures, each group with an issue (#725 and #854 to #859), and the 11 \
+         are known failures, each group with an issue (#725 and #855 to #859), and the 11 \
          `sht:proposed` tests of `sh:condition` run too. The W3C names its tests like the \
          SHACL 1.0 tests of the same name (`urn:x-shacl-test:/core/node/datatype-001`), so they \
          are `urn:x-shacl12-test:/…` here. It is left out of the **All** row.\n"

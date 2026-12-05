@@ -48,6 +48,10 @@ pub(crate) const SPARQL_BATCH: usize = 4096;
 /// bindings its messages are filled in from.
 type SparqlResults = RefCell<FxHashMap<(u32, Term), Vec<SparqlRow>>>;
 type SparqlRow = (Option<Term>, Option<Path>, Vec<(String, Term)>);
+/// The values of a node for each property of `sh:uniqueValuesFor`, sorted.
+type UniqueKey = Vec<Vec<Term>>;
+/// How many target nodes have each [`UniqueKey`], per shape and `sh:uniqueValuesFor` properties.
+type UniqueCounts = FxHashMap<(u32, Vec<NamedNode>), Rc<FxHashMap<UniqueKey, usize>>>;
 
 pub struct Validator<'a> {
     shapes: &'a Shapes,
@@ -69,6 +73,11 @@ pub struct Validator<'a> {
     sparql_results: SparqlResults,
     /// The focus nodes of SPARQL-based targets.
     targets: RefCell<FxHashMap<u32, Rc<FxHashSet<Term>>>>,
+    /// For `sh:uniqueValuesFor`: per shape and properties, how many of the shape's target
+    /// nodes have each combination of values.
+    unique_keys: RefCell<UniqueCounts>,
+    /// For `sh:uniqueValuesFor`: the target nodes of a shape in the whole data graph.
+    all_targets: RefCell<FxHashMap<u32, Rc<FxHashSet<Term>>>>,
     error: RefCell<Option<ShaclError>>,
     /// Per shape, its path and constants as ids, when the data graph is read by ids (#711).
     id_plans: RefCell<Vec<Option<Rc<ids::IdPlan>>>>,
@@ -92,6 +101,8 @@ impl<'a> Validator<'a> {
             sparql: RefCell::default(),
             sparql_results: RefCell::default(),
             targets: RefCell::default(),
+            unique_keys: RefCell::default(),
+            all_targets: RefCell::default(),
             error: RefCell::default(),
             id_plans: RefCell::default(),
             id_subclass: RefCell::default(),
@@ -446,8 +457,13 @@ impl<'a> Validator<'a> {
 
     /// The focus nodes of a shape's targets in the data graph.
     pub fn focus_nodes(&self, shape: ShapeId) -> Vec<Term> {
+        self.nodes_of_targets(shape, self.focus_graph)
+    }
+
+    /// The nodes of a shape's targets in `focus_graph`, or in the data graph when `None`.
+    fn nodes_of_targets(&self, shape: ShapeId, focus_graph: Option<&dyn DataGraph>) -> Vec<Term> {
         let mut out = Vec::new();
-        let g = self.focus_graph.unwrap_or(self.data);
+        let g = focus_graph.unwrap_or(self.data);
         for t in &self.shapes.get(shape).targets {
             match t {
                 Target::Node(n) => out.push(n.clone()),
@@ -468,7 +484,7 @@ impl<'a> Validator<'a> {
                 }
                 Target::Sparql(i) => {
                     let found = self.sparql_targets(*i);
-                    match self.focus_graph {
+                    match focus_graph {
                         None => out.extend(found.iter().cloned()),
                         Some(g) => {
                             let mut about = Vec::new();
@@ -641,9 +657,10 @@ impl<'a> Validator<'a> {
         distinct[shape.0 as usize].insert(term_hash(focus));
         for c in &s.components {
             let nested: &[ShapeId] = match c {
-                Component::Property(p) | Component::Node(p) | Component::Not(p) => {
-                    std::slice::from_ref(p)
-                }
+                Component::Property(p)
+                | Component::Node(p)
+                | Component::Not(p)
+                | Component::SomeValue(p) => std::slice::from_ref(p),
                 Component::Qualified { shape, .. } => std::slice::from_ref(shape),
                 Component::And(list) | Component::Or(list) | Component::Xone(list) => list,
                 _ => continue,
@@ -841,6 +858,21 @@ impl<'a> Validator<'a> {
                 Component::MinListLength(_) => ("MinListLength", true),
                 Component::MaxListLength(_) => ("MaxListLength", true),
                 Component::UniqueMembers => ("UniqueMembers", true),
+                Component::RootClass(_) => ("RootClass", true),
+                Component::SingleLine => ("SingleLine", true),
+                Component::SomeValue(_) => ("SomeValue", false),
+                Component::UniqueValuesFor { .. } => {
+                    // One result per value node; on a node shape it is the focus node itself,
+                    // and the result has no `sh:value`.
+                    let component = core_component("UniqueValuesFor");
+                    for v in &values {
+                        if !self.component(c, focus, std::slice::from_ref(v), depth) {
+                            let value = s.path.is_some().then(|| v.clone());
+                            emit(result(value, component.clone(), &[]));
+                        }
+                    }
+                    continue;
+                }
                 Component::Property(_) => unreachable!("handled above"),
                 Component::Sparql(k) => {
                     let check = &shapes.checks[*k as usize];
@@ -902,6 +934,66 @@ impl<'a> Validator<'a> {
             budget.set(budget.get().saturating_sub(1));
             out.push(r);
         });
+    }
+
+    /// Whether no other target node of `shape` than `v` has exactly the values of `v` for
+    /// `properties` (`sh:uniqueValuesFor`). A node without any of the values is unique.
+    fn unique_values(&self, shape: ShapeId, properties: &[NamedNode], v: &Term) -> bool {
+        let Some(key) = self.unique_key(properties, v) else {
+            return true;
+        };
+        let counts = self.unique_counts(shape, properties);
+        let mine = usize::from(self.target_nodes(shape).contains(v));
+        counts.get(&key).copied().unwrap_or(0) <= mine
+    }
+
+    /// The sorted values of each of `properties` of `node`; `None` when it has none at all.
+    fn unique_key(&self, properties: &[NamedNode], node: &Term) -> Option<UniqueKey> {
+        let mut any = false;
+        let key = properties
+            .iter()
+            .map(|p| {
+                let mut out = Vec::new();
+                self.data.objects(node, p.as_ref(), &mut out);
+                dedup(&mut out);
+                out.sort_by_cached_key(Term::to_string);
+                any |= !out.is_empty();
+                out
+            })
+            .collect();
+        any.then_some(key)
+    }
+
+    fn unique_counts(
+        &self,
+        shape: ShapeId,
+        properties: &[NamedNode],
+    ) -> Rc<FxHashMap<UniqueKey, usize>> {
+        let k = (shape.0, properties.to_vec());
+        if let Some(counts) = self.unique_keys.borrow().get(&k) {
+            return Rc::clone(counts);
+        }
+        let mut counts = FxHashMap::default();
+        for node in self.target_nodes(shape).iter() {
+            if let Some(key) = self.unique_key(properties, node) {
+                *counts.entry(key).or_insert(0) += 1;
+            }
+        }
+        let counts = Rc::new(counts);
+        self.unique_keys.borrow_mut().insert(k, Rc::clone(&counts));
+        counts
+    }
+
+    /// The target nodes of `shape` in the whole data graph, also when validating the focus
+    /// nodes of a part of it.
+    fn target_nodes(&self, shape: ShapeId) -> Rc<FxHashSet<Term>> {
+        if let Some(t) = self.all_targets.borrow().get(&shape.0) {
+            return Rc::clone(t);
+        }
+        let t: Rc<FxHashSet<Term>> =
+            Rc::new(self.nodes_of_targets(shape, None).into_iter().collect());
+        self.all_targets.borrow_mut().insert(shape.0, Rc::clone(&t));
+        t
     }
 
     /// `c` and its subclasses, transitively.
@@ -1062,6 +1154,18 @@ impl<'a> Validator<'a> {
             Component::Disjoint(p) => {
                 let others = self.objects(focus, p);
                 values.iter().all(|v| !others.contains(v))
+            }
+            Component::RootClass(classes) => values.iter().all(|v| {
+                matches!(v, Term::NamedNode(_))
+                    && classes.iter().any(|c| v == c || self.is_subclass(v, c))
+            }),
+            Component::SingleLine => values.iter().all(|v| match v {
+                Term::Literal(l) => !l.value().contains(['\n', '\u{B}', '\u{C}', '\r']),
+                _ => true,
+            }),
+            Component::SomeValue(s) => values.iter().any(|v| conforms(v, *s)),
+            Component::UniqueValuesFor { shape, properties } => {
+                values.iter().all(|v| self.unique_values(*shape, properties, v))
             }
             Component::SubsetOf(p) => {
                 let others = self.objects(focus, p);

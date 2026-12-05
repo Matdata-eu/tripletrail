@@ -20,7 +20,8 @@
 //! `sh:closed` (with `sh:ignoredProperties`), `sh:hasValue` and `sh:in`; and `sh:deactivated`.
 //! The SHACL 1.2 list constraints too: `sh:memberShape`, `sh:minListLength`, `sh:maxListLength`
 //! and `sh:uniqueMembers`, on well-formed lists only (#725); `sh:subsetOf`, and any path as
-//! the other side of `sh:equals`, `sh:disjoint`, `sh:lessThan` and `sh:lessThanOrEquals` (#853).
+//! the other side of `sh:equals`, `sh:disjoint`, `sh:lessThan` and `sh:lessThanOrEquals` (#853);
+//! `sh:rootClass`, `sh:singleLine`, `sh:someValue` and `sh:uniqueValuesFor` (#854).
 //!
 //! SHACL-SPARQL: SPARQL-based constraints (`sh:sparql` with `sh:select`, `sh:prefixes` and
 //! `sh:deactivated`; `$this`, `$PATH`, `$currentShape` and `$shapesGraph`), SPARQL-based
@@ -162,6 +163,10 @@ pub mod vocab {
             MIN_LIST_LENGTH = "minListLength",
             MAX_LIST_LENGTH = "maxListLength",
             UNIQUE_MEMBERS = "uniqueMembers",
+            ROOT_CLASS = "rootClass",
+            SINGLE_LINE = "singleLine",
+            SOME_VALUE = "someValue",
+            UNIQUE_VALUES_FOR = "uniqueValuesFor",
             EQUALS = "equals",
             DISJOINT = "disjoint",
             LESS_THAN = "lessThan",
