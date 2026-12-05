@@ -4829,6 +4829,7 @@ dependencies = [
  "ureq 3.5.2",
  "webpki-root-certs",
  "yaml-rust2",
+ "zstd",
 ]
 
 [[package]]
