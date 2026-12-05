@@ -46,6 +46,8 @@ const UNIT_MAX: u64 = 16 << 20;
 /// The most this reader reads or decompresses for one block, whatever the file says: rete's
 /// writer cuts tiles and chunks at about 64 KiB and leaves at 64 KiB at most.
 const MAX_BLOCK: u64 = 16 << 20;
+/// The most the terms of one dictionary chunk may take, decoded.
+const MAX_DECODED: usize = 64 << 20;
 /// The N-Quads text written at a time.
 const OUT_BYTES: usize = 64 << 10;
 
@@ -470,6 +472,33 @@ impl<R: Read + Seek> Rete<R> {
 /// The terms of one decoded dictionary chunk.
 type Terms = Rc<Vec<Box<str>>>;
 
+/// The terms of a dictionary chunk's front-coded body, and the bytes they take. Front coding
+/// lets each entry repeat the previous term, so a small body could decode to a huge one: the
+/// decoded terms may take at most [`MAX_DECODED`].
+fn decode_chunk(body: &[u8]) -> Result<(Vec<Box<str>>, usize)> {
+    let mut terms = Vec::new();
+    let mut c = Cur::new(body);
+    let mut prev: Vec<u8> = Vec::new();
+    let mut size = 0usize;
+    while !c.done() {
+        let shared = usize::try_from(c.uv()?).map_err(|_| bad("prefix"))?;
+        let suffix = c.lp()?;
+        if shared > prev.len() {
+            return Err(bad("front coding"));
+        }
+        prev.truncate(shared);
+        prev.extend_from_slice(suffix);
+        // A term is at most its chunk's body long, which is at most MAX_BLOCK.
+        size = size.saturating_add(prev.len() + 24);
+        if size > MAX_DECODED {
+            return Err(bad("a dictionary chunk decodes to too many bytes"));
+        }
+        let t = std::str::from_utf8(&prev).map_err(|_| bad("term is not UTF-8"))?;
+        terms.push(Box::from(t));
+    }
+    Ok((terms, size))
+}
+
 /// A [`Read`] of a `.rete` file's statements as N-Quads, one tile at a time.
 pub struct NQuads<R = File> {
     rete: Rete<R>,
@@ -508,22 +537,7 @@ impl<R: Read + Seek> NQuads<R> {
         }
         let stored = self.rete.read(at)?;
         let body = decompress(self.rete.dict_codec, &stored, self.rete.max_chunk)?;
-        let mut terms = Vec::new();
-        let mut c = Cur::new(&body);
-        let mut prev: Vec<u8> = Vec::new();
-        let mut size = 0;
-        while !c.done() {
-            let shared = usize::try_from(c.uv()?).map_err(|_| bad("prefix"))?;
-            let suffix = c.lp()?;
-            if shared > prev.len() {
-                return Err(bad("front coding"));
-            }
-            prev.truncate(shared);
-            prev.extend_from_slice(suffix);
-            let t = std::str::from_utf8(&prev).map_err(|_| bad("term is not UTF-8"))?;
-            size += t.len() + 24;
-            terms.push(Box::from(t));
-        }
+        let (terms, size) = decode_chunk(&body)?;
         let terms = Rc::new(terms);
         while self.cached + size > self.cache_bytes
             && let Some((key, n)) = self.order.pop_front()
@@ -770,6 +784,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_chunk_cannot_decode_to_gigabytes() {
+        // One term of 1 MiB, then entries that each repeat all of it and add a byte: 5 bytes
+        // each, 1 MiB each decoded.
+        let mut body = vec![0x00, 0x80, 0x80, 0x40];
+        body.extend(std::iter::repeat_n(b'a', 1 << 20));
+        for _ in 0..200_000 {
+            body.extend_from_slice(&[0x80, 0x80, 0x40, 0x01, b'b']);
+            body.extend_from_slice(&[0x80, 0x80, 0x40, 0x01, b'c']);
+        }
+        let e = decode_chunk(&body).err().unwrap();
+        assert!(e.contains("too many bytes"), "{e}");
+        let (terms, _) = decode_chunk(&[0x00, 0x02, b'a', b'b', 0x01, 0x01, b'c']).unwrap();
+        assert_eq!(terms, [Box::from("ab"), Box::from("ac")]);
     }
 
     #[test]
