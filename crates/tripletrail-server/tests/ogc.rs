@@ -1409,6 +1409,204 @@ fn tiles_follow_the_shapes() {
     );
 }
 
+/// `tts:validity` in the shapes (#302): `datetime` keeps the features `tt:validAt` and
+/// `tt:validDuring` give, with RINF-shaped validities (OWL-Time intervals written as dates or
+/// stamps, open ends, two versions on one resource).
+#[test]
+fn datetime_agrees_with_valid_at() {
+    let dir = tripletrail_testdir::tempdir("ogc-validity");
+    let ttl = r#"@prefix ex: <http://example.com/> .
+@prefix era: <http://data.europa.eu/949/> .
+@prefix time: <http://www.w3.org/2006/time#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+ex:sol1 a era:SectionOfLine ; geo:hasGeometry [ geo:asWKT "LINESTRING(1 1,2 2)"^^geo:wktLiteral ] ;
+  era:validity [ time:hasBeginning [ time:inXSDDate "2020-01-01"^^xsd:date ] ;
+                 time:hasEnd [ time:inXSDDate "2026-11-25"^^xsd:date ] ] .
+ex:sol2 a era:SectionOfLine ; geo:hasGeometry [ geo:asWKT "LINESTRING(2 2,3 3)"^^geo:wktLiteral ] ;
+  era:validity [ time:hasBeginning [ time:inXSDDateTimeStamp "2026-11-26T00:00:00Z"^^xsd:dateTimeStamp ] ] .
+ex:sol3 a era:SectionOfLine ; geo:hasGeometry [ geo:asWKT "LINESTRING(3 3,4 4)"^^geo:wktLiteral ] ;
+  era:validity [ time:hasBeginning [ time:inXSDDate "2019-01-01"^^xsd:date ] ;
+                 time:hasEnd [ time:inXSDDate "2019-12-31"^^xsd:date ] ] ,
+               [ time:hasBeginning [ time:inXSDDate "2026-06-01"^^xsd:date ] ;
+                 time:hasEnd [ time:inXSDDate "2026-12-31"^^xsd:date ] ] .
+ex:sol4 a era:SectionOfLine ; geo:hasGeometry [ geo:asWKT "LINESTRING(4 4,5 5)"^^geo:wktLiteral ] .
+"#;
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    let ogc_ids = |datetime: &str| -> Vec<String> {
+        let url = format!(
+            "{base}/kg/ogc/collections/SectionOfLine/items?datetime={}",
+            encode(datetime)
+        );
+        let (status, _, page) = get(&url);
+        assert_eq!(status, 200, "{datetime}: {page}");
+        let mut ids: Vec<String> = page["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["id"].as_str().unwrap().replace("http://example.com/", ""))
+            .collect();
+        ids.sort();
+        ids
+    };
+    let sparql_ids = |pattern: &str| -> Vec<String> {
+        let query = format!(
+            "PREFIX tt: <http://w3id.org/tripletrail/fn#> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> \
+             SELECT ?s WHERE {{ ?s a <http://data.europa.eu/949/SectionOfLine> ; {pattern} }}"
+        );
+        let r = ureq::get(&format!("{base}/kg/sparql"))
+            .query("query", &query)
+            .set("Accept", "application/sparql-results+json")
+            .call()
+            .unwrap();
+        let results: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+        let mut ids: Vec<String> = results["results"]["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                b["s"]["value"]
+                    .as_str()
+                    .unwrap()
+                    .replace("http://example.com/", "")
+            })
+            .collect();
+        ids.sort();
+        ids
+    };
+    // Without a declaration, datetime is ignored.
+    assert_eq!(ogc_ids("2026-11-26"), ["sol1", "sol2", "sol3", "sol4"]);
+    let shapes = |method: &str, path: &str| {
+        ureq::request(method, &format!("{base}/$/datasets/kg/shapes{path}"))
+            .set("Authorization", "Bearer t")
+    };
+    shapes("POST", "/customise").call().unwrap();
+    shapes("PUT", "/files/validity.ttl")
+        .send_string(
+            "@prefix era: <http://data.europa.eu/949/> .\n\
+             @prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             <urn:example:validity> a sh:NodeShape ; sh:targetClass era:SectionOfLine ;\n\
+               tts:validity [ sh:path era:validity ] .\n",
+        )
+        .unwrap();
+    for (datetime, pattern, expected) in [
+        (
+            "2026-11-26",
+            r#"tt:validAt "2026-11-26"^^xsd:date"#,
+            vec!["sol2", "sol3"],
+        ),
+        (
+            "2026-11-25",
+            r#"tt:validAt "2026-11-25"^^xsd:date"#,
+            vec!["sol1", "sol3"],
+        ),
+        (
+            "2026-11-25T23:00:00Z",
+            r#"tt:validAt "2026-11-25T23:00:00Z"^^xsd:dateTime"#,
+            vec!["sol1", "sol3"],
+        ),
+        (
+            "../2019-06-30",
+            r#"tt:validDuring "../2019-06-30"^^tt:period"#,
+            vec!["sol3"],
+        ),
+        (
+            "2027-01-01/..",
+            r#"tt:validDuring "2027-01-01/.."^^tt:period"#,
+            vec!["sol2"],
+        ),
+    ] {
+        assert_eq!(ogc_ids(datetime), expected, "{datetime}");
+        assert_eq!(sparql_ids(pattern), expected, "{pattern}");
+    }
+    // The map's facets (and tiles) read the validity in a FILTER EXISTS that names the class
+    // again, so only its declaration is read, for the row at hand.
+    let (status, _, facets) = get(&format!(
+        "{base}/kg/tiles/facets/SectionOfLine?datetime=2026-11-26"
+    ));
+    assert_eq!(status, 200, "{facets}");
+    assert_eq!(facets["features"], 2, "{facets}");
+    let query = facets["query"].as_str().unwrap();
+    assert!(
+        query.contains(
+            "FILTER EXISTS { ?f a <http://data.europa.eu/949/SectionOfLine> . \
+             ?f <http://w3id.org/tripletrail/fn#validDuring> \"2026-11-26\"^^<http://www.w3.org/2001/XMLSchema#date> . }"
+        ),
+        "{query}"
+    );
+}
+
+#[test]
+fn datetime_reads_marks_on_generated_shapes() {
+    // tts:time marks on the generated property shapes, by IRI, without customising the
+    // shapes: the declared set holds only the marks (as server.md shows them).
+    let dir = tripletrail_testdir::tempdir("ogc-generated-marks");
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+               @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+               @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+               ex:w1 a ex:Work ; ex:from \"2026-01-01\"^^xsd:date ; ex:to \"2026-03-31\"^^xsd:date ;\n\
+                 geo:hasGeometry [ geo:asWKT \"POINT(1 1)\"^^geo:wktLiteral ] .\n\
+               ex:w2 a ex:Work ; ex:from \"2026-06-01\"^^xsd:date ;\n\
+                 geo:hasGeometry [ geo:asWKT \"POINT(2 2)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    ureq::put(&format!("{base}/$/datasets/kg/shapes/files/time.ttl"))
+        .set("Authorization", "Bearer t")
+        .send_string(
+            "@prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             <urn:tripletrail:shape:http%3A%2F%2Fexample.com%2FWork:http%3A%2F%2Fexample.com%2Ffrom> tts:time tts:Time-Start .\n\
+             <urn:tripletrail:shape:http%3A%2F%2Fexample.com%2FWork:http%3A%2F%2Fexample.com%2Fto> tts:time tts:Time-End .\n",
+        )
+        .unwrap();
+    for (datetime, expected) in [("2026-02-01", vec!["w1"]), ("2027-01-01", vec!["w2"])] {
+        let (status, _, page) = get(&format!(
+            "{base}/kg/ogc/collections/Work/items?datetime={datetime}"
+        ));
+        assert_eq!(status, 200, "{page}");
+        let ids: Vec<&str> = page["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                f["id"]
+                    .as_str()
+                    .unwrap()
+                    .trim_start_matches("http://example.com/")
+            })
+            .collect();
+        assert_eq!(ids, expected, "{datetime}");
+    }
+}
+
 #[test]
 fn datetime_filters_on_the_time_shapes() {
     let dir = tripletrail_testdir::tempdir("ogc-time");

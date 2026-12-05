@@ -63,6 +63,8 @@ enum Kind {
     Spatial(Spatial),
     /// `tt:hasPeriod` (#301): the period of an OWL-Time instant or interval.
     HasPeriod,
+    /// `tt:validity`, `tt:validAt` and `tt:validDuring` (#302).
+    Valid(crate::validity::Kind),
 }
 
 /// The `spatial:` property functions of jena-geosparql, with whether they take a geometry
@@ -129,7 +131,7 @@ fn kind(iri: &str) -> Option<Kind> {
         "splitIRI" => Some(Kind::SplitIri),
         "member" => Some(Kind::Member),
         "hasPeriod" => Some(Kind::HasPeriod),
-        _ => None,
+        other => crate::validity::kind(other).map(Kind::Valid),
     }
 }
 
@@ -157,6 +159,7 @@ pub fn property_functions() -> Vec<oxigraph::model::NamedNode> {
             "hasPeriod",
         ]
         .iter()
+        .chain(crate::validity::NAMES.iter())
         .map(|n| format!("{MG}{n}")),
     );
     for n in [
@@ -183,6 +186,8 @@ struct Call {
     kind: Kind,
     subject: Arg,
     object: Arg,
+    /// The classes the same group gives the subject (`?x a ex:C`), for `tt:validAt` (#302).
+    classes: Vec<NamedNode>,
 }
 
 #[derive(Clone, Debug)]
@@ -297,6 +302,7 @@ fn extract(patterns: Vec<TriplePattern>) -> (Vec<TriplePattern>, Vec<Call>) {
             kind,
             subject,
             object,
+            classes: Vec::new(),
         });
     }
     let rest = patterns
@@ -502,6 +508,13 @@ fn step(c: &Call) -> Option<GraphPattern> {
         Kind::HasPeriod => {
             crate::owltime::step(&term(c.subject.one()?), &term(c.object.one()?), &fresh)?
         }
+        Kind::Valid(k) => crate::validity::step(
+            k,
+            &term(c.subject.one()?),
+            &term(c.object.one()?),
+            &c.classes,
+            &fresh,
+        )?,
         Kind::ListMember => {
             let s = term(c.subject.one()?);
             let o = term(c.object.one()?);
@@ -1215,7 +1228,7 @@ fn chain(base: GraphPattern, calls: Vec<Call>, triples: &mut Vec<TriplePattern>)
                 // Nothing before it: the step alone (it still sees an enclosing row).
                 out = if matches!(&out, GraphPattern::Bgp { patterns } if patterns.is_empty()) {
                     step
-                } else if c.kind == Kind::HasPeriod && !few_rows(&out) {
+                } else if matches!(c.kind, Kind::HasPeriod | Kind::Valid(_)) && !few_rows(&out) {
                     // Grouped by its subject, so joined: the periods of all the subjects at
                     // once rather than a lookup per row (#301). After triples about named
                     // subjects only (a few rows), a lookup per row reads less.
@@ -1280,7 +1293,22 @@ pub(crate) fn group(left: Option<GraphPattern>, right: GraphPattern) -> GraphPat
             None => right,
         };
     };
-    let (mut rest, calls) = extract(patterns);
+    let (mut rest, mut calls) = extract(patterns);
+    // The classes the group gives each subject of a validity call (#302).
+    for c in &mut calls {
+        if let (Kind::Valid(_), Some(s)) = (c.kind, c.subject.one()) {
+            c.classes = rest
+                .iter()
+                .filter(|t| {
+                    t.subject == *s && t.predicate == NamedNodePattern::NamedNode(rdf("type"))
+                })
+                .filter_map(|t| match &t.object {
+                    TermPattern::NamedNode(n) => Some(n.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
+    }
     if calls.is_empty() {
         let right = bgp(rest);
         return match left {

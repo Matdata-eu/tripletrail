@@ -552,12 +552,12 @@ PREFIX ex: <https://example.org/rail#>
 PREFIX time: <http://www.w3.org/2006/time#>
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 INSERT DATA {
-  ex:SOL1 ex:validity [
+  ex:SOL1 a ex:SectionOfLine ; ex:validity [
     time:hasBeginning [ time:inXSDDate "2022-12-11"^^xsd:date ] ;
     time:hasEnd [ time:inXSDDate "2026-12-12"^^xsd:date ] ] .
-  ex:SOL2 ex:validity [
+  ex:SOL2 a ex:SectionOfLine ; ex:validity [
     time:hasBeginning [ time:inXSDDateTimeStamp "2026-12-13T00:00:00Z"^^xsd:dateTimeStamp ] ] .
-  ex:SOL3 ex:validity [
+  ex:SOL3 a ex:SectionOfLine ; ex:validity [
     time:hasBeginning [ time:inXSDDate "2019-01-01"^^xsd:date ] ;
     time:hasEnd [ time:inXSDDate "2021-12-31"^^xsd:date ] ] .
 }
@@ -624,6 +624,59 @@ timezone is read in UTC; when the data's dates are local days, as RINF's are, st
 with `--time-offset +01:00` (or `--time-offset rail=+01:00` for one dataset) to read them at
 that offset. See [the temporal functions](../function-matrix.md#d4-temporal-300).
 
+### Say once where validity is
+
+Every query above names the path to the validity. The dataset's shapes can say it once for a
+class, with `tts:validity`: a path (`sh:path`) to the temporal entity, or `tts:start` and
+`tts:end` paths to the first and last day:
+
+<!-- test: file validity.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix tts: <http://w3id.org/tripletrail/shapes#> .
+
+ex:SectionValidity a sh:NodeShape ;
+    sh:targetClass ex:SectionOfLine ;
+    tts:validity [ sh:path ex:validity ] .
+```
+
+<!-- test: run -->
+```sh
+curl -s -X PUT 'http://localhost:7878/$/datasets/rail/shapes/files/validity.ttl' \
+  --data-binary @validity.ttl > /dev/null
+```
+
+Then `tt:validAt` keeps the sections valid on a day (or at an instant), whatever the class
+writes its validity with, and `tt:validDuring` those valid at some time in a period:
+
+<!-- test: query rail -->
+```sparql
+PREFIX ex: <https://example.org/rail#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?section ?onTheDay ?thatYear WHERE {
+  ?section a ex:SectionOfLine .
+  BIND(EXISTS { ?section tt:validAt "2026-12-12"^^xsd:date } AS ?onTheDay)
+  BIND(EXISTS { ?section tt:validDuring "2021-01-01/2021-12-31"^^tt:period } AS ?thatYear)
+} ORDER BY ?section
+```
+
+<!-- test: output -->
+```text
+section,onTheDay,thatYear
+https://example.org/rail#SOL1,true,false
+https://example.org/rail#SOL2,false,false
+https://example.org/rail#SOL3,false,true
+```
+
+`?section tt:validity ?p` gives the periods themselves, one row each when a section has several
+(versions published as one resource: it is valid when any of them is). The OGC API's
+`datetime` parameter and the map's time filter keep the same features `tt:validDuring` does. A
+class the shapes say nothing of is valid in the period of each `time:hasTime` of it, from its
+`dcat:startDate` or `schema:startDate` to its `dcat:endDate` or `schema:endDate`, and from its
+`schema:validFrom` to its `schema:validThrough`. See [validity](../server.md#validity).
+
 ## What you learnt
 
 - `tripletrail load` fills an on-disk dataset offline; `tripletrail serve --location DIR --dataset
@@ -637,6 +690,8 @@ that offset. See [the temporal functions](../function-matrix.md#d4-temporal-300)
   `tt:periodContains` tells whether it holds on a day.
 - `?x tt:hasPeriod ?p` reads an OWL-Time instant or interval, however it is written, as that
   value.
+- `tts:validity` in the dataset's shapes says where a class's validity is, and then
+  `tt:validAt` and `tt:validDuring` keep what is valid on a day or in a period.
 - `GET /{dataset}/data` exports everything.
 
 Next: [spatial queries](04-spatial.md).

@@ -400,6 +400,7 @@ pub(crate) fn write_version(
     fs::File::open(&pointer)?.sync_all()?;
     fs::rename(&pointer, folder.join(CURRENT))?;
     sync_dir(folder);
+    WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     for old in versions(folder) {
         if old + KEEP <= version {
             let _ = fs::remove_dir_all(folder.join(format!("v{old}")));
@@ -790,6 +791,7 @@ fn write_pack(folder: &Path, info: &Value, files: &[SetFile]) -> Result<(), Http
     }
     fs::rename(&tmp, &dir)?;
     sync_dir(folder);
+    WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _ = fs::remove_dir_all(&old);
     Ok(())
 }
@@ -834,11 +836,16 @@ pub(crate) fn declared(
     let Ok(folder) = folder(state, entry) else {
         return Ok(None);
     };
-    let pack = match pack_files(&folder)? {
+    declared_in(&folder, reader)
+}
+
+/// [`declared`], of the shapes folder `folder`.
+fn declared_in(folder: &Path, reader: Reader) -> Result<Option<Graph>, HttpError> {
+    let pack = match pack_files(folder)? {
         Some((info, files)) => Some(pack_set(&info, &files)?),
         None => None,
     };
-    let own = match own_files(&folder)? {
+    let own = match own_files(folder)? {
         Some((version, files)) => Some(own_set(version, &files, None)?),
         None => None,
     };
@@ -848,6 +855,64 @@ pub(crate) fn declared(
     };
     let all = layers.fold(first.clone(), |all, upper| shapes::overlay(&all, upper));
     Ok(Some(shapes::project(&all, Some(reader), &[])))
+}
+
+/// Shape sets and packs this server wrote (own sets and packs of any dataset), for
+/// [`follow_validity`]'s cache.
+static WRITTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How long [`follow_validity`] trusts the shapes folder it read, when this server wrote no
+/// shapes since: another process (a `tripletrail shapes` command) may change them.
+const VALIDITY_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Gives the dataset's engine the validity its shapes declare (`tts:validity`, and the map's
+/// `tts:time`; #302), read again when its pack or own set changes: at once when this server
+/// wrote shapes, else within [`VALIDITY_CHECK`]. Between those, a query reads no file.
+pub(crate) fn follow_validity(state: &State, entry: &Entry) {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    let Some(folder) = folder_of(state, entry) else {
+        return;
+    };
+    struct Kept {
+        written: u64,
+        checked: std::time::Instant,
+        stamp: Option<u64>,
+        declarations: Arc<Vec<tripletrail::validity::Declaration>>,
+    }
+    let kept: Mutex<Option<Kept>> = Mutex::new(None);
+    entry.engine.set_validity_source(Arc::new(move || {
+        let written = WRITTEN.load(Ordering::Relaxed);
+        let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(k) = kept.as_mut()
+            && k.written == written
+        {
+            if k.checked.elapsed() < VALIDITY_CHECK {
+                return Arc::clone(&k.declarations);
+            }
+            if shapes_stamp(&folder) == k.stamp {
+                k.checked = std::time::Instant::now();
+                return Arc::clone(&k.declarations);
+            }
+        }
+        let stamp = shapes_stamp(&folder);
+        let declarations = Arc::new(match declared_in(&folder, Reader::OgcFeatures) {
+            Ok(Some(shapes)) => tripletrail::validity::declarations(&shapes),
+            _ => Vec::new(),
+        });
+        // The same declarations as before stay the same `Arc`: the engine keeps its answers.
+        let declarations = match kept.as_ref() {
+            Some(k) if k.declarations == declarations => Arc::clone(&k.declarations),
+            _ => declarations,
+        };
+        *kept = Some(Kept {
+            written,
+            checked: std::time::Instant::now(),
+            stamp,
+            declarations: Arc::clone(&declarations),
+        });
+        declarations
+    }));
 }
 
 /// As `projected`, with `files` in place of the dataset's own shape set: what `reader` would
@@ -1318,6 +1383,7 @@ pub(crate) fn route(
             };
             fs::remove_dir_all(folder.join(PACK))?;
             sync_dir(&folder);
+            WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             // The objects fetched for it, if it came from git.
             let _ = fs::remove_dir_all(folder.join(".pack-git"));
             ok(json!({ "removed": pack_label(&info) }))

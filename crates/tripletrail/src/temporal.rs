@@ -23,7 +23,11 @@ use std::sync::atomic::{AtomicI64, Ordering};
 const TT: &str = crate::ttfn::MG;
 /// The datatype of periods: `http://w3id.org/tripletrail/fn#period`.
 pub const PERIOD: &str = "http://w3id.org/tripletrail/fn#period";
-/// What a rewritten call passes for an unbound side of `tt:period(start, end)`.
+/// `tt:periodIntersects(tt:period(start, end), when)` in one call, without making the
+/// period's literal (#302): what `tt:validAt` and `tt:validDuring` call on a validity
+/// declared by its sides. Internal: not in the service description.
+pub(crate) const SIDES_INTERSECT: &str = "http://w3id.org/tripletrail/fn#sidesIntersect";
+
 const OPEN: &str = "http://w3id.org/tripletrail/fn#openSide";
 
 /// The largest year a period may name, before or after year 0.
@@ -427,6 +431,79 @@ fn side_of(t: &Term, offset: i64, is_end: bool) -> Option<Option<i64>> {
     Some(Some(side(&span, offset, is_end)))
 }
 
+/// An offset in minutes as `Z` or `±hh:mm`, as [`offset_of`] reads it.
+pub(crate) fn offset_text(minutes: i64) -> String {
+    if minutes == 0 {
+        return "Z".to_owned();
+    }
+    let sign = if minutes < 0 { '-' } else { '+' };
+    let m = minutes.abs();
+    format!("{sign}{:02}:{:02}", m / 60, m % 60)
+}
+
+/// `tt:sidesIntersect(start, end, when, offset)` as the rewrite writes it (#302): each side a
+/// variable given as `IF(BOUND(?v), ?v, tt:openSide)` (or the open side itself), `when` a
+/// literal and `offset` a `Z` / `±hh:mm` string. The sides' variables (`None`: open) and the
+/// period of `when`, at that offset, with the offset; `None` for any other call.
+pub(crate) fn sides_call(
+    args: &[spargebra::algebra::Expression],
+) -> Option<(
+    Option<&spargebra::term::Variable>,
+    Option<&spargebra::term::Variable>,
+    Period,
+    i64,
+)> {
+    use spargebra::algebra::Expression as E;
+    let [s, e, E::Literal(when), E::Literal(o)] = args else {
+        return None;
+    };
+    let offset = (o.datatype() == xsd::STRING).then(|| offset_of(o.value()))??;
+    fn side(x: &spargebra::algebra::Expression) -> Option<Option<&spargebra::term::Variable>> {
+        use spargebra::algebra::Expression as E;
+        match x {
+            E::NamedNode(n) if n.as_str() == OPEN => Some(None),
+            E::If(c, v, open) => match (&**c, &**v, &**open) {
+                (E::Bound(a), E::Variable(b), E::NamedNode(n)) if a == b && n.as_str() == OPEN => {
+                    Some(Some(b))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    let when = period_of(&Term::Literal(when.clone()), offset)?;
+    Some((side(s)?, side(e)?, when, offset))
+}
+
+/// [`relation`]'s `periodIntersects` of the period from `start` to `end` (UTC milliseconds,
+/// `None` open) and `when`; `None` when they make no period (the start not before the end).
+pub(crate) fn sides_intersect(start: Option<i64>, end: Option<i64>, when: Period) -> Option<bool> {
+    relation("periodIntersects", Period::new(start, end)?, when)
+}
+
+/// A side in UTC milliseconds of a date or date-time held in a term id (#302): `instant` as
+/// the id gives it (UTC with a timezone, else the local time read as UTC, which `offset`
+/// minutes east of UTC then places), and for a date's end the end of its day, as [`side`]
+/// reads a lexical form.
+pub(crate) fn side_of_value(
+    instant: i64,
+    has_tz: bool,
+    date: bool,
+    offset: i64,
+    is_end: bool,
+) -> i64 {
+    let start = if has_tz {
+        instant
+    } else {
+        instant - offset * 60_000
+    };
+    if is_end && date {
+        start + MS_PER_DAY
+    } else {
+        start
+    }
+}
+
 /// A string argument that is an offset: `Z` or `±hh:mm`.
 fn offset_arg(t: &Term) -> Option<i64> {
     let Term::Literal(l) = t else { return None };
@@ -565,14 +642,29 @@ fn implementations() -> Vec<(&'static str, Implementation)> {
 /// [`crate::Engine::set_time_offset`], so every way a query reaches the evaluator (SHACL
 /// constraints and rules, user-defined functions, prepared queries) reads at the same offset.
 pub fn functions(offset: Arc<AtomicI64>) -> Vec<(NamedNode, Func)> {
-    implementations()
+    let mut out: Vec<(NamedNode, Func)> = implementations()
         .into_iter()
         .map(|(name, f)| {
             let offset = Arc::clone(&offset);
             let func: Func = Arc::new(move |args: &[Term]| f(offset.load(Ordering::Relaxed), args));
             (NamedNode::new_unchecked(format!("{TT}{name}")), func)
         })
-        .collect()
+        .collect();
+    let sides: Func = Arc::new(move |args: &[Term]| {
+        let (start, end, when, offset) = match args {
+            [s, e, w] => (s, e, w, offset.load(Ordering::Relaxed)),
+            [s, e, w, o] => (s, e, w, offset_arg(o)?),
+            _ => return None,
+        };
+        let a = Period::new(side_of(start, offset, false)?, side_of(end, offset, true)?)?;
+        Some(boolean(relation(
+            "periodIntersects",
+            a,
+            period_of(when, offset)?,
+        )?))
+    });
+    out.push((NamedNode::new_unchecked(SIDES_INTERSECT), sides));
+    out
 }
 
 /// `tt:period(start, end [, offset])` with each variable given for a side passed as an open

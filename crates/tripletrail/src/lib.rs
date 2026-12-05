@@ -54,6 +54,7 @@ mod topk;
 pub mod ttfn;
 pub mod udf;
 mod validate;
+pub mod validity;
 pub mod vector;
 pub mod why_empty;
 pub mod window;
@@ -143,6 +144,13 @@ pub use tripletrail_store::{BlankNodes, RowFilter};
 pub struct PreparedQuery {
     query: spargebra::Query,
     hints: Hints,
+    /// The text and base IRI, to parse again when the validity declarations (#302) change.
+    text: String,
+    base_iri: Option<String>,
+    /// The validity declarations it was parsed with, and the time offset (which the
+    /// rewrite of `tt:validAt` writes into the query).
+    validity: Arc<Vec<validity::Declaration>>,
+    offset: i64,
 }
 
 impl PreparedQuery {
@@ -964,6 +972,9 @@ pub struct Engine {
     /// The offset, in minutes east of UTC, that the temporal functions read values without a
     /// timezone at ([`Engine::set_time_offset`]; UTC by default).
     time_offset: Arc<std::sync::atomic::AtomicI64>,
+    /// Where the validity of entities is declared (#302): the source
+    /// ([`Engine::set_validity_source`]) and the declarations last read from it.
+    validity: Arc<validity::State>,
     /// How many queries ordered by `tt:cosine` the vector index answered.
     cosine_orders: Arc<AtomicU64>,
     /// How many parts of queries by callers limited to some graphs or rows the count and
@@ -1484,6 +1495,7 @@ impl Engine {
             vectors: Arc::default(),
             vector_graph_min: Arc::new(std::sync::atomic::AtomicUsize::new(vector::GRAPH_MIN)),
             time_offset: Arc::new(std::sync::atomic::AtomicI64::new(0)),
+            validity: Arc::default(),
             cosine_orders: Arc::new(AtomicU64::new(0)),
             view_shortcuts: Arc::new(AtomicU64::new(0)),
             view_filters: Arc::new(Mutex::new(Vec::new())),
@@ -2094,8 +2106,19 @@ impl Engine {
         base_iri: Option<&str>,
     ) -> Result<PreparedQuery, Error> {
         let hints = Hints::parse(query).map_err(Error::Request)?;
-        let query = Self::parse_query_with_base(query, base_iri)?;
-        Ok(PreparedQuery { query, hints })
+        let validity = self.validity();
+        let offset = self.time_offset();
+        let parsed = validity::scoped(Arc::clone(&validity), offset, || {
+            Self::parse_query_with_base(query, base_iri)
+        })?;
+        Ok(PreparedQuery {
+            query: parsed,
+            hints,
+            text: query.to_owned(),
+            base_iri: base_iri.map(str::to_owned),
+            validity,
+            offset,
+        })
     }
 
     /// Runs a [prepared](Engine::prepare_query) query, with `options.substitutions` bound before
@@ -2107,9 +2130,19 @@ impl Engine {
         options: QueryOptions,
     ) -> Result<QueryResults<'static>, Error> {
         let reading = self.reading();
+        // Parsed with other validity declarations or another time offset (#302): parse it
+        // again with these.
+        let validity = self.validity();
+        let offset = self.time_offset();
+        let query = if Arc::ptr_eq(&validity, &prepared.validity) && offset == prepared.offset {
+            prepared.query.clone()
+        } else {
+            validity::scoped(validity, offset, || {
+                Self::parse_query_with_base(&prepared.text, prepared.base_iri.as_deref())
+            })?
+        };
         self.scope(prepared.hints, || {
-            self.query_parsed(prepared.query.clone(), options)
-                .map(|(r, _)| r)
+            self.query_parsed(query, options).map(|(r, _)| r)
         })
         .map(|r| Self::holding(self.in_crs_setting(r), reading))
     }
@@ -2152,7 +2185,8 @@ impl Engine {
         query: &str,
         options: QueryOptions,
     ) -> Result<(QueryResults<'static>, CacheStatus), Error> {
-        let query = Self::parse_query_with_base(query, options.base_iri.as_deref())?;
+        let query =
+            self.with_validity(|| Self::parse_query_with_base(query, options.base_iri.as_deref()))?;
         self.query_parsed(query, options)
     }
 
@@ -3494,7 +3528,7 @@ impl Engine {
         query: &str,
         readable: Option<&ReadableGraphs>,
     ) -> Result<String, Error> {
-        let mut query = Self::parse_query(query)?;
+        let mut query = self.with_validity(|| Self::parse_query(query))?;
         if self.inline_functions(&mut query) && readable.is_some() {
             return Err(Error::Forbidden(FUNCTIONS_REFUSED.to_owned()));
         }
@@ -3871,7 +3905,8 @@ impl Engine {
     }
 
     fn update_hinted(&self, update: &str, options: &UpdateOptions) -> Result<(), Error> {
-        let mut update = Self::parse_update_with_base(update, options.base_iri.as_deref())?;
+        let mut update = self
+            .with_validity(|| Self::parse_update_with_base(update, options.base_iri.as_deref()))?;
         if let Some((default, named)) = &options.using {
             for operation in &mut update.operations {
                 if let spargebra::GraphUpdateOperation::DeleteInsert { using, .. } = operation {
@@ -4617,6 +4652,54 @@ impl Engine {
             // Answers kept at another offset would be wrong now.
             self.results.clear();
         }
+    }
+
+    /// Declares where the validity of entities is (#302), for `tt:validity`, `tt:validAt` and
+    /// `tt:validDuring`: [`validity::declarations`] reads them from a shapes graph
+    /// (`tts:validity`, and the map's `tts:time`). Replaces a source set before.
+    pub fn set_validity(&self, declarations: Vec<validity::Declaration>) {
+        let declarations = Arc::new(declarations);
+        self.set_validity_source(Arc::new(move || Arc::clone(&declarations)));
+    }
+
+    /// Reads the validity declarations from `source` each time a query is parsed (#302): the
+    /// server's, which follows the dataset's shapes. Answers kept from other declarations are
+    /// dropped when it gives new ones (a different `Arc`).
+    pub fn set_validity_source(&self, source: validity::Source) {
+        *self
+            .validity
+            .source
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(source);
+    }
+
+    /// The validity declarations queries are parsed with now.
+    pub fn validity(&self) -> Arc<Vec<validity::Declaration>> {
+        let source = self
+            .validity
+            .source
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(source) = source else {
+            return Arc::clone(&self.validity.none);
+        };
+        let now = source();
+        let mut seen = self.validity.seen.lock().unwrap_or_else(|e| e.into_inner());
+        if !seen.as_ref().is_some_and(|s| Arc::ptr_eq(s, &now)) {
+            if seen.is_some() {
+                // Answers kept with other declarations would be wrong now.
+                self.results.clear();
+            }
+            *seen = Some(Arc::clone(&now));
+        }
+        now
+    }
+
+    /// Runs `parse` with this engine's validity declarations.
+    fn with_validity<T>(&self, parse: impl FnOnce() -> T) -> T {
+        let declarations = self.validity();
+        validity::scoped(declarations, self.time_offset(), parse)
     }
 
     /// The offset of [`Engine::set_time_offset`], in minutes.

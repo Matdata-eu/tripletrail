@@ -315,6 +315,19 @@ tts:Time-End a tts:TimeRole ;
     rdfs:label "End"@en ;
     rdfs:comment "The instance holds until this time; without an end it still holds."@en .
 
+tts:validity a rdf:Property ;
+    rdfs:label "validity"@en ;
+    rdfs:comment "Where the validity of the instances of the node shape's classes is, for tt:validity, tt:validAt and tt:validDuring and the OGC API's datetime parameter: a predicate or a node with sh:path leading to the instance's temporal entity (an OWL-Time instant or interval, a DCAT or schema.org period, or a date, date-time or tt:period value), or a node with tts:start and tts:end leading to the first and last day or instant of validity (a missing side or value leaves that side open). Without it, the tts:time marks of the node shape's property shapes say the same."@en ;
+    rdfs:domain sh:NodeShape .
+
+tts:start a rdf:Property ;
+    rdfs:label "start"@en ;
+    rdfs:comment "In a tts:validity: the path to the date or date-time from which the instance is valid."@en .
+
+tts:end a rdf:Property ;
+    rdfs:label "end"@en ;
+    rdfs:comment "In a tts:validity: the path to the date or date-time until which the instance is valid; a date is valid through its whole day."@en .
+
 # Validation
 
 tts:orderedPeriod a rdf:Property ;

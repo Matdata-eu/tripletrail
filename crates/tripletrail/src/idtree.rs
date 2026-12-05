@@ -2180,6 +2180,44 @@ impl Eval<'_> {
                     })
                 })
             }
+            // `tt:validAt` / `tt:validDuring` on a validity's sides (#302): dates and
+            // date-times read from their ids; any other value gives up.
+            E::FunctionCall(Function::Custom(f), args)
+                if f.as_str() == crate::temporal::SIDES_INTERSECT =>
+            {
+                let (start, end, when, offset) = crate::temporal::sides_call(args)?;
+                let column = |v: Option<&Variable>| -> Option<Option<usize>> {
+                    match v {
+                        None => Some(None),
+                        Some(v) => Some(Some(t.col(v)?)),
+                    }
+                };
+                let (start, end) = (column(start), column(end));
+                Box::new(move |row| {
+                    // A side: `None` open, `Some(None)` give up.
+                    let side = |c: Option<Option<usize>>, is_end: bool| -> Option<Option<i64>> {
+                        let Some(Some(c)) = c else {
+                            // No column: never bound, so open.
+                            return Some(None);
+                        };
+                        let id = row[c];
+                        if id == UNBOUND {
+                            return Some(None);
+                        }
+                        let v = id.date_time_value()?;
+                        Some(Some(crate::temporal::side_of_value(
+                            v.instant,
+                            v.tz.is_some(),
+                            v.date,
+                            offset,
+                            is_end,
+                        )))
+                    };
+                    let (s, e) = (side(start, false)?, side(end, true)?);
+                    // No period (the start not before the end): an error, as tt:period's.
+                    Some(crate::temporal::sides_intersect(s, e, when))
+                })
+            }
             E::SameTerm(a, b) => {
                 let (a, b) = (self.operand(a, t)?, self.operand(b, t)?);
                 Box::new(move |row| match (a.get(row), b.get(row)) {
@@ -3242,6 +3280,11 @@ fn covered(e: &Expression) -> bool {
         // An EXISTS is a filter of its own, not a value inside `||`.
         E::Or(a, b) => !has_exists(a) && !has_exists(b) && filter_covered(a) && filter_covered(b),
         E::Bound(_) | E::Variable(_) => true,
+        E::FunctionCall(Function::Custom(f), args)
+            if f.as_str() == crate::temporal::SIDES_INTERSECT =>
+        {
+            crate::temporal::sides_call(args).is_some()
+        }
         E::SameTerm(a, b) => operand(a) && operand(b),
         E::Equal(a, b) => {
             let lang = |x: &E, y: &E| {
