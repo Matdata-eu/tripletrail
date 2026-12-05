@@ -20,6 +20,7 @@ use rayon::prelude::*;
 /// reference count and a write next to a live snapshot copies only the path it changes
 /// (`O(log n)`), not the whole set.
 type Set = imbl::OrdSet<Key>;
+use std::ops::Bound;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -705,13 +706,13 @@ impl Perm {
                 SetCursor::new(&flat.added, low, high),
                 SetCursor::new(&flat.removed, low, high),
             ),
-            None => {
-                let part = |set: &Set| {
-                    let keys: Arc<[Key]> = set.range(low..=high).copied().collect();
-                    SetCursor::new(&keys, low, high)
-                };
-                (part(&self.added), part(&self.removed))
-            }
+            // Read a chunk at a time (#1036): a read that wants a few keys of a large delta
+            // (a point read, or `has_named_graphs`'s first named-graph key) copies a few,
+            // not every key in its range, while a write keeps making new versions of it.
+            None => (
+                SetCursor::lazy(&self.added, low, high),
+                SetCursor::lazy(&self.removed, low, high),
+            ),
         }
     }
 }
@@ -2178,12 +2179,19 @@ impl Delta {
     }
 }
 
-/// Reads the keys of one side of a delta inside a range, in order.
+/// Reads the keys of one side of a delta inside a range, in order: from the delta's flat copy,
+/// or from its persistent set, a chunk at a time.
 struct SetCursor {
     keys: Arc<[Key]>,
     pos: usize,
     end: usize,
+    /// The persistent set read a chunk at a time, and the range's last key, when `keys` is
+    /// only its next chunk; `None` when `keys` holds the whole range.
+    rest: Option<(Set, Key)>,
 }
+
+/// Keys of a delta's persistent set a [`SetCursor`] copies at a time.
+const SET_CHUNK: usize = 256;
 
 impl SetCursor {
     /// `None` if `keys` has none in `low..=high`.
@@ -2193,7 +2201,39 @@ impl SetCursor {
             keys: Arc::clone(keys),
             pos,
             end,
+            rest: None,
         })
+    }
+
+    /// Over the keys of `set` in `low..=high`, copied [`SET_CHUNK`] at a time; `None` if it has
+    /// none there.
+    fn lazy(set: &Set, low: Key, high: Key) -> Option<Self> {
+        let mut c = Self {
+            keys: Arc::from([]),
+            pos: 0,
+            end: 0,
+            rest: Some((set.clone(), high)),
+        };
+        c.fill(Bound::Included(low));
+        (c.pos < c.end).then_some(c)
+    }
+
+    /// Reads the next chunk of the set from `from` on.
+    fn fill(&mut self, from: Bound<Key>) {
+        let Some((set, high)) = &self.rest else {
+            return;
+        };
+        let keys: Arc<[Key]> = set
+            .range((from, Bound::Included(*high)))
+            .take(SET_CHUNK)
+            .copied()
+            .collect();
+        if keys.len() < SET_CHUNK {
+            self.rest = None;
+        }
+        self.end = keys.len();
+        self.pos = 0;
+        self.keys = keys;
     }
 
     #[inline]
@@ -2204,10 +2244,17 @@ impl SetCursor {
     #[inline]
     fn advance(&mut self) {
         self.pos += 1;
+        if self.pos == self.end && self.rest.is_some() {
+            let last = self.keys[self.end - 1];
+            self.fill(Bound::Excluded(last));
+        }
     }
 
     /// Moves on to the keys at or above `key`.
     fn seek(&mut self, key: Key) {
+        if self.rest.is_some() && self.end > 0 && self.keys[self.end - 1] < key {
+            return self.fill(Bound::Included(key));
+        }
         self.pos += self.keys[self.pos..self.end].partition_point(|k| *k < key);
     }
 }
@@ -2751,6 +2798,13 @@ mod tests {
         }
         assert!(index.delta_len() > FLAT_MIN);
         let quads: Vec<Key> = model.iter().copied().collect();
+        // Seeks through the sets, a chunk at a time (#1036): one per named graph.
+        let mut graphs: Vec<u64> = quads.iter().map(|q| q[3]).filter(|&g| g > 0).collect();
+        graphs.sort_unstable();
+        graphs.dedup();
+        assert_eq!(index.graph_ids(), graphs);
+        assert!(index.has_named_graphs());
+        assert!(index.perms.iter().all(|p| p.cache.flat.get().is_none()));
         // Twice: the first reads take their range from the persistent sets, and once a
         // permutation has been read often enough, the later ones read its flat copy.
         for round in 0..2 {
