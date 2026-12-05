@@ -404,11 +404,13 @@ geometry, and may end a path (`?track era:validity/tt:hasPeriod ?p`). It reads:
 A node with none of these has no row. `tts:orderedPeriod true` on a property shape reports the
 intervals that end before they begin and the instants whose writings disagree (#313, see
 [validation](validation-and-reasoning.md#shacl-validation)).
-The periods are read for all the subjects at once and joined with the rest of the pattern, at
-about 40 µs per entity: `?x ex:validity/tt:hasPeriod ?p` over 200,000 generated intervals
-(dates on both sides) takes 7.5 s, and over 1.5 million 63 s, on 4 cores (#1025). After
-triples about one named subject, only that one's are read (a few ms), so filter the subjects
-first where the query allows it.
+The periods are read for all the subjects at once and joined with the rest of the pattern. The
+id executor groups each entity's writings on term ids and reads a stored `xsd:date` straight
+from its id (#1029), at about 6 µs per entity: `?x ex:validity/tt:hasPeriod ?p` over 200,000
+generated intervals (dates on both sides) takes 1.0 s, and over 1.5 million 8.6 s, on 4 cores
+(the evaluator, `#pragma tt.executor spareval`, takes 7.5 s and 63 s). After triples about one
+named subject, only that one's are read (a few ms), so filter the subjects first where the
+query allows it.
 
 SPARQL's own `=` and `ORDER BY` see a `tt:period` as a literal of a datatype they do not know:
 `"2020/2021"^^tt:period` is not `=` to its canonical form, and periods sort by their text.
