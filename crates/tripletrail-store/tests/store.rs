@@ -1308,14 +1308,18 @@ fn remove_all_counts_the_quads_that_were_there_once() {
             let mut gone: Vec<Quad> = (0..300).map(q).collect();
             gone.extend((0..300).map(q));
             gone.extend((500..520).map(q));
+            gone.extend((500..520).map(q));
             gone.extend((1000..1010).map(q));
-            Ok::<_, tripletrail_store::StoreError>(t.remove_all(&gone))
+            let removed = t.remove_all(&gone);
+            // Added, removed, and added again: it stays.
+            assert!(t.insert(&q(505)));
+            Ok::<_, tripletrail_store::StoreError>(removed)
         })
         .unwrap();
     assert_eq!(removed, 320);
-    assert_eq!(store.len(), 230);
+    assert_eq!(store.len(), 231);
     assert!(!store.contains(&q(0)) && !store.contains(&q(510)));
-    assert!(store.contains(&q(300)) && store.contains(&q(549)));
+    assert!(store.contains(&q(300)) && store.contains(&q(549)) && store.contains(&q(505)));
     // A few, one by one.
     let removed = store
         .transaction(|t| {
@@ -1323,7 +1327,7 @@ fn remove_all_counts_the_quads_that_were_there_once() {
         })
         .unwrap();
     assert_eq!(removed, 1);
-    assert_eq!(store.len(), 229);
+    assert_eq!(store.len(), 230);
 }
 
 #[test]
