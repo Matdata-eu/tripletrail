@@ -144,6 +144,29 @@ test("Query: a syntax error shows the server's message, not a table", async (t) 
   assert.equal(await page.locator(".yasr .tabulator-row").count(), 0);
 });
 
+test("Query: an update shows one line saying it succeeded, and a failed one its error (#995)", async (t) => {
+  for (const width of [1440, 390]) {
+    // Deletes a triple the store does not hold: it succeeds and changes nothing.
+    const page = await openQuery(t, "DELETE DATA { <urn:tt:none> <urn:tt:p> <urn:tt:o> }");
+    await page.setViewportSize({ width, height: 900 });
+    await page.click(".yasgui-runButton");
+    const status = page.locator('.yasr [role="status"]');
+    await status.waitFor();
+    assert.equal((await status.innerText()).trim(), "Update succeeded.", `${width}`);
+    const yasr = await page.locator(".yasr").innerText();
+    assert.doesNotMatch(yasr, /Could not render results/, `${width}`);
+    assert.doesNotMatch(yasr, /<h1>|<html>/, `${width}`);
+    assert.ok(await status.isVisible(), `${width}`);
+
+    // A variable in DELETE DATA is not allowed: the server's error, as before.
+    await page.locator(".CodeMirror").evaluate((cm) =>
+      cm.CodeMirror.setValue("DELETE DATA { ?s <urn:tt:p> <urn:tt:o> }"));
+    await page.click(".yasgui-runButton");
+    await page.locator(".yasr").getByText("400").first().waitFor();
+    assert.equal(await page.locator('.yasr [role="status"]').count(), 0, `${width}`);
+  }
+});
+
 test("Query: the guide's route draws as one line on the Geo tab of the results", async (t) => {
   const route = `PREFIX ex:   <${EX}>
 PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
