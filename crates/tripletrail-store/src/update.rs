@@ -355,19 +355,24 @@ fn apply(
             t.insert_all(quads);
         }
         GraphUpdateOperation::DeleteData { data } => {
-            for q in data {
-                let object: Term = match &q.object {
-                    GroundTerm::NamedNode(n) => n.clone().into(),
-                    GroundTerm::Literal(l) => l.clone().into(),
-                    GroundTerm::Triple(t) => Triple::from(GroundTriple::clone(t)).into(),
-                };
-                t.remove(&Quad::new(
-                    q.subject.clone(),
-                    q.predicate.clone(),
-                    object,
-                    graph(&q.graph_name),
-                ));
-            }
+            let quads: Vec<Quad> = data
+                .iter()
+                .map(|q| {
+                    let object: Term = match &q.object {
+                        GroundTerm::NamedNode(n) => n.clone().into(),
+                        GroundTerm::Literal(l) => l.clone().into(),
+                        GroundTerm::Triple(t) => Triple::from(GroundTriple::clone(t)).into(),
+                    };
+                    Quad::new(
+                        q.subject.clone(),
+                        q.predicate.clone(),
+                        object,
+                        graph(&q.graph_name),
+                    )
+                })
+                .collect();
+            // Looked up in parallel, as the quads of `INSERT DATA` (#966).
+            t.remove_all(&quads);
         }
         GraphUpdateOperation::DeleteInsert {
             delete,
@@ -500,9 +505,11 @@ fn apply(
                     dedup_at = (inserted.len() * 2).max(DEDUP_AT);
                 }
             }
-            for q in &deleted {
-                t.remove(q);
-            }
+            // Looked up on every core: one by one, the lookups of 1.1 million quads took most
+            // of a 5.9 s commit (#966).
+            let deleted: Vec<Quad> = deleted.into_iter().collect();
+            t.remove_all(&deleted);
+            drop(deleted);
             t.insert_all(inserted);
         }
         GraphUpdateOperation::Load { silent, .. } => {
@@ -682,9 +689,7 @@ fn remove_all(t: &mut Transaction<'_>, graph: Option<GraphNameRef<'_>>, named_on
         .quads_for_pattern(None, None, None, graph)
         .filter(|q| !(named_only && q.graph_name.is_default_graph()))
         .collect();
-    for q in &quads {
-        t.remove(q);
-    }
+    t.remove_all(&quads);
 }
 
 fn named_node(p: &NamedNodePattern, s: &QuerySolution) -> Option<NamedNode> {
