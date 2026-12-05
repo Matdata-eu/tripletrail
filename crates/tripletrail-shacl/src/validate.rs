@@ -7,12 +7,12 @@ use crate::report::{
     ShapeCount, ValidationResult, core_component, fill_messages, template_names, term_hash,
 };
 use crate::shapes::{
-    Component, KIND_BLANK, KIND_IRI, KIND_LITERAL, Shape, ShapeId, Shapes, Target,
+    Component, KIND_BLANK, KIND_IRI, KIND_LITERAL, KIND_TRIPLE, Shape, ShapeId, Shapes, Target,
 };
 use crate::sparql::{Bindings, Evaluator, QueryData, Runner, plain_evaluator, var};
 use crate::value::{compare, has_datatype, lang_matches, string_of};
 use crate::vocab::{rdf, rdfs, sh};
-use oxigraph::model::{NamedNode, Term};
+use oxigraph::model::{BaseDirection, NamedNode, NamedOrBlankNode, Term, Triple};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -946,12 +946,13 @@ impl<'a> Validator<'a> {
                 }
                 Component::UniqueLang => {
                     // One result per language tag used more than once.
-                    let mut seen: FxHashMap<String, usize> = FxHashMap::default();
+                    let mut seen: FxHashMap<(String, Option<BaseDirection>), usize> =
+                        FxHashMap::default();
                     for v in &values {
                         if let Term::Literal(l) = v
-                            && let Some(tag) = l.language()
+                            && let Some(key) = lang_key(l)
                         {
-                            *seen.entry(tag.to_ascii_lowercase()).or_default() += 1;
+                            *seen.entry(key).or_default() += 1;
                         }
                     }
                     for _ in seen.values().filter(|&&n| n > 1) {
@@ -1082,6 +1083,33 @@ impl<'a> Validator<'a> {
                 Component::RootClass(_) => ("RootClass", true),
                 Component::SingleLine => ("SingleLine", true),
                 Component::SomeValue(_) => ("SomeValue", false),
+                Component::ReifierShape {
+                    shape,
+                    required,
+                    path,
+                } => {
+                    // One result per reifier that does not conform, and one per value node
+                    // without a reifier when one is required; each with the value node.
+                    let component = core_component("ReifierShape");
+                    for v in &values {
+                        let Some(rs) = self.reifiers(path, focus, v) else {
+                            continue;
+                        };
+                        if rs.is_empty() && *required {
+                            emit(result(Some(v.clone()), component.clone(), &[]));
+                        }
+                        for r in rs {
+                            if !self.check(&r, *shape, depth + 1) {
+                                let mut res = result(Some(v.clone()), component.clone(), &[]);
+                                if budget.get() > 0 {
+                                    self.details(&r, *shape, depth + 1, budget, &mut res.details);
+                                }
+                                emit(res);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 Component::UniqueValuesFor { .. } => {
                     // One result per value node; on a node shape it is the focus node itself,
                     // and the result has no `sh:value`.
@@ -1155,6 +1183,30 @@ impl<'a> Validator<'a> {
             budget.set(budget.get().saturating_sub(1));
             out.push(r);
         });
+    }
+
+    /// The reifiers of the triple `path` makes from `focus` to `value` (`?r rdf:reifies
+    /// <<( focus p value )>>`, or `<<( value p focus )>>` for an inverse path); `None` when
+    /// the path is not one predicate, or a subject would be a literal or a triple term.
+    fn reifiers(&self, path: &Path, focus: &Term, value: &Term) -> Option<Vec<Term>> {
+        let (s, p, o) = match path {
+            Path::Predicate(p) => (focus, p, value),
+            Path::Inverse(inner) => match inner.as_ref() {
+                Path::Predicate(p) => (value, p, focus),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let subject = match s {
+            Term::NamedNode(n) => NamedOrBlankNode::from(n.clone()),
+            Term::BlankNode(b) => NamedOrBlankNode::from(b.clone()),
+            _ => return None,
+        };
+        let triple: Term = Triple::new(subject, p.clone(), o.clone()).into();
+        let mut out = Vec::new();
+        self.data.subjects(rdf::REIFIES, &triple, &mut out);
+        dedup(&mut out);
+        Some(out)
     }
 
     /// Whether no other target node of `shape` than `v` has exactly the values of `v` for
@@ -1329,8 +1381,7 @@ impl<'a> Validator<'a> {
                     Term::NamedNode(_) => KIND_IRI,
                     Term::BlankNode(_) => KIND_BLANK,
                     Term::Literal(_) => KIND_LITERAL,
-                    #[allow(unreachable_patterns)]
-                    _ => 0,
+                    Term::Triple(_) => KIND_TRIPLE,
                 };
                 kind & mask != 0
             }),
@@ -1359,9 +1410,7 @@ impl<'a> Validator<'a> {
             Component::UniqueLang => {
                 let mut seen = FxHashSet::default();
                 values.iter().all(|v| match v {
-                    Term::Literal(l) => l
-                        .language()
-                        .is_none_or(|tag| seen.insert(tag.to_ascii_lowercase())),
+                    Term::Literal(l) => lang_key(l).is_none_or(|k| seen.insert(k)),
                     _ => true,
                 })
             }
@@ -1385,6 +1434,15 @@ impl<'a> Validator<'a> {
                 _ => true,
             }),
             Component::SomeValue(s) => values.iter().any(|v| conforms(v, *s)),
+            Component::ReifierShape {
+                shape,
+                required,
+                path,
+            } => values.iter().all(|v| match self.reifiers(path, focus, v) {
+                Some(rs) if rs.is_empty() => !required,
+                Some(rs) => rs.iter().all(|r| conforms(r, *shape)),
+                None => true,
+            }),
             Component::UniqueValuesFor { shape, properties } => {
                 values.iter().all(|v| self.unique_values(*shape, properties, v))
             }
@@ -1469,4 +1527,10 @@ fn pick<'t>(
         }
     }
     kept
+}
+
+/// What `sh:uniqueLang` compares: the language tag in lower case and the base direction
+/// (SHACL 1.2: `"A"@ar--ltr` and `"A"@ar--rtl` differ). `None` without a language.
+fn lang_key(l: &oxigraph::model::Literal) -> Option<(String, Option<BaseDirection>)> {
+    Some((l.language()?.to_ascii_lowercase(), l.direction()))
 }

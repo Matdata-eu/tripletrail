@@ -106,6 +106,8 @@ pub(crate) struct SparqlCheck {
 pub(crate) const KIND_IRI: u8 = 1;
 pub(crate) const KIND_BLANK: u8 = 2;
 pub(crate) const KIND_LITERAL: u8 = 4;
+/// `sh:TripleTerm` (SHACL 1.2).
+pub(crate) const KIND_TRIPLE: u8 = 8;
 
 #[derive(Debug)]
 pub(crate) enum Component {
@@ -178,6 +180,14 @@ pub(crate) enum Component {
     UniqueValuesFor {
         shape: ShapeId,
         properties: Vec<NamedNode>,
+    },
+    /// `sh:reifierShape` (SHACL 1.2) on a property shape with `path`: every reifier of the
+    /// triple from the focus node to a value (`?r rdf:reifies <<( focus p value )>>`)
+    /// conforms to `shape`; with `sh:reificationRequired true` there is at least one.
+    ReifierShape {
+        shape: ShapeId,
+        required: bool,
+        path: Path,
     },
 }
 
@@ -591,6 +601,7 @@ impl Compiler<'_> {
                         Some("BlankNodeOrIRI") => KIND_BLANK | KIND_IRI,
                         Some("BlankNodeOrLiteral") => KIND_BLANK | KIND_LITERAL,
                         Some("IRIOrLiteral") => KIND_IRI | KIND_LITERAL,
+                        Some("TripleTerm") => KIND_TRIPLE,
                         _ => 0,
                     },
                     _ => 0,
@@ -734,6 +745,16 @@ impl Compiler<'_> {
         }
         if self.flag(node, sh::SINGLE_LINE) {
             cs.push(Component::SingleLine);
+        }
+        if let Some(p) = &path {
+            let required = self.flag(node, sh::REIFICATION_REQUIRED);
+            for s in self.objects(node, sh::REIFIER_SHAPE) {
+                cs.push(Component::ReifierShape {
+                    shape: self.shape(&s, depth + 1)?,
+                    required,
+                    path: p.clone(),
+                });
+            }
         }
         for s in self.objects(node, sh::SOME_VALUE) {
             cs.push(Component::SomeValue(self.shape(&s, depth + 1)?));

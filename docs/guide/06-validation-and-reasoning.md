@@ -372,6 +372,52 @@ does not conform in
 without the key's values is not compared, so add `sh:minCount 1` on the key's property when
 every station needs a code.
 
+### Check statements about statements
+
+RDF 1.2 lets data say where a statement comes from by naming a reifier of it. Turtle's
+annotation syntax writes that after the statement: `{| ex:source ex:Timetable2026 |}`.
+`sh:reifierShape` checks those reifiers, and `sh:reificationRequired true` asks for at least
+one. Save as `speed-shapes.ttl`, which asks every line speed to name its source:
+
+<!-- test: file speed-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+ex:SpeedShape a sh:NodeShape ;
+  sh:targetSubjectsOf ex:maxSpeed ;
+  sh:property [
+    sh:path ex:maxSpeed ;
+    sh:reificationRequired true ;
+    sh:reifierShape [ sh:property [ sh:path ex:source ; sh:minCount 1 ] ] ] .
+```
+
+and this as `speeds.ttl`, where the second section's speed has no source:
+
+<!-- test: file speeds.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+
+ex:S40 ex:maxSpeed 120 {| ex:source ex:Timetable2026 |} .
+ex:S41 ex:maxSpeed 160 .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data speeds.ttl --shapes speed-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:focusNode <https://example.org/rail#S41> ;
+sh:sourceConstraintComponent sh:ReifierShapeConstraintComponent ;
+```
+
+A reifier that exists but lacks a source is a result too, with the reifier's own result as a
+detail. `sh:nodeKind sh:TripleTerm` checks that a value is a triple term, as the object of
+`rdf:reifies` should be.
+
+
 ### Shapes as classes, closed by type, and targets by condition
 
 SHACL 1.2 also lets a class be its own shape, and close a node over the properties its types

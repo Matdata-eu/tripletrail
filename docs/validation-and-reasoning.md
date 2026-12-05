@@ -121,6 +121,15 @@ triples: dates on both sides, a tenth open-ended), `tripletrail validate` with t
 takes 4 min 17 s on 4 cores, about four times the 63 s that `?x ex:validity/tt:hasPeriod ?p`
 takes on the same store: the interval check reads the periods of both sides.
 
+For RDF 1.2 data (#855), `sh:reifierShape` on a property shape whose path is a property (or
+the inverse of one) checks the reifiers of each statement it reads: every `?r` with
+`?r rdf:reifies <<( focus p value )>>` (written `focus p value {| ... |}` or `~ ?r` in Turtle)
+must conform to the shape, with one result per reifier that does not, the value as `sh:value`
+and the reifier's own results as `sh:detail`s. With `sh:reificationRequired true` a value
+without any reifier is a result too. `sh:nodeKind sh:TripleTerm` accepts triple terms (alone,
+or in a list of kinds), and `sh:uniqueLang` treats a base direction as part of the language:
+`"A"@ar--ltr` and `"A"@ar--rtl` may both be there, two `@ar--ltr` values may not.
+
 On the tripletrail store, validation reads the data by term ids (#711): focus nodes, paths,
 `sh:class` (with its subclasses), `sh:hasValue`, `sh:in`, `sh:nodeKind`, `sh:minCount` and
 `sh:maxCount`, `sh:equals`, `sh:disjoint`, `sh:subsetOf`, `sh:closed`, `sh:node`,
