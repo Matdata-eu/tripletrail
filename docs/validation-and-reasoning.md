@@ -57,6 +57,10 @@ the nodes the data has triples about, and `sh:targetNode` stays as written. In R
 `Engine::validate_report_with` and `Engine::validate_counted_with` take the lookup graphs;
 lookups need a named data graph when the default graph is the union of the graphs.
 
+As in SHACL 1.2, `sh:datatype`, `sh:nodeKind` and `sh:class` also take a list (#852): a value
+conforms when it has one of the datatypes, is of one of the node kinds, or is an instance of
+one of the classes, and fails with a single result otherwise.
+
 On the tripletrail store, validation reads the data by term ids (#711): focus nodes, paths,
 `sh:class` (with its subclasses), `sh:hasValue`, `sh:in`, `sh:nodeKind`, `sh:minCount` and
 `sh:maxCount`, `sh:equals`, `sh:disjoint`, `sh:closed`, `sh:node`, `sh:property`, `sh:not`,

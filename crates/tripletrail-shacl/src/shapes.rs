@@ -106,8 +106,10 @@ pub(crate) enum Component {
     MaxCount(usize),
     HasValue(Term),
     In(FxHashSet<Term>),
+    /// The node kinds allowed (bits; a SHACL 1.2 list of kinds is their union).
     NodeKind(u8),
-    Datatype(NamedNode),
+    /// The datatypes allowed: one, or any of a SHACL 1.2 list.
+    Datatype(Vec<NamedNode>),
     MinExclusive(Term),
     MinInclusive(Term),
     MaxExclusive(Term),
@@ -117,7 +119,8 @@ pub(crate) enum Component {
     Pattern(Regex),
     LanguageIn(Vec<String>),
     UniqueLang,
-    Class(Term),
+    /// The classes of which each value is an instance: one, or any of a SHACL 1.2 list.
+    Class(Vec<Term>),
     Equals(NamedNode),
     Disjoint(NamedNode),
     LessThan(NamedNode),
@@ -421,6 +424,22 @@ impl Compiler<'_> {
         }
     }
 
+    /// The value of a parameter that SHACL 1.2 also takes as a list (sh:datatype, sh:nodeKind,
+    /// sh:class): the list's members when it is one (`rdf:nil`, or a blank node with
+    /// `rdf:first`), else the value itself.
+    fn one_or_list(&self, value: Term) -> Result<Vec<Term>, ShaclError> {
+        let is_list = match &value {
+            Term::NamedNode(n) => n.as_ref() == rdf::NIL,
+            Term::BlankNode(_) => self.g.object(&value, rdf::FIRST).is_some(),
+            _ => false,
+        };
+        if is_list {
+            list(self.g, &value)
+        } else {
+            Ok(vec![value])
+        }
+    }
+
     fn shapes_of(&mut self, list_head: &Term, depth: usize) -> Result<Vec<ShapeId>, ShaclError> {
         list(self.g, list_head)?
             .iter()
@@ -514,26 +533,35 @@ impl Compiler<'_> {
         for l in self.objects(node, sh::IN) {
             cs.push(Component::In(list(self.g, &l)?.into_iter().collect()));
         }
-        for k in self.objects(node, sh::NODE_KIND) {
-            let kind = match &k {
-                Term::NamedNode(n) => match n.as_str().strip_prefix(sh::NS) {
-                    Some("IRI") => KIND_IRI,
-                    Some("BlankNode") => KIND_BLANK,
-                    Some("Literal") => KIND_LITERAL,
-                    Some("BlankNodeOrIRI") => KIND_BLANK | KIND_IRI,
-                    Some("BlankNodeOrLiteral") => KIND_BLANK | KIND_LITERAL,
-                    Some("IRIOrLiteral") => KIND_IRI | KIND_LITERAL,
+        for value in self.objects(node, sh::NODE_KIND) {
+            let mut mask = 0;
+            for k in self.one_or_list(value)? {
+                let kind = match &k {
+                    Term::NamedNode(n) => match n.as_str().strip_prefix(sh::NS) {
+                        Some("IRI") => KIND_IRI,
+                        Some("BlankNode") => KIND_BLANK,
+                        Some("Literal") => KIND_LITERAL,
+                        Some("BlankNodeOrIRI") => KIND_BLANK | KIND_IRI,
+                        Some("BlankNodeOrLiteral") => KIND_BLANK | KIND_LITERAL,
+                        Some("IRIOrLiteral") => KIND_IRI | KIND_LITERAL,
+                        _ => 0,
+                    },
                     _ => 0,
-                },
-                _ => 0,
-            };
-            if kind == 0 {
-                return Err(bad(format!("{node}: unknown sh:nodeKind {k}")));
+                };
+                if kind == 0 {
+                    return Err(bad(format!("{node}: unknown sh:nodeKind {k}")));
+                }
+                mask |= kind;
             }
-            cs.push(Component::NodeKind(kind));
+            cs.push(Component::NodeKind(mask));
         }
-        for d in self.objects(node, sh::DATATYPE) {
-            cs.push(Component::Datatype(self.iri(node, sh::DATATYPE, d)?));
+        for value in self.objects(node, sh::DATATYPE) {
+            let types = self
+                .one_or_list(value)?
+                .into_iter()
+                .map(|d| self.iri(node, sh::DATATYPE, d))
+                .collect::<Result<_, _>>()?;
+            cs.push(Component::Datatype(types));
         }
         for v in self.objects(node, sh::MIN_EXCLUSIVE) {
             cs.push(Component::MinExclusive(v));
@@ -580,8 +608,8 @@ impl Compiler<'_> {
         if self.flag(node, sh::UNIQUE_LANG) {
             cs.push(Component::UniqueLang);
         }
-        for c in self.objects(node, sh::CLASS) {
-            cs.push(Component::Class(c));
+        for value in self.objects(node, sh::CLASS) {
+            cs.push(Component::Class(self.one_or_list(value)?));
         }
         for (p, make) in [
             (sh::EQUALS, Component::Equals as fn(NamedNode) -> Component),
