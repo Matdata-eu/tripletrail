@@ -1133,8 +1133,14 @@ impl Server {
                 let queue = Arc::clone(&queue);
                 let state = Arc::clone(&self.state);
                 spawn_deep(move || {
-                    // Ends once every worker has, and the queue is empty.
-                    while let Ok((request, running)) = queue.lock_unpoisoned().recv() {
+                    loop {
+                        // Taken in a statement of its own: the queue's lock is let go before
+                        // the write runs, so the write threads run writes at the same time.
+                        let next = queue.lock_unpoisoned().recv();
+                        // Ends once every worker has, and the queue is empty.
+                        let Ok((request, running)) = next else {
+                            break;
+                        };
                         let _ = panic::catch_unwind(AssertUnwindSafe(|| handle(&state, request)));
                         drop(running);
                     }
