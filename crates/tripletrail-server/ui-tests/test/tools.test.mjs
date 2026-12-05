@@ -106,7 +106,7 @@ test("Map: the style loads and a layer draws features", async (t) => {
   // longer needs as it zooms to the data, and the body of a cancelled one cannot be read: such a
   // tile does not count, rather than failing the wait.
   const tile = page.waitForResponse(async (r) =>
-    /\/ds\/tiles\/[^/]+\/\d+\/\d+\/\d+\.mvt$/.test(r.url()) && r.status() === 200 &&
+    /\/ds\/tiles\/[^/]+\/\d+\/\d+\/\d+\.mvt(\?v=[0-9a-f]{16})?$/.test(r.url()) && r.status() === 200 &&
     (await r.body().catch(() => Buffer.alloc(0))).length > 0);
   await page.goto(base + "/$/ui/map/ds");
   assert.equal((await style).status(), 200);
@@ -118,6 +118,27 @@ test("Map: the style loads and a layer draws features", async (t) => {
   assert.match(text, /Section 12/);
   assert.match(text, /Station 10/);
   assert.ok(await page.locator("#map-canvas canvas").count(), "the map draws on a canvas");
+});
+
+test("Map: its tiles name the data they show, and move to the new data after a write", async (t) => {
+  const page = await open(t);
+  const versioned = (r) => {
+    const m = r.url().match(/\/ds\/tiles\/[^/]+\/\d+\/\d+\/\d+\.mvt\?v=([0-9a-f]{16})/);
+    return m && r.status() === 200 ? m[1] : null;
+  };
+  const first = page.waitForResponse((r) => versioned(r) !== null);
+  await page.goto(base + "/$/ui/map/ds");
+  const before = versioned(await first);
+  const write = await fetch(base + "/ds/update", {
+    method: "POST",
+    headers: { "Content-Type": "application/sparql-update" },
+    body: "INSERT DATA { <urn:ui-test:a> <urn:ui-test:b> <urn:ui-test:c> }",
+  });
+  assert.ok(write.ok, `the write: ${write.status}`);
+  // The page asks the version every 30 s while visible, and at once when it shows again.
+  const moved = page.waitForResponse((r) => versioned(r) !== null && versioned(r) !== before);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  assert.notEqual(versioned(await moved), before);
 });
 
 test("Explore: a start IRI draws its node and its neighbours", async (t) => {

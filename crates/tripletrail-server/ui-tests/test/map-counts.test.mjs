@@ -142,3 +142,26 @@ test("Map counts: an area counts only what is in it, with either relation, panel
     assert.deepEqual(await stationCount(page), closed, rel);
   }
 });
+
+test("Map counts: a layer not counted within the query memory shows a dash and why (#994)", async (t) => {
+  const page = await open(t);
+  // The server's answer, with the stations marked as one too large for the query memory.
+  await page.route(/\/ds\/tiles\/facets\?/, async (route) => {
+    const response = await route.fetch();
+    const out = await response.json();
+    for (const c of out.collections) {
+      if (c.collection !== "Station") continue;
+      Object.assign(c, { counted: false, features: null, unlocated: null, facets: [], error: "too large" });
+    }
+    out.uncounted = ["Station"];
+    await route.fulfill({ response, json: out });
+  });
+  await page.goto(base + "/$/ui/map/ds");
+  const entry = page.locator('#map-layers .map-entry[data-id="Station"]');
+  assert.deepEqual(await stationCount(page), { count: "–", apart: "" });
+  assert.equal(await entry.locator(".map-count").getAttribute("title"), "Not counted: too large");
+  // The other layers keep their counts.
+  const other = page.locator('#map-layers .map-entry:not([data-id="Station"]) .map-count:not(.map-counting)').first();
+  await other.waitFor();
+  assert.match((await other.innerText()).trim(), /^\d/);
+});

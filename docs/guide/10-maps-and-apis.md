@@ -21,7 +21,9 @@ a geometry: here Station and Section.
   layer's filters and the drawn area, whether its filter panel is open or not. Features without
   a geometry are not in it: when there are any, and no area is drawn, the line under the layer
   says how many, as "· 2 without a location". While a count is made again, the one before shows
-  dimmed, and a count that failed shows "–" with the error as its tooltip.
+  dimmed, and a count that failed shows "–" with the error as its tooltip. So does a layer
+  too large to count within the dataset's query memory while the others are counted (a search
+  with every layer on, under a small `--query-memory`): the other layers keep their counts.
 - **Filters**: each layer has facets for its properties with counts (electrified, maximum
   speed), and a range for numbers (length).
 - **Colour by** draws a layer in a colour per value of a facet, with a key. A facet's
@@ -37,6 +39,9 @@ a geometry: here Station and Section.
   "Brussel-West".
 - **Views**, when the shapes name some, show one theme at a time: see
   [Name views of the map](#name-views-of-the-map).
+- **Fresh tiles**: the browser keeps the tiles it has seen, so panning back costs no request.
+  After a write to the dataset, the page moves to the new data by itself within 30 seconds
+  (at once when you change a filter, or come back to the tab), with no reload.
 - **Layers**: the eye beside a layer shows or hides it (**Show all** and **Hide all** do every
   layer). A layer drawn only from a closer zoom is greyed out until then, with a magnifier
   that zooms in to it. The funnel opens the layer's filters and shows how many are on.
@@ -755,9 +760,48 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "If-None-Match: $tag" http://localho
 304
 ```
 
-The answers say `Cache-Control: no-cache`: a cache may keep a tile but asks the server each
-time whether it is still current, which costs a few bytes. When several users open the same
-view at once, the server draws each new tile once and answers the others from its cache.
+Asked without the version below, the answers say `Cache-Control: no-cache`: a cache may keep
+a tile but asks the server each time whether it is still current, which costs a few bytes.
+When several users open the same view at once, the server draws each new tile once and answers
+the others from its cache.
+
+The tile URLs of `style.json` name the data they show: they end in `?v=` and the dataset's
+tile version, 16 hex digits that change with every write, a change of the shapes, a restart and
+a reload of the access configuration. `/ds/tiles/version` gives the current one (and the data
+version to cite), so a page can tell that its tiles are of older data and move to the new
+URLs. The style's tile URL has the token that endpoint gives:
+
+<!-- test: run -->
+```sh
+v=$(curl -s http://localhost:7878/ds/tiles/version | sed 's/.*"tileVersion":"\([0-9a-f]*\)".*/\1/')
+curl -s http://localhost:7878/ds/tiles/style.json | grep -oF "/ds/tiles/all/{z}/{x}/{y}.mvt?v=$v" | wc -l
+```
+
+<!-- test: output -->
+```text
+1
+```
+
+`v` is not a filter: a tile with it has the same bytes as one without, and an application that
+builds its own tile URLs adds its filters after it with `&`. The map's style, facets and
+search answers carry the token in a `TripleTrail-Tile-Version` header too.
+
+A tile asked with the current token may be kept for an hour without asking again
+(`--tile-max-age`, see the production chapter): an anonymous caller's tile says so to a CDN or
+proxy in front too, so the next visitors get it from there.
+
+<!-- test: run -->
+```sh
+v=$(curl -s http://localhost:7878/ds/tiles/version | sed 's/.*"tileVersion":"\([0-9a-f]*\)".*/\1/')
+curl -s -D - -o /dev/null "http://localhost:7878/ds/tiles/all/8/131/86.mvt?v=$v" | tr -d '\r' | grep -i '^cache-control'
+curl -s -D - -o /dev/null http://localhost:7878/ds/tiles/all/8/131/86.mvt | tr -d '\r' | grep -i '^cache-control'
+```
+
+<!-- test: output -->
+```text
+Cache-Control: public, max-age=3600, immutable
+Cache-Control: no-cache
+```
 
 The tiles a dataset draws at the same time share a memory budget: what they keep of the
 geometries they read and draw may be 1 GB between them, or a quarter of the dataset's memory

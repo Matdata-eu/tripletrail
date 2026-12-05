@@ -1131,6 +1131,7 @@ pub(crate) fn route(
     timeout: Option<Duration>,
     view: &View,
     lang: &str,
+    anonymous: bool,
 ) -> Result<Reply, HttpError> {
     let (rest, previewed, base) = match rest {
         // A preview's id is 32 hex digits, which no tile's zoom is: a collection whose id is
@@ -1163,7 +1164,10 @@ pub(crate) fn route(
                 state.options.map_attribution.as_deref().unwrap_or_default(),
             )
         });
-        let mut style = style(&entry.name, &collections, base, basemap);
+        // The tile URLs name the data they show (#869), but a preview's: its tiles are not
+        // kept.
+        let token = tile_version(state, entry).filter(|_| previewed.is_none());
+        let mut style = style(&entry.name, &collections, base, basemap, token.as_deref());
         style["metadata"]["tripletrail:basemaps"] = basemaps(
             state.options.map_tiles.as_deref(),
             state.options.map_attribution.as_deref(),
@@ -1171,16 +1175,20 @@ pub(crate) fn route(
         );
         // The data the map shows, for citing it (#37): the store's write generation, and the
         // version of the dataset's own shapes when it has some.
-        if let Some((generation, shapes)) = data_version(state, entry) {
-            style["metadata"]["tripletrail:dataVersion"] = match shapes {
-                Some(shapes) => format!("{generation}-{shapes}"),
-                None => generation.to_string(),
-            }
-            .into();
+        if let Some(shown) = shown_data_version(state, entry) {
+            style["metadata"]["tripletrail:dataVersion"] = shown.into();
+        }
+        // The data its tiles show, as their URLs name it (#869).
+        if let Some(token) = token {
+            style["metadata"]["tripletrail:tileVersion"] = token.into();
         }
         let mut reply = Reply::bytes(200, "application/json", style.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+        with_tile_version(&mut reply, state, entry);
         return Ok(reply);
+    }
+    if rest == ["version"] {
+        return Ok(version_reply(state, entry, request));
     }
     if rest == ["search"] {
         let (collections, _) = shown()?;
@@ -1188,6 +1196,7 @@ pub(crate) fn route(
         let found = search(entry, &collections, q, timeout, view)?;
         let mut reply = Reply::bytes(200, "application/json", found.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+        with_tile_version(&mut reply, state, entry);
         return Ok(reply);
     }
     if rest == ["facets"] {
@@ -1229,7 +1238,15 @@ pub(crate) fn route(
         let slots: Vec<Mutex<Option<Result<serde_json::Value, HttpError>>>> =
             chosen.iter().map(|_| Mutex::new(None)).collect();
         // The request's query memory, shared by the collections counted at once (#771).
+        let whole = view;
         let view = &view.share(chosen.len().clamp(1, PARALLEL));
+        let left = || match deadline {
+            Some(d) => match d.checked_duration_since(std::time::Instant::now()) {
+                Some(left) if !left.is_zero() => Ok(Some(left)),
+                _ => Err(HttpError(503, crate::TIMED_OUT.to_owned())),
+            },
+            None => Ok(None),
+        };
         std::thread::scope(|scope| {
             for _ in 0..chosen.len().clamp(1, PARALLEL) {
                 scope.spawn(|| {
@@ -1238,14 +1255,7 @@ pub(crate) fn route(
                         let Some(c) = chosen.get(i) else {
                             break;
                         };
-                        let result = match deadline {
-                            Some(d) => match d.checked_duration_since(std::time::Instant::now()) {
-                                Some(left) if !left.is_zero() => Ok(Some(left)),
-                                _ => Err(HttpError(503, crate::TIMED_OUT.to_owned())),
-                            },
-                            None => Ok(None),
-                        }
-                        .and_then(|left| {
+                        let result = left().and_then(|left| {
                             facet_counts(
                                 entry,
                                 c,
@@ -1258,7 +1268,9 @@ pub(crate) fn route(
                                 false,
                             )
                         });
-                        let failed = result.is_err();
+                        // A collection whose share of the query memory is too small is counted
+                        // again below, alone (#994): the others go on.
+                        let failed = result.as_ref().is_err_and(|e| !out_of_memory(e));
                         *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
                         if failed {
                             // The others stop at their next collection.
@@ -1270,8 +1282,35 @@ pub(crate) fn route(
             }
         });
         let mut each = Vec::with_capacity(chosen.len());
-        for slot in slots {
+        for (slot, c) in slots.into_iter().zip(&chosen) {
             match slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                // Too large for its share (#994): counted alone, with the request's whole query
+                // memory, once the others are done; still too large, it is marked, not counted,
+                // rather than fail the facets of every collection.
+                Some(Err(e)) if out_of_memory(&e) && chosen.len() > 1 => {
+                    let alone = left().and_then(|left| {
+                        facet_counts(
+                            entry,
+                            c,
+                            &collections,
+                            params,
+                            left,
+                            whole,
+                            version,
+                            stale_for,
+                            false,
+                        )
+                    });
+                    match alone {
+                        // Or past the request's deadline, which the retry may run into. A search
+                        // too broad for the whole query memory is the 400 it is alone: more or
+                        // longer words answer it.
+                        Err(e) if e.0 == 503 => each.push(uncounted(c, &e)),
+                        alone => each.push(alone?),
+                    }
+                }
+                // Alone already: marked as above.
+                Some(Err(e)) if e.0 == 503 && out_of_memory(&e) => each.push(uncounted(c, &e)),
                 Some(result) => each.push(result?),
                 None => return Err(HttpError(503, crate::TIMED_OUT.to_owned())),
             }
@@ -1313,6 +1352,7 @@ pub(crate) fn route(
         }
         let mut reply = Reply::bytes(200, "application/json", counts.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+        with_tile_version(&mut reply, state, entry);
         return Ok(reply);
     }
     if rest == ["features"] {
@@ -1387,6 +1427,7 @@ pub(crate) fn route(
         )?;
         let mut reply = Reply::bytes(200, "application/json", counts.to_string().into_bytes());
         reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+        with_tile_version(&mut reply, state, entry);
         return Ok(reply);
     }
     let [layer, z, x, y] = rest else {
@@ -1446,15 +1487,21 @@ pub(crate) fn route(
     let matched = |tag: &str| {
         crate::request_header(request, "If-None-Match").is_some_and(|v| matches_tag(v, tag))
     };
-    let mut headers = vec![(
-        "Cache-Control",
-        if grants.is_some() {
-            "private, no-cache"
-        } else {
-            "no-cache"
-        }
-        .to_owned(),
-    )];
+    // Asked with the tile version of the data the answer is of (#869): of `version` itself,
+    // so a write between the two can't name older tiles by a newer version.
+    let current = version.is_some_and(|v| {
+        params.get(TILE_VERSION_KEY) == Some(tile_version_of(state, entry, v).as_str())
+    });
+    let cache_control = |tagged: bool| {
+        tile_cache_control(
+            state.options.tile_max_age,
+            tagged,
+            current,
+            anonymous,
+            grants.is_some(),
+        )
+    };
+    let mut headers = vec![("Cache-Control", cache_control(tag.is_some()))];
     let not_modified = |headers: Vec<(&'static str, String)>| {
         let mut reply = Reply::empty(304);
         reply.headers = headers;
@@ -1601,7 +1648,8 @@ pub(crate) fn route(
     if last_used {
         warm_in_background(state, entry);
         // Nor is the answer tagged or kept as that of the data as it is.
-        headers.retain(|(name, _)| *name != "ETag");
+        headers.retain(|(name, _)| *name != "ETag" && *name != "Cache-Control");
+        headers.push(("Cache-Control", cache_control(false)));
     }
     // The data version a collection's tile is kept for: see `indexes`; that of the request's
     // collections when it is read with its query.
@@ -1843,6 +1891,100 @@ fn canonical(params: &Params) -> String {
         .map(|(k, v)| format!("{}={}", crate::json_string(k), crate::json_string(v)))
         .collect::<Vec<_>>()
         .join("&")
+}
+
+/// The tile version of `entry` (#869, DR 0014): 16 hex digits naming the data its tiles show,
+/// for their URLs (`?v=`). It changes with the data version, the server's version, the
+/// dataset's attach (a restart can give an old generation to other data) and every load of
+/// the access configuration (a reload may limit what anonymous callers read). None when the
+/// store keeps no data version.
+pub(crate) fn tile_version(state: &State, entry: &Entry) -> Option<String> {
+    Some(tile_version_of(state, entry, data_version(state, entry)?))
+}
+
+/// The [tile version](tile_version) of `entry` at data version `version`.
+fn tile_version_of(state: &State, entry: &Entry, version: crate::ogc::DataVersion) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    env!("CARGO_PKG_VERSION").hash(&mut hasher);
+    entry.attached.hash(&mut hasher);
+    entry.id.hash(&mut hasher);
+    version.hash(&mut hasher);
+    state
+        .auth
+        .as_ref()
+        .map(crate::auth::Auth::loads)
+        .hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// The `Cache-Control` of a tile answer (#869, DR 0014). One that may be kept for
+/// `--tile-max-age` without asking again (`immutable`) has the data version's tag (`tagged`:
+/// a caller who reads everything, of the data as it is, not drawn from the index before a
+/// write, no preview) and was asked with the tile version of that data (`current`): `public`
+/// for an anonymous caller, `private` for a signed-in one, whose tile a shared cache must not
+/// hand to others. Any other answer is asked again each time: `private` for a caller limited
+/// to some graphs or rows.
+fn tile_cache_control(
+    max_age: u64,
+    tagged: bool,
+    current: bool,
+    anonymous: bool,
+    limited: bool,
+) -> String {
+    match (max_age, tagged && current, anonymous, limited) {
+        (_, _, _, true) => "private, no-cache".to_owned(),
+        (1.., true, true, false) => format!("public, max-age={max_age}, immutable"),
+        (1.., true, false, false) => format!("private, max-age={max_age}, immutable"),
+        _ => "no-cache".to_owned(),
+    }
+}
+
+/// The data version as `style.json` shows it, for citing (#37): the store's write generation,
+/// and `-` and the version of the dataset's own shapes when it has some.
+fn shown_data_version(state: &State, entry: &Entry) -> Option<String> {
+    data_version(state, entry).map(|(generation, shapes)| match shapes {
+        Some(shapes) => format!("{generation}-{shapes}"),
+        None => generation.to_string(),
+    })
+}
+
+/// The response header that carries the [tile version](tile_version) on the map's other
+/// answers, for a page to move its tiles to a new one on the way (#869).
+pub(crate) const TILE_VERSION_HEADER: &str = "TripleTrail-Tile-Version";
+
+/// The query parameter of a tile URL that names its [tile version](tile_version): no filter,
+/// nor a facet's bare key.
+const TILE_VERSION_KEY: &str = "v";
+
+/// `reply` with the [`TILE_VERSION_HEADER`] of `entry`, when it has a version.
+fn with_tile_version(reply: &mut Reply, state: &State, entry: &Entry) {
+    if let Some(token) = tile_version(state, entry) {
+        reply.headers.push((TILE_VERSION_HEADER, token));
+    }
+}
+
+/// `GET /{ds}/tiles/version` (#869): the [tile version](tile_version) and the data version,
+/// never kept, with the token as its tag; it reads the data version only, never the
+/// collections, so it stays quick while they are made again after a write.
+fn version_reply(state: &State, entry: &Entry, request: &tiny_http::Request) -> Reply {
+    let token = tile_version(state, entry);
+    let shown = shown_data_version(state, entry);
+    let mut headers = vec![("Cache-Control", "no-cache".to_owned())];
+    if let Some(token) = &token {
+        let tag = format!("\"{token}\"");
+        headers.push((TILE_VERSION_HEADER, token.clone()));
+        headers.push(("ETag", tag.clone()));
+        if crate::request_header(request, "If-None-Match").is_some_and(|v| matches_tag(v, &tag)) {
+            let mut reply = Reply::empty(304);
+            reply.headers = headers;
+            return reply;
+        }
+    }
+    let body = serde_json::json!({ "tileVersion": token, "dataVersion": shown });
+    let mut reply = Reply::bytes(200, "application/json", body.to_string().into_bytes());
+    reply.headers = headers;
+    reply
 }
 
 /// A tile answer's `ETag` (weak: the gzipped and plain bytes share it). It holds when the
@@ -2476,7 +2618,11 @@ fn facet_filter(
             .0
             .iter()
             .filter(|(k, _)| {
-                *k == dotted || (bare && *k == facet.key && !SCOPE_KEYS.contains(&k.as_str()))
+                *k == dotted
+                    || (bare
+                        && *k == facet.key
+                        && !SCOPE_KEYS.contains(&k.as_str())
+                        && k != TILE_VERSION_KEY)
             })
             .map(|(_, v)| v.as_str())
             .collect();
@@ -4617,6 +4763,27 @@ const MAX_FACET_COLLECTIONS: usize = 64;
 /// collection lists only its own 50 most frequent values), a range's lowest `min`, highest
 /// `max` and its counts added up (when all its bounds are numbers, or all text such as dates,
 /// and it has one unit). A feature of two of the classes is counted in each.
+/// Whether `e` is a query past its query memory (a 503), or a full-text search whose matches
+/// are (a 400): what more query memory would answer.
+fn out_of_memory(e: &HttpError) -> bool {
+    (e.0 == 503 && e.1.contains("more memory than its limit"))
+        || (e.0 == 400 && e.1.starts_with("full-text search:") && e.1.contains("query memory"))
+}
+
+/// The answer for a collection of a facets request whose facets could not be counted within
+/// the query memory (#994): no counts, and why.
+fn uncounted(collection: &Collection, e: &HttpError) -> serde_json::Value {
+    serde_json::json!({
+        "collection": collection.id,
+        "title": collection.title,
+        "features": null,
+        "unlocated": null,
+        "facets": [],
+        "counted": false,
+        "error": e.1,
+    })
+}
+
 fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
     use serde_json::{Value, json};
     let total: u64 = each.iter().filter_map(|c| c["features"].as_u64()).sum();
@@ -4778,6 +4945,15 @@ fn combine_facets(each: Vec<serde_json::Value>) -> serde_json::Value {
     if each.iter().any(|c| c.get("km").is_some()) {
         out["km"] = sum_km(each.iter().map(|c| &c["km"]));
     }
+    // The collections not counted within the query memory (#994): `features` leaves them out.
+    let uncounted: Vec<&Value> = each
+        .iter()
+        .filter(|c| c["counted"] == false)
+        .map(|c| &c["collection"])
+        .collect();
+    if !uncounted.is_empty() {
+        out["uncounted"] = json!(uncounted);
+    }
     out
 }
 
@@ -4844,6 +5020,7 @@ fn style(
     collections: &[Collection],
     base: &str,
     basemap: Option<(&str, &str)>,
+    tile_version: Option<&str>,
 ) -> serde_json::Value {
     use serde_json::json;
     let mut sources = serde_json::Map::new();
@@ -4872,7 +5049,10 @@ fn style(
         "tripletrail".into(),
         json!({
             "type": "vector",
-            "tiles": [format!("{base}/all/{{z}}/{{x}}/{{y}}.mvt")],
+            "tiles": [match tile_version {
+                Some(v) => format!("{base}/all/{{z}}/{{x}}/{{y}}.mvt?{TILE_VERSION_KEY}={v}"),
+                None => format!("{base}/all/{{z}}/{{x}}/{{y}}.mvt"),
+            }],
             "minzoom": 0,
             "maxzoom": STYLE_MAX_ZOOM,
         }),

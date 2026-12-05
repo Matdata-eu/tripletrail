@@ -310,7 +310,7 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   TripleTrail's store keeps no such caches and is skipped.
 - `--cors <origin>` (repeatable) allows cross-origin requests from those origins, `--cors`
   alone from every origin. Pages may send `Authorization`, `Content-Type`, `Accept` and `X-API-Key`, and
-  read `X-Result-Incomplete`, `X-Cache`, `X-Truncated` and `Server` from answers. Every answer
+  read `X-Result-Incomplete`, `X-Cache`, `X-Truncated`, `Server`, `TripleTrail-Violations` and `TripleTrail-Tile-Version` from answers. Every answer
   carries `Server: TripleTrail/<version>`, which names the engine so that query tools can
   recognise it: MatGUI's Explain view (from 6.15.0) and YASGUI's explain plugin (from 1.1.0)
   then ask `/{ds}/explain` for the plan.
@@ -2779,7 +2779,11 @@ version.
   queries the request runs at once (up to 4 collections of a tile, up to 5 facets of a
   collection). Before, each of them had the whole limit: a tile of 31 collections with a
   text filter read on 4 threads, id joins and evaluator apart, could hold eight times
-  `--query-memory`. Past its share a query fails, and the request answers `503`. The facet
+  `--query-memory`. Past its share a query fails, and the request answers `503`, except for
+  the facets of several collections (#994): a collection whose share was too small is counted
+  again alone, with the request's whole limit, once the others are done, and one that is still
+  too large (or runs past the request's timeout then) is marked rather than failing the rest
+  (see `uncounted` under the facets of several collections). The facet
   indexes of the map, kept for every request, are made under `--query-memory` alone.
 - **Lookup joins**: `--lookup-joins` (`TRIPLETRAIL_LOOKUP_JOINS`, on by default; `--lookup-joins
   false` turns it off, and `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off` are accepted; an
@@ -4174,7 +4178,8 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   refused with `413` and the bytes it needed; one that fits but finds the rest held by other
   builds gets `503`, to ask again. A tile under the budget is the same as without one.
 - A tile answer has a weak `ETag` (#595), made from the data version, the caller's grants,
-  the layer, the tile and every query parameter (in any order), with `Cache-Control: no-cache`.
+  the layer, the tile and every query parameter (in any order), with `Cache-Control: no-cache`
+  unless it may be kept (below).
   A request whose `If-None-Match` names it gets `304` with no body, before any tile is looked
   up or drawn, so a browser or a proxy in front revalidates its tiles cheaply. A caller who
   reads only some graphs or rows gets `private, no-cache` and a tag of the answer's bytes, as
@@ -4183,6 +4188,41 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   (and while the collections are made again the tiles have none). A restart or a new server
   version gives new tags too. A tile drawn again, after a restart or on another server of the
   same version and data, has the same bytes (#911).
+- The tile version (#869) names the data a tile shows: 16 hex digits of a hash of the server's
+  version, the dataset's attach, its data version and the loads of the access configuration,
+  so a write, a shapes change, a restart (whose generations may start again) or a reload of
+  `--auth-config` gives a new one. `style.json` gives it as `metadata."tripletrail:tileVersion"`
+  and in its tile URL, `…/all/{z}/{x}/{y}.mvt?v={token}` (a preview's style has none). `v` is no
+  filter, nor a facet's bare `{key}=value`: a tile asked with it has the bytes of one asked
+  without; it is part of the tag. A client that builds its own tile URLs takes the token from
+  the style or the endpoint below, and adds its filters after it with `&`.
+  `GET /{ds}/tiles/version` answers `{"tileVersion": …, "dataVersion": …}` (`dataVersion` as
+  in the style), `Cache-Control: no-cache`, with the token as its `ETag`, so a page that checks
+  it gets `304` until the data changes. It reads the data version only, not the collections, so
+  it stays quick while they are made again after a write. The style's, facets' (`/tiles/facets`
+  and `/tiles/facets/{collection}`) and search's answers carry the token in the header
+  `TripleTrail-Tile-Version` too (exposed to other origins by CORS). Both are `null` or left out
+  for a store that keeps no generation.
+- A tile asked with the current tile version (`v=`, as the style's URL has it) may be kept
+  without asking again for `--tile-max-age` seconds (`TRIPLETRAIL_TILE_MAX_AGE`, 3600 by
+  default; DR 0014), when its answer has the data version's tag: the caller reads every graph
+  and row, and the tile is of the data as it is (not while the collections are made again
+  after a write, nor drawn from the index before it, nor a preview). An anonymous caller's
+  answer says `Cache-Control: public, max-age=N, immutable`, so a CDN or proxy in front keeps
+  it too; a signed-in caller's says `private, max-age=N, immutable`, for the browser alone, as
+  a shared cache would hand it to whoever asks the same URL. Every other answer is asked
+  again each time, as above: one without `v` or with another one (`no-cache`), and any answer
+  to a caller limited to some graphs or rows (`private, no-cache`, never kept by a shared
+  cache). Its `304` says the same as its `200`. `--tile-max-age 0` sends `no-cache` on every
+  tile; the version, its endpoint and header stay. A kept URL is never stale, as a write gives
+  new URLs; `N` only bounds how long a client that never looks at the version shows older
+  data. Tightening access does not reach copies already made: tiles an anonymous caller got
+  before a reload limited anonymous access stay in shared caches and browsers for at most
+  `N` (the reload gives a new version, so pages move off them). Purge the CDN after
+  tightening access, or run with `--tile-max-age 0` where that window matters.
+- The web UI's Map page asks `/{ds}/tiles/version` every 30 seconds while it is visible and
+  when it shows again, takes the `TripleTrail-Tile-Version` of its style, facets and search
+  answers, and on a new version moves its tiles to it (#869).
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
@@ -4212,6 +4252,8 @@ dataset, the one the web UI's Map page draws:
 - `metadata."tripletrail:dataVersion"` is the data version the map shows, for citing it: the
   store's write generation, and with the dataset's own shapes `-` and their version. A write or
   a shapes change gives a new one. Stores that keep no generation leave it out.
+- `metadata."tripletrail:tileVersion"` is the tile version the style's tile URL carries as
+  `?v=` (#869, see the tiles above).
 - `metadata."tripletrail:views"`, when the shapes have map views (`tts:MapView` not
   `sh:deactivated`), lists them by `sh:order`, then by title: `key`, `title`, `description`,
   the `collections` each shows, and the `filters` (`{id: {key: [values] | {"min", "max"}}}`)
@@ -4393,7 +4435,10 @@ same error at once. Other failures (a memory limit) are tried again on the next 
 - `/{ds}/tiles/facets?collection=A&collection=B` counts several collections in one request
   (#92, up to 64): `collections` holds each one's answer, as `/{ds}/tiles/facets/{id}` gives
   it; `features` their sum; `unlocated` the sum of theirs (`null` when every one is `null`);
-  and `shared` the facets whose key more than one of them has,
+  `uncounted`, when there are any, the collections whose facets could not be counted within
+  the query memory (#994; each with `"counted": false`, `features` and `unlocated` `null`, no
+  facets, and the `error`; a full-text search too broad even for the whole limit is still the
+  `400` it is alone); and `shared` the facets whose key more than one of them has,
   with `collections` naming them. A shared values facet adds up the counts of each value (its
   50 most frequent kept, `more` when any collection had more; then the sums are lower bounds,
   as each collection counts only its own 50 most frequent values), a range takes the lowest
