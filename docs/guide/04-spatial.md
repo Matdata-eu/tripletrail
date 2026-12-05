@@ -222,7 +222,13 @@ Brussels-Central,Brussels-South,1880
 ```
 
 The spatial index turns such a filter into a search of the index rather than a comparison of
-every pair, so the same query stays fast on millions of geometries.
+every pair, so the same query stays fast on millions of geometries. It does so too when a
+`BIND` computes the distance and the `FILTER` compares it
+(`BIND(geof:distance(?p, ?q, uom:metre) AS ?d) FILTER(?d < 2500)`), or when the bound, the unit
+or the point comes from a `BIND` of a constant or a `VALUES` block of one row
+(`VALUES ?max { 2500 } FILTER(geof:distance(?p, ?q, uom:metre) < ?max)`). A distance changed
+before it is compared, such as `geof:distance(...) / 1000 AS ?km` then `?km < 30`, is not
+recognised: compare the distance itself.
 
 The index is built the first time a query needs it (or at start, on a server) and saved with
 the dataset each time its writes are written into a new checkpoint. A server that starts again

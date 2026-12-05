@@ -731,14 +731,27 @@ impl PgrService {
                 }
                 let (network, cache_hit) = self.network(request)?;
                 let start = Instant::now();
-                let table = shapes::report_table(
-                    &self.store,
-                    self.union,
-                    &*self.evaluator,
-                    &network,
-                    request,
-                    request.limit,
-                )?;
+                let route = !request.start_vids.is_empty() || !request.vias.is_empty();
+                let table = if route {
+                    let steps = self.unconstrained_route(request, &network)?;
+                    shapes::report_route_table(
+                        &self.store,
+                        self.union,
+                        &*self.evaluator,
+                        &network,
+                        request,
+                        &steps,
+                    )?
+                } else {
+                    shapes::report_table(
+                        &self.store,
+                        self.union,
+                        &*self.evaluator,
+                        &network,
+                        request,
+                        request.limit,
+                    )?
+                };
                 (stats.cache_hit, stats.build, stats.search) =
                     (cache_hit, network.stats, start.elapsed());
                 table
@@ -835,6 +848,52 @@ impl PgrService {
             .map(|r| QuerySolution::from((Arc::clone(&variables), r)))
             .collect();
         Ok((variables, solutions))
+    }
+
+    /// The steps of the route `rail:route` (or `pgr_dijkstraVia` with `pgr:via`) finds for a
+    /// `rail:compatibilityReport` in route mode (#953), on the network without the rules and
+    /// without `pgr:constraint`: the edges it takes, in order (their ids in `network`), each
+    /// with the cost of the route up to it. The rows of the vertices where a leg ends (edge
+    /// -1 or -2) are left out.
+    fn unconstrained_route(
+        &self,
+        request: &Request,
+        network: &Network,
+    ) -> Result<Vec<(u32, Option<Term>)>, PgrError> {
+        let mut route = request.clone();
+        let via = !request.vias.is_empty();
+        route.function = if via {
+            PgrFunction::DijkstraVia
+        } else {
+            PgrFunction::Dijkstra
+        };
+        route.constraint = None;
+        route.shapes = None;
+        route.shape_nodes = Vec::new();
+        route.vehicle = None;
+        route.rules = None;
+        route.limit = None;
+        let agg = if via {
+            Column::RouteAggCost
+        } else {
+            Column::AggCost
+        };
+        let rows = self.run_paths(&route, &[Column::Edge, agg])?;
+        let id_of: HashMap<&Term, u32> = network
+            .graph
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e, i as u32))
+            .collect();
+        Ok(rows
+            .into_iter()
+            .filter_map(|mut row| {
+                let agg_cost = row.pop().flatten();
+                let edge = row.pop().flatten()?;
+                Some((*id_of.get(&edge)?, agg_cost))
+            })
+            .collect())
     }
 
     fn run_paths(&self, request: &Request, columns: &[Column]) -> Result<Vec<Row>, PgrError> {
