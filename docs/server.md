@@ -477,10 +477,15 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   this one to avoid retrying a request on a connection the server just closed. At start the
   server raises its soft open-file limit (`ulimit -n`) to the hard limit and logs `open file
   limit: N`; raise the hard limit (systemd's `LimitNOFILE`, Docker's `--ulimit nofile`) for
-  many connections at once. When a connection
-  cannot be set up, for example with no descriptor or thread left, it is closed and the server
-  goes on accepting others, and stderr says `dropped N connection(s) that could not be set up:
+  many connections at once. When a connection cannot be set up, for example with no descriptor
+  or thread left, it is closed and the server goes on accepting others, and stderr says `dropped N connection(s) that could not be set up:
   …` at most once a minute.
+- The server runs without transparent huge pages, for the whole process (#1045): its
+  allocator asks for none and the process opts out of the system's (`PR_SET_THP_DISABLE`), and
+  the log says `transparent huge pages: off` at start. With them, each thread's first
+  allocations took a 2 MiB huge page, so an idle connection cost about 490 KB instead of about
+  75 KB (1,000 idle connections: 528 MB, against 108 MB). `MIMALLOC_ALLOW_THP=1` in the
+  environment turns them back on. This applies to every command (`load` too), and only on Linux.
 - `--threads` (4 by default) is the number of worker threads that answer requests.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
