@@ -1832,8 +1832,11 @@ impl Engine {
             Some(token) => self.pgr.with_cancellation_token(token.clone()),
             None => self.pgr.clone(),
         };
-        let pgr = match self.services_dataset() {
-            Some(d) => pgr.with_dataset(d),
+        // The union of all graphs as the default graph is no caller's limit: the shape
+        // filters then read every graph (#949).
+        let pgr = match &self.service_dataset {
+            Some(d) => pgr.with_dataset(d.clone()),
+            None if self.reads_named_graphs_as_default() => pgr.with_union_default_graph(),
             None => pgr,
         };
         match &self.service_rows {

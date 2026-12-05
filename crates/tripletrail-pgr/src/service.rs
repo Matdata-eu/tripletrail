@@ -161,6 +161,9 @@ pub struct PgrService {
     /// What a caller under row rules sees (#202): every sub-select reads only those rows,
     /// and networks built on them are cached apart.
     rows: Option<RowView>,
+    /// Whether the default graph is the union of all graphs (#949): `dataset` is then that
+    /// union, not a caller's limit, and the shape filters read every graph.
+    union: bool,
 }
 
 impl PgrService {
@@ -178,6 +181,22 @@ impl PgrService {
             cancellation: None,
             dataset: None,
             rows: None,
+            union: false,
+        }
+    }
+
+    /// The same service on a store whose default graph is the union of all graphs (#949):
+    /// its sub-selects read that union, and the shape filters and tables (`pgr:shapes`,
+    /// `pgr:vehicle`, ...) read every graph as one, where they read the default graph
+    /// otherwise. Not for a caller limited to some graphs.
+    #[must_use]
+    pub fn with_union_default_graph(&self) -> Self {
+        let mut dataset = QueryDataset::new();
+        dataset.set_default_graph_as_union();
+        Self {
+            dataset: Some(dataset),
+            union: true,
+            ..self.clone()
         }
     }
 
@@ -230,7 +249,7 @@ impl PgrService {
                 "{what} is not available under row-level access rules"
             )));
         }
-        if self.dataset.is_some() {
+        if self.dataset.is_some() && !self.union {
             return Err(PgrError::Request(format!(
                 "{what} is not available with access to only some graphs"
             )));
@@ -337,7 +356,7 @@ impl PgrService {
         }
         network
             .filtered(&key, |n| {
-                shapes::rejects(&self.store, &*self.evaluator, n, request)
+                shapes::rejects(&self.store, self.union, &*self.evaluator, n, request)
             })
             .map(Some)
     }
@@ -669,14 +688,15 @@ impl PgrService {
             PgrFunction::CompatibilityShapes => {
                 self.unscoped("pgr:compatibilityShapes")?;
                 let start = Instant::now();
-                let table = shapes::compatibility_table(&self.store, request)?;
+                let table = shapes::compatibility_table(&self.store, self.union, request)?;
                 stats.search = start.elapsed();
                 table
             }
             PgrFunction::ShaclRules => {
                 self.unscoped("pgr:shaclRules")?;
                 let start = Instant::now();
-                let table = shapes::rules_table(&self.store, &*self.evaluator, request)?;
+                let table =
+                    shapes::rules_table(&self.store, self.union, &*self.evaluator, request)?;
                 stats.search = start.elapsed();
                 table
             }
@@ -713,6 +733,7 @@ impl PgrService {
                 let start = Instant::now();
                 let table = shapes::report_table(
                     &self.store,
+                    self.union,
                     &*self.evaluator,
                     &network,
                     request,

@@ -20,6 +20,12 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
   its custom aggregates are built once rather than per query; and `NOW()` reads the local time
   zone only when a query calls it. Server CPU for `ASK {}` over keep-alive HTTP went from
   94-104 µs to 68-74 µs, and its median latency from 0.17 to 0.14 ms (4 cores).
+- A query whose patterns sit in `GRAPH ?g { … }` no longer looks a triple up by the graph alone
+  (#970): the planner linked every pattern through `?g`, so a long property path such as
+  `?ref era:includes/rdf:rest*/rdf:first/(era:startsAt|era:endsAt)/era:hasTopoCoordinate/era:onLinearElement ?e`
+  read every `era:includes` triple of the graph for each row, alone or in a `UNION`. It now
+  joins by subjects and objects first, as it does in a named graph. On 40 graphs (6.6 million
+  quads), that path filtered to two graphs takes 0.32 s; it ran for more than 2 minutes.
 
 - A numeric range FILTER whose bound is arithmetic on constants (`?l <= 1234 + 5`, as a client
   builds it from a parameter) is answered from the value-ordered index, as a bound written as one
@@ -278,6 +284,13 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 - A transitive path whose two ends the rows bind, such as `VALUES (?s ?o) { (ex:a ex:b) } ?s ex:partOf+ ?o` or a hierarchy check after a join, stops at each row's end instead of walking the whole closure and joining on the end afterwards (#729). The pairs are searched level by level, on ids, from the side with fewer distinct values. A start is dropped once all its ends are reached. A pair the search cannot settle within its share of the lookups is searched again from its end, which settles an end that cannot be reached from the start, such as a chain's first node. Pairs too far apart both ways get the closure from their starts, read once, as before. `*` (equal ends), cycles and named graphs give the evaluator's rows. Measured on a 300,000-edge chain (release build, 4 cores, best of 5): `VALUES (?s ?o) {(ex:n0 ex:n5)} ?s ex:next+ ?o` takes 0.06 ms instead of 94 ms, two pairs take 0.10 ms instead of 104 ms, and the issue's join (`?s ex:side ?x . ?s ex:next/ex:next ?o . ?s ex:next+ ?o` from three starts) takes 0.09 ms instead of 140 ms. A pair the chain does not link, `(ex:n5 ex:n0)`, takes 8 ms instead of 66 ms. A pair 5,000 steps apart takes 66 ms, as before, and so does a join that binds both ends in many rows (15,000 starts: 583 ms against 571 ms), which keeps the closure from its starts. For `*`, a constant start matches itself even when it is no node of the graph, as in the evaluator.
 
 ### Fixed
+
+- The vehicle filter of routing never goes unchecked without a word (#949): a `pgr:vehicle` with
+  no value for any of the rules (in the default graph, `pgr:data_graph` or the rules graph) was
+  routed as if there were no rules, and is now an error that says where the values are read.
+  With `--union-default-graph`, `pgr:vehicle`, `pgr:shapes` and the compatibility tables were
+  refused as if the caller could read only some graphs; they now validate over every graph.
+  See [routing](docs/routing.md#compatibility-shacl).
 
 - A full-text search with a short or numeric last word, such as the map's `q=272000-1`, no
   longer takes memory past the query memory (#934, part of #932). A prefix of one or two
