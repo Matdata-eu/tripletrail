@@ -272,6 +272,7 @@ cli serve --fx-timeout [default: 30]
 cli serve --git-fetch-mb [env: TRIPLETRAIL_GIT_FETCH_MB] [default: 256]
 cli serve --hide-version [env: TRIPLETRAIL_HIDE_VERSION]
 cli serve --index-predicate [env: TRIPLETRAIL_INDEX_PREDICATES]
+cli serve --keep-alive-timeout [env: TRIPLETRAIL_KEEP_ALIVE_TIMEOUT] [default: 60]
 cli serve --keep-logs [env: TRIPLETRAIL_KEEP_LOGS] [default: 1]
 cli serve --limits [env: TRIPLETRAIL_LIMITS]
 cli serve --load
