@@ -15,6 +15,12 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Performance
 
+- Small queries cost less fixed time per request (#971). A query goes to the pool thread that
+  ran the last one, on a warm core, rather than to the one asleep longest; the SPARQL parser and
+  its custom aggregates are built once rather than per query; and `NOW()` reads the local time
+  zone only when a query calls it. Server CPU for `ASK {}` over keep-alive HTTP went from
+  94-104 µs to 68-74 µs, and its median latency from 0.17 to 0.14 ms (4 cores).
+
 - An update that deletes many quads (`DELETE … WHERE`, `DELETE DATA`, `CLEAR`, `DROP`, a Graph
   Store Protocol `PUT`) looks their terms up and checks them in the store on every core, as an
   insert does, not one by one (#966). Deleting 50,000 whole subjects (550,000 quads) from a
@@ -226,6 +232,10 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
   every tile of a caller limited to some graphs or rows, are asked again each time, as before.
   `--tile-max-age` (`TRIPLETRAIL_TILE_MAX_AGE`) sets the lifetime; `0` sends `no-cache` on
   every tile. See [vector tiles](docs/server.md#vector-tiles).
+- The Map page follows the data (#869, part 3): it asks `/{ds}/tiles/version` every 30
+  seconds while it is visible and when it shows again, takes the version the facets and search
+  answers carry, and on a new one moves its tiles to it, so a write shows without a reload and
+  without waiting for the tiles the browser keeps to expire.
 
 - TripleTrail Enterprise comes as standalone binaries too, for Linux (x86_64, aarch64), macOS (aarch64, x86_64) and Windows (x86_64), next to its image (enterprise#151). Each enterprise release is published in the public repository [tripletrail-enterprise-releases](https://github.com/Matdata-eu/tripletrail-enterprise-releases/releases), with `SHA256SUMS` and a cosign signature for every file. Without a licence a binary runs as the open edition, as the image does. See [updates](docs/enterprise.md#updates).
 

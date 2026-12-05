@@ -4287,6 +4287,9 @@ https://tripletrail.example.org/kg/tiles/all/{z}/{x}/{y}.mvt
   before a reload limited anonymous access stay in shared caches and browsers for at most
   `N` (the reload gives a new version, so pages move off them). Purge the CDN after
   tightening access, or run with `--tile-max-age 0` where that window matters.
+- The web UI's Map page asks `/{ds}/tiles/version` every 30 seconds while it is visible and
+  when it shows again, takes the `TripleTrail-Tile-Version` of its style, facets and search
+  answers, and on a new version moves its tiles to it (#869).
 - When several requests ask for the same tile answer at once, one draws it and the others
   wait for it (up to their timeout, at most 2 minutes), then answer from the cache (#595).
   `/$/stats/{name}` counts the layer tiles drawn by query as `mapTilesMade`.
