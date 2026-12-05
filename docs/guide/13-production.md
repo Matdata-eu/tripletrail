@@ -264,6 +264,23 @@ See [read replicas](../server.md#read-replicas).
   a caller limited to some graphs or rows are not kept at all. Tightening anonymous access does
   not reach tiles already kept: purge the CDN then, or run with `0`, which asks the server
   about every tile again.
+- `--keep-alive-timeout 60` (the default) closes a connection that sends nothing for 60
+  seconds, between requests or in the middle of one, so that clients that keep connections
+  open and forget them do not pile up: each open connection holds a thread. An answer that
+  takes longer is still sent whole, and the connection closes after it. `0` keeps connections open until the client
+  closes them, which suits a reverse proxy with a pool of its own; a negative number stops
+  the server at start:
+
+<!-- test: run fails -->
+```sh
+tripletrail serve --keep-alive-timeout=-1
+```
+
+<!-- test: output contains -->
+```text
+--keep-alive-timeout takes a positive number of seconds, or 0
+```
+
 - `--max-rows 100000` caps the rows of one answer.
 - `--query-memory 2G` bounds the memory of one query. `queryMemory` in the limits file sets
   a lower limit for one dataset, and a request may ask for less with `query-memory`. A map

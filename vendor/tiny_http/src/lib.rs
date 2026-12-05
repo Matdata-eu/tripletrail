@@ -129,6 +129,9 @@ mod ssl;
 mod test;
 mod util;
 
+/// tripletrail (#1037): the stack of a connection's thread.
+const CONNECTION_STACK: usize = 256 << 10;
+
 /// The main class of this library.
 ///
 /// Destroying this object will immediately close the listening socket and the reading
@@ -247,6 +250,16 @@ impl Server {
         listener: L,
         ssl_config: Option<SslConfig>,
     ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
+        Self::from_listener_with_idle(listener, ssl_config, None)
+    }
+
+    /// tripletrail (#1037): as [`Server::from_listener`], and a connection that sends nothing
+    /// for `idle` (between requests, or within one) is closed, so that it gives back its thread.
+    pub fn from_listener_with_idle<L: Into<Listener>>(
+        listener: L,
+        ssl_config: Option<SslConfig>,
+        idle: Option<std::time::Duration>,
+    ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
         let listener = listener.into();
         // building the "close" variable
         let close_trigger = Arc::new(AtomicBool::new(false));
@@ -291,7 +304,10 @@ impl Server {
         let inside_messages = messages.clone();
         thread::spawn(move || {
             // a tasks pool is used to dispatch the connections into threads
-            let tasks_pool = util::TaskPool::new();
+            // tripletrail (#1037): a connection's thread only reads its requests (the server's
+            // workers answer them), so a small stack is enough; the default is the address
+            // space a query may need.
+            let tasks_pool = util::TaskPool::with_stack_size(Some(CONNECTION_STACK));
 
             log::debug!("Running accept thread");
             // tripletrail (#1035): an error on one connection, or a failed accept (such as no
@@ -302,6 +318,9 @@ impl Server {
                 let new_client = match server.accept() {
                     Ok((sock, _)) => {
                         use util::RefinedTcpStream;
+                        if idle.is_some() {
+                            sock.set_read_timeout(idle).ok();
+                        }
                         let pair = match ssl {
                             None => RefinedTcpStream::new(sock),
                             #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]

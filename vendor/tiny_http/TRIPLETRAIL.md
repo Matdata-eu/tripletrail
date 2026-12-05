@@ -45,3 +45,12 @@ on any `accept` error, so running out of file descriptors stopped it for good. N
 - `src/util/task_pool.rs`: threads start with `thread::Builder`, so a thread that cannot be
   started (a process or memory limit) is an error that drops its connection, not a panic on
   the accept thread with the pool's lock held; `pool_survives_a_failed_thread` tests it.
+
+Issue #1037: each open connection held a thread for as long as the client kept it, with the
+default stack. Now:
+
+- `src/lib.rs`, `src/connection.rs`: `Server::from_listener_with_idle` sets a read timeout on
+  each accepted socket, so a connection that sends nothing for that long ends its read loop
+  and gives its thread back (an answer still being written finishes first); `from_listener`
+  keeps no timeout.
+- `src/lib.rs`: a connection's thread has a 256 KiB stack, as it only reads requests.

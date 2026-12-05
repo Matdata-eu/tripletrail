@@ -426,9 +426,17 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   geometries in different CRSs an error, as before 0.4.0. Without it the second geometry is
   transformed into the first's CRS (#525; see [spatial.md](spatial.md)).
 - Each connection takes three file descriptors and a thread of its own while it stays open
-  (#1035; fewer threads is #1037). At start the server raises its soft open-file limit (`ulimit
-  -n`) to the hard limit and logs `open file limit: N`; raise the hard limit (systemd's
-  `LimitNOFILE`, Docker's `--ulimit nofile`) for many connections at once. When a connection
+  (#1035). A connection that sends nothing for `--keep-alive-timeout` seconds
+  (`TRIPLETRAIL_KEEP_ALIVE_TIMEOUT`, 60 by default; 0 keeps it open until the client closes
+  it), between requests or in the middle of one, is closed and gives its thread back (#1037).
+  An answer that takes longer is still sent whole, and the connection closes after it. On
+  Linux the server closes an idle connection without an answer; on other systems it may
+  answer `408 Request Timeout` first. Clients and proxies that keep connections open
+  reconnect, as they do after any server's keep-alive timeout; set their idle timeout below
+  this one to avoid retrying a request on a connection the server just closed. At start the
+  server raises its soft open-file limit (`ulimit -n`) to the hard limit and logs `open file
+  limit: N`; raise the hard limit (systemd's `LimitNOFILE`, Docker's `--ulimit nofile`) for
+  many connections at once. When a connection
   cannot be set up, for example with no descriptor or thread left, it is closed and the server
   goes on accepting others, and stderr says `dropped N connection(s) that could not be set up:
   …` at most once a minute.
