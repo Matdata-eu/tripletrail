@@ -829,3 +829,59 @@ fn reads_answer_while_entailing_writes_queue() {
         "the read ({read:?}) waited for {finished} of the {writes} writes ({all:?} in all)"
     );
 }
+
+/// The write threads run writes at the same time (#1036): a quick write to one dataset answers
+/// while a slow one to another, with OWL 2 RL kept, still runs.
+#[test]
+fn write_threads_run_writes_at_the_same_time() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    let n = 400;
+    let mut data = String::from(
+        "PREFIX ex: <http://example.com/> PREFIX owl: <http://www.w3.org/2002/07/owl#>\n\
+         INSERT DATA { ex:next a owl:TransitiveProperty .\n",
+    );
+    for i in 0..n {
+        data.push_str(&format!(
+            "ex:n{i} ex:next ex:n{} . ex:n{i} ex:mark ex:m{i} .\n",
+            i + 1
+        ));
+    }
+    data.push('}');
+    let slow = Engine::new_tripletrail();
+    slow.update(&data).unwrap();
+    slow.set_entailment(
+        Some(tripletrail::oxigraph::model::NamedNode::new("urn:inferred").unwrap()),
+        tripletrail::store::entail::Regime::OwlRl,
+    )
+    .unwrap();
+    // Two workers, so two write threads.
+    let (base, _dir) = start(vec![
+        ("slow".into(), slow),
+        ("quick".into(), Engine::new_tripletrail()),
+    ]);
+    let slow_done = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let (base, slow_done) = (base.clone(), Arc::clone(&slow_done));
+        std::thread::spawn(move || {
+            let r = ureq::post(&format!("{base}/slow/update"))
+                .set("Content-Type", "application/sparql-update")
+                .send_string(
+                    "DELETE DATA { <http://example.com/n0> <http://example.com/mark> \
+                     <http://example.com/m0> }",
+                );
+            assert!((200..300).contains(&status(r)));
+            slow_done.store(true, Ordering::SeqCst);
+        })
+    };
+    // The slow write is on a write thread.
+    std::thread::sleep(Duration::from_millis(100));
+    let r = ureq::post(&format!("{base}/quick/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string("INSERT DATA { <urn:a> <urn:b> <urn:c> }");
+    assert!((200..300).contains(&status(r)));
+    let waited = slow_done.load(Ordering::SeqCst);
+    writer.join().unwrap();
+    assert!(!waited, "the quick write waited for the slow one");
+}
