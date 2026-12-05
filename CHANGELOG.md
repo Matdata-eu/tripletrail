@@ -9,6 +9,12 @@ versions may change the store format and the API; the release notes say how to u
 
 ### Performance
 
+- Small queries cost less fixed time per request (#971). A query goes to the pool thread that
+  ran the last one, on a warm core, rather than to the one asleep longest; the SPARQL parser and
+  its custom aggregates are built once rather than per query; and `NOW()` reads the local time
+  zone only when a query calls it. Server CPU for `ASK {}` over keep-alive HTTP went from
+  94-104 µs to 68-74 µs, and its median latency from 0.17 to 0.14 ms (4 cores).
+
 - A numeric range FILTER whose bound is arithmetic on constants (`?l <= 1234 + 5`, as a client
   builds it from a parameter) is answered from the value-ordered index, as a bound written as one
   number is (#965). It was evaluated row by row over the whole predicate. On 1M assets, about
