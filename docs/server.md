@@ -481,7 +481,14 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   cannot be set up, for example with no descriptor or thread left, it is closed and the server
   goes on accepting others, and stderr says `dropped N connection(s) that could not be set up:
   …` at most once a minute.
-- `--threads` (4 by default) is the number of worker threads that answer requests.
+- `--threads` (4 by default) is the number of worker threads that answer requests, and also
+  the number of write threads that the requests taking a dataset's writer lock are handed to,
+  where they wait in a queue (#1036): a SPARQL update (to `…/update`, or to `…/sparql` or the
+  dataset with `Content-Type: application/sparql-update`), an RDF Patch, a Graph Store write
+  (`…/data`) and a REST API write. Writes to a dataset wait for one another, and a few slow
+  ones (with a kept entailment, say) would otherwise hold every worker while reads queue
+  behind them. However many writes wait, they hold no more than `--threads` threads; other
+  requests, POSTs that only read included, run on the workers.
   `--query-threads` (`TRIPLETRAIL_QUERY_THREADS`, 0 by default: as many as cores) is the size
   of the pool that large joins (the sorted joins of a basic graph pattern too), `OPTIONAL`,
   `MINUS`, `EXISTS`, `FILTER`, `GROUP BY` and the aggregates of its groups run on, for one
