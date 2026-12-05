@@ -315,6 +315,18 @@ tts:Time-End a tts:TimeRole ;
     rdfs:label "End"@en ;
     rdfs:comment "The instance holds until this time; without an end it still holds."@en .
 
+# Validation
+
+tts:orderedPeriod a rdf:Property ;
+    rdfs:label "ordered period"@en ;
+    rdfs:comment "With true on a property shape whose path leads to temporal entities (OWL-Time instants or intervals, DCAT or schema.org periods, or what they lead to by time:hasTime): one result for each interval that does not begin before it ends, and one for each two XSD writings of one instant that have no instant in common. tt:hasPeriod reads such entities as no period."@en ;
+    rdfs:domain sh:PropertyShape ;
+    rdfs:range xsd:boolean .
+
+tts:OrderedPeriodConstraintComponent a sh:ConstraintComponent ;
+    rdfs:label "Ordered period constraint component"@en ;
+    rdfs:comment "The sh:sourceConstraintComponent of the results of tts:orderedPeriod."@en .
+
 # Describe pages
 
 tts:Group-Attributes a sh:PropertyGroup ;

@@ -75,6 +75,23 @@ target node of the shape has exactly the same values of them; the target nodes c
 shape's own targets in the whole data graph, also when the shape is reached through `sh:node`
 or only part of the data is validated, and a node without any of the values is unique).
 
+`tts:orderedPeriod true` (#313; `tts:` is `http://w3id.org/tripletrail/shapes#`) on a property
+shape checks the temporal entities its path leads to, read as `tt:hasPeriod` reads them
+([function matrix](function-matrix.md)): the value node, or each `time:hasTime` of it. There is
+one result, with the entity as `sh:value`, for each interval whose earliest beginning
+(`time:hasBeginning`, `dcat:startDate`, `schema:startDate`) is not before its latest end
+(`time:hasEnd`, `dcat:endDate`, `schema:endDate`); an end written as a date, month or year
+covers its whole span, and an end written as a date-time is the end itself. There is one
+result for each two XSD writings of one instant (`time:inXSDDateTimeStamp`, `inXSDDateTime`,
+`inXSDDate`, `inXSDgYearMonth`, `inXSDgYear`; the value node, its beginning or end) that have no
+instant in common, with the first as `sh:value` and both in the message. `tt:hasPeriod` gives
+the first no period and the second its most precise writing, so without the check they drop out
+of "valid at" queries unnoticed. The results' `sh:sourceConstraintComponent` is
+`tts:OrderedPeriodConstraintComponent`; a `sh:message` on the shape replaces the default
+messages. The checks are queries that use the `tt:` period functions, so they need the
+TripleTrail engine, as every validation through the CLI, server and Python does; a node shape
+ignores the parameter.
+
 On the tripletrail store, validation reads the data by term ids (#711): focus nodes, paths,
 `sh:class` (with its subclasses), `sh:hasValue`, `sh:in`, `sh:nodeKind`, `sh:minCount` and
 `sh:maxCount`, `sh:equals`, `sh:disjoint`, `sh:subsetOf`, `sh:closed`, `sh:node`,

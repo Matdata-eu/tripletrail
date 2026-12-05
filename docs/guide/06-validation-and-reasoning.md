@@ -420,6 +420,63 @@ you declare yourself fill in the same way, as `{$min}` for its `ex:min` paramete
 would make the same result (the same focus node, value, path and message), as a query that
 joins through several paths returns, give it once.
 
+### Periods that cannot be read
+
+A validity written with OWL-Time can be wrong in ways no datatype check sees: an end before
+its beginning, or one instant written twice (as a date and as a date-time) with values that do
+not agree. Such a period has no value for `tt:hasPeriod`, so the entity silently drops out of
+every "valid at" query. `tts:orderedPeriod true` on a property shape finds them. Save as
+`validity-shapes.ttl`:
+
+<!-- test: file validity-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix tts: <http://w3id.org/tripletrail/shapes#> .
+
+ex:ValidityShape a sh:NodeShape ;
+  sh:targetSubjectsOf ex:validity ;
+  sh:property [ sh:path ex:validity ; tts:orderedPeriod true ] .
+```
+
+and this as `validities.ttl`, where one section ends before it begins and another's start is
+written as two different days:
+
+<!-- test: file validities.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix time: <http://www.w3.org/2006/time#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+ex:S30 ex:validity [
+  time:hasBeginning [ time:inXSDDate "2024-01-01"^^xsd:date ] ;
+  time:hasEnd [ time:inXSDDate "2030-12-31"^^xsd:date ] ] .
+ex:S31 ex:validity [
+  time:hasBeginning [ time:inXSDDate "2026-01-01"^^xsd:date ] ;
+  time:hasEnd [ time:inXSDDate "2025-12-31"^^xsd:date ] ] .
+ex:S32 ex:validity [
+  time:hasBeginning [ time:inXSDDate "2024-03-02"^^xsd:date ;
+                      time:inXSDDateTimeStamp "2024-03-01T00:00:00Z"^^xsd:dateTimeStamp ] ] .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data validities.ttl --shapes validity-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:resultMessage "The period begins at 2026-01-01T00:00:00Z, not before it ends at 2026-01-01T00:00:00Z" .
+sh:resultMessage "The writings 2024-03-02 and 2024-03-01T00:00:00Z of one instant have no instant in common" .
+sh:sourceConstraintComponent <http://w3id.org/tripletrail/shapes#OrderedPeriodConstraintComponent> ;
+```
+
+A day as the end covers that whole day, so S31's end is the start of 2026-01-01. A beginning
+on the same day as the end is fine; a date-time end is the end itself, so an interval from and
+to the same instant is reported. The writings are compared as `time:inXSDDateTimeStamp`,
+`inXSDDateTime`, `inXSDDate`, `inXSDgYearMonth` and `inXSDgYear`: a date and a date-time on
+that day agree.
+
 ### Read vocabularies without checking them
 
 Shapes often read more than the data: `sh:class` looks up the class of a value, and a SPARQL

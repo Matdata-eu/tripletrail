@@ -7,7 +7,7 @@ use crate::path::{Path, list};
 use crate::rules::{NodeExpr, Rule, RuleKind};
 use crate::sparql::{self, ShapeQuery, var};
 use crate::value::number;
-use crate::vocab::{rdf, rdfs, sh};
+use crate::vocab::{rdf, rdfs, sh, tts};
 use oxigraph::model::{NamedNode, NamedNodeRef, Term};
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -735,6 +735,25 @@ impl Compiler<'_> {
             )?;
             cs.push(check);
         }
+        if path.is_some() && self.flag(node, tts::ORDERED_PERIOD) {
+            for (text, message) in ORDERED_PERIOD {
+                let query = sparql::parse(text, &[], path.as_ref(), node)?;
+                let check = self.select_check(
+                    id,
+                    query,
+                    node,
+                    Vec::new(),
+                    false,
+                    node,
+                    tts::ORDERED_PERIOD_CONSTRAINT_COMPONENT.into(),
+                )?;
+                if let Component::Sparql(k) = check {
+                    self.shapes.checks[k as usize].messages =
+                        vec![oxigraph::model::Literal::new_simple_literal(message).into()];
+                }
+                cs.push(check);
+            }
+        }
         for def in Rc::clone(&self.components).iter() {
             cs.extend(self.component_checks(id, node, path.as_ref(), def)?);
         }
@@ -845,7 +864,8 @@ impl Compiler<'_> {
         Ok(out)
     }
 
-    /// A SELECT check (a SPARQL-based constraint or a SELECT validator) of shape `id`.
+    /// A SELECT check (a SPARQL-based constraint, a SELECT validator or a built-in check
+    /// such as [`ORDERED_PERIOD`]'s) of shape `id`.
     #[allow(clippy::too_many_arguments)]
     fn select_check(
         &mut self,
@@ -1301,3 +1321,61 @@ fn regex(pattern: &str, flags: &str) -> Result<Regex, ShaclError> {
     };
     Regex::new(&format!("{prefix}{body}")).map_err(|e| bad(format!("sh:pattern {pattern:?}: {e}")))
 }
+
+/// The checks of `tts:orderedPeriod` (#313), each a SELECT on a property shape's `$PATH` and
+/// its default message. They read periods as `?x tt:hasPeriod ?p` does (#301), with the `tt:`
+/// period functions, so they find something only on the TripleTrail engine; elsewhere the
+/// functions are unknown and every row is dropped.
+///
+/// 1. An interval (the value node, or a `time:hasTime` of it) whose earliest beginning is not
+///    before its latest end, read as `tt:hasPeriod` reads them: the start of a beginning's
+///    period, and an end's own instant when it is a date-time, else the end of its day, month
+///    or year. `tt:hasPeriod` gives such an interval no period.
+/// 2. Two XSD writings of one instant (the value node, its beginning or end, or those of a
+///    `time:hasTime` of it) that have no instant in common: one result for each such pair,
+///    the first writing as `sh:value`.
+const ORDERED_PERIOD: [(&str, &str); 2] = [
+    (
+        r#"PREFIX time: <http://www.w3.org/2006/time#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+PREFIX dcat: <http://www.w3.org/ns/dcat#>
+SELECT $this ?value ?beginning ?end WHERE {
+  { SELECT $this ?value ?x (MIN(?s) AS ?beginning) WHERE {
+      $this $PATH ?value .
+      ?value (time:hasTime)? ?x .
+      { ?x time:hasBeginning ?b . ?b tt:hasPeriod ?p }
+      UNION { ?x dcat:startDate|<http://schema.org/startDate>|<https://schema.org/startDate> ?d .
+              BIND(tt:period(?d) AS ?p) }
+      BIND(tt:periodStart(?p) AS ?s)
+    } GROUP BY $this ?value ?x }
+  { SELECT $this ?value ?x (MAX(?e) AS ?end) WHERE {
+      $this $PATH ?value .
+      ?value (time:hasTime)? ?x .
+      { ?x time:hasEnd ?n . ?n tt:hasPeriod ?p }
+      UNION { ?x dcat:endDate|<http://schema.org/endDate>|<https://schema.org/endDate> ?d .
+              BIND(tt:period(?d) AS ?p) }
+      BIND(IF(tt:isInstant(?p), tt:periodStart(?p), tt:periodEnd(?p)) AS ?e)
+    } GROUP BY $this ?value ?x }
+  FILTER(?beginning >= ?end)
+}"#,
+        "The period begins at {?beginning}, not before it ends at {?end}",
+    ),
+    (
+        r#"PREFIX time: <http://www.w3.org/2006/time#>
+PREFIX tt: <http://w3id.org/tripletrail/fn#>
+SELECT $this ?value ?first ?second WHERE {
+  $this $PATH ?entity .
+  ?entity (time:hasTime)?/(time:hasBeginning|time:hasEnd)? ?instant .
+  ?instant ?k1 ?first .
+  ?instant ?k2 ?second .
+  FILTER(?k1 IN (time:inXSDDateTimeStamp, time:inXSDDateTime, time:inXSDDate,
+                 time:inXSDgYearMonth, time:inXSDgYear))
+  FILTER(?k2 IN (time:inXSDDateTimeStamp, time:inXSDDateTime, time:inXSDDate,
+                 time:inXSDgYearMonth, time:inXSDgYear))
+  FILTER(STR(?k1) < STR(?k2) || (?k1 = ?k2 && STR(?first) < STR(?second)))
+  FILTER(!tt:periodIntersects(?first, ?second))
+  BIND(?first AS ?value)
+}"#,
+        "The writings {?first} and {?second} of one instant have no instant in common",
+    ),
+];

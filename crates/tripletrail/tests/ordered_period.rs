@@ -1,0 +1,162 @@
+//! `tts:orderedPeriod true` (#313): the temporal entities a property shape's path leads to
+//! begin before they end, and the writings of each of their instants agree.
+
+use oxigraph::io::RdfFormat;
+use oxigraph::model::{GraphNameRef, NamedNode, Term};
+use tripletrail::Engine;
+
+const DATA: &str = r#"
+@prefix ex: <http://example.com/> .
+@prefix time: <http://www.w3.org/2006/time#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix dcat: <http://www.w3.org/ns/dcat#> .
+@prefix schema: <https://schema.org/> .
+
+# A one-day interval: "until 2020-01-01" includes that day.
+ex:oneDay ex:validity [ time:hasBeginning [ time:inXSDDate "2020-01-01"^^xsd:date ] ;
+    time:hasEnd [ time:inXSDDate "2020-01-01"^^xsd:date ] ] .
+# Open on one side.
+ex:open ex:validity [ time:hasBeginning [ time:inXSDDate "2020-01-01"^^xsd:date ] ] .
+ex:reversed ex:validity [ time:hasBeginning [ time:inXSDDate "2021-01-01"^^xsd:date ] ;
+    time:hasEnd [ time:inXSDDate "2020-01-01"^^xsd:date ] ] .
+# An end that is a date-time is the end itself: this interval holds no instant.
+ex:empty ex:validity [ time:hasBeginning [ time:inXSDDateTimeStamp "2021-01-01T00:00:00Z"^^xsd:dateTimeStamp ] ;
+    time:hasEnd [ time:inXSDDateTimeStamp "2021-01-01T00:00:00Z"^^xsd:dateTimeStamp ] ] .
+ex:dcat ex:validity [ dcat:startDate "2021-01-01"^^xsd:date ; dcat:endDate "2020-12-31"^^xsd:date ] .
+ex:schema ex:validity [ schema:startDate "2021-01-01"^^xsd:date ; schema:endDate "2021-06-30"^^xsd:date ] .
+# Through time:hasTime.
+ex:viaTime ex:validity [ time:hasTime [ time:hasBeginning [ time:inXSDgYear "2022"^^xsd:gYear ] ;
+    time:hasEnd [ time:inXSDgYear "2021"^^xsd:gYear ] ] ] .
+# Several beginnings: the earliest counts, as for tt:hasPeriod.
+ex:earliest ex:validity [
+    time:hasBeginning [ time:inXSDDate "2019-01-01"^^xsd:date ] , [ time:inXSDDate "2025-01-01"^^xsd:date ] ;
+    time:hasEnd [ time:inXSDDate "2020-01-01"^^xsd:date ] ] .
+
+# Writings of one instant.
+ex:agree ex:validity [ time:hasBeginning [ time:inXSDDate "2021-01-01"^^xsd:date ;
+    time:inXSDDateTimeStamp "2021-01-01T10:00:00Z"^^xsd:dateTimeStamp ] ] .
+ex:disagree ex:validity [ time:hasBeginning [ time:inXSDDate "2021-01-02"^^xsd:date ;
+    time:inXSDDateTimeStamp "2021-01-01T00:00:00Z"^^xsd:dateTimeStamp ] ] .
+ex:instant ex:validity [ time:inXSDgYear "2020"^^xsd:gYear ; time:inXSDgYearMonth "2021-05"^^xsd:gYearMonth ] .
+"#;
+
+const SHAPES: &str = r#"
+@prefix sh: <http://www.w3.org/ns/shacl#> . @prefix ex: <http://example.com/> .
+@prefix tts: <http://w3id.org/tripletrail/shapes#> .
+ex:S a sh:NodeShape ; sh:targetSubjectsOf ex:validity ;
+  sh:property [ sh:path ex:validity ; tts:orderedPeriod true ] .
+"#;
+
+const COMPONENT: &str = "http://w3id.org/tripletrail/shapes#OrderedPeriodConstraintComponent";
+
+fn results(shapes: &str) -> Vec<(String, String, String)> {
+    let e = Engine::new_tripletrail();
+    e.load(RdfFormat::Turtle, DATA.as_bytes()).unwrap();
+    let name = NamedNode::new("http://example.com/shapes").unwrap();
+    e.load_into(name.clone(), RdfFormat::Turtle, shapes.as_bytes())
+        .unwrap();
+    let mut out = Vec::new();
+    e.validate_results(&name, GraphNameRef::DefaultGraph, &mut |r| {
+        assert_eq!(
+            r.source_constraint_component,
+            Term::from(NamedNode::new(COMPONENT).unwrap())
+        );
+        let Term::NamedNode(focus) = r.focus_node else {
+            panic!("{:?}", r.focus_node)
+        };
+        let value = match r.value {
+            Some(Term::Literal(l)) => l.value().to_owned(),
+            Some(_) => "node".to_owned(),
+            None => String::new(),
+        };
+        let message = match r.messages.first() {
+            Some(Term::Literal(l)) => l.value().to_owned(),
+            _ => String::new(),
+        };
+        out.push((
+            focus
+                .as_str()
+                .trim_start_matches("http://example.com/")
+                .to_owned(),
+            value,
+            message,
+        ));
+    })
+    .unwrap();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_beginning_not_before_the_end_is_a_result() {
+    let found = results(SHAPES);
+    let order: Vec<_> = found
+        .iter()
+        .filter(|(_, _, m)| m.starts_with("The period begins"))
+        .map(|(f, v, m)| (f.as_str(), v.as_str(), m.as_str()))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            (
+                "dcat",
+                "node",
+                "The period begins at 2021-01-01T00:00:00Z, not before it ends at 2021-01-01T00:00:00Z"
+            ),
+            (
+                "empty",
+                "node",
+                "The period begins at 2021-01-01T00:00:00Z, not before it ends at 2021-01-01T00:00:00Z"
+            ),
+            (
+                "reversed",
+                "node",
+                "The period begins at 2021-01-01T00:00:00Z, not before it ends at 2020-01-02T00:00:00Z"
+            ),
+            (
+                "viaTime",
+                "node",
+                "The period begins at 2022-01-01T00:00:00Z, not before it ends at 2022-01-01T00:00:00Z"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn writings_of_one_instant_that_disagree_are_a_result() {
+    let found = results(SHAPES);
+    let writings: Vec<_> = found
+        .iter()
+        .filter(|(_, _, m)| m.starts_with("The writings"))
+        .map(|(f, v, m)| (f.as_str(), v.as_str(), m.as_str()))
+        .collect();
+    assert_eq!(
+        writings,
+        [
+            (
+                "disagree",
+                "2021-01-02",
+                "The writings 2021-01-02 and 2021-01-01T00:00:00Z of one instant have no instant in common"
+            ),
+            (
+                "instant",
+                "2020",
+                "The writings 2020 and 2021-05 of one instant have no instant in common"
+            ),
+        ]
+    );
+    assert_eq!(found.len(), 6, "{found:#?}");
+}
+
+#[test]
+fn a_shape_message_replaces_the_default_and_false_turns_it_off() {
+    let own = SHAPES.replace(
+        "tts:orderedPeriod true",
+        "tts:orderedPeriod true ; sh:message \"Unreadable validity\"",
+    );
+    let found = results(&own);
+    assert_eq!(found.len(), 6);
+    assert!(found.iter().all(|(_, _, m)| m == "Unreadable validity"));
+    let off = SHAPES.replace("tts:orderedPeriod true", "tts:orderedPeriod false");
+    assert!(results(&off).is_empty());
+}
