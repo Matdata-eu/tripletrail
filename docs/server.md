@@ -460,12 +460,14 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   (#1035). A connection that sends nothing for `--keep-alive-timeout` seconds
   (`TRIPLETRAIL_KEEP_ALIVE_TIMEOUT`, 60 by default; 0 keeps it open until the client closes
   it), between requests or in the middle of one, is closed and gives its thread back (#1037).
-  An answer still being computed is sent before the connection closes. An idle connection
-  takes about 75 KB of memory: the server turns off transparent huge pages for its allocator,
-  which otherwise gave each connection's thread a 2 MiB page (1,000 idle connections took
-  528 MB, and 105 MB without); `MIMALLOC_ALLOW_THP=1` turns them back on. At start the server raises its soft open-file limit (`ulimit
-  -n`) to the hard limit and logs `open file limit: N`; raise the hard limit (systemd's
-  `LimitNOFILE`, Docker's `--ulimit nofile`) for many connections at once. When a connection
+  An answer that takes longer is still sent whole, and the connection closes after it. On
+  Linux the server closes an idle connection without an answer; on other systems it may
+  answer `408 Request Timeout` first. Clients and proxies that keep connections open
+  reconnect, as they do after any server's keep-alive timeout; set their idle timeout below
+  this one to avoid retrying a request on a connection the server just closed. At start the
+  server raises its soft open-file limit (`ulimit -n`) to the hard limit and logs `open file
+  limit: N`; raise the hard limit (systemd's `LimitNOFILE`, Docker's `--ulimit nofile`) for
+  many connections at once. When a connection
   cannot be set up, for example with no descriptor or thread left, it is closed and the server
   goes on accepting others, and stderr says `dropped N connection(s) that could not be set up:
   …` at most once a minute.

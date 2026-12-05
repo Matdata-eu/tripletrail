@@ -266,8 +266,8 @@ See [read replicas](../server.md#read-replicas).
   about every tile again.
 - `--keep-alive-timeout 60` (the default) closes a connection that sends nothing for 60
   seconds, between requests or in the middle of one, so that clients that keep connections
-  open and forget them do not pile up: each open connection holds a thread and about 75 KB.
-  An answer still being computed is sent first. `0` keeps connections open until the client
+  open and forget them do not pile up: each open connection holds a thread. An answer that
+  takes longer is still sent whole, and the connection closes after it. `0` keeps connections open until the client
   closes them, which suits a reverse proxy with a pool of its own; a negative number stops
   the server at start:
 

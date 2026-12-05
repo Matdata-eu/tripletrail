@@ -96,3 +96,47 @@ fn no_timeout_keeps_an_idle_connection_open() {
     std::thread::sleep(Duration::from_millis(1500));
     ping(&mut c, port);
 }
+
+/// An answer that takes longer than the timeout is sent whole, with its status, and the
+/// query is not stopped: the timeout only ends the connection's wait for its next request.
+#[test]
+fn an_answer_slower_than_the_timeout_is_sent_whole() {
+    let (_server, port) = serve("0.5");
+    // 250³ rows, counted: seconds in a debug build.
+    let values: Vec<String> = (1..=250).map(|i| i.to_string()).collect();
+    let values = values.join(" ");
+    let query = format!(
+        "SELECT (COUNT(*) AS ?n) {{ VALUES ?a {{ {values} }} VALUES ?b {{ {values} }} \
+         VALUES ?c {{ {values} }} FILTER(?a + ?b > ?c) }}"
+    );
+    let query: String = query
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(300))).ok();
+    // A GET has no body, so the connection waits for its next request while this one runs.
+    let request = format!(
+        "GET /ds/query?query={query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/csv\r\n\r\n"
+    );
+    let started = Instant::now();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    let took = started.elapsed();
+    assert!(
+        took > Duration::from_secs(1),
+        "the query took {took:?}, not longer than the timeout: make it larger"
+    );
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    // Σ over a, b of the c below a + b, capped at 250.
+    let expected: u64 = (1..=250u64)
+        .flat_map(|a| (1..=250u64).map(move |b| (a + b - 1).min(250)))
+        .sum();
+    assert!(reply.contains(&format!("\n{expected}")), "{reply}");
+}
