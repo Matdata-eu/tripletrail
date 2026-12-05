@@ -140,6 +140,8 @@ pub mod vocab {
             ONE_OR_MORE_PATH = "oneOrMorePath",
             ZERO_OR_ONE_PATH = "zeroOrOnePath",
             DEACTIVATED = "deactivated",
+            VALUES = "values",
+            DEFAULT_VALUE = "defaultValue",
             CLASS = "class",
             DATATYPE = "datatype",
             NODE_KIND = "nodeKind",

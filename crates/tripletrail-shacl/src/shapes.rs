@@ -33,6 +33,10 @@ pub struct Shape {
     pub(crate) severity: Term,
     /// `sh:message`s, used for every result of the shape.
     pub(crate) messages: Vec<Term>,
+    /// The constant value nodes `sh:values` adds to a property shape's value nodes.
+    pub(crate) values: Vec<Term>,
+    /// The constant `sh:defaultValue` of a property shape: its value node when it has no other.
+    pub(crate) default_value: Option<Term>,
     /// The shape's IRI, or for a blank node shape a stable IRI named for it (see
     /// [`Shape::iri`]).
     pub(crate) iri: NamedNode,
@@ -489,6 +493,8 @@ impl Compiler<'_> {
             deactivated: false,
             severity: sh::VIOLATION.into(),
             messages: Vec::new(),
+            values: Vec::new(),
+            default_value: None,
             iri: match node {
                 Term::NamedNode(n) => n.clone(),
                 // Named in `Compiler::name_blank_shapes`.
@@ -751,8 +757,26 @@ impl Compiler<'_> {
 
         let severity = self.objects(node, sh::SEVERITY).into_iter().next();
         let messages = self.objects(node, sh::MESSAGE);
+        // SHACL 1.2 node expressions at `sh:values` and `sh:defaultValue`: Core defines only
+        // constants (IRIs and literals), and only property shapes have value nodes to add to.
+        let constant = |t: &Term| !matches!(t, Term::BlankNode(_));
+        let (values, default_value) = if path.is_some() {
+            (
+                self.objects(node, sh::VALUES)
+                    .into_iter()
+                    .filter(constant)
+                    .collect(),
+                self.objects(node, sh::DEFAULT_VALUE)
+                    .into_iter()
+                    .find(constant),
+            )
+        } else {
+            (Vec::new(), None)
+        };
         let s = &mut self.shapes.shapes[id.0 as usize];
         s.path = path;
+        s.values = values;
+        s.default_value = default_value;
         s.deactivated = deactivated;
         s.components = cs;
         if let Some(severity) = severity {

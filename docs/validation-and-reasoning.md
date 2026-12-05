@@ -75,6 +75,14 @@ target node of the shape has exactly the same values of them; the target nodes c
 shape's own targets in the whole data graph, also when the shape is reached through `sh:node`
 or only part of the data is validated, and a node without any of the values is unique).
 
+A property shape's value nodes can also come from the shapes graph, as in SHACL 1.2 (#858):
+`sh:values` adds its IRIs and literals to the nodes the path reaches, and `sh:defaultValue` is
+the value node when there is no other (no value on the path and none from `sh:values`). Every
+constraint of the shape then sees them, `sh:minCount` included. SHACL 1.2 Core defines only
+constant node expressions here; a blank node value of either is ignored. In SHACL 1.0
+`sh:defaultValue` did not take part in validation, so a shape that has it can now report what
+it did not before.
+
 On the tripletrail store, validation reads the data by term ids (#711): focus nodes, paths,
 `sh:class` (with its subclasses), `sh:hasValue`, `sh:in`, `sh:nodeKind`, `sh:minCount` and
 `sh:maxCount`, `sh:equals`, `sh:disjoint`, `sh:subsetOf`, `sh:closed`, `sh:node`,
