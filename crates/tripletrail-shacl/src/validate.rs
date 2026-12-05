@@ -524,8 +524,8 @@ impl<'a> Validator<'a> {
     /// result of that constraint, whose [`ValidationResult::details`] (`sh:detail`) are the
     /// results of the value node against the nested shapes it fails: the shape of `sh:node`,
     /// the members of `sh:and`, `sh:or` and `sh:xone`, and for `sh:qualifiedMinCount` the
-    /// qualified shape (`sh:not` has none, its shape conforms). At most [`MAX_DETAILS`] per
-    /// focus node and targeted shape.
+    /// qualified shape (`sh:not` has none, its shape conforms). At most about 1,000 details
+    /// (`MAX_DETAILS`) per focus node and targeted shape.
     pub fn report(&self, emit: &mut dyn FnMut(ValidationResult<'a>)) {
         for &s in self.shapes.targeted() {
             if let Some((ids, foci)) = self.focus_ids(s) {
