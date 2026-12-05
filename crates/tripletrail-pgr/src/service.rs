@@ -886,14 +886,23 @@ impl PgrService {
             .enumerate()
             .map(|(i, e)| (e, i as u32))
             .collect();
-        Ok(rows
-            .into_iter()
-            .filter_map(|mut row| {
-                let agg_cost = row.pop().flatten();
-                let edge = row.pop().flatten()?;
-                Some((*id_of.get(&edge)?, agg_cost))
-            })
-            .collect())
+        let mut steps = Vec::with_capacity(rows.len());
+        for mut row in rows {
+            let agg_cost = row.pop().flatten();
+            // A leg's end vertex: no edge.
+            let Some(edge) = row.pop().flatten() else {
+                continue;
+            };
+            // Both use the same network, so every edge of the route is in it; a mismatch is
+            // an error rather than a shorter report.
+            let id = id_of.get(&edge).ok_or_else(|| {
+                PgrError::Request(format!(
+                    "rail:compatibilityReport: the route's edge {edge} is not in the network"
+                ))
+            })?;
+            steps.push((*id, agg_cost));
+        }
+        Ok(steps)
     }
 
     fn run_paths(&self, request: &Request, columns: &[Column]) -> Result<Vec<Row>, PgrError> {
