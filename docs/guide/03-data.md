@@ -119,6 +119,35 @@ to more than the step's. The part that is busy for about as long as its step is 
 holds the step up. A step that raised the peak memory shows a larger peak than the step before
 it. [store.md](../store.md#where-a-bulk-load-spends-its-time-730) says what each part does.
 
+### Open data published as a .rete file
+
+Some open datasets are published as a single `.rete` file, the format of the
+[rete](https://github.com/caviri/rete) project, which is read over HTTP range requests.
+`tripletrail load` reads one as it reads N-Quads, without the `rete` command. Its named graphs
+keep their names, and its default graph goes to the default graph, or to the named graph that
+`--graph` gives. `social.rete`, from rete's examples, holds a small social graph:
+
+<!-- test: run -->
+```sh
+tripletrail load --location db --dataset social social.rete
+```
+
+<!-- test: run -->
+```sh
+tripletrail query --location db --dataset social --query 'SELECT ?name WHERE { ?p <http://ex/name> ?name } ORDER BY ?name'
+```
+
+<!-- test: output contains -->
+```text
+"Alice"@en
+"Bob"@en
+```
+
+TripleTrail reads the `.rete` formats `0x07` and `0x08`. The format can still change before
+rete 1.0. A file in another format, or one that uses derived IRIs, stops the load with a message
+that names it. Convert such a file with `rete export data.rete --format nq > data.nq`, and load
+the N-Quads instead.
+
 ## Add data while the server runs
 
 The Graph Store Protocol reads and writes whole files of triples at `/rail/data`. Save two more

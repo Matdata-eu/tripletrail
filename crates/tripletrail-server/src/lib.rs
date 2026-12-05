@@ -94,6 +94,7 @@ mod reason;
 #[cfg(feature = "replication")]
 mod replication;
 mod rest;
+pub mod rete;
 pub mod routes;
 mod row_form;
 mod row_policies;
