@@ -5,7 +5,7 @@
 //!
 //! The file is little-endian, every part starting on a multiple of 8 bytes:
 //!
-//! - `OXGSSPX1`, then nine `u64`: the transform stamp ([`tripletrail_geo::TRANSFORM_VERSION`]),
+//! - `OXGSSPX1`, then nine `u64`: the transform stamp ([`tripletrail_geo::transform_stamp`]),
 //!   a hash of the [`IndexedPredicates`], the two words of the checkpoint key the store gave
 //!   when the file was written (its generation and timeline: the file's origin), the `geo:asWKT` objects that are not geometry literals,
 //!   the literals left out, then the counts of slots, of literals left out with a term id,
@@ -351,7 +351,7 @@ impl SpatialIndex {
             };
             out.bytes(MAGIC)?;
             for v in [
-                u64::from(tripletrail_geo::TRANSFORM_VERSION),
+                tripletrail_geo::transform_stamp(),
                 predicates_hash(&self.predicates),
                 key[0],
                 key[1],
@@ -439,7 +439,7 @@ impl SpatialIndex {
             };
             out.bytes(DELTA_MAGIC)?;
             for v in [
-                u64::from(tripletrail_geo::TRANSFORM_VERSION),
+                tripletrail_geo::transform_stamp(),
                 predicates_hash(&self.predicates),
                 base.origin[0],
                 base.origin[1],
@@ -520,7 +520,7 @@ impl SpatialIndex {
         let body = map.len() - 8;
         let mut reader = Reader { map: &map, at: 8 };
         let header: Vec<u64> = (0..9).map(|_| reader.u64()).collect::<Option<_>>()?;
-        if header[0] != u64::from(tripletrail_geo::TRANSFORM_VERSION)
+        if header[0] != tripletrail_geo::transform_stamp()
             || header[1] != predicates_hash(&predicates)
             || [header[2], header[3]] != origin
         {
@@ -577,7 +577,7 @@ impl SpatialIndex {
             let body = map.len() - 8;
             let mut reader = Reader { map: &map, at: 8 };
             let header: Vec<u64> = (0..14).map(|_| reader.u64()).collect::<Option<_>>()?;
-            if header[0] != u64::from(tripletrail_geo::TRANSFORM_VERSION)
+            if header[0] != tripletrail_geo::transform_stamp()
                 || header[1] != predicates_hash(&predicates)
                 || [header[2], header[3]] != origin
                 || header[6] != delta

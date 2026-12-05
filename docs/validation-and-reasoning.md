@@ -75,6 +75,30 @@ target node of the shape has exactly the same values of them; the target nodes c
 shape's own targets in the whole data graph, also when the shape is reached through `sh:node`
 or only part of the data is validated, and a node without any of the values is unique).
 
+SHACL 1.2's targets and shape typing work too (#856):
+
+- `sh:targetWhere` takes a shape, and the nodes of the data graph that conform to it are the
+  focus nodes. Only some nodes are tried when the shape bounds them: a node shape with
+  `sh:class` (its instances), `sh:hasValue` or `sh:in` (those values); a property shape whose
+  path is a predicate or `sh:inversePath` of one, with `sh:minCount` 1 or more or `sh:hasValue`
+  (the subjects, or objects, of that predicate); or a node shape whose `sh:property`,
+  `sh:node` or `sh:and` reaches one of these. Without such a condition every distinct subject
+  and object of the data graph is tried: they are collected one predicate at a time into a set,
+  which holds each node once (about the memory of the data's distinct terms, not of its
+  triples), and each is checked against the shape. On a large store, give the shape a
+  condition. Such a shape also makes validation read every predicate, so a pgRouting shape
+  filter that uses it is dropped on any write.
+- A node that names a shape with `sh:shape` in the data graph is a focus node of that shape.
+- `sh:ShapeClass` is a node shape and a class at once: its instances in the data are its
+  focus nodes, as for a node that is both `rdfs:Class` and `sh:NodeShape`.
+- `sh:closed sh:ByTypes` closes a node over the properties of its types. Each `rdf:type` of the
+  value node contributes the properties of the `sh:property` shapes of that class, of its
+  superclasses (`rdfs:subClassOf`), of the shapes that target it with `sh:targetClass`, and of
+  the shapes those reach through `sh:node`. `rdf:type` and `sh:ignoredProperties` are allowed
+  too. A class is followed to its superclasses and targeting shapes only when the shapes graph
+  declares it `rdfs:Class`, `owl:Class` or `sh:ShapeClass`; a class declared only in the data
+  graph contributes just its own `sh:property` shapes, if any.
+
 `tts:orderedPeriod true` (#313; `tts:` is `http://w3id.org/tripletrail/shapes#`) on a property
 shape checks the temporal entities its path leads to, read as `tt:hasPeriod` reads them
 ([function matrix](function-matrix.md)): the value node, or each `time:hasTime` of it. There is

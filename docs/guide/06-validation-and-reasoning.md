@@ -417,6 +417,72 @@ A reifier that exists but lacks a source is a result too, with the reifier's own
 detail. `sh:nodeKind sh:TripleTerm` checks that a value is a triple term, as the object of
 `rdf:reifies` should be.
 
+
+### Shapes as classes, closed by type, and targets by condition
+
+SHACL 1.2 also lets a class be its own shape, and close a node over the properties its types
+declare. A `sh:ShapeClass` is a class and a node shape at once, so its instances are checked
+against it. With `sh:closed sh:ByTypes`, a node may only use `rdf:type` and the properties
+declared for its types, their superclasses and the shapes that target them. `sh:targetWhere`
+picks the focus nodes by a shape instead of a class: here, the stations that have a platform.
+Save as `typed-shapes.ttl`:
+
+<!-- test: file typed-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+ex:Stop a sh:ShapeClass ;
+  sh:property [ sh:path ex:name ; sh:minCount 1 ] ;
+  sh:closed sh:ByTypes .
+ex:Station a sh:ShapeClass ;
+  rdfs:subClassOf ex:Stop ;
+  sh:property [ sh:path ex:platform ] ;
+  sh:closed sh:ByTypes .
+
+ex:PlatformsNumbered a sh:NodeShape ;
+  sh:targetWhere [ sh:class ex:Station ;
+                   sh:property [ sh:path ex:platform ; sh:minCount 1 ] ] ;
+  sh:property [ sh:path ex:platform ; sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ] .
+```
+
+and this as `stops.ttl`, where a halt (a stop, not a station) has a platform, a station has
+no name, and another station's platform is not a number. Which nodes are instances of a class
+is read from the data, so the data says that a station is a stop:
+
+<!-- test: file stops.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+ex:Station rdfs:subClassOf ex:Stop .
+ex:Hansbeke a ex:Stop ; ex:name "Hansbeke" ; ex:platform 1 .
+ex:Aalter a ex:Station ; ex:platform 1 , 2 .
+ex:Brugge a ex:Station ; ex:name "Brugge" ; ex:platform "A" .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data stops.ttl --shapes typed-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:focusNode <https://example.org/rail#Hansbeke> ;
+sh:sourceConstraintComponent sh:ClosedConstraintComponent ;
+sh:focusNode <https://example.org/rail#Aalter> ;
+sh:sourceConstraintComponent sh:MinCountConstraintComponent ;
+sh:value "A" ;
+does not conform in
+```
+
+Hansbeke may not have a platform, because only `ex:Station` declares it. Aalter is a stop
+through `rdfs:subClassOf`, so it needs a name, and it may use `ex:name` because `ex:Stop`, the
+superclass, declares it. Brugge is a target of `ex:PlatformsNumbered`
+because it has a platform. A node in the data can also name the shape it should conform to
+with `sh:shape`.
+
 ### Rules in SPARQL, with messages that name the problem
 
 When a rule is easier to write as a query, a `sh:sparql` constraint runs a `SELECT` for each

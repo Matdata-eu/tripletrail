@@ -543,7 +543,9 @@ seq  edge   agg_cost  conforms  rule
 3    ex:s3  2         true
 ```
 
-while `rail:route` with the same truck takes the long way round. One end alone, or the ends
+while `rail:route` with the same truck takes the long way round. The guide works through the
+same on a network in the RINF vocabulary, with the profile's gauge rule:
+[Which vehicles may go](guide/05-routing.md#which-vehicles-may-go). One end alone, or the ends
 with `pgr:via`, is an error. The route's edges are checked together, as in edge mode, and a `LIMIT`
 passed in keeps the first rows of the route's report.
 
@@ -563,13 +565,13 @@ the shape filters. The validator is SHACL Core (in the `tripletrail-shacl` crate
 `sh:node`, `sh:property`, `sh:qualifiedValueShape`, `sh:closed`, `sh:hasValue` and `sh:in`, and
 the SHACL 1.2 list constraints `sh:memberShape`, `sh:minListLength`, `sh:maxListLength` and
 `sh:uniqueMembers`;
-and SHACL-SPARQL, below. It says whether an edge conforms, not why (for the reasons, see
-validation reports under [SHACL validation](validation-and-reasoning.md#shacl-validation)). Shapes are compiled once and each distinct focus node is checked once, with
+and SHACL-SPARQL, below. The filter says whether an edge conforms; `rail:compatibilityReport`, above,
+says why. Shapes are compiled once and each distinct focus node is checked once, with
 direct lookups in the store, on several threads. The filtered graph is cached with the
 network like a constraint's (with `pgr:engine "ch"`, the hierarchy is customized for it), by
 shapes graph, or by rules graph and vehicle; it is dropped when a write touches a predicate
 the shapes or rules read, or the SHACL and compat vocabularies (and on any write when the
-shapes use SPARQL or rules, which can read anything). `pgr:constraint`, `pgr:shapes` and
+shapes use SPARQL, rules or `sh:targetWhere`, which can read anything). `pgr:constraint`, `pgr:shapes` and
 `pgr:vehicle` can be combined.
 On a generated road grid of 319,200 edges (every seventh with a weight limit, length limit
 or bridge), validating every edge against a truck's three rules takes 1.0 s on the TripleTrail
