@@ -342,6 +342,37 @@ Coordinates in a national grid are good to about a metre where the grid's datum 
 (Lambert 72's BD72, for one): TripleTrail shifts them with the EPSG's 7-parameter transformation,
 as PROJ does without its grid files.
 
+For Belgian Lambert 72 you can give the grid file the Belgian institute (NGI) publishes for it,
+and the coordinates are then good to about a centimetre instead of 10 to 30. Download PROJ's copy,
+`be_ign_bd72lb72_etrs89lb08.tif`, from <https://cdn.proj.org/be_ign_bd72lb72_etrs89lb08.tif>
+(or use NGI's `bd72lb72_etrs89lb08.gsb`), and start the server with it:
+
+```sh
+tripletrail serve --location data --bd72-grid be_ign_bd72lb72_etrs89lb08.tif
+```
+
+Other commands, and the Python package, read the file `TRIPLETRAIL_BD72_GRID` names. The grid is
+licensed under CC-BY 4.0, which is why TripleTrail does not ship it. Without it, the first query
+that converts Lambert 72 prints a warning saying that the 7-parameter shift is used.
+
+A dataset on disk keeps the boxes it derives from projected coordinates, and its spatial index,
+with a note of the transformations that built them: the version of TripleTrail's conversions
+and the grid in use. Opened with other transformations, with or without the grid or after an
+upgrade that changes a conversion, it builds them again, says so on standard error, and
+answers as a fresh load would. `tripletrail disk-usage` shows the note:
+
+<!-- test: run -->
+```sh
+tripletrail load --location data --dataset stamped network.ttl
+tripletrail disk-usage --location data --dataset stamped
+```
+
+<!-- test: output contains -->
+```text
+transformations: this build has version 1, no BD72 grid
+  lon/lat boxes built with version 1, no BD72 grid: current
+```
+
 ## Kilometres along a line
 
 A railway gives places by kilometre along a line, not by coordinates. The `rail:` functions
