@@ -116,6 +116,9 @@ pub use connection::{ConfigListenAddr, ListenAddr, Listener};
 pub use request::{ReadWrite, Request};
 pub use response::{Response, ResponseBox};
 pub use test::TestRequest;
+/// tripletrail (#1035): for the server's tests.
+#[doc(hidden)]
+pub use util::pool_survives_a_failed_thread;
 
 mod client;
 mod common;
@@ -334,7 +337,7 @@ impl Server {
                     Ok(client) => {
                         let messages = inside_messages.clone();
                         let mut client = Some(client);
-                        tasks_pool.spawn(Box::new(move || {
+                        let started = tasks_pool.spawn(Box::new(move || {
                             if let Some(client) = client.take() {
                                 // Synchronization is needed for HTTPS requests to avoid a deadlock
                                 if client.secure() {
@@ -350,6 +353,11 @@ impl Server {
                                 }
                             }
                         }));
+                        // tripletrail (#1035): no thread for it (a process or memory limit):
+                        // the connection is dropped, and the loop goes on.
+                        if let Err(e) = started {
+                            errors.failed(&e);
+                        }
                     }
 
                     Err(e) => {

@@ -10,6 +10,8 @@ use std::time::Duration;
 /// Any idle thread will automatically die after a few seconds.
 pub struct TaskPool {
     sharing: Arc<Sharing>,
+    /// tripletrail (#1035): the stack size of new threads (the default when `None`).
+    stack_size: Option<usize>,
 }
 
 struct Sharing {
@@ -48,6 +50,11 @@ impl<'a> Drop for Registration<'a> {
 
 impl TaskPool {
     pub fn new() -> TaskPool {
+        Self::with_stack_size(None)
+    }
+
+    /// tripletrail (#1035): a pool whose threads have this stack size.
+    pub(crate) fn with_stack_size(stack_size: Option<usize>) -> TaskPool {
         let pool = TaskPool {
             sharing: Arc::new(Sharing {
                 todo: Mutex::new(VecDeque::new()),
@@ -55,10 +62,14 @@ impl TaskPool {
                 active_tasks: AtomicUsize::new(0),
                 waiting_tasks: AtomicUsize::new(0),
             }),
+            stack_size,
         };
 
+        // Threads that cannot be started now are started with the first tasks.
         for _ in 0..MIN_THREADS {
-            pool.add_thread(None)
+            if pool.add_thread(None).is_err() {
+                break;
+            }
         }
 
         pool
@@ -66,25 +77,36 @@ impl TaskPool {
 
     /// Executes a function in a thread.
     /// If no thread is available, spawns a new one.
-    pub fn spawn(&self, code: Box<dyn FnMut() + Send>) {
-        let mut queue = self.sharing.todo.lock().unwrap();
+    /// tripletrail (#1035): or returns the error of starting it (a process or memory limit),
+    /// and drops `code`.
+    pub fn spawn(&self, code: Box<dyn FnMut() + Send>) -> std::io::Result<()> {
+        let mut queue = self
+            .sharing
+            .todo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         // tripletrail (#690): a waiting thread is free only if no queued task is already its
         // own. Threads woken for queued tasks count as waiting until they take the `todo`
         // lock, which this holds, so a burst of connections saw them all as free, queued
         // behind keep-alive connections that may never close.
         if self.sharing.waiting_tasks.load(Ordering::Acquire) <= queue.len() {
-            self.add_thread(Some(code));
+            self.add_thread(Some(code))
         } else {
             queue.push_back(code);
             self.sharing.condvar.notify_one();
+            Ok(())
         }
     }
 
-    fn add_thread(&self, initial_fn: Option<Box<dyn FnMut() + Send>>) {
+    fn add_thread(&self, initial_fn: Option<Box<dyn FnMut() + Send>>) -> std::io::Result<()> {
         let sharing = self.sharing.clone();
 
-        thread::spawn(move || {
+        let mut builder = thread::Builder::new();
+        if let Some(size) = self.stack_size {
+            builder = builder.stack_size(size);
+        }
+        builder.spawn(move || {
             let sharing = sharing;
             let _active_guard = Registration::new(&sharing.active_tasks);
 
@@ -127,7 +149,8 @@ impl TaskPool {
 
                 task();
             }
-        });
+        })?;
+        Ok(())
     }
 }
 
@@ -138,4 +161,28 @@ impl Drop for TaskPool {
             .store(999_999_999, Ordering::Release);
         self.sharing.condvar.notify_all();
     }
+}
+
+/// tripletrail (#1035): whether a pool goes on after a thread fails to start: the task is
+/// dropped with an error, the pool's lock and counts stay usable, and the next task runs.
+#[doc(hidden)]
+pub fn pool_survives_a_failed_thread() -> bool {
+    // No system gives a thread a stack this large, so every spawn fails.
+    let failing = TaskPool::with_stack_size(Some(1 << 60));
+    let (send, receive) = std::sync::mpsc::channel();
+    let dropped = {
+        let send = send.clone();
+        failing.spawn(Box::new(move || send.send(1).unwrap()))
+    };
+    if dropped.is_ok() || failing.spawn(Box::new(|| ())).is_ok() {
+        return false;
+    }
+    let pool = TaskPool::new();
+    for _ in 0..2 * MIN_THREADS {
+        let send = send.clone();
+        if pool.spawn(Box::new(move || send.send(2).unwrap())).is_err() {
+            return false;
+        }
+    }
+    (0..2 * MIN_THREADS).all(|_| receive.recv_timeout(Duration::from_secs(10)) == Ok(2))
 }

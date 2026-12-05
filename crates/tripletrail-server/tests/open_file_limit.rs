@@ -1,11 +1,16 @@
-//! The server keeps accepting connections when it runs out of file descriptors (#1035).
-#![cfg(unix)]
+//! The server keeps accepting connections when it runs out of file descriptors, or of threads
+//! (#1035).
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+/// A connection whose thread cannot be started is dropped, and the pool that runs the
+/// connections goes on: its lock is not poisoned and the next connections run.
+#[test]
+fn a_thread_that_cannot_start_drops_only_its_connection() {
+    assert!(tiny_http::pool_survives_a_failed_thread());
+}
 
 /// Whether the server answers a request on a new connection.
 fn answers(port: u16) -> bool {
@@ -22,8 +27,12 @@ fn answers(port: u16) -> bool {
     c.read_to_string(&mut reply).is_ok() && reply.starts_with("HTTP/1.1 200")
 }
 
+#[cfg(unix)]
 #[test]
 fn accepting_goes_on_after_running_out_of_file_descriptors() {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()

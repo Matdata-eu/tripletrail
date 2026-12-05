@@ -42,3 +42,6 @@ on any `accept` error, so running out of file descriptors stopped it for good. N
   `accept`, is dropped and the loop goes on, after a pause of 5 ms doubling to 500 ms while
   the errors last; the dropped connections are reported on stderr at most once a minute. The
   loop still ends when the server closes.
+- `src/util/task_pool.rs`: threads start with `thread::Builder`, so a thread that cannot be
+  started (a process or memory limit) is an error that drops its connection, not a panic on
+  the accept thread with the pool's lock held; `pool_survives_a_failed_thread` tests it.

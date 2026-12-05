@@ -6,6 +6,8 @@ pub use self::messages_queue::MessagesQueue;
 pub use self::refined_tcp_stream::RefinedTcpStream;
 pub use self::sequential::{SequentialReader, SequentialReaderBuilder};
 pub use self::sequential::{SequentialWriter, SequentialWriterBuilder};
+#[doc(hidden)]
+pub use self::task_pool::pool_survives_a_failed_thread;
 pub use self::task_pool::TaskPool;
 
 use std::str::FromStr;
