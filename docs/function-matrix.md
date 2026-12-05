@@ -401,7 +401,9 @@ geometry, and may end a path (`?track era:validity/tt:hasPeriod ?p`). It reads:
   or ends, the earliest beginning and the latest end. A beginning after the end gives no period.
 - `time:hasTime`: the period of each instant or interval it leads to, one row each.
 
-A node with none of these has no row. A contradictory instant is not reported yet (#313).
+A node with none of these has no row. `tts:orderedPeriod true` on a property shape reports the
+intervals that end before they begin and the instants whose writings disagree (#313, see
+[validation](validation-and-reasoning.md#shacl-validation)).
 The periods are read for all the subjects at once and joined with the rest of the pattern, so
 `?x era:validity/tt:hasPeriod ?p` over 1.5 million validity links (five copies of RINF's
 Germany, Belgium, the Netherlands and Sweden, 56M triples) takes about half a second; after

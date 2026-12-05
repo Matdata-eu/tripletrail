@@ -1,0 +1,1 @@
+- The routing chapter of the guide works through vehicle compatibility on a small network in the RINF vocabulary: `rail:route` with `pgr:vehicle` detours, and `rail:compatibilityReport` lists the blocking section with the rule and both values (#954).
