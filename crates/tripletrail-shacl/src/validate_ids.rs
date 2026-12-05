@@ -236,6 +236,13 @@ impl Validator<'_> {
             })?,
         };
         let mut out = Vec::new();
+        // Explicit shape targets (SHACL 1.2).
+        if let (Some(p), Some(node)) = (
+            ids.id_of(crate::vocab::sh::SHAPE.into()),
+            ids.id_of(self.shapes.get(shape).node.as_ref()),
+        ) {
+            g.subject_ids(p, node, &mut out);
+        }
         for t in &self.shapes.get(shape).targets {
             match t {
                 Target::Node(n) => out.push(ids.id_of(n.as_ref())?),
@@ -257,7 +264,7 @@ impl Validator<'_> {
                         g.with_predicate_ids(p, at, &mut out);
                     }
                 }
-                Target::Sparql(_) => return None,
+                Target::Sparql(_) | Target::Where(_) => return None,
             }
         }
         let mut seen = FxHashSet::default();
@@ -318,9 +325,10 @@ impl Validator<'_> {
                     Constant::Path(IdPath::new(ids, p))
                 }
                 Component::In(terms) => set(&mut terms.iter().map(Term::as_ref)),
-                Component::Closed { allowed } => {
-                    set(&mut allowed.iter().map(|p| p.as_ref().into()))
-                }
+                Component::Closed {
+                    allowed,
+                    by_types: None,
+                } => set(&mut allowed.iter().map(|p| p.as_ref().into())),
                 _ => Constant::None,
             })
             .collect();
@@ -460,6 +468,10 @@ impl Validator<'_> {
                 let others = others();
                 values.iter().all(|v| others.contains(v))
             }
+            // By the types of each value: read as terms.
+            Component::Closed {
+                by_types: Some(_), ..
+            } => by_terms(),
             Component::Closed { .. } => {
                 let allowed = set;
                 let mut out = Vec::new();
