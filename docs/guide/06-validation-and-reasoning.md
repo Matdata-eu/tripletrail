@@ -533,6 +533,51 @@ missing name is reported. A result of severity `sh:Debug` or `sh:Trace` is repor
 leaves the data conforming.
 
 
+### Values the shapes graph supplies
+
+A property shape can give values that the data leaves out. `sh:defaultValue` stands in when a
+node has no value at all, and `sh:values` adds a value to every node, next to the ones in the
+data. Save as `speed-shapes.ttl`: a line without a speed limit counts as 160 km/h, which is
+above what the shape allows, and every line also has the speed of the network's oldest
+signalling, which must be a number:
+
+<!-- test: file speed-shapes.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+
+ex:LineShape a sh:NodeShape ;
+  sh:targetClass ex:Line ;
+  sh:property [ sh:path ex:maxSpeed ; sh:defaultValue 160 ; sh:maxInclusive 140 ] ;
+  sh:property [ sh:path ex:signalSpeed ; sh:values 40 ; sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ] .
+```
+
+and this as `lines.ttl`:
+
+<!-- test: file lines.ttl -->
+```turtle
+@prefix ex: <https://example.org/rail#> .
+
+ex:L50 a ex:Line ; ex:maxSpeed 120 ; ex:signalSpeed 90 .
+ex:L36 a ex:Line ; ex:signalSpeed "fast" .
+```
+
+<!-- test: run fails -->
+```sh
+tripletrail validate --data lines.ttl --shapes speed-shapes.ttl
+```
+
+<!-- test: output contains -->
+```text
+sh:value 160 ;
+sh:value "fast" ;
+does not conform in
+```
+
+L36 has no speed limit, so its value node is the default 160, which is too high; its signal
+speed "fast" is not a number. L50 conforms: its own speed limit replaces the default, and the
+added signal speed 40 is a number like its 90.
+
 ### Rules in SPARQL, with messages that name the problem
 
 When a rule is easier to write as a query, a `sh:sparql` constraint runs a `SELECT` for each

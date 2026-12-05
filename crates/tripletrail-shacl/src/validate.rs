@@ -347,17 +347,14 @@ impl<'a> Validator<'a> {
         }
         if check.ask {
             // One row per focus and value node; the solutions are the pairs that conform.
-            let path = self.shapes.get(check.shape).path.as_ref();
+            let shape = self.shapes.get(check.shape);
             let mut pairs: Vec<(Term, Term)> = Vec::new();
             for f in foci {
-                match path {
-                    Some(p) => pairs.extend(
-                        p.values(self.data, f)
-                            .into_iter()
-                            .map(|v| ((*f).clone(), v)),
-                    ),
-                    None => pairs.push(((*f).clone(), (*f).clone())),
-                }
+                pairs.extend(
+                    self.value_nodes(shape, f)
+                        .into_iter()
+                        .map(|v| ((*f).clone(), v)),
+                );
             }
             let mut passing: FxHashSet<(Term, Term)> = FxHashSet::default();
             let mut failed: FxHashSet<Term> = FxHashSet::default();
@@ -864,10 +861,7 @@ impl<'a> Validator<'a> {
         if s.deactivated {
             return;
         }
-        let values = match &s.path {
-            Some(p) => p.values(self.data, focus),
-            None => vec![focus.clone()],
-        };
+        let values = self.value_nodes(s, focus);
         let c = &mut counts[shape.0 as usize];
         c.0 += 1;
         c.1 += values.len();
@@ -905,10 +899,7 @@ impl<'a> Validator<'a> {
         if s.deactivated || depth > MAX_DEPTH {
             return;
         }
-        let values = match &s.path {
-            Some(p) => p.values(self.data, focus),
-            None => vec![focus.clone()],
-        };
+        let values = self.value_nodes(s, focus);
         for (i, c) in s.components.iter().enumerate() {
             // A severity on the constraint's own triple, else the shape's.
             let severity: &'a Term = s
@@ -1335,6 +1326,27 @@ impl<'a> Validator<'a> {
         found
     }
 
+    /// The value nodes of `focus` for `s`: the focus itself for a node shape; for a property
+    /// shape the nodes its path reaches, then its `sh:values`, or its `sh:defaultValue` when
+    /// there are none (SHACL 1.2 Core, value nodes of property shapes).
+    pub(super) fn value_nodes(&self, s: &Shape, focus: &Term) -> Vec<Term> {
+        let Some(p) = &s.path else {
+            return vec![focus.clone()];
+        };
+        let mut values = p.values(self.data, focus);
+        for v in &s.values {
+            if !values.contains(v) {
+                values.push(v.clone());
+            }
+        }
+        if values.is_empty()
+            && let Some(d) = &s.default_value
+        {
+            values.push(d.clone());
+        }
+        values
+    }
+
     fn check(&self, focus: &Term, shape: ShapeId, depth: usize) -> bool {
         if depth > MAX_DEPTH {
             return false;
@@ -1343,10 +1355,7 @@ impl<'a> Validator<'a> {
         if s.deactivated {
             return true;
         }
-        let values = match &s.path {
-            Some(p) => p.values(self.data, focus),
-            None => vec![focus.clone()],
-        };
+        let values = self.value_nodes(s, focus);
         s.components
             .iter()
             .all(|c| self.component(c, focus, &values, depth))

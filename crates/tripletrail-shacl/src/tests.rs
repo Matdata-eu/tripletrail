@@ -243,6 +243,22 @@ fn shacl_1_2_core_constraints() {
 }
 
 #[test]
+fn constant_values_and_default_value() {
+    // #858. sh:values adds its constants to the value nodes, also ones not in the data.
+    let s = "sh:path ex:next ; sh:values ex:Zed ; sh:minCount 2";
+    assert_eq!(conforms(s, DATA, &["a", "z"]), [true, false]);
+    let s = "sh:path ex:next ; sh:values ex:Zed ; sh:class ex:Vehicle";
+    assert_eq!(conforms(s, DATA, &["a", "z"]), [false, false]);
+    let s = "sh:path ex:next ; sh:values ex:b ; sh:maxCount 1";
+    assert_eq!(conforms(s, DATA, &["a", "c"]), [true, false]);
+    // sh:defaultValue is the value node only when there is no other.
+    let s = "sh:path ex:p ; sh:defaultValue 0 ; sh:minInclusive 1";
+    assert_eq!(conforms(s, DATA, &["a", "z"]), [true, false]);
+    let s = "sh:path ex:p ; sh:defaultValue 3 ; sh:minCount 1 ; sh:minInclusive 1";
+    assert_eq!(conforms(s, DATA, &["z"]), [true]);
+}
+
+#[test]
 fn rdf_1_2_terms() {
     // #855. sh:reifierShape: each reifier of the triple to a value conforms; with
     // sh:reificationRequired, a value needs one. An inverse path reifies the triple the

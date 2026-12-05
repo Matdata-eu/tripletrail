@@ -359,6 +359,12 @@ impl Validator<'_> {
         if s.deactivated {
             return true;
         }
+        if !s.values.is_empty() || s.default_value.is_some() {
+            // Constant value nodes need not be in the store: check this shape on terms.
+            return ids
+                .term_of(focus)
+                .is_some_and(|focus| self.check(&focus, shape, depth));
+        }
         let plan = self.plan(ids, shape);
         let values = match &plan.path {
             Some(p) => {

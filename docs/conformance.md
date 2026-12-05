@@ -59,7 +59,7 @@ The RDF 1.1 semantics tests load the action and, under RDFS, close it with the s
 | RDF 1.2 RDF/XML | 29 | 2 | 0 | 93.5 % |
 | SHACL Core | 98 | 0 | 0 | 100.0 % |
 | SHACL-SPARQL | 22 | 0 | 0 | 100.0 % |
-| SHACL 1.2 Core | 161 | 12 | 0 | 93.1 % |
+| SHACL 1.2 Core | 163 | 10 | 0 | 94.2 % |
 | GeoSPARQL 1.0 Compliance Benchmark | 148 | 58 | 0 | 71.8 % |
 | **All** | **3016** | **72** | **39** | **97.7 %** |
 
@@ -333,7 +333,7 @@ The RDF 1.1 semantics tests load the action and, under RDFS, close it with the s
 | core/misc | 14 | 10 | 0 |
 | core/node | 55 | 0 | 0 |
 | core/path | 14 | 0 | 0 |
-| core/property | 62 | 2 | 0 |
+| core/property | 64 | 0 | 0 |
 | core/targets | 11 | 0 | 0 |
 | core/validation-reports | 3 | 0 | 0 |
 
@@ -349,8 +349,6 @@ The RDF 1.1 semantics tests load the action and, under RDFS, close it with the s
 - [condition-009](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/misc/condition-009.ttl) (core/misc): expected 9 report triples, got 16; unexpected `_:b <http://www.w3.org/ns/shacl#focusNode> <http://example.com/ns#WithoutLabel>`, `_:b <http://www.w3.org/ns/shacl#value> <http://example.com/ns#WithoutLabel>`
 - [condition-010](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/misc/condition-010.ttl) (core/misc): expected 9 report triples, got 16; unexpected `_:b <http://www.w3.org/ns/shacl#focusNode> <http://example.com/ns#OtherAddress>`
 - [condition-011](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/misc/condition-011.ttl) (core/misc): expected 10 report triples, got 17; unexpected `_:b <http://www.w3.org/ns/shacl#focusNode> <http://example.com/ns#Unflagged>`, `_:b <http://www.w3.org/ns/shacl#resultPath> <http://example.com/ns#value>`, `_:b <http://www.w3.org/ns/shacl#sourceConstraintComponent> <http://www.w3.org/ns/shacl#MaxCount…
-- [defaultValue-001](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/property/defaultValue-001.ttl) (core/property): expected 18 report triples, got 17; missing `_:b <http://www.w3.org/ns/shacl#value> "0"^^<http://www.w3.org/2001/XMLSchema#integer>`; unexpected `_:b <http://www.w3.org/ns/shacl#sourceConstraintComponent> <http://www.w3.org/ns/shacl#MinCountConstraintComponent>`
-- [values-001](https://github.com/w3c/data-shapes/blob/gh-pages/shacl12-test-suite/tests/core/property/values-001.ttl) (core/property): expected 18 report triples, got 9; missing `_:b <http://www.w3.org/ns/shacl#focusNode> <http://example.com/ns#Alice>`, `_:b <http://www.w3.org/ns/shacl#sourceConstraintComponent> <http://www.w3.org/ns/shacl#ClassConstraintComponent>`, `_:b <http://www.w3.org/ns/shacl#value> <http://example.com/ns#Re…
 
 ## GeoSPARQL 1.0 Compliance Benchmark
 
