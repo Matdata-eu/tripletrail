@@ -2490,11 +2490,11 @@ fn boundary(content_type: &str) -> Option<&str> {
 }
 
 /// The parts of a `multipart/form-data` body, with the RDF format of each: its own
-/// Content-Type, or else the extension of its file name.
+/// Content-Type, or else the extension of its file name; `None` when neither says.
 fn multipart<'a>(
     body: &'a [u8],
     boundary: &str,
-) -> Result<Vec<(rdf_formats::Format, &'a [u8])>, HttpError> {
+) -> Result<Vec<(Option<rdf_formats::Format>, &'a [u8])>, HttpError> {
     let delimiter = format!("--{boundary}");
     let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
     let bad = |what: &str| HttpError::bad_request(format!("multipart/form-data: {what}"));
@@ -2529,7 +2529,6 @@ fn multipart<'a>(
                     .and_then(rdf_formats::Format::from_extension));
             }
         }
-        let format = format.ok_or_else(|| bad("a part of an unknown RDF format"))?;
         parts.push((format, &content[..end]));
         rest = &content[end + 2..];
     }
@@ -5179,15 +5178,24 @@ fn upload_parts<'a>(request: &Request, body: &'a [u8]) -> Result<Vec<Part<'a>>, 
             .and_then(boundary)
             .ok_or_else(|| HttpError::bad_request("multipart/form-data without a boundary"))?;
         multipart(body, boundary)?
+    } else if rete::is_rete(body) {
+        vec![(None, body)]
     } else {
         let format = rdf_formats::Format::from_media_type(&media)
             .ok_or_else(|| HttpError(415, format!("Unsupported content type {media}")))?;
-        vec![(format, body)]
+        vec![(Some(format), body)]
     };
     parts
         .into_iter()
-        .map(|(format, part)| {
-            rdf_formats::as_oxigraph(format, part).map_err(HttpError::bad_request)
+        .map(|(format, part)| match format {
+            // A .rete file (#505) is known by its magic, whatever its Content-Type says.
+            _ if rete::is_rete(part) => rete::nquads_of(part)
+                .map(|nquads| (RdfFormat::NQuads, std::borrow::Cow::Owned(nquads)))
+                .map_err(HttpError::bad_request),
+            Some(format) => rdf_formats::as_oxigraph(format, part).map_err(HttpError::bad_request),
+            None => Err(HttpError::bad_request(
+                "multipart/form-data: a part of an unknown RDF format",
+            )),
         })
         .collect()
 }

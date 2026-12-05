@@ -55,6 +55,19 @@ fn bad(what: &str) -> String {
     format!("malformed .rete file: {what}")
 }
 
+/// A `.rete` file held in memory (an upload) as N-Quads text.
+pub fn nquads_of(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    Rete::from_reader(std::io::Cursor::new(bytes))?
+        .into_nquads(UPLOAD_CACHE)
+        .read_to_end(&mut out)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// The dictionary chunks the reading of an upload keeps decoded.
+const UPLOAD_CACHE: usize = 64 << 20;
+
 /// Whether `bytes` start like a `.rete` file.
 pub fn is_rete(bytes: &[u8]) -> bool {
     bytes.starts_with(MAGIC)
