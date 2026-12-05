@@ -569,7 +569,7 @@ direct lookups in the store, on several threads. The filtered graph is cached wi
 network like a constraint's (with `pgr:engine "ch"`, the hierarchy is customized for it), by
 shapes graph, or by rules graph and vehicle; it is dropped when a write touches a predicate
 the shapes or rules read, or the SHACL and compat vocabularies (and on any write when the
-shapes use SPARQL or rules, which can read anything). `pgr:constraint`, `pgr:shapes` and
+shapes use SPARQL, rules or `sh:targetWhere`, which can read anything). `pgr:constraint`, `pgr:shapes` and
 `pgr:vehicle` can be combined.
 On a generated road grid of 319,200 edges (every seventh with a weight limit, length limit
 or bridge), validating every edge against a truck's three rules takes 1.0 s on the TripleTrail

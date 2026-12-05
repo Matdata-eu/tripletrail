@@ -405,6 +405,68 @@ fn shacl_1_2_targets_and_closed_by_types() {
     }
     // A sh:targetWhere may target any node, so validation may read any predicate.
     assert!(s.reads().is_none());
+    // Nodes that name a shape with sh:shape are focus nodes, so it is always read.
+    let named = Shapes::compile(&graph(
+        "ex:Named a sh:NodeShape ; sh:property [ sh:path ex:name ; sh:minCount 1 ] .",
+    ))
+    .unwrap();
+    assert!(
+        named
+            .reads()
+            .unwrap()
+            .contains("http://www.w3.org/ns/shacl#shape")
+    );
+}
+
+#[test]
+fn target_where_candidates() {
+    // #856: a property condition bounds the nodes a sh:targetWhere tries; with none, every
+    // subject and object is tried once.
+    let shapes = graph(
+        "ex:P a sh:NodeShape ; sh:targetWhere [ sh:property [ sh:path ex:age ; sh:minCount 1 ] ] .
+         ex:I a sh:NodeShape ; sh:targetWhere [ sh:property [ sh:path [ sh:inversePath ex:knows ] ; sh:hasValue ex:a ] ] .
+         ex:A a sh:NodeShape ; sh:targetWhere [ sh:and ( [ sh:nodeKind sh:IRI ] [ sh:node [ sh:property [ sh:path ex:name ; sh:minCount 2 ] ] ] ) ] .
+         ex:O a sh:NodeShape ; sh:targetWhere [ sh:property [ sh:path ex:age ; sh:maxCount 1 ] ] .",
+    );
+    let data = graph(
+        "ex:a ex:age 1 ; ex:knows ex:b .
+         ex:b ex:name \"B\" ; ex:knows ex:c .",
+    );
+    let s = Shapes::compile(&shapes).unwrap();
+    let v = Validator::new(&s, &data);
+    let candidates = |shape: &str| {
+        let where_shape = s
+            .get(s.shape(&ex(shape)).unwrap())
+            .targets
+            .iter()
+            .find_map(|t| match t {
+                crate::shapes::Target::Where(w) => Some(*w),
+                _ => None,
+            })
+            .unwrap();
+        let mut out = Vec::new();
+        v.where_candidates(where_shape, &data, &mut out);
+        let mut out: Vec<String> = out.iter().map(|t| t.to_string()).collect();
+        out.sort();
+        out
+    };
+    assert_eq!(candidates("P"), ["<http://example.com/a>"]);
+    assert_eq!(
+        candidates("I"),
+        ["<http://example.com/b>", "<http://example.com/c>"]
+    );
+    assert_eq!(candidates("A"), ["<http://example.com/b>"]);
+    // sh:maxCount alone bounds nothing: every subject and object, each once.
+    assert_eq!(
+        candidates("O"),
+        [
+            "\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>",
+            "\"B\"",
+            "<http://example.com/a>",
+            "<http://example.com/b>",
+            "<http://example.com/c>"
+        ]
+    );
 }
 
 #[test]

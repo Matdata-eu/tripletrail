@@ -604,40 +604,104 @@ impl<'a> Validator<'a> {
         out
     }
 
-    /// The nodes of `g` that may conform to shape `w` of an `sh:targetWhere`: the values its
-    /// `sh:hasValue` or `sh:in` allow, or the instances of its `sh:class`, when it is a node
-    /// shape with one of these; else every subject and object of `g`.
-    fn where_candidates(&self, w: ShapeId, g: &dyn DataGraph, out: &mut Vec<Term>) {
+    /// The nodes of `g` that may conform to shape `w` of an `sh:targetWhere`: those
+    /// [`Validator::narrow_where`] gives, else every subject and object of `g`, read one
+    /// predicate at a time into a set (the distinct nodes, not every triple, are held).
+    pub(crate) fn where_candidates(&self, w: ShapeId, g: &dyn DataGraph, out: &mut Vec<Term>) {
+        if self.narrow_where(w, g, out, 0) {
+            return;
+        }
+        let mut predicates = Vec::new();
+        g.predicates(&mut predicates);
+        predicates.sort_unstable();
+        predicates.dedup();
+        let mut nodes: FxHashSet<Term> = FxHashSet::default();
+        let mut pairs = Vec::new();
+        for p in &predicates {
+            pairs.clear();
+            g.with_predicate(p.as_ref(), &mut pairs);
+            for (s, o) in pairs.drain(..) {
+                nodes.insert(s);
+                nodes.insert(o);
+            }
+        }
+        out.extend(nodes);
+    }
+
+    /// Appends to `out` a superset of the nodes of `g` that conform to shape `w`, and returns
+    /// `true`, when a constraint of `w` bounds them: for a node shape its `sh:hasValue`,
+    /// `sh:in` or `sh:class`, or any bounded shape of its `sh:node`, `sh:and` or `sh:property`;
+    /// for a property shape whose path is a predicate or its inverse, `sh:minCount` of 1 or
+    /// more or `sh:hasValue` (the subjects, or objects, of that predicate). Returns `false`
+    /// (and appends nothing) otherwise.
+    fn narrow_where(
+        &self,
+        w: ShapeId,
+        g: &dyn DataGraph,
+        out: &mut Vec<Term>,
+        depth: usize,
+    ) -> bool {
         let s = self.shapes.get(w);
-        if s.path.is_none() {
-            for c in &s.components {
-                match c {
-                    Component::HasValue(v) => {
-                        out.push(v.clone());
-                        return;
-                    }
-                    Component::In(values) => {
-                        out.extend(values.iter().cloned());
-                        return;
-                    }
-                    Component::Class(classes) => {
-                        for c in classes {
-                            for class in self.subclasses(c) {
-                                g.subjects(rdf::TYPE, &class, out);
-                            }
+        if s.deactivated || depth > 16 {
+            return false;
+        }
+        if let Some(path) = &s.path {
+            let (p, inverse) = match path {
+                Path::Predicate(p) => (p, false),
+                Path::Inverse(inner) => match inner.as_ref() {
+                    Path::Predicate(p) => (p, true),
+                    _ => return false,
+                },
+                _ => return false,
+            };
+            let required = s.components.iter().any(|c| match c {
+                Component::MinCount(n) => *n >= 1,
+                Component::HasValue(_) => true,
+                _ => false,
+            });
+            if !required {
+                return false;
+            }
+            let mut pairs = Vec::new();
+            g.with_predicate(p.as_ref(), &mut pairs);
+            out.extend(pairs.into_iter().map(|(s, o)| if inverse { o } else { s }));
+            return true;
+        }
+        for c in &s.components {
+            match c {
+                Component::HasValue(v) => {
+                    out.push(v.clone());
+                    return true;
+                }
+                Component::In(values) => {
+                    out.extend(values.iter().cloned());
+                    return true;
+                }
+                Component::Class(classes) => {
+                    for c in classes {
+                        for class in self.subclasses(c) {
+                            g.subjects(rdf::TYPE, &class, out);
                         }
-                        return;
                     }
-                    _ => {}
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        // A node conforms to each of these, so any bounded one bounds the shape.
+        for c in &s.components {
+            let members: &[ShapeId] = match c {
+                Component::Node(m) | Component::Property(m) => std::slice::from_ref(m),
+                Component::And(ms) => ms,
+                _ => continue,
+            };
+            for &m in members {
+                if self.narrow_where(m, g, out, depth + 1) {
+                    return true;
                 }
             }
         }
-        let mut triples = Vec::new();
-        g.triples(None, None, None, &mut triples);
-        for (s, _, o) in triples {
-            out.push(s);
-            out.push(o);
-        }
+        false
     }
 
     /// Validates the whole data graph: every focus node of every targeted shape. Returns the

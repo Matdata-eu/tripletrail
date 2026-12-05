@@ -316,13 +316,14 @@ impl Shapes {
         !self.checks.is_empty() || !self.target_queries.is_empty()
     }
 
-    /// The predicates validation reads in the data graph, or `None` when it may read any
-    /// (a closed shape, SPARQL queries, or rules).
+    /// The predicates validation reads in the data graph (always `sh:shape`), or `None` when
+    /// it may read any (a closed shape, `sh:targetWhere`, SPARQL queries, or rules).
     pub fn reads(&self) -> Option<BTreeSet<String>> {
         if self.uses_sparql() || self.has_rules() {
             return None;
         }
-        let mut out = BTreeSet::new();
+        // A node of the data graph that names a shape with `sh:shape` is a focus node of it.
+        let mut out = BTreeSet::from([sh::SHAPE.as_str().to_owned()]);
         let mut classes = false;
         for s in &self.shapes {
             if let Some(p) = &s.path {
