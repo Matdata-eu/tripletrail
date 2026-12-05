@@ -2233,13 +2233,12 @@ impl<R: std::io::Read> std::io::Read for Counted<'_, R> {
 /// The dictionary chunks a `.rete` load keeps decoded (#505).
 const RETE_CACHE: usize = 256 << 20;
 
-/// Whether the file starts with the `.rete` magic.
-fn is_rete_file(path: &Path) -> bool {
+/// Whether the file starts with the `.rete` magic; an error when it cannot be opened.
+fn is_rete_file(path: &Path) -> std::io::Result<bool> {
     use std::io::Read;
     let mut magic = [0u8; 4];
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut magic))
-        .is_ok_and(|()| tripletrail_server::rete::is_rete(&magic))
+    let mut file = std::fs::File::open(path)?;
+    Ok(file.read_exact(&mut magic).is_ok() && tripletrail_server::rete::is_rete(&magic))
 }
 
 fn load_file_with(
@@ -2268,25 +2267,27 @@ fn load_file_with(
     };
     let format = tripletrail_server::rdf_formats::Format::from_extension(extension);
     // A .rete file (#505), by its extension or its magic, is read as N-Quads.
-    if extension.eq_ignore_ascii_case("rete") || (format.is_none() && is_rete_file(path)) {
-        let started = std::time::Instant::now();
-        let rete = tripletrail_server::rete::Rete::open(path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        engine.load(
-            parser(RdfFormat::NQuads)?,
-            std::io::BufReader::with_capacity(1 << 20, rete.into_nquads(RETE_CACHE)),
-        )?;
-        eprintln!(
-            "loaded {} in {:.1} s",
-            path.display(),
-            started.elapsed().as_secs_f64()
-        );
-        return Ok(());
-    }
-    let format = format.ok_or_else(|| format!("unknown RDF format for {}", path.display()))?;
+    let rete = extension.eq_ignore_ascii_case("rete")
+        || (format.is_none() && is_rete_file(path).map_err(|e| file_error(path, e))?);
     let started = std::time::Instant::now();
     match format {
-        tripletrail_server::rdf_formats::Format::Rdf(format) => {
+        _ if rete => {
+            let rete = tripletrail_server::rete::Rete::open(path)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            // The progress counts the statement tiles read, of all of them.
+            let size = rete.tile_bytes();
+            let nquads = rete.into_nquads(RETE_CACHE);
+            let read = nquads.progress();
+            with_load_progress(engine, path, size, &read, started, || {
+                engine.load(
+                    parser(RdfFormat::NQuads)?,
+                    std::io::BufReader::with_capacity(1 << 20, nquads),
+                )?;
+                Ok(())
+            })?;
+        }
+        None => return Err(format!("unknown RDF format for {}", path.display()).into()),
+        Some(tripletrail_server::rdf_formats::Format::Rdf(format)) => {
             let file = std::fs::File::open(path).map_err(|e| file_error(path, e))?;
             let size = file.metadata().map(|m| m.len()).unwrap_or(0);
             let read = std::sync::atomic::AtomicU64::new(0);
@@ -2303,7 +2304,7 @@ fn load_file_with(
             })?;
         }
         // RDF/JSON and TriX (#831): read whole, and loaded as N-Quads.
-        extra => {
+        Some(extra) => {
             let bytes = std::fs::read(path).map_err(|e| file_error(path, e))?;
             let (format, nquads) = tripletrail_server::rdf_formats::as_oxigraph(extra, &bytes)
                 .map_err(|e| format!("{}: {e}", path.display()))?;

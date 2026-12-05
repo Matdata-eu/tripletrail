@@ -47,7 +47,8 @@ webpki-root-certs = { version = "1", optional = true }
 # The operating system's trust store, for `--outbound-ca-system` (#433).
 rustls-native-certs = { version = "0.8", optional = true }
 tar = { version = "0.4.46", optional = true }
-# Reading .rete files (#505); already in the engine through parquet.
+# Reading .rete files (#505): needed by every build now, also without default features;
+# already in the lock file through parquet (geoparquet).
 zstd = { version = "0.14", default-features = false }
 
 [target.'cfg(unix)'.dependencies]

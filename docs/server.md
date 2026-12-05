@@ -428,7 +428,9 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   magic when the extension says nothing. It is read as N-Quads would be: the default graph's
   SPO tiles and the named graphs' SPOG tiles, with their terms from the front-coded dictionary,
   which is read one chunk at a time and kept in a cache of 256 MB, so memory does not grow
-  with the file. Named graphs keep their names; `--graph` names the graph the default graph
+  with the file. The progress line counts the gigabytes of those tiles read, out of all of
+  them, and the `load step` lines are as for any file. A malformed file stops the load with
+  `malformed .rete file: …`; no block of more than 16 MB is read or decompressed. Named graphs keep their names; `--graph` names the graph the default graph
   goes to. Formats `0x07` and `0x08` are read. Another format, or an `0x08` file with derived
   IRIs, is refused with a message that names it and suggests `rete export --format nq`.
 - `tripletrail load` makes a new dataset that keeps a WKT literal only in binary form when

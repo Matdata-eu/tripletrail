@@ -15,6 +15,8 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The magic at the start of a `.rete` file.
 pub const MAGIC: &[u8; 4] = b"RETE";
@@ -41,6 +43,11 @@ const ORDER_SPOG: u64 = 6;
 /// Decompression bounds: a block whose size the writer did not record, and the unit roots.
 const BLOCK_CEILING: u64 = 4 << 20;
 const UNIT_MAX: u64 = 16 << 20;
+/// The most this reader reads or decompresses for one block, whatever the file says: rete's
+/// writer cuts tiles and chunks at about 64 KiB and leaves at 64 KiB at most.
+const MAX_BLOCK: u64 = 16 << 20;
+/// The N-Quads text written at a time.
+const OUT_BYTES: usize = 64 << 10;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -113,6 +120,12 @@ fn le32(b: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(b[at..at + 4].try_into().unwrap_or_default())
 }
 
+/// `a + b`, or the malformed-file error when it overflows.
+fn add(a: u64, b: u64) -> Result<u64> {
+    a.checked_add(b)
+        .ok_or_else(|| bad("offset or id out of range"))
+}
+
 fn unzigzag(u: u64) -> i64 {
     ((u >> 1) as i64) ^ -((u & 1) as i64)
 }
@@ -131,8 +144,9 @@ struct Chunk {
 }
 
 /// The file, opened: the header facts it needs and the directories of what it reads.
-pub struct Rete {
-    file: File,
+pub struct Rete<R = File> {
+    file: R,
+    file_len: u64,
     version: u8,
     dict_codec: u8,
     block_codec: u8,
@@ -148,19 +162,29 @@ pub struct Rete {
 }
 
 fn decompress(codec: u8, bytes: &[u8], cap: u64) -> Result<Vec<u8>> {
+    let cap = usize::try_from(cap.min(MAX_BLOCK)).unwrap_or(usize::MAX);
     match codec {
         0 => Ok(bytes.to_vec()),
-        1 => zstd::bulk::decompress(bytes, usize::try_from(cap).unwrap_or(usize::MAX))
-            .map_err(|e| bad(&format!("zstd: {e}"))),
+        1 => zstd::bulk::decompress(bytes, cap).map_err(|e| bad(&format!("zstd: {e}"))),
         c => Err(format!("unsupported .rete codec {c}")),
     }
 }
 
-impl Rete {
+impl Rete<File> {
     /// Open a `.rete` file and read its directories.
     pub fn open(path: &Path) -> Result<Self> {
-        let mut file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let file_len = file.metadata().map_err(|e| e.to_string())?.len();
+        let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Rete::from_reader(file)
+    }
+}
+
+impl<R: Read + Seek> Rete<R> {
+    /// Read the directories of a `.rete` file from `file`.
+    pub fn from_reader(mut file: R) -> Result<Self> {
+        let file_len = file
+            .seek(SeekFrom::End(0))
+            .and_then(|n| file.seek(SeekFrom::Start(0)).map(|_| n))
+            .map_err(|e| format!("reading the .rete file: {e}"))?;
         let mut h = [0u8; HEADER_LEN];
         file.read_exact(&mut h)
             .map_err(|_| bad("shorter than its header"))?;
@@ -192,7 +216,7 @@ impl Rete {
         let root_len = u64::from(le32(&h, 32));
         let card_len = u64::from(le32(&h, 36));
         let data_offset = le64(&h, 40);
-        let front_base = HEADER_LEN as u64 + root_len + card_len;
+        let front_base = add(HEADER_LEN as u64, add(root_len, card_len)?)?;
         if front_base > data_offset || data_offset > file_len {
             return Err(bad("region bounds"));
         }
@@ -200,6 +224,7 @@ impl Rete {
 
         let mut rete = Rete {
             file,
+            file_len,
             version,
             dict_codec,
             block_codec,
@@ -278,14 +303,14 @@ impl Rete {
                 let n = c.count()?;
                 let (off, len) = (c.uv()?, c.uv()?);
                 let _run = c.uv()?;
-                let mut at = dict + data_off + c.uv()?;
+                let mut at = add(dict, add(data_off, c.uv()?)?)?;
                 c.lp()?;
-                let leaf = rete.leaf(internal, dleaves + off, len, dleaves_max)?;
+                let leaf = rete.leaf(internal, add(dleaves, off)?, len, dleaves_max)?;
                 let mut l = Cur::new(&leaf);
                 let mut run = 0u64;
                 for i in 0..n {
                     let d = l.uv()?;
-                    run = if i == 0 { d } else { run + d };
+                    run = if i == 0 { d } else { add(run, d)? };
                     l.lp()?;
                     let len = l.uv()?;
                     if len == 0 {
@@ -293,11 +318,14 @@ impl Rete {
                                     convert it with `rete export <file> --format nq` and load the N-Quads"
                             .into());
                     }
+                    let first_id = run
+                        .checked_mul(restart)
+                        .ok_or_else(|| bad("run out of range"))?;
                     rete.sections[si].push(Chunk {
-                        first_id: run * restart + 1,
+                        first_id: add(first_id, 1)?,
                         at: Span { off: at, len },
                     });
-                    at += len;
+                    at = add(at, len)?;
                 }
             }
         }
@@ -316,16 +344,16 @@ impl Rete {
                 let n = c.count()?;
                 let (off, len) = (c.uv()?, c.uv()?);
                 let (_min, _max) = (c.uv()?, c.uv()?);
-                let mut at = index + data_off + c.uv()?;
+                let mut at = add(index, add(data_off, c.uv()?)?)?;
                 if si != 0 {
                     continue;
                 }
-                let leaf = rete.leaf(internal, ileaves + off, len, ileaves_max)?;
+                let leaf = rete.leaf(internal, add(ileaves, off)?, len, ileaves_max)?;
                 let mut l = Cur::new(&leaf);
                 for _ in 0..n {
                     let (_d, _span, len) = (l.uv()?, l.uv()?, l.uv()?);
                     rete.spo.push(Span { off: at, len });
-                    at += len;
+                    at = add(at, len)?;
                 }
             }
         }
@@ -349,12 +377,12 @@ impl Rete {
                     for _ in 0..4 {
                         c.uv()?;
                     }
-                    let mut at = quad + c.uv()?;
+                    let mut at = add(quad, c.uv()?)?;
                     if si != ORDER_SPOG {
                         continue;
                     }
                     spog = true;
-                    let leaf = rete.leaf(internal, qleaves + off, len, qleaves_max)?;
+                    let leaf = rete.leaf(internal, add(qleaves, off)?, len, qleaves_max)?;
                     let mut l = Cur::new(&leaf);
                     for _ in 0..n {
                         for _ in 0..4 {
@@ -366,7 +394,7 @@ impl Rete {
                         }
                         let len = stored >> 1;
                         rete.spog.push((Span { off: at, len }, stored & 1 == 1));
-                        at += len;
+                        at = add(at, len)?;
                     }
                 }
             }
@@ -377,7 +405,11 @@ impl Rete {
         Ok(rete)
     }
 
+    /// The stored bytes of a block, which must lie in the file and be at most [`MAX_BLOCK`].
     fn read(&mut self, at: Span) -> Result<Vec<u8>> {
+        if at.len > MAX_BLOCK || add(at.off, at.len)? > self.file_len {
+            return Err(bad("a block outside the file or too large"));
+        }
         let len = usize::try_from(at.len).map_err(|_| bad("block too large"))?;
         let mut buf = vec![0u8; len];
         self.file
@@ -397,16 +429,25 @@ impl Rete {
         self.version
     }
 
+    /// The stored bytes of the tiles [`NQuads`] reads: what its progress counts up to.
+    pub fn tile_bytes(&self) -> u64 {
+        let spo = self.spo.iter().map(|t| t.len);
+        spo.chain(self.spog.iter().map(|(t, _)| t.len)).sum()
+    }
+
     /// The file as N-Quads text, with a dictionary cache of at most `cache_bytes`.
-    pub fn into_nquads(self, cache_bytes: usize) -> NQuads {
+    pub fn into_nquads(self, cache_bytes: usize) -> NQuads<R> {
         NQuads {
             rete: self,
+            progress: Arc::default(),
             cache: HashMap::new(),
             order: VecDeque::new(),
             cached: 0,
             cache_bytes,
             next_tile: 0,
             next_quad_tile: 0,
+            rows: Vec::new(),
+            row: 0,
             out: Vec::new(),
             pos: 0,
         }
@@ -417,19 +458,29 @@ impl Rete {
 type Terms = Rc<Vec<Box<str>>>;
 
 /// A [`Read`] of a `.rete` file's statements as N-Quads, one tile at a time.
-pub struct NQuads {
-    rete: Rete,
+pub struct NQuads<R = File> {
+    rete: Rete<R>,
+    progress: Arc<AtomicU64>,
     cache: HashMap<(usize, usize), Terms>,
     order: VecDeque<((usize, usize), usize)>,
     cached: usize,
     cache_bytes: usize,
     next_tile: usize,
     next_quad_tile: usize,
+    /// The rows of the tile being written: subject, predicate, object and graph ids (graph 0
+    /// for the default graph).
+    rows: Vec<[u64; 4]>,
+    row: usize,
     out: Vec<u8>,
     pos: usize,
 }
 
-impl NQuads {
+impl<R: Read + Seek> NQuads<R> {
+    /// The stored bytes of the tiles read so far, of [`Rete::tile_bytes`].
+    pub fn progress(&self) -> Arc<AtomicU64> {
+        self.progress.clone()
+    }
+
     /// The chunk of section `si` that holds `id`, and the id of its first term.
     fn term(&mut self, si: usize, id: u64) -> Result<(Terms, u64)> {
         let chunks = &self.rete.sections[si];
@@ -489,12 +540,13 @@ impl NQuads {
         Ok(())
     }
 
-    /// Decode the next tile into `out`; false at the end.
-    fn fill(&mut self) -> Result<bool> {
-        self.out.clear();
-        self.pos = 0;
+    /// Decode the next tile's rows into `rows`; false at the end.
+    fn next_tile(&mut self) -> Result<bool> {
+        self.rows.clear();
+        self.row = 0;
         if let Some(&at) = self.rete.spo.get(self.next_tile) {
             self.next_tile += 1;
+            self.progress.fetch_add(at.len, Ordering::Relaxed);
             let stored = self.rete.read(at)?;
             let tile = decompress(self.rete.block_codec, &stored, self.rete.max_tile)?;
             let mut c = Cur::new(&tile);
@@ -503,17 +555,14 @@ impl NQuads {
             }
             let mut a = 0u64;
             for _ in 0..c.count()? {
-                a += c.uv()?;
+                a = add(a, c.uv()?)?;
                 let mut b = 0u64;
                 for _ in 0..c.count()? {
-                    b += c.uv()?;
+                    b = add(b, c.uv()?)?;
                     let mut o = 0u64;
                     for _ in 0..c.count()? {
-                        o += c.uv()?;
-                        self.write_term(1, a)?;
-                        self.write_term(3, b)?;
-                        self.write_term(2, o)?;
-                        self.out.extend_from_slice(b".\n");
+                        o = add(o, c.uv()?)?;
+                        self.rows.push([a, b, o, 0]);
                     }
                 }
             }
@@ -521,6 +570,7 @@ impl NQuads {
         }
         if let Some(&(at, raw)) = self.rete.spog.get(self.next_quad_tile) {
             self.next_quad_tile += 1;
+            self.progress.fetch_add(at.len, Ordering::Relaxed);
             let stored = self.rete.read(at)?;
             let tile = if raw {
                 stored
@@ -531,20 +581,23 @@ impl NQuads {
             let mut a = 0u64;
             let mut prev = 0i64;
             for _ in 0..c.u32v()? {
-                a += c.uv()?;
+                a = add(a, c.uv()?)?;
                 let mut b = 0u64;
                 for _ in 0..c.u32v()? {
-                    b += c.uv()?;
+                    b = add(b, c.uv()?)?;
                     let mut o = 0u64;
                     for _ in 0..c.u32v()? {
-                        o += c.uv()?;
-                        prev += unzigzag(c.uv()?);
-                        let g = u64::try_from(a as i64 + prev).map_err(|_| bad("graph id"))?;
-                        self.write_term(1, a)?;
-                        self.write_term(3, b)?;
-                        self.write_term(2, o)?;
-                        self.write_term(1, g)?;
-                        self.out.extend_from_slice(b".\n");
+                        o = add(o, c.uv()?)?;
+                        prev = prev
+                            .checked_add(unzigzag(c.uv()?))
+                            .ok_or_else(|| bad("graph id"))?;
+                        let g = i64::try_from(a)
+                            .ok()
+                            .and_then(|a| a.checked_add(prev))
+                            .and_then(|g| u64::try_from(g).ok())
+                            .filter(|&g| g > 0)
+                            .ok_or_else(|| bad("graph id"))?;
+                        self.rows.push([a, b, o, g]);
                     }
                 }
             }
@@ -552,14 +605,36 @@ impl NQuads {
         }
         Ok(false)
     }
+
+    /// Write rows as N-Quads into `out`, about [`OUT_BYTES`] at a time (a row of large terms
+    /// can pass it); false at the end.
+    fn fill(&mut self) -> Result<bool> {
+        self.out.clear();
+        self.pos = 0;
+        while self.out.len() < OUT_BYTES {
+            if self.row >= self.rows.len() && !self.next_tile()? {
+                break;
+            }
+            let Some(&[s, p, o, g]) = self.rows.get(self.row) else {
+                continue;
+            };
+            self.row += 1;
+            self.write_term(1, s)?;
+            self.write_term(3, p)?;
+            self.write_term(2, o)?;
+            if g != 0 {
+                self.write_term(1, g)?;
+            }
+            self.out.extend_from_slice(b".\n");
+        }
+        Ok(!self.out.is_empty())
+    }
 }
 
-impl Read for NQuads {
+impl<R: Read + Seek> Read for NQuads<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        while self.pos >= self.out.len() {
-            if !self.fill().map_err(std::io::Error::other)? {
-                return Ok(0);
-            }
+        if self.pos >= self.out.len() && !self.fill().map_err(std::io::Error::other)? {
+            return Ok(0);
         }
         let n = buf.len().min(self.out.len() - self.pos);
         buf[..n].copy_from_slice(&self.out[self.pos..self.pos + n]);
@@ -649,6 +724,39 @@ mod tests {
         assert!(e.contains("unsupported .rete format 0x06"), "{e}");
         assert!(e.contains("rete export"), "{e}");
         assert!(Rete::open(&dir.join("social.nt")).is_err());
+    }
+
+    /// Reads `bytes` to the end: an error is fine, a panic is not.
+    fn try_read(bytes: Vec<u8>) {
+        if let Ok(rete) = Rete::from_reader(std::io::Cursor::new(bytes)) {
+            let mut out = Vec::new();
+            let _ = rete.into_nquads(1 << 20).read_to_end(&mut out);
+        }
+    }
+
+    #[test]
+    fn malformed_files_fail_without_a_panic() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rete-fixtures");
+        for name in ["dataset.rete", "social.rete"] {
+            let bytes = std::fs::read(dir.join(name)).unwrap();
+            for len in 0..bytes.len() {
+                // Cut short, with the header's file length as it was and as it now is.
+                let mut cut = bytes[..len].to_vec();
+                try_read(cut.clone());
+                if len >= HEADER_LEN {
+                    cut[24..32].copy_from_slice(&(len as u64).to_le_bytes());
+                    try_read(cut);
+                }
+            }
+            // Every byte of the header, the root and the leaves, and some of the rest, changed.
+            for at in (0..bytes.len()).filter(|&i| i < 8192 || i % 61 == 0) {
+                for flip in [0x01, 0xff] {
+                    let mut changed = bytes.clone();
+                    changed[at] ^= flip;
+                    try_read(changed);
+                }
+            }
+        }
     }
 
     #[test]
