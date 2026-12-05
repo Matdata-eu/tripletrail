@@ -31,3 +31,17 @@ kept its port until its accept thread next woke. Now:
   client closed the connection while the request still runs.
 - `src/lib.rs`: `Server::close_listener` wakes the accept thread, which drops the listening
   socket at once, so the port is free when the server returns from `shutdown`.
+
+Issue #1035: the accept thread unwrapped `try_clone` on each new connection and left its loop
+on any `accept` error, so running out of file descriptors stopped it for good. Now:
+
+- `src/util/refined_tcp_stream.rs`, `src/client.rs`: taking the extra handles on a connection
+  returns its error (`Stream::try_clone`, `RefinedTcpStream::new`, `closer`,
+  `ClientConnection::new`).
+- `src/lib.rs`, `src/util/accept_errors.rs`: a connection that fails to start, or a failed
+  `accept`, is dropped and the loop goes on, after a pause of 5 ms doubling to 500 ms while
+  the errors last; the dropped connections are reported on stderr at most once a minute. The
+  loop still ends when the server closes.
+- `src/util/task_pool.rs`: threads start with `thread::Builder`, so a thread that cannot be
+  started (a process or memory limit) is an error that drops its connection, not a panic on
+  the accept thread with the pool's lock held; `pool_survives_a_failed_thread` tests it.

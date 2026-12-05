@@ -12,13 +12,15 @@ pub(crate) enum Stream {
     Https(SslStream),
 }
 
-impl Clone for Stream {
-    fn clone(&self) -> Self {
-        match self {
-            Stream::Http(tcp_stream) => Stream::Http(tcp_stream.try_clone().unwrap()),
+impl Stream {
+    /// tripletrail (#1035): another handle on the connection, or the error (such as running out
+    /// of file descriptors) instead of a panic on the accept thread.
+    fn try_clone(&self) -> IoResult<Self> {
+        Ok(match self {
+            Stream::Http(tcp_stream) => Stream::Http(tcp_stream.try_clone()?),
             #[cfg(any(feature = "ssl-openssl", feature = "ssl-rustls"))]
             Stream::Https(ssl_stream) => Stream::Https(ssl_stream.clone()),
-        }
+        })
     }
 }
 
@@ -89,13 +91,13 @@ pub struct RefinedTcpStream {
 }
 
 impl RefinedTcpStream {
-    pub(crate) fn new<S>(stream: S) -> (RefinedTcpStream, RefinedTcpStream)
+    pub(crate) fn new<S>(stream: S) -> IoResult<(RefinedTcpStream, RefinedTcpStream)>
     where
         S: Into<Stream>,
     {
         let stream: Stream = stream.into();
 
-        let (read, write) = (stream.clone(), stream);
+        let (read, write) = (stream.try_clone()?, stream);
 
         let read = RefinedTcpStream {
             stream: read,
@@ -109,7 +111,7 @@ impl RefinedTcpStream {
             close_write: true,
         };
 
-        (read, write)
+        Ok((read, write))
     }
 
     /// Returns true if this struct wraps around a secure connection.
@@ -135,13 +137,13 @@ impl RefinedTcpStream {
     }
 
     /// tripletrail (#549): closes the connection both ways, from another handle on it.
-    pub(crate) fn closer(&self) -> std::sync::Arc<dyn Fn() + Send + Sync> {
-        let stream = std::sync::Mutex::new(self.stream.clone());
-        std::sync::Arc::new(move || {
+    pub(crate) fn closer(&self) -> IoResult<std::sync::Arc<dyn Fn() + Send + Sync>> {
+        let stream = std::sync::Mutex::new(self.stream.try_clone()?);
+        Ok(std::sync::Arc::new(move || {
             if let Ok(mut s) = stream.lock() {
                 s.shutdown(Shutdown::Both).ok();
             }
-        })
+        }))
     }
 }
 
