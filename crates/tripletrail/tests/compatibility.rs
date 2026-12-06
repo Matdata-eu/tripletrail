@@ -749,3 +749,36 @@ fn compatibility_on_a_large_grid() {
         "pgr:vehicle ex:truck ; pgr:rules ex:roadRules ; pgr:engine \"ch\" ;",
     );
 }
+
+/// `FILTER(BOUND(?x))` after a pgr SERVICE keeps the rows where the SERVICE bound `?x`, and
+/// `FILTER(!BOUND(?x))` those where it left it unbound (#1061).
+#[test]
+fn bound_after_a_pgr_service_reads_its_rows() {
+    // The last row of a route names the end node and leaves pgr:edge unbound.
+    let e = road_engine();
+    let seqs = |filter: &str| -> Vec<String> {
+        let q = format!(
+            r#"SELECT ?seq ?edge WHERE {{
+            SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] pgr:function rail:route ; {} pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+               pgr:seq ?seq ; pgr:edge ?edge .
+            {ROAD_EDGES} }}
+            {filter} }} ORDER BY ?seq"#,
+            vehicle("heavy")
+        );
+        rows(&e, &q)
+            .unwrap_or_else(|err| panic!("{err}\n{q}"))
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} {}",
+                    r[0].as_deref().unwrap_or("-"),
+                    r[1].as_deref().unwrap_or("-")
+                )
+            })
+            .collect()
+    };
+    assert_eq!(seqs(""), ["1 s6", "2 s7", "3 -"]);
+    assert_eq!(seqs("FILTER(BOUND(?edge))"), ["1 s6", "2 s7"]);
+    assert_eq!(seqs("FILTER(!BOUND(?edge))"), ["3 -"]);
+}

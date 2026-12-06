@@ -41,7 +41,12 @@ async function serve() {
   const dir = mkdtempSync(join(tmpdir(), "ui-records-flags-"));
   const server = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--location", join(dir, "store"), "--load", network],
     { stdio: ["ignore", "pipe", "pipe"] });
-  cleanup.push(async () => { server.kill(); rmSync(dir, { recursive: true, force: true }); });
+  // Wait for the server to exit before removing its store, which it may still be writing.
+  cleanup.push(async () => {
+    server.kill();
+    await new Promise((r) => (server.exitCode === null ? server.on("exit", r) : r()));
+    rmSync(dir, { recursive: true, force: true });
+  });
   const base = await new Promise((done, fail) => {
     let seen = "";
     const look = (chunk) => {
