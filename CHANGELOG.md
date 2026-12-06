@@ -316,8 +316,8 @@ versions may change the store format and the API; the release notes say how to u
 - `FILTER(BOUND(?x))` after a `SERVICE`, a pgr routing service included, kept the rows where the
   service left `?x` unbound, and `FILTER(!BOUND(?x))` dropped them all (#1061). The optimizer
   typed the service's variables from its pattern as if it ran locally, so it took `?x` as always
-  bound and folded `BOUND(?x)` to true. A variable of a `SERVICE` pattern now counts as possibly
-  unbound.
+  bound and folded `BOUND(?x)` to true. `BOUND` of a variable of a `SERVICE` pattern is now
+  evaluated on each row; joins after the `SERVICE` are planned as before.
 
 - The server keeps accepting connections when a connection cannot be set up, such as when no
   file descriptor is left (#1035). The accept thread used to stop, and every later connection
