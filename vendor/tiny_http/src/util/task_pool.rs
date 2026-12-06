@@ -12,6 +12,8 @@ pub struct TaskPool {
     sharing: Arc<Sharing>,
     /// tripletrail (#1035): the stack size of new threads (the default when `None`).
     stack_size: Option<usize>,
+    /// tripletrail (#1051): runs first on each new thread.
+    on_start: Option<fn()>,
 }
 
 struct Sharing {
@@ -55,6 +57,11 @@ impl TaskPool {
 
     /// tripletrail (#1035): a pool whose threads have this stack size.
     pub(crate) fn with_stack_size(stack_size: Option<usize>) -> TaskPool {
+        Self::with_thread_setup(stack_size, None)
+    }
+
+    /// tripletrail (#1051): a pool whose threads have this stack size and run `on_start` first.
+    pub(crate) fn with_thread_setup(stack_size: Option<usize>, on_start: Option<fn()>) -> TaskPool {
         let pool = TaskPool {
             sharing: Arc::new(Sharing {
                 todo: Mutex::new(VecDeque::new()),
@@ -63,6 +70,7 @@ impl TaskPool {
                 waiting_tasks: AtomicUsize::new(0),
             }),
             stack_size,
+            on_start,
         };
 
         // Threads that cannot be started now are started with the first tasks.
@@ -101,12 +109,16 @@ impl TaskPool {
 
     fn add_thread(&self, initial_fn: Option<Box<dyn FnMut() + Send>>) -> std::io::Result<()> {
         let sharing = self.sharing.clone();
+        let on_start = self.on_start;
 
         let mut builder = thread::Builder::new();
         if let Some(size) = self.stack_size {
             builder = builder.stack_size(size);
         }
         builder.spawn(move || {
+            if let Some(f) = on_start {
+                f();
+            }
             let sharing = sharing;
             let _active_guard = Registration::new(&sharing.active_tasks);
 

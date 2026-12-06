@@ -132,6 +132,16 @@ mod util;
 /// tripletrail (#1037): the stack of a connection's thread.
 const CONNECTION_STACK: usize = 256 << 10;
 
+/// tripletrail (#1051): what each thread that serves connections runs first.
+static CONNECTION_THREAD_START: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// tripletrail (#1051): `f` runs first on each thread that reads connections, of every server
+/// created after this call (such as to give those threads an allocator heap of their own).
+/// Only the first call counts; it returns whether it was this one.
+pub fn on_connection_thread_start(f: fn()) -> bool {
+    CONNECTION_THREAD_START.set(f).is_ok()
+}
+
 /// The main class of this library.
 ///
 /// Destroying this object will immediately close the listening socket and the reading
@@ -307,7 +317,10 @@ impl Server {
             // tripletrail (#1037): a connection's thread only reads its requests (the server's
             // workers answer them), so a small stack is enough; the default is the address
             // space a query may need.
-            let tasks_pool = util::TaskPool::with_stack_size(Some(CONNECTION_STACK));
+            let tasks_pool = util::TaskPool::with_thread_setup(
+                Some(CONNECTION_STACK),
+                CONNECTION_THREAD_START.get().copied(),
+            );
 
             log::debug!("Running accept thread");
             // tripletrail (#1035): an error on one connection, or a failed accept (such as no

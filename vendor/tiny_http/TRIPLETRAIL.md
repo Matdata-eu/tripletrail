@@ -54,3 +54,10 @@ default stack. Now:
   and gives its thread back (an answer still being written finishes first); `from_listener`
   keeps no timeout.
 - `src/lib.rs`: a connection's thread has a 256 KiB stack, as it only reads requests.
+
+Issue #1051: a connection's thread took about 490 KB, as the server's allocator gave its first
+allocations their own pages in transparent huge pages. Now:
+
+- `src/lib.rs`, `src/util/task_pool.rs`: `on_connection_thread_start(f)` names a function that
+  each thread reading connections runs first (`TaskPool::with_thread_setup`); the server uses
+  it to give those threads the system allocator.
