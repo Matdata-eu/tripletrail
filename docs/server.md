@@ -3722,7 +3722,8 @@ the dataset's DASH shapes when it has them (#140).
   every value is a literal, under *Links* otherwise.
 - **Values.** Links show their label (`tts:labelPath` of the shapes, then `rdfs:label`,
   `skos:prefLabel`, `dcterms:title`, `schema:name`, `foaf:name`, in the browser's language),
-  literals their datatype or language, a blank node its own rows. A row shows 100 values and
+  literals their datatype or language, a blank node its own rows (each property by its label
+  or local name, as the rows above, such as `asWKT`). A row shows 100 values and
   counts the rest; the first 100,000 triples of the resource are read (the page says when there
   are more). `URIViewer` links to the IRI itself only for `http(s)` IRIs.
 - **Map.** The resource's geometries (WKT or GML literals of its own, of its blank nodes, and
