@@ -469,12 +469,15 @@ to inspect them or `INSERT` them into a graph.
 
 A compiled shape keeps the rule it came from: each property shape has `rdfs:seeAlso` the rule
 (a `compat:field` or `compat:selectBy` sub-rule's shapes name the rule of their record) and an
-`sh:message` written from the rule and the vehicle's values, the comparison that fails before
-the edge's value: `vehicle height 4 > edge maxheight` (the edge's value, 3.8, is the result's
-`sh:value`), `vehicle energySupplySystem DC3kV not among edge
-contactLineSystem/energySupplySystem, or the edge has none`, `no edge trackLoadCapability
-record passes for vehicle 90`. Paths and values show their local names, numbers in their
-shortest form (`4`, whether the store keeps `4.0` or `4`). In the
+`sh:message` that names the rule and what the vehicle needs: the rule's `rdfs:label` (in
+English, or without a language tag, when it has several), or else its paths (`height /
+maxheight`), then `the vehicle needs at least 4` (`more than`, `at most`, `less than` for the
+other range constraints, the value itself or `one of ...` for `sh:hasValue`, `only values
+among ...` for `sh:in`, `by rank` after a ranked rule's), with `; an edge without a value
+fails` under `compat:whenMissing compat:Fail`. A `compat:field` rule says `Load capability: no
+trackLoadCapability record passes for the vehicle's 90`. A rule's own `sh:message` is used as
+it is instead. Paths and values show their local names, numbers in their shortest form (`4`,
+whether the store keeps `4.0` or `4`). In the
 `tripletrail-shacl` crate, `compat::Compiled::source_of` maps a validation result (or, for a
 rule whose missing value passes, which is an `sh:or` of the vehicle's node shape, the first of
 its details) to the rule and the vehicle's values, and `Validator::report_foci` gives the
@@ -497,7 +500,7 @@ edge it gives, and returns one row per failing result, in the order of the edges
 | `pgr:path` | the edge path: a predicate's IRI, another path in SPARQL syntax |
 | `pgr:value` | the edge's value, one row each (for `sh:hasValue` and `sh:minCount`, the values it has); unbound when it has none |
 | `pgr:vehicle_value` | the vehicle's value the rule compares with, one row each |
-| `pgr:message` | the shape's `sh:message` (see above), or `pgr:constraint <expression> is false` |
+| `pgr:message` | the shape's `sh:message` (see above) with the row's edge value: `Nominal track gauge: the vehicle needs 1435, the edge has 1668`, or `..., the edge has none`; a rule's own `sh:message` as it is; or `pgr:constraint <expression> is false` |
 | `pgr:seq` | route mode: the step, from 1 |
 | `pgr:agg_cost` | route mode: the cost of the route up to the step's edge |
 | `pgr:conforms` | whether the row's edge passes: `false` on every edge mode row and on a route's failing rows |
@@ -513,8 +516,9 @@ SELECT ?edge ?rule ?value ?vehicle_value ?message WHERE {
 }
 ```
 
-For the truck above this gives, among others, `ex:s2 ex:height 3.8 4 "vehicle height 4 > edge
-(maxheight|(passesUnder/maxheight))"`: the 3.8 m bridge. The edge sub-select may restrict the
+For the truck above this gives, among others, `ex:s2 ex:height 3.8 4 "height /
+(maxheight|(passesUnder/maxheight)): the vehicle needs at least 4, the edge has 3.8"`: the
+3.8 m bridge (with an `rdfs:label` on the rule, the label instead of the paths). The edge sub-select may restrict the
 edges to a corridor, a line or a route computed before. A query that is only this `SERVICE`
 passes its `LIMIT` (and `OFFSET`) in, and the check stops once that many rows are found. A
 result gives one row per edge value and vehicle value, so it can give several rows, and the

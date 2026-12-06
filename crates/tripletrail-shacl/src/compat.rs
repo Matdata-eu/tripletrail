@@ -102,6 +102,9 @@ pub struct Compiled {
     /// For each shape a rule compiled to (its property shapes, and those of its `compat:field`
     /// and `compat:selectBy` sub-rules), where it came from (#951).
     pub sources: HashMap<Term, Source>,
+    /// For each shape a rule compiled to without an `sh:message` of its own, how its message
+    /// reads with the edge's value (#1055).
+    messages: HashMap<Term, Message>,
 }
 
 /// Where a compiled shape came from.
@@ -129,8 +132,27 @@ impl Compiled {
             .or_else(|| result.details.iter().find_map(|d| self.source_of(d)))
     }
 
+    /// The message of a validation result with the edge's value `edge` (one of them, or
+    /// `None` when it has none): `Nominal track gauge: the vehicle needs 1435, the edge has
+    /// 1668`, naming the rule by its `rdfs:label` (#1055). A rule's own `sh:message`, and a
+    /// result of a shape not compiled from a rule, give [`Compiled::message_of`].
+    pub fn message(&self, result: &ValidationResult<'_>, edge: Option<&Term>) -> Option<String> {
+        fn find<'m>(
+            m: &'m HashMap<Term, Message>,
+            r: &ValidationResult<'_>,
+        ) -> Option<&'m Message> {
+            m.get(r.source_shape)
+                .or_else(|| r.details.iter().find_map(|d| find(m, d)))
+        }
+        match find(&self.messages, result) {
+            Some(m) => Some(m.with_edge(edge)),
+            None => Self::message_of(result),
+        }
+    }
+
     /// The message of a validation result: its own `sh:message`, or that of its first
-    /// `sh:detail` that has one, as a string.
+    /// `sh:detail` that has one, as a string. A compiled rule's reads without the edge's
+    /// value; [`Compiled::message`] gives it with.
     pub fn message_of(result: &ValidationResult<'_>) -> Option<String> {
         result
             .messages
@@ -244,6 +266,7 @@ pub fn compile(
         reads: BTreeSet::new(),
         rule: None,
         sources: HashMap::new(),
+        messages: HashMap::new(),
         values: Vec::new(),
     };
     let shape: Term = root.map_or_else(blank, Term::from);
@@ -268,6 +291,7 @@ pub fn compile(
         skipped,
         reads: c.reads,
         sources: c.sources,
+        messages: c.messages,
     })
 }
 
@@ -280,6 +304,7 @@ struct Compiler<'a> {
     /// The top-level rule being compiled.
     rule: Option<Term>,
     sources: HashMap<Term, Source>,
+    messages: HashMap<Term, Message>,
     /// The vehicle values of every shape compiled so far, for a record to name its fields'.
     values: Vec<Term>,
 }
@@ -334,9 +359,12 @@ fn short_values(values: &[Term]) -> String {
 }
 
 impl Compiler<'_> {
-    /// Notes `shapes` as compiled from the top-level rule with the vehicle's `values`, and
-    /// gives each `message` (#951).
-    fn source(&mut self, shapes: &[Term], values: &[Term], message: &str) {
+    /// Notes `shapes` as compiled from `rule` (under the top-level rule) with the vehicle's
+    /// `values`, and gives each the rule's own `sh:message`, or else `message` (#951, #1055).
+    fn source(&mut self, rule: &Term, shapes: &[Term], values: &[Term], message: Message) {
+        let mut own = Vec::new();
+        self.rules.objects(rule, sh::MESSAGE, &mut own);
+        own.retain(|m| matches!(m, Term::Literal(_)));
         self.values.extend_from_slice(values);
         for shape in shapes {
             if let Some(rule) = &self.rule {
@@ -348,7 +376,19 @@ impl Compiler<'_> {
                     },
                 );
             }
-            add(&mut self.g, shape, sh::MESSAGE, Literal::from(message));
+            if own.is_empty() {
+                add(
+                    &mut self.g,
+                    shape,
+                    sh::MESSAGE,
+                    Literal::from(message.text()),
+                );
+                self.messages.insert(shape.clone(), message.clone());
+            } else {
+                for m in &own {
+                    add(&mut self.g, shape, sh::MESSAGE, m.clone());
+                }
+            }
         }
     }
 
@@ -429,14 +469,9 @@ impl Compiler<'_> {
         let none = values.iter().any(|v| none_values.contains(v));
         values.retain(|v| !none_values.contains(v));
         let missing_passes = none || !fail_when_missing;
-        let message = Message {
-            vehicle: short_path(&vehicle_path),
-            values: short_values(&all_values),
-            factor,
-            edge: short_path(&edge_path),
-            ranked: !ranks.is_empty(),
-            fail_when_missing: !missing_passes,
-        };
+        let name = name(rules, rule, &vehicle_path, &edge_path);
+        let needs = Message::needs(&name, kind, &values, factor, !ranks.is_empty())
+            .failing(!missing_passes);
         let mut made = Vec::new();
         let g = &mut self.g;
 
@@ -459,7 +494,8 @@ impl Compiler<'_> {
             let p = property(g);
             add(g, &p, sh::MAX_COUNT, Literal::from(0));
             add(g, shape, sh::PROPERTY, p.clone());
-            self.source(&[p], &all_values, &message.absent());
+            let message = Message::absent(&name, &all_values);
+            self.source(rule, &[p], &all_values, message);
             return Ok(true);
         }
         if !ranks.is_empty() {
@@ -481,7 +517,7 @@ impl Compiler<'_> {
                 add(g, &p, sh::MIN_COUNT, Literal::from(1));
             }
             add(g, shape, sh::PROPERTY, p.clone());
-            self.source(&[p], &all_values, &message.text(kind));
+            self.source(rule, &[p], &all_values, needs);
             return Ok(true);
         }
         match kind {
@@ -548,7 +584,7 @@ impl Compiler<'_> {
                 made.push(has);
             }
         }
-        self.source(&made, &all_values, &message.text(kind));
+        self.source(rule, &made, &all_values, needs);
         Ok(true)
     }
 
@@ -596,18 +632,7 @@ impl Compiler<'_> {
         for s in &selects {
             selected |= self.rule(s, &applies, depth + 1)?;
         }
-        let mut message = format!(
-            "{} edge {} record passes",
-            if kind == Kind::HasValue {
-                "no"
-            } else {
-                "not every"
-            },
-            short_path(edge_path)
-        );
-        if !values.is_empty() {
-            message.push_str(&format!(" for vehicle {}", short_values(&values)));
-        }
+        let message = Message::record(label(self.rules, rule).as_deref(), kind, edge_path, &values);
         let mut made = Vec::new();
         let g = &mut self.g;
         let p = blank();
@@ -655,51 +680,139 @@ impl Compiler<'_> {
             }
             add(g, shape, sh::PROPERTY, p);
         }
-        self.source(&made, &values, &message);
+        self.source(rule, &made, &values, message);
         Ok(true)
     }
 }
 
-/// What an `sh:message` of a compiled rule says.
+/// What a rule is called in a message: its `rdfs:label`, or else its paths (`height /
+/// maxheight`, one path when they read the same).
+fn name(rules: &dyn DataGraph, rule: &Term, vehicle: &Path, edge: &Path) -> String {
+    label(rules, rule).unwrap_or_else(|| {
+        let (v, e) = (short_path(vehicle), short_path(edge));
+        if v == e { v } else { format!("{v} / {e}") }
+    })
+}
+
+/// A rule's `rdfs:label`: in English, or else without a language, when it has several.
+fn label(rules: &dyn DataGraph, rule: &Term) -> Option<String> {
+    let mut labels = Vec::new();
+    rules.objects(
+        rule,
+        NamedNodeRef::new_unchecked("http://www.w3.org/2000/01/rdf-schema#label"),
+        &mut labels,
+    );
+    let lang = |t: &Term| match t {
+        Term::Literal(l) => match l.language() {
+            Some(lang) if lang.eq_ignore_ascii_case("en") => Some(0),
+            None => Some(1),
+            Some(_) => Some(2),
+        },
+        _ => None,
+    };
+    labels.sort_by_key(|t| (lang(t), t.to_string()));
+    match labels.into_iter().find(|t| lang(t).is_some()) {
+        Some(Term::Literal(l)) => Some(l.value().to_owned()),
+        _ => None,
+    }
+}
+
+/// What an `sh:message` of a compiled rule says: `Nominal track gauge: the vehicle needs
+/// 1435`, and with the edge's value `, the edge has 1668` (#1055).
+#[derive(Debug, Clone)]
 struct Message {
-    vehicle: String,
-    values: String,
-    factor: Option<f64>,
-    edge: String,
-    ranked: bool,
+    /// Up to the edge's value.
+    text: String,
+    /// Whether the edge's value follows (not for a record, which is a node).
+    with_edge: bool,
+    /// Whether an edge without a value fails.
     fail_when_missing: bool,
 }
 
 impl Message {
-    /// `vehicle height 4.0 > edge maxheight`: the rule as it fails, before the edge's value.
-    fn text(&self, kind: Kind) -> String {
-        let vehicle = match self.factor {
-            None => format!("vehicle {} {}", self.vehicle, self.values),
-            Some(f) => format!("vehicle {} {} × {f}", self.vehicle, self.values),
-        };
-        let mut m = match kind {
-            Kind::MinInclusive => format!("{vehicle} > edge {}", self.edge),
-            Kind::MinExclusive => format!("{vehicle} ≥ edge {}", self.edge),
-            Kind::MaxInclusive => format!("{vehicle} < edge {}", self.edge),
-            Kind::MaxExclusive => format!("{vehicle} ≤ edge {}", self.edge),
-            Kind::In => format!("{vehicle} does not include edge {}", self.edge),
-            Kind::HasValue => format!("{vehicle} not among edge {}", self.edge),
-        };
-        if self.ranked {
-            m.push_str(" by rank");
+    /// `height: the vehicle needs at least 4`: what the vehicle needs of the edge.
+    fn needs(name: &str, kind: Kind, values: &[Term], factor: Option<f64>, ranked: bool) -> Self {
+        let mut v = short_values(values);
+        if let Some(f) = factor {
+            v = format!("{v} × {f}");
         }
-        if self.fail_when_missing {
-            m.push_str(", or the edge has none");
+        let several = values.len() > 1;
+        let needs = match kind {
+            Kind::MinInclusive => format!("at least {v}"),
+            Kind::MinExclusive => format!("more than {v}"),
+            Kind::MaxInclusive => format!("at most {v}"),
+            Kind::MaxExclusive => format!("less than {v}"),
+            Kind::HasValue if several => format!("one of {v}"),
+            Kind::HasValue => v,
+            Kind::In => format!("only values among {v}"),
+        };
+        Self {
+            text: format!(
+                "{name}: the vehicle needs {needs}{}",
+                if ranked { " by rank" } else { "" }
+            ),
+            with_edge: true,
+            fail_when_missing: false,
         }
-        m
     }
 
-    /// The message of a vehicle that runs only where the edge has no value.
-    fn absent(&self) -> String {
-        format!(
-            "vehicle {} {} but edge {} has a value",
-            self.vehicle, self.values, self.edge
-        )
+    fn failing(mut self, fail_when_missing: bool) -> Self {
+        self.fail_when_missing = fail_when_missing;
+        self
+    }
+
+    /// A vehicle that runs only where the edge has no value.
+    fn absent(name: &str, values: &[Term]) -> Self {
+        Self {
+            text: format!(
+                "{name}: the vehicle needs none (it has {})",
+                short_values(values)
+            ),
+            with_edge: true,
+            fail_when_missing: false,
+        }
+    }
+
+    /// A rule over the edge's records.
+    fn record(name: Option<&str>, kind: Kind, edge: &Path, values: &[Term]) -> Self {
+        let mut text = format!(
+            "{}{} {} record passes",
+            name.map_or_else(String::new, |n| format!("{n}: ")),
+            if kind == Kind::HasValue {
+                "no"
+            } else {
+                "not every"
+            },
+            short_path(edge)
+        );
+        if !values.is_empty() {
+            text.push_str(&format!(" for the vehicle's {}", short_values(values)));
+        }
+        Self {
+            text,
+            with_edge: false,
+            fail_when_missing: false,
+        }
+    }
+
+    /// The message without the edge's value, as the shape's `sh:message`.
+    fn text(&self) -> String {
+        if self.fail_when_missing {
+            format!("{}; an edge without a value fails", self.text)
+        } else {
+            self.text.clone()
+        }
+    }
+
+    /// The message with the edge's value, or that it has none.
+    fn with_edge(&self, edge: Option<&Term>) -> String {
+        if !self.with_edge {
+            return self.text();
+        }
+        match edge {
+            Some(e) => format!("{}, the edge has {}", self.text, short_value(e)),
+            None => format!("{}, the edge has none", self.text),
+        }
     }
 }
 

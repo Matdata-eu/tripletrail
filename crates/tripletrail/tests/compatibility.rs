@@ -172,9 +172,10 @@ fn compatibility_report_lists_failing_edges() {
     assert_eq!(
         sorted(report(&e, &vehicle("heavy"), ROAD_EDGES).unwrap()),
         [
-            "s2 heightRule (maxheight|(passesUnder/maxheight)) 3.8 4 vehicle height 4 > edge \
-             (maxheight|(passesUnder/maxheight))",
-            "s4 weightRule maxweight 12 30 vehicle weight 30 > edge maxweight",
+            "s2 heightRule (maxheight|(passesUnder/maxheight)) 3.8 4 height / \
+             (maxheight|(passesUnder/maxheight)): the vehicle needs at least 4, the edge has 3.8",
+            "s4 weightRule maxweight 12 30 weight / maxweight: the vehicle needs at least 30, the \
+             edge has 12",
         ]
     );
     // The query's LIMIT goes into the SERVICE: the report stops at the first row.
@@ -922,22 +923,20 @@ fn rinf_profile_reports_why() {
     };
     let energy = |track: &str, value: &str| {
         format!(
-            "{track} energySupplySystem [{value}] vehicle energySupplySystem {value} not among \
-             edge contactLineSystem/energySupplySystem, or the edge has none"
+            "{track} energySupplySystem [{value}] Energy supply system: the vehicle needs \
+             {value}; an edge without a value fails"
         )
     };
     let gauge = |track: &str, value: &str| {
-        format!(
-            "{track} wheelSetGauge [{value}] vehicle wheelSetGauge {value} not among edge wheelSetGauge"
-        )
+        format!("{track} wheelSetGauge [{value}] Nominal track gauge: the vehicle needs {value}")
     };
     // 3 kV drawing 400 A: no 3 kV on AB, BC and CD, 300 A on AC, standard gauge not on CE.
     assert_eq!(
         report("dcHungry"),
         [
             energy("AB-1", "DC3kV"),
-            "AC-1 maxTrainCurrent [400] vehicle configDependentParameter/catenaryMaxRatedCurrent \
-             400 > edge contactLineSystem/maxTrainCurrent"
+            "AC-1 maxTrainCurrent [400] Maximum current drawn from the contact line: the vehicle \
+             needs at least 400"
                 .to_owned(),
             energy("BC-1", "DC3kV"),
             energy("CD-1", "DC3kV"),
@@ -948,7 +947,8 @@ fn rinf_profile_reports_why() {
     assert_eq!(
         report("dieselD4"),
         [
-            "AC-1 loadCapability [90] no edge trackLoadCapability record passes for vehicle 90"
+            "AC-1 loadCapability [90] Load capability: no trackLoadCapability record passes for \
+             the vehicle's 90"
                 .to_owned(),
             gauge("CE-1", "1435"),
         ]
