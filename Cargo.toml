@@ -4,7 +4,7 @@ exclude = ["python", "vendor"]
 members = ["crates/tripletrail-routing", "crates/tripletrail-geo", "crates/tripletrail-pgr", "crates/tripletrail-shacl", "crates/tripletrail-spatial", "crates/tripletrail-store", "crates/tripletrail-fx", "crates/tripletrail-rml", "crates/tripletrail", "crates/tripletrail-server", "crates/tripletrail-testsuite", "crates/tripletrail-testdir"]
 
 [workspace.package]
-version = "0.4.0-dev"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.95"
 repository = "https://github.com/Matdata-eu/tripletrail"
