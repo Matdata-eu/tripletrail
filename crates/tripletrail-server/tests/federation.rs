@@ -302,3 +302,70 @@ fn bind_join_sends_the_joining_values() {
     assert_eq!(lines(&body), 0);
     assert_eq!(remote_queries(&remote), before);
 }
+
+/// A SPARQL endpoint that answers every query with `results`, a JSON results document.
+fn canned_endpoint(results: &'static str) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let mut stream = stream;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/sparql-results+json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{results}",
+                results.len()
+            );
+        }
+    });
+    base
+}
+
+/// `FILTER(BOUND(?l))` after a SERVICE keeps the rows where the service bound `?l`, and
+/// `FILTER(!BOUND(?l))` those where it did not (#1061): the answers come from the service, so
+/// a variable of its pattern may be unbound in them, whatever the pattern says.
+#[test]
+fn bound_after_a_service_reads_its_answers() {
+    let remote = canned_endpoint(
+        r#"{"head":{"vars":["s","l"]},"results":{"bindings":[
+        {"s":{"type":"uri","value":"http://ex/a"},"l":{"type":"literal","value":"A"}},
+        {"s":{"type":"uri","value":"http://ex/b"}}]}}"#,
+    );
+    let local = serve(
+        "",
+        RemoteConfig {
+            allow: vec![format!("{remote}/")],
+            ..RemoteConfig::default()
+        },
+    );
+    let select = |filter: &str| {
+        let (code, body) = query(
+            &local,
+            &format!(
+                "SELECT ?s {{ SERVICE <{remote}/sparql> {{ ?s <http://ex/label> ?l }} {filter} }} \
+                 ORDER BY ?s"
+            ),
+        );
+        assert_eq!(code, 200, "{body}");
+        body
+    };
+    assert_eq!(select(""), "?s\n<http://ex/a>\n<http://ex/b>\n");
+    assert_eq!(select("FILTER(BOUND(?l))"), "?s\n<http://ex/a>\n");
+    assert_eq!(select("FILTER(!BOUND(?l))"), "?s\n<http://ex/b>\n");
+}
