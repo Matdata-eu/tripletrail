@@ -143,6 +143,14 @@ pub fn infer_graph_pattern_types(
         } => {
             let parent_types = types.clone();
             let mut types = infer_graph_pattern_types(inner, types);
+            // tripletrail (#1061): a SERVICE's solutions come from the service, not from its
+            // pattern evaluated here, so a variable that the pattern names, and that is not
+            // already bound, may be unbound in them or hold any term: a pgr function leaves an
+            // output column unbound on some rows. Typed from the pattern, BOUND(?x) of such a
+            // variable was folded to true.
+            for t in types.inner.iter_mut().filter_map(|(v, t)| parent_types.get(v).undef.then_some(t)) {
+                *t = VariableType::ANY;
+            }
             if *silent {
                 // On failure, single empty solution
                 types.union_with(parent_types);
