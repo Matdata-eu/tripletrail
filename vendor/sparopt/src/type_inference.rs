@@ -2,7 +2,7 @@ use crate::algebra::{Expression, GraphPattern};
 use oxrdf::Variable;
 use spargebra::algebra::Function;
 use spargebra::term::{GroundTerm, GroundTermPattern, NamedNodePattern};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::{BitAnd, BitOr};
 
 pub fn infer_graph_pattern_types(
@@ -104,8 +104,10 @@ pub fn infer_graph_pattern_types(
             aggregates,
         } => {
             let types = infer_graph_pattern_types(inner, types);
+            let types = infer_graph_pattern_types(inner, types);
             VariableTypes {
-                inner: infer_graph_pattern_types(inner, types)
+                unsure: types.unsure,
+                inner: types
                     .inner
                     .into_iter()
                     .filter(|(v, _)| variables.contains(v))
@@ -145,12 +147,18 @@ pub fn infer_graph_pattern_types(
             let mut types = infer_graph_pattern_types(inner, types);
             // tripletrail (#1061): a SERVICE's solutions come from the service, not from its
             // pattern evaluated here, so a variable that the pattern names, and that is not
-            // already bound, may be unbound in them or hold any term: a pgr function leaves an
-            // output column unbound on some rows. Typed from the pattern, BOUND(?x) of such a
-            // variable was folded to true.
-            for t in types.inner.iter_mut().filter_map(|(v, t)| parent_types.get(v).undef.then_some(t)) {
-                *t = VariableType::ANY;
-            }
+            // already bound, may be unbound in them: a pgr function leaves an output column
+            // unbound on some rows. Its type stays the pattern's, which plans joins as before
+            // (a row that leaves a join key unbound joins nothing, which the SERVICE-first
+            // planning relies on), but it is marked unsure, so that BOUND(?x) is not folded to
+            // true.
+            let unsure: Vec<Variable> = types
+                .inner
+                .keys()
+                .filter(|v| parent_types.get(v).undef)
+                .cloned()
+                .collect();
+            types.unsure.extend(unsure);
             if *silent {
                 // On failure, single empty solution
                 types.union_with(parent_types);
@@ -322,6 +330,9 @@ pub fn infer_expression_type(expression: &Expression, types: &VariableTypes) -> 
 #[derive(Default, Clone, Debug)]
 pub struct VariableTypes {
     inner: HashMap<Variable, VariableType>,
+    /// tripletrail (#1061): variables that may be unbound although their type says they are
+    /// always bound: those of a `SERVICE` pattern. Only `BOUND` folding reads it.
+    unsure: HashSet<Variable>,
 }
 
 impl VariableTypes {
@@ -330,6 +341,12 @@ impl VariableTypes {
             .get(variable)
             .copied()
             .unwrap_or(VariableType::UNDEF)
+    }
+
+    /// tripletrail (#1061): whether `variable` is bound in every solution, as `BOUND` folding
+    /// needs it: always bound by its type, and not output by a `SERVICE`.
+    pub fn surely_bound(&self, variable: &Variable) -> bool {
+        !self.get(variable).undef && !self.unsure.contains(variable)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&Variable, &VariableType)> {
@@ -350,16 +367,24 @@ impl VariableTypes {
                 .filter(|(v, _)| variables.contains(v))
                 .map(|(v, t)| (v.clone(), *t))
                 .collect(),
+            unsure: self
+                .unsure
+                .iter()
+                .filter(|v| variables.contains(v))
+                .cloned()
+                .collect(),
         }
     }
 
     pub fn intersect_with(&mut self, other: Self) {
+        self.unsure.extend(other.unsure);
         for (v, t) in other.inner {
             self.intersect_variable_with(v, t);
         }
     }
 
     pub fn union_with(&mut self, other: Self) {
+        self.unsure.extend(other.unsure.iter().cloned());
         for (v, t) in &mut self.inner {
             if other.get(v).undef {
                 t.undef = true; // Might be undefined

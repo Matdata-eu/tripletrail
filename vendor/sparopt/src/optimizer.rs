@@ -430,7 +430,7 @@ impl Optimizer {
             Expression::Exists(inner) => Expression::exists(Self::normalize_pattern(*inner, types)),
             Expression::Bound(variable) => {
                 let t = types.get(&variable);
-                if !t.undef {
+                if types.surely_bound(&variable) {
                     true.into()
                 } else if t == VariableType::UNDEF {
                     false.into()
