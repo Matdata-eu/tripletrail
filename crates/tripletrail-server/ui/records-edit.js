@@ -286,7 +286,7 @@
         pending.add(done);
         done.finally(() => pending.delete(done));
       });
-      return el("span", {}, input, options);
+      return el("span", { class: "records-edit-ref" }, input, options);
     }
 
     /** The field of key `f`: its label (required marked), its values, and its problems. */
