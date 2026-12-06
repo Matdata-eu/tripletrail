@@ -359,8 +359,38 @@ seq,section,conforms,rule,track,vehicle
 2,MarketMill,true,,,
 ```
 
-`pgr:message` gives the reason in words too. Without a start and an end, the report checks
-every edge of the network instead. See [compatibility](../routing.md#compatibility-shacl) for
+`pgr:message` gives the reason in words, naming the rule by its label, with the vehicle's
+value and the track's. Without a start and an end, the report checks every edge of the network
+instead, with a row for each reason an edge fails:
+
+<!-- test: query era -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX era:  <http://data.europa.eu/949/>
+PREFIX pgr:  <http://w3id.org/tripletrail/pgr#>
+PREFIX rail: <http://w3id.org/tripletrail/rail#>
+SELECT ?section ?message WHERE {
+  SERVICE <http://w3id.org/tripletrail/pgr> {
+    [] pgr:function rail:compatibilityReport ;
+       pgr:vehicle ex:standardGauge ; pgr:rules ex:rinf ; pgr:focus "c_track" ;
+       pgr:edge ?edge ; pgr:message ?message .
+    { SELECT ?id ?source ?target ?cost ?c_track WHERE {
+        ?id a era:SectionOfLine ; era:opStart ?source ; era:opEnd ?target ;
+            era:lengthOfSectionOfLine ?cost .
+        ?c_track era:isPartOf ?id .
+    } }
+  }
+  BIND(STRAFTER(STR(?edge), "#") AS ?section)
+}
+```
+
+<!-- test: output -->
+```text
+section,message
+HarbourMarket,"Nominal track gauge: the vehicle needs 1435, the edge has 1668"
+```
+
+A rule with its own `sh:message` gives that instead. See [compatibility](../routing.md#compatibility-shacl) for
 how rules are written and what the profile covers.
 
 ## How far can you get

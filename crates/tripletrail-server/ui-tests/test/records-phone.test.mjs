@@ -1,4 +1,4 @@
-// The Records page on a phone (#803): a record picked in the grid, which the one-column layout
+// The Records page on a phone (#803) and the edit form's reference boxes (#1053): a record picked in the grid, which the one-column layout
 // draws under it, is scrolled into view, and its edit form's boxes end inside their card, at
 // 320, 390 and 800 px, below the top bar; at 1440 px the record opens beside the grid as before. `TRIPLETRAIL_BIN`
 // names the `tripletrail` binary (`target/debug/tripletrail` of the workspace by default).
@@ -108,5 +108,44 @@ for (const width of [320, 390, 800, 1440]) {
       assert.ok(b.right <= m.cardRight + 0.5, `${b.what} ends at ${b.right} px, past the card's ${m.cardRight}`);
     }
     assert.ok(m.scrollWidth <= m.innerWidth, `the page is ${m.scrollWidth} px wide at ${m.innerWidth}`);
+  });
+}
+
+// The reference boxes of a record's edit form (#1053): `from` and `to` of a section end inside
+// their Values fieldset and the card at 390, 1024 and 1440 px, as the text and number boxes do.
+for (const width of [390, 1024, 1440]) {
+  test(`Records at ${width} px: the edit form's reference boxes fit their fieldset`, async (t) => {
+    const s02 = encodeURIComponent("https://example.org/rail#S02");
+    const { context, page, errors } = await open(width, `/$/ui/records/ds?class=Section&iri=${s02}`);
+    t.after(async () => {
+      await context.close();
+      assert.deepEqual(errors, [], "errors on the page");
+    });
+    await page.locator(".records-record-head h2").first().waitFor();
+    await page.click("#records-edit");
+    await page.locator("#records-edit-from-0").waitFor();
+    const boxes = await page.evaluate(() => {
+      const card = document.querySelector("#records-record").getBoundingClientRect();
+      return [...document.querySelectorAll("#records-record input, #records-record select")]
+        .filter((e) => e.offsetParent && e.closest("fieldset"))
+        .map((e) => ({
+          what: e.id || e.getAttribute("aria-label"),
+          left: e.getBoundingClientRect().left,
+          right: e.getBoundingClientRect().right,
+          fieldset: e.closest("fieldset").getBoundingClientRect().right,
+          card: card.right,
+        }));
+    });
+    for (const id of ["records-edit-from-0", "records-edit-to-0"]) {
+      assert.ok(boxes.some((b) => b.what === id), `no box ${id}`);
+    }
+    for (const b of boxes) {
+      assert.ok(b.right <= b.fieldset + 0.5, `${b.what} ends at ${b.right} px, past its fieldset's ${b.fieldset}`);
+      assert.ok(b.right <= b.card + 0.5, `${b.what} ends at ${b.right} px, past the card's ${b.card}`);
+      // A reference box is not squeezed to nothing either.
+      if (/^records-edit-(from|to)-/.test(b.what)) assert.ok(b.right - b.left >= 120, `${b.what} is ${b.right - b.left} px wide`);
+    }
+    const scroll = await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
+    assert.ok(scroll[0] <= scroll[1], `the page is ${scroll[0]} px wide at ${scroll[1]}`);
   });
 }

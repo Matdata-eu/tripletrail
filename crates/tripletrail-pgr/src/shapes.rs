@@ -733,8 +733,12 @@ fn result_rows(
         _ => vec![None],
     };
     let path = path.map(path_term);
-    let message = compat::Compiled::message_of(r).map(|m| Term::from(Literal::from(m)));
     for value in &values {
+        let message = match rules {
+            Some(c) => c.message(r, value.as_ref()),
+            None => compat::Compiled::message_of(r),
+        }
+        .map(|m| Term::from(Literal::from(m)));
         for v in &vehicle {
             out.push(vec![
                 None,
