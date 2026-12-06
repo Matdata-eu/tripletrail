@@ -162,6 +162,14 @@ the 13 that timed out after 300 s now take 0.3 to 37 s.
     filtered to two of 40 graphs (6.6 million quads): over 120 s → 0.32 s; over all 40 graphs,
     4.2 s.
 
+24. **A `SERVICE`'s variables may be unbound** (#1061, in `src/type_inference.rs`, the
+    `GraphPattern::Service` branch of `infer_graph_pattern_types`). The solutions come from the
+    service, not from its pattern evaluated here, so a variable that the pattern names, and that
+    is not bound before it, is typed `ANY` (possibly unbound, any term). Typed from the pattern,
+    a triple pattern's variable counted as always bound, and `BOUND(?x)` after the `SERVICE` was
+    folded to true: a pgr function leaves an output column unbound on some rows, and so may a
+    remote endpoint.
+
 The tests are in `src/optimizer.rs` (`tripletrail_tests`); run them with
 `cargo test --manifest-path vendor/sparopt/Cargo.toml --features sep-0006 --lib`.
 
