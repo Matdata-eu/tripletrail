@@ -5,8 +5,9 @@
 //! `tests/upgrade/queries/*.rq`. This build serves a copy of each, gives the same answers, takes
 //! an insert and a delete, and gives them back after a restart.
 
-use std::io::Read;
-use std::net::TcpListener;
+#[path = "support/listening.rs"]
+mod listening;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -57,14 +58,6 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// `tripletrail serve` of this build on the dataset `kg` at `location`, stopped when dropped.
 struct Served {
     child: Child,
@@ -79,23 +72,23 @@ impl Served {
 
     /// [`Served::start`] with more options of `serve`.
     fn start_with(location: &Path, what: &str, more: &[&str]) -> Self {
-        let port = free_port();
-        let child = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
-            // The releases wrote TripleTrail stores: not Oxigraph's, which CI runs the
-            // tests on again with TRIPLETRAIL_STORE=oxigraph.
-            .env_remove("TRIPLETRAIL_STORE")
-            .args(["serve", "--dataset", "kg", "--no-warm-up", "--bind"])
-            .arg(format!("127.0.0.1:{port}"))
-            .arg("--location")
-            .arg(location)
-            .args(more)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let started = listening::spawn(
+            Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+                // The releases wrote TripleTrail stores: not Oxigraph's, which CI runs the
+                // tests on again with TRIPLETRAIL_STORE=oxigraph.
+                .env_remove("TRIPLETRAIL_STORE")
+                .args(["serve", "--dataset", "kg", "--no-warm-up"])
+                .args(["--bind", "127.0.0.1:0"])
+                .arg("--location")
+                .arg(location)
+                .args(more)
+                .stdout(Stdio::null()),
+        );
+        let base = started.base();
+        let lines = started.lines;
         let mut served = Self {
-            child,
-            base: format!("http://127.0.0.1:{port}"),
+            child: started.child,
+            base,
         };
         let start = Instant::now();
         loop {
@@ -105,14 +98,8 @@ impl Served {
                 return served;
             }
             if let Some(status) = served.child.try_wait().unwrap() {
-                let mut err = String::new();
-                served
-                    .child
-                    .stderr
-                    .take()
-                    .unwrap()
-                    .read_to_string(&mut err)
-                    .unwrap();
+                // Its standard error: the reading ends with the process.
+                let err = lines.iter().collect::<Vec<_>>().join("\n");
                 panic!("serve of {what}'s dataset stopped ({status}):\n{err}");
             }
             assert!(
@@ -760,8 +747,8 @@ fn refuse_leaves_the_dataset_unchanged() {
             "--upgrade",
             "refuse",
             "--bind",
+            "127.0.0.1:0",
         ])
-        .arg(format!("127.0.0.1:{}", free_port()))
         .arg("--location")
         .arg(&*dir)
         .output()
@@ -788,8 +775,14 @@ fn a_kill_during_the_automatic_upgrade_is_finished_by_the_next_start() {
     let before = files(&dir.join(format!("kg/checkpoint-{generation}")));
     let mut child = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
         .env_remove("TRIPLETRAIL_STORE")
-        .args(["serve", "--dataset", "kg", "--no-warm-up", "--bind"])
-        .arg(format!("127.0.0.1:{}", free_port()))
+        .args([
+            "serve",
+            "--dataset",
+            "kg",
+            "--no-warm-up",
+            "--bind",
+            "127.0.0.1:0",
+        ])
         .arg("--location")
         .arg(&*dir)
         .stdout(Stdio::null())
