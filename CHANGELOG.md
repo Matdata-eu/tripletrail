@@ -319,6 +319,12 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Fixed
 
+- `FILTER(BOUND(?x))` after a `SERVICE`, a pgr routing service included, kept the rows where the
+  service left `?x` unbound, and `FILTER(!BOUND(?x))` dropped them all (#1061). The optimizer
+  typed the service's variables from its pattern as if it ran locally, so it took `?x` as always
+  bound and folded `BOUND(?x)` to true. `BOUND` of a variable of a `SERVICE` pattern is now
+  evaluated on each row; joins after the `SERVICE` are planned as before.
+
 - The Explore page names a blank node by its label, or else by the link to it with its class
   or its geometry's WKT type (`hasGeometry · Point`), instead of "blank node", and its
   **CONSTRUCT** query gives every link drawn, a blank node's links included (#1056). See [the
