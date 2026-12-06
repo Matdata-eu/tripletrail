@@ -536,13 +536,13 @@ fn errors() {
 
 const RULES: &str = r#"
 ex:weight a compat:Rule ; compat:vehiclePath ex:weight ; compat:edgePath ex:maxWeight ;
-    compat:constraint sh:minInclusive .
+    compat:constraint sh:minInclusive ; rdfs:label "Gewicht"@nl, "Weight"@en .
 ex:height a compat:Rule ; compat:vehiclePath ex:height ;
     compat:edgePath ( ex:crosses ex:clearance ) ; compat:constraint sh:minExclusive .
 ex:fuel a compat:Rule ; compat:vehiclePath ex:fuel ; compat:edgePath ex:fuelAllowed ;
     compat:constraint sh:hasValue ; compat:whenMissing compat:Fail ; compat:noneValue ex:Any .
 ex:zones a compat:Rule ; compat:vehiclePath ex:zone ; compat:edgePath ex:zone ;
-    compat:constraint sh:in .
+    compat:constraint sh:in ; rdfs:label "Zones" ; sh:message "Not in the vehicle's zones" .
 ex:kg a compat:Rule ; compat:vehiclePath ex:axleT ; compat:edgePath ex:maxAxleKg ;
     compat:constraint sh:minInclusive ; compat:factor 1000 .
 "#;
@@ -604,7 +604,8 @@ fn compatibility_rules() {
 }
 
 /// The report on `roads` for `vehicle`: per failing result, the focus, the rule, the path,
-/// the edge's value, the vehicle's values and the message (#951).
+/// the edge's value, the vehicle's values and the message with the edge's first value, as
+/// `rail:compatibilityReport` gives it (#951, #1055).
 fn compat_report(vehicle: &str, roads: &[&str]) -> Vec<String> {
     let rules = graph(RULES);
     let vehicles = graph(VEHICLES);
@@ -624,6 +625,20 @@ fn compat_report(vehicle: &str, roads: &[&str]) -> Vec<String> {
     let mut rows = Vec::new();
     v.report_foci(&foci, id, &mut |r| {
         let source = c.source_of(&r).expect("every result names its rule");
+        fn with_path<'r, 'a>(
+            r: &'r crate::ValidationResult<'a>,
+        ) -> Option<&'r crate::ValidationResult<'a>> {
+            if r.result_path.is_some() {
+                return Some(r);
+            }
+            r.details.iter().find_map(with_path)
+        }
+        let at = with_path(&r).unwrap();
+        let edge = match (&at.value, at.result_path.as_deref()) {
+            (Some(v), _) => Some(v.clone()),
+            (None, Some(p)) => p.values(&data, &r.focus_node).into_iter().next(),
+            (None, None) => None,
+        };
         let values: Vec<String> = source.vehicle_values.iter().map(short).collect();
         rows.push(format!(
             "{} {} {} {} [{}] {}",
@@ -636,7 +651,7 @@ fn compat_report(vehicle: &str, roads: &[&str]) -> Vec<String> {
                 .replace(['<', '>'], ""),
             r.value.as_ref().map_or("-".into(), short),
             values.join(" "),
-            compat::Compiled::message_of(&r).unwrap(),
+            c.message(&r, edge.as_ref()).unwrap(),
         ));
     });
     rows.sort();
@@ -650,19 +665,45 @@ fn compatibility_report() {
     assert_eq!(
         compat_report("truck", &["r1", "r2", "r3", "r4"]),
         [
-            "r2 weight maxWeight 7.5 [30] vehicle weight 30 > edge maxWeight",
-            "r3 fuel fuelAllowed - [Diesel] vehicle fuel Diesel not among edge fuelAllowed, or the edge has none",
-            "r3 height (crosses/clearance) 4.2 [4.2] vehicle height 4.2 ≥ edge crosses/clearance",
-            "r3 zones zone Z3 [Z1 Z2] vehicle zone Z1, Z2 does not include edge zone",
-            "r4 fuel fuelAllowed - [Diesel] vehicle fuel Diesel not among edge fuelAllowed, or the edge has none",
-            "r4 kg maxAxleKg 9000 [10] vehicle axleT 10 × 1000 > edge maxAxleKg",
+            "r2 weight maxWeight 7.5 [30] Weight: the vehicle needs at least 30, the edge has 7.5",
+            "r3 fuel fuelAllowed - [Diesel] fuel / fuelAllowed: the vehicle needs Diesel, the edge has none",
+            "r3 height (crosses/clearance) 4.2 [4.2] height / crosses/clearance: the vehicle needs more than 4.2, the edge has 4.2",
+            "r3 zones zone Z3 [Z1 Z2] Not in the vehicle's zones",
+            "r4 fuel fuelAllowed - [Diesel] fuel / fuelAllowed: the vehicle needs Diesel, the edge has Hydrogen",
+            "r4 kg maxAxleKg 9000 [10] axleT / maxAxleKg: the vehicle needs at least 10 × 1000, the edge has 9000",
         ]
     );
     // A rule whose missing value passes is an sh:or of the node shape: its result is the
     // focus', and the rule and message come from its details.
     assert_eq!(
         compat_report("van", &["r1", "r2", "r3", "r4"]),
-        ["r4 fuel - r4 [Any Diesel] vehicle fuel Any, Diesel not among edge fuelAllowed"]
+        [
+            "r4 fuel - r4 [Any Diesel] fuel / fuelAllowed: the vehicle needs Diesel, the edge has Hydrogen"
+        ]
+    );
+    // The shapes' own sh:message reads without the edge's value.
+    let c = compat::compile(&graph(RULES), &graph(VEHICLES), &ex("truck"), None).unwrap();
+    let mut messages: Vec<String> = c
+        .graph
+        .triples_for_predicate(oxigraph::model::NamedNodeRef::new_unchecked(
+            "http://www.w3.org/ns/shacl#message",
+        ))
+        .map(|t| match t.object {
+            oxigraph::model::TermRef::Literal(l) => l.value().to_owned(),
+            o => o.to_string(),
+        })
+        .collect();
+    messages.sort();
+    messages.dedup();
+    assert_eq!(
+        messages,
+        [
+            "Not in the vehicle's zones",
+            "Weight: the vehicle needs at least 30",
+            "axleT / maxAxleKg: the vehicle needs at least 10 × 1000",
+            "fuel / fuelAllowed: the vehicle needs Diesel; an edge without a value fails",
+            "height / crosses/clearance: the vehicle needs more than 4.2",
+        ]
     );
     // The report agrees with the conform-only check.
     for vehicle in ["truck", "van", "bus"] {
