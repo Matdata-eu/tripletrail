@@ -480,17 +480,20 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   many connections at once. When a connection cannot be set up, for example with no descriptor
   or thread left, it is closed and the server goes on accepting others, and stderr says `dropped N connection(s) that could not be set up:
   …` at most once a minute.
-- Memory per connection: each open connection's thread takes about 490 KB once it has
-  answered a request, mostly because the allocator puts each thread's first allocations in a
-  2 MiB transparent huge page. `MIMALLOC_ALLOW_THP=0` in the server's environment turns huge
-  pages off for the whole process (the allocator asks for none, and the process opts out of
-  the system's), and a connection then takes about 75 KB: 1,000 idle connections took 528 MB
-  with huge pages and 105 MB without (#1045). The server does not set it itself because it
-  costs time elsewhere: on the spatial benchmark's large dataset (measured in a local 4-core
-  container, median of 3) the routing queries ran 13 to 22% slower without huge pages, while
-  BSBM's explore and BI mixes ran about 15% faster, and bulk loads took from 5% less to 13%
-  more time. Set it for a server that holds many idle connections and does little routing;
-  `--keep-alive-timeout` (above) bounds how many it holds.
+- Memory per connection: each open connection's thread takes about 35 KB once it has
+  answered a request, next to its three file descriptors. On Linux the threads that read
+  connections take their memory from a small pool without transparent huge pages, while the
+  threads that answer requests keep the server's allocator (mimalloc) with them (#1051). With
+  huge pages for every thread, a connection took about 490 KB, as the allocator put each
+  thread's first allocations in a 2 MiB huge page. In a local 4-core container, 1,000 idle
+  connections now take 79 MB against 531 MB before, and 6,000 take 245 MB against 2.97 GB.
+  On the spatial benchmark's large dataset and BSBM (median of 6 runs), each query's warm
+  median time and each load stayed within 11% of before, inside the spread between runs; 1,000
+  users sending point reads and writes without pause got as many answers per second as before
+  (median of 3 runs). `MIMALLOC_ALLOW_THP=0` in the server's environment still turns huge
+  pages off for the whole process, but it no longer saves memory per connection and makes
+  routing 13 to 22% slower (#1045), so leave it unset. `--keep-alive-timeout` (above) bounds
+  how many connections the server holds.
 - `--threads` (4 by default) is the number of worker threads that answer requests, and also
   the number of write threads that the requests taking a dataset's writer lock are handed to,
   where they wait in a queue (#1036): a SPARQL update (to `…/update`, or to `…/sparql` or the

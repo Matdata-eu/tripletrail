@@ -18,10 +18,14 @@ use tripletrail_server::schema_tools;
 
 /// mimalloc rather than the system allocator (#934): with glibc, rows allocated by the thread
 /// that evaluates a WHERE and freed by the thread that inserts them contend on the arena locks
-/// (an INSERT of 7.4M quads took 44 s, against 12 s).
+/// (an INSERT of 7.4M quads took 44 s, against 12 s). The threads that read connections take
+/// their memory from a pool of their own (#1051): see `allocator`.
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOCATOR: allocator::Allocator = allocator::Allocator;
+
+#[cfg(feature = "mimalloc")]
+mod allocator;
 
 /// mimalloc's `purge_delay` option (the same in its v2 and v3 headers).
 #[cfg(feature = "mimalloc")]
@@ -2797,6 +2801,8 @@ fn raise_open_file_limit() -> Option<u64> {
 }
 
 fn serve(args: ServeArgs) -> Result<()> {
+    #[cfg(feature = "mimalloc")]
+    allocator::set_up_connection_threads();
     let ServeArgs {
         data:
             ServeDataArgs {
