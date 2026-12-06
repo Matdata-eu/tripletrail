@@ -6,6 +6,9 @@
 //! skipped otherwise; CI installs them in one job.
 #![cfg(unix)]
 
+#[path = "support/listening.rs"]
+mod listening;
+
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::Command;
@@ -336,28 +339,23 @@ fn an_uploaded_schema_becomes_the_sources_schema_graphs() {
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let args_file = bin.join("args.txt");
     let serve = |extra: &[&str]| {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let child = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
-            .args([
-                "serve",
-                "--bind",
-                &format!("127.0.0.1:{port}"),
-                "--dataset",
-                "ds",
-                "--no-workspaces",
-            ])
-            .args(extra)
-            .env("PATH", &path)
-            .env("TT_TEST_SECRET", "secret")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let base = format!("http://127.0.0.1:{port}");
+        let started = listening::spawn(
+            Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+                .args([
+                    "serve",
+                    "--bind",
+                    "127.0.0.1:0",
+                    "--dataset",
+                    "ds",
+                    "--no-workspaces",
+                ])
+                .args(extra)
+                .env("PATH", &path)
+                .env("TT_TEST_SECRET", "secret")
+                .stdout(std::process::Stdio::null()),
+        );
+        let base = started.base();
+        let child = started.child;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while ureq::get(&format!("{base}/$/ready")).call().is_err() {
             assert!(std::time::Instant::now() < deadline, "not ready");
