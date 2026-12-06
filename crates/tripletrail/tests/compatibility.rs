@@ -749,3 +749,36 @@ fn compatibility_on_a_large_grid() {
         "pgr:vehicle ex:truck ; pgr:rules ex:roadRules ; pgr:engine \"ch\" ;",
     );
 }
+
+/// `FILTER(BOUND(?x))` after a pgr SERVICE keeps the rows where the SERVICE bound `?x`, and
+/// `FILTER(!BOUND(?x))` those where it left it unbound (#1061): the step rows of a route-mode
+/// report have no `pgr:rule`.
+#[test]
+fn bound_after_a_pgr_service_reads_its_rows() {
+    let e = road_engine();
+    let seqs = |filter: &str| -> Vec<String> {
+        let q = format!(
+            r#"SELECT ?seq ?rule WHERE {{
+            SERVICE <http://w3id.org/tripletrail/pgr> {{
+            [] pgr:function rail:compatibilityReport ; {} pgr:start_vid ex:A ; pgr:end_vid ex:D ;
+               pgr:seq ?seq ; pgr:edge ?edge ; pgr:rule ?rule .
+            {ROAD_EDGES} }}
+            {filter} }} ORDER BY ?seq ?rule"#,
+            vehicle("heavy")
+        );
+        rows(&e, &q)
+            .unwrap_or_else(|err| panic!("{err}\n{q}"))
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} {}",
+                    r[0].as_deref().unwrap_or("-"),
+                    r[1].as_deref().unwrap_or("-")
+                )
+            })
+            .collect()
+    };
+    assert_eq!(seqs(""), ["1 -", "2 -", "2 heightRule", "3 -"]);
+    assert_eq!(seqs("FILTER(BOUND(?rule))"), ["2 heightRule"]);
+    assert_eq!(seqs("FILTER(!BOUND(?rule))"), ["1 -", "2 -", "3 -"]);
+}
