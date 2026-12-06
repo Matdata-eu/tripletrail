@@ -319,6 +319,11 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
 
 ### Fixed
 
+- The Explore page names a blank node by its label, or else by the link to it with its class
+  or its geometry's WKT type (`hasGeometry · Point`), instead of "blank node", and its
+  **CONSTRUCT** query gives every link drawn, a blank node's links included (#1056). See [the
+  guide](docs/guide/10-maps-and-apis.md#the-explore-page).
+
 - The server keeps accepting connections when a connection cannot be set up, such as when no
   file descriptor is left (#1035). The accept thread used to stop, and every later connection
   was refused until a restart. Now that connection is dropped, the thread pauses briefly while

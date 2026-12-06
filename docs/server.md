@@ -3328,9 +3328,10 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   rest stay in a group box (`has (9,950 more)`) that shows 50 more at each click. The panel
   beside the graph has the selected node's values, its links with how many are shown, and
   *Collapse*, *Pin* (drag a node to pin it too), *Hide*, *Open page* (its describe page) and
-  *Start here*. *Filter* hides predicates and classes. At most 1,500 nodes are drawn. *SVG*
-  saves the picture, and *CONSTRUCT* the query that gives the links shown
-  (`explore.rq`). The link holds the start (`iri`), the opened nodes (`open`), the opened
+  *Start here*. *Filter* hides predicates and classes. At most 1,500 nodes are drawn. A blank
+  node is named by its label, or else by the link to it with its class or its geometry's WKT
+  type (`hasGeometry · Point`). *SVG* saves the picture, and *CONSTRUCT* the query that gives
+  the links shown (`explore.rq`), a blank node's links as a pattern of their own (`?b1`). The link holds the start (`iri`), the opened nodes (`open`), the opened
   groups (`groups`, `node|in or out|predicate|pages`) and what is hidden (`hide`,
   `hidePredicates`, `hideClasses`), so it can be shared. The Map page's detail panel and the
   Search page's results link to it. *Path from here*, then another node or an IRI (*Find*), adds
