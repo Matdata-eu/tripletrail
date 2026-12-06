@@ -3191,9 +3191,10 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   rest stay in a group box (`has (9,950 more)`) that shows 50 more at each click. The panel
   beside the graph has the selected node's values, its links with how many are shown, and
   *Collapse*, *Pin* (drag a node to pin it too), *Hide*, *Open page* (its describe page) and
-  *Start here*. *Filter* hides predicates and classes. At most 1,500 nodes are drawn. *SVG*
-  saves the picture, and *CONSTRUCT* the query that gives the links shown
-  (`explore.rq`). The link holds the start (`iri`), the opened nodes (`open`), the opened
+  *Start here*. *Filter* hides predicates and classes. At most 1,500 nodes are drawn. A blank
+  node is named by its label, or else by the link to it with its class or its geometry's WKT
+  type (`hasGeometry · Point`). *SVG* saves the picture, and *CONSTRUCT* the query that gives
+  the links shown (`explore.rq`), a blank node's links as a pattern of their own (`?b1`). The link holds the start (`iri`), the opened nodes (`open`), the opened
   groups (`groups`, `node|in or out|predicate|pages`) and what is hidden (`hide`,
   `hidePredicates`, `hideClasses`), so it can be shared. The Map page's detail panel and the
   Search page's results link to it. *Path from here*, then another node or an IRI (*Find*), adds
@@ -3721,7 +3722,8 @@ the dataset's DASH shapes when it has them (#140).
   every value is a literal, under *Links* otherwise.
 - **Values.** Links show their label (`tts:labelPath` of the shapes, then `rdfs:label`,
   `skos:prefLabel`, `dcterms:title`, `schema:name`, `foaf:name`, in the browser's language),
-  literals their datatype or language, a blank node its own rows. A row shows 100 values and
+  literals their datatype or language, a blank node its own rows (each property by its label
+  or local name, as the rows above, such as `asWKT`). A row shows 100 values and
   counts the rest; the first 100,000 triples of the resource are read (the page says when there
   are more). `URIViewer` links to the IRI itself only for `http(s)` IRIs.
 - **Map.** The resource's geometries (WKT or GML literals of its own, of its blank nodes, and
@@ -3818,7 +3820,9 @@ reader's shapes, and a limited caller sees only what it can read.
   class's `tts:iriTemplate`. The **Records** page edits a record through these: `+ New` and
   `Edit` only for a `writable` class, a field for each `writable` key, checked with
   `?dry=true` on the REST API's writes (its `violations` shown as warnings under their fields,
-  a 422's `errors` as errors) and saved with `If-Match`. The `count` is what a
+  a 422's `errors` as errors) and saved with `If-Match`. A record shown of a `writable` class
+  is checked the same way with no change (`PATCH {}` with `?dry=true`, #1054), and its
+  `violations` are marked on the record view under their keys. The `count` is what a
   search of the class without conditions finds (#577): its instances in the graphs a query
   reads, the default graph or, with `--union-default-graph`, every graph; so the Records page's
   list, its grid and the OGC API's `numberMatched` agree. It is counted once per data version,

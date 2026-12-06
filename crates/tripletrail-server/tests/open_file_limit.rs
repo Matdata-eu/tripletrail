@@ -1,6 +1,9 @@
 //! The server keeps accepting connections when it runs out of file descriptors, or of threads
 //! (#1035).
 
+#[path = "support/listening.rs"]
+mod listening;
+
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -33,17 +36,11 @@ fn accepting_goes_on_after_running_out_of_file_descriptors() {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let mut command = Command::new(env!("CARGO_BIN_EXE_tripletrail"));
     command
-        .args(["serve", "--bind", &format!("127.0.0.1:{port}")])
+        .args(["serve", "--bind", "127.0.0.1:0"])
         .args(["--dataset", "ds"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stdout(Stdio::null());
     // A hard limit of 128 open files, so that the soft limit cannot be raised past it.
     unsafe {
         command.pre_exec(|| {
@@ -57,7 +54,8 @@ fn accepting_goes_on_after_running_out_of_file_descriptors() {
             Ok(())
         });
     }
-    let mut child = command.spawn().unwrap();
+    let started = listening::spawn(&mut command);
+    let (mut child, port) = (started.child, started.port);
     let deadline = Instant::now() + Duration::from_secs(30);
     while !answers(port) {
         assert!(Instant::now() < deadline, "the server did not start");
@@ -79,14 +77,9 @@ fn accepting_goes_on_after_running_out_of_file_descriptors() {
         std::thread::sleep(Duration::from_millis(100));
     }
     child.kill().ok();
-    let mut log = String::new();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut log)
-        .unwrap();
     child.wait().ok();
+    // Every line of its standard error: the reading ends with the process.
+    let log = started.lines.iter().collect::<Vec<_>>().join("\n");
     assert!(log.contains("open file limit: 128"), "{log}");
     assert!(
         log.contains("the open file limit is reached"),

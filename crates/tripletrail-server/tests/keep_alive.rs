@@ -1,6 +1,9 @@
 //! A connection that sends nothing for `--keep-alive-timeout` is closed, so that it gives back
 //! its thread (#1037).
 
+#[path = "support/listening.rs"]
+mod listening;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
@@ -16,22 +19,21 @@ impl Drop for Serving {
 }
 
 fn serve(keep_alive: &str) -> (Serving, u16) {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let child = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
-        .args(["serve", "--bind", &format!("127.0.0.1:{port}")])
-        .args(["--dataset", "ds", "--keep-alive-timeout", keep_alive])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let serving = Serving(child);
+    let started = listening::spawn(
+        Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .args(["serve", "--bind", "127.0.0.1:0"])
+            .args(["--dataset", "ds", "--keep-alive-timeout", keep_alive])
+            .stdout(Stdio::null()),
+    );
+    let port = started.port;
+    let serving = Serving(started.child);
+    // Listening comes before the datasets are open: a query sent then is a 404 (#1067).
     let deadline = Instant::now() + Duration::from_secs(30);
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(Instant::now() < deadline, "the server did not start");
+    while !ureq::get(&format!("http://127.0.0.1:{port}/$/ready"))
+        .call()
+        .is_ok_and(|r| r.status() == 200)
+    {
+        assert!(Instant::now() < deadline, "the server did not get ready");
         std::thread::sleep(Duration::from_millis(50));
     }
     (serving, port)
@@ -129,11 +131,11 @@ fn an_answer_slower_than_the_timeout_is_sent_whole() {
     let mut reply = String::new();
     stream.read_to_string(&mut reply).unwrap();
     let took = started.elapsed();
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
     assert!(
         took > Duration::from_secs(1),
         "the query took {took:?}, not longer than the timeout: make it larger"
     );
-    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
     // Σ over a, b of the c below a + b, capped at 250.
     let expected: u64 = (1..=250u64)
         .flat_map(|a| (1..=250u64).map(move |b| (a + b - 1).min(250)))

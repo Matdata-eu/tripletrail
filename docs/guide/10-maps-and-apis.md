@@ -401,6 +401,11 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   warning, and **Save** saves the record all the same: the shapes flag what is wrong, they do
   not stop you from saving a record you will finish later. Only what cannot be written at all,
   such as text in a number box, shows as an error, and then **Save** refuses.
+- A saved record that breaks the shapes says so where it is read, not only while it is edited:
+  when you may write it, the record shows "This record breaks the shapes" above its values and
+  the shape's message (its `sh:message`, else "Breaks the shapes") under each value concerned,
+  for a record saved that way and for one loaded so. The page runs the edit form's check with
+  no change for it (`PATCH {}` with `?dry=true`); a record that breaks nothing shows nothing new.
 - **Save** sends only the keys you changed. If someone saved the record since you opened it, a
   dialog shows their values beside yours: **Keep mine** saves yours over theirs (the keys you
   did not change keep theirs), **Take theirs** opens the record as it is now.
@@ -429,8 +434,10 @@ curl -s http://localhost:7878/ds/search/classes | grep -o '"rest":"[^"]*","title
 ## The Explore page
 
 <http://localhost:7878/$/ui/explore/ds?iri=https://example.org/rail%23BXC> draws the graph
-around Brussels-Central: the station and the two sections that link to it. Click a node to open
-its links. Click S01 and then Brussels-South, and the graph grows to the sections leaving
+around Brussels-Central: the station, the two sections that link to it and its geometry. The
+geometry has no IRI of its own (it is a blank node), so its node is named by the link to it and
+its WKT type, `hasGeometry · Point`; a blank node with a class shows the class instead, and
+one with a label its label. Click a node to open its links. Click S01 and then Brussels-South, and the graph grows to the sections leaving
 Brussels-South and the stations at their other ends.
 
 - A node with many links of one kind shows the first 8 and a box such as `has (9,950 more)`;
@@ -442,18 +449,29 @@ Brussels-South and the stations at their other ends.
   panel and the Search page's results have an **Explore** link to it.
 
 **CONSTRUCT** saves `explore.rq`, the query that gives the links shown, to use as a starting
-point elsewhere. For the start above it is:
+point elsewhere. A blank node has no name to put in a query, so its links are a pattern of
+their own, `?b1` standing for the blank nodes reached that way. For the start above it is:
 
 <!-- test: file explore.rq -->
 ```sparql
 # The links shown on the Explore page of ds, from https://example.org/rail#BXC
-CONSTRUCT { ?s ?p ?o }
+CONSTRUCT {
+  ?s ?p ?o .
+  <https://example.org/rail#BXC> <http://www.opengis.net/ont/geosparql#hasGeometry> ?b1 .
+}
 WHERE {
-  VALUES (?s ?p ?o) {
-    (<https://example.org/rail#S02> <https://example.org/rail#from> <https://example.org/rail#BXC>)
-    (<https://example.org/rail#S01> <https://example.org/rail#to> <https://example.org/rail#BXC>)
+  {
+    VALUES (?s ?p ?o) {
+      (<https://example.org/rail#S02> <https://example.org/rail#from> <https://example.org/rail#BXC>)
+      (<https://example.org/rail#S01> <https://example.org/rail#to> <https://example.org/rail#BXC>)
+    }
+    ?s ?p ?o
   }
-  ?s ?p ?o
+  UNION
+  {
+    <https://example.org/rail#BXC> <http://www.opengis.net/ont/geosparql#hasGeometry> ?b1 .
+    FILTER(isBlank(?b1))
+  }
 }
 ```
 
@@ -463,10 +481,14 @@ curl -s http://localhost:7878/ds/sparql -H 'Accept: application/n-triples' \
   -H 'Content-Type: application/sparql-query' --data-binary @explore.rq
 ```
 
-<!-- test: output unordered -->
+It gives the three links, the geometry as a blank node whose name (after `_:`) differs from
+run to run:
+
+<!-- test: output contains -->
 ```text
 <https://example.org/rail#S02> <https://example.org/rail#from> <https://example.org/rail#BXC> .
 <https://example.org/rail#S01> <https://example.org/rail#to> <https://example.org/rail#BXC> .
+<https://example.org/rail#BXC> <http://www.opengis.net/ont/geosparql#hasGeometry> _:
 ```
 
 **SVG** saves the picture.
