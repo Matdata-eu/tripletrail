@@ -3818,7 +3818,9 @@ reader's shapes, and a limited caller sees only what it can read.
   class's `tts:iriTemplate`. The **Records** page edits a record through these: `+ New` and
   `Edit` only for a `writable` class, a field for each `writable` key, checked with
   `?dry=true` on the REST API's writes (its `violations` shown as warnings under their fields,
-  a 422's `errors` as errors) and saved with `If-Match`. The `count` is what a
+  a 422's `errors` as errors) and saved with `If-Match`. A record shown of a `writable` class
+  is checked the same way with no change (`PATCH {}` with `?dry=true`, #1054), and its
+  `violations` are marked on the record view under their keys. The `count` is what a
   search of the class without conditions finds (#577): its instances in the graphs a query
   reads, the default graph or, with `--union-default-graph`, every graph; so the Records page's
   list, its grid and the OGC API's `numberMatched` agree. It is counted once per data version,

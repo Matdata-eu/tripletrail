@@ -81,6 +81,34 @@
     return out;
   }
 
+  /** The messages of a dry run's `violations` by key (#1054), each once; a violation without
+   *  a message says only that the record breaks the shapes. */
+  function flagsByKey(answer) {
+    const out = {};
+    for (const v of (answer && answer.violations) || []) {
+      const list = (out[v.key || ""] ||= []);
+      const message = v.message || "Breaks the shapes";
+      if (!list.includes(message)) list.push(message);
+    }
+    return out;
+  }
+
+  /** The shapes' violations of the saved record `ctx.iri` (#1054), by key: the dry check of the
+   *  edit form with no change (`PATCH {}`, `?dry=true`). Null when the check cannot run (no
+   *  right to write, a read-only dataset, an error); it never asks for a token. */
+  async function violations(shared, ctx) {
+    const enc = encodeURIComponent;
+    const h = { "X-TripleTrail-Client": "ui", Accept: "application/json", "Content-Type": "application/json", ...shared.viewAs.headers() };
+    const token = shared.store.get(shared.TOKEN_KEY);
+    if (token) h.Authorization = "Bearer " + token;
+    try {
+      const r = await fetch("/" + enc(ctx.ds) + "/api/v1/" + enc(ctx.cls.rest) + "/" + enc(ctx.iri) + "?dry=true", { method: "PATCH", headers: h, body: "{}" });
+      return r.status === 200 ? flagsByKey(await r.json()) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   /** forms.js's field for a key of `/search/classes`: its label, datatype's local name, … */
   function formField(p) {
     const datatype = p.datatype ? p.datatype.replace(/^.*[#/]/, "") : null;
@@ -408,7 +436,7 @@
     if (!ctx.iri) later();
   }
 
-  const api = { open, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
+  const api = { open, violations, flagsByKey, listOf, langRows, langMap, bodyValue, changes, problemsByKey, formField };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordEdit = api;
 })(typeof window !== "undefined" ? window : globalThis);
