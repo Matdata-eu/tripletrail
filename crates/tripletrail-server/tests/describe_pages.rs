@@ -294,6 +294,15 @@ ex:g2 geo:asWKT "<http://www.opengis.net/def/crs/EPSG/0/25832> POINT(500000 6600
     assert_eq!(geometries.len(), 2, "{v}");
     let page = get("http%3A%2F%2Fexample.com%2Fst", "html");
     assert!(page.contains("<svg class=\"map\""), "{page}");
+    // A blank node's property reads by its local name, as the rows above it (#1057).
+    assert!(
+        page.contains("title=\"http://www.opengis.net/ont/geosparql#asWKT\">asWKT</a>"),
+        "{page}"
+    );
+    assert!(
+        !page.contains(">http://www.opengis.net/ont/geosparql#asWKT</a>"),
+        "{page}"
+    );
     assert!(
         page.contains("<circle") && page.contains("class=\"area\""),
         "{page}"

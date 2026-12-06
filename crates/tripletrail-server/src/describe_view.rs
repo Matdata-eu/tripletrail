@@ -2563,7 +2563,16 @@ fn html_value(out: &mut String, links: &PageLinks<'_>, v: &Value, viewer: &str) 
             out.push_str("<table class=\"nested\">");
             for (p, v) in rows {
                 out.push_str("<tr><th>");
-                html_link(out, links, p);
+                // A property by its label or local name, as the rows above (#1057).
+                let named = Link {
+                    iri: p.iri.clone(),
+                    label: Some(
+                        p.label
+                            .clone()
+                            .unwrap_or_else(|| local_name(p.iri.as_str()).to_owned()),
+                    ),
+                };
+                html_link(out, links, &named);
                 out.push_str("</th><td>");
                 html_value(out, links, v, viewer_for(v));
                 out.push_str("</td></tr>");
