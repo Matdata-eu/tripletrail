@@ -483,13 +483,15 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 - Memory per connection: each open connection's thread takes about 35 KB once it has
   answered a request, next to its three file descriptors. On Linux the threads that read
   connections take their memory from a small pool without transparent huge pages, while the
-  threads that answer requests keep the server's allocator (mimalloc) with them (#1051). With huge pages for
-  every thread, a connection took about 490 KB, as the allocator put each thread's first
-  allocations in a 2 MiB huge page; 1,000 idle connections now take 79 MB, against 531 MB
-  before (measured in a local 4-core container). `MIMALLOC_ALLOW_THP=0` in the server's
-  environment still turns huge pages off for the whole process, but it no longer saves memory
-  per connection and makes routing 13 to 22% slower (#1045), so leave it unset.
-  `--keep-alive-timeout` (above) bounds how many connections the server holds.
+  threads that answer requests keep the server's allocator (mimalloc) with them (#1051). With
+  huge pages for every thread, a connection took about 490 KB, as the allocator put each
+  thread's first allocations in a 2 MiB huge page. In a local 4-core container, 1,000 idle
+  connections now take 79 MB against 531 MB before, and 6,000 take 245 MB against 2.97 GB;
+  on the spatial benchmark's large dataset and BSBM (median of 6 runs) queries and loads ran
+  within 10% of before, the aggregates and selections about 5% slower. `MIMALLOC_ALLOW_THP=0`
+  in the server's environment still turns huge pages off for the whole process, but it no
+  longer saves memory per connection and makes routing 13 to 22% slower (#1045), so leave it
+  unset. `--keep-alive-timeout` (above) bounds how many connections the server holds.
 - `--threads` (4 by default) is the number of worker threads that answer requests, and also
   the number of write threads that the requests taking a dataset's writer lock are handed to,
   where they wait in a queue (#1036): a SPARQL update (to `…/update`, or to `…/sparql` or the
