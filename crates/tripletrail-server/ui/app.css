@@ -862,6 +862,12 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .records-edit-problem .warn { color: color-mix(in srgb, var(--warn) 55%, var(--text)); }
 .records-edit-field:has(.records-edit-problem.warn:not([hidden])) input { border-color: var(--warn); }
 .records-edit-iri { display: flex; gap: 6px; align-items: center; margin: 8px 0; }
+/* A saved record that breaks the shapes (#1054): a note above it and the shape's message under
+   each value concerned, with an icon, not only a colour. */
+.records-flags { margin: 6px 0; padding: 6px 8px; border-left: 3px solid var(--warn); background: color-mix(in srgb, var(--warn) 10%, transparent); font-size: 13px; }
+.records-flags[hidden] { display: none; }
+.records-flag { display: block; font-size: 12px; color: color-mix(in srgb, var(--warn) 55%, var(--text)); }
+.records-flag-icon { margin-right: 4px; }
 .records-edit-iri input { flex: 1; }
 .records-actions .grow { flex: 1; }
 .records-conflict table { width: 100%; }
