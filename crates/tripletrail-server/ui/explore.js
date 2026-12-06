@@ -13,6 +13,10 @@
 
 window.TripleTrailExplore = (function () {
   const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+  const AS_WKT = "http://www.opengis.net/ont/geosparql#asWKT";
+  /** WKT geometry types as a label writes them. */
+  const WKT_TYPES = ["Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon", "GeometryCollection",
+    "CircularString", "CompoundCurve", "CurvePolygon", "MultiCurve", "MultiSurface", "PolyhedralSurface", "Triangle", "TIN"];
   const LABELS = [
     "http://www.w3.org/2000/01/rdf-schema#label",
     "http://www.w3.org/2004/02/skos/core#prefLabel",
@@ -84,7 +88,17 @@ window.TripleTrailExplore = (function () {
       ticks: 0,
     };
   }
-  function addNode(term, near) {
+  /** A geometry's WKT type (`Point`), from its literal. */
+  function wktType(wkt) {
+    const m = wkt.replace(/^\s*<[^>]*>\s*/, "").match(/^[A-Za-z]+/);
+    if (!m) return null;
+    return WKT_TYPES.find((t) => t.toUpperCase() === m[0].toUpperCase()) || m[0];
+  }
+  /**
+   * Adds the node of `term` (near the node `near`). A blank node is named by the predicate
+   * `via` that reaches it until it is described (#1056).
+   */
+  function addNode(term, near, via) {
     const id = nodeId(term);
     let n = state.nodes.get(id);
     if (n) return n;
@@ -92,7 +106,7 @@ window.TripleTrailExplore = (function () {
     const r = near ? 60 + Math.random() * 40 : 0;
     n = {
       id, iri: term.type === "uri" ? term.value : null, blank: term.type === "bnode",
-      label: term.type === "uri" ? shortName(term.value) : "blank node",
+      label: term.type === "uri" ? shortName(term.value) : via ? shortName(via) : "blank node",
       classes: [], x: (near ? near.x : 0) + r * Math.cos(angle), y: (near ? near.y : 0) + r * Math.sin(angle),
       vx: 0, vy: 0, pinned: false,
     };
@@ -122,6 +136,39 @@ window.TripleTrailExplore = (function () {
     const rows = await select("SELECT DISTINCT ?o WHERE { " + pattern + " } ORDER BY ?o LIMIT " + size + " OFFSET " + k * size);
     return rows.map((b) => b.o);
   }
+  /**
+   * Labels and classes of the blank nodes `node` reaches through `pred` in `dir` (a blank
+   * node has no IRI to look it up by): its label, or the predicate with its class or its
+   * geometry's WKT type, such as `hasGeometry · Point` (#1056).
+   */
+  async function describeBlanks(node, dir, pred) {
+    const blanks = [...state.nodes.values()].filter((n) => n.blank && !n.described);
+    const x = iriRef(node.iri);
+    const p = iriRef(pred);
+    if (!blanks.length || !x || !p) return;
+    const pattern = dir === "out" ? x + " " + p + " ?o" : "?o " + p + " " + x;
+    const rows = await select("SELECT ?o ?c ?l ?w WHERE { " + pattern + " FILTER(isBlank(?o)) " +
+      "OPTIONAL { ?o <" + RDF_TYPE + "> ?c FILTER(isIRI(?c)) } " +
+      "OPTIONAL { VALUES ?lp { " + LABELS.map((l) => "<" + l + ">").join(" ") + " } ?o ?lp ?l } " +
+      "OPTIONAL { ?o <" + AS_WKT + "> ?w } } LIMIT " + (MAX_NODES * 4));
+    const byId = new Map(blanks.map((n) => [n.id, n]));
+    const seen = new Map();
+    for (const b of rows) {
+      const n = byId.get(nodeId(b.o));
+      if (!n) continue;
+      const d = seen.get(n) || { classes: new Set(), label: null, wkt: null };
+      seen.set(n, d);
+      if (b.c) d.classes.add(b.c.value);
+      if (b.l && !d.label) d.label = b.l.value;
+      if (b.w && !d.wkt) d.wkt = wktType(b.w.value);
+    }
+    for (const [n, d] of seen) {
+      n.classes = [...d.classes].sort();
+      const kind = n.classes.length ? shortName(n.classes[0]) : d.wkt;
+      n.label = d.label || (kind ? shortName(pred) + " · " + kind : shortName(pred));
+      n.described = true;
+    }
+  }
 
   /** Expands `node`: its groups, small ones drawn at once. */
   async function expand(node, quiet) {
@@ -147,11 +194,12 @@ window.TripleTrailExplore = (function () {
     }
     for (let k = Math.floor(group.shown / size); k * size < want; k++) {
       for (const term of await neighbours(group.node, group.dir, group.pred, k, size)) {
-        const other = addNode(term, group.node);
+        const other = addNode(term, group.node, group.pred);
         if (group.dir === "out") addEdge(group.node, group.pred, other);
         else addEdge(other, group.pred, group.node);
       }
     }
+    await describeBlanks(group.node, group.dir, group.pred);
     group.shown = want;
     if (group.count > INLINE) state.openGroups.set(group.key, Math.ceil(want / size));
     if (!quiet) { await describeNodes(); restart(); save(); }
@@ -549,12 +597,44 @@ window.TripleTrailExplore = (function () {
     document.body.append(dialog);
     dialog.showModal();
   }
-  /** The CONSTRUCT query of the links shown: the triples, as long as the data still has them. */
+  /**
+   * The CONSTRUCT query of the links shown: the triples, as long as the data still has them.
+   * A blank node has no name to give, so its links are a pattern of their own, `?b1`
+   * standing for the blank nodes the shown nodes reach that way (#1056).
+   */
   function constructQuery() {
-    const rows = visibleEdges().map((e) => [e.from, e.pred, e.to]).filter(([a, p, b]) => a.iri && b.iri && iriRef(a.iri) && iriRef(p) && iriRef(b.iri));
-    const values = rows.map(([a, p, b]) => "    (" + iriRef(a.iri) + " " + iriRef(p) + " " + iriRef(b.iri) + ")").join("\n");
+    const edges = visibleEdges().filter((e) => iriRef(e.pred) && (!e.from.iri || iriRef(e.from.iri)) && (!e.to.iri || iriRef(e.to.iri)));
+    const named = edges.filter((e) => e.from.iri && e.to.iri);
+    const blanks = new Map(); // blank node id -> its edges
+    for (const e of edges) {
+      if (e.from.iri && e.to.iri) continue;
+      if (!e.from.iri && !e.to.iri) continue; // two blank nodes are never linked here
+      const b = e.from.iri ? e.to : e.from;
+      if (!blanks.has(b.id)) blanks.set(b.id, []);
+      blanks.get(b.id).push(e);
+    }
+    // Blank nodes reached by the same links are one pattern.
+    const patterns = new Map();
+    for (const list of blanks.values()) {
+      const triples = list.map((e) => e.from.iri ? [iriRef(e.from.iri), iriRef(e.pred), "?b"] : ["?b", iriRef(e.pred), iriRef(e.to.iri)])
+        .map((t) => t.join(" ")).sort();
+      patterns.set(triples.join(" . "), triples);
+    }
+    const head = ["?s ?p ?o"];
+    const branches = [];
+    if (named.length) {
+      const values = named.map((e) => "      (" + iriRef(e.from.iri) + " " + iriRef(e.pred) + " " + iriRef(e.to.iri) + ")").join("\n");
+      branches.push("  {\n    VALUES (?s ?p ?o) {\n" + values + "\n    }\n    ?s ?p ?o\n  }");
+    }
+    let i = 0;
+    for (const triples of patterns.values()) {
+      const v = "?b" + ++i;
+      const t = triples.map((x) => x.replace(/\?b\b/g, v));
+      head.push(...t);
+      branches.push("  {\n    " + t.join(" .\n    ") + " .\n    FILTER(isBlank(" + v + "))\n  }");
+    }
     return "# The links shown on the Explore page of " + state.ds + ", from " + state.start + "\n" +
-      "CONSTRUCT { ?s ?p ?o }\nWHERE {\n  VALUES (?s ?p ?o) {\n" + values + "\n  }\n  ?s ?p ?o\n}\n";
+      "CONSTRUCT {\n  " + head.join(" .\n  ") + " .\n}\nWHERE {\n" + (branches.join("\n  UNION\n") || "  FILTER(false)") + "\n}\n";
   }
   function download(name, type, text) {
     const a = ui.el("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name });
