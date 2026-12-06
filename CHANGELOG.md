@@ -331,12 +331,6 @@ release, its entries are files in [`changelog.d/`](changelog.d/README.md), one p
   its thread back; an answer that takes longer is still sent whole first. A connection's
   thread has a 256 KiB stack.
 
-- An idle connection takes about 35 KB instead of about 490 KB (#1051): on Linux the threads
-  that read connections allocate from the system's allocator, so that the allocator's
-  transparent huge pages stay with the threads that answer requests. 1,000 idle connections
-  took 531 MB and now take 79 MB, with the same query and load speed. See
-  [main options](docs/server.md#main-options).
-
 - The function matrix gives the measured time of `tt:hasPeriod` over many subjects (#1025):
   about 40 µs per entity (7.5 s for 200,000 generated intervals, 63 s for 1.5 million), where
   it said half a second for 1.5 million validity links. Speeding it up is #1029. See

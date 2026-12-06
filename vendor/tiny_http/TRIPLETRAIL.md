@@ -60,4 +60,4 @@ allocations their own pages in transparent huge pages. Now:
 
 - `src/lib.rs`, `src/util/task_pool.rs`: `on_connection_thread_start(f)` names a function that
   each thread reading connections runs first (`TaskPool::with_thread_setup`); the server uses
-  it to give those threads the system allocator.
+  it to give those threads an allocator pool of their own.

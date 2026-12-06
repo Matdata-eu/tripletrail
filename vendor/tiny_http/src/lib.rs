@@ -136,7 +136,7 @@ const CONNECTION_STACK: usize = 256 << 10;
 static CONNECTION_THREAD_START: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
 
 /// tripletrail (#1051): `f` runs first on each thread that reads connections, of every server
-/// created after this call (such as to give those threads an allocator heap of their own).
+/// created after this call (such as to give those threads an allocator of their own).
 /// Only the first call counts; it returns whether it was this one.
 pub fn on_connection_thread_start(f: fn()) -> bool {
     CONNECTION_THREAD_START.set(f).is_ok()

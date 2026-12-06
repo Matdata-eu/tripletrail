@@ -482,8 +482,8 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   …` at most once a minute.
 - Memory per connection: each open connection's thread takes about 35 KB once it has
   answered a request, next to its three file descriptors. On Linux the threads that read
-  connections allocate from the system's allocator, while the threads that answer requests keep
-  the server's own allocator (mimalloc) with transparent huge pages (#1051). With huge pages for
+  connections take their memory from a small pool without transparent huge pages, while the
+  threads that answer requests keep the server's allocator (mimalloc) with them (#1051). With huge pages for
   every thread, a connection took about 490 KB, as the allocator put each thread's first
   allocations in a 2 MiB huge page; 1,000 idle connections now take 79 MB, against 531 MB
   before (measured in a local 4-core container). `MIMALLOC_ALLOW_THP=0` in the server's

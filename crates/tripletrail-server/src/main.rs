@@ -18,8 +18,8 @@ use tripletrail_server::schema_tools;
 
 /// mimalloc rather than the system allocator (#934): with glibc, rows allocated by the thread
 /// that evaluates a WHERE and freed by the thread that inserts them contend on the arena locks
-/// (an INSERT of 7.4M quads took 44 s, against 12 s). The threads that read connections use the
-/// system allocator (#1051): see `allocator`.
+/// (an INSERT of 7.4M quads took 44 s, against 12 s). The threads that read connections take
+/// their memory from a pool of their own (#1051): see `allocator`.
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
 static ALLOCATOR: allocator::Allocator = allocator::Allocator;
