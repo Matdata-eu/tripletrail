@@ -3,6 +3,9 @@
 //! lag, and copies a new base when the leader's dataset is another one.
 #![cfg(feature = "replication")]
 
+#[path = "support/listening.rs"]
+mod listening;
+
 use serde_json::Value;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -814,18 +817,17 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// `tripletrail serve` on `port` with `args`, until dropped.
-fn serve_process(port: u16, args: &[&str]) -> Process {
-    Process(
+/// `tripletrail serve` with `args`, until dropped, on a port of its own (#1067); its base URL.
+fn serve_process(args: &[&str]) -> (Process, String) {
+    let started = listening::spawn(
         std::process::Command::new(env!("CARGO_BIN_EXE_tripletrail"))
-            .args(["serve", "--bind", &format!("127.0.0.1:{port}")])
+            .args(["serve", "--bind", "127.0.0.1:0"])
             .args(["--admin-token", TOKEN])
             .args(args)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap(),
-    )
+            .stdout(std::process::Stdio::null()),
+    );
+    let base = started.base();
+    (Process(started.child), base)
 }
 
 /// A server process, killed (and waited for) when dropped: also when the test fails, so that
@@ -855,8 +857,6 @@ fn a_promoted_replica_restarts_as_the_leader_with_or_without_its_follow() {
     insert(&leader, "ds", 0, 5);
     let location = dir.join("standby");
     let location = location.to_str().unwrap();
-    let port = free_port();
-    let standby = format!("http://127.0.0.1:{port}");
     let follow = format!("rep={leader}/ds");
     let with_follow = [
         "--location",
@@ -866,7 +866,7 @@ fn a_promoted_replica_restarts_as_the_leader_with_or_without_its_follow() {
         "--follow-token",
         TOKEN,
     ];
-    let process = serve_process(port, &with_follow);
+    let (process, standby) = serve_process(&with_follow);
     ready(&standby);
     wait_for(&standby, "rep", 5);
     admin("POST", &format!("{standby}/$/replication/rep/promote"))
@@ -876,7 +876,7 @@ fn a_promoted_replica_restarts_as_the_leader_with_or_without_its_follow() {
     drop(process);
 
     // Without its --follow: the promoted copy is served, writable.
-    let process = serve_process(port, &["--location", location]);
+    let (process, standby) = serve_process(&["--location", location]);
     ready(&standby);
     assert_eq!(role(&standby, "rep"), (200, "leader\n".to_owned()));
     assert_eq!(count(&standby, "rep"), 6);
@@ -886,7 +886,7 @@ fn a_promoted_replica_restarts_as_the_leader_with_or_without_its_follow() {
     drop(process);
 
     // With it, the same.
-    let process = serve_process(port, &with_follow);
+    let (process, standby) = serve_process(&with_follow);
     ready(&standby);
     assert_eq!(role(&standby, "rep"), (200, "leader\n".to_owned()));
     assert_eq!(count(&standby, "rep"), 7);
@@ -894,7 +894,7 @@ fn a_promoted_replica_restarts_as_the_leader_with_or_without_its_follow() {
 
     // A --dataset of its name would serve another directory: refused.
     let refused = std::process::Command::new(env!("CARGO_BIN_EXE_tripletrail"))
-        .args(["serve", "--bind", &format!("127.0.0.1:{port}")])
+        .args(["serve", "--bind", "127.0.0.1:0"])
         .args(["--location", location, "--dataset", "rep"])
         .output()
         .unwrap();
@@ -1135,8 +1135,6 @@ fn a_follower_upgraded_as_it_opens_keeps_following() {
     insert(&leader, "ds", 0, 5);
     let location = dir.join("replica");
     let location_text = location.to_str().unwrap().to_owned();
-    let port = free_port();
-    let replica = format!("http://127.0.0.1:{port}");
     let follow = format!("rep={leader}/ds");
     let args = [
         "--location",
@@ -1146,7 +1144,7 @@ fn a_follower_upgraded_as_it_opens_keeps_following() {
         "--follow-token",
         TOKEN,
     ];
-    let process = serve_process(port, &args);
+    let (process, replica) = serve_process(&args);
     ready(&replica);
     wait_for(&replica, "rep", 5);
     // Stopped as an operator would, so that its copy has a checkpoint.
@@ -1175,7 +1173,7 @@ fn a_follower_upgraded_as_it_opens_keeps_following() {
     bytes[..8].copy_from_slice(b"OXGSSTA1");
     std::fs::write(&stats, bytes).unwrap();
 
-    let _process = serve_process(port, &args);
+    let (_process, replica) = serve_process(&args);
     ready(&replica);
     wait_for(&replica, "rep", 8);
     let upgraded = std::fs::read_dir(&copy)
