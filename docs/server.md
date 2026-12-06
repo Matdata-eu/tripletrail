@@ -477,10 +477,20 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   this one to avoid retrying a request on a connection the server just closed. At start the
   server raises its soft open-file limit (`ulimit -n`) to the hard limit and logs `open file
   limit: N`; raise the hard limit (systemd's `LimitNOFILE`, Docker's `--ulimit nofile`) for
-  many connections at once. When a connection
-  cannot be set up, for example with no descriptor or thread left, it is closed and the server
-  goes on accepting others, and stderr says `dropped N connection(s) that could not be set up:
+  many connections at once. When a connection cannot be set up, for example with no descriptor
+  or thread left, it is closed and the server goes on accepting others, and stderr says `dropped N connection(s) that could not be set up:
   …` at most once a minute.
+- Memory per connection: each open connection's thread takes about 490 KB once it has
+  answered a request, mostly because the allocator puts each thread's first allocations in a
+  2 MiB transparent huge page. `MIMALLOC_ALLOW_THP=0` in the server's environment turns huge
+  pages off for the whole process (the allocator asks for none, and the process opts out of
+  the system's), and a connection then takes about 75 KB: 1,000 idle connections took 528 MB
+  with huge pages and 105 MB without (#1045). The server does not set it itself because it
+  costs time elsewhere: on the spatial benchmark's large dataset (measured in a local 4-core
+  container, median of 3) the routing queries ran 13 to 22% slower without huge pages, while
+  BSBM's explore and BI mixes ran about 15% faster, and bulk loads took from 5% less to 13%
+  more time. Set it for a server that holds many idle connections and does little routing;
+  `--keep-alive-timeout` (above) bounds how many it holds.
 - `--threads` (4 by default) is the number of worker threads that answer requests, and also
   the number of write threads that the requests taking a dataset's writer lock are handed to,
   where they wait in a queue (#1036): a SPARQL update (to `…/update`, or to `…/sparql` or the
