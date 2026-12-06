@@ -16,7 +16,7 @@ Matdata and for customers' operators.
 | Image | `ghcr.io/matdata-eu/tripletrail` | `docker build --build-arg EDITION=enterprise .`, published as `ghcr.io/matdata-eu/tripletrail-enterprise` |
 | Binary | `tripletrail` | `tripletrail` (the same name, so scripts do not change) |
 | Downloads | [releases](https://github.com/Matdata-eu/tripletrail/releases) of this repository | [releases](https://github.com/Matdata-eu/tripletrail-enterprise-releases/releases) of `Matdata-eu/tripletrail-enterprise-releases` |
-| `tripletrail --version` | `0.3.1` | `0.3.1 (enterprise)` |
+| `tripletrail --version` | `0.4.0` | `0.4.0 (enterprise)` |
 | `GET /$/server` | `"edition": "open"` | `"edition": "enterprise"` |
 
 The enterprise code lives in `crates/tripletrail-enterprise`, which is proprietary (see its

@@ -7,7 +7,7 @@ validate and transform data without one. Pick the way to get it that suits you.
 
 If you have [Docker](https://docs.docker.com/get-docker/), the published image,
 `ghcr.io/matdata-eu/tripletrail`, has everything. Its tags are `latest`, each minor version
-(such as `0.3`) and each release (such as `0.3.1`); pin one of the last two to choose when you
+(such as `0.4`) and each release (such as `0.4.0`); pin one of the last two to choose when you
 upgrade.
 
 Start it, keeping its data in a Docker volume. The image listens on every interface, so
