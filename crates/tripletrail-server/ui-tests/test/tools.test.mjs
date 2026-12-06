@@ -153,6 +153,28 @@ test("Explore: a start IRI draws its node and its neighbours", async (t) => {
   assert.ok(await page.locator(".ex-node.start").count(), "the start node is marked");
 });
 
+test("Explore: a blank node is named by its link, and CONSTRUCT gives every link drawn", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/explore/ds?iri=" + encodeURIComponent(EX + "BXC"));
+  const nodes = page.locator(".ex-node");
+  // The station's geometry is a blank node: named by its link and its WKT type (#1056).
+  await nodes.filter({ hasText: "hasGeometry · Point" }).first().waitFor();
+  const labels = await nodes.allTextContents();
+  assert.ok(!labels.some((l) => l.includes("blank node")), labels.join(" | "));
+  for (const s of ["Brussels-Central", "S01", "S02"]) assert.ok(labels.some((l) => l.includes(s)), `${s} in ${labels.join(" | ")}`);
+  // CONSTRUCT gives the three links drawn, the blank node's included.
+  const query = await page.evaluate(() => window.TripleTrailExplore.constructQuery());
+  const r = await fetch(base + "/ds/sparql", {
+    method: "POST",
+    headers: { "Content-Type": "application/sparql-query", Accept: "application/n-triples" },
+    body: query,
+  });
+  assert.equal(r.status, 200, query);
+  const triples = (await r.text()).trim().split("\n");
+  assert.equal(triples.length, 3, triples.join("\n") + "\n" + query);
+  assert.ok(triples.some((l) => l.includes("hasGeometry") && /_:\S+ \.$/.test(l)), triples.join("\n"));
+});
+
 test("Describe: a resource's page shows its sections", async (t) => {
   const page = await open(t);
   await page.goto(base + "/ds/describe?iri=" + encodeURIComponent(EX + "BXS"));
