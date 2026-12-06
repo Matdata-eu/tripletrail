@@ -267,6 +267,10 @@ window.TripleTrailRecords = (function () {
     box.hidden = false;
     reveal(box);
     box.replaceChildren(el("p", { class: "muted small" }, "Reading the record…"));
+    // Whether the saved record breaks the shapes (#1054), asked while the record is read.
+    const Edit = window.TripleTrailRecordEdit;
+    const cls = state.cls;
+    const flagging = cls && cls.writable && Edit ? Edit.violations(ui, { ds: state.ds, cls, iri }) : Promise.resolve(null);
     let view;
     try { view = await ui.api("GET", base() + "/describe", { params: { iri, format: "view", reader: "forms" } }); }
     catch (e) { box.replaceChildren(el("p", { class: "error" }, e.message)); return; }
@@ -286,13 +290,28 @@ window.TripleTrailRecords = (function () {
       } }, "Open as SPARQL"),
       state.cls && state.cls.writable ? el("button", { type: "button", class: "btn small primary", id: "records-edit", onclick: () => edit(iri, view.label) }, "Edit") : null,
       el("button", { type: "button", class: "btn small", "aria-label": "Close the record", title: "Close", onclick: () => { state.iri = null; closeRecord(); writeLink(); } }, "×"));
+    const drawn = []; // each row with its element, for the shapes' marks
     const groups = (view.groups || []).filter((g) => g.rows && g.rows.length).map((g) =>
       el("fieldset", { class: "records-group" }, el("legend", {}, g.label || "Properties"),
-        g.rows.map((r, i) => row(r, Forms, "records-f-" + i + "-" + (r.key || "")))));
+        g.rows.map((r, i) => {
+          const node = row(r, Forms, "records-f-" + i + "-" + (r.key || ""));
+          drawn.push({ r, node });
+          return node;
+        })));
+    const note = el("p", { class: "records-flags", role: "status", hidden: true });
+    const head = el("div", { class: "records-record-head" },
+      el("div", {}, el("h2", {}, title), el("p", { class: "muted small mono" }, iri, " ", ui.copyButton(iri))),
+      actions);
+    // The marks go in before the record is drawn when the check is back in time, so that
+    // they do not move it; a late answer adds them where the record still shows.
+    // It started with the record's read: a little more wait, never long.
+    const early = await Promise.race([flagging, new Promise((done) => setTimeout(() => done(undefined), 200))]);
+    if (state.iri !== iri) return;
+    if (early !== undefined) mark(early, drawn, note, cls);
+    else flagging.then((flags) => { if (state.iri === iri && box.contains(head)) mark(flags, drawn, note, cls); });
     box.replaceChildren(
-      el("div", { class: "records-record-head" },
-        el("div", {}, el("h2", {}, title), el("p", { class: "muted small mono" }, iri, " ", ui.copyButton(iri))),
-        actions),
+      head,
+      note,
       el("p", { class: "muted small" }, (view.classes || []).map((k) => k.label || k.iri.replace(/^.*[#/]/, "")).join(", ")),
       ...(groups.length ? groups : [el("p", { class: "muted" }, "Nothing to show for this record.")]),
       el("details", { class: "records-group records-incoming", id: "records-incoming", open: true }, el("summary", {}, "Referenced by"), referencedBy(view)));
@@ -314,6 +333,34 @@ window.TripleTrailRecords = (function () {
       deleted: () => { state.iri = null; closeRecord(); writeLink(); refresh(); },
     })).then(() => reveal(box));
   }
+
+  /** Marks the rows whose values break the shapes (#1054), each with the shape's message, and
+   *  says above them that the record does; `flags` are messages by key (`violations` of
+   *  records-edit.js). A message of no row shown is in that note. Nothing for no flags. */
+  function mark(flags, drawn, note, cls) {
+    const keys = Object.keys(flags || {});
+    if (!keys.length) return;
+    const paths = {};
+    for (const p of (cls && cls.properties) || []) paths[p.key] = p.path;
+    const placed = new Set();
+    for (const { r, node } of drawn) {
+      for (const k of keys) {
+        // A row is a key of the class, or its path when a shape's group shows it under that.
+        if (!k || !(r.key === k || (paths[k] && (r.key === paths[k] || "<" + r.property + ">" === paths[k])))) continue;
+        node.lastChild.append(...flags[k].map((m) => flagged(m)));
+        node.classList.add("records-field-flagged");
+        placed.add(k);
+      }
+    }
+    const rest = keys.filter((k) => !placed.has(k)).flatMap((k) => flags[k].map((m) => (k ? k + ": " : "") + m));
+    note.replaceChildren(el("span", { class: "records-flag-icon", "aria-hidden": "true" }, "⚠"),
+      " This record breaks the shapes" + (rest.length ? ": " + rest.join("; ") : placed.size ? ", as marked below." : "."));
+    note.hidden = false;
+  }
+  /** One shape's message under a value: an icon and text, read out as a warning. */
+  const flagged = (message) => el("span", { class: "records-flag" },
+    el("span", { class: "records-flag-icon", "aria-hidden": "true" }, "⚠"),
+    el("span", { class: "visually-hidden" }, "Breaks the shapes: "), message);
 
   /** One row of the record: its label and its values, drawn by its viewer, or a table for `sh:node` values. */
   function row(r, Forms, id) {

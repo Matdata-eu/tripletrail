@@ -401,6 +401,11 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   warning, and **Save** saves the record all the same: the shapes flag what is wrong, they do
   not stop you from saving a record you will finish later. Only what cannot be written at all,
   such as text in a number box, shows as an error, and then **Save** refuses.
+- A saved record that breaks the shapes says so where it is read, not only while it is edited:
+  when you may write it, the record shows "This record breaks the shapes" above its values and
+  the shape's message (its `sh:message`, else "Breaks the shapes") under each value concerned,
+  for a record saved that way and for one loaded so. The page runs the edit form's check with
+  no change for it (`PATCH {}` with `?dry=true`); a record that breaks nothing shows nothing new.
 - **Save** sends only the keys you changed. If someone saved the record since you opened it, a
   dialog shows their values beside yours: **Keep mine** saves yours over theirs (the keys you
   did not change keep theirs), **Take theirs** opens the record as it is now.
