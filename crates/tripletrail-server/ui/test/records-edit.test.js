@@ -41,3 +41,15 @@ test("a property of /search/classes as a form field", () => {
   assert.ok(f.required && f.single);
   assert.ok(edit.formField({ key: "n", kind: "text", datatype: "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString" }).lang);
 });
+
+test("a saved record's violations as marks by key (#1054)", () => {
+  const flags = edit.flagsByKey({ dry: true, violations: [
+    { key: "maxSpeed", constraint: "sh:maxInclusive", message: "At most 250 km/h" },
+    { key: "maxSpeed", constraint: "sh:maxInclusive", message: "At most 250 km/h" },
+    { key: "line", constraint: "sh:pattern" },
+    { constraint: "sh:closed", message: "Closed shape" },
+  ] });
+  assert.deepStrictEqual(flags, { maxSpeed: ["At most 250 km/h"], line: ["Breaks the shapes"], "": ["Closed shape"] });
+  assert.deepStrictEqual(edit.flagsByKey({ dry: true, violations: [] }), {});
+  assert.deepStrictEqual(edit.flagsByKey(null), {});
+});
