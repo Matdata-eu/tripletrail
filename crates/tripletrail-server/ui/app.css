@@ -853,6 +853,9 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .records-edit-value { display: flex; gap: 4px; align-items: center; }
 .records-edit-value input[type="text"], .records-edit-value input[type="url"], .records-edit-value input[type="number"] { flex: 1; min-width: 0; }
 .records-edit-lang { display: flex; gap: 4px; flex: 1; }
+/* A reference box takes the row's room, no more (#1053): its `size` is a wish, not a minimum. */
+.records-edit-ref { display: flex; flex: 1; min-width: 0; }
+.records-edit-ref input { flex: 1; min-width: 0; width: 100%; }
 .records-edit-langtag { flex: 0 0 4em; }
 .records-required { color: var(--danger); }
 .records-edit-problem { display: flex; flex-direction: column; color: var(--danger); font-size: 12px; }
