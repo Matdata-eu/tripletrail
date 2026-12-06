@@ -1,5 +1,30 @@
 [
   {
+    "version": "0.4.0",
+    "date": "2026-12-06",
+    "new": [
+      "A newer TripleTrail upgrades a dataset as the server opens it and keeps a restore point; tripletrail store rollback goes back.",
+      "Automatic failover: with --failover and etcd, a replica takes over within seconds when the leader goes away.",
+      "Map tiles carry the data's version in their URL, so browsers and CDNs keep them, and the Map page follows writes without a reload.",
+      "Dictionary compaction: tripletrail store compact, POST /$/compact/{ds}, and an automatic one at idle moments.",
+      "Routing takes its start and end vertices from the data, and the cost matrices take one set of vertices.",
+      "MCP tools that describe a dataset to an AI agent: dataset_summary and example_queries."
+    ],
+    "improved": [
+      "GeoSPARQL tests and distances work across coordinate systems, and national CRS geometries take less space.",
+      "The spatial index is saved with each checkpoint, so a restart has it ready at once.",
+      "With entailment kept up to date, reads no longer wait for writes.",
+      "Map facets, filtered tiles, deep OGC API pages and REST API pages answer in milliseconds on large datasets.",
+      "SHACL validation reads term ids: up to twice as fast on RINF.",
+      "Errors say what is wrong: SPARQL syntax errors, misspelt tt: functions and command-line errors name the problem."
+    ],
+    "fixed": [
+      "REPLACE reads its replacement string as Jena and Fuseki do.",
+      "The server keeps accepting connections when it runs out of file descriptors, and closes idle connections.",
+      "Map warm-ups, text searches and spatial joins stay within their memory limits."
+    ]
+  },
+  {
     "version": "0.3.1",
     "date": "2026-11-30",
     "new": [

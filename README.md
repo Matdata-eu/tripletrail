@@ -26,7 +26,7 @@ Download a binary for Linux, macOS or Windows from the
 [Install](docs/guide/01-install.md#from-a-release).
 
 Or run the published Docker image, `ghcr.io/matdata-eu/tripletrail` (tags `latest`, a minor
-version such as `0.3` and a release such as `0.3.1`):
+version such as `0.4` and a release such as `0.4.0`):
 
 ```sh
 docker run -p 7878:7878 -v tripletrail-data:/data \

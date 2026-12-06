@@ -7,7 +7,49 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+## 0.4.0 - 2026-12-06
+
+Hardening for 1.0. A newer TripleTrail now upgrades a dataset as the server opens it and keeps a restore point to roll back to; a cluster of servers fails over by itself; the dictionary is compacted offline, online and at idle moments; and map tiles name the data they show, so browsers and CDNs keep them. Spatial data in several coordinate systems is tested and measured across them. Map facets, filtered tiles, OGC API and REST API pages, row rules and reads beside kept entailment are much faster on large datasets, and memory stays within its limits in map warm-ups, text searches and spatial joins. Errors say what is wrong. Some answers change to match Jena and GeoSPARQL 1.1: read the upgrade notes first.
+
+### Upgrading from 0.3.x
+
+Read this first.
+
+- **Take a [store backup](docs/guide/13-production.md#backups) before you upgrade.** A dataset this release writes a checkpoint into uses dictionary and geometry formats that 0.3.x does not read (#456): to go back, use the restore point or the backup.
+- **The server upgrades a dataset as it opens it (#517).** When `tripletrail store info` would list steps for a read-write dataset, `serve` keeps a restore point (`pre-upgrade-<version>/` in the dataset's directory, hard links, so almost no disk at first), rewrites the older files, then serves the dataset, with `upgrade:` lines on standard error. `tripletrail store rollback` (with this release's binary, the server stopped) makes the restore point current again so that 0.3.x opens the dataset; it drops what was written since, and asks for `--force` when that is anything. `tripletrail store upgrade --finish` removes the restore point once you are happy. `serve --upgrade refuse` (`TRIPLETRAIL_UPGRADE`) stops instead, and `--upgrade manual` serves the dataset as it is, as 0.3.x did. See [upgrading and rolling back](docs/guide/13-production.md#upgrading-and-rolling-back).
+- **Automatic dictionary compaction is on (#760).** A read-write dataset on disk whose dead terms reach a quarter of its dictionary and 64 MB is compacted online at an idle moment, one dataset at a time. `--auto-compact false` turns it off; `--auto-compact-window 01:00-05:00` keeps it to the night.
+- **Idle connections are closed (#1037).** A connection that sends nothing for 60 seconds is closed; `--keep-alive-timeout` changes that (`0` keeps them open, as before). A map or OGC API request now stops after `--map-timeout` (60 s) for all its queries, and when its client goes away, with `503` (#878).
+- **Error answers.** 4xx errors of the OGC API and the REST API are `application/problem+json` (RFC 9457), with the old text in `detail` (#659). A misspelt `tt:` or `st:` function answers `400` with the nearest name (#723), where it matched nothing or answered `500`. Any other unknown function is an error for each row, as in Fuseki: the query answers `200` with the value unbound, where it answered `500` (#897). A routing edge whose `?cost` or `?reverse_cost` is not a number answers `400` (#741), and a `pgr:vehicle` with no values for the rules is an error (#949), where both were skipped silently. A REST API page of more than 200,000 values answers `413` early (#884), and a full-text search past the query memory answers `400` naming the word (#934). SPARQL syntax errors and command-line errors are sentences now (#465, #804): a script that matched their old text should match the new.
+- **Answers that change.** Check your updates and lifts for these:
+  - `REPLACE` reads its replacement string as Jena and Fuseki do (#726): `$1x` is group 1 then `x`, `\$` and `\\` are a dollar and a backslash, and a lone `$` or a trailing `\` is an error.
+  - A computed GeoSPARQL property of a feature without a default geometry (`geo:hasMetricArea`, `hasLength`, …) is one value, not one per geometry (#526).
+  - GeoSPARQL tests, `geof:distance` and set operations across CRSs are computed (the second geometry is transformed into the first's CRS) instead of being an error (#525), so the nearest geometries on a dataset that mixes CRSs are the nearest (#520).
+  - ETRS89 geometries (EPSG:4258, 4937) keep their CRS: `geof:getSRID` and function results say ETRS89, not WGS 84 (#524).
+  - `<urn:x-arq:DefaultGraph>` names the stored default graph in queries, as in Jena (#706).
+  - `geof:length`, `perimeter`, `area` and `size` with a unit answer in metres or kilometres (#786); the `st:` line functions measure a `MULTILINESTRING` as one line (#787); `ST_SnapToGrid` and `ST_ReducePrecision` keep Z and M (#783).
+- **Map tiles.** From zoom 8 to 12 a tile sends one feature per pixel of those smaller than a pixel, by its number instead of its IRI, as below zoom 8; `tts:mergeBelow` on a node shape moves that zoom, `0` sends every feature (#597). The style's tile URL carries the data's version (`?v=`); a client that builds its own tile URLs adds its filters after it with `&`. Tiles asked with the current version are answered `Cache-Control: … max-age=3600, immutable` to callers who read every graph; `--tile-max-age 0` sends `no-cache` as before (#869).
+- **Memory.** The map's facet indexes hold at most a quarter of the dataset's `maxMemory` or of `--memory-limit` (#809), the tile builds at most 1 GiB or a quarter of `maxMemory` (#633), an online compaction sorts within a quarter of them (#888), and spatial joins and text searches stay within the query memory (#811, #934). Under a memory quota the map's caches go before the query indexes (#583). If a map that worked before now answers `503`, raise `queryMemory` (or `--query-memory`).
+- **Python.** `Engine.load` and `Engine.bulk_load` raise `SyntaxError` for a document that does not parse, where they raised `RuntimeError` (#968).
+
+### What you can do now
+
+- **Upgrade in place and roll back**: the server upgrades a dataset as it opens it, keeps a restore point, and `tripletrail store rollback` goes back (#517). See [upgrading and rolling back](docs/guide/13-production.md#upgrading-and-rolling-back).
+- **Fail over by itself**: `--failover http://etcd:2379` with `--failover-name` and `--node-url` lets a cluster elect its leader; a replica takes over within a few seconds, fences the old leader, and the old leader comes back as a follower (#778, #779, #781, #782). See [high availability](docs/guide/14-high-availability.md) and [automatic failover](docs/server.md#automatic-failover).
+- **Get the disk back from deleted terms**: `tripletrail disk-usage` counts the dead terms (#758), `tripletrail store compact` drops them offline (#759), `POST /$/compact/{ds}` online (#760), and the server does it by itself at idle moments. See [compaction](docs/guide/11-fuseki.md#compaction-and-syntax-checks).
+- **Keep map tiles in browsers and CDNs**: tile URLs name the data's version, a tile with the current one is cacheable for an hour, and the Map page moves to new tiles after a write without a reload (#869). See [vector tiles](docs/server.md#vector-tiles).
+- **Mix coordinate systems**: tests and distances across CRSs (#525), national CRS geometries 44 to 47 bytes smaller (#456), and a guide section on keeping a feature in several systems (#531). See [a feature in several coordinate systems](docs/guide/04-spatial.md#a-feature-in-several-coordinate-systems).
+- **Route from the data**: `pgr:start_vid`, `pgr:end_vid`, `path:source` and `path:target` take a variable bound by the pattern, a `VALUES` block or a sub-select, also in an update and a SHACL rule (#785); the cost matrices take one set of vertices, as pgRouting's (#817). See [vertices from the data](docs/routing.md#vertices-from-the-data).
+- **Let an AI agent find its way**: MCP `dataset_summary` and `example_queries` tools (#495). See [AI agents: MCP](docs/guide/10-maps-and-apis.md#ai-agents-mcp).
+- **Find a feature by its code on the map**: `q=` searches the collection's text facets too (#820).
+- **Run TripleTrail Enterprise without containers**: standalone enterprise binaries for Linux, macOS and Windows (enterprise#151). See [updates](docs/enterprise.md#updates).
+- **See where a load spends its time** (`load step` lines, #730), **check SHACL 1.2 Core** conformance (#734), and **encrypt the data at rest** with the new guide section (#697, [encryption at rest](docs/guide/13-production.md#encryption-at-rest)).
+
 ### Performance
+
+Map facets, filtered tiles and API pages answer in milliseconds on large datasets. On RINF's eight countries (4 cores): the facets of operational points in a polygon take 4 ms instead of 3.4 s, a map coloured by a facet 10 ms instead of `503`, OGC API items deep in a collection 0.06 s instead of 1.7 s and with a CQL2 spatial filter 0.03 s instead of 4 s, and a REST API page of 100 running tracks 0.14 s instead of 1.2 s. With entailment kept up to date, a point read's p95 under 1,000 users with 5 % writes is 0.9 ms instead of 97 ms. A restarted server has its spatial index ready at once (1.0 s instead of 4.5 s on 3M features), SHACL validation of RINF Norway takes 1.3 s instead of 3.0 s, row rules no longer slow down queries that do not touch what they hide, and large SELECT answers are written about twice as fast.
+
+<details>
+<summary>Every performance change (32)</summary>
 
 - With entailment kept up to date (`serve --rdfs` or `--owl-rl`), reads no longer wait for
   writes (#1036). The server took writes on its `--threads` workers, where they waited for
@@ -18,39 +60,33 @@ versions may change the store format and the API; the release notes say how to u
   reads take those changes a chunk at a time. Users suite, small size, 1,000 users with 5 %
   writes in a 4-core container with the load generator: point-read p95 97 ms → 0.9 ms with RDFS and 294 ms → 1.5 ms with OWL 2 RL
   (0.8 ms without inference). See [validation and reasoning](docs/validation-and-reasoning.md).
-
 - A `UNION` after a `VALUES` block (`VALUES ?f { … } { ?a :p ?f . ?a :q* ?x } UNION { … }`)
   costs about the sum of its branches run alone with the same values (#987). The id executor
   looked each branch up from the block's rows, but a branch that is a join, of triples and a
   property path, was evaluated over the whole store first; it now starts from those values
   too. 26 branches with `^:p/:q*` paths on 1.4M triples (development build): no matching
   value 260 ms → 3 ms, one value 345 ms → 275 ms, the sum of its branches 268 ms.
-
 - An update that deletes many quads (`DELETE … WHERE`, `DELETE DATA`, `CLEAR`, `DROP`, a Graph
   Store Protocol `PUT`) looks their terms up and checks them in the store on every core, as an
   insert does, not one by one (#966). Deleting 50,000 whole subjects (550,000 quads) from a
   5.5M-quad store on disk, 4 cores: the lookups 1.43 s → 0.37 s, the commit's "changes and
   term lookups" step 2.36 s → 1.19 s, of which the WHERE takes 0.8 s.
-
 - A query whose patterns sit in `GRAPH ?g { … }` no longer looks a triple up by the graph alone
   (#970): the planner linked every pattern through `?g`, so a long property path such as
   `?ref era:includes/rdf:rest*/rdf:first/(era:startsAt|era:endsAt)/era:hasTopoCoordinate/era:onLinearElement ?e`
   read every `era:includes` triple of the graph for each row, alone or in a `UNION`. It now
   joins by subjects and objects first, as it does in a named graph. On 40 graphs (6.6 million
   quads), that path filtered to two graphs takes 0.32 s; it ran for more than 2 minutes.
-
 - Small queries cost less fixed time per request (#971). A query goes to the pool thread that
   ran the last one, on a warm core, rather than to the one asleep longest; the SPARQL parser and
   its custom aggregates are built once rather than per query; and `NOW()` reads the local time
   zone only when a query calls it. Server CPU for `ASK {}` over keep-alive HTTP went from
   94-104 µs to 68-74 µs, and its median latency from 0.17 to 0.14 ms (4 cores).
-
 - A numeric range FILTER whose bound is arithmetic on constants (`?l <= 1234 + 5`, as a client
   builds it from a parameter) is answered from the value-ordered index, as a bound written as one
   number is (#965). It was evaluated row by row over the whole predicate. On 1M assets, about
   1,000 rows by length with their code and name went from 97 ms to 2.4-3.3 ms, as fast as the
   subquery form, also after 5,000 small writes. See [the library](docs/library.md).
-
 - The map's facets under an `area` given as a geometry (WKT or an IRI) are counted in the
   collection's facet index, from the features' boxes and geometries, with no query (#879), and
   under any other filter (`q`, a facet's) the features without a geometry are read once for the
@@ -58,8 +94,6 @@ versions may change the store format and the API; the release notes say how to u
   operational points in a polygon 4 ms instead of 3.4 s, running tracks within 2 km of a point
   10 ms instead of 8.9 s, `q=brussel` on the running tracks 23 ms instead of 1.6 s, with the
   same answers. See [vector tiles](docs/server.md#vector-tiles).
-
-
 - OGC API Features items with a CQL2 spatial filter on a literal geometry
   (`S_INTERSECTS(geometry, BBOX(…))`, `S_WITHIN(geometry, POLYGON(…))`, …, but not
   `S_DISJOINT`), or with `area=` WKT and a `rel` other than `disjoint` and `dwithin`, read
@@ -71,7 +105,6 @@ versions may change the store format and the API; the release notes say how to u
   feature whose box lies inside the tile (#871): every such feature meets it. On RINF's eight
   countries (4 cores, warmed, uncached), z5 to z7 tiles took 5 to 10 % less on average, with
   the same bytes.
-
 - OGC API Features items pages without filters are as quick deep in a collection as at its
   start (#882): from `offset=1000` on, a page is a slice of the collection's features in the
   store's order, read once per data version and kept, rather than skipping to the offset.
@@ -143,20 +176,17 @@ versions may change the store format and the API; the release notes say how to u
   and 21 / 115 ms, with the same bytes; the warm-up took as long as before (242 s). `area`,
   `datetime` and callers limited to some graphs keep the query. See
   [vector tiles](docs/server.md).
-
 - Low-zoom map tiles cost less CPU (#871): a feature's geometry is moved to Web Mercator in the
   same pass that maps it to tile units, with no copy in between, and the features drawn on the
   same pixels are found by their coordinates instead of their text. On RINF's eight countries
   (4 cores, warmed, uncached), the heaviest z5 and z6 tiles took 24 to 33 ms instead of 32 to
   46 ms, with the same bytes.
-
 - A map's tiles share their request's facet filters (#871): a tile request made the filters of
   each layer again, about 0.4 ms of a light tile on RINF's 31 collections. They are now kept
   for the next tiles of the same query (16 queries), unless they read the tile or the data
   (`area`, `bbox`, `q`) or the caller is limited to some graphs or rows. On RINF's eight
   countries (4 cores, warmed, uncached), the median tile took 0.2 to 0.6 ms less at most
   zooms, with the same bytes.
-
 - SHACL validation on the tripletrail store reads the data by term ids (#711): focus nodes,
   paths, `sh:class`, `sh:hasValue`, `sh:in`, `sh:nodeKind`, counts, `sh:equals`,
   `sh:disjoint`, `sh:closed`, the shape-based constraints and `sh:datatype` of IRIs, strings
@@ -165,46 +195,39 @@ versions may change the store format and the API; the release notes say how to u
   the RINF data of Norway (1.7 million triples, 408 shapes): 1.3 s instead of 3.0 s, the same
   report; with their SPARQL constraints 10.4 s instead of 11.8 s. See [SHACL
   validation](docs/validation-and-reasoning.md#shacl-validation).
-
 - A row filter's hidden resources are gathered in time linear in their number of 65,536-id
   chunks (enterprise#145): each new chunk rebuilt the filter's whole directory of chunks, so
   hidden ids spread over 80,000 chunks (billions of term ids) took about 10 s. Now they take
   10 to 21 ms. Chunks far apart are found through a hash map instead of a binary search.
   Lookups are as fast as before.
-
 - Under row rules, a scan of a triple pattern the caller's filter hides nothing of reads its
   quads without testing each against the filter (enterprise #144): known from the filter (a
   hidden property while another is read) or, for a pattern of 1,024 to 262,144 quads, from its
   count through the filter, made once per store version. labels-text on the access-cost
   micro-benchmark under one `sg:visibleIf` rule on offers: 1.16 times the open build's time
   instead of 1.56 (local, interleaved). See [row-level policies](docs/enterprise.md#row-level-policies).
-
 - A count of one triple pattern under row rules keeps its shortcut (enterprise #140): it is
   read from the store's counts when the caller's row filter cannot hide any of its quads, and
   otherwise counted once per store version and filter, then kept. `SELECT (COUNT(*) AS ?n)
   WHERE { ?o a ex:Offer }` over 200,000 offers: 0.06 ms with half of them hidden and 0.04 ms
   with a hidden property, instead of 4.9 and 4.2 ms (0.03 ms without rules). See [row-level
   policies](docs/enterprise.md#row-level-policies).
-
 - An "own records" row rule (`sh:hasValue sg:requestingAgent`) takes memory per agent for that
   agent's own resources only (enterprise#139): each agent's filter kept a mask as wide as the
   shared set of hidden targets. Now it keeps a bit per 64 targets and the words that hold its
   own resources. With 200,000 offers and 1,000 agents, the filters take 32 MB instead of
   1.23 GB (32 kB per agent instead of 1.23 MB), the server's memory after every agent's first
   query is 500 MB instead of 785 MB, and queries are as fast.
-
 - `tripletrail load` reads N-Triples and N-Quads from a pipe as fast as from a file (#775): a
   pipe gives at most 64 KB a read, and each such read cost about 2 ms, so a load from
   `zcat … |` or a named pipe took 4.5 times as long. The loader now reads into a block it zeroed
   once, and parses each block while it reads the next. 25M triples: 17.2 s from a named pipe,
   16.4 s from the file. The `read/input` load step overlaps `read/parse` now.
-
 - Row filters hold the resources they hide in chunks of ids, 2 bytes an id or a bit each in a
   dense chunk, rather than two hash sets of 16 bytes a slot (enterprise #138), and one set
   serves for subjects and references when every resource is hidden with its references. A
   `sg:visibleIf` rule hiding half of 200,000 offers takes 281 kB instead of 3.67 MB: 0.67 bytes
   per resource of the data instead of 8.74, with queries as fast.
-
 - Large SELECT answers are written faster (#722): a `LIMIT` (and `OFFSET`) without an `ORDER BY`
   over one triple pattern, the shape of an export read page by page, is answered from the ids,
   and answers on ids are written in parallel batches. 500,000 rows of `?s ?p ?o` take 2.3 times
@@ -219,6 +242,9 @@ versions may change the store format and the API; the release notes say how to u
   first, for at most a minute, before it counts facets (#870), and the others after the counts
   lowest `tts:minZoom` first rather than by name. Tiles of those collections asked in the
   first minutes of a start take fewer queries.
+- A transitive path whose two ends the rows bind, such as `VALUES (?s ?o) { (ex:a ex:b) } ?s ex:partOf+ ?o` or a hierarchy check after a join, stops at each row's end instead of walking the whole closure and joining on the end afterwards (#729). The pairs are searched level by level, on ids, from the side with fewer distinct values. A start is dropped once all its ends are reached. A pair the search cannot settle within its share of the lookups is searched again from its end, which settles an end that cannot be reached from the start, such as a chain's first node. Pairs too far apart both ways get the closure from their starts, read once, as before. `*` (equal ends), cycles and named graphs give the evaluator's rows. Measured on a 300,000-edge chain (release build, 4 cores, best of 5): `VALUES (?s ?o) {(ex:n0 ex:n5)} ?s ex:next+ ?o` takes 0.06 ms instead of 94 ms, two pairs take 0.10 ms instead of 104 ms, and the issue's join (`?s ex:side ?x . ?s ex:next/ex:next ?o . ?s ex:next+ ?o` from three starts) takes 0.09 ms instead of 140 ms. A pair the chain does not link, `(ex:n5 ex:n0)`, takes 8 ms instead of 66 ms. A pair 5,000 steps apart takes 66 ms, as before, and so does a join that binds both ends in many rows (15,000 starts: 583 ms against 571 ms), which keeps the closure from its starts. For `*`, a constant start matches itself even when it is no node of the graph, as in the evaluator.
+
+</details>
 
 ### Added
 
@@ -227,7 +253,6 @@ versions may change the store format and the API; the release notes say how to u
   `Engine.flush()` (nothing to do: each write is in the log on disk) and `Engine.optimize()`
   (a checkpoint) exist, and `Store.read_only(path)` opens a store read-only, as in pyoxigraph;
   `engine.read_only` still says whether an engine was opened so (#969).
-
 - Map tile URLs name the data they show (#869, part 1): `/{ds}/tiles/style.json` gives the
   dataset's tile version as `metadata."tripletrail:tileVersion"` and in its tile URL
   (`…/{z}/{x}/{y}.mvt?v={token}`), `GET /{ds}/tiles/version` answers the current one (with a
@@ -247,22 +272,16 @@ versions may change the store format and the API; the release notes say how to u
   seconds while it is visible and when it shows again, takes the version the facets and search
   answers carry, and on a new one moves its tiles to it, so a write shows without a reload and
   without waiting for the tiles the browser keeps to expire.
-
 - TripleTrail Enterprise comes as standalone binaries too, for Linux (x86_64, aarch64), macOS (aarch64, x86_64) and Windows (x86_64), next to its image (enterprise#151). Each enterprise release is published in the public repository [tripletrail-enterprise-releases](https://github.com/Matdata-eu/tripletrail-enterprise-releases/releases), with `SHA256SUMS` and a cosign signature for every file. Without a licence a binary runs as the open edition, as the image does. See [updates](docs/enterprise.md#updates).
-
 - MCP discovery (#495): `dataset_summary` (title, description and licence from the catalog, triple count, vocabularies, classes and properties with their counts, under the caller's graphs and rows) and `example_queries` (the dataset's `--examples`) tools, and `initialize` instructions that tell an agent where to start on a dataset it doesn't know. The six existing tools are unchanged.
 - Routing and path parameters take vertices from the data (#785): `pgr:start_vid`, `pgr:end_vid` (and `pgr:root_vid`), `path:source` and `path:target` take a variable bound by the pattern before the `SERVICE`, also in the `WHERE` of an `INSERT`/`DELETE` (up to 10,000 distinct rows of the variables the two share, handed over by the engine), by a `VALUES` block inside it, or by a sub-select inside it that projects the variable. The search runs once for all the values; every answer row binds the variable to its own vertex and joins back to the row it came from, and two variables are taken as pairs, not every combination: each start is searched with only its own ends. In an `sh:SPARQLRule`, `pgr:start_vid $this` routes from each focus node. A variable that nothing binds answers an error that says how to bind it. See [vertices from the data](docs/routing.md#vertices-from-the-data).
 - Chaos tests of automatic failover (#782, the fifth part of #14), in a CI job of their own (`chaos`): three `tripletrail serve` processes against etcd, with a TCP proxy in the test that cuts members off. A kill -9 of the leader (writes resume within 10 s, and no write answered `200` is lost), a leader cut off from the others and from etcd, or from etcd alone (it stops taking writes before another member starts), and a follower whose disk is full (the leader goes on, and the follower catches up once there is room). They run with `TRIPLETRAIL_TEST_ETCD` (and `TRIPLETRAIL_TEST_SMALL_DIR` for the full disk); see [CONTRIBUTING.md](CONTRIBUTING.md).
 - `POST /$/compact/{ds}` now also compacts the dictionary of a dataset on disk while it serves (#760, part 1): the terms no quad uses any more are dropped, as `tripletrail store compact` drops them offline. The compacted data is built from a snapshot without holding up reads or writes, caught up with the writes made meanwhile, and swapped in as the next checkpoint. At that cutover, writes wait, and queries to the dataset wait for at most 250 ms while the last running ones end plus the time the switch takes; a slow query is waited for (10 s at most, then the compaction gives up) without holding other queries back. Health probes, metrics and the web UI never wait. The spatial index, routing graphs and cached results are built again, so the first queries that use them afterwards are slower. The task's message says what it did. `Engine::compact` and `Store::compact_online` do the same for library users. See [the store](docs/store.md).
-
 - The map's `q` (on `/tiles/features`, the tiles and the facets) searches a collection's `tts:Facet-Text` values too (#820): a code such as a uopid finds its feature without `--text-properties`. The full-text index covers the last property of each text facet's path in the dataset's own shape set or shape pack (not in the shapes generated from the data, whose facets depend on every graph), and a facet on a longer path, such as `( era:referenceBorderPoint era:borderPointId )`, is searched at its end (that property's literals only, not the other literals of the node there). A new shape set changes what is searched without a restart. A facet with a `tts:select`, or whose path ends in an inverse, alternative or repeated step, is not searched by `q`. Since those properties join the full-text index, `tt:search` finds their literals too. See [vector tiles](docs/server.md#vector-tiles).
 - An old leader rejoins a `--failover` cluster as a follower (#781, the fourth part of automatic failover #14, decision record 0012). A member that serves its dataset without the lease and finds another member holding it at a higher epoch takes no writes and follows that member: from its own data when the new leader was promoted where its log ends, otherwise from a new base, so the writes it took past the promotion (never acknowledged) are dropped. It stays a follower when it starts again with the same command line. The guide has a new chapter, [High availability](docs/guide/14-high-availability.md): a cluster of three with Docker Compose and one etcd, what a write answers when the cluster cannot keep it safe, stale reads and `TripleTrail-Min-Version`.
-
 - `tripletrail store compact --location DIR [--dataset ds]` rewrites a dataset no server has open with only the terms its quads still use (#759), as `tdb2.tdbcompact` does for TDB2. The dictionary only grows, so terms that deletes left behind stayed on disk. The command writes the next checkpoint with the live terms and every index sorted again (`--memory-limit` as for `load`). The answers are the same, and a crash leaves the dataset as it was. After 1M triples and 10 rounds each replacing a tenth of them, `dict*.bin` goes from 124.5 MB to 71.2 MB and `geoms*.bin` from 20.0 MB to 10.0 MB, the sizes of a fresh load of the same quads, in 0.7 s. Term ids change, and the saved spatial index is built again. The kept keys are streamed to disk, so the heap holds a bit per term besides the sort. A dataset whose files an older release wrote is refused (run `tripletrail store upgrade` first, which keeps a restore point). Running inside the server comes with #760. See [the store](docs/store.md) and [Fuseki's compaction](docs/guide/11-fuseki.md#compaction-and-syntax-checks).
 - Automatic failover with a lease in etcd (#779, decision record 0012). `--failover http://etcd:2379`, `--failover-name` and `--node-url` make the servers of a cluster elect the leader of each `--follow` dataset themselves: when the leader goes away, a replica takes over within a few seconds. The members' lists (`--node-url` and the `--follow` URLs) must match, or a member refuses to start. A replica runs for leader only while the lease is free, when it reaches at least `members - --sync-replicas` members and none of them is further along (holds data of a newer leader, `appliedEpoch`, or of the same leader further on its timeline). It then takes the lease (an etcd key bound to an etcd lease, through etcd's JSON gateway, with the epoch kept beside it) and is promoted at that epoch. The leader gives the lease up when it stops. Under `--failover`, `--sync-replicas` must be 1 or more and writes never stop waiting for replicas: a write that too few hold within `--sync-timeout` answers `503`. A leader takes no writes, and serves no log or base, until it holds the lease; a promotion by hand answers `409`. `/$/replication/{name}` shows the member's view under `failover`, and a follower's position under `following`. The first leader of a new cluster is the member started with `--dataset NAME` beside its `--follow NAME=…`. An old leader that comes back does not follow the new one yet (#781). See [automatic failover](docs/server.md#automatic-failover).
-
 - A promoted replica fences the old leader (#778, the first part of automatic failover #14, decision record 0012). Every leader has an epoch, which a promotion raises above every epoch the copy has seen and keeps in an `EPOCH` file in its directory and in its `HISTORY` entry. `/$/replication/{name}`, `/log` and `/base` give it in `X-TripleTrail-Epoch` (and `epoch` in the status). A replica keeps the highest epoch it has seen in its `NAME.replica` and its status, and refuses to read from a leader with a lower one, so an old leader that comes back cannot get a write held by a replica that has read from the new one. For the failover to come: a leader that holds a lease (`Handle::fence`, with a `LeaseBackend`; a test backend only for now) takes writes only before its deadline (its last renew sent, plus the time to live, minus a margin); past it, writes and `/$/role/{name}` answer `503` (`lease-expired`), the wait for `--sync-replicas` ends at the deadline, and a write answered after it is not acknowledged (`503`). Without a lease and without a promotion, nothing changes. **Format:** a new file, `EPOCH`, which older releases ignore. See [read replicas](docs/server.md#read-replicas) and [docs/store-formats.md](docs/store-formats.md).
-
 - `tripletrail load` says where a bulk load spent its time (#730): when a file is loaded, a `load step` line for each step (`read`, `sort`, `write`, `entail`) with its wall time and the process's peak memory so far, each followed by the time its parts kept a thread busy (`read/parse`, `read/add terms`, `sort/posg`, `write/dict-0.bin`...). `Store::load_steps()` gives the same to code. See [where the time went](docs/guide/03-data.md#a-dataset-on-disk) and [docs/store.md](docs/store.md#where-a-bulk-load-spends-its-time-730).
 - The Access page marks the policy terms only TripleTrail enforces, not the sparql-guard proxy (enterprise#120): the write terms `sg:editableIf`, `sg:writeAllGraphs` and `sg:writeGraph`, which the proxy loads and ignores, as it only reads. *Edit only when* and the rules in force that use it get a **TripleTrail only** mark, which opens to the reason. The shapes are plain SHACL that the proxy reads too, transitive paths included. One list, `crates/tripletrail-server/ui/native-terms.json`, serves the page and the server, and `GET /$/access/datasets/{ds}/shapes` gives it as `nativeTerms`. An opt-in test loads every read-only rule of sparql-guard's examples, as the builder writes them, in the proxy (`SPARQL_GUARD_CLI`). TripleTrail Enterprise. See [policies the sparql-guard proxy also enforces](docs/guide/12-access-control.md#policies-the-sparql-guard-proxy-also-enforces).
 - `tripletrail disk-usage` reports the dead terms of a dataset (#758): the dictionary's IRIs and literals that no quad uses any more, how many there are, their share, and the bytes of their keys and saved geometries (`deadTerms` in `--json`). The dictionary only grows, so a dataset that keeps replacing values grows by them: in the new reproduction `cargo run --release -p tripletrail-store --example dict_churn`, replacing every literal of 1 million triples once, a tenth per round, takes the store from 124 MB to 203 MB, with a third of its terms dead. Reclaiming them is #757's next phase.
@@ -275,7 +294,6 @@ versions may change the store format and the API; the release notes say how to u
 - A memory budget for the tile builds of a dataset (#633): what they keep of the geometries they read and draw, the WKT of the features a query's rows give (taken as the rows are read) and about 48 bytes a point of each geometry drawn, is at most 1 GiB at once, or a quarter of the dataset's `maxMemory` when that is less. The query's own working memory stays under the query limits. A tile that alone needs more is refused with `413` (zoom in, or give the class a `tts:minZoom`), and one asked for while other builds hold the rest gets `503`. Tiles under the budget are unchanged. See [vector tiles](docs/server.md#vector-tiles).
 - The conformance runner also runs the W3C SHACL 1.2 Core test suite (#734), as a row of its own in [conformance](docs/conformance.md): 114 of its 173 tests pass (SHACL Core 1.0 stays 98/98, SHACL-SPARQL 22/22). The 59 failures are listed as known, so CI fails only on a change, and each group is an issue: list constraints (#725), lists of values for `sh:datatype`/`sh:nodeKind`/`sh:class` (#852), pair constraints with a path and `sh:subsetOf` (#853), `sh:rootClass`/`sh:singleLine`/`sh:someValue`/`sh:uniqueValuesFor` (#854), RDF 1.2 terms (#855), new targets and `sh:closed sh:ByTypes` (#856), severity and deactivation per constraint (#857), node expressions in Core (#858) and the proposed `sh:condition` (#859). The tests get IRIs `urn:x-shacl12-test:/…`, since the W3C names them like the SHACL 1.0 tests. CI reads w3c/data-shapes at `0d4b2d0bb12f`.
 - A newer TripleTrail upgrades a dataset of an older one as `serve` opens it, and `tripletrail store rollback` goes back (#517). When `store info` would list steps for a read-write dataset, the server keeps a restore point, runs the steps of `store upgrade`, then serves the dataset, with `upgrade:` lines on standard error; a crash or a kill meanwhile leaves a dataset that opens, and the next start finishes the upgrade. The restore point is the dataset's checkpoint and log of before the upgrade, hard-linked into `pre-upgrade-<version>/` in its directory, so it takes almost no disk until later checkpoints replace those files; `store upgrade` and the admin upgrade task keep one too, and `store info` shows it (`restorePoint` in JSON). `store rollback` makes it current again, so that the older release opens the dataset; it says how many logged transactions and checkpoints written since the upgrade that drops, and changes nothing without `--force` when that is any. `store upgrade --finish` removes the restore point; the next upgrade replaces it. `serve --upgrade refuse` (`TRIPLETRAIL_UPGRADE`) stops instead and changes nothing, and `--upgrade manual` serves such a dataset as it is, as before. Read-only datasets and the other commands open datasets as they are. The Upgrade forward workflow now also has the latest release open its own dataset after this build upgraded it and rolled it back. See [upgrading and rolling back](docs/guide/13-production.md#upgrading-and-rolling-back) and [upgrading TripleTrail](docs/server.md#upgrading-tripletrail).
-
 - The server compacts the dictionary of a read-write dataset on disk by itself (#760, part 2): at an idle moment it counts the terms no quad uses any more, and once a quarter of them are dead and they take 64 MB or more, it compacts the dataset online as `POST /$/compact/{ds}` does, one dataset at a time, and not when the disk lacks room. `--auto-compact false` turns it off; `--auto-compact-share`, `--auto-compact-bytes` and `--auto-compact-window` (for example `01:00-05:00`, in local time) change when it runs. `/$/stats/{name}` shows the last count (`deadTerms`) and the compactions, and `/$/metrics` has `tripletrail_compactions_total` and the rest. See [the server](docs/server.md#operations).
 
 ### Changed
@@ -304,12 +322,7 @@ versions may change the store format and the API; the release notes say how to u
 - Geometries in common national CRSs take 44 to 47 bytes less each, and their large ones get a saved bounding box as CRS84's do (#456, decision record 0007). A geometry record now names its CRS in one byte for a fixed table of 33 CRSs (Belgian Lambert 72 and 2008, the ETRS89 and WGS 84 UTM zones 28N to 38N, Web Mercator, ETRS89-LAEA, RD New, British National Grid, Lambert-93, LV95, Austria Lambert, Poland CS92 and SWEREF99 TM), in five bytes for any other EPSG CRS, and by its full IRI only otherwise. A Lambert 72 point takes 18 bytes instead of 65. Only the IRI spelled `http://www.opengis.net/def/crs/EPSG/0/<n>` is shortened, so every literal is still answered exactly as it was loaded. Measured on 1M Lambert 72 polygons and 1M points: the dataset takes 315.7 MB instead of 366.7 MB on disk (WKT keys 112.2 MB instead of 200.2 MB, plus 37.0 MB of boxes), and a join of the points with the polygons (`geof:sfIntersects`) gives the same 48,432 pairs in 2.4 to 2.6 s instead of 2.6 to 3.2 s. **Format:** a dataset that keeps WKT literals in binary form (the default for new datasets) is written with dictionary format 8 or 9 (`OXGSDIC8`, `OXGSDIC9`), which TripleTrail 0.3.1 and earlier refuse as written by a newer TripleTrail: 0.3.1 and earlier cannot open a store once this build has written a checkpoint with any new term into it (every new dictionary piece of a dataset that keeps WKT in binary form is format 8 or 9, whether or not it holds a geometry), so keep a backup from before the upgrade to go back. Geometry files are format 4 (`OXGSGEO4`), which older versions skip, parsing the geometries again. Both files record the highest CRS tag they use, so that a CRS added to the table later makes only the stores that use it unreadable to older versions. Stores written by 0.1.0 to 0.3.1 open as before, and are written in the new formats as their pieces are rewritten; their geometries get the short tags when their keys are written again. **After upgrading the binary:** `tripletrail store info` lists such a store's dictionary and geometry files as older, and `tripletrail store upgrade` (or `POST /$/datasets/{name}/upgrade`) rewrites them with the short tags. Nothing breaks if you do not run it. A file's version tag goes on past 9 with `A` to `Z`, so the dictionary's next version (`OXGSDICA`) is refused by this build as newer, not as damaged. See [docs/store-formats.md](docs/store-formats.md).
 - A write keeps the map tiles away from what it changed (#596): once the warm-up has brought a collection's facet index up to date from the write, its unfiltered tiles that meet none of the changed features' boxes (before and after the write) are kept for the new data, with the gzipped answer of that layer alone, and answer while the collections are made again. With 130,000 stations, the 64 z12 tiles over a dense area load in 0.15 s after a write elsewhere instead of 1.5 to 1.6 s (debug build). A write that makes the index whole, a change of the shapes, filtered tiles, a limited caller's tiles and the `all` answers still get new tiles. The log line after a change says how many tiles were kept. See [vector tiles](docs/server.md#vector-tiles).
 - Under a memory quota, the map's caches of a dataset go before the indexes its queries run on (#583): the kept tiles, facet counts and labels, the kept feature lists, the facet indexes of limited views, then the full view's, each made again on request, and only then the full-text, spatial, vector and range indexes. The log names what went, and `quotaEvictions` counts it. A dataset keeps the facet indexes of at most 8 limited views (callers under row policies or graph grants), the one used least recently going first. See [operations](docs/server.md#operations).
-
 - The OGC API's extents, the map's search results and `/tiles/features` read a projected geometry's box in longitude and latitude from the store (#670, decision record 0011): the box the checkpoint saved for it (#522), so the geometry is neither parsed nor transformed. That box follows the geometry's edges, which are arcs in longitude and latitude (a long straight Lambert 72 edge bulges north of its ends), and is a little wider, by about 10 cm: an extent or `bbox` can be a few centimetres wider than before, and now holds such an edge whole where the transformed corners left part of it out. Geometries in CRS84 and other longitude/latitude CRSs give the same boxes as before.
-
-### Performance
-
-- A transitive path whose two ends the rows bind, such as `VALUES (?s ?o) { (ex:a ex:b) } ?s ex:partOf+ ?o` or a hierarchy check after a join, stops at each row's end instead of walking the whole closure and joining on the end afterwards (#729). The pairs are searched level by level, on ids, from the side with fewer distinct values. A start is dropped once all its ends are reached. A pair the search cannot settle within its share of the lookups is searched again from its end, which settles an end that cannot be reached from the start, such as a chain's first node. Pairs too far apart both ways get the closure from their starts, read once, as before. `*` (equal ends), cycles and named graphs give the evaluator's rows. Measured on a 300,000-edge chain (release build, 4 cores, best of 5): `VALUES (?s ?o) {(ex:n0 ex:n5)} ?s ex:next+ ?o` takes 0.06 ms instead of 94 ms, two pairs take 0.10 ms instead of 104 ms, and the issue's join (`?s ex:side ?x . ?s ex:next/ex:next ?o . ?s ex:next+ ?o` from three starts) takes 0.09 ms instead of 140 ms. A pair the chain does not link, `(ex:n5 ex:n0)`, takes 8 ms instead of 66 ms. A pair 5,000 steps apart takes 66 ms, as before, and so does a join that binds both ends in many rows (15,000 starts: 583 ms against 571 ms), which keeps the closure from its starts. For `*`, a constant start matches itself even when it is no node of the graph, as in the evaluator.
 
 ### Fixed
 
@@ -334,22 +347,18 @@ versions may change the store format and the API; the release notes say how to u
   the errors last and goes on, and stderr reports the dropped connections at most once a
   minute. At start the server raises its soft open-file limit to the hard limit and logs it
   (`open file limit: N`); each connection takes three file descriptors.
-
 - Idle connections no longer hold their thread for good (#1037). A connection that sends
   nothing for `--keep-alive-timeout` seconds (60 by default, 0 for none) is closed and gives
   its thread back; an answer that takes longer is still sent whole first. A connection's
   thread has a 256 KiB stack.
-
 - The function matrix gives the measured time of `tt:hasPeriod` over many subjects (#1025):
   about 40 µs per entity (7.5 s for 200,000 generated intervals, 63 s for 1.5 million), where
   it said half a second for 1.5 million validity links. Speeding it up is #1029. See
   [function matrix](docs/function-matrix.md).
-
 - The Query page says "Update succeeded." in one line after a successful SPARQL update (#995),
   where it showed MatGUI's "Could not render results with the Table plugin" banner over the
   server's raw HTML answer. A failed update still shows its error; other clients still get the
   HTML answer.
-
 - The map's facets of several collections with a search no longer fail as a whole under a
   small query memory (#994). Each collection's share of the request's `--query-memory` could be
   too small for its search (with every layer of RINF's eight countries on, 26 MB of 1 GiB), so
@@ -363,7 +372,6 @@ versions may change the store format and the API; the release notes say how to u
   With `--union-default-graph`, `pgr:vehicle`, `pgr:shapes` and the compatibility tables were
   refused as if the caller could read only some graphs; they now validate over every graph.
   See [routing](docs/routing.md#compatibility-shacl).
-
 - A full-text search with a short or numeric last word, such as the map's `q=272000-1`, no
   longer takes memory past the query memory (#934, part of #932). A prefix of one or two
   characters held by more than 10,000 texts only ranks what the other words match, or alone
@@ -379,7 +387,6 @@ versions may change the store format and the API; the release notes say how to u
   values, and a shape with `sh:hasValue "25"` or `sh:in ( "25" "36" )` opens in it, so its
   **Edit** is offered and saving it unchanged gives the same graph. See [access
   control](docs/guide/12-access-control.md).
-
 - An idle server no longer runs out of memory while it warms up the map when many features share one large geometry, such as references located through the line they are on (#863). The facet index's build kept a copy of the geometry's WKT for each feature, and its size counted the geometry once per feature. It now keeps and counts each distinct geometry once. On the bench `large` dataset (10.5M triples, 368k line references on 176 lines) with default settings, the warm-up builds all 9 collections in 90 s and peaks at 1.8 GB, where it was killed past 13 GB. Without a dataset `maxMemory` or `--memory-limit`, the facet indexes now hold at most a quarter of the machine's memory or of the process's cgroup limit, the lower, so one collection can no longer take the server down: a larger one is read with queries, with the usual `needs more than` log line. See [vector tiles](docs/server.md#vector-tiles).
 - A follower that cannot read from its leader no longer logs the same error every second (#842). In a failover cluster it retries every second, so an outage of the leader flooded the log. Now a failure is logged when its error differs from the last one logged, or 30 s after that one, with the number of failures left out in between (`(29 more failures since the last one logged)`), and `reading again after N failures` is logged once when the follower reads again. The status (`/$/replication/{name}`) still shows every failure's error.
 - A replica of a `--failover` cluster (or any replica given several URLs in `--follow`) waits at most 1 s between tries to reach a leader, rather than up to 30 s (#782). After a kill -9 of the leader, a replica that had backed off to 8 s held the new leader's first writes up for as long, since a write waits for a replica to hold it.
