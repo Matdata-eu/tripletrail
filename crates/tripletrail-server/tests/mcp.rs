@@ -1,6 +1,9 @@
 //! The Model Context Protocol endpoint (#153): JSON-RPC over HTTP, read-only tools, under
 //! the same access rules and limits as queries.
 
+#[path = "support/listening.rs"]
+mod listening;
+
 use serde_json::{Value, json};
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
@@ -440,28 +443,23 @@ fn tool_queries_land_in_the_slow_query_log() {
     use std::io::Read;
     let dir = tripletrail_testdir::tempdir("mcp-slow-query");
     std::fs::write(dir.join("kg.ttl"), DATA).unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_tripletrail"))
-        .args(["serve", "--bind", &format!("127.0.0.1:{port}")])
-        .args([
-            "--dataset",
-            "kg",
-            "--mcp",
-            "--slow-query-ms",
-            "0",
-            "--log-requests",
-        ])
-        .arg("--load")
-        .arg(dir.join("kg.ttl"))
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let base = format!("http://127.0.0.1:{port}");
+    let started = listening::spawn(
+        std::process::Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+            .args(["serve", "--bind", "127.0.0.1:0"])
+            .args([
+                "--dataset",
+                "kg",
+                "--mcp",
+                "--slow-query-ms",
+                "0",
+                "--log-requests",
+            ])
+            .arg("--load")
+            .arg(dir.join("kg.ttl"))
+            .stdout(std::process::Stdio::piped()),
+    );
+    let base = started.base();
+    let mut child = started.child;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while ureq::get(&format!("{base}/$/ready")).call().is_err() {
         assert!(std::time::Instant::now() < deadline, "not ready");
@@ -482,7 +480,20 @@ fn tool_queries_land_in_the_slow_query_log() {
         });
         receive
     };
-    let errors = lines(Box::new(child.stderr.take().unwrap()));
+    let errors = {
+        let (send, receive) = std::sync::mpsc::channel::<Value>();
+        let from = started.lines;
+        std::thread::spawn(move || {
+            for line in from {
+                if let Ok(v) = serde_json::from_str::<Value>(&line)
+                    && send.send(v).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        receive
+    };
     let requests = lines(Box::new(child.stdout.take().unwrap()));
     let find = |from: &std::sync::mpsc::Receiver<Value>, what: &dyn Fn(&Value) -> bool| {
         loop {

@@ -1,7 +1,9 @@
 //! Where a load's time went (#730) is written for `tripletrail load`, whose job the load is,
 //! and not for the small file `serve --load` loads on the way to serving it (#898).
 
-use std::io::{BufRead, BufReader};
+#[path = "support/listening.rs"]
+mod listening;
+
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -32,28 +34,13 @@ fn tripletrail() -> Command {
 fn serve_load_of_a_small_file_writes_no_load_steps() {
     let dir = tripletrail_testdir::tempdir("load-steps-serve");
     std::fs::write(dir.join("stations.ttl"), STATIONS).unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let mut child = tripletrail()
-        .current_dir(&dir)
-        .args(["serve", "--load", "stations.ttl", "--bind"])
-        .arg(format!("127.0.0.1:{port}"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let (send, lines) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if send.send(line).is_err() {
-                break;
-            }
-        }
-    });
+    let started = listening::spawn(
+        tripletrail()
+            .current_dir(&dir)
+            .args(["serve", "--load", "stations.ttl", "--bind", "127.0.0.1:0"])
+            .stdout(Stdio::null()),
+    );
+    let (mut child, lines) = (started.child, started.lines);
     let mut seen = String::new();
     let deadline = Instant::now() + Duration::from_secs(120);
     while !seen.contains("map ready") {

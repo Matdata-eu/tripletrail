@@ -1,8 +1,10 @@
 //! `--slow-query-ms` logs the slow requests of the map, the OGC API, REST and GraphQL too,
 //! with where their time went (#885), as it logs slow SPARQL queries.
 
+#[path = "support/listening.rs"]
+mod listening;
+
 use serde_json::Value;
-use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -25,31 +27,26 @@ ex:antwerp a ex:Station ; rdfs:label "Antwerp Central" ;
 fn serve(name: &str, extra: &[&str]) -> (Child, String, Receiver<Value>) {
     let dir = tripletrail_testdir::tempdir(name);
     std::fs::write(dir.join("stations.ttl"), STATIONS).unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let mut command = Command::new(env!("CARGO_BIN_EXE_tripletrail"));
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("TRIPLETRAIL_") {
             command.env_remove(name);
         }
     }
-    let mut child = command
-        .current_dir(&dir)
-        .args(["serve", "--load", "stations.ttl", "--slow-query-ms", "0"])
-        .args(extra)
-        .arg("--bind")
-        .arg(format!("127.0.0.1:{port}"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stderr = child.stderr.take().unwrap();
+    let started = listening::spawn(
+        command
+            .current_dir(&dir)
+            .args(["serve", "--load", "stations.ttl", "--slow-query-ms", "0"])
+            .args(extra)
+            .args(["--bind", "127.0.0.1:0"])
+            .stdout(Stdio::null()),
+    );
+    let base = started.base();
+    let child = started.child;
+    let text = started.lines;
     let (send, lines) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+        for line in text {
             if let Ok(v) = serde_json::from_str::<Value>(&line)
                 && send.send(v).is_err()
             {
@@ -57,7 +54,6 @@ fn serve(name: &str, extra: &[&str]) -> (Child, String, Receiver<Value>) {
             }
         }
     });
-    let base = format!("http://127.0.0.1:{port}");
     let deadline = Instant::now() + Duration::from_secs(60);
     while ureq::get(&format!("{base}/$/ready")).call().is_err() {
         assert!(Instant::now() < deadline, "not ready");
