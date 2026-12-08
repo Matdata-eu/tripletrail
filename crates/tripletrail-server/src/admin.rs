@@ -476,6 +476,54 @@ fn describe(registry: &Registry, name: &str, detail: bool) -> Option<Value> {
     Some(v)
 }
 
+/// The `--catalog` file, parsed for one request, to give `/$/datasets` each dataset's title
+/// and description (#1083). A file the request's origin cannot parse gives none.
+struct Catalog {
+    origin: String,
+    triples: Vec<tripletrail::oxigraph::model::Triple>,
+}
+
+impl Catalog {
+    fn new(state: &State, request: &Request) -> Self {
+        let origin = crate::public_origin(state, request);
+        let triples = state
+            .options
+            .catalog
+            .as_deref()
+            .and_then(|text| crate::dcat::parse(text, &format!("{origin}/")).ok())
+            .unwrap_or_default();
+        Self { origin, triples }
+    }
+
+    /// `v` (the entry of `name`, a dataset or alias) with the `title` and `description` the
+    /// file gives it: on the name itself, else on the dataset an alias names, else (for a
+    /// dataset) on an alias that names it.
+    fn add(&self, registry: &Registry, name: &str, mut v: Value) -> Value {
+        if self.triples.is_empty() {
+            return v;
+        }
+        let mut names = vec![name];
+        match registry.aliases.get(name) {
+            Some(alias) => names.push(&alias.target),
+            None => names.extend(
+                registry
+                    .aliases
+                    .iter()
+                    .filter(|(_, a)| a.target == name)
+                    .map(|(alias, _)| alias.as_str()),
+            ),
+        }
+        let [title, description] = crate::dcat::about(&self.triples, &self.origin, &names);
+        if let Some(t) = title {
+            v["title"] = json!(t);
+        }
+        if let Some(d) = description {
+            v["description"] = json!(d);
+        }
+        v
+    }
+}
+
 /// A dataset's description for a caller who reads only some of its graphs (#203): without
 /// where it is kept on disk.
 fn limited(mut v: Value) -> Value {
@@ -845,11 +893,14 @@ pub(crate) fn route(
                 .keys()
                 .chain(registry.aliases.keys())
                 .collect();
+            let catalog = Catalog::new(state, request);
             let list: Vec<Value> = names
                 .iter()
                 .filter_map(|n| {
                     let all = listed(state, caller, &registry, n)?;
-                    describe(&registry, n, false).map(|v| if all { v } else { limited(v) })
+                    describe(&registry, n, false)
+                        .map(|v| if all { v } else { limited(v) })
+                        .map(|v| catalog.add(&registry, n, v))
                 })
                 .collect();
             Ok(json_reply(200, &json!({ "datasets": list })))
@@ -864,6 +915,7 @@ pub(crate) fn route(
             #[cfg_attr(not(feature = "replication"), allow(unused_mut))]
             let mut v = describe(&registry, name, all)
                 .map(|v| if all { v } else { limited(v) })
+                .map(|v| Catalog::new(state, request).add(&registry, name, v))
                 .ok_or_else(|| HttpError(404, format!("No dataset {name}")))?;
             #[cfg(feature = "replication")]
             if all

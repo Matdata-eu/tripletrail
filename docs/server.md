@@ -121,6 +121,7 @@ for Fuseki or oxigraph-server work unchanged:
   with its dataset. Only what the catalog and the datasets the caller may list lead to is
   served, and no IRI under a dataset it may not list (`/{ds}/…`), so a hidden dataset's
   record never shows. A `Host` that gives no IRI is `400`. The file is checked when the server starts.
+  Its titles and descriptions also show on the web UI's Datasets page and in `/$/datasets`.
 - `/{ds}/explain`: evaluates a query and returns its plan with row counts and timings per
   operator, and what the spatial rewrite did, as JSON.
 - `/{ds}/why-empty`: says why a query (`query`, as `/{ds}/query` takes it) has no results
@@ -688,7 +689,7 @@ admin token is accepted there too. Queries need no token.
 | `GET /$/ready` | 200 when every dataset is open and its spatial index built; 503 while starting, building or stopping. Per dataset: `spatial_index`, and for the TripleTrail store `files` (the check of its files: `checking`, `verified`, `damaged` or `stopped`) with `damaged_file`. A damaged dataset does not hold readiness back; it is listed under `damaged`. `?report` answers 200 either way with the same body, for pages that show the state (the web UI's status dot) |
 | `GET /$/status` | readiness per dataset |
 | `GET /$/server` | version, uptime, settings, datasets |
-| `GET /$/datasets` | datasets and aliases, with Fuseki's `ds.name`, `ds.state`, `ds.services` and ours (mode, location, aliases...) |
+| `GET /$/datasets` | datasets and aliases, with Fuseki's `ds.name`, `ds.state`, `ds.services` and ours (mode, location, aliases...), and the `title` and `description` the `--catalog` file gives them (on the name, or the alias that names it), which the Datasets page shows |
 | `GET /$/datasets/{name}` | one of them, with triple and graph counts |
 | `GET /$/datasets/{name}/profile` | what the dataset contains, for generated shapes and the map: see [Dataset profile](#dataset-profile) |
 | `GET /$/datasets/{name}/shapes` | the SHACL shapes a reader reads (`reader=`, `profile=`): see [Shapes](#shapes) |

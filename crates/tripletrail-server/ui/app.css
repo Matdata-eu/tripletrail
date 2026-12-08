@@ -158,6 +158,8 @@ table.grid { width: 100%; border-collapse: collapse; }
 .grid tbody tr.clickable:hover { background: var(--surface-2); }
 .grid .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .grid .name { font-weight: 500; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.grid .ds-about { font-size: 12px; margin-top: 2px; max-width: 48ch; white-space: normal; }
+.dlg-body .ds-about { margin: 0 0 12px; }
 .grid .path { font-family: var(--mono); font-size: 12px; color: var(--text-2); max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .grid .row-actions { text-align: right; white-space: nowrap; }
 

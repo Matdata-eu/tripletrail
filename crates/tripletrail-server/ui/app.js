@@ -316,7 +316,8 @@
     tbody.replaceChildren(...datasets.map((d) => {
       const s = allStats["/" + (d.alias ? d.target : d.name)] || {};
       return el("tr", { class: "clickable", onclick: (e) => { if (!e.target.closest("button")) go("datasets/" + encodeURIComponent(d.name)); } },
-        el("td", {}, el("span", { class: "name" }, readyDot(d), d.name, ...(d.aliases || []).map((a) => el("span", { class: "chip alias", title: "alias" }, a)))),
+        el("td", {}, el("span", { class: "name" }, readyDot(d), d.name, ...(d.aliases || []).map((a) => el("span", { class: "chip alias", title: "alias" }, a))),
+          d.title || d.description ? el("div", { class: "ds-about muted" }, ...(d.title ? [el("strong", {}, d.title), d.description ? " · " : ""] : []), d.description || "") : ""),
         el("td", {}, modeChip(d)),
         el("td", { class: "num" }, d.alias ? "" : fmtNum(s.triples)),
         el("td", { class: "num" }, d.alias ? "" : fmtBytes(s.sizeOnDisk)),
@@ -339,6 +340,8 @@
     if (!ds) { toast("No dataset " + name, "bad"); go("datasets", true); return; }
     current = ds;
     $("#ds-title").replaceChildren(readyDot(ds), ds.name, modeChip(ds));
+    $("#ds-about").replaceChildren(...(ds.title ? [el("strong", {}, ds.title), " "] : []), ds.description || "");
+    $("#ds-about").hidden = !ds.title && !ds.description;
     const actions = [];
     const btn = (label, fn, cls = "") => el("button", { class: "btn " + cls, type: "button", onclick: fn }, label);
     actions.push(btn("Query", () => go("query/" + encodeURIComponent(ds.name)), "primary"));

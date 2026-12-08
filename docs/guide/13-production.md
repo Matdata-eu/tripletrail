@@ -1154,6 +1154,21 @@ description in the file gets its name and a short sentence, since DCAT-AP requir
 two `X-Forwarded-` headers are what a reverse proxy sends: the IRIs are then the public
 ones, here `https://data.example.org/`. Each caller sees only the datasets it may list.
 
+The same titles and descriptions tell visitors what each dataset holds on the web UI's
+Datasets page: the description shows under the dataset's name, and in its dialog. The admin
+API's `/$/datasets` gives them as `title` and `description`, for the alias `rail` too:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/$/datasets/rail' | jq -r '.title, .description'
+```
+
+<!-- test: output -->
+```text
+Rail network
+Stations and sections of the network, with their geometry.
+```
+
 ## Branding your server
 
 A server you run for a team, a customer or the public can carry that service's name and look
