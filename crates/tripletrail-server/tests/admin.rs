@@ -3867,3 +3867,77 @@ fn a_dataset_is_compacted_by_itself_only_inside_the_window_and_past_the_threshol
         assert_eq!(stats["compactions"]["runs"], 0, "{stats}");
     }
 }
+
+/// The `--catalog` file's titles and descriptions reach `/$/datasets` (#1083), for the
+/// Datasets page: on the dataset, or through an alias that names it; a title that only repeats
+/// the name is left out, and a dataset the file says nothing about gets neither.
+#[test]
+fn the_catalog_describes_datasets_on_the_datasets_page() {
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![
+            ("rail".to_owned(), Engine::new().unwrap()),
+            ("roads".to_owned(), Engine::new().unwrap()),
+            ("plain".to_owned(), Engine::new().unwrap()),
+        ],
+        Options {
+            threads: 2,
+            admin_token: Some(TOKEN.to_owned()),
+            catalog: Some(
+                r#"@prefix dct: <http://purl.org/dc/terms/> .
+<rail/void#dataset> dct:title "Rail network" ; dct:description "Tracks and stations." .
+<live/void#dataset> dct:title "live" ; dct:description "The road network in use." .
+"#
+                .to_owned(),
+            ),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let r = ureq::post(&format!("{base}/$/datasets"))
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .query("name", "live")
+        .query("alias-of", "roads")
+        .call()
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let list: Value = serde_json::from_str(
+        &ureq::get(&format!("{base}/$/datasets"))
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    )
+    .unwrap();
+    let entry = |name: &str| {
+        list["datasets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(entry("rail")["title"], "Rail network");
+    assert_eq!(entry("rail")["description"], "Tracks and stations.");
+    for name in ["roads", "live"] {
+        assert_eq!(
+            entry(name)["description"],
+            "The road network in use.",
+            "{name}"
+        );
+        assert!(entry(name).get("title").is_none(), "{name}");
+    }
+    assert!(entry("plain").get("description").is_none());
+    let one: Value = serde_json::from_str(
+        &ureq::get(&format!("{base}/$/datasets/rail"))
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(one["description"], "Tracks and stations.");
+}

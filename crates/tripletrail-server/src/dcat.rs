@@ -262,6 +262,29 @@ pub(crate) fn describe(
     Ok(out)
 }
 
+/// The title and description that the `--catalog` triples `given` (parsed against
+/// `{origin}/`) give a dataset, for `/$/datasets` and the Datasets page (#1083): those of the
+/// first of `names` whose `<{name}/void#dataset>` has one. A title that only repeats the
+/// dataset's name says nothing, so it is left out.
+pub(crate) fn about(given: &[Triple], origin: &str, names: &[&str]) -> [Option<String>; 2] {
+    let find = |predicate: &str| {
+        let predicate = format!("{DCTERMS}{predicate}");
+        names.iter().find_map(|name| {
+            let subject = crate::void::dataset_iri(origin, name);
+            given.iter().find_map(|t| match (&t.subject, &t.object) {
+                (NamedOrBlankNode::NamedNode(s), Term::Literal(l))
+                    if s.as_str() == subject && t.predicate.as_str() == predicate =>
+                {
+                    Some(l.value().to_owned())
+                }
+                _ => None,
+            })
+        })
+    };
+    let title = find("title").filter(|t| !names.iter().any(|n| n == t));
+    [title, find("description")]
+}
+
 /// The triples of `given` whose subject `roots` reach through the objects of other such
 /// triples, leaving out the nodes `hidden` and what only they lead to.
 fn reachable(given: &[Triple], roots: &[NamedOrBlankNode], hidden: &[String]) -> Vec<Triple> {
