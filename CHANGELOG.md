@@ -7,6 +7,14 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Fixed
+
+- The Map page's OpenStreetMap base map loads again on a public server instead of "Access
+  blocked" (#1091). HTML pages now carry `Referrer-Policy: strict-origin-when-cross-origin`
+  instead of `same-origin`, so the tile requests send the server's origin as `Referer`, as
+  OpenStreetMap's tile usage policy requires; other sites still never see a page's path or
+  query. See [server](docs/server.md#running-it-in-production).
+
 ## 0.4.0 - 2026-12-06
 
 Hardening for 1.0. A newer TripleTrail now upgrades a dataset as the server opens it and keeps a restore point to roll back to; a cluster of servers fails over by itself; the dictionary is compacted offline, online and at idle moments; and map tiles name the data they show, so browsers and CDNs keep them. Spatial data in several coordinate systems is tested and measured across them. Map facets, filtered tiles, OGC API and REST API pages, row rules and reads beside kept entailment are much faster on large datasets, and memory stays within its limits in map warm-ups, text searches and spatial joins. Errors say what is wrong. Some answers change to match Jena and GeoSPARQL 1.1: read the upgrade notes first.
