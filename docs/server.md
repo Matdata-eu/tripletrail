@@ -35,7 +35,8 @@ The Helm chart, `oci://ghcr.io/matdata-eu/charts/tripletrail`, is signed the sam
 '^https://github.com/Matdata-eu/tripletrail/.github/workflows/helm.yml@'`), and the release
 binaries by `release.yml` (see [Check a download](guide/01-install.md#check-a-download)).
 
-A version tag (`v1.2.3`) publishes `1.2.3`, `1.2` and `latest`. Another image can copy the
+A version tag (`v1.2.3`) publishes `1.2.3`, `1.2` and `latest`. Every merge to `main` publishes `main` and
+`sha-<commit>`: the next release as it stands, for trying new features, not for production. Another image can copy the
 command out of it: the binary is `/usr/local/bin/tripletrail` (glibc 2.36 or newer), and
 `/usr/share/doc/tripletrail` holds `LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES.md` to copy
 with it (see [Ship the command in another image](guide/13-production.md#ship-the-command-in-another-image)).
