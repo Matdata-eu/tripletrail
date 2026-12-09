@@ -1107,13 +1107,19 @@ pub(crate) fn lock(dir: &Path, exclusive: bool) -> Result<Option<File>, StoreErr
 }
 
 /// Syncs every file under `dir`, and the directories that hold them.
+/// Flushes a written file to disk. Opened for writing: on Windows, flushing a file needs a
+/// handle with write access (#1100).
+pub(crate) fn sync_file(path: &Path) -> io::Result<()> {
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()
+}
+
 pub(crate) fn sync_tree(dir: &Path) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
             sync_tree(&entry.path())?;
         } else {
-            File::open(entry.path())?.sync_all()?;
+            sync_file(&entry.path())?;
         }
     }
     sync_dir(dir)
@@ -1479,7 +1485,7 @@ fn archive_log(from: &Path, to: &Path) -> io::Result<()> {
     if fs::hard_link(from, to).is_err() {
         let tmp = to.with_extension("log.part");
         fs::copy(from, &tmp)?;
-        File::open(&tmp)?.sync_all()?;
+        sync_file(&tmp)?;
         fs::rename(&tmp, to)?;
     }
     if let Some(dir) = to.parent() {
@@ -1731,7 +1737,7 @@ pub(crate) fn copy_store_dir(from: &Path, to: &Path) -> Result<(), StoreError> {
                 copy(&entry.path(), &target)?;
             } else {
                 fs::copy(entry.path(), &target)?;
-                File::open(&target)?.sync_all()?;
+                sync_file(&target)?;
             }
         }
         sync_dir(to)

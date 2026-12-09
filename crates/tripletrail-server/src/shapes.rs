@@ -368,6 +368,12 @@ fn own_files(folder: &Path) -> Result<Option<(u64, Vec<SetFile>)>, HttpError> {
     }
 }
 
+/// Flushes a written file to disk. Opened for writing: on Windows, flushing a file needs a
+/// handle with write access (#1100).
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    fs::OpenOptions::new().write(true).open(path)?.sync_all()
+}
+
 fn sync_dir(dir: &Path) {
     if let Ok(d) = fs::File::open(dir) {
         let _ = d.sync_all();
@@ -388,7 +394,7 @@ pub(crate) fn write_version(
     for file in files {
         let path = tmp.join(&file.name);
         fs::write(&path, &file.text)?;
-        fs::File::open(&path)?.sync_all()?;
+        sync_file(&path)?;
     }
     if let Some(source) = source {
         fs::write(tmp.join(SOURCE), source.to_string())?;
@@ -397,7 +403,7 @@ pub(crate) fn write_version(
     fs::rename(&tmp, folder.join(format!("v{version}")))?;
     let pointer = folder.join(".CURRENT.writing");
     fs::write(&pointer, format!("{version}\n"))?;
-    fs::File::open(&pointer)?.sync_all()?;
+    sync_file(&pointer)?;
     fs::rename(&pointer, folder.join(CURRENT))?;
     sync_dir(folder);
     WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -778,7 +784,7 @@ fn write_pack(folder: &Path, info: &Value, files: &[SetFile]) -> Result<(), Http
     for file in files {
         let path = tmp.join(&file.name);
         fs::write(&path, &file.text)?;
-        fs::File::open(&path)?.sync_all()?;
+        sync_file(&path)?;
     }
     fs::write(
         tmp.join(PACK_INFO),

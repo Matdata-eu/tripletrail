@@ -390,7 +390,7 @@ pub(crate) fn rollback(dir: &Path, force: bool) -> Result<Rollback, StoreError> 
     } else {
         File::create(&log)?;
     }
-    File::open(&log)?.sync_all()?;
+    crate::persist::sync_file(&log)?;
     let saved_format = point.path.join("FORMAT");
     if saved_format.exists() {
         write_synced(&dir.join("FORMAT"), &fs::read_to_string(&saved_format)?)?;
