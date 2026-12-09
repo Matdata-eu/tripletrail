@@ -4096,7 +4096,10 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   **Properties** below). The feature id is its IRI; `…/items/{id}` takes it percent-encoded. A dataset with
   one base IRI (`--base-iri`) gives the features under it their IRI's local part as id
   (`https://data.example.org/s1` is `s1`, at `…/items/s1`); the whole IRI still finds them, and
-  a feature outside the base, or whose local part is an IRI itself, keeps its IRI.
+  a feature outside the base, or whose local part is an IRI itself, keeps its IRI. In an id, `%`,
+  `#` and `?` are percent-encoded (`https://example.org/rail%23LV`, #1087), so a client that
+  appends the id to the items' URL as it is (QGIS) keeps the fragment; such a URL, whose `//`
+  the path reads as one `/`, finds the feature too.
 - **Items** take `limit` (10 by default, at most 10,000), `offset` and `bbox` (four numbers,
   or six with heights, in CRS84; `minx > maxx` crosses the antimeridian), and give a `next`
   link while there are more. The box is tested beside each way to the geometry (each

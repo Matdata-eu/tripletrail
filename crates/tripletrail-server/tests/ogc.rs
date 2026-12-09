@@ -5803,3 +5803,56 @@ fn part_4_keeps_the_languages_of_texts() {
     assert_eq!(send("PATCH", &p1, &[], Some(&patch), &[]).0, 200);
     assert!(ask("ASK { ex:p1 ex:note \"Gare du Midi\"@fr }"));
 }
+
+#[test]
+fn part_4_takes_the_ids_as_qgis_puts_them_in_the_url() {
+    // QGIS appends a feature's id to the items' URL as it is: an IRI with a fragment must not
+    // lose it there, nor an `http://` IRI its `//`.
+    let ttl = "@prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         <http://example.com/rail#p1> a <http://example.com/rail#Platform> ;\n\
+           <http://example.com/rail#name> \"P1\" ;\n\
+           geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine.clone());
+    let items = format!("{base}/kg/ogc/collections/Platform/items");
+    let (_, _, page) = get(&format!("{items}?f=json"));
+    let id = page["features"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(id, "http://example.com/rail%23p1");
+    let url = format!("{items}/{id}");
+    let (_, allow, _) = send("OPTIONS", &url, &[], None, &["Allow"]);
+    assert_eq!(
+        allow[0].as_deref(),
+        Some("GET, HEAD, OPTIONS, PUT, PATCH, DELETE")
+    );
+    assert_eq!(send("GET", &url, &[], None, &[]).0, 200);
+    let patch = json!({ "geometry": { "type": "Point", "coordinates": [4.6, 50.6] } });
+    let (status, _, body) = send("PATCH", &url, &[], Some(&patch), &[]);
+    assert_eq!(status, 200, "{body}");
+    assert!(matches!(
+        engine
+            .query(
+                "ASK { <http://example.com/rail#p1> <http://www.opengis.net/ont/geosparql#hasGeometry>/<http://www.opengis.net/ont/geosparql#asWKT> ?w FILTER(STR(?w) = \"POINT(4.6 50.6)\") }"
+            )
+            .unwrap(),
+        tripletrail::oxigraph::sparql::QueryResults::Boolean(true)
+    ));
+    // The percent-encoded id, as the features' own links give it, names the same feature.
+    let (_, _, feature) = get(&format!("{url}?f=json"));
+    let own = href(&feature["links"], "self").unwrap();
+    assert!(
+        own.contains("http%3A%2F%2Fexample.com%2Frail%2523p1"),
+        "{own}"
+    );
+    assert_eq!(get(&own).0, 200);
+    // A new feature's Location ends in its id, which QGIS reads back.
+    let new = json!({ "type": "Feature", "id": "http://example.com/rail#p2", "geometry": null, "properties": { "name": "P2" } });
+    let (status, place, body) = send("POST", &items, &[], Some(&new), &["Location"]);
+    assert_eq!(status, 201, "{body}");
+    let location = place[0].clone().unwrap();
+    let created = &location[location.rfind("/items/").unwrap() + 7..];
+    assert_eq!(
+        send("GET", &format!("{items}/{created}"), &[], None, &[]).0,
+        200
+    );
+}

@@ -2087,21 +2087,63 @@ impl Collection {
 
     /// A feature's id: its IRI's local part under the dataset's base IRI, or else the IRI.
     /// A local part that is an IRI itself stays the whole IRI, so an id reads back one way.
-    fn feature_id<'a>(&self, iri: &'a NamedNode) -> &'a str {
-        self.id_base
+    /// `%`, `#` and `?` are percent-encoded in it (#1087): a client that puts the id in a URL
+    /// as it is (QGIS appends it to the items' URL) would otherwise cut the IRI at its fragment
+    /// or query.
+    fn feature_id<'a>(&self, iri: &'a NamedNode) -> std::borrow::Cow<'a, str> {
+        let id = self
+            .id_base
             .as_deref()
             .and_then(|base| iri.as_str().strip_prefix(base))
             .filter(|local| !local.is_empty() && NamedNode::new(*local).is_err())
-            .unwrap_or(iri.as_str())
+            .unwrap_or(iri.as_str());
+        if id.contains(['%', '#', '?']) {
+            id.replace('%', "%25")
+                .replace('#', "%23")
+                .replace('?', "%3F")
+                .into()
+        } else {
+            id.into()
+        }
     }
 
-    /// The feature an id names (see [`Collection::feature_id`]).
+    /// The feature an id names (see [`Collection::feature_id`]). An `http:` or `https:` IRI
+    /// that came in path segments unencoded, whose `//` the router read as one `/`, gets it
+    /// back.
     fn feature_iri(&self, id: &str) -> Option<NamedNode> {
-        NamedNode::new(id).ok().or_else(|| {
+        let id = unescape_id(id);
+        let id = ["http:/", "https:/"]
+            .iter()
+            .find(|p| id.starts_with(**p) && !id[p.len()..].starts_with('/'))
+            .map_or_else(|| id.clone(), |p| format!("{p}/{}", &id[p.len()..]));
+        NamedNode::new(&id).ok().or_else(|| {
             let base = self.id_base.as_deref()?;
             NamedNode::new(format!("{base}{id}")).ok()
         })
     }
+}
+
+/// A feature id with the `%25`, `%23` and `%3F` that [`Collection::feature_id`] writes decoded.
+fn unescape_id(id: &str) -> String {
+    let mut out = String::with_capacity(id.len());
+    let mut rest = id;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        let code = rest.get(at + 1..at + 3).map(str::to_ascii_uppercase);
+        match code.as_deref() {
+            Some("25") => out.push('%'),
+            Some("23") => out.push('#'),
+            Some("3F") => out.push('?'),
+            _ => {
+                out.push('%');
+                rest = &rest[at + 1..];
+                continue;
+            }
+        }
+        rest = &rest[at + 3..];
+    }
+    out.push_str(rest);
+    out
 }
 
 pub(crate) fn subject(term: TermRef<'_>) -> Option<NamedOrBlankNodeRef<'_>> {
@@ -3213,7 +3255,7 @@ fn feature_url(base: &str, collection: &Collection, iri: &NamedNode) -> String {
     format!(
         "{base}/collections/{}/items/{}",
         collection.id,
-        percent_encode(collection.feature_id(iri))
+        percent_encode(&collection.feature_id(iri))
     )
 }
 
