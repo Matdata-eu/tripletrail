@@ -6,8 +6,9 @@ name: Docker image
 # unless the repository variable COSIGN_SIGN is `false`. The Dockerfile
 # cross-compiles, so the arm64 image takes no emulation.
 # A version tag (`v*`) publishes `1.2.3`, `1.2` and `latest` by itself, so each release has an
-# image other images can copy the command from (#93). Otherwise manual, to save runner time:
-# start it from the Actions tab; run on main it publishes tag `main`. A short-sha tag either way.
+# image other images can copy the command from (#93). Every push to main publishes `main`, which
+# dev.tripletrail.eu follows (#1089). Otherwise manual: start it from the Actions tab (run on a
+# branch it publishes a tag named after the branch). A short-sha tag either way.
 # A pre-release tag (`v0.1.0-rc.3`) publishes only `0.1.0-rc.3`: `1.2` and `latest` move on releases.
 # Untick "publish" to only build and smoke-test (e.g. to try an image change on a branch).
 #
@@ -19,6 +20,7 @@ name: Docker image
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
