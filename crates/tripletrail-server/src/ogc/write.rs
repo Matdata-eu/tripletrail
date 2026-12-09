@@ -1,0 +1,530 @@
+//! OGC API – Features Part 4 (#1087): features created, replaced, changed and deleted, so a
+//! GIS such as QGIS can edit a collection.
+//!
+//! - `POST …/collections/{c}/items`: a new feature (201, `Location`).
+//! - `PUT …/items/{id}`: the feature replaced: a property the body leaves out loses its values.
+//! - `PATCH …/items/{id}`: JSON Merge Patch of the feature: only the properties it names, `null`
+//!   removing one; a `geometry` replaces the feature's.
+//! - `DELETE …/items/{id}` (204).
+//! - `OPTIONS` on the items and on a feature: `Allow` lists the methods this caller may use.
+//!
+//! A write is a write of the REST API ([`crate::rest`]) on the record of the same class: the
+//! same keys, access checks, shape checks (`TripleTrail-Violations`), audit log and `dry=true`.
+//! A property is the REST key of the same path; one whose value is what the feature already
+//! has is left alone, so a client that sends every property back (QGIS does) changes only what
+//! the user changed, and the values a feature shows in another form (a language-tagged text as
+//! its text) are kept. The geometry is written through the collection's first geometry way
+//! when it is one predicate or two (`geo:hasGeometry/geo:asWKT`), in the CRS of the literal it
+//! replaces. A geometry the same as the feature's, to the centimetre, is not written again.
+//!
+//! A feature's `ETag` is made from its properties and geometry; `If-Match` with an older one
+//! is refused (412).
+
+use super::{Chosen, Collection, OutCrs, feature_url, features, find, geometries, map_coordinates};
+use crate::View;
+use crate::admin::Entry;
+use crate::rest::{GeometryEdit, WriteMethod, WriteRequest};
+use crate::{HttpError, Params, Reply, State};
+use serde_json::{Map, Value, json};
+use std::time::Duration;
+use tripletrail::oxigraph::model::{NamedNode, Term};
+
+/// A Part 4 request.
+pub(crate) struct Edit<'a> {
+    /// `Create` (POST), `Replace` (PUT), `Change` (PATCH) or `Delete`.
+    pub(crate) method: WriteMethod,
+    pub(crate) body: &'a [u8],
+    pub(crate) options: &'a tripletrail::UpdateOptions,
+    pub(crate) if_match: Option<&'a str>,
+    /// `Content-Crs`: the CRS of the body's coordinates (CRS84 when absent).
+    pub(crate) content_crs: Option<&'a str>,
+}
+
+/// The `Allow` of `OPTIONS` on `…/ogc/{rest}`: reads, and the writes when `may_write`.
+pub(crate) fn allow(
+    state: &State,
+    entry: &Entry,
+    rest: &[&str],
+    view: &View,
+    may_write: bool,
+) -> Result<String, HttpError> {
+    let (id, item) = match rest {
+        ["collections", id, "items"] => (*id, false),
+        ["collections", id, "items", _, ..] => (*id, true),
+        _ => return Ok("GET, HEAD, OPTIONS".to_owned()),
+    };
+    let collection = find(state, entry, id, view)?;
+    let writable = may_write
+        && crate::rest::write_keys(state, entry, view, &collection.class)?.is_some()
+        && writable_way(&collection).is_some();
+    Ok(match (writable, item) {
+        (false, _) => "GET, HEAD, OPTIONS",
+        (true, false) => "GET, HEAD, OPTIONS, POST",
+        (true, true) => "GET, HEAD, OPTIONS, PUT, PATCH, DELETE",
+    }
+    .to_owned())
+}
+
+/// The predicates of the collection's first geometry way, when it is one or two.
+fn writable_way(collection: &Collection) -> Option<Vec<NamedNode>> {
+    let path = collection.geometry.path()?;
+    let mut steps = Vec::new();
+    let mut rest = path;
+    loop {
+        let inner = rest.strip_prefix('<')?;
+        let end = inner.find('>')?;
+        steps.push(NamedNode::new(&inner[..end]).ok()?);
+        rest = &inner[end + 1..];
+        if rest.is_empty() {
+            break;
+        }
+        rest = rest.strip_prefix('/')?;
+    }
+    (steps.len() <= 2).then_some(steps)
+}
+
+/// A feature as it is now, in CRS84 with all its properties, or `None` when the collection has
+/// no such feature.
+fn current(
+    entry: &Entry,
+    collection: &Collection,
+    iri: &NamedNode,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Option<Value>, HttpError> {
+    let ask = format!(
+        "SELECT ?x WHERE {{ BIND(1 AS ?x) {} }} LIMIT 1",
+        collection.members(&iri.to_string())
+    );
+    if super::run(entry, &ask, timeout, view)?.is_empty() {
+        return Ok(None);
+    }
+    let order = std::slice::from_ref(iri);
+    let mut geometries = geometries(entry, collection, order, false, timeout, view)?;
+    let feature = features(
+        entry,
+        collection,
+        order,
+        &mut geometries,
+        "",
+        timeout,
+        view,
+        (&Chosen::All, "en", None),
+    )?
+    .pop();
+    Ok(feature)
+}
+
+/// The `ETag` of a feature as [`current`] reads it.
+fn tag_of(feature: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let body = json!([feature["geometry"], feature["properties"]]);
+    let digest = Sha256::digest(body.to_string().as_bytes());
+    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    format!("\"{hex}\"")
+}
+
+/// The `ETag` of the feature `iri` of `collection`.
+pub(super) fn feature_tag(
+    entry: &Entry,
+    collection: &Collection,
+    iri: &NamedNode,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Option<String>, HttpError> {
+    Ok(current(entry, collection, iri, timeout, view)?.map(|f| tag_of(&f)))
+}
+
+/// Answers a Part 4 write to `…/ogc/{rest}` (see the module documentation).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write(
+    state: &State,
+    entry: &Entry,
+    rest: &[&str],
+    params: &Params,
+    base: &str,
+    timeout: Option<Duration>,
+    view: &View,
+    edit: &Edit<'_>,
+) -> Result<Reply, HttpError> {
+    let (id, fid) = match (edit.method, rest) {
+        (WriteMethod::Create, ["collections", id, "items"]) => (*id, None),
+        (_, ["collections", id, "items", first, more @ ..])
+            if edit.method != WriteMethod::Create =>
+        {
+            let fid = std::iter::once(*first)
+                .chain(more.iter().copied())
+                .collect::<Vec<_>>()
+                .join("/");
+            (*id, Some(fid))
+        }
+        (WriteMethod::Create, ["collections", _, "items", ..]) => {
+            return Err(HttpError(
+                405,
+                "POST adds a feature to the items; PUT, PATCH or DELETE change this one".to_owned(),
+            ));
+        }
+        (_, ["collections", _, "items"]) => {
+            return Err(HttpError(
+                405,
+                "PUT, PATCH and DELETE change one feature (…/items/{id}); POST adds one".to_owned(),
+            ));
+        }
+        _ => return Err(HttpError(405, "Only features can be written".to_owned())),
+    };
+    for (name, _) in &params.0 {
+        if !matches!(name.as_str(), "dry" | "timeout") {
+            return Err(HttpError::bad_request(format!(
+                "Unknown parameter {name}: this resource takes dry, timeout"
+            )));
+        }
+    }
+    let collection = find(state, entry, id, view)?;
+    let Some((slug, keys)) = crate::rest::write_keys(state, entry, view, &collection.class)? else {
+        return Err(HttpError(
+            405,
+            format!(
+                "{} is not in the REST API, through which its features are written",
+                collection.id
+            ),
+        ));
+    };
+    let iri = match &fid {
+        Some(fid) => Some(
+            super::percent_decode(fid)
+                .and_then(|s| collection.feature_iri(&s))
+                .ok_or_else(|| HttpError(404, format!("No feature {fid}")))?,
+        ),
+        None => None,
+    };
+    let crs = content_crs(edit.content_crs)?;
+    let feature = if edit.method == WriteMethod::Delete {
+        Map::new()
+    } else {
+        match serde_json::from_slice(edit.body) {
+            Ok(Value::Object(map)) => map,
+            Ok(_) => return Err(HttpError::bad_request("The body must be a GeoJSON feature")),
+            Err(e) => return Err(HttpError::bad_request(format!("Unreadable JSON: {e}"))),
+        }
+    };
+    if let Some(kind) = feature.get("type")
+        && kind != "Feature"
+    {
+        return Err(HttpError::bad_request(format!(
+            "The body must be a GeoJSON feature, not a {kind}"
+        )));
+    }
+    // What the feature is now: what a property that is the same as before leaves alone.
+    let now = match &iri {
+        Some(iri) => current(entry, &collection, iri, timeout, view)?,
+        None => None,
+    };
+    if iri.is_some() && now.is_none() {
+        return Err(HttpError(
+            404,
+            format!(
+                "No feature {} in {}",
+                fid.unwrap_or_default(),
+                collection.id
+            ),
+        ));
+    }
+    let now_properties = now
+        .as_ref()
+        .and_then(|f| f["properties"].as_object().cloned())
+        .unwrap_or_default();
+    let mut record = Map::new();
+    let mut problems = Vec::new();
+    // POST: the feature's own id, when it gives one.
+    if let (None, Some(given)) = (&iri, feature.get("id")) {
+        match given
+            .as_str()
+            .and_then(|s| collection.feature_iri(s))
+            .filter(|n| n.as_str().contains(':'))
+        {
+            Some(n) => {
+                record.insert("id".into(), n.as_str().into());
+            }
+            None => problems.push(
+                json!({ "key": "id", "value": given, "message": "Give the id as an IRI, or none" }),
+            ),
+        }
+    }
+    let given = match feature.get("properties") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(map)) => map.clone(),
+        Some(other) => {
+            return Err(HttpError::bad_request(format!(
+                "properties must be an object, not {other}"
+            )));
+        }
+    };
+    let key_of = |property: &str| -> Option<&crate::rest::WriteKey> {
+        let (_, path) = collection.properties.iter().find(|(k, _)| k == property)?;
+        keys.iter().find(|k| &k.path == path)
+    };
+    for (property, value) in &given {
+        if now_properties.get(property) == Some(value) {
+            continue;
+        }
+        if value.is_null() && !now_properties.contains_key(property) {
+            continue;
+        }
+        let Some(key) = key_of(property) else {
+            problems.push(json!({ "key": property, "value": value, "message": format!("{} has no property {property}", collection.id) }));
+            continue;
+        };
+        if !key.writable {
+            problems.push(json!({ "key": property, "value": value, "message": "The path of this property is not one predicate: it is read-only" }));
+            continue;
+        }
+        let value = if key.lang {
+            text_by_language(entry, iri.as_ref(), &key.path, value, timeout, view)?
+        } else {
+            value.clone()
+        };
+        record.insert(key.key.clone(), value);
+    }
+    // PUT: a property the body leaves out loses its values.
+    if edit.method == WriteMethod::Replace {
+        for property in now_properties.keys() {
+            if !given.contains_key(property)
+                && let Some(key) = key_of(property).filter(|k| k.writable)
+            {
+                record.insert(key.key.clone(), Value::Null);
+            }
+        }
+    }
+    if !problems.is_empty() {
+        return Ok(Reply::bytes(
+            422,
+            super::PROBLEM,
+            json!({ "title": "The feature cannot be written", "status": 422, "errors": problems })
+                .to_string()
+                .into_bytes(),
+        ));
+    }
+    // The geometry: written when it is given and is not the feature's own.
+    let geometry = match (edit.method, feature.get("geometry")) {
+        (WriteMethod::Delete, _) | (WriteMethod::Change, None) => None,
+        (_, given) => {
+            let given = given.cloned().unwrap_or(Value::Null);
+            let parsed = parse_geometry(&given, crs)?;
+            let same = match (&parsed, now.as_ref().map(|f| &f["geometry"])) {
+                (None, None | Some(Value::Null)) => true,
+                (Some((json, _)), Some(old)) => same_geometry(json, old),
+                _ => false,
+            };
+            if same {
+                None
+            } else {
+                let steps = writable_way(&collection).ok_or_else(|| {
+                    HttpError(
+                        422,
+                        format!(
+                            "{}'s geometry is read through a path that is not one or two \
+                             predicates: it is read-only",
+                            collection.id
+                        ),
+                    )
+                })?;
+                Some(GeometryEdit {
+                    steps,
+                    geometry: parsed.map(|(_, g)| g),
+                })
+            }
+        }
+    };
+    let rest_method = match edit.method {
+        WriteMethod::Replace => WriteMethod::Change,
+        m => m,
+    };
+    let encoded = iri
+        .as_ref()
+        .map(|i| crate::rest::percent_encode(i.as_str()));
+    let path: Vec<&str> = match &encoded {
+        Some(e) => vec!["v1", slug.as_str(), e.as_str()],
+        None => vec!["v1", slug.as_str()],
+    };
+    let body = Value::Object(record).to_string();
+    let check = || -> Result<(), HttpError> {
+        let (Some(wanted), Some(iri)) = (edit.if_match, &iri) else {
+            return Ok(());
+        };
+        let tag = feature_tag(entry, &collection, iri, timeout, view)?;
+        let matches = wanted.split(',').map(str::trim).any(|w| match &tag {
+            Some(tag) => w == "*" || w.strip_prefix("W/").unwrap_or(w) == tag,
+            None => false,
+        });
+        match (matches, tag) {
+            (true, _) => Ok(()),
+            (false, Some(tag)) => Err(HttpError(
+                412,
+                format!("The feature changed since it was read: its ETag is now {tag}"),
+            )),
+            (false, None) => Err(HttpError(412, "The feature is gone".to_owned())),
+        }
+    };
+    let rest_base = base
+        .strip_suffix("/ogc")
+        .map_or_else(|| base.to_owned(), |b| format!("{b}/api"));
+    // An earlier read of the feature in `If-Match` is checked by `check`, against the feature.
+    let mut reply = crate::rest::write(
+        state,
+        entry,
+        &path,
+        params,
+        &rest_base,
+        timeout,
+        view,
+        &WriteRequest {
+            method: rest_method,
+            body: body.as_bytes(),
+            options: edit.options,
+            if_match: None,
+            precondition: Some(&check),
+            geometry,
+        },
+    )?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut reply.body, &mut bytes)
+        .map_err(|e| crate::internal(&format!("reading a write's answer: {e}")))?;
+    let answer: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    // A dry run, a refusal and a delete answer as the REST API does.
+    if !matches!(reply.status, 200 | 201) || answer["dry"] == true {
+        let mut again = Reply::bytes(
+            reply.status,
+            reply.content_type.as_deref().unwrap_or("text/plain"),
+            bytes,
+        );
+        again.content_type = reply.content_type;
+        again.headers = reply.headers;
+        return Ok(again);
+    }
+    let written = answer["id"]
+        .as_str()
+        .and_then(|s| NamedNode::new(s).ok())
+        .ok_or_else(|| crate::internal("a written record without its id"))?;
+    let feature = current(entry, &collection, &written, timeout, view)?
+        .ok_or_else(|| crate::internal("a written feature not read back"))?;
+    let mut out = feature.clone();
+    if let Some(geometry) = out.get_mut("geometry") {
+        super::reproject(geometry, crs);
+    }
+    let url = feature_url(base, &collection, &written);
+    out["links"] = json!([super::link(&url, "self", super::GEOJSON, "This feature")]);
+    let mut answer = super::with_crs(
+        Reply::bytes(reply.status, super::GEOJSON, out.to_string().into_bytes()),
+        crs,
+    );
+    answer.headers.push(("ETag", tag_of(&feature)));
+    for (name, value) in &reply.headers {
+        if *name == crate::rest::VIOLATIONS {
+            answer.headers.push((name, value.clone()));
+        }
+    }
+    if reply.status == 201 {
+        answer.headers.push(("Location", url));
+    }
+    Ok(answer)
+}
+
+/// `Content-Crs` (`<iri>`, or the IRI bare): one of the CRSs the collections are offered in.
+fn content_crs(given: Option<&str>) -> Result<OutCrs, HttpError> {
+    let Some(given) = given else {
+        return Ok(OutCrs::Crs84);
+    };
+    let iri = given.trim().trim_start_matches('<').trim_end_matches('>');
+    OutCrs::ALL
+        .into_iter()
+        .find(|c| c.iri() == iri)
+        .ok_or_else(|| {
+            HttpError::bad_request(format!(
+                "Unsupported Content-Crs {given}: one of {}",
+                OutCrs::ALL.map(|c| format!("<{}>", c.iri())).join(", ")
+            ))
+        })
+}
+
+/// A GeoJSON geometry in `crs`, as GeoJSON in CRS84 and as a geometry; `None` for `null`.
+fn parse_geometry(
+    given: &Value,
+    crs: OutCrs,
+) -> Result<Option<(Value, tripletrail::geo::Geom)>, HttpError> {
+    if given.is_null() {
+        return Ok(None);
+    }
+    let mut lon_lat = given.clone();
+    if crs != OutCrs::Crs84 {
+        map_coordinates(&mut lon_lat, &|a, b| crs.unproject(a, b));
+    }
+    let literal = Term::Literal(tripletrail::oxigraph::model::Literal::new_typed_literal(
+        lon_lat.to_string(),
+        tripletrail::geo::GEOJSON_LITERAL,
+    ));
+    let geom = tripletrail::geo::parse_wkt_literal_uncached(&literal)
+        .ok_or_else(|| HttpError(422, format!("Not a GeoJSON geometry: {given}")))?;
+    Ok(Some((lon_lat, (*geom).clone())))
+}
+
+/// Whether two GeoJSON geometries in CRS84 are the same to about a centimetre (the features'
+/// 7 decimals): a client that sends the geometry it read back changes nothing.
+fn same_geometry(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => match (x.as_f64(), y.as_f64()) {
+            (Some(x), Some(y)) => (x - y).abs() <= 1.5e-7,
+            _ => false,
+        },
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_geometry(x, y))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| same_geometry(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
+/// A text property as the REST API takes it: by language. A feature shows a text without its
+/// language, so a new text takes the language of the one it replaces (none for a new feature).
+fn text_by_language(
+    entry: &Entry,
+    iri: Option<&NamedNode>,
+    path: &str,
+    value: &Value,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Value, HttpError> {
+    let texts: Vec<&Value> = match value {
+        Value::Null | Value::Object(_) => return Ok(value.clone()),
+        Value::Array(a) => a.iter().collect(),
+        one => vec![one],
+    };
+    let lang = match iri {
+        Some(iri) => {
+            let query = format!(
+                "SELECT (LANG(?v) AS ?l) WHERE {{ {iri} {path} ?v FILTER(LANG(?v) != \"\") }} \
+                 LIMIT 1"
+            );
+            super::run(entry, &query, timeout, view)?
+                .into_iter()
+                .next()
+                .and_then(|row| row.into_iter().next().flatten())
+                .and_then(|t| match t {
+                    Term::Literal(l) => Some(l.value().to_owned()),
+                    _ => None,
+                })
+        }
+        None => None,
+    };
+    let texts: Vec<Value> = texts
+        .into_iter()
+        .map(|t| match t {
+            Value::String(_) => t.clone(),
+            other => Value::String(other.to_string()),
+        })
+        .collect();
+    Ok(json!({ lang.unwrap_or_else(|| "@none".to_owned()): texts }))
+}

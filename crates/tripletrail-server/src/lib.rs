@@ -1710,6 +1710,8 @@ fn takes_writer_lock(request: &Request) -> bool {
     let service = match segments.as_slice() {
         ["$", ..] => return false,
         [_, "api", ..] => "api",
+        // OGC API Features Part 4 writes (#1087) are REST writes.
+        [_, "ogc", ..] => "api",
         [service] | [_, service] => service,
         _ => return false,
     };
@@ -1821,6 +1823,87 @@ impl<W: std::io::Write> std::io::Write for CloseHeader<W> {
     fn flush(&mut self) -> std::io::Result<()> {
         self.inner.flush()
     }
+}
+
+/// Whether `path` is of OGC API features (`/{ds}/ogc/collections/{c}/items…`), whose `OPTIONS`
+/// lists the methods the caller may use (#1087).
+fn ogc_options(path: &str) -> bool {
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    matches!(segments.as_slice(), [ds, "ogc", "collections", _, "items", ..] if *ds != "$")
+}
+
+/// `OPTIONS` (`Allow`) and the Part 4 writes of OGC API Features (#1087): `POST` on the items,
+/// `PUT`, `PATCH` and `DELETE` on a feature. They are REST writes ([`ogc::write`]).
+fn ogc_write(
+    state: &Arc<State>,
+    request: &mut Request,
+    context: &mut Context,
+    entry: &Arc<Entry>,
+    segments: &[&str],
+    params: &Params,
+    read_only: bool,
+) -> Result<Reply, HttpError> {
+    let method = request.method().clone();
+    let base = format!("{}/{}/ogc", public_origin(state, request), segments[0]);
+    let view = View::of(context);
+    if method == Method::Options {
+        context.operation = Some(Operation::Read);
+        let may_write = !read_only
+            && context.row_rules.is_none()
+            && context
+                .writable
+                .as_ref()
+                .is_none_or(|w| w.default_graph || !w.named.is_empty())
+            && may_write_as(state, request, context).is_ok();
+        let allow = ogc::allow(state, entry, &segments[2..], &view, may_write)?;
+        let mut reply = Reply::empty(204);
+        reply.content_type = None;
+        reply.headers.push(("Allow", allow));
+        return Ok(reply);
+    }
+    let write = match method {
+        Method::Post => rest::WriteMethod::Create,
+        Method::Put => rest::WriteMethod::Replace,
+        Method::Patch => rest::WriteMethod::Change,
+        Method::Delete => rest::WriteMethod::Delete,
+        _ => return Err(HttpError(405, format!("{method} is not allowed here"))),
+    };
+    context.operation = Some(Operation::Update);
+    if read_only {
+        return Err(HttpError(405, "The dataset is read-only".to_owned()));
+    }
+    if write == rest::WriteMethod::Delete {
+        may_write_as(state, request, context)?;
+    } else {
+        may_write(state, request, context)?;
+    }
+    let timeout = context
+        .limits
+        .timeout(params.get("timeout").map(parse_timeout).transpose()?);
+    let body = read_bytes(request, state.options.max_body)?;
+    let options = tripletrail::UpdateOptions {
+        base_iri: None,
+        using: None,
+        readable: context.readable.clone(),
+        writable: context.writable.clone(),
+        row_rules: context.row_rules.clone(),
+    };
+    ogc::write(
+        state,
+        entry,
+        &segments[2..],
+        params,
+        &base,
+        timeout,
+        &view,
+        &ogc::Edit {
+            method: write,
+            body: &body,
+            options: &options,
+            if_match: request_header(request, "If-Match"),
+            content_crs: request_header(request, "Content-Crs"),
+        },
+    )
 }
 
 /// Whether `url` is under a dataset's OGC API (`/{ds}/ogc`) or REST API (`/{ds}/api`), whose
@@ -1947,6 +2030,22 @@ fn handle(state: &Arc<State>, mut request: Request) {
     {
         context.trace = otel::Trace::take();
     }
+    // `OPTIONS` on OGC API features that cannot say more (a CORS preflight, which carries no
+    // credentials) offers the reads (#1087).
+    let routed = match routed {
+        Err(_)
+            if *request.method() == tiny_http::Method::Options
+                && ogc_options(request.url().split('?').next().unwrap_or_default()) =>
+        {
+            let mut reply = Reply::empty(204);
+            reply.content_type = None;
+            reply
+                .headers
+                .push(("Allow", "GET, HEAD, OPTIONS".to_owned()));
+            Ok(reply)
+        }
+        routed => routed,
+    };
     let reply = routed.unwrap_or_else(|HttpError(status, message)| {
         context.trip = metrics::Trip::of_error(status, &message);
         let mut reply = if problem_json && (400..500).contains(&status) {
@@ -2321,16 +2420,16 @@ fn send_reply(
         headers.extend(header(
             "Access-Control-Expose-Headers",
             "X-Result-Incomplete, X-Cache, X-Truncated, Server, TripleTrail-Violations, \
-             TripleTrail-Tile-Version",
+             TripleTrail-Tile-Version, ETag, Location, Content-Crs",
         ));
         if *request.method() == Method::Options {
             headers.extend(header(
                 "Access-Control-Allow-Methods",
-                "GET, HEAD, POST, PUT, DELETE, OPTIONS",
+                "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
             ));
             headers.extend(header(
                 "Access-Control-Allow-Headers",
-                "Authorization, Content-Type, Accept, X-API-Key",
+                "Authorization, Content-Type, Accept, X-API-Key, If-Match, Content-Crs",
             ));
         }
     }
@@ -2759,7 +2858,9 @@ fn route(
     );
     context.min_version = request_header(request, "TripleTrail-Min-Version").map(str::to_owned);
     let method = request.method().clone();
-    if method == Method::Options {
+    // `OPTIONS` on OGC API features says which methods this caller may use (#1087): it is
+    // answered after the caller is known.
+    if method == Method::Options && !ogc_options(path) {
         let mut reply = Reply::empty(204);
         reply.content_type = None;
         return Ok(reply);
@@ -2982,6 +3083,7 @@ fn route(
     let asked = segments.first().copied().unwrap_or_default();
     // `search/similar` reads as a GET also when its parameters come as a form.
     let reads = matches!(method, Method::Get | Method::Head)
+        || (service == "ogc" && method == Method::Options)
         || (service == "search"
             && method == Method::Post
             && segments.get(2..) == Some(&["similar"][..]));
@@ -2996,8 +3098,10 @@ fn route(
             service,
             "get" | "describe" | "ogc" | "tiles" | "api" | "search" | "examples"
         ) && reads)
-        // REST writes go through the engine, which checks each graph written (#201).
-        || service == "api";
+        // REST writes go through the engine, which checks each graph written (#201); so do
+        // OGC API Features writes, which are REST writes (#1087).
+        || service == "api"
+        || service == "ogc";
     // Row rules apply to queries, explain, descriptions, Graph Store reads, OGC and tiles
     // (#202).
     let rows_ok = matches!(
@@ -3158,6 +3262,8 @@ fn route(
                         body: &body,
                         options: &options,
                         if_match: request_header(request, "If-Match"),
+                        precondition: None,
+                        geometry: None,
                     },
                 );
             }
@@ -3386,6 +3492,11 @@ fn route(
             let base = format!("{}/{}/tiles", public_origin(state, request), segments[0]);
             let view = tiles::map_view(state, &entry, View::of(context));
             return tiles::make_preview(state, &entry, &body, json, &base, &view);
+        }
+        "ogc" if !matches!(method, Method::Get | Method::Head) => {
+            return ogc_write(
+                state, request, context, &entry, &segments, &params, read_only,
+            );
         }
         "ogc" | "tiles" => {
             if !matches!(method, Method::Get | Method::Head) {
