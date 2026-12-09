@@ -7,6 +7,13 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Fixed
+
+- Windows (#1100): saving a dataset's own shapes, installing a pack, and the store's backup,
+  copy and restore steps no longer fail with `Access is denied (os error 5)`. A written file
+  is now flushed through a handle opened for writing, which Windows requires. See
+  [Shapes](docs/server.md#shapes).
+
 ## 0.4.0 - 2026-12-06
 
 Hardening for 1.0. A newer TripleTrail now upgrades a dataset as the server opens it and keeps a restore point to roll back to; a cluster of servers fails over by itself; the dictionary is compacted offline, online and at idle moments; and map tiles name the data they show, so browsers and CDNs keep them. Spatial data in several coordinate systems is tested and measured across them. Map facets, filtered tiles, OGC API and REST API pages, row rules and reads beside kept entailment are much faster on large datasets, and memory stays within its limits in map warm-ups, text searches and spatial joins. Errors say what is wrong. Some answers change to match Jena and GeoSPARQL 1.1: read the upgrade notes first.
