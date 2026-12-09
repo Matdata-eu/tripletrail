@@ -4260,7 +4260,9 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   (`TripleTrail-Violations`), audit log and `dry=true`. A property whose value is what the
   feature shows now, with `properties=*` or with its facets (an IRI as its label), is not
   written, and a `PUT` of the facets alone leaves the other properties as they are. A text for a
-  `rdf:langString` key takes the language of the one it replaces. The geometry is written
+  `rdf:langString` key that the property already has keeps its language; a new one takes the
+  property's language when it has one (none when it has no text), and is refused (422) when it
+  has texts in several languages, which the REST API writes by language. The geometry is written
   through the collection's first geometry way when it is one predicate or two (`P1/P2`, such as
   `geo:hasGeometry/geo:asWKT`): into the feature's existing geometry node, else a new blank
   node, as a `geo:wktLiteral` in the CRS of the literal it replaces (CRS84 when there is none).

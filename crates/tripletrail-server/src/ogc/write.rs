@@ -518,7 +518,9 @@ fn same_geometry(a: &Value, b: &Value) -> bool {
 }
 
 /// A text property as the REST API takes it: by language. A feature shows a text without its
-/// language, so a new text takes the language of the one it replaces (none for a new feature).
+/// language, so a text the property already has keeps its own, and a new one takes the
+/// property's language when it has one only (none for a property without text); with texts in
+/// several languages a new text is refused (422), as which language is meant is unknown.
 fn text_by_language(
     entry: &Entry,
     iri: Option<&NamedNode>,
@@ -532,29 +534,63 @@ fn text_by_language(
         Value::Array(a) => a.iter().collect(),
         one => vec![one],
     };
-    let lang = match iri {
-        Some(iri) => {
-            let query = format!(
-                "SELECT (LANG(?v) AS ?l) WHERE {{ {iri} {path} ?v FILTER(LANG(?v) != \"\") }} \
-                 LIMIT 1"
-            );
-            super::run(entry, &query, timeout, view)?
-                .into_iter()
-                .next()
-                .and_then(|row| row.into_iter().next().flatten())
-                .and_then(|t| match t {
-                    Term::Literal(l) => Some(l.value().to_owned()),
-                    _ => None,
-                })
+    // The property's texts now, with their languages ("" for none).
+    let mut now: Vec<(String, String)> = Vec::new();
+    if let Some(iri) = iri {
+        let query = format!("SELECT ?v WHERE {{ {iri} {path} ?v FILTER(isLiteral(?v)) }}");
+        for row in super::run(entry, &query, timeout, view)? {
+            if let Some(Some(Term::Literal(l))) = row.into_iter().next() {
+                let lang = l.language().unwrap_or_default().to_owned();
+                now.push((l.value().to_owned(), lang));
+            }
         }
-        None => None,
+    }
+    let mut langs: Vec<&str> = now.iter().map(|(_, l)| l.as_str()).collect();
+    langs.sort_unstable();
+    langs.dedup();
+    let mut out: Map<String, Value> = Map::new();
+    let mut put = |lang: &str, text: &str| {
+        let key = if lang.is_empty() { "@none" } else { lang };
+        if let Value::Array(a) = out
+            .entry(key.to_owned())
+            .or_insert_with(|| Value::Array(Vec::new()))
+        {
+            a.push(text.into());
+        }
     };
-    let texts: Vec<Value> = texts
-        .into_iter()
-        .map(|t| match t {
-            Value::String(_) => t.clone(),
-            other => Value::String(other.to_string()),
-        })
-        .collect();
-    Ok(json!({ lang.unwrap_or_else(|| "@none".to_owned()): texts }))
+    for t in texts {
+        let text = match t {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        // A text the property has keeps its own language (each one, when it has it in several).
+        let kept: Vec<&str> = now
+            .iter()
+            .filter(|(v, _)| *v == text)
+            .map(|(_, l)| l.as_str())
+            .collect();
+        if !kept.is_empty() {
+            for lang in kept {
+                put(lang, &text);
+            }
+            continue;
+        }
+        // A new text takes the property's one language; with several, which is meant is unknown.
+        match langs.as_slice() {
+            [] => put("", &text),
+            [lang] => put(lang, &text),
+            _ => {
+                return Err(HttpError(
+                    422,
+                    format!(
+                        "This property has texts in several languages ({}): a feature shows \
+                         them without their language, so change them with the REST API \
+                         (/api/v1/…), which writes text by language",
+                        langs.join(", ")
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(Value::Object(out))
 }

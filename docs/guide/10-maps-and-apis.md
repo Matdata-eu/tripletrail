@@ -727,7 +727,9 @@ curl -s -X PATCH -H 'Content-Type: application/geo+json' \
   the same path; one whose path is more than one property is read-only.
 - A property you send back as you read it changes nothing, so a feature read without
   `properties` (its facets, an IRI as its label) can be saved as it is; a `PUT` of those
-  facets leaves the other properties alone. Text with a language keeps its language.
+  facets leaves the other properties alone. Text with a language keeps its language; a new
+  text takes the property's language, and is refused when the property has texts in several
+  languages (change those with the REST API).
 - The geometry is written through the shape's first geometry way when it is one property or
   two (`geo:hasGeometry/geo:asWKT`): into the feature's geometry node, or a new one for a new
   feature, and in the CRS of the literal it replaces, so data kept in a projected CRS stays in

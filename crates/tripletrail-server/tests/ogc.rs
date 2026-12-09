@@ -5758,3 +5758,48 @@ fn part_4_put_of_the_facets_keeps_the_other_properties() {
     };
     assert!(ask("ASK { ex:p1 ex:operator ex:o1 ; ex:length 120 }"));
 }
+
+#[test]
+fn part_4_keeps_the_languages_of_texts() {
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:p1 a ex:Platform ; ex:note \"Station\"@en , \"Gare\"@fr ;\n\
+           geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine.clone());
+    let p1 = format!("{base}/kg/ogc/collections/Platform/items/http%3A%2F%2Fexample.com%2Fp1");
+    let ask = |q: &str| {
+        matches!(
+            engine
+                .query(&format!("PREFIX ex: <http://example.com/> {q}"))
+                .unwrap(),
+            tripletrail::oxigraph::sparql::QueryResults::Boolean(true)
+        )
+    };
+    let both = "ASK { ex:p1 ex:note \"Station\"@en , \"Gare\"@fr }";
+    // Sent back as read: nothing changes.
+    let (_, _, body) = send("GET", &format!("{p1}?properties=*"), &[], None, &[]);
+    let feature: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        feature["properties"]["note"],
+        json!(["Gare", "Station"]),
+        "{body}"
+    );
+    assert_eq!(send("PUT", &p1, &[], Some(&feature), &[]).0, 200);
+    assert!(ask(both));
+    // A new text, with texts in two languages: which language is unknown, so it is refused.
+    let patch = json!({ "properties": { "note": ["Gare", "Station 1"] } });
+    let (status, _, body) = send("PATCH", &p1, &[], Some(&patch), &[]);
+    assert_eq!(status, 422, "{body}");
+    assert!(ask(both));
+    // One text left out: the other keeps its language.
+    let patch = json!({ "properties": { "note": ["Gare"] } });
+    assert_eq!(send("PATCH", &p1, &[], Some(&patch), &[]).0, 200);
+    assert!(ask("ASK { ex:p1 ex:note \"Gare\"@fr }"));
+    assert!(!ask("ASK { ex:p1 ex:note \"Station\"@en }"));
+    // Now one language: a new text takes it.
+    let patch = json!({ "properties": { "note": "Gare du Midi" } });
+    assert_eq!(send("PATCH", &p1, &[], Some(&patch), &[]).0, 200);
+    assert!(ask("ASK { ex:p1 ex:note \"Gare du Midi\"@fr }"));
+}
