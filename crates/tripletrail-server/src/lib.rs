@@ -2138,7 +2138,8 @@ fn tile_origin(template: &str) -> Option<String> {
 }
 
 /// Headers every answer gets unless its handler set its own (#404): `nosniff` on all, and
-/// on HTML the data pages' CSP and `Referrer-Policy: same-origin`.
+/// on HTML the data pages' CSP and `Referrer-Policy: strict-origin-when-cross-origin` (#1091:
+/// other sites get only the origin, which tile servers such as OpenStreetMap's require).
 fn security_headers(options: &Options, reply: &mut Reply) {
     let has = |reply: &Reply, name: &str| {
         reply
@@ -2164,9 +2165,10 @@ fn security_headers(options: &Options, reply: &mut Reply) {
             .push(("Content-Security-Policy", data_page_csp(options)));
     }
     if !has(reply, "Referrer-Policy") {
-        reply
-            .headers
-            .push(("Referrer-Policy", "same-origin".to_owned()));
+        reply.headers.push((
+            "Referrer-Policy",
+            "strict-origin-when-cross-origin".to_owned(),
+        ));
     }
 }
 
