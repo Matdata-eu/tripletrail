@@ -681,7 +681,8 @@ curl -s 'http://localhost:7878/ds/ogc/api' | grep -o '"name":"properties"' | hea
 
 Each feature's `id` is its IRI. A dataset started with one `--base-iri` gives the features
 under it short ids instead: their IRI's part after the base, so `https://data.example.org/s1`
-is `s1` and is at `…/items/s1`.
+is `s1` and is at `…/items/s1`. An IRI's `#` (or `?`, `%`) is percent-encoded in its id,
+`https://example.org/rail%23LV`, so the id can go in a URL as it is.
 
 In a browser, the same URLs are HTML pages you can click through, starting from
 <http://localhost:7878/ds/ogc>.
