@@ -1106,13 +1106,19 @@ pub(crate) fn lock(dir: &Path, exclusive: bool) -> Result<Option<File>, StoreErr
     }
 }
 
-/// Syncs every file under `dir`, and the directories that hold them.
 /// Flushes a written file to disk. Opened for writing: on Windows, flushing a file needs a
-/// handle with write access (#1100).
+/// handle with write access (#1100). A file that cannot be opened for writing, such as one
+/// copied from a read-only backup with its permissions, is flushed through a read handle, as
+/// before.
 pub(crate) fn sync_file(path: &Path) -> io::Result<()> {
-    fs::OpenOptions::new().write(true).open(path)?.sync_all()
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .or_else(|_| File::open(path))?
+        .sync_all()
 }
 
+/// Syncs every file under `dir`, and the directories that hold them.
 pub(crate) fn sync_tree(dir: &Path) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -4276,6 +4282,23 @@ mod tests {
     use super::*;
     use crate::id::{Kind, TermId};
     use crate::index::Pattern;
+
+    /// A written file is flushed, and so is one that is read-only, as a file copied from a
+    /// read-only backup is (#1100).
+    #[test]
+    fn a_read_only_file_is_flushed_too() {
+        let dir = tripletrail_testdir::tempdir("sync-file");
+        let path = dir.join("f");
+        fs::write(&path, b"x").unwrap();
+        sync_file(&path).unwrap();
+        let mut p = fs::metadata(&path).unwrap().permissions();
+        p.set_readonly(true);
+        fs::set_permissions(&path, p).unwrap();
+        // Windows cannot flush through a read handle; elsewhere this must not fail.
+        if cfg!(not(windows)) {
+            sync_file(&path).unwrap();
+        }
+    }
 
     /// An index written a window at a time, even windows of a few slots whose entries run on
     /// into the next one and, past the last slot, wrap around to the first, finds every key,
