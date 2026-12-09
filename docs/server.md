@@ -4034,9 +4034,9 @@ reader's shapes, and a limited caller sees only what it can read.
 ## OGC API – Features
 
 `/{ds}/ogc` serves a dataset as [OGC API – Features](https://ogcapi.ogc.org/features/) Part 1
-(conformance classes Core, GeoJSON, HTML and OpenAPI 3.0), Part 2 (CRS) and Part 3
-(filtering with CQL2), so QGIS, ArcGIS, Leaflet or OpenLayers can
-load its features without SPARQL.
+(conformance classes Core, GeoJSON, HTML and OpenAPI 3.0), Part 2 (CRS), Part 3
+(filtering with CQL2) and Part 4 (create, replace, update and delete), so QGIS, ArcGIS,
+Leaflet or OpenLayers can load its features without SPARQL, and QGIS can edit them.
 
 ```sh
 curl http://localhost:7878/kg/ogc/collections
@@ -4246,6 +4246,31 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   how many it shows ("Features 3–4 of 5", when the count is known) and links the previous
   and the next page (#371). The JSON documents link their page as
   `rel=alternate`. `f=json` (or `geojson` for items and features) always gives JSON.
+- **Writes** (Part 4, #1087). `POST …/collections/{c}/items` adds a feature (201, `Location`);
+  `PUT …/items/{id}` replaces one (a property it leaves out loses its values), `PATCH` changes
+  the members it sends (JSON Merge Patch: `null` removes a property; a `geometry` replaces the
+  feature's) and `DELETE` removes it (204). `OPTIONS` on the items or a feature answers `Allow`
+  with the methods the caller may use: the writes only when the caller may write the dataset
+  (`--update-token`, or a policy that lets them write a graph), the dataset is not read-only,
+  no row rules apply to the caller and the class is in the REST API; an `OPTIONS` that cannot be
+  answered for the caller (a CORS preflight, without credentials) offers the reads. A write is
+  a write of the [REST API](#rest-api-json-ld) on the record of the same class: each property is
+  the REST key of the same path (one whose path is not one predicate, or its inverse, is
+  read-only: 422), and the write has the same access checks, shape checks
+  (`TripleTrail-Violations`), audit log and `dry=true`. A property whose value is what the
+  feature shows now, with `properties=*` or with its facets (an IRI as its label), is not
+  written, and a `PUT` of the facets alone leaves the other properties as they are. A text for a
+  `rdf:langString` key takes the language of the one it replaces. The geometry is written
+  through the collection's first geometry way when it is one predicate or two (`P1/P2`, such as
+  `geo:hasGeometry/geo:asWKT`): into the feature's existing geometry node, else a new blank
+  node, as a `geo:wktLiteral` in the CRS of the literal it replaces (CRS84 when there is none).
+  A geometry the same as the feature's to 1.5e-7 degrees is not written again. `Content-Crs`
+  gives the body's CRS: CRS84 (default), EPSG:4326 or EPSG:3857. A write answers the feature as
+  it is now, in that CRS, with its `ETag`.
+- **`ETag`** (#1087). A feature (`…/items/{id}`) has an `ETag` made from its properties and its
+  geometry in CRS84, whatever the representation asked for. `PUT`, `PATCH` and `DELETE` with
+  `If-Match` and an older tag are refused with 412; the tag is checked while the dataset's REST
+  writes wait their turn, so two editors cannot both write over the same version.
 
 ### Vector tiles
 

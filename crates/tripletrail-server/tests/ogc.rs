@@ -5491,3 +5491,270 @@ fn following_next_links_gives_every_feature_once() {
     assert!(after.iter().any(|f| f == "http://example.com/new"));
     assert!(before.iter().all(|f| after.contains(f)));
 }
+
+/// A request with a JSON body (or none): status, the named headers' values, and the body.
+fn send(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&Value>,
+    read: &[&str],
+) -> (u16, Vec<Option<String>>, String) {
+    let mut request = ureq::request(method, url);
+    for (name, value) in headers {
+        request = request.set(name, value);
+    }
+    let answer = match body {
+        Some(body) => request
+            .set("Content-Type", "application/geo+json")
+            .send_string(&body.to_string()),
+        None => request.call(),
+    };
+    let r = match answer {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => panic!("{e}"),
+    };
+    let status = r.status();
+    let values = read
+        .iter()
+        .map(|h| r.header(h).map(str::to_owned))
+        .collect();
+    (status, values, r.into_string().unwrap_or_default())
+}
+
+#[test]
+fn part_4_edits_features() {
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:p1 a ex:Platform ; ex:name \"Platform 1\" ; ex:length 120 ; ex:note \"kept\"@en ;\n\
+           geo:hasGeometry ex:g1 .\n\
+         ex:g1 geo:asWKT \"<http://www.opengis.net/def/crs/EPSG/0/25832> POINT(500000 5600000)\"^^geo:wktLiteral .\n\
+         ex:p2 a ex:Platform ; ex:name \"Platform 2\" ; ex:length 80 ; ex:note \"two\"@en ;\n\
+           geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let base = start(engine.clone());
+    let items = format!("{base}/kg/ogc/collections/Platform/items");
+    let item = |iri: &str| format!("{items}/{}", iri.replace(':', "%3A").replace('/', "%2F"));
+    let ask = |q: &str| -> bool {
+        let q = format!(
+            "PREFIX ex: <http://example.com/> PREFIX geo: <http://www.opengis.net/ont/geosparql#> {q}"
+        );
+        matches!(
+            engine.query(&q).unwrap(),
+            tripletrail::oxigraph::sparql::QueryResults::Boolean(true)
+        )
+    };
+
+    // The conformance classes, and the methods a writer may use.
+    let (_, _, conformance) = get(&format!("{base}/kg/ogc/conformance"));
+    assert!(
+        conformance
+            .to_string()
+            .contains("ogcapi-features-4/1.0/conf/create-replace-delete")
+    );
+    let (status, allow, _) = send("OPTIONS", &items, &[], None, &["Allow"]);
+    assert_eq!(status, 204);
+    assert_eq!(allow[0].as_deref(), Some("GET, HEAD, OPTIONS, POST"));
+    let p2 = item("http://example.com/p2");
+    let (_, allow, _) = send("OPTIONS", &p2, &[], None, &["Allow"]);
+    assert_eq!(
+        allow[0].as_deref(),
+        Some("GET, HEAD, OPTIONS, PUT, PATCH, DELETE")
+    );
+
+    // A feature read has an ETag; a PUT of it with one property changed changes that one only:
+    // the language of the note is kept, the geometry is not written again.
+    let (status, tag, body) = send("GET", &format!("{p2}?properties=*"), &[], None, &["ETag"]);
+    assert_eq!(status, 200, "{body}");
+    let tag = tag[0].clone().expect("an ETag");
+    let mut feature: Value = serde_json::from_str(&body).unwrap();
+    feature["properties"]["length"] = json!(85);
+    let (status, after, body) = send("PUT", &p2, &[("If-Match", &tag)], Some(&feature), &["ETag"]);
+    assert_eq!(status, 200, "{body}");
+    assert_ne!(after[0].as_deref(), Some(tag.as_str()));
+    assert!(ask(
+        "ASK { ex:p2 ex:length 85 ; ex:note \"two\"@en ; ex:name \"Platform 2\" }"
+    ));
+    assert!(!ask("ASK { ex:p2 ex:length 80 }"));
+    // The same PUT again, with the older tag: refused.
+    let (status, _, _) = send("PUT", &p2, &[("If-Match", &tag)], Some(&feature), &[]);
+    assert_eq!(status, 412);
+
+    // PATCH: a changed text keeps its language; a moved point is written in its node.
+    let (status, _, body) = send(
+        "PATCH",
+        &p2,
+        &[],
+        Some(
+            &json!({ "properties": { "note": "zwei" }, "geometry": { "type": "Point", "coordinates": [4.6, 50.6] } }),
+        ),
+        &[],
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(ask("ASK { ex:p2 ex:note \"zwei\"@en ; ex:length 85 }"));
+    assert!(ask(
+        "ASK { ex:p2 geo:hasGeometry/geo:asWKT ?w FILTER(STR(?w) = \"POINT(4.6 50.6)\") }"
+    ));
+    assert!(!ask(
+        "ASK { ?g geo:asWKT ?w FILTER(STR(?w) = \"POINT(4.5 50.5)\") }"
+    ));
+
+    // A PUT that leaves a property out removes its values.
+    let (_, _, body) = send("GET", &format!("{p2}?properties=*"), &[], None, &[]);
+    let mut feature: Value = serde_json::from_str(&body).unwrap();
+    feature["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("note");
+    let (status, _, body) = send("PUT", &p2, &[], Some(&feature), &[]);
+    assert_eq!(status, 200, "{body}");
+    assert!(!ask("ASK { ex:p2 ex:note ?n }"));
+
+    // A geometry kept in a projected CRS stays in it; the node keeps its IRI.
+    let p1 = item("http://example.com/p1");
+    let (status, _, body) = send(
+        "PATCH",
+        &p1,
+        &[(
+            "Content-Crs",
+            "<http://www.opengis.net/def/crs/EPSG/0/3857>",
+        )],
+        Some(&json!({ "geometry": { "type": "Point", "coordinates": [1000000.0, 6500000.0] } })),
+        &[],
+    );
+    assert_eq!(status, 200, "{body}");
+    assert!(ask(
+        "ASK { ex:g1 geo:asWKT ?w FILTER(STRSTARTS(STR(?w), \"<http://www.opengis.net/def/crs/EPSG/0/25832> POINT(\")) }"
+    ));
+    assert!(!ask(
+        "ASK { ex:g1 geo:asWKT ?w FILTER(CONTAINS(STR(?w), \"5600000\")) }"
+    ));
+
+    // POST: a new feature with a new geometry node; a dry run writes nothing.
+    let new = json!({
+        "type": "Feature",
+        "geometry": { "type": "Point", "coordinates": [5.0, 51.0] },
+        "properties": { "name": "Platform 3", "length": 60 }
+    });
+    let (status, _, body) = send("POST", &format!("{items}?dry=true"), &[], Some(&new), &[]);
+    assert_eq!(status, 200, "{body}");
+    assert!(!ask("ASK { ?p ex:name \"Platform 3\" }"));
+    let (status, place, body) = send("POST", &items, &[], Some(&new), &["Location"]);
+    assert_eq!(status, 201, "{body}");
+    let location = place[0].clone().expect("a Location");
+    assert!(location.starts_with(&items), "{location}");
+    assert!(ask(
+        "ASK { ?p a ex:Platform ; ex:name \"Platform 3\" ; ex:length 60 ; geo:hasGeometry/geo:asWKT ?w \
+         FILTER(STR(?w) = \"POINT(5 51)\") }"
+    ));
+    let (status, _, _) = send("GET", &location, &[], None, &[]);
+    assert_eq!(status, 200);
+
+    // An unknown property is refused, and nothing is written.
+    let (status, _, body) = send(
+        "PATCH",
+        &p1,
+        &[],
+        Some(&json!({ "properties": { "colour": "red" } })),
+        &[],
+    );
+    assert_eq!(status, 422, "{body}");
+
+    // DELETE.
+    let (status, _, _) = send("DELETE", &location, &[], None, &[]);
+    assert_eq!(status, 204);
+    assert_eq!(send("GET", &location, &[], None, &[]).0, 404);
+}
+
+#[test]
+fn part_4_needs_the_right_to_write() {
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:p1 a ex:Platform ; ex:name \"Platform 1\" ;\n\
+           geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            update_token: Some("writer".to_owned()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let items = format!("{base}/kg/ogc/collections/Platform/items");
+    // A reader gets a read-only layer; the writer may add features.
+    let (_, allow, _) = send("OPTIONS", &items, &[], None, &["Allow"]);
+    assert_eq!(allow[0].as_deref(), Some("GET, HEAD, OPTIONS"));
+    let auth = [("Authorization", "Bearer writer")];
+    let (_, allow, _) = send("OPTIONS", &items, &auth, None, &["Allow"]);
+    assert_eq!(allow[0].as_deref(), Some("GET, HEAD, OPTIONS, POST"));
+    let new = json!({ "type": "Feature", "geometry": null, "properties": { "name": "P2" } });
+    assert_eq!(send("POST", &items, &[], Some(&new), &[]).0, 401);
+    assert_eq!(send("POST", &items, &auth, Some(&new), &[]).0, 201);
+}
+
+#[test]
+fn part_4_put_of_the_facets_keeps_the_other_properties() {
+    let dir = tripletrail_testdir::tempdir("ogc-part-4-facets");
+    let ttl = "@prefix ex: <http://example.com/> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+         ex:o1 a ex:Operator ; rdfs:label \"Operator One\" .\n\
+         ex:p1 a ex:Platform ; ex:operator ex:o1 ; ex:length 120 ;\n\
+           geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .\n";
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine.clone())],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let shape = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+        @prefix ex: <http://example.com/> .\n\
+        @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+        @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+        ex:PlatformShape a sh:NodeShape ; sh:targetClass ex:Platform ; tts:key \"Platform\" ;\n\
+          tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+          sh:property [ sh:path ex:operator ; sh:nodeKind sh:IRI ; tts:facet tts:Facet-Values ] ,\n\
+            [ sh:path ex:length ; sh:datatype <http://www.w3.org/2001/XMLSchema#integer> ] .\n";
+    let saved = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Platform.ttl"))
+        .set("Authorization", "Bearer t")
+        .send_string(shape);
+    assert!(saved.is_ok(), "{saved:?}");
+    let p1 = format!("{base}/kg/ogc/collections/Platform/items/http%3A%2F%2Fexample.com%2Fp1");
+    // Without `properties`, the facets, with the operator as its label.
+    let (status, _, body) = send("GET", &p1, &[], None, &[]);
+    assert_eq!(status, 200, "{body}");
+    let feature: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        feature["properties"],
+        json!({ "operator": "Operator One" }),
+        "{body}"
+    );
+    // Sent back as read: nothing changes, and the length stays.
+    let (status, _, body) = send("PUT", &p1, &[], Some(&feature), &[]);
+    assert_eq!(status, 200, "{body}");
+    let ask = |q: &str| {
+        matches!(
+            engine
+                .query(&format!("PREFIX ex: <http://example.com/> {q}"))
+                .unwrap(),
+            tripletrail::oxigraph::sparql::QueryResults::Boolean(true)
+        )
+    };
+    assert!(ask("ASK { ex:p1 ex:operator ex:o1 ; ex:length 120 }"));
+}

@@ -92,6 +92,19 @@ fn current(
     timeout: Option<Duration>,
     view: &View,
 ) -> Result<Option<Value>, HttpError> {
+    read(entry, collection, iri, &Chosen::All, timeout, view)
+}
+
+/// A feature with the properties `chosen` gives, in CRS84; `None` when the collection has no
+/// such feature.
+fn read(
+    entry: &Entry,
+    collection: &Collection,
+    iri: &NamedNode,
+    chosen: &Chosen,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Option<Value>, HttpError> {
     let ask = format!(
         "SELECT ?x WHERE {{ BIND(1 AS ?x) {} }} LIMIT 1",
         collection.members(&iri.to_string())
@@ -109,7 +122,7 @@ fn current(
         "",
         timeout,
         view,
-        (&Chosen::All, "en", None),
+        (chosen, "en", None),
     )?
     .pop();
     Ok(feature)
@@ -233,6 +246,21 @@ pub(crate) fn write(
         .as_ref()
         .and_then(|f| f["properties"].as_object().cloned())
         .unwrap_or_default();
+    // A client that read the items without `properties` got the collection's facets, with
+    // IRIs as their labels: a value it sends back as it read it is no change either, and a
+    // PUT of those alone leaves the other properties as they are.
+    let default = Chosen::of(&Params(Vec::new()), &collection)?;
+    let default_keys: Vec<String> = default
+        .patterns(&collection)
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
+    let shown = match (&iri, &default) {
+        (Some(iri), Chosen::Facets) => read(entry, &collection, iri, &default, timeout, view)?
+            .and_then(|f| f["properties"].as_object().cloned())
+            .unwrap_or_default(),
+        _ => Map::new(),
+    };
     let mut record = Map::new();
     let mut problems = Vec::new();
     // POST: the feature's own id, when it gives one.
@@ -264,7 +292,7 @@ pub(crate) fn write(
         keys.iter().find(|k| &k.path == path)
     };
     for (property, value) in &given {
-        if now_properties.get(property) == Some(value) {
+        if now_properties.get(property) == Some(value) || shown.get(property) == Some(value) {
             continue;
         }
         if value.is_null() && !now_properties.contains_key(property) {
@@ -285,10 +313,12 @@ pub(crate) fn write(
         };
         record.insert(key.key.clone(), value);
     }
-    // PUT: a property the body leaves out loses its values.
+    // PUT: a property the body leaves out loses its values, of those the client read.
     if edit.method == WriteMethod::Replace {
+        let read_all = given.keys().any(|k| !default_keys.contains(k));
         for property in now_properties.keys() {
             if !given.contains_key(property)
+                && (read_all || default_keys.contains(property))
                 && let Some(key) = key_of(property).filter(|k| k.writable)
             {
                 record.insert(key.key.clone(), Value::Null);

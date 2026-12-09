@@ -686,6 +686,56 @@ is `s1` and is at `…/items/s1`.
 In a browser, the same URLs are HTML pages you can click through, starting from
 <http://localhost:7878/ds/ogc>.
 
+### Edit a layer in QGIS
+
+A dataset you may write is also editable from QGIS (3.32 or later), through OGC API – Features
+Part 4. Add the layer as above and toggle editing: adding features, moving vertices, changing
+attributes and deleting features are saved to the dataset when you save the layer's edits.
+A reader who may not write gets a read-only layer. QGIS finds out by asking with `OPTIONS`,
+whose `Allow` lists the methods you may use:
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -D - -X OPTIONS http://localhost:7878/ds/ogc/collections/Station/items \
+  | grep -i '^allow'
+```
+
+<!-- test: output -->
+```text
+Allow: GET, HEAD, OPTIONS, POST
+```
+
+Any client can do the same: `POST` a GeoJSON feature to the items, and `PUT` (the whole
+feature), `PATCH` (only the members you send, `null` removing a property) or `DELETE` a
+feature at its URL. `?dry=true` checks a write and writes nothing:
+
+<!-- test: run -->
+```sh
+curl -s -X PATCH -H 'Content-Type: application/geo+json' \
+  'http://localhost:7878/ds/ogc/collections/Station/items/https%3A%2F%2Fexample.org%2Frail%23LV?dry=true' \
+  -d '{"geometry": {"type": "Point", "coordinates": [4.7155, 50.8812]}}' | grep -o '"dry":true'
+```
+
+<!-- test: output -->
+```text
+"dry":true
+```
+
+- A write is a write of the [REST API](#the-rest-api) on the same record: the same access
+  rights, the same check against the record's shape (what breaks it is written all the same and
+  counted in `TripleTrail-Violations`), and the same audit log. A property is the REST key of
+  the same path; one whose path is more than one property is read-only.
+- A property you send back as you read it changes nothing, so a feature read without
+  `properties` (its facets, an IRI as its label) can be saved as it is; a `PUT` of those
+  facets leaves the other properties alone. Text with a language keeps its language.
+- The geometry is written through the shape's first geometry way when it is one property or
+  two (`geo:hasGeometry/geo:asWKT`): into the feature's geometry node, or a new one for a new
+  feature, and in the CRS of the literal it replaces, so data kept in a projected CRS stays in
+  it. A geometry sent back unchanged (to the centimetre) is not written again. `Content-Crs`
+  says the CRS of the coordinates you send: CRS84 (the default), EPSG:4326 or EPSG:3857.
+- Each feature has an `ETag`; a write with `If-Match` and an older tag is refused with 412, so
+  two editors do not silently overwrite each other.
+
 ## Vector tiles
 
 `/ds/tiles/all/{z}/{x}/{y}.mvt` serves Mapbox Vector Tiles, a layer per class, for MapLibre,
