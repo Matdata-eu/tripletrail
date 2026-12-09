@@ -701,6 +701,8 @@ fn mutate(
             body: &body,
             options: &writes.options,
             if_match: None,
+            precondition: None,
+            geometry: None,
         },
         &mut flagged,
     )

@@ -68,6 +68,20 @@ pub(crate) struct Request<'a> {
     pub(crate) options: &'a tripletrail::UpdateOptions,
     /// `If-Match`: the `ETag`s the record must still have (`*`: it must exist).
     pub(crate) if_match: Option<&'a str>,
+    /// A check run once this dataset's REST writes have let this one take its turn, before
+    /// the record is read: the OGC API's `If-Match` on a feature (#1087).
+    pub(crate) precondition: Option<&'a dyn Fn() -> Result<(), HttpError>>,
+    /// The record's geometry written through a geometry way (#1087).
+    pub(crate) geometry: Option<GeometryEdit>,
+}
+
+/// A geometry written through a geometry way of one or two predicates (`P`, or `P1/P2` such
+/// as `geo:hasGeometry/geo:asWKT`), from the OGC API (#1087).
+pub(crate) struct GeometryEdit {
+    /// The way's predicates.
+    pub(crate) steps: Vec<NamedNode>,
+    /// The new geometry, in CRS84; `None` removes the record's geometry.
+    pub(crate) geometry: Option<tripletrail::geo::Geom>,
 }
 
 /// Answers a write to `/{ds}/api/{rest}` (see the module documentation).
@@ -316,6 +330,9 @@ pub(crate) fn flagged_write(
             ));
         }
     }
+    if let Some(check) = request.precondition {
+        check()?;
+    }
     if let Some(wanted) = request.if_match {
         let current = if exists {
             records(
@@ -439,6 +456,9 @@ pub(crate) fn flagged_write(
                 Triple::new(named.clone(), predicate.clone(), v.clone())
             });
         }
+    }
+    if let Some(edit) = &request.geometry {
+        geometry_change(store, &named, edit, &readable, &mut removed, &mut added)?;
     }
     // An embedded blank node goes with its link when nothing else links to it: its triples,
     // and those of the blank nodes below it that go too.
@@ -604,6 +624,69 @@ pub(crate) fn flagged_write(
             .push(("Location", format!("{base}/v1/{}/{id}", set.slug)));
     }
     Ok(reply)
+}
+
+/// What writing `edit` takes away from the record `named` and adds (#1087). The new literal
+/// is in the CRS of the one it replaces (CRS84 when there is none), so data kept in a projected
+/// CRS stays in it. Through `P1/P2` the record's existing geometry node keeps its other
+/// triples; a record without one gets a new blank node.
+fn geometry_change(
+    store: &tripletrail::store::Dataset,
+    named: &NamedNode,
+    edit: &GeometryEdit,
+    readable: &dyn Fn(GraphNameRef<'_>) -> bool,
+    removed: &mut Vec<(GraphName, Triple)>,
+    added: &mut Vec<Triple>,
+) -> Result<(), HttpError> {
+    use tripletrail::geo::{Crs, geom_literal, parse_wkt_literal_uncached, transform_geom};
+    let read = |s: NamedOrBlankNodeRef<'_>, p: &NamedNode| -> Result<Vec<Quad>, HttpError> {
+        let mut out = Vec::new();
+        for q in store.quads_for_pattern(Some(s), Some(p.as_ref()), None, None) {
+            let q = q.map_err(|e| HttpError::from(tripletrail::Error::from(e)))?;
+            if readable(q.graph_name.as_ref()) {
+                out.push(q);
+            }
+        }
+        Ok(out)
+    };
+    let (holder, last): (NamedOrBlankNode, &NamedNode) = match edit.steps.as_slice() {
+        [p] => (named.clone().into(), p),
+        [first, last] => {
+            let link = read(named.as_ref().into(), first)?
+                .into_iter()
+                .find_map(|q| node(&q.object));
+            match link {
+                Some(n) => (n, last),
+                None => {
+                    if edit.geometry.is_none() {
+                        return Ok(());
+                    }
+                    let b: NamedOrBlankNode = BlankNode::default().into();
+                    added.push(Triple::new(named.clone(), first.clone(), b.clone()));
+                    (b, last)
+                }
+            }
+        }
+        _ => return Err(crate::internal("a geometry way of more than two steps")),
+    };
+    let old = read(holder.as_ref(), last)?;
+    let crs = old
+        .iter()
+        .find_map(|q| parse_wkt_literal_uncached(&q.object))
+        .map_or(Crs::Crs84, |g| g.crs.clone());
+    for q in old {
+        removed.push((q.graph_name, Triple::new(q.subject, q.predicate, q.object)));
+    }
+    if let Some(g) = &edit.geometry {
+        let moved = transform_geom(g, &crs).ok_or_else(|| {
+            HttpError(
+                422,
+                format!("The geometry cannot be written in {}", crs.iri()),
+            )
+        })?;
+        added.push(Triple::new(holder, last.clone(), geom_literal(&moved)));
+    }
+    Ok(())
 }
 
 /// A new record's IRI (#82): `template` with `{uuid}` a random UUID and `{key}` the body's

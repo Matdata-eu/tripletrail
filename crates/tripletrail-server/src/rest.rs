@@ -19,7 +19,8 @@ pub(crate) mod graphql;
 pub(crate) mod search;
 mod write;
 pub(crate) use write::{
-    Method as WriteMethod, Request as WriteRequest, flagged_write, percent_encode, write,
+    GeometryEdit, Method as WriteMethod, Request as WriteRequest, VIOLATIONS, flagged_write,
+    percent_encode, write,
 };
 
 use crate::View;
@@ -488,6 +489,40 @@ fn find<'a>(sets: &'a [ApiSet], slug: &str) -> Result<&'a ApiSet, HttpError> {
     sets.iter()
         .find(|s| s.slug == slug)
         .ok_or_else(|| HttpError(404, format!("No class {slug}")))
+}
+
+/// A key of a REST dataset, as the OGC API's writes map a feature's properties onto it (#1087).
+pub(crate) struct WriteKey {
+    pub(crate) key: String,
+    /// The path, in SPARQL: a feature's property of the same path is this key.
+    pub(crate) path: String,
+    /// Whether a write may change it: its path is one predicate or the inverse of one.
+    pub(crate) writable: bool,
+    /// Its values are `rdf:langString`s, written as `{"language": "text"}`.
+    pub(crate) lang: bool,
+}
+
+/// The slug and keys of the REST dataset of `class`, when the REST API has one.
+pub(crate) fn write_keys(
+    state: &State,
+    entry: &Entry,
+    view: &View,
+    class: &NamedNode,
+) -> Result<Option<(String, Vec<WriteKey>)>, HttpError> {
+    let sets = sets(state, entry, view)?;
+    Ok(sets.iter().find(|s| &s.class == class).map(|s| {
+        let keys = s
+            .fields
+            .iter()
+            .map(|f| WriteKey {
+                key: f.key.clone(),
+                path: f.path.clone(),
+                writable: f.predicate.is_some(),
+                lang: f.lang(),
+            })
+            .collect();
+        (s.slug.clone(), keys)
+    }))
 }
 
 /// `/{ds}/api/v1`: the datasets.

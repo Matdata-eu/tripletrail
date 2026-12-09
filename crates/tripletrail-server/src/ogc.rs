@@ -22,6 +22,8 @@ use tripletrail::shapes::Reader;
 
 mod cql2;
 mod html;
+mod write;
+pub(crate) use write::{Edit, allow, write};
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 const TTS: &str = "http://w3id.org/tripletrail/shapes#";
@@ -48,6 +50,8 @@ const CONFORMANCE: &[&str] = &[
     "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/html",
     "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/oas30",
     "http://www.opengis.net/spec/ogcapi-features-2/1.0/conf/crs",
+    "http://www.opengis.net/spec/ogcapi-features-4/1.0/conf/create-replace-delete",
+    "http://www.opengis.net/spec/ogcapi-features-4/1.0/conf/update",
     "http://www.opengis.net/spec/ogcapi-features-3/1.0/conf/queryables",
     "http://www.opengis.net/spec/ogcapi-features-3/1.0/conf/filter",
     "http://www.opengis.net/spec/ogcapi-features-3/1.0/conf/features-filter",
@@ -3189,7 +3193,12 @@ fn feature(
             "The collection"
         ),
     ]);
-    Ok(with_crs(json(kind, &feature), crs))
+    let mut reply = with_crs(json(kind, &feature), crs);
+    // The tag `If-Match` takes on a write (#1087).
+    if let Some(tag) = write::feature_tag(entry, collection, iri, timeout, view)? {
+        reply.headers.push(("ETag", tag));
+    }
+    Ok(reply)
 }
 
 /// The `Content-Crs` header Part 2 asks for.
