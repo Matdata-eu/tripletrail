@@ -1106,6 +1106,18 @@ pub(crate) fn lock(dir: &Path, exclusive: bool) -> Result<Option<File>, StoreErr
     }
 }
 
+/// Flushes a written file to disk. Opened for writing: on Windows, flushing a file needs a
+/// handle with write access (#1100). A file that cannot be opened for writing, such as one
+/// copied from a read-only backup with its permissions, is flushed through a read handle, as
+/// before.
+pub(crate) fn sync_file(path: &Path) -> io::Result<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .or_else(|_| File::open(path))?
+        .sync_all()
+}
+
 /// Syncs every file under `dir`, and the directories that hold them.
 pub(crate) fn sync_tree(dir: &Path) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
@@ -1113,7 +1125,7 @@ pub(crate) fn sync_tree(dir: &Path) -> io::Result<()> {
         if entry.file_type()?.is_dir() {
             sync_tree(&entry.path())?;
         } else {
-            File::open(entry.path())?.sync_all()?;
+            sync_file(&entry.path())?;
         }
     }
     sync_dir(dir)
@@ -1479,7 +1491,7 @@ fn archive_log(from: &Path, to: &Path) -> io::Result<()> {
     if fs::hard_link(from, to).is_err() {
         let tmp = to.with_extension("log.part");
         fs::copy(from, &tmp)?;
-        File::open(&tmp)?.sync_all()?;
+        sync_file(&tmp)?;
         fs::rename(&tmp, to)?;
     }
     if let Some(dir) = to.parent() {
@@ -1731,7 +1743,7 @@ pub(crate) fn copy_store_dir(from: &Path, to: &Path) -> Result<(), StoreError> {
                 copy(&entry.path(), &target)?;
             } else {
                 fs::copy(entry.path(), &target)?;
-                File::open(&target)?.sync_all()?;
+                sync_file(&target)?;
             }
         }
         sync_dir(to)
@@ -4270,6 +4282,23 @@ mod tests {
     use super::*;
     use crate::id::{Kind, TermId};
     use crate::index::Pattern;
+
+    /// A written file is flushed, and so is one that is read-only, as a file copied from a
+    /// read-only backup is (#1100).
+    #[test]
+    fn a_read_only_file_is_flushed_too() {
+        let dir = tripletrail_testdir::tempdir("sync-file");
+        let path = dir.join("f");
+        fs::write(&path, b"x").unwrap();
+        sync_file(&path).unwrap();
+        let mut p = fs::metadata(&path).unwrap().permissions();
+        p.set_readonly(true);
+        fs::set_permissions(&path, p).unwrap();
+        // Windows cannot flush through a read handle; elsewhere this must not fail.
+        if cfg!(not(windows)) {
+            sync_file(&path).unwrap();
+        }
+    }
 
     /// An index written a window at a time, even windows of a few slots whose entries run on
     /// into the next one and, past the last slot, wrap around to the first, finds every key,
