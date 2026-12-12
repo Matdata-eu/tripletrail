@@ -936,9 +936,11 @@ two requests:
   (`dash:hidden`), `deactivated`, `hiddenFrom` and `onlyFor` (lists of readers), and
   `profiles` (the IRIs of its `tts:inProfile`, node shapes only), `color`, `minZoom` and
   `drawOrder` (the map's `tts:` settings of a node shape), and `facet` and `time` (IRIs of
-  `tts:facet` and `tts:time`). The answer also gives
+  `tts:facet` and `tts:time`). Each node shape and property shape also has its `constraints`,
+  the SHACL Core constraints it holds, in the forms `…/shapes/edit` takes them (#1136). The
+  answer also gives
   `source`, `version`, `versions`, `bound` (the repository, when the set comes from git),
-  `editable`, and `profiles`: each profile the shapes declare (`a tts:Profile`) or name, with
+  `editable`, `settings` and `constraints` (the names the edit API takes), and `profiles`: each profile the shapes declare (`a tts:Profile`) or name, with
   its `iri`, `label` (`skos:prefLabel` or `rdfs:label`) and the number of node `shapes` in it. It works without `--location` too, read-only.
 - `GET …/shapes/form` gives the fields of the page's forms, for a node shape (`node`) and a
   property shape (`property`), read from the editor shapes the server ships
@@ -946,7 +948,9 @@ two requests:
   `description`, `editor` (the `dash:` editor's local name, such as `TextFieldWithLangEditor`
   or `EnumSelectEditor`), `multiple`, and when they apply `datatype`, `pattern`, `min`, `max`,
   the values to choose from (`in`: `{value, label}`) or the `class` whose instances are
-  offered (`sh:PropertyGroup`, `tts:Profile`).
+  offered (`sh:PropertyGroup`, `tts:Profile`). `nodeConstraints` and `propertyConstraints`
+  are the fields of the SHACL Core constraints, each with its `constraint` (the name the edit
+  API takes) in place of `setting`, and its help text as `description`.
   The web UI draws these, and the record forms, with one renderer, `/$/ui/forms.js`
   (`window.TripleTrailForms`): editors and viewers are looked up by the local name of a field's
   `dash:editor` or `dash:viewer` (`BooleanSelectEditor`, `EnumSelectEditor`, `TextAreaEditor`,
@@ -960,7 +964,27 @@ two requests:
   changes settings in the own set and keeps it as its next version (`{"version", "changed"}`).
   `path` picks the property shape of that `sh:path` (none: the node shape itself); `value:
   null`, `""` or `false` removes the setting; a text replaces the values of its `lang` only;
-  `hiddenFrom` and `onlyFor` take a list of reader names, `profiles` a list of IRIs. The body
+  `hiddenFrom` and `onlyFor` take a list of reader names, `profiles` a list of IRIs.
+  A change with `constraint` in place of `setting` sets a SHACL Core constraint (#1136),
+  named by the local name of its predicate, and `value: null` (or `""`, `[]`, `false`)
+  removes it:
+  - on a property shape (with `path`): `class`, `datatype`, `equals`, `disjoint`,
+    `lessThan`, `lessThanOrEquals`, `node`, `qualifiedValueShape` and `not` take an IRI;
+    `minCount`, `maxCount`, `minLength`, `maxLength`, `qualifiedMinCount` and
+    `qualifiedMaxCount` a whole number of 0 or more; `nodeKind` one of `IRI`, `BlankNode`,
+    `Literal`, `BlankNodeOrIRI`, `BlankNodeOrLiteral`, `IRIOrLiteral`; `pattern` a regular
+    expression and `flags` its flags (`s`, `m`, `i`, `x`, `q`); `uniqueLang` and
+    `qualifiedValueShapesDisjoint` `true`; `languageIn` a list of language tags; `and`, `or`
+    and `xone` a list of shape IRIs; `minInclusive`, `minExclusive`, `maxInclusive`,
+    `maxExclusive` and `hasValue` a value, and `in` a list of values. A value is a number, a
+    boolean or a text (a literal of that type), `{"iri"}`, or `{"value", "datatype"?, "lang"?}`.
+  - on a node shape or a property shape: `severity` (`Violation`, `Warning`, `Info`, `Debug`
+    or `Trace`) and `message` (a text, replacing those of its `lang` only);
+  - on a node shape (without `path`): `closed` (`true`) and `ignoredProperties` (a list of
+    IRIs).
+
+  Lists are written as RDF lists, and a removed list goes with its cells. A value of the wrong
+  form, or a constraint on the wrong kind of shape, answers `400` naming the constraint. The body
   can also hold `"profiles": [{"iri", "label"}]`, profiles to declare (`a tts:Profile ;
   skos:prefLabel`) in the own file that declares profiles, or a new `profiles.ttl`; with
   them, `changes` may be empty. A shape that is not in the own set

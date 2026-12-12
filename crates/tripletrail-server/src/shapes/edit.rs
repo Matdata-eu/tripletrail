@@ -1,7 +1,9 @@
 //! The shapes editor's routes (#145): `GET …/shapes/outline`, every node shape of the layers
 //! with its property shapes and their reader settings, and `POST …/shapes/edit`, which
-//! changes those settings in the dataset's own set, as its next version.
+//! changes those settings, and the SHACL Core constraints (#1136, see [`super::constraints`]),
+//! in the dataset's own set, as its next version.
 
+use super::constraints::{self, Form, On};
 use super::{
     Active, Binding, SetFile, WRITES, active, current, invalid, own_files, versions, write_version,
 };
@@ -121,34 +123,49 @@ pub(crate) fn form() -> Result<Value, HttpError> {
     };
     let local = |iri: &str| iri.rsplit(['#', '/', ':']).next().unwrap_or(iri).to_owned();
     let mut out = Map::new();
-    for (key, class) in [("node", "NodeShape"), ("property", "PropertyShape")] {
-        let Some(shape) = g
-            .subjects_for_predicate_object(&sh("targetClass"), &sh(class))
-            .next()
-        else {
-            continue;
-        };
+    // The reader settings' forms, then the constraints' (#1136).
+    for (key, form) in [
+        ("node", "NodeShapeForm"),
+        ("property", "PropertyShapeForm"),
+        ("nodeConstraints", "NodeConstraintsForm"),
+        ("propertyConstraints", "PropertyConstraintsForm"),
+    ] {
+        let shape = NamedNode::new_unchecked(format!("urn:tripletrail:editor:{form}"));
         let mut fields: Vec<(f64, Value)> = Vec::new();
         for f in g
-            .objects_for_subject_predicate(shape, &sh("property"))
+            .objects_for_subject_predicate(&shape, &sh("property"))
             .filter_map(node_of)
         {
             let Some(TermRef::NamedNode(path)) = g.object_for_subject_predicate(&f, &sh("path"))
             else {
                 continue;
             };
-            let Some((name, _, kind)) = SETTINGS.iter().find(|(_, p, _)| *p == path.as_str())
-            else {
+            let constraint = key.ends_with("Constraints");
+            let Some((name, kind)) = (if constraint {
+                constraints::by_predicate(path.as_str()).map(|n| (n, Kind::Iri))
+            } else {
+                SETTINGS
+                    .iter()
+                    .find(|(_, p, _)| *p == path.as_str())
+                    .map(|(n, _, k)| (*n, *k))
+            }) else {
                 return Err(HttpError(
                     500,
-                    format!("editor.ttl: {} is no setting of the editor", path.as_str()),
+                    format!(
+                        "editor.ttl: {} is no {} of the editor",
+                        path.as_str(),
+                        if constraint { "constraint" } else { "setting" }
+                    ),
                 ));
             };
             let order = text(&g, f.as_ref(), &sh("order"))
                 .and_then(|o| o.parse::<f64>().ok())
                 .unwrap_or(f64::MAX);
             let mut v = Map::new();
-            v.insert("setting".into(), json!(name));
+            v.insert(
+                (if constraint { "constraint" } else { "setting" }).into(),
+                json!(name),
+            );
             v.insert("label".into(), json!(text(&g, f.as_ref(), &sh("name"))));
             if let Some(d) = text(&g, f.as_ref(), &sh("description")) {
                 v.insert("description".into(), json!(d));
@@ -185,7 +202,7 @@ pub(crate) fn form() -> Result<Value, HttpError> {
                 })
                 .unwrap_or_else(|| local(iri.as_str()))
             };
-            if *kind == Kind::Readers {
+            if kind == Kind::Readers {
                 let readers: Vec<Value> = shapes::Reader::ALL
                     .iter()
                     .map(|r| json!({ "value": r.name(), "label": label_of(r.iri().as_ref()) }))
@@ -452,6 +469,10 @@ pub(crate) fn outline(
                 .map(|p| {
                     let mut v = settings_of(&all, p.as_ref());
                     v.insert("path".into(), json!(path_of(&all, p.as_ref())));
+                    v.insert(
+                        "constraints".into(),
+                        Value::Object(constraints::of(&all, p.as_ref())),
+                    );
                     // What it links to or holds, for the diagram: sh:class, else sh:datatype.
                     for (key, predicate) in [("class", "class"), ("datatype", "datatype")] {
                         if let Some(TermRef::NamedNode(t)) =
@@ -479,6 +500,10 @@ pub(crate) fn outline(
             };
             v.insert("iri".into(), iri.clone());
             v.insert("classes".into(), json!(classes_of(&n)));
+            v.insert(
+                "constraints".into(),
+                Value::Object(constraints::of(&all, n.as_ref())),
+            );
             v.insert("layer".into(), json!(layer));
             v.insert("overrides".into(), json!(below));
             // Whether it changes the shape below (`tts:refines`) rather than replacing it.
@@ -519,6 +544,7 @@ pub(crate) fn outline(
         "bound": bound.as_ref().map(|b| b.url.clone()),
         "editable": folder.is_some() && bound.is_none() && entry.mode != crate::admin::Mode::ReadOnly,
         "settings": SETTINGS.map(|(n, _, _)| n),
+        "constraints": constraints::CONSTRAINTS.map(|(n, _, _)| n).to_vec(),
         "profiles": profiles_of(&all),
         "shapes": list,
     }))
@@ -573,6 +599,8 @@ struct Change {
     kind: Kind,
     value: Value,
     lang: Option<String>,
+    /// A SHACL Core constraint (`constraint`) rather than a setting: its name and form.
+    constraint: Option<(&'static str, Form)>,
 }
 
 fn change(v: &Value) -> Result<Change, HttpError> {
@@ -588,26 +616,62 @@ fn change(v: &Value) -> Result<Change, HttpError> {
         }
         Some(_) => return Err(bad("path is the IRI of the property")),
     };
+    let lang = v["lang"]
+        .as_str()
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned);
+    let value = v.get("value").cloned().unwrap_or(Value::Null);
+    if let Some(name) = v.get("constraint") {
+        let name = name
+            .as_str()
+            .ok_or_else(|| bad("constraint is the name of a SHACL constraint"))?;
+        let (predicate, form, on) = constraints::constraint(name)?;
+        match (on, &path) {
+            (On::Property, None) => {
+                return Err(bad(&format!(
+                    "{name} is a constraint of a property shape: give its path"
+                )));
+            }
+            (On::Node, Some(_)) => {
+                return Err(bad(&format!(
+                    "{name} is a constraint of a node shape: give no path"
+                )));
+            }
+            _ => {}
+        }
+        let name = constraints::by_predicate(predicate.as_str()).unwrap_or_default();
+        return Ok(Change {
+            shape,
+            path,
+            predicate,
+            // A message replaces the values of its language only, as a text setting does.
+            kind: if form == Form::Text {
+                Kind::Text
+            } else {
+                Kind::Iri
+            },
+            value,
+            lang,
+            constraint: Some((name, form)),
+        });
+    }
     let name = v["setting"]
         .as_str()
-        .ok_or_else(|| bad("each change names its setting"))?;
+        .ok_or_else(|| bad("each change names its setting or its constraint"))?;
     let (predicate, kind) = setting(name)?;
     if kind == Kind::Iris && path.is_some() {
         return Err(bad(
             "profiles are set on node shapes: property shapes take their node shape's",
         ));
     }
-    let lang = v["lang"]
-        .as_str()
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned);
     Ok(Change {
         shape,
         path,
         predicate,
         kind,
-        value: v.get("value").cloned().unwrap_or(Value::Null),
+        value,
         lang,
+        constraint: None,
     })
 }
 
@@ -767,7 +831,7 @@ pub(crate) fn edit(
         .filter(|c| !c.is_empty() || !declared.is_empty())
         .ok_or_else(|| {
             HttpError::bad_request(
-                "edit takes {\"changes\": [{shape, path?, setting, value, lang?}], \"profiles\"?: [{iri, label}]}",
+                "edit takes {\"changes\": [{shape, path?, setting or constraint, value, lang?}], \"profiles\"?: [{iri, label}]}",
             )
         })?
         .iter()
@@ -942,11 +1006,20 @@ pub(crate) fn edit(
             })
             .map(|t| t.into_owned())
             .collect();
+        let (new, cells) = match c.constraint {
+            Some((name, form)) => constraints::objects(name, form, &c.value, c.lang.as_deref())?,
+            None => (objects(c)?, Vec::new()),
+        };
         for t in &old {
             g.remove(t);
+            // The cells of a list it held.
+            constraints::remove_unused(g, t.object.as_ref());
         }
-        for o in objects(c)? {
+        for o in new {
             g.insert(&Triple::new(subject.clone(), c.predicate.clone(), o));
+        }
+        for t in &cells {
+            g.insert(t);
         }
         changed[at] = true;
     }

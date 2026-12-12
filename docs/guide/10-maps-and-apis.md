@@ -1823,6 +1823,45 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/outline' | grep -o '"profile
 "profiles":[{"iri":"urn:tripletrail:profile:maintenance","label":"Maintenance","shapes":1}]
 ```
 
+The same request changes what validation checks: a change names a SHACL Core `constraint` in
+place of a `setting`. On a property shape (`path`), every constraint of SHACL Core:
+`minCount`, `datatype`, `pattern`, `in` and the rest; on a node shape and a property shape
+`severity` and `message`; on a node shape `closed` and `ignoredProperties`. Lists are JSON
+arrays, and `null` removes a constraint. This checks that station codes are three capitals,
+and makes a code that is not a warning, with a message of its own:
+
+<!-- test: file code.json -->
+```json
+{"changes": [
+  {"shape": "https://example.org/pack/rail#Station", "path": "https://example.org/rail#code",
+   "constraint": "pattern", "value": "^[A-Z]{3}$"},
+  {"shape": "https://example.org/pack/rail#Station", "path": "https://example.org/rail#code",
+   "constraint": "severity", "value": "Warning"},
+  {"shape": "https://example.org/pack/rail#Station", "path": "https://example.org/rail#code",
+   "constraint": "message", "value": "A station code is three capitals", "lang": "en"}]}
+```
+
+<!-- test: run -->
+```sh
+curl -s -X POST 'http://localhost:7878/$/datasets/ds/shapes/edit' \
+  -H 'Content-Type: application/json' --data-binary @code.json
+echo
+curl -s 'http://localhost:7878/$/datasets/ds/shapes/outline' | grep -o '"pattern":"[^"]*","severity":"Warning"'
+```
+
+<!-- test: output -->
+```text
+{"changed":["Station.ttl"],"version":3}
+"pattern":"^[A-Z]{3}$","severity":"Warning"
+```
+
+The outline gives each shape's and property's `constraints` in the same form (here also the
+`minCount`, `maxCount` and `datatype` the generated shape found), and an invalid value (a
+negative count, a pattern that is no regular expression) answers `400` naming the constraint.
+As with settings, the own file holds the station shape's changed property only, copied whole
+from below, so the constraints the pack or the generated shape give it stay, and so do the
+other properties'.
+
 ### Check a pack before you upgrade
 
 Before installing a new release of a pack, ask what it would do: the same `PUT` with
@@ -1908,7 +1947,7 @@ curl -s -D - -o /dev/null 'http://localhost:7878/$/datasets/ds/shapes' | grep -i
 
 <!-- test: output -->
 ```text
-TripleTrail-Shapes: pack rail-pack@v4.0; local; version=2
+TripleTrail-Shapes: pack rail-pack@v4.0; local; version=3
 ```
 
 ### Draw a line between two features

@@ -5,6 +5,7 @@
 //! last [`KEEP`]) in the store directory's `shapes` folder, so a store copy carries them.
 //! See [`tripletrail::shapes`].
 
+pub(crate) mod constraints;
 pub(crate) mod edit;
 
 use crate::View;
