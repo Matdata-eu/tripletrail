@@ -1094,5 +1094,27 @@ mod tests {
         // With no shape below at all, it stays as it is.
         let out = overlay(&Graph::new(), &own);
         assert_eq!(out.len(), own.len());
+        // A property group declared above too takes its label and order from above, by
+        // predicate (#1137): renamed and ordered on the Shapes page.
+        let lower = parse(&format!(
+            "{prefixes}@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+             ex:G a sh:PropertyGroup ; rdfs:label \"Identity\" ; sh:order 1 ; rdfs:comment \"Who\" ."
+        ));
+        let upper = parse(&format!(
+            "{prefixes}@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+             ex:G a sh:PropertyGroup ; rdfs:label \"Names\" ."
+        ));
+        let out = overlay(&lower, &upper);
+        let group = NamedNode::new_unchecked("http://ex.org/G");
+        let of = |p: NamedNode| {
+            out.objects_for_subject_predicate(&group, &p)
+                .map(|t| t.to_string())
+                .collect::<Vec<_>>()
+        };
+        let rdfs =
+            |l: &str| NamedNode::new_unchecked(format!("http://www.w3.org/2000/01/rdf-schema#{l}"));
+        assert_eq!(of(rdfs("label")), ["\"Names\""]);
+        assert_eq!(of(sh("order")).len(), 1);
+        assert_eq!(of(rdfs("comment")), ["\"Who\""]);
     }
 }

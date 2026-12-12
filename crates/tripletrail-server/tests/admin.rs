@@ -1552,6 +1552,135 @@ fn the_shapes_editor_sets_and_removes_constraints() {
     );
 }
 
+/// The Shapes page's property groups (#1137): the edit API makes, renames and orders them, a
+/// pack's group is copied to an own file with its other languages, and the outline lists them
+/// in order. The form gives each constraint's form and the datatypes with a line on each.
+#[test]
+fn the_shapes_editor_makes_renames_and_orders_groups() {
+    let dir = temp_dir("shapes-groups");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\nex:s1 a ex:Station ; ex:name \"S1\" .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let url = |path: &str| format!("{}/$/datasets/kg/shapes{path}", s.base);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let json =
+        |r: ureq::Response| -> Value { serde_json::from_str(&r.into_string().unwrap()).unwrap() };
+    let pack = serde_json::json!({
+        "name": "rail",
+        "version": "1.0",
+        "files": { "Station.ttl":
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             @prefix ex: <http://example.com/> .\n\
+             ex:Identity a sh:PropertyGroup ; rdfs:label \"Identity\"@en , \"Identiteit\"@nl ; sh:order 1 .\n\
+             ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ;\n\
+               sh:property [ sh:path ex:name ; sh:group ex:Identity ] .\n" },
+    });
+    json(
+        w("PUT", "/pack")
+            .set("Content-Type", "application/json")
+            .send_string(&pack.to_string())
+            .unwrap(),
+    );
+    let edit = |body: Value| -> Result<Value, (u16, String)> {
+        match w("POST", "/edit")
+            .set("Content-Type", "application/json")
+            .send_string(&body.to_string())
+        {
+            Ok(r) => Ok(json(r)),
+            Err(ureq::Error::Status(code, r)) => Err((code, r.into_string().unwrap())),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let groups = || json(ureq::get(&url("/outline")).call().unwrap())["groups"].clone();
+    // Renamed in English, a new group first, and TripleTrail's own Links group renamed.
+    let r = edit(serde_json::json!({ "groups": [
+        { "iri": "http://example.com/Identity", "label": "Names", "lang": "en" },
+        { "iri": "http://example.com/Codes", "label": "Codes", "order": 0 },
+        { "iri": "http://w3id.org/tripletrail/shapes#Group-Links", "label": "Connections", "lang": "en" },
+    ] }))
+    .unwrap();
+    assert_eq!(r["changed"], serde_json::json!(["groups.ttl"]), "{r}");
+    let g = groups();
+    let by = |iri: &str| {
+        g.as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["iri"] == iri)
+            .unwrap()
+            .clone()
+    };
+    // In sh:order: Codes (0) before Identity (1).
+    let at = |iri: &str| g.as_array().unwrap().iter().position(|x| x["iri"] == iri);
+    assert_eq!(g[0]["iri"], "http://example.com/Codes", "{g}");
+    assert!(
+        at("http://example.com/Codes") < at("http://example.com/Identity"),
+        "{g}"
+    );
+    let identity = by("http://example.com/Identity");
+    assert_eq!(
+        identity["labelByLanguage"],
+        serde_json::json!({ "en": "Names", "nl": "Identiteit" })
+    );
+    assert_eq!(identity["order"], 1.0);
+    assert_eq!(identity["properties"], 1);
+    assert_eq!(
+        by("http://w3id.org/tripletrail/shapes#Group-Links")["label"],
+        "Connections"
+    );
+    // Ordered: Identity first now; the pack's file is not changed.
+    edit(serde_json::json!({ "groups": [
+        { "iri": "http://example.com/Identity", "order": -1 },
+    ] }))
+    .unwrap();
+    assert_eq!(groups()[0]["iri"], "http://example.com/Identity");
+    // A wrong order or label is 400.
+    for bad in [
+        serde_json::json!({ "iri": "http://example.com/Codes", "order": "first" }),
+        serde_json::json!({ "iri": "http://example.com/Codes", "label": 3 }),
+        serde_json::json!({ "label": "No IRI" }),
+    ] {
+        let (code, message) = edit(serde_json::json!({ "groups": [bad] })).unwrap_err();
+        assert_eq!(code, 400, "{message}");
+        assert!(message.contains("groups"), "{message}");
+    }
+
+    // The form: each constraint's form, and the datatypes with a line on each.
+    let form = json(ureq::get(&url("/form")).call().unwrap());
+    let field = |name: &str| {
+        form["propertyConstraints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["constraint"] == name)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(field("minCount")["form"], "count");
+    assert_eq!(field("in")["form"], "terms");
+    let wkt = field("datatype")["in"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["value"] == "http://www.opengis.net/ont/geosparql#wktLiteral")
+        .unwrap()
+        .clone();
+    assert!(wkt["label"].as_str().unwrap().contains("WKT"), "{wkt}");
+    assert!(
+        wkt["description"]
+            .as_str()
+            .unwrap()
+            .contains("Well-Known Text"),
+        "{wkt}"
+    );
+}
+
 #[test]
 fn a_shape_pack_sits_between_the_generated_shapes_and_the_own_set() {
     let dir = temp_dir("shape-pack");
@@ -4223,4 +4352,74 @@ fn the_catalog_describes_datasets_on_the_datasets_page() {
     )
     .unwrap();
     assert_eq!(one["description"], "Tracks and stations.");
+}
+
+/// A constraint set in a way the edit forms cannot give (#1137): an inline `sh:or` and
+/// `sh:node`, two `sh:class`. The outline names it in `inTurtle` and gives no value for it.
+#[test]
+fn the_outline_names_constraints_set_in_turtle() {
+    let dir = temp_dir("shapes-in-turtle");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\nex:s1 a ex:Station ; ex:name \"S1\" .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let url = |path: &str| format!("{}/$/datasets/kg/shapes{path}", s.base);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let pack = serde_json::json!({
+        "name": "rail",
+        "version": "1.0",
+        "files": { "Station.ttl":
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n\
+             @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+             @prefix ex: <http://example.com/> .\n\
+             ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ;\n\
+               sh:property [ sh:path ex:name ; sh:minCount 1 ;\n\
+                 sh:or ( [ sh:datatype xsd:string ] [ sh:datatype rdf:langString ] ) ] ,\n\
+               [ sh:path ex:operator ; sh:node [ sh:property [ sh:path ex:code ; sh:minCount 1 ] ] ;\n\
+                 sh:class ex:Operator , ex:Company ] .\n" },
+    });
+    w("PUT", "/pack")
+        .set("Content-Type", "application/json")
+        .send_string(&pack.to_string())
+        .unwrap();
+    let o: Value = serde_json::from_str(
+        &ureq::get(&url("/outline"))
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    )
+    .unwrap();
+    let shape = o["shapes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["iri"] == "http://example.com/StationShape")
+        .unwrap();
+    let of = |path: &str| {
+        shape["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["path"] == path)
+            .unwrap()["constraints"]
+            .clone()
+    };
+    let name = of("http://example.com/name");
+    assert_eq!(name["inTurtle"], serde_json::json!(["or"]), "{name}");
+    assert_eq!(name.get("or"), None);
+    assert_eq!(name["minCount"], 1);
+    let operator = of("http://example.com/operator");
+    assert_eq!(
+        operator["inTurtle"],
+        serde_json::json!(["class", "node"]),
+        "{operator}"
+    );
+    assert_eq!(operator.get("class"), None);
 }

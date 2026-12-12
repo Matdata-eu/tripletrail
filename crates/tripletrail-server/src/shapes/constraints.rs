@@ -48,6 +48,26 @@ pub(crate) enum Form {
     Text,
 }
 
+impl Form {
+    /// Its name in `GET …/shapes/form`, from which the Shapes page picks the field (#1137).
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Form::Iri => "iri",
+            Form::Count => "count",
+            Form::Term => "term",
+            Form::Terms => "terms",
+            Form::Iris => "iris",
+            Form::Langs => "langs",
+            Form::Flag => "flag",
+            Form::Pattern => "pattern",
+            Form::Flags => "flags",
+            Form::NodeKind => "nodeKind",
+            Form::Severity => "severity",
+            Form::Text => "text",
+        }
+    }
+}
+
 /// Where a constraint goes: on a property shape, a node shape, or either.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum On {
@@ -122,13 +142,13 @@ pub(crate) fn constraint(name: &str) -> Result<(NamedNode, Form, On), HttpError>
         })
 }
 
-/// The constraint whose predicate is `iri`, by name.
-pub(crate) fn by_predicate(iri: &str) -> Option<&'static str> {
+/// The constraint whose predicate is `iri`: its name and form.
+pub(crate) fn by_predicate(iri: &str) -> Option<(&'static str, Form)> {
     let local = iri.strip_prefix(SH)?;
     CONSTRAINTS
         .iter()
         .find(|(n, _, _)| *n == local)
-        .map(|(n, _, _)| *n)
+        .map(|(n, f, _)| (*n, *f))
 }
 
 /// The objects a constraint is set to, with the triples of its RDF list when it is one: none
@@ -351,12 +371,32 @@ pub(crate) fn of(
     subject: NamedOrBlankNodeRef<'_>,
 ) -> serde_json::Map<String, Value> {
     let mut out = serde_json::Map::new();
+    // Those set in a way these forms cannot give (#1137): an inline shape, a list with inline
+    // members, several values. Named, not given, so that an editor shows them as set in the
+    // Turtle and does not replace them unknowingly.
+    let mut in_turtle = Vec::new();
     for (name, form, _) in CONSTRAINTS {
         let p = sh(name);
         let values: Vec<TermRef<'_>> = graph.objects_for_subject_predicate(subject, &p).collect();
         let Some(first) = values.first().copied() else {
             continue;
         };
+        let plain = |t: TermRef<'_>| matches!(t, TermRef::NamedNode(_) | TermRef::Literal(_));
+        let list = |t: TermRef<'_>| {
+            (t == rdf::NIL.into() || node(t).is_some()) && members(graph, t).into_iter().all(plain)
+        };
+        let shown = match form {
+            Form::Text => values.iter().all(|v| matches!(v, TermRef::Literal(_))),
+            _ if values.len() > 1 => false,
+            Form::Iri | Form::NodeKind | Form::Severity => matches!(first, TermRef::NamedNode(_)),
+            Form::Iris | Form::Langs | Form::Terms => list(first),
+            Form::Term => plain(first),
+            _ => matches!(first, TermRef::Literal(_)),
+        };
+        if !shown {
+            in_turtle.push(name);
+            continue;
+        }
         let v = match form {
             Form::Iri | Form::NodeKind | Form::Severity => match first {
                 TermRef::NamedNode(n) => match form {
@@ -414,6 +454,9 @@ pub(crate) fn of(
             }
         };
         out.insert(name.to_owned(), v);
+    }
+    if !in_turtle.is_empty() {
+        out.insert("inTurtle".to_owned(), json!(in_turtle));
     }
     out
 }
