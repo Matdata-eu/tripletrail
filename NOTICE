@@ -79,6 +79,11 @@ This product includes software developed by third parties:
   under the BSD 3-Clause license, with the notices of the components it
   bundles; see crates/tripletrail-server/ui/vendor/maplibre/LICENSE.txt.
 
+- terra-draw 1.40.0 and terra-draw-maplibre-gl-adapter 1.5.0
+  (https://terradraw.io), Copyright 2022 James Milner, embedded in the server's
+  web UI for drawing a record's geometry under the MIT license; see
+  crates/tripletrail-server/ui/vendor/terra-draw/LICENSE.
+
 - Swagger UI 5.34.0 (https://swagger.io/tools/swagger-ui/), Copyright
   2020-2021 SmartBear Software Inc., embedded in the server's web UI for the
   REST API's docs page under the Apache License 2.0, with the notices of the

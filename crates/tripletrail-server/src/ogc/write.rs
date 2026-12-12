@@ -65,6 +65,19 @@ pub(crate) fn allow(
     .to_owned())
 }
 
+/// The collections whose geometry a write may change (#1156): each one's class and id.
+pub(crate) fn editable(
+    state: &State,
+    entry: &Entry,
+    view: &View,
+) -> Result<Vec<(NamedNode, String)>, HttpError> {
+    Ok(super::collections(state, entry, view)?
+        .iter()
+        .filter(|c| writable_way(c).is_some())
+        .map(|c| (c.class.clone(), c.id.clone()))
+        .collect())
+}
+
 /// The predicates of the collection's first geometry way, when it is one or two.
 fn writable_way(collection: &Collection) -> Option<Vec<NamedNode>> {
     let path = collection.geometry.path()?;
