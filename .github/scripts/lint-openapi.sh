@@ -8,7 +8,6 @@ set -euo pipefail
 bin="${1:?usage: lint-openapi.sh TRIPLETRAIL_BINARY}"
 here="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
-port=$((20000 + RANDOM % 20000))
 cleanup() { [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null; rm -rf "$work"; }
 trap cleanup EXIT
 # A step that fails before any lint ran (the server not starting, a load refused) says which
@@ -30,8 +29,16 @@ ex:s1 a ex:Station ; rdfs:label "Station 1"@en ; ex:tracks 3 ; ex:open true ;
   geo:hasGeometry [ geo:asWKT "POINT(4 50)"^^geo:wktLiteral ] .
 TTL
 
-"$bin" serve --bind "127.0.0.1:$port" --dataset network --dataset embedded > "$work/serve.log" 2>&1 &
+# The server picks a free port itself and logs it (#1128): a port chosen here could be taken.
+"$bin" serve --bind 127.0.0.1:0 --dataset network --dataset embedded > "$work/serve.log" 2>&1 &
 pid=$!
+port=
+for _ in $(seq 100); do
+  port="$(sed -n 's|.*listening on https\{0,1\}://127\.0\.0\.1:\([0-9]*\)/.*|\1|p' "$work/serve.log" | head -n 1)"
+  [ -n "$port" ] && break
+  sleep 0.2
+done
+test -n "$port"
 for _ in $(seq 100); do
   curl -sf "http://127.0.0.1:$port/\$/ready" > /dev/null && break
   sleep 0.2
