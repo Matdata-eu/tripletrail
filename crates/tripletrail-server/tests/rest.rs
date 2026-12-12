@@ -1446,3 +1446,256 @@ fn a_page_past_the_value_cap_is_refused_early() {
         "{body}"
     );
 }
+
+/// A batch (#1152): many records written in one transaction, all or nothing, with an answer
+/// per operation; on the tripletrail store and on Oxigraph (one SPARQL update).
+#[test]
+fn a_batch_writes_many_records_all_or_nothing() {
+    for engine in [Engine::new_tripletrail(), Engine::new_oxigraph().unwrap()] {
+        engine
+            .load(
+                RdfFormat::Turtle,
+                "@prefix ex: <http://example.com/> .\n\
+                 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                 ex:o1 a ex:Operator ; rdfs:label \"Infrabel\" .\n\
+                 ex:o2 a ex:Operator ; rdfs:label \"SNCF\" .\n\
+                 ex:s1 a ex:Station ; rdfs:label \"Brussels\" ; ex:tracks 4 ; ex:hasOperator ex:o1 .\n\
+                 ex:s2 a ex:Station ; rdfs:label \"Gent\" ; ex:tracks 2 ; ex:hasOperator ex:o1 .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        let base = start(engine);
+        let batch = format!("{base}/kg/api/batch");
+        let count = |query: &str| -> usize {
+            let r = ureq::get(&format!("{base}/kg/query"))
+                .query("query", query)
+                .call()
+                .unwrap();
+            let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+            v["results"]["bindings"].as_array().unwrap().len()
+        };
+        let stations = "SELECT ?s WHERE { ?s a <http://example.com/Station> }";
+        let (_, etag, _) = {
+            let r = ureq::get(&format!(
+                "{base}/kg/api/v1/Station/http%3A%2F%2Fexample.com%2Fs2"
+            ))
+            .call()
+            .unwrap();
+            (r.status(), r.header("ETag").unwrap().to_owned(), ())
+        };
+
+        // A mixed batch: a new record, a change, a replacement under If-Match, a delete.
+        let (status, flagged, answer) = write(
+            "POST",
+            &batch,
+            &json!({ "operations": [
+                { "method": "POST", "dataset": "Station", "record": { "id": "http://example.com/s3", "label": "Liège", "tracks": 3 } },
+                { "method": "PATCH", "dataset": "Station", "id": "http://example.com/s1", "record": { "tracks": 6 } },
+                { "method": "PUT", "dataset": "Station", "id": "http://example.com/s2", "ifMatch": etag, "record": { "label": "Gent-Sint-Pieters", "hasOperator": "http://example.com/o2" } },
+                { "method": "DELETE", "dataset": "Operator", "id": "http://example.com/o1" },
+            ] }),
+        );
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(flagged, None);
+        assert_eq!(answer["written"], true);
+        let results = answer["results"].as_array().unwrap();
+        let statuses: Vec<u64> = results
+            .iter()
+            .map(|r| r["status"].as_u64().unwrap())
+            .collect();
+        assert_eq!(statuses, [201, 200, 200, 204], "{answer}");
+        assert_eq!(results[0]["record"]["label"], "Liège");
+        assert_eq!(results[1]["record"]["tracks"], 6);
+        // A replacement drops the keys it leaves out.
+        assert_eq!(results[2]["record"]["tracks"], Value::Null, "{answer}");
+        assert!(results[2]["etag"].as_str().unwrap().starts_with('"'));
+        assert_eq!(results[3]["id"], "http://example.com/o1");
+        assert_eq!(count(stations), 3);
+        assert_eq!(
+            count("SELECT ?p WHERE { <http://example.com/o1> ?p ?o }"),
+            0
+        );
+
+        // One operation that cannot be written: nothing is, the answer has its status, the
+        // others 424.
+        let (status, _, answer) = write(
+            "POST",
+            &batch,
+            &json!({ "operations": [
+                { "method": "POST", "dataset": "Station", "record": { "id": "http://example.com/s4", "label": "Namur" } },
+                { "method": "DELETE", "dataset": "Station", "id": "http://example.com/s3" },
+                { "method": "PATCH", "dataset": "Station", "id": "http://example.com/s1", "record": { "colour": "red" } },
+                { "method": "PATCH", "dataset": "Station", "id": "http://example.com/nope", "record": { "tracks": 1 } },
+            ] }),
+        );
+        assert_eq!(status, 422, "{answer}");
+        assert_eq!(answer["written"], false);
+        let results = answer["results"].as_array().unwrap();
+        let statuses: Vec<u64> = results
+            .iter()
+            .map(|r| r["status"].as_u64().unwrap())
+            .collect();
+        assert_eq!(statuses, [424, 424, 422, 404], "{answer}");
+        assert_eq!(results[2]["errors"][0]["key"], "colour", "{answer}");
+        assert_eq!(count(stations), 3, "nothing written");
+        assert_eq!(
+            count("SELECT ?s WHERE { <http://example.com/s3> ?p ?o }"),
+            3
+        );
+
+        // A stale If-Match, a record written twice, a bad operation.
+        let (status, _, answer) = write(
+            "POST",
+            &batch,
+            &json!({ "operations": [
+                { "method": "DELETE", "dataset": "Station", "id": "http://example.com/s2", "ifMatch": etag },
+                { "method": "PATCH", "dataset": "Station", "id": "http://example.com/s1", "record": { "tracks": 7 } },
+                { "method": "DELETE", "dataset": "Station", "id": "http://example.com/s1" },
+                { "method": "MOVE", "dataset": "Station" },
+                { "method": "POST", "dataset": "Nope", "record": {} },
+            ] }),
+        );
+        assert_eq!(status, 412, "{answer}");
+        let statuses: Vec<u64> = answer["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["status"].as_u64().unwrap())
+            .collect();
+        assert_eq!(statuses, [412, 424, 409, 400, 404], "{answer}");
+        assert!(
+            answer["results"][2]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Operation 1"),
+            "{answer}"
+        );
+
+        // A dry run checks and writes nothing.
+        let (status, _, answer) = write(
+            "POST",
+            &format!("{batch}?dry=true"),
+            &json!({ "operations": [
+                { "method": "POST", "dataset": "Station", "record": { "label": "Mons" } },
+                { "method": "DELETE", "dataset": "Station", "id": "http://example.com/s3" },
+            ] }),
+        );
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["dry"], true);
+        assert_eq!(answer["results"][0]["status"], 201);
+        assert_eq!(answer["results"][1]["referencedBy"], 0);
+        assert_eq!(count(stations), 3);
+
+        // The limit, an empty batch, a body that is not one, and GET.
+        let many: Vec<Value> = (0..1001)
+            .map(|_| json!({ "method": "DELETE", "dataset": "Station", "id": "http://example.com/s3" }))
+            .collect();
+        let (status, _, answer) = write("POST", &batch, &json!({ "operations": many }));
+        assert_eq!(status, 413, "{answer}");
+        assert_eq!(write("POST", &batch, &json!({ "operations": [] })).0, 400);
+        assert_eq!(write("POST", &batch, &json!([1])).0, 400);
+        assert_eq!(send("GET", &batch, None).0, 405);
+    }
+}
+
+/// A batch's shape results are of the data as the whole batch leaves it (#1152): a record
+/// that refers to one the same batch creates conforms, and one whose referent the same batch
+/// deletes does not.
+#[test]
+fn a_batch_checks_its_records_against_the_data_it_leaves() {
+    let dir = tripletrail_testdir::tempdir("rest-batch-shapes");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             ex:st1 a ex:Station ; rdfs:label \"Brussels\" .\n\
+             ex:sec1 a ex:Section ; rdfs:label \"S1\" ; ex:station ex:st1 .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let shape = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+        @prefix ex: <http://example.com/> .\n\
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+        @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+        ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ; tts:key \"Section\" ;\n\
+          sh:property [ sh:path rdfs:label ; sh:maxCount 1 ] ,\n\
+            [ sh:path ex:station ; sh:class ex:Station ; sh:maxCount 1 ] .\n";
+    let saved = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Section.ttl"))
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .send_string(shape);
+    assert!(saved.is_ok(), "{saved:?}");
+    let batch = format!("{base}/kg/api/batch");
+
+    // Alone, a section at a station that is not there yet is flagged.
+    let (status, _, answer) = write(
+        "POST",
+        &format!("{batch}?dry=true"),
+        &json!({ "operations": [
+            { "method": "POST", "dataset": "Section", "record": { "id": "http://example.com/sec2", "label": "S2", "station": "http://example.com/st2" } },
+        ] }),
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(
+        answer["results"][0]["violations"][0]["key"], "station",
+        "{answer}"
+    );
+
+    // With the station in the same batch, before or after it, it conforms.
+    for order in [[0, 1], [1, 0]] {
+        let ops = [
+            json!({ "method": "POST", "dataset": "Station", "record": { "id": "http://example.com/st2", "label": "Gent" } }),
+            json!({ "method": "POST", "dataset": "Section", "record": { "id": "http://example.com/sec2", "label": "S2", "station": "http://example.com/st2" } }),
+        ];
+        let (status, _, answer) = write(
+            "POST",
+            &format!("{batch}?dry=true"),
+            &json!({ "operations": [ops[order[0]], ops[order[1]]] }),
+        );
+        assert_eq!(status, 200, "{answer}");
+        for r in answer["results"].as_array().unwrap() {
+            assert_eq!(r["violations"], json!([]), "{answer}");
+        }
+    }
+    let (status, flagged, answer) = write(
+        "POST",
+        &batch,
+        &json!({ "operations": [
+            { "method": "POST", "dataset": "Section", "record": { "id": "http://example.com/sec2", "label": "S2", "station": "http://example.com/st2" } },
+            { "method": "POST", "dataset": "Station", "record": { "id": "http://example.com/st2", "label": "Gent" } },
+        ] }),
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(flagged, None, "{answer}");
+
+    // A section whose station the same batch deletes is flagged.
+    let (status, flagged, answer) = write(
+        "POST",
+        &batch,
+        &json!({ "operations": [
+            { "method": "DELETE", "dataset": "Station", "id": "http://example.com/st1" },
+            { "method": "PATCH", "dataset": "Section", "id": "http://example.com/sec1", "record": { "label": "S1 bis" } },
+        ] }),
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["results"][0]["violations"], json!([]), "{answer}");
+    assert_eq!(
+        answer["results"][1]["violations"][0]["key"], "station",
+        "{answer}"
+    );
+    assert_eq!(flagged.as_deref(), Some("1"), "{answer}");
+}

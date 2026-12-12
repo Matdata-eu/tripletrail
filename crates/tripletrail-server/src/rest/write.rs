@@ -190,46 +190,222 @@ pub(crate) fn flagged_write(
             Err(e) => return Err(HttpError::bad_request(format!("Unreadable JSON: {e}"))),
         }
     };
+    let op = Op {
+        method: request.method,
+        set,
+        id,
+        body,
+        graph: params.get("graph"),
+        if_match: request.if_match,
+    };
+    // Reading the record, checking it and writing it are one step among the REST writes to
+    // this dataset: two of them must not both check against the record as it was before the
+    // other.
+    let lock = writer(entry.id);
+    let writing = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let plan = match plan(
+        state,
+        entry,
+        &sets,
+        &op,
+        request.precondition,
+        request.geometry.as_ref(),
+        request.options,
+        true,
+        timeout,
+        view,
+    ) {
+        Ok(plan) => plan,
+        Err(Refused::Problem(status, title, errors)) => return Ok(problem(status, &title, errors)),
+        Err(Refused::Http(e)) => return Err(e),
+    };
+    let Plan {
+        named,
+        exists,
+        violations,
+        ..
+    } = &plan;
+    let (named, exists, violations) = (named.clone(), *exists, violations.clone());
+    if dry {
+        drop(writing);
+        may_write_plan(&plan, request.options)?;
+        let mut answer = json!({
+            "dry": true,
+            "id": named.as_str(),
+            "created": !exists,
+            "violations": violations,
+        });
+        if request.method == Method::Delete {
+            answer["referencedBy"] = referenced_by(entry, &named, timeout, view)?.into();
+        }
+        return Ok(Reply::bytes(
+            200,
+            "application/json",
+            answer.to_string().into_bytes(),
+        ));
+    }
+    may_write_plan(&plan, request.options)?;
+    commit(entry, &[&plan], request.options, timeout)?;
+    drop(writing);
+    if request.method == Method::Delete {
+        return Ok(Reply::bytes(204, "text/plain", Vec::new()));
+    }
+    // The record as it is now, under the new data's shapes.
+    let sets: Sets = super::sets(state, entry, view)?;
+    let set = find(&sets, &set.slug)?;
+    let mut record = records(
+        entry,
+        &sets,
+        set,
+        std::slice::from_ref(&named),
+        None,
+        timeout,
+        view,
+    )?
+    .pop()
+    .ok_or_else(|| crate::internal("a record not read back after the write"))?;
+    let tag = super::record_tag(&record);
+    if let Value::Object(map) = &mut record {
+        let mut out = Map::new();
+        out.insert("@context".into(), super::context(&sets, set));
+        out.append(map);
+        record = Value::Object(out);
+    }
+    let created = !exists;
+    let mut reply = Reply::bytes(
+        if created { 201 } else { 200 },
+        super::JSON_LD,
+        record.to_string().into_bytes(),
+    );
+    reply.headers.push(("ETag", tag));
+    if !violations.is_empty() {
+        reply
+            .headers
+            .push((VIOLATIONS, violations.len().to_string()));
+    }
+    *flagged = violations;
+    if created {
+        let id = percent_encode(named.as_str());
+        reply
+            .headers
+            .push(("Location", format!("{base}/v1/{}/{id}", set.slug)));
+    }
+    Ok(reply)
+}
+
+/// One write of a record: what it does, to which dataset and record, with what body.
+pub(crate) struct Op<'a> {
+    pub(crate) method: Method,
+    pub(crate) set: &'a ApiSet,
+    /// The record named in the path (or by a batch); `None` for a new record.
+    pub(crate) id: Option<NamedNode>,
+    /// The record's JSON (empty for a delete).
+    pub(crate) body: Map<String, Value>,
+    /// `graph`: where a new record goes, on a union default graph.
+    pub(crate) graph: Option<&'a str>,
+    /// `If-Match`: the `ETag`s the record must still have (`*`: it must exist).
+    pub(crate) if_match: Option<&'a str>,
+}
+
+/// A write worked out against the data as it is, not done yet.
+pub(crate) struct Plan {
+    pub(crate) named: NamedNode,
+    pub(crate) exists: bool,
+    /// The triples it takes away, by graph: the record's own, then embedded blank nodes left unlinked.
+    removed: Vec<(GraphName, Triple)>,
+    dropped: Vec<(GraphName, Triple)>,
+    /// The triples it adds, to `target`.
+    added: Vec<Triple>,
+    target: GraphName,
+    /// The shape results of the record as it would be (none for a delete).
+    pub(crate) violations: Vec<Value>,
+}
+
+impl Plan {
+    /// The triples it takes away, embedded blank nodes left unlinked included, by graph.
+    pub(crate) fn removed(&self) -> Vec<(GraphName, Triple)> {
+        self.removed.iter().chain(&self.dropped).cloned().collect()
+    }
+    /// The triples it adds.
+    pub(crate) fn added(&self) -> &[Triple] {
+        &self.added
+    }
+}
+
+/// Why a write is refused: what is wrong per key (422, `application/problem+json`), or another error.
+pub(crate) enum Refused {
+    Problem(u16, String, Vec<Value>),
+    Http(HttpError),
+}
+
+impl From<HttpError> for Refused {
+    fn from(e: HttpError) -> Self {
+        Refused::Http(e)
+    }
+}
+
+/// Works out `op` against the data as it is, under the caller's view: refused when the record
+/// cannot be written. The caller holds the dataset's REST write lock ([`writer`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan(
+    state: &State,
+    entry: &Entry,
+    sets: &[ApiSet],
+    op: &Op<'_>,
+    precondition: Option<&dyn Fn() -> Result<(), HttpError>>,
+    geometry: Option<&GeometryEdit>,
+    options: &tripletrail::UpdateOptions,
+    shape_check: bool,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Plan, Refused> {
+    let (set, id, body) = (op.set, &op.id, &op.body);
+    if view.rows.is_some() {
+        return Err(HttpError(
+            403,
+            "Row-level rules limit what you see of this dataset: write it with SPARQL updates"
+                .to_owned(),
+        )
+        .into());
+    }
+    let refuse =
+        |title: &str, errors: Vec<Value>| Err(Refused::Problem(422, title.to_owned(), errors));
     let mut problems = Vec::new();
-    let named = match (body.get("id"), &id) {
+    let named = match (body.get("id"), id) {
         (None, Some(id)) => id.clone(),
         (Some(Value::String(given)), Some(id)) if given == id.as_str() => id.clone(),
         (Some(given), Some(id)) => {
-            return Ok(problem(
-                422,
+            return refuse(
                 "The id in the body is not the record's",
                 vec![
                     json!({ "key": "id", "value": given, "message": format!("This record is {id}") }),
                 ],
-            ));
+            );
         }
         (Some(Value::String(given)), None) => match NamedNode::new(given.as_str()) {
             Ok(n) => n,
             Err(e) => {
-                return Ok(problem(
-                    422,
+                return refuse(
                     "The id is not an absolute IRI",
                     vec![json!({ "key": "id", "value": given, "message": e.to_string() })],
-                ));
+                );
             }
         },
         (Some(given), None) => {
-            return Ok(problem(
-                422,
+            return refuse(
                 "The id is not an absolute IRI",
                 vec![json!({ "key": "id", "value": given, "message": "Give the IRI as a string" })],
-            ));
+            );
         }
         // A new record without id (#82): its IRI from the dataset's `tts:iriTemplate`, else
         // `urn:uuid:…`.
-        (None, None) => match new_iri(set.iri_template.as_deref(), &body) {
+        (None, None) => match new_iri(set.iri_template.as_deref(), body) {
             Ok(n) => n,
             Err(message) => {
-                return Ok(problem(
-                    422,
+                return refuse(
                     "The record's IRI cannot be made",
                     vec![json!({ "key": "id", "message": message })],
-                ));
+                );
             }
         },
     };
@@ -248,7 +424,7 @@ pub(crate) fn flagged_write(
     let mut changed: Vec<(&Field, Vec<Term>)> = Vec::new();
     // The triples of new embedded objects.
     let mut embedded: Vec<Triple> = Vec::new();
-    for (key, value) in &body {
+    for (key, value) in body {
         if matches!(key.as_str(), "id" | "type" | "@context") {
             continue;
         }
@@ -279,21 +455,16 @@ pub(crate) fn flagged_write(
         }
     }
     if !problems.is_empty() {
-        return Ok(problem(422, "The record cannot be written", problems));
+        return refuse("The record cannot be written", problems);
     }
     // A key PUT leaves out loses its values; DELETE takes them all.
-    if matches!(request.method, Method::Replace | Method::Delete) {
+    if matches!(op.method, Method::Replace | Method::Delete) {
         for field in &set.fields {
             if field.predicate.is_some() && !changed.iter().any(|(f, _)| f.key == field.key) {
                 changed.push((field, Vec::new()));
             }
         }
     }
-    // Reading the record, checking it and writing it are one step among the REST writes to
-    // this dataset: two of them must not both check against the record as it was before the
-    // other.
-    let lock = writer(entry.id);
-    let writing = lock.lock().unwrap_or_else(|e| e.into_inner());
     let exists = {
         let is = format!(
             "SELECT ?f WHERE {{ VALUES ?f {{ {named} }} {} }}",
@@ -303,9 +474,7 @@ pub(crate) fn flagged_write(
     };
     // A record of a more specific dataset (#534): POST and PUT here would write onto it, so
     // they are refused; PATCH and DELETE answer 404, as a GET does.
-    if !exists
-        && !set.excludes.is_empty()
-        && matches!(request.method, Method::Create | Method::Replace)
+    if !exists && !set.excludes.is_empty() && matches!(op.method, Method::Create | Method::Replace)
     {
         let values: Vec<String> = set.excludes.iter().map(ToString::to_string).collect();
         let query = format!(
@@ -327,17 +496,18 @@ pub(crate) fn flagged_write(
                     "{named} is a record of {other}, the more specific dataset, not of {}",
                     set.slug
                 ),
-            ));
+            )
+            .into());
         }
     }
-    if let Some(check) = request.precondition {
+    if let Some(check) = precondition {
         check()?;
     }
-    if let Some(wanted) = request.if_match {
+    if let Some(wanted) = op.if_match {
         let current = if exists {
             records(
                 entry,
-                &sets,
+                sets,
                 set,
                 std::slice::from_ref(&named),
                 None,
@@ -365,18 +535,18 @@ pub(crate) fn flagged_write(
                     }
                     None => format!("No record {named} in {}", set.slug),
                 },
-            ));
+            )
+            .into());
         }
     }
-    match (request.method, exists) {
+    match (op.method, exists) {
         (Method::Create, true) => {
-            return Err(HttpError(
-                409,
-                format!("{named} is already a record of {}", set.slug),
-            ));
+            return Err(
+                HttpError(409, format!("{named} is already a record of {}", set.slug)).into(),
+            );
         }
         (Method::Change | Method::Delete, false) => {
-            return Err(HttpError(404, format!("No record {named} in {}", set.slug)));
+            return Err(HttpError(404, format!("No record {named} in {}", set.slug)).into());
         }
         _ => {}
     }
@@ -399,7 +569,7 @@ pub(crate) fn flagged_write(
     };
     let class_term: Term = set.class.clone().into();
     // Where new values go: the graph of the record's type triple.
-    let target = match (exists, params.get("graph")) {
+    let target = match (exists, op.graph) {
         (true, _) => type_quads(class_term.as_ref())?
             .into_iter()
             .next()
@@ -408,7 +578,8 @@ pub(crate) fn flagged_write(
         (false, Some(_)) if !union => {
             return Err(HttpError::bad_request(
                 "graph is for a dataset whose default graph is the union of its graphs",
-            ));
+            )
+            .into());
         }
         (false, Some(g)) => GraphName::NamedNode(
             NamedNode::new(g)
@@ -457,18 +628,12 @@ pub(crate) fn flagged_write(
             });
         }
     }
-    if let Some(edit) = &request.geometry {
+    if let Some(edit) = geometry {
         geometry_change(store, &named, edit, &readable, &mut removed, &mut added)?;
     }
     // An embedded blank node goes with its link when nothing else links to it: its triples,
     // and those of the blank nodes below it that go too.
-    let writable = |g: GraphNameRef<'_>| {
-        request
-            .options
-            .writable
-            .as_ref()
-            .is_none_or(|w| w.contains(g))
-    };
+    let writable = |g: GraphNameRef<'_>| options.writable.as_ref().is_none_or(|w| w.contains(g));
     let dropped = if blanks.is_empty() {
         Vec::new()
     } else {
@@ -476,7 +641,7 @@ pub(crate) fn flagged_write(
             readable(g) && writable(g)
         })?
     };
-    match request.method {
+    match op.method {
         Method::Delete => {
             for g in type_quads(class_term.as_ref())? {
                 removed.push((g, Triple::new(named.clone(), rdf::TYPE, set.class.clone())));
@@ -487,143 +652,113 @@ pub(crate) fn flagged_write(
     }
     // A record that breaks its shapes is written all the same, with the violations flagged
     // in the answer: the shapes describe the data, they do not stand guard over it.
-    let violations = if request.method == Method::Delete {
+    // A batch works them out once all its records are planned, against the data as the
+    // whole batch leaves it.
+    let violations = if op.method == Method::Delete || !shape_check {
         Vec::new()
     } else {
-        check(
-            state,
-            entry,
-            set,
-            view,
-            &subject_term,
-            &[removed.as_slice(), dropped.as_slice()].concat(),
-            &added,
-            union,
-        )?
+        let mut gone = removed.clone();
+        gone.extend(dropped.iter().cloned());
+        violations(state, entry, view, &gone, &added, &[(set, &subject_term)])?
+            .pop()
+            .unwrap_or_default()
     };
-    if dry {
-        drop(writing);
-        for (g, _) in removed.iter().chain(&dropped) {
-            if !writable(g.as_ref()) {
-                return Err(HttpError(
-                    403,
-                    format!("The write changes {g}, which you may not write"),
-                ));
-            }
-        }
-        if !writable(target.as_ref()) {
+    Ok(Plan {
+        named,
+        exists,
+        removed,
+        dropped,
+        added,
+        target,
+        violations,
+    })
+}
+
+/// Refuses `plan` when it changes a graph the caller may not write.
+pub(crate) fn may_write_plan(
+    plan: &Plan,
+    options: &tripletrail::UpdateOptions,
+) -> Result<(), HttpError> {
+    let writable = |g: GraphNameRef<'_>| options.writable.as_ref().is_none_or(|w| w.contains(g));
+    for g in plan
+        .removed
+        .iter()
+        .chain(&plan.dropped)
+        .map(|(g, _)| g)
+        .chain(std::iter::once(&plan.target))
+    {
+        if !writable(g.as_ref()) {
             return Err(HttpError(
                 403,
-                format!("The write changes {target}, which you may not write"),
+                format!("The write changes {g}, which you may not write"),
             ));
         }
-        let mut answer = json!({
-            "dry": true,
-            "id": named.as_str(),
-            "created": !exists,
-            "violations": violations,
-        });
-        if request.method == Method::Delete {
-            // The links to the record that a delete leaves behind.
-            let count = format!(
-                "SELECT (COUNT(*) AS ?n) WHERE {{ ?s ?p {named} FILTER(?p != <{}>) }}",
-                rdf::TYPE.as_str()
-            );
-            let n = crate::ogc::run(entry, &count, timeout, view)?
-                .first()
-                .and_then(|row| row.first().cloned().flatten())
-                .and_then(|t| match t {
-                    Term::Literal(l) => l.value().parse::<u64>().ok(),
-                    _ => None,
-                })
-                .unwrap_or(0);
-            answer["referencedBy"] = n.into();
-        }
-        return Ok(Reply::bytes(
-            200,
-            "application/json",
-            answer.to_string().into_bytes(),
-        ));
     }
-    if matches!(store, tripletrail::store::Dataset::TripleTrail(_)) {
-        // One transaction of exactly these quads: a blank node can't be named in SPARQL.
-        for (g, _) in removed.iter().chain(&dropped) {
-            if !writable(g.as_ref()) {
-                return Err(HttpError(
-                    403,
-                    format!("The write changes {g}, which you may not write"),
-                ));
-            }
+    Ok(())
+}
+
+/// Writes `plans` as one transaction: on the tripletrail store exactly their quads, on other
+/// stores one SPARQL update (which removes an embedded blank node's link only).
+pub(crate) fn commit(
+    entry: &Entry,
+    plans: &[&Plan],
+    options: &tripletrail::UpdateOptions,
+    timeout: Option<Duration>,
+) -> Result<(), HttpError> {
+    if matches!(
+        entry.engine.store(),
+        tripletrail::store::Dataset::TripleTrail(_)
+    ) {
+        // A blank node can't be named in SPARQL.
+        let mut changes: Vec<(bool, Quad)> = Vec::new();
+        for plan in plans {
+            changes.extend(
+                plan.removed
+                    .iter()
+                    .chain(&plan.dropped)
+                    .map(|(g, t)| (false, t.clone().in_graph(g.clone()))),
+            );
+            changes.extend(
+                plan.added
+                    .iter()
+                    .map(|t| (true, t.clone().in_graph(plan.target.clone()))),
+            );
         }
-        if !writable(target.as_ref()) {
-            return Err(HttpError(
-                403,
-                format!("The write changes {target}, which you may not write"),
-            ));
-        }
-        let mut changes: Vec<(bool, Quad)> = removed
-            .iter()
-            .chain(&dropped)
-            .map(|(g, t)| (false, t.clone().in_graph(g.clone())))
-            .collect();
-        changes.extend(
-            added
-                .iter()
-                .map(|t| (true, t.clone().in_graph(target.clone()))),
-        );
         if !changes.is_empty() {
             entry.engine.apply_logged(&changes)?;
         }
-    } else if let Some(update) = update_text(&removed, &added, &target) {
-        // Other stores: by SPARQL, which removes an embedded blank node's link only.
-        let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
-        engine.update_with_options(&update, request.options)?;
+    } else {
+        let updates: Vec<String> = plans
+            .iter()
+            .filter_map(|p| update_text(&p.removed, &p.added, &p.target))
+            .collect();
+        if !updates.is_empty() {
+            let (engine, _deadline) = crate::with_deadline(&entry.engine, timeout);
+            engine.update_with_options(&updates.join(" ;\n"), options)?;
+        }
     }
-    drop(writing);
-    if request.method == Method::Delete {
-        return Ok(Reply::bytes(204, "text/plain", Vec::new()));
-    }
-    // The record as it is now, under the new data's shapes.
-    let sets: Sets = super::sets(state, entry, view)?;
-    let set = find(&sets, &set.slug)?;
-    let mut record = records(
-        entry,
-        &sets,
-        set,
-        std::slice::from_ref(&named),
-        None,
-        timeout,
-        view,
-    )?
-    .pop()
-    .ok_or_else(|| crate::internal("a record not read back after the write"))?;
-    let tag = super::record_tag(&record);
-    if let Value::Object(map) = &mut record {
-        let mut out = Map::new();
-        out.insert("@context".into(), super::context(&sets, set));
-        out.append(map);
-        record = Value::Object(out);
-    }
-    let created = !exists;
-    let mut reply = Reply::bytes(
-        if created { 201 } else { 200 },
-        super::JSON_LD,
-        record.to_string().into_bytes(),
+    Ok(())
+}
+
+/// The links to `named` other than its type that a delete leaves behind.
+pub(crate) fn referenced_by(
+    entry: &Entry,
+    named: &NamedNode,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<u64, HttpError> {
+    let count = format!(
+        "SELECT (COUNT(*) AS ?n) WHERE {{ ?s ?p {named} FILTER(?p != <{}>) }}",
+        rdf::TYPE.as_str()
     );
-    reply.headers.push(("ETag", tag));
-    if !violations.is_empty() {
-        reply
-            .headers
-            .push((VIOLATIONS, violations.len().to_string()));
-    }
-    *flagged = violations;
-    if created {
-        let id = percent_encode(named.as_str());
-        reply
-            .headers
-            .push(("Location", format!("{base}/v1/{}/{id}", set.slug)));
-    }
-    Ok(reply)
+    Ok(crate::ogc::run(entry, &count, timeout, view)?
+        .first()
+        .and_then(|row| row.first().cloned().flatten())
+        .and_then(|t| match t {
+            Term::Literal(l) => l.value().parse::<u64>().ok(),
+            _ => None,
+        })
+        .unwrap_or(0))
 }
 
 /// What writing `edit` takes away from the record `named` and adds (#1087). The new literal
@@ -735,7 +870,7 @@ fn new_iri(template: Option<&str>, body: &Map<String, Value>) -> Result<NamedNod
 }
 
 /// The lock the REST writes to a dataset take (by [`Entry::id`]).
-fn writer(dataset: u64) -> Arc<Mutex<()>> {
+pub(crate) fn writer(dataset: u64) -> Arc<Mutex<()>> {
     static WRITERS: Mutex<Option<HashMap<u64, Arc<Mutex<()>>>>> = Mutex::new(None);
     let mut writers = WRITERS.lock().unwrap_or_else(|e| e.into_inner());
     Arc::clone(
@@ -1043,29 +1178,32 @@ fn checked(literal: Literal) -> Result<Term, String> {
 /// The header that counts the violations of a record written that breaks its shapes.
 pub(crate) const VIOLATIONS: &str = "TripleTrail-Violations";
 
-/// The violations of the record as it would be against its node shape in the dataset's own
-/// shapes, as errors by key (empty when it conforms).
-#[allow(clippy::too_many_arguments)]
-fn check(
+/// The violations of each of `records` (its dataset and the record) as the data would be once
+/// `removed` is taken away and `added` added, against its node shape in the dataset's own
+/// shapes, as errors by key (empty when it conforms). The shapes are compiled once for all.
+pub(crate) fn violations(
     state: &State,
     entry: &Entry,
-    set: &ApiSet,
     view: &View,
-    focus: &Term,
     removed: &[(GraphName, Triple)],
     added: &[Triple],
-    union: bool,
-) -> Result<Vec<Value>, HttpError> {
+    records: &[(&ApiSet, &Term)],
+) -> Result<Vec<Vec<Value>>, HttpError> {
+    let mut out = vec![Vec::new(); records.len()];
+    if records.is_empty() {
+        return Ok(out);
+    }
     let projected = crate::shapes::projected(state, entry, Reader::RestApi, view)?;
     let shapes = own(&projected);
-    let Ok(compiled) = Shapes::compile_with(&shapes, std::slice::from_ref(&set.node)) else {
-        return Ok(Vec::new());
+    let mut roots: Vec<Term> = records.iter().map(|(set, _)| set.node.clone()).collect();
+    roots.sort_by_key(ToString::to_string);
+    roots.dedup();
+    let Ok(compiled) = Shapes::compile_with(&shapes, &roots) else {
+        return Ok(out);
     };
-    let Some(shape) = compiled.shape(&set.node) else {
-        return Ok(Vec::new());
-    };
+    let union = entry.engine.union_default_graph();
     let store = entry.engine.store();
-    // The graphs the record is read from.
+    // The graphs the records are read from.
     let graphs: Vec<StoreGraph> = if !union {
         vec![StoreGraph::new(store, GraphNameRef::DefaultGraph)]
     } else if let (None, tripletrail::store::Dataset::TripleTrail(s)) = (&view.graphs, store) {
@@ -1100,22 +1238,26 @@ fn check(
         .collect();
     let edited = Edited::new(&base, removed, graph);
     let validator = Validator::new(&compiled, &edited);
-    let mut errors = Vec::new();
-    explain(
-        &validator,
-        &compiled,
-        &shapes,
-        focus,
-        shape,
-        &set.fields,
-        "",
-        0,
-        &mut errors,
-    );
-    if let Some(e) = validator.take_error() {
-        return Err(HttpError(500, format!("Checking the record failed: {e}")));
+    for ((set, focus), errors) in records.iter().zip(out.iter_mut()) {
+        let Some(shape) = compiled.shape(&set.node) else {
+            continue;
+        };
+        explain(
+            &validator,
+            &compiled,
+            &shapes,
+            focus,
+            shape,
+            &set.fields,
+            "",
+            0,
+            errors,
+        );
+        if let Some(e) = validator.take_error() {
+            return Err(HttpError(500, format!("Checking the record failed: {e}")));
+        }
     }
-    Ok(errors)
+    Ok(out)
 }
 
 /// An embedded object that fails its `sh:node`: the object, its key's keys, and the node
