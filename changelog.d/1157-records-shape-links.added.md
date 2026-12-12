@@ -1,0 +1,1 @@
+- Records page: **Edit form** opens a class's shape on the Shapes page (`/$/ui/shapes/{ds}?class=IRI`), and `?iri=…&field=…` opens a record's form at that field (a key or its property's IRI), with a check against the shapes offered after the save (#1157).
