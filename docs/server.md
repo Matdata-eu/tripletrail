@@ -3360,7 +3360,13 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   The search box finds the map's features by the words of their labels; a result goes on the
   map (its layer shown) and opens its page beside it.
 - **Explore** (`/$/ui/explore/{ds}?iri=…`): the graph around a resource, drawn as nodes and
-  links. Clicking a node opens its links: up to 8 per predicate and direction are drawn, the
+  links. Without `iri=` (`/$/ui/explore/{ds}`) it starts from a search box with type-ahead
+  (`/{ds}/search/labels`, results grouped by class; a full IRI is offered as itself) and a chip
+  per class with its count, largest first, from `/{ds}/search/classes` (the shapes' `sh:name`,
+  counts kept per data version, so no live `COUNT` on a large dataset); a chip lists 50 of its
+  instances and narrows the search to it (#1108). Under the graph a legend gives each class
+  drawn (by a node's first class) its colour and count: a click highlights its nodes, *×* hides
+  it (`hideClasses`). Clicking a node opens its links: up to 8 per predicate and direction are drawn, the
   rest stay in a group box (`has (9,950 more)`) that shows 50 more at each click. A node's
   small groups come in one query with their labels and classes; its new neighbours are placed
   around it and settle, while the nodes already drawn stay where they are. A shared link

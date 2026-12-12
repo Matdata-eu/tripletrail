@@ -433,6 +433,14 @@ curl -s http://localhost:7878/ds/search/classes | grep -o '"rest":"[^"]*","title
 
 ## The Explore page
 
+<http://localhost:7878/$/ui/explore/ds> starts the Explore page without a resource. Type a name
+in its box, such as `Brussels`, and the matches appear as you type, grouped by class; pick one
+with the arrow keys and Enter (or a click) to start there. A pasted IRI starts there too. Under
+the box, a chip for each class of the dataset gives its number of instances, the largest first,
+named as the dataset's shapes name it (a filter box narrows a long list): click a chip and the
+box lists that class's resources, and words typed then search that class only. Backspace in the
+empty box goes back to all classes.
+
 <http://localhost:7878/$/ui/explore/ds?iri=https://example.org/rail%23BXC> draws the graph
 around Brussels-Central: the station, the two sections that link to it and its geometry. The
 geometry has no IRI of its own (it is a blank node), so its node is named by the link to it and
@@ -446,6 +454,9 @@ opened; the nodes already drawn stay where they are.
 - The panel beside the graph shows the selected node's values and links, with **Collapse**,
   **Pin** (or drag the node), **Hide**, **Open page** for its describe page, and **Start here**.
 - **Filter** hides links by predicate and nodes by class, and **Fit** brings everything into view.
+- Under the graph, **Classes on the canvas** gives each class drawn its colour and number of
+  nodes. Click one to highlight its nodes (the others fade), and again to stop; **×** hides
+  the class, and its chip, struck through, shows it again.
 - The page's link holds what is open and hidden, so it can be shared. The Map page's detail
   panel and the Search page's results have an **Explore** link to it.
 
