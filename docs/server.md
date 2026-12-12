@@ -1022,7 +1022,9 @@ two requests:
   files the edit changes and `validation` as for a [proposal](#proposed-shape-changes-tripletrail-enterprise)
   (`status`, `before`, `after`, `new`, `gone`, `newByShape`, `goneByShape`, `newResults`,
   `goneResults`, `ms`, or `compared: false` and `moreByShape`). `validate=true` without
-  `dry=true` answers `400`. What is validated:
+  `dry=true` answers `400`. A body with no `changes`, `profiles` or `groups` (`{}`) validates
+  the shapes as they are, once (#1166): `current` is `true`, `changed` empty, and every
+  result comes as a new one (`before` 0, `after` the results now). What is validated:
   - `shape=<IRI>` validates one node shape, before and after: the other node shapes keep only
     what that one refers to (`sh:node`, `sh:and`…), without targets. A shape in neither set
     answers `404`.
