@@ -7,6 +7,15 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Performance
+
+- A `UNION` after the pattern that binds its subject, with a branch through an RDF list
+  (`?op era:netReference ?ref . { … } UNION { ?ref era:includes/rdf:rest*/rdf:first/… ?e }`),
+  starts that branch from the bound subject again (#1111). The planner sized `rdf:rest*` as a
+  tree and started the branch from the far end of the path, over the whole store, once for each
+  row: on public RINF data it ran past two minutes and now takes 0.4 s, as the query split into
+  one `GRAPH` block per branch does. See [Cost model](docs/architecture.md#52-cost-model-).
+
 ## 0.4.0 - 2026-12-06
 
 Hardening for 1.0. A newer TripleTrail now upgrades a dataset as the server opens it and keeps a restore point to roll back to; a cluster of servers fails over by itself; the dictionary is compacted offline, online and at idle moments; and map tiles name the data they show, so browsers and CDNs keep them. Spatial data in several coordinate systems is tested and measured across them. Map facets, filtered tiles, OGC API and REST API pages, row rules and reads beside kept entailment are much faster on large datasets, and memory stays within its limits in map warm-ups, text searches and spatial joins. Errors say what is wrong. Some answers change to match Jena and GeoSPARQL 1.1: read the upgrade notes first.

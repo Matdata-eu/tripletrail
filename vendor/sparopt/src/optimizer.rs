@@ -2132,6 +2132,10 @@ fn estimate_triple_pattern_size(
     }
 }
 
+/// tripletrail: the rows guessed for the closure of a step with at most one edge per node,
+/// from a bound end: the length of the chain it walks, such as an RDF list (#1111).
+const CHAIN_LENGTH: usize = 10;
+
 fn estimate_path_size(start_bound: bool, path: &PropertyPathExpression, end_bound: bool) -> usize {
     path_sizes(path)[bounds(start_bound, end_bound)]
 }
@@ -2194,7 +2198,31 @@ fn path_sizes(path: &PropertyPathExpression) -> [usize; 4] {
         | PropertyPathExpression::Bounded { .. }
             if crate::estimate::active() =>
         {
-            crate::estimate::without(|| path_sizes(path))
+            let mut sizes = crate::estimate::without(|| path_sizes(path));
+            // tripletrail: except the closure of one step that has at most one edge per node
+            // from its bound end (`rdf:rest*`, a parent link): from that end it walks a chain,
+            // not a tree, so the factor of 1,000 for branching overstates it (#1111). With it,
+            // `?ref era:includes/rdf:rest*/rdf:first/…` from a bound `?ref` looked 10,000 rows
+            // per list, and a UNION branch after `?op era:netReference ?ref` started from every
+            // `era:hasTopoCoordinate` of the store, once for each `?ref`.
+            if let PropertyPathExpression::ZeroOrMore(step)
+            | PropertyPathExpression::OneOrMore(step) = path
+            {
+                if let PropertyPathExpression::NamedNode(p) = step.as_ref() {
+                    for start_bound in [false, true] {
+                        let end_bound = !start_bound;
+                        let (s, o) = if start_bound {
+                            (crate::estimate::Slot::Bound, crate::estimate::Slot::Free)
+                        } else {
+                            (crate::estimate::Slot::Free, crate::estimate::Slot::Bound)
+                        };
+                        if crate::estimate::triples(s, p, o).is_some_and(|n| n <= 1) {
+                            sizes[bounds(start_bound, end_bound)] = CHAIN_LENGTH;
+                        }
+                    }
+                }
+            }
+            sizes
         }
         PropertyPathExpression::ZeroOrMore(p) => {
             let p = path_sizes(p);
@@ -2361,6 +2389,76 @@ mod tripletrail_tests {
             // Either the chain starts from `:includes`, or `:includes` comes after the closure
             // that links it.
             assert!(includes < first || includes > rest, "{graph}: {p:?}");
+        }
+    }
+
+    /// A UNION branch after the pattern that binds its subject starts from that subject
+    /// (#1111): `?op :netReference ?ref . { … } UNION { ?ref :includes/rdf:rest*/rdf:first/…
+    /// ?e }` started the path branch from every `:hasTopo` triple, once for each `?ref`,
+    /// because `rdf:rest*` from a bound list node was guessed at 10,000 rows. `rdf:rest` has
+    /// one edge per node: its closure walks a chain.
+    #[test]
+    fn a_closure_of_a_step_with_one_edge_per_node_is_a_chain() {
+        struct Counts;
+        impl crate::estimate::Estimator for Counts {
+            fn triples(
+                &self,
+                subject: crate::estimate::Slot<'_>,
+                predicate: &oxrdf::NamedNode,
+                object: crate::estimate::Slot<'_>,
+            ) -> Option<usize> {
+                use crate::estimate::Slot;
+                // The counts and fan-outs of the public RINF data.
+                Some(match (predicate.as_str(), subject, object) {
+                    ("http://e/includes", Slot::Bound, _) => 290,
+                    (_, Slot::Bound, _) | (_, _, Slot::Bound) => 1,
+                    ("http://e/type", _, _) => 65_874,
+                    ("http://e/netReference", _, _) => 357_087,
+                    ("http://e/hasTopo", _, _) => 168_928,
+                    ("http://e/on", _, _) => 80_477,
+                    ("http://e/includes", _, _) => 20_529,
+                    ("http://e/startsAt" | "http://e/endsAt", _, _) => 117_790,
+                    _ => 61_620,
+                })
+            }
+        }
+        for graph in ["?g", "<http://e/g1>"] {
+            let q = format!(
+                "SELECT * WHERE {{ GRAPH {graph} {{ ?op <http://e/type> <http://e/OP> ; <http://e/netReference> ?ref .
+                {{ ?ref <http://e/hasTopo>/<http://e/on> ?e }} UNION
+                {{ ?ref <http://e/includes>/<http://www.w3.org/1999/02/22-rdf-syntax-ns#rest>*/<http://www.w3.org/1999/02/22-rdf-syntax-ns#first>/(<http://e/startsAt>|<http://e/endsAt>)/<http://e/hasTopo>/<http://e/on> ?e }} }} }}"
+            );
+            let p = crate::estimate::with_estimator(std::rc::Rc::new(Counts), || plan(&q));
+            let mut unions = Vec::new();
+            find_unions(&p, &mut unions);
+            let [GraphPattern::Union { inner }] = unions.as_slice() else {
+                panic!("{graph}: one UNION expected: {p:?}")
+            };
+            let starts = inner
+                .iter()
+                .map(|b| first_quad(b).map(|q| format!("{q:?}")).unwrap_or_default())
+                .collect::<Vec<_>>();
+            assert!(
+                starts.iter().any(|s| s.contains("http://e/includes")),
+                "{graph}: the path branch starts from `:includes`: {starts:?}"
+            );
+        }
+    }
+
+    fn find_unions<'a>(p: &'a GraphPattern, out: &mut Vec<&'a GraphPattern>) {
+        match p {
+            GraphPattern::Union { .. } => out.push(p),
+            GraphPattern::Lateral { left, right }
+            | GraphPattern::Join { left, right, .. }
+            | GraphPattern::LeftJoin { left, right, .. } => {
+                find_unions(left, out);
+                find_unions(right, out);
+            }
+            GraphPattern::Extend { inner, .. }
+            | GraphPattern::Filter { inner, .. }
+            | GraphPattern::Project { inner, .. }
+            | GraphPattern::Distinct { inner } => find_unions(inner, out),
+            _ => {}
         }
     }
 
