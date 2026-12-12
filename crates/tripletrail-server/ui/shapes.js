@@ -369,6 +369,7 @@ window.TripleTrailShapes = (function () {
       if (f.in && f.multiple) return input(row, path, f.setting, "readers");
       if (!path && f.setting === "labelPath") return pathPicker(row, f, "shapes-f-n-labelPath", value(row, "labelPath", null), (v) => set(null, "labelPath", v));
       if (!path && f.setting === "validity") return validityPicker(row, f);
+      if (path && f.setting === "colorClasses") return classesEditor(row, path, f);
       return null;
     };
     const fields = spec.map((f) => {
@@ -432,6 +433,43 @@ window.TripleTrailShapes = (function () {
         set(null, "validity", next.start || next.end ? next : null);
       }, label + " of the node shape's validity"));
     return el("span", { class: "shapes-validity", id: "shapes-f-n-validity", role: "group", "aria-label": f.label }, side("start", "From"), " ", side("end", "Until"));
+  }
+
+  /** tts:colorClasses (#1168): a row per class, low to high, the last for every higher value. */
+  function classesEditor(row, path, f) {
+    const editable = state.outline.editable || state.outline.bound;
+    const id = "shapes-f-p-colorClasses";
+    let list = (value(row, "colorClasses", path) || []).map((k) => ({ upTo: k.upTo ?? null, label: k.label ?? "" }));
+    const body = el("tbody");
+    const send = () => set(path, "colorClasses", list.length ? list.map((k, i) => ({
+      upTo: i === list.length - 1 ? null : k.upTo, label: k.label || null })) : null);
+    const redraw = () => {
+      fill(body, list.map((k, i) => {
+        const last = i === list.length - 1;
+        return el("tr", {},
+          el("td", {}, last
+            ? el("span", { class: "muted small" }, list.length > 1 ? "and above" : "every value")
+            : el("input", { type: "number", step: "any", value: k.upTo ?? "", disabled: !editable, "aria-label": `Up to, class ${i + 1}`,
+                onchange: (e) => { k.upTo = e.target.value === "" ? null : Number(e.target.value); send(); } })),
+          el("td", {}, el("input", { type: "text", value: k.label, disabled: !editable, "aria-label": `Label, class ${i + 1}`,
+            onchange: (e) => { k.label = e.target.value; send(); } })),
+          el("td", {}, el("button", { type: "button", class: "btn small", disabled: !editable, "aria-label": `Remove class ${i + 1}`,
+            onclick: () => { list.splice(i, 1); send(); redraw(); } }, "Remove")));
+      }));
+    };
+    redraw();
+    const add = el("button", { type: "button", class: "btn small", disabled: !editable || list.length >= 8, onclick: () => {
+      // A new class goes before the last, which keeps every higher value.
+      const before = list.length > 1 ? list[list.length - 2].upTo : null;
+      if (!list.length) list.push({ upTo: null, label: "" });
+      list.splice(list.length - 1, 0, { upTo: before == null ? null : before + 1, label: "" });
+      send();
+      redraw();
+      add.disabled = list.length >= 8;
+    } }, "+ Class");
+    return el("div", { id, class: "shapes-classes", role: "group", "aria-label": f.label },
+      el("table", { class: "grid small" }, el("thead", {}, el("tr", {}, ["Up to", "Label", ""].map((h) => el("th", { scope: "col" }, h)))), body),
+      add);
   }
 
   // ---------- the constraints (#1137): what validation checks ----------

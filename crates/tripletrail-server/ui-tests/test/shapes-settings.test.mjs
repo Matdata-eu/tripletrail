@@ -151,3 +151,43 @@ test("the label and the validity are picked among the shape's properties (#1168)
   assert.equal(await page.locator("#shapes-f-n-labelPath").inputValue(), "http://www.w3.org/2000/01/rdf-schema#label");
   assert.equal(await page.getByLabel("From of the node shape's validity").inputValue(), EX + "code");
 });
+
+test("a range facet's colour classes are added, edited and saved (#1168)", async (t) => {
+  const base = await serve();
+  assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
+  const SECTION = "urn:tripletrail:shape:" + encodeURIComponent(EX + "Section");
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(SECTION));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.getByRole("button", { name: "maxSpeed", exact: true }).click();
+  const add = page.getByRole("button", { name: "+ Class" });
+  await add.click();
+  await add.click();
+  // Three classes: two bounds and the last for every higher speed.
+  assert.equal(await page.locator("#shapes-f-p-colorClasses tbody tr").count(), 3);
+  assert.equal(await page.locator("#shapes-f-p-colorClasses tbody tr").last().locator("td").first().textContent(), "and above");
+  await page.getByLabel("Up to, class 1").fill("100");
+  await page.getByLabel("Up to, class 1").press("Tab");
+  await page.getByLabel("Label, class 1").fill("Slow");
+  await page.getByLabel("Label, class 1").press("Tab");
+  await page.getByLabel("Up to, class 2").fill("160");
+  await page.getByLabel("Up to, class 2").press("Tab");
+  await page.getByLabel("Label, class 3").fill("Fast");
+  await page.getByLabel("Label, class 3").press("Tab");
+  // A bound below the one before is refused next to the field.
+  await page.getByLabel("Up to, class 2").fill("50");
+  await page.getByLabel("Up to, class 2").press("Tab");
+  await page.locator("#shapes-save").click();
+  const error = page.locator("#shapes-f-p-colorClasses-error");
+  await error.waitFor();
+  assert.match(await error.textContent(), /class 2: upTo 50 is not above the class before/);
+  await page.getByLabel("Up to, class 2").fill("160");
+  await page.getByLabel("Up to, class 2").press("Tab");
+  await page.locator("#shapes-save").click();
+  await page.getByText(/Saved as version 2/).waitFor();
+  const o = await (await fetch(base + "/$/datasets/ds/shapes/outline")).json();
+  const p = o.shapes.find((x) => x.iri === SECTION).properties.find((x) => x.path === EX + "maxSpeed");
+  assert.deepEqual(p.colorClasses, [{ upTo: 100, label: "Slow" }, { upTo: 160, label: null }, { upTo: null, label: "Fast" }]);
+});

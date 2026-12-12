@@ -941,9 +941,12 @@ two requests:
   of the shape's property paths) and `validity` (`tts:validity`: `{"start", "end"}`, each a
   property path's IRI or `null` for an open side, written as a node with `tts:start` and
   `tts:end`, or `{"path"}`, one path to a period or date) of a node shape (#1168), `facet` and `time` (IRIs of `tts:facet` and
-  `tts:time`), and `colorBy` (a whole number, `tts:colorBy`) and `orderedPeriod`
-  (`tts:orderedPeriod`) of a property shape. `iriTemplate`, `searchable`, `mergeBelow`, `labelPath` and `validity`
-  with a `path`, or `colorBy` and `orderedPeriod` without one, answer `400`. An `iriTemplate` is
+  `tts:time`), `colorBy` (a whole number, `tts:colorBy`) and `orderedPeriod`
+  (`tts:orderedPeriod`) of a property shape, and its `colorClasses` (#1168:
+  `[{"upTo", "label"}]`, 2 to 8 classes low to high, each `upTo` a number above the one before
+  and the last without one, written as an RDF list of nodes with `tts:upTo` and `rdfs:label`;
+  `null` removes the list with its cells; otherwise `400`, naming the class). `iriTemplate`, `searchable`, `mergeBelow`, `labelPath` and `validity`
+  with a `path`, or `colorBy`, `orderedPeriod` and `colorClasses` without one, answer `400`. An `iriTemplate` is
   checked before it is kept: each `{name}` is `uuid` or a key of the shape's records (as the
   REST API names them, over the shapes of its class it refines), and the braces close; else
   `400`, `edit: iriTemplate …: {name} is no key of the shape: use {uuid} or one of …`. A

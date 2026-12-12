@@ -1801,7 +1801,9 @@ hold the first and last day it is valid, which valid-at queries and the OGC API'
 read; either may stay empty for an open side. Both list the shape's own properties. **Searchable**
 unticked keeps the class out of search, and **Merge small features below zoom** sets the zoom
 below which the map counts features smaller than a pixel instead of sending each. A property's
-form has **Colour by order**, where the map's **Colour by** lists the facet, and **Ordered
+form has **Colour by order**, where the map's **Colour by** lists the facet, **Colour
+classes**, the classes a map colours a range facet's values in (**+ Class** adds one before the
+last, which takes every higher value; each has its upper bound and a label), and **Ordered
 periods**, which makes validation report a period that ends before it begins.
 
 The page sends what you type to the shapes API, which checks the template the same way:

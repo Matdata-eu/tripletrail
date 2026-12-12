@@ -303,7 +303,7 @@ fn term_json(t: TermRef<'_>) -> Value {
 }
 
 /// An RDF list of `members`: its head and its triples.
-fn list(members: Vec<Term>) -> (Term, Vec<Triple>) {
+pub(crate) fn list(members: Vec<Term>) -> (Term, Vec<Triple>) {
     let mut head: Term = rdf::NIL.into_owned().into();
     let mut triples = Vec::new();
     for m in members.into_iter().rev() {
@@ -316,7 +316,7 @@ fn list(members: Vec<Term>) -> (Term, Vec<Triple>) {
 }
 
 /// The members of the RDF list at `head`.
-fn members<'a>(graph: &'a Graph, head: TermRef<'a>) -> Vec<TermRef<'a>> {
+pub(crate) fn members<'a>(graph: &'a Graph, head: TermRef<'a>) -> Vec<TermRef<'a>> {
     let mut out = Vec::new();
     let mut at = head;
     while let Some(cell) = node(at) {

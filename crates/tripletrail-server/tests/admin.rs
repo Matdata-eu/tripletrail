@@ -4696,3 +4696,104 @@ fn the_shapes_editor_sets_label_paths_and_validity() {
         .unwrap();
     assert!(!text.contains("start"), "{text}");
 }
+
+/// The shapes editor sets a range facet's colour classes (#1168): 2 to 8, rising, the last
+/// without a bound; a list out of order is refused, and null takes the list away whole.
+#[test]
+fn the_shapes_editor_sets_colour_classes() {
+    let dir = temp_dir("shapes-editor-classes");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             ex:t1 a ex:Track ; ex:speed 40 .\nex:t2 a ex:Track ; ex:speed 160 .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let url = |path: &str| format!("{}/$/datasets/kg/shapes{path}", s.base);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let json =
+        |r: ureq::Response| -> Value { serde_json::from_str(&r.into_string().unwrap()).unwrap() };
+    let track = || {
+        json(ureq::get(&url("/outline")).call().unwrap())["shapes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["classes"][0] == "http://example.com/Track")
+            .unwrap()
+            .clone()
+    };
+    let shape = track()["iri"].as_str().unwrap().to_owned();
+    let speed = "http://example.com/speed";
+    let edit = |value: Value| -> Result<Value, (u16, String)> {
+        let c = serde_json::json!({ "shape": shape, "path": speed, "setting": "colorClasses", "value": value });
+        match w("POST", "/edit")
+            .set("Content-Type", "application/json")
+            .send_string(&serde_json::json!({ "changes": [c] }).to_string())
+        {
+            Ok(r) => Ok(json(r)),
+            Err(ureq::Error::Status(code, r)) => Err((code, r.into_string().unwrap())),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let classes = || {
+        track()["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["path"] == speed)
+            .unwrap()["colorClasses"]
+            .clone()
+    };
+    // Refused: one class, falling bounds, a bound on the last, a missing bound.
+    for (bad, says) in [
+        (serde_json::json!([{ "upTo": null }]), "2 to 8 classes"),
+        (
+            serde_json::json!([{ "upTo": 100 }, { "upTo": 50 }, {}]),
+            "not above the class before",
+        ),
+        (
+            serde_json::json!([{ "upTo": 100 }, { "upTo": 200 }]),
+            "has no upTo",
+        ),
+        (
+            serde_json::json!([{ "label": "slow" }, {}]),
+            "upTo is a number",
+        ),
+    ] {
+        let (code, why) = edit(bad).unwrap_err();
+        assert_eq!(code, 400, "{why}");
+        assert!(why.contains(says), "{why}");
+    }
+    edit(serde_json::json!([
+        { "upTo": 80, "label": "slow" },
+        { "upTo": 120.5 },
+        { "label": "fast" }
+    ]))
+    .unwrap();
+    assert_eq!(
+        classes(),
+        serde_json::json!([
+            { "upTo": 80.0, "label": "slow" },
+            { "upTo": 120.5, "label": null },
+            { "upTo": null, "label": "fast" }
+        ])
+    );
+    // Replaced, then removed with every cell.
+    edit(serde_json::json!([{ "upTo": 100 }, {}])).unwrap();
+    assert_eq!(classes().as_array().unwrap().len(), 2);
+    edit(Value::Null).unwrap();
+    assert_eq!(classes(), Value::Null);
+    let file = track()["file"].as_str().unwrap().to_owned();
+    let text = ureq::get(&url(&format!("/files/{file}")))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(
+        !text.contains("upTo") && !text.contains("rdf:first"),
+        "{text}"
+    );
+}

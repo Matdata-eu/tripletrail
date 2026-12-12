@@ -44,12 +44,15 @@ enum Kind {
     Bool,
     /// The IRI of one of the shape's property paths (#1168).
     Path,
+    /// `tts:colorClasses`: `[{"upTo", "label"?}]`, low to high, the last without `upTo`
+    /// (#1168).
+    Classes,
     /// `tts:validity`: `{"path"}` (a property path of the shape) or `{"start", "end"}` (either
     /// may be left out), as a predicate or a node with `tts:start` and `tts:end` (#1168).
     Validity,
 }
 
-const SETTINGS: [(&str, &str, Kind); 24] = [
+const SETTINGS: [(&str, &str, Kind); 25] = [
     ("name", "http://www.w3.org/ns/shacl#name", Kind::Text),
     (
         "description",
@@ -143,6 +146,11 @@ const SETTINGS: [(&str, &str, Kind); 24] = [
         "orderedPeriod",
         "http://w3id.org/tripletrail/shapes#orderedPeriod",
         Kind::Flag,
+    ),
+    (
+        "colorClasses",
+        "http://w3id.org/tripletrail/shapes#colorClasses",
+        Kind::Classes,
     ),
 ];
 
@@ -321,6 +329,98 @@ fn setting(name: &str) -> Result<(NamedNode, Kind), HttpError> {
                 SETTINGS.map(|(n, _, _)| n).join(", ")
             ))
         })
+}
+
+/// Most colour classes a map draws (the tiles' `RANGE_CLASSES`).
+const MOST_CLASSES: usize = 8;
+
+/// `tts:colorClasses` as the edit API takes it: `[{"upTo", "label"}]`.
+fn classes_json(graph: &Graph, head: TermRef<'_>) -> Value {
+    json!(
+        constraints::members(graph, head)
+            .into_iter()
+            .map(|k| match k {
+                TermRef::BlankNode(b) => {
+                    let at = |p: NamedNodeRef<'_>| graph.object_for_subject_predicate(b, p);
+                    json!({
+                        "upTo": at(tts("upTo").as_ref()).map_or(Value::Null, term_json),
+                        "label": at(rdfs::LABEL).map_or(Value::Null, term_json),
+                    })
+                }
+                _ => Value::Null,
+            })
+            .collect::<Vec<_>>()
+    )
+}
+
+/// The objects and triples of a `tts:colorClasses` change (#1168): 2 to [`MOST_CLASSES`]
+/// classes, each with a number above the last one's as `upTo` but the last, which has none,
+/// and an optional label; an RDF list of nodes.
+fn color_classes(value: &Value) -> Result<(Vec<Term>, Vec<Triple>), HttpError> {
+    let bad = |m: String| HttpError::bad_request(format!("edit: colorClasses {m}"));
+    let list = match value {
+        Value::Null => return Ok((Vec::new(), Vec::new())),
+        Value::Array(l) if l.is_empty() => return Ok((Vec::new(), Vec::new())),
+        Value::Array(l) => l,
+        v => return Err(bad(format!("is a list of {{upTo, label}}, not {v}"))),
+    };
+    if list.len() < 2 || list.len() > MOST_CLASSES {
+        return Err(bad(format!(
+            "has 2 to {MOST_CLASSES} classes, not {}",
+            list.len()
+        )));
+    }
+    let mut members = Vec::new();
+    let mut triples = Vec::new();
+    let mut below: Option<f64> = None;
+    for (i, k) in list.iter().enumerate() {
+        let last = i + 1 == list.len();
+        let up_to = match &k["upTo"] {
+            Value::Null if last => None,
+            Value::String(s) if s.is_empty() && last => None,
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => s.trim().parse::<f64>().ok(),
+            _ => None,
+        };
+        let node = tripletrail::oxigraph::model::BlankNode::default();
+        match up_to {
+            Some(u) if last => {
+                return Err(bad(format!(
+                    "class {}: the last class takes every higher value, so it has no upTo, not {u}",
+                    i + 1
+                )));
+            }
+            Some(u) if !u.is_finite() || below.is_some_and(|b| u <= b) => {
+                return Err(bad(format!(
+                    "class {}: upTo {u} is not above the class before",
+                    i + 1
+                )));
+            }
+            Some(u) => {
+                below = Some(u);
+                triples.push(Triple::new(
+                    node.clone(),
+                    tts("upTo"),
+                    Literal::new_typed_literal(format!("{u}"), xsd::DECIMAL),
+                ));
+            }
+            None if !last => {
+                return Err(bad(format!("class {}: upTo is a number", i + 1)));
+            }
+            None => {}
+        }
+        if let Some(label) = k["label"].as_str().filter(|l| !l.trim().is_empty()) {
+            triples.push(Triple::new(
+                node.clone(),
+                rdfs::LABEL,
+                Literal::new_simple_literal(label),
+            ));
+        }
+        members.push(Term::from(node));
+    }
+    let (head, cells) = constraints::list(members);
+    triples.extend(cells);
+    Ok((vec![head], triples))
 }
 
 /// The API name of a change's setting.
@@ -518,6 +618,8 @@ fn settings_of(graph: &Graph, subject: NamedOrBlankNodeRef<'_>) -> Map<String, V
             if by_lang.len() > 1 || by_lang.keys().any(|k| !k.is_empty()) {
                 out.insert(format!("{name}ByLanguage"), Value::Object(by_lang));
             }
+        } else if kind == Kind::Classes {
+            out.insert(name.to_owned(), classes_json(graph, values[0]));
         } else if kind == Kind::Validity {
             out.insert(name.to_owned(), validity_json(graph, values[0]));
         } else {
@@ -899,7 +1001,7 @@ fn change(v: &Value) -> Result<Change, HttpError> {
                 "{name} is a setting of a node shape: give no path"
             )));
         }
-        ("colorBy" | "orderedPeriod", None) => {
+        ("colorBy" | "orderedPeriod" | "colorClasses", None) => {
             return Err(bad(&format!(
                 "{name} is a setting of a property shape: give its path"
             )));
@@ -1445,6 +1547,7 @@ pub(crate) fn edit(
         let (new, cells) = match c.constraint {
             Some((name, form)) => constraints::objects(name, form, &c.value, c.lang.as_deref())?,
             None if c.kind == Kind::Validity => validity(&c.value)?,
+            None if c.kind == Kind::Classes => color_classes(&c.value)?,
             None => (objects(c)?, Vec::new()),
         };
         for t in &old {
