@@ -7,6 +7,7 @@
 
 pub(crate) mod constraints;
 pub(crate) mod edit;
+pub(crate) mod preview;
 
 use crate::View;
 use crate::admin::Entry;

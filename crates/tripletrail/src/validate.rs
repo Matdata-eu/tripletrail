@@ -465,6 +465,49 @@ impl Engine {
         Ok(())
     }
 
+    /// As [`Engine::validate_graphs_results`], on the union of `graphs` (the default graph
+    /// and named graphs) rather than the default graph alone (#1165): they are copied into
+    /// the default graph of a scratch store first, a copy that stops with this engine's
+    /// deadline. No graph is the default graph.
+    pub fn validate_graphs_results_in(
+        &self,
+        graphs: &[GraphNameRef<'_>],
+        shape_sets: &[&oxigraph::model::Graph],
+        emit: &mut dyn FnMut(usize, ValidationResult<'_>),
+    ) -> Result<(), Error> {
+        if graphs.is_empty() || graphs == [GraphNameRef::DefaultGraph] {
+            return self.validate_graphs_results(shape_sets, emit);
+        }
+        use oxigraph::model::{GraphName, Quad};
+        let scratch = match &self.cancellation {
+            Some(token) => Engine::new_tripletrail().with_cancellation_token(token.clone()),
+            None => Engine::new_tripletrail(),
+        };
+        for graph in graphs {
+            let mut error = None;
+            let quads = self
+                .store()
+                .quads_for_pattern(None, None, None, Some(*graph))
+                .map_while(|q| match q {
+                    Ok(q) => Some(Quad::new(
+                        q.subject,
+                        q.predicate,
+                        q.object,
+                        GraphName::DefaultGraph,
+                    )),
+                    Err(e) => {
+                        error = Some(e);
+                        None
+                    }
+                });
+            scratch.load_quads(quads)?;
+            if let Some(e) = error {
+                return Err(e.into());
+            }
+        }
+        scratch.validate_graphs_results(shape_sets, emit)
+    }
+
     /// Runs the SHACL-AF rules (`sh:TripleRule`, `sh:SPARQLRule`) of the shapes in the named
     /// graph `shapes` on graph `data` of the store, in `sh:order`, pass after pass until they
     /// infer nothing new (at most `max_passes`). Returns the inferred triples that are not in

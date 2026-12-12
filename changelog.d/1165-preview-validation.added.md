@@ -1,0 +1,1 @@
+- Shapes: `POST /$/datasets/{ds}/shapes/edit?dry=true&validate=true` validates unsaved shape changes and saves nothing: how many results are new and gone, by shape, with the first of each. `shape=` validates one node shape, `graph=` chooses the data and `inferred=true` adds the kept entailment; it runs within the dataset's query time limit (#1165).
