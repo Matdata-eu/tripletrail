@@ -889,8 +889,9 @@ window.TripleTrailExplore = (function () {
           const params = { q: text, limit: "20" };
           if (cls) params.class = cls.id;
           // A class's records without a label are listed by their IRI's last part, so that
-          // name finds them too (#1187).
-          const [r, unlabelled] = await Promise.all([search(ds, "labels", params), cls ? namedOnly(cls, text, ds) : []]);
+          // name finds them too (#1187). That query reads the whole class when few match: when
+          // it fails or runs out of time, the labels found are still shown.
+          const [r, unlabelled] = await Promise.all([search(ds, "labels", params), cls ? namedOnly(cls, text, ds).catch(() => []) : []]);
           for (const x of r.results) found.push({ iri: x.iri, label: x.label, note: shortName(x.iri), group: x.classTitle || x.class });
           for (const iri of unlabelled) if (!found.some((f) => f.iri === iri)) found.push({ iri, label: shortName(iri), note: "no label", group: cls.title });
         } else {
