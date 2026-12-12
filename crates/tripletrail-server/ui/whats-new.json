@@ -1,5 +1,21 @@
 [
   {
+    "version": "0.4.1",
+    "date": "2026-12-12",
+    "new": [],
+    "improved": [
+      "A UNION branch through an RDF list starts from the bound subject instead of reading the whole store."
+    ],
+    "fixed": [
+      "The Map page's OpenStreetMap base map loads again on a public server.",
+      "After a bulk load, the spatial index is built again until it is kept, so /$/ready turns 200 by itself.",
+      "On Windows, saving shapes, installing a pack and the store's backup, copy and restore steps work again.",
+      "The Query page's MatGUI window fills the page's height.",
+      "Automatic failover: an elected member's replication status says leader as soon as its role does.",
+      "A read replica whose dataset was replaced says it stopped following, instead of stopping silently."
+    ]
+  },
+  {
     "version": "0.4.0",
     "date": "2026-12-06",
     "new": [
