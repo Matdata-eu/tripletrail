@@ -783,7 +783,11 @@ fn answer(
             only_params(&["f"])?;
             json_only(&["json", "schema+json"])?;
             let collection = find(state, entry, id, view)?;
-            Ok(json(SCHEMA, &queryables(&collection, base)))
+            let keys = crate::rest::write_keys(state, entry, view, &collection.class)?;
+            Ok(json(
+                SCHEMA,
+                &queryables(&collection, base, keys.as_ref().map(|(_, k)| k.as_slice())),
+            ))
         }
         ["collections", id, "items"] => {
             let collection = find(state, entry, id, view)?;
@@ -864,20 +868,31 @@ fn landing(entry: &Entry, base: &str) -> Value {
 /// The media type of the queryables.
 const SCHEMA: &str = "application/schema+json";
 
-/// `…/queryables`: the properties a `filter` may name, as a JSON Schema.
-fn queryables(collection: &Collection, base: &str) -> Value {
+/// `…/queryables`: the properties a `filter` may name, as a JSON Schema. A property that a
+/// Part 4 write cannot change is `readOnly` (#1097), so that QGIS does not offer it for editing
+/// nor send it: one whose path is not one predicate (or its inverse), and every property of a
+/// collection whose class the REST API has no dataset for (`keys` is `None`).
+fn queryables(
+    collection: &Collection,
+    base: &str,
+    keys: Option<&[crate::rest::WriteKey]>,
+) -> Value {
     let url = format!("{base}/collections/{}/queryables", collection.id);
     let mut properties = Map::new();
     properties.insert(
         cql2::GEOMETRY.to_owned(),
         json!({ "title": "Geometry", "format": "geometry-any", "x-ogc-role": "primary-geometry" }),
     );
-    for (key, _) in &collection.properties {
-        let schema = collection
+    for (key, path) in &collection.properties {
+        let mut schema = collection
             .schemas
             .get(key)
             .cloned()
             .unwrap_or_else(|| json!({}));
+        let writable = keys.is_some_and(|keys| keys.iter().any(|k| &k.path == path && k.writable));
+        if !writable && let Value::Object(schema) = &mut schema {
+            schema.insert("readOnly".into(), true.into());
+        }
         properties.insert(key.clone(), schema);
     }
     json!({

@@ -4266,7 +4266,9 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   answered for the caller (a CORS preflight, without credentials) offers the reads. A write is
   a write of the [REST API](#rest-api-json-ld) on the record of the same class: each property is
   the REST key of the same path (one whose path is not one predicate, or its inverse, is
-  read-only: 422), and the write has the same access checks, shape checks
+  read-only: 422; the queryables mark it `"readOnly": true`, as they do every property of a
+  class the REST API does not have, so QGIS neither offers it for editing nor sends it, #1097),
+  and the write has the same access checks, shape checks
   (`TripleTrail-Violations`), audit log and `dry=true`. A property whose value is what the
   feature shows now, with `properties=*` or with its facets (an IRI as its label), is not
   written, and a `PUT` of the facets alone leaves the other properties as they are. A text for a
