@@ -629,6 +629,16 @@ fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     out
 }
 
+/// The files of a checkpoint directory that a restore point keeps: all but `spatial.key`, the
+/// saved spatial index's key (#491). A restore point leaves it out by design (#748), so a
+/// rollback gives the checkpoint without it and the index is built again; a release whose
+/// checkpoint already holds one (0.4.0 on) would otherwise never compare equal.
+fn checkpoint_files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = files(dir);
+    out.retain(|(rel, _)| rel != Path::new("spatial.key"));
+    out
+}
+
 /// `serve --upgrade auto` (#517), the default, on each release's dataset: upgraded as it
 /// opens, with a restore point beside it and the release's answers; `store rollback` then
 /// brings back the checkpoint of before, byte for byte.
@@ -638,7 +648,7 @@ fn every_release_is_upgraded_as_it_opens_and_rolled_back() {
         let dir = tripletrail_testdir::tempdir("auto-upgrade");
         copy(&fixture.join("data"), &dir);
         let generation = age_stats(&dir);
-        let before = files(&dir.join(format!("kg/checkpoint-{generation}")));
+        let before = checkpoint_files(&dir.join(format!("kg/checkpoint-{generation}")));
 
         let served = Served::start(&dir, &version);
         same_answers(&version, &fixture, &served);
@@ -673,7 +683,7 @@ fn every_release_is_upgraded_as_it_opens_and_rolled_back() {
         assert_eq!(info["checkpoint"], generation, "{version}: {info}");
         assert!(info["restorePoint"].is_null(), "{version}: {info}");
         assert_eq!(
-            files(&dir.join(format!("kg/checkpoint-{generation}"))),
+            checkpoint_files(&dir.join(format!("kg/checkpoint-{generation}"))),
             before,
             "{version}: the checkpoint of before the upgrade"
         );
@@ -772,7 +782,7 @@ fn a_kill_during_the_automatic_upgrade_is_finished_by_the_next_start() {
     let dir = tripletrail_testdir::tempdir("upgrade-kill");
     copy(&fixture.join("data"), &dir);
     let generation = age_stats(&dir);
-    let before = files(&dir.join(format!("kg/checkpoint-{generation}")));
+    let before = checkpoint_files(&dir.join(format!("kg/checkpoint-{generation}")));
     let mut child = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
         .env_remove("TRIPLETRAIL_STORE")
         .args([
@@ -812,9 +822,13 @@ fn a_kill_during_the_automatic_upgrade_is_finished_by_the_next_start() {
     let (ok, _, err) = store_command(&["rollback"], &dir);
     assert!(ok, "{err}");
     assert_eq!(
-        files(&dir.join(format!("kg/checkpoint-{generation}"))),
+        checkpoint_files(&dir.join(format!("kg/checkpoint-{generation}"))),
         before
     );
+    // The rolled-back dataset answers as the release did, its spatial index built again.
+    let served = Served::start_with(&dir, &version, &["--upgrade", "manual"]);
+    same_answers(&version, &fixture, &served);
+    served.stop();
 }
 
 /// A full ordered dump of the dataset `kg` on `served`: every quad, graph by graph.
