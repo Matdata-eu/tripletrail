@@ -210,6 +210,27 @@ fn until_followed(base: &str) {
     });
 }
 
+/// Waits up to 30 s for the member at `base` to hold `n` triples, and says what it and the
+/// leader at `leader` hold and how they replicate when it does not (#1145).
+fn until_held(base: &str, n: u64, leader: &str) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let held = count(base);
+        if held == Some(n) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "waited 30 s for {base} to hold {n} triples: it holds {held:?}, the leader {:?}\n\
+             {base}: {}\n{leader}: {}",
+            count(leader),
+            replication(base),
+            replication(leader)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Waits up to 30 s for `done`.
 fn until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -639,9 +660,7 @@ fn writes_to_an_old_leader_while_it_rejoins_are_not_kept() {
     // None was acknowledged, and a holds the new leader's data and nothing else.
     assert_eq!(acknowledged.load(Ordering::SeqCst), 0);
     assert_eq!(write(&bases[leader], 4), 200);
-    until("a to hold the new leader's write", || {
-        count(&bases[0]) == Some(5)
-    });
+    until_held(&bases[0], 5, &bases[leader]);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(count(&bases[0]), count(&bases[leader]));
     assert_eq!(count(&bases[0]), Some(5));

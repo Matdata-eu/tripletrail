@@ -40,6 +40,9 @@ versions may change the store format and the API; the release notes say how to u
   `failover.state` still `following` (#1125): the election sets its state before the take-over,
   and the answer reads it after the role. See
   [automatic failover](docs/server.md#automatic-failover).
+- A read replica whose dataset was replaced or detached no longer stops following silently
+  (#1145): it says so on standard error, and `/$/status` shows its `state` as `stopped` with the
+  reason. See [replication](docs/server.md#read-replicas).
 
 ## 0.4.0 - 2026-12-06
 
