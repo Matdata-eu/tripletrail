@@ -432,8 +432,14 @@ fn setting_name(c: &Change) -> &'static str {
 }
 
 /// The objects and triples of a `tts:validity` change (#1168): a path's IRI as the predicate,
-/// or a node with `tts:start` and `tts:end`.
-fn validity(value: &Value) -> Result<(Vec<Term>, Vec<Triple>), HttpError> {
+/// or a node with `tts:start` and `tts:end`. A side left out of `{"start", "end"}` keeps what
+/// `old` (the validity it replaces, in `g`) says, a path written in Turtle included; `null`
+/// clears it.
+fn validity(
+    value: &Value,
+    g: &Graph,
+    old: &[Triple],
+) -> Result<(Vec<Term>, Vec<Triple>), HttpError> {
     let bad = |m: &str| HttpError::bad_request(format!("edit: validity {m}"));
     let iri = |v: &Value| -> Result<Option<NamedNode>, HttpError> {
         match v {
@@ -461,17 +467,39 @@ fn validity(value: &Value) -> Result<(Vec<Term>, Vec<Triple>), HttpError> {
         }
         return Ok((iri(path)?.map(Term::from).into_iter().collect(), Vec::new()));
     }
-    let side = |k: &str| iri(o.get(k).unwrap_or(&Value::Null));
-    let (start, end) = (side("start")?, side("end")?);
-    if start.is_none() && end.is_none() {
-        return Ok((Vec::new(), Vec::new()));
-    }
+    // The old node's sides, with what a complex path is made of.
+    let old_node = old.iter().find_map(|t| match &t.object {
+        Term::BlankNode(b) if g.object_for_subject_predicate(b, &sh("path")).is_none() => {
+            Some(b.clone())
+        }
+        _ => None,
+    });
     let node = tripletrail::oxigraph::model::BlankNode::default();
     let mut cells = Vec::new();
-    for (p, v) in [("start", start), ("end", end)] {
-        if let Some(v) = v {
-            cells.push(Triple::new(node.clone(), tts(p), v));
+    for p in ["start", "end"] {
+        match o.get(p) {
+            Some(v) => {
+                if let Some(v) = iri(v)? {
+                    cells.push(Triple::new(node.clone(), tts(p), v));
+                }
+            }
+            None => {
+                let kept = old_node
+                    .as_ref()
+                    .and_then(|b| g.object_for_subject_predicate(b, &tts(p)));
+                if let Some(kept) = kept {
+                    cells.push(Triple::new(node.clone(), tts(p), kept.into_owned()));
+                    if let Some(sub) = node_of(kept) {
+                        let mut tree = Graph::new();
+                        copy_shape(g, &mut tree, sub.as_ref());
+                        cells.extend(tree.iter().map(|t| t.into_owned()));
+                    }
+                }
+            }
         }
+    }
+    if cells.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
     }
     Ok((vec![node.into()], cells))
 }
@@ -573,6 +601,8 @@ fn term_json(t: TermRef<'_>) -> Value {
 /// language (`names`).
 fn settings_of(graph: &Graph, subject: NamedOrBlankNodeRef<'_>) -> Map<String, Value> {
     let mut out = Map::new();
+    // The settings set in a way the edit API can't give (#1168), as inTurtle is for constraints.
+    let mut in_turtle: Vec<Value> = Vec::new();
     for (name, p, kind) in SETTINGS {
         let p = NamedNode::new_unchecked(p);
         let values: Vec<TermRef<'_>> = graph.objects_for_subject_predicate(subject, &p).collect();
@@ -619,35 +649,69 @@ fn settings_of(graph: &Graph, subject: NamedOrBlankNodeRef<'_>) -> Map<String, V
                 out.insert(format!("{name}ByLanguage"), Value::Object(by_lang));
             }
         } else if kind == Kind::Classes {
-            out.insert(name.to_owned(), classes_json(graph, values[0]));
+            let classes = classes_json(graph, values[0]);
+            if classes
+                .as_array()
+                .is_none_or(|l| l.is_empty() || l.iter().any(Value::is_null))
+            {
+                in_turtle.push(json!(name));
+            }
+            out.insert(name.to_owned(), classes);
         } else if kind == Kind::Validity {
-            out.insert(name.to_owned(), validity_json(graph, values[0]));
+            let (v, sides) = validity_json(graph, values[0]);
+            in_turtle.extend(sides.into_iter().map(|s| json!(s)));
+            out.insert(name.to_owned(), v);
+        } else if kind == Kind::Path && !matches!(values[0], TermRef::NamedNode(_)) {
+            // A complex path: only the Turtle shows it (#1168).
+            in_turtle.push(json!(name));
+            out.insert(name.to_owned(), Value::Null);
         } else {
             out.insert(name.to_owned(), term_json(values[0]));
         }
     }
+    if !in_turtle.is_empty() {
+        out.insert("settingsInTurtle".to_owned(), json!(in_turtle));
+    }
     out
 }
 
-/// A `tts:validity` as the edit API takes it: `{"path"}` or `{"start", "end"}`, each an IRI
-/// (a path the API can't give is left out).
-fn validity_json(graph: &Graph, v: TermRef<'_>) -> Value {
-    let iri = |t: Option<TermRef<'_>>| match t {
-        Some(TermRef::NamedNode(n)) => json!(n.as_str()),
-        _ => Value::Null,
-    };
-    match v {
+/// A `tts:validity` as the edit API takes it: `{"path"}` or `{"start", "end"}`, each an IRI,
+/// with what is set in a way the API can't give (a sequence or inverse path): `validity` for
+/// the whole, `validity.start` or `validity.end` for a side (shown as `null`).
+fn validity_json(graph: &Graph, v: TermRef<'_>) -> (Value, Vec<&'static str>) {
+    let mut turtle = Vec::new();
+    let value = match v {
         TermRef::NamedNode(n) => json!({ "path": n.as_str() }),
         TermRef::BlankNode(b) => {
             let at = |p: &str| graph.object_for_subject_predicate(b, &tts(p));
             if let Some(path) = graph.object_for_subject_predicate(b, &sh("path")) {
-                json!({ "path": iri(Some(path)) })
+                match path {
+                    TermRef::NamedNode(n) => json!({ "path": n.as_str() }),
+                    _ => {
+                        turtle.push("validity");
+                        json!({ "path": null })
+                    }
+                }
             } else {
-                json!({ "start": iri(at("start")), "end": iri(at("end")) })
+                let mut side = |k: &'static str, name: &'static str| match at(k) {
+                    Some(TermRef::NamedNode(n)) => json!(n.as_str()),
+                    Some(_) => {
+                        turtle.push(name);
+                        Value::Null
+                    }
+                    None => Value::Null,
+                };
+                let start = side("start", "validity.start");
+                let end = side("end", "validity.end");
+                json!({ "start": start, "end": end })
             }
         }
-        _ => Value::Null,
-    }
+        _ => {
+            turtle.push("validity");
+            Value::Null
+        }
+    };
+    (value, turtle)
 }
 
 /// A path as text: an IRI, or the Turtle of a complex path.
@@ -1445,6 +1509,12 @@ pub(crate) fn edit(
                         .collect();
                     for t in &values {
                         g.insert(t);
+                        // A value that is a node (a validity, colour classes) comes whole.
+                        if let Some(sub) = node_of(t.object.as_ref())
+                            && matches!(sub, NamedOrBlankNode::BlankNode(_))
+                        {
+                            copy_shape(from, g, sub.as_ref());
+                        }
                     }
                 }
                 _ => {}
@@ -1546,7 +1616,7 @@ pub(crate) fn edit(
             .collect();
         let (new, cells) = match c.constraint {
             Some((name, form)) => constraints::objects(name, form, &c.value, c.lang.as_deref())?,
-            None if c.kind == Kind::Validity => validity(&c.value)?,
+            None if c.kind == Kind::Validity => validity(&c.value, g, &old)?,
             None if c.kind == Kind::Classes => color_classes(&c.value)?,
             None => (objects(c)?, Vec::new()),
         };

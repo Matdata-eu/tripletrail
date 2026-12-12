@@ -152,6 +152,41 @@ test("the label and the validity are picked among the shape's properties (#1168)
   assert.equal(await page.getByLabel("From of the node shape's validity").inputValue(), EX + "code");
 });
 
+test("a path set in the Turtle is shown read-only, and editing the other validity side keeps it (#1168)", async (t) => {
+  const base = await serve();
+  assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
+  const files = base + "/$/datasets/ds/shapes/files/";
+  const name = (await (await fetch(base + "/$/datasets/ds/shapes/outline")).json()).shapes.find((x) => x.iri === STATION).file;
+  // The generated label path gives way to a sequence path written in the Turtle.
+  const generated = await (await fetch(files + name)).text();
+  const text = generated.replace(/(tts:labelPath|<http:\/\/w3id\.org\/tripletrail\/shapes#labelPath>)\s+\S+\s*;/, "");
+  assert.notEqual(text, generated, generated);
+  const TTS = "http://w3id.org/tripletrail/shapes#";
+  const LABEL = "http://www.w3.org/2000/01/rdf-schema#label";
+  const put = await fetch(files + name, {
+    method: "PUT",
+    body: text + `\n<${STATION}> <${TTS}labelPath> ( <${EX}code> <${LABEL}> ) ;\n` +
+      `  <${TTS}validity> [ <${TTS}start> ( <${EX}code> <${LABEL}> ) ; <${TTS}end> <${EX}code> ] .\n`,
+  });
+  assert.equal(put.status, 200, await put.text());
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.getByRole("button", { name: "All settings…" }).click();
+  await page.locator("#shapes-f-n-validity").waitFor();
+  assert.equal(await page.locator("#shapes-f-n-labelPath").count(), 0);
+  assert.equal(await page.locator("#shapes-f-n-validity-start").count(), 0);
+  assert.match(await page.locator("#shapes-f-n-validity").textContent(), /From A path, set in the Turtle/);
+  await page.getByLabel("Until of the node shape's validity").selectOption(LABEL);
+  await page.locator("#shapes-save").click();
+  await page.getByText(/Saved as version 3/).waitFor();
+  const s = (await (await fetch(base + "/$/datasets/ds/shapes/outline")).json()).shapes.find((x) => x.iri === STATION);
+  assert.deepEqual(s.validity, { start: null, end: LABEL });
+  assert.deepEqual(s.settingsInTurtle, ["labelPath", "validity.start"]);
+});
+
 test("a range facet's colour classes are added, edited and saved (#1168)", async (t) => {
   const base = await serve();
   assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);

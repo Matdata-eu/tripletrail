@@ -1798,7 +1798,9 @@ code `HAL` is `https://example.org/station/HAL`. A placeholder that is no key of
 refused next to the field, with the keys you can use, and nothing is saved. **Label from** picks
 the property whose value labels an instance, and **Valid from and until** the properties that
 hold the first and last day it is valid, which valid-at queries and the OGC API's `datetime`
-read; either may stay empty for an open side. Both list the shape's own properties. **Searchable**
+read; either may stay empty for an open side. Both list the shape's own properties, and both
+sides must be among them. A path written in the
+Turtle as a sequence or inverse path is shown read-only, and editing the other side keeps it. **Searchable**
 unticked keeps the class out of search, and **Merge small features below zoom** sets the zoom
 below which the map counts features smaller than a pixel instead of sending each. A property's
 form has **Colour by order**, where the map's **Colour by** lists the facet, **Colour

@@ -367,8 +367,10 @@ window.TripleTrailShapes = (function () {
       if (f.class === "http://w3id.org/tripletrail/shapes#Profile") return input(row, path, f.setting, "profiles");
       if (f.class === "http://www.w3.org/ns/shacl#PropertyGroup") return groupPicker(row);
       if (f.in && f.multiple) return input(row, path, f.setting, "readers");
+      if (!path && f.setting === "labelPath" && !state.changes.has(key(state.selected, null, "labelPath", "")) && inTurtle(row, null, "labelPath")) return settingInTurtle("A path, set");
       if (!path && f.setting === "labelPath") return pathPicker(row, f, "shapes-f-n-labelPath", value(row, "labelPath", null), (v) => set(null, "labelPath", v));
       if (!path && f.setting === "validity") return validityPicker(row, f);
+      if (path && f.setting === "colorClasses" && inTurtle(row, path, "colorClasses")) return settingInTurtle("Classes set");
       if (path && f.setting === "colorClasses") return classesEditor(row, path, f);
       return null;
     };
@@ -418,20 +420,40 @@ window.TripleTrailShapes = (function () {
       options.map((p) => el("option", { value: p, selected: p === current, title: p },
         (row.properties.find((q) => q.path === p) || {}).name || short(p))));
   }
-  /** tts:validity as a start and an end path; a validity on one path is shown read-only. */
+  /** Whether a setting (or a validity side, "validity.start") is set in a way only the Turtle
+   * shows, a sequence or inverse path (#1168): the page shows it read-only. */
+  function inTurtle(row, path, name) {
+    const r = path ? (row.properties || []).find((p) => p.path === path) || {} : row;
+    return (r.settingsInTurtle || []).includes(name);
+  }
+  const settingInTurtle = (what) => el("span", { class: "muted small" }, what + " in the Turtle of the shape's file.");
+  /** tts:validity as a start and an end path; a validity on one path is shown read-only. A
+   * change sends only the side that changed: the server keeps the other as it is. */
   function validityPicker(row, f) {
-    const v = value(row, "validity", null) || {};
-    if (v.path) {
-      return el("span", { class: "muted small" }, "Read from ", el("code", { title: v.path }, short(v.path)),
-        " (a period or date). ", el("button", { type: "button", class: "btn small", onclick: () => set(null, "validity", null) }, "Remove"));
+    const k0 = key(state.selected, null, "validity", "");
+    const pending = state.changes.has(k0) ? state.changes.get(k0).value : undefined;
+    const saved = row.validity || {};
+    if (pending === undefined && (saved.path || inTurtle(row, null, "validity"))) {
+      return el("span", { class: "muted small" }, saved.path
+        ? ["Read from ", el("code", { title: saved.path }, short(saved.path)), " (a period or date). "]
+        : "Read from a path set in the Turtle of the shape's file. ",
+        el("button", { type: "button", class: "btn small", onclick: () => set(null, "validity", null) }, "Remove"));
     }
-    const side = (k, label) => el("label", { class: "small" }, label, " ",
-      pathPicker(row, f, "shapes-f-n-validity-" + k, v[k] || null, (p) => {
-        // The other side as it is now, which a change of it since the draw may have set.
-        const now = value(row, "validity", null) || {};
-        const next = { start: now.start || null, end: now.end || null, [k]: p };
-        set(null, "validity", next.start || next.end ? next : null);
-      }, label + " of the node shape's validity"));
+    // What is shown: the saved sides, then the unsaved change over them.
+    const v = pending === null ? { start: null, end: null }
+      : { start: saved.path ? null : saved.start ?? null, end: saved.path ? null : saved.end ?? null, ...(pending || {}) };
+    const side = (k, label) => {
+      if (pending === undefined && inTurtle(row, null, "validity." + k)) return el("label", { class: "small" }, label, " ", settingInTurtle("A path, set"));
+      return el("label", { class: "small" }, label, " ",
+        pathPicker(row, f, "shapes-f-n-validity-" + k, v[k] || null, (p) => {
+          // The change as it is now, which a change of the other side since the draw may have set.
+          const now = state.changes.has(k0) ? state.changes.get(k0).value : undefined;
+          // After a removal, or over a validity on one path, both sides are sent.
+          const whole = now === null || (now === undefined && (saved.path || inTurtle(row, null, "validity")));
+          const next = whole ? { start: null, end: null, [k]: p } : { ...(now || {}), [k]: p };
+          set(null, "validity", whole && !next.start && !next.end ? null : next);
+        }, label + " of the node shape's validity"));
+    };
     return el("span", { class: "shapes-validity", id: "shapes-f-n-validity", role: "group", "aria-label": f.label }, side("start", "From"), " ", side("end", "Until"));
   }
 

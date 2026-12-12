@@ -940,7 +940,8 @@ two requests:
   `false`, both written) of a node shape (#1098), `labelPath` (`tts:labelPath`, the IRI of one
   of the shape's property paths) and `validity` (`tts:validity`: `{"start", "end"}`, each a
   property path's IRI or `null` for an open side, written as a node with `tts:start` and
-  `tts:end`, or `{"path"}`, one path to a period or date) of a node shape (#1168), `facet` and `time` (IRIs of `tts:facet` and
+  `tts:end`; a side left out keeps what it is, a path written in Turtle included; or
+  `{"path"}`, one path to a period or date) of a node shape (#1168), `facet` and `time` (IRIs of `tts:facet` and
   `tts:time`), `colorBy` (a whole number, `tts:colorBy`) and `orderedPeriod`
   (`tts:orderedPeriod`) of a property shape, and its `colorClasses` (#1168:
   `[{"upTo", "label"}]`, 2 to 8 classes low to high, each `upTo` a number above the one before
@@ -951,7 +952,9 @@ two requests:
   REST API names them, over the shapes of its class it refines), and the braces close; else
   `400`, `edit: iriTemplate …: {name} is no key of the shape: use {uuid} or one of …`. A
   `labelPath` or `validity` path that no property shape of the shape (or of a shape of its class
-  below) has answers `400`. Each node shape and property shape also has its `constraints`,
+  below) has answers `400`; a side kept is not checked again. A setting the API can't give, such
+  as a sequence or inverse path, reads as `null` and is named in the row's `settingsInTurtle`
+  (`labelPath`, `validity`, `validity.start`, `validity.end`, `colorClasses`). Each node shape and property shape also has its `constraints`,
   the SHACL Core constraints it holds, in the forms `…/shapes/edit` takes them (#1136). A
   constraint set in a way those forms cannot give (an inline shape, a list with inline
   members, several values) has no value there and is named in `inTurtle` instead (#1137): the

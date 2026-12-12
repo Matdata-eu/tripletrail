@@ -4663,12 +4663,8 @@ fn the_shapes_editor_sets_label_paths_and_validity() {
         serde_json::json!({ "start": ex("opened"), "end": ex("closed") })
     );
     // One side open; then one path; then gone, with its node.
-    edit(
-        "validity",
-        serde_json::json!({ "start": ex("opened") }),
-        None,
-    )
-    .unwrap();
+    // A side left out keeps what it was; null clears it.
+    edit("validity", serde_json::json!({ "end": null }), None).unwrap();
     assert_eq!(
         station()["validity"],
         serde_json::json!({ "start": ex("opened"), "end": null })
@@ -4695,6 +4691,102 @@ fn the_shapes_editor_sets_label_paths_and_validity() {
         .into_string()
         .unwrap();
     assert!(!text.contains("start"), "{text}");
+}
+
+/// A label path or validity side written in Turtle as a sequence path (#1168) is named in
+/// `settingsInTurtle` and kept whole when the other side is edited.
+#[test]
+fn the_shapes_editor_keeps_paths_set_in_turtle() {
+    let dir = temp_dir("shapes-editor-1168-turtle");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             ex:s1 a ex:Station ; ex:name \"S1\" .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let url = |path: &str| format!("{}/$/datasets/kg/shapes{path}", s.base);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let json =
+        |r: ureq::Response| -> Value { serde_json::from_str(&r.into_string().unwrap()).unwrap() };
+    w("PUT", "/files/Station.ttl")
+        .send_string(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             @prefix ex: <http://example.com/> .\n\
+             ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ;\n\
+               tts:labelPath ( ex:operator ex:name ) ;\n\
+               tts:validity [ tts:start ( ex:period ex:from ) ; tts:end ex:closed ] ;\n\
+               sh:property [ sh:path ex:name ] , [ sh:path ex:opened ] , [ sh:path ex:closed ] ,\n\
+                 [ sh:path ex:operator ] , [ sh:path ex:period ] .\n\
+             ex:LineShape a sh:NodeShape ; sh:targetClass ex:Line ;\n\
+               tts:validity [ sh:path ( ex:period ex:span ) ] ;\n\
+               sh:property [ sh:path ex:period ] .\n",
+        )
+        .unwrap();
+    let row = |class: &str| {
+        json(ureq::get(&url("/outline")).call().unwrap())["shapes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["classes"][0] == format!("http://example.com/{class}"))
+            .unwrap()
+            .clone()
+    };
+    let station = row("Station");
+    assert_eq!(
+        station["settingsInTurtle"],
+        serde_json::json!(["labelPath", "validity.start"]),
+        "{station}"
+    );
+    assert_eq!(station["labelPath"], Value::Null);
+    assert_eq!(
+        station["validity"],
+        serde_json::json!({ "start": null, "end": "http://example.com/closed" })
+    );
+    let line = row("Line");
+    assert_eq!(
+        line["settingsInTurtle"],
+        serde_json::json!(["validity"]),
+        "{line}"
+    );
+    assert_eq!(line["validity"], serde_json::json!({ "path": null }));
+
+    // Editing the end keeps the start's sequence path.
+    let shape = station["iri"].as_str().unwrap().to_owned();
+    w("POST", "/edit")
+        .set("Content-Type", "application/json")
+        .send_string(
+            &serde_json::json!({ "changes": [{
+                "shape": shape, "setting": "validity",
+                "value": { "end": "http://example.com/opened" },
+            }] })
+            .to_string(),
+        )
+        .unwrap();
+    let station = row("Station");
+    assert_eq!(
+        station["validity"],
+        serde_json::json!({ "start": null, "end": "http://example.com/opened" }),
+        "{station}"
+    );
+    assert_eq!(
+        station["settingsInTurtle"],
+        serde_json::json!(["labelPath", "validity.start"])
+    );
+    let text = ureq::get(&url("/files/Station.ttl"))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(
+        text.contains("example.com/period> <http://example.com/from>")
+            && text.contains("example.com/operator> <http://example.com/name>"),
+        "{text}"
+    );
 }
 
 /// The shapes editor sets a range facet's colour classes (#1168): 2 to 8, rising, the last
