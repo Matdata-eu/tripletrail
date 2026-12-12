@@ -1,7 +1,8 @@
 # The editor shapes of the Shapes page's forms (#145): what a form shows for a node shape and
 # for a property shape, each field a property shape of the setting it changes, with the DASH
 # editor (dash:editor) that draws it and, for a choice, its values (sh:in). Fields are shown in
-# sh:order. `GET …/shapes/form` reads them, so a field is added here, with a setting of the edit
+# sh:order. `GET …/shapes/form` reads them, so a field is added here, with a setting (or, for the
+# constraint forms at the end, a constraint) of the edit
 # API (shapes/edit.rs) for its path.
 
 @prefix sh:   <http://www.w3.org/ns/shacl#> .
@@ -58,3 +59,94 @@ mge:PropertyShapeForm a sh:NodeShape ;
           sh:class tts:Reader ] ,
         [ sh:path sh:deactivated ; sh:order 11 ; sh:name "Deactivated" ; dash:editor dash:BooleanSelectEditor ;
           sh:maxCount 1 ] .
+
+# The SHACL Core constraints (#1136): what validation checks. A field's path is the constraint's
+# predicate; `POST …/shapes/edit` changes it with {"constraint": <its local name>}. Lists (sh:and,
+# sh:in…) are JSON arrays there.
+
+mge:NodeConstraintsForm a sh:NodeShape ;
+    sh:property
+        [ sh:path sh:severity ; sh:order 1 ; sh:name "Severity" ; dash:editor dash:EnumSelectEditor ; sh:maxCount 1 ;
+          sh:in ( sh:Violation sh:Warning sh:Info ) ;
+          sh:description "How bad a result of this shape is. Without one, a violation." ] ,
+        [ sh:path sh:message ; sh:order 2 ; sh:name "Message" ; dash:editor dash:TextAreaWithLangEditor ;
+          sh:description "What a result of this shape says, in place of the default text." ] ,
+        [ sh:path sh:closed ; sh:order 3 ; sh:name "Closed" ; dash:editor dash:BooleanSelectEditor ; sh:maxCount 1 ;
+          sh:description "Instances may have no properties but those of the property shapes and the ignored ones." ] ,
+        [ sh:path sh:ignoredProperties ; sh:order 4 ; sh:name "Ignored properties" ; dash:editor dash:URIEditor ;
+          sh:description "Properties a closed shape allows besides its property shapes', such as rdf:type." ] .
+
+mge:PropertyConstraintsForm a sh:NodeShape ;
+    sh:property
+        [ sh:path sh:minCount ; sh:order 1 ; sh:name "At least" ; dash:editor dash:TextFieldEditor ;
+          sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 0 ;
+          sh:description "The fewest values an instance has. 1 makes the property required." ] ,
+        [ sh:path sh:maxCount ; sh:order 2 ; sh:name "At most" ; dash:editor dash:TextFieldEditor ;
+          sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 0 ;
+          sh:description "The most values an instance has." ] ,
+        [ sh:path sh:class ; sh:order 3 ; sh:name "Class" ; dash:editor dash:URIEditor ; sh:maxCount 1 ;
+          sh:description "Each value is an instance of this class." ] ,
+        [ sh:path sh:datatype ; sh:order 4 ; sh:name "Datatype" ; dash:editor dash:URIEditor ; sh:maxCount 1 ;
+          sh:description "Each value is a literal of this datatype, such as xsd:string or xsd:date." ] ,
+        [ sh:path sh:nodeKind ; sh:order 5 ; sh:name "Kind of value" ; dash:editor dash:EnumSelectEditor ; sh:maxCount 1 ;
+          sh:in ( sh:IRI sh:BlankNode sh:Literal sh:BlankNodeOrIRI sh:BlankNodeOrLiteral sh:IRIOrLiteral ) ;
+          sh:description "Whether values are IRIs, blank nodes or literals." ] ,
+        [ sh:path sh:minInclusive ; sh:order 6 ; sh:name "Minimum" ; dash:editor dash:TextFieldEditor ; sh:maxCount 1 ;
+          sh:description "Each value is this or more." ] ,
+        [ sh:path sh:minExclusive ; sh:order 7 ; sh:name "Above" ; dash:editor dash:TextFieldEditor ; sh:maxCount 1 ;
+          sh:description "Each value is more than this." ] ,
+        [ sh:path sh:maxInclusive ; sh:order 8 ; sh:name "Maximum" ; dash:editor dash:TextFieldEditor ; sh:maxCount 1 ;
+          sh:description "Each value is this or less." ] ,
+        [ sh:path sh:maxExclusive ; sh:order 9 ; sh:name "Below" ; dash:editor dash:TextFieldEditor ; sh:maxCount 1 ;
+          sh:description "Each value is less than this." ] ,
+        [ sh:path sh:minLength ; sh:order 10 ; sh:name "Shortest" ; dash:editor dash:TextFieldEditor ;
+          sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 0 ;
+          sh:description "The fewest characters of each value." ] ,
+        [ sh:path sh:maxLength ; sh:order 11 ; sh:name "Longest" ; dash:editor dash:TextFieldEditor ;
+          sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 0 ;
+          sh:description "The most characters of each value." ] ,
+        [ sh:path sh:pattern ; sh:order 12 ; sh:name "Pattern" ; dash:editor dash:TextFieldEditor ; sh:maxCount 1 ;
+          sh:description "A regular expression each value matches, as SPARQL's REGEX." ] ,
+        [ sh:path sh:flags ; sh:order 13 ; sh:name "Pattern flags" ; dash:editor dash:TextFieldEditor ; sh:maxCount 1 ;
+          sh:pattern "^[smixq]*$" ; sh:description "i ignores case; s, m, x and q as in SPARQL's REGEX." ] ,
+        [ sh:path sh:languageIn ; sh:order 14 ; sh:name "Languages" ; dash:editor dash:TextFieldEditor ;
+          sh:description "Each value is a text in one of these languages, such as en or nl." ] ,
+        [ sh:path sh:uniqueLang ; sh:order 15 ; sh:name "One per language" ; dash:editor dash:BooleanSelectEditor ; sh:maxCount 1 ;
+          sh:description "No two values have the same language." ] ,
+        [ sh:path sh:in ; sh:order 16 ; sh:name "One of" ; dash:editor dash:TextFieldEditor ;
+          sh:description "Each value is one of these." ] ,
+        [ sh:path sh:hasValue ; sh:order 17 ; sh:name "Has the value" ; dash:editor dash:TextFieldEditor ; sh:maxCount 1 ;
+          sh:description "One of the values is this one." ] ,
+        [ sh:path sh:equals ; sh:order 18 ; sh:name "Same values as" ; dash:editor dash:URIEditor ; sh:maxCount 1 ;
+          sh:description "The values are those of this other property of the instance." ] ,
+        [ sh:path sh:disjoint ; sh:order 19 ; sh:name "No value of" ; dash:editor dash:URIEditor ; sh:maxCount 1 ;
+          sh:description "No value is also a value of this other property of the instance." ] ,
+        [ sh:path sh:lessThan ; sh:order 20 ; sh:name "Less than" ; dash:editor dash:URIEditor ; sh:maxCount 1 ;
+          sh:description "Each value is less than every value of this other property, such as a start before its end." ] ,
+        [ sh:path sh:lessThanOrEquals ; sh:order 21 ; sh:name "At most the value of" ; dash:editor dash:URIEditor ; sh:maxCount 1 ;
+          sh:description "Each value is at most every value of this other property." ] ,
+        [ sh:path sh:node ; sh:order 22 ; sh:name "Values conform to" ; dash:editor dash:InstancesSelectEditor ; sh:maxCount 1 ;
+          sh:class sh:NodeShape ; sh:description "Each value conforms to this node shape." ] ,
+        [ sh:path sh:qualifiedValueShape ; sh:order 23 ; sh:name "Counted shape" ; dash:editor dash:InstancesSelectEditor ; sh:maxCount 1 ;
+          sh:class sh:NodeShape ; sh:description "The shape whose conforming values the qualified counts count." ] ,
+        [ sh:path sh:qualifiedMinCount ; sh:order 24 ; sh:name "At least, conforming" ; dash:editor dash:TextFieldEditor ;
+          sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 0 ;
+          sh:description "The fewest values that conform to the counted shape." ] ,
+        [ sh:path sh:qualifiedMaxCount ; sh:order 25 ; sh:name "At most, conforming" ; dash:editor dash:TextFieldEditor ;
+          sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 0 ;
+          sh:description "The most values that conform to the counted shape." ] ,
+        [ sh:path sh:qualifiedValueShapesDisjoint ; sh:order 26 ; sh:name "Counted shapes apart" ; dash:editor dash:BooleanSelectEditor ;
+          sh:maxCount 1 ; sh:description "A value counted for this shape conforms to none of its sibling counted shapes." ] ,
+        [ sh:path sh:and ; sh:order 27 ; sh:name "Conforms to all of" ; dash:editor dash:InstancesSelectEditor ;
+          sh:class sh:NodeShape ; sh:description "Each value conforms to every one of these shapes." ] ,
+        [ sh:path sh:or ; sh:order 28 ; sh:name "Conforms to one or more of" ; dash:editor dash:InstancesSelectEditor ;
+          sh:class sh:NodeShape ; sh:description "Each value conforms to at least one of these shapes." ] ,
+        [ sh:path sh:xone ; sh:order 29 ; sh:name "Conforms to exactly one of" ; dash:editor dash:InstancesSelectEditor ;
+          sh:class sh:NodeShape ; sh:description "Each value conforms to exactly one of these shapes." ] ,
+        [ sh:path sh:not ; sh:order 30 ; sh:name "Does not conform to" ; dash:editor dash:InstancesSelectEditor ; sh:maxCount 1 ;
+          sh:class sh:NodeShape ; sh:description "No value conforms to this shape." ] ,
+        [ sh:path sh:severity ; sh:order 31 ; sh:name "Severity" ; dash:editor dash:EnumSelectEditor ; sh:maxCount 1 ;
+          sh:in ( sh:Violation sh:Warning sh:Info ) ;
+          sh:description "How bad a result of this property shape is. Without one, a violation." ] ,
+        [ sh:path sh:message ; sh:order 32 ; sh:name "Message" ; dash:editor dash:TextAreaWithLangEditor ;
+          sh:description "What a result of this property shape says, in place of the default text." ] .

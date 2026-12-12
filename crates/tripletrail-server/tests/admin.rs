@@ -1269,6 +1269,289 @@ fn the_shapes_editor_changes_reader_settings() {
     );
 }
 
+/// The shapes editor sets, changes and removes SHACL Core constraints (#1136), and a
+/// constraint changed on a pack's shape is written in the own refining file only, so the pack's
+/// other constraints still apply.
+#[test]
+fn the_shapes_editor_sets_and_removes_constraints() {
+    let dir = temp_dir("shapes-constraints");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             ex:s1 a ex:Station ; ex:name \"S1\" ; ex:code \"C1\" ; ex:opened \"2001-01-01\" .\n\
+             ex:o1 a ex:Operator ; ex:name \"O1\" .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let url = |path: &str| format!("{}/$/datasets/kg/shapes{path}", s.base);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let json =
+        |r: ureq::Response| -> Value { serde_json::from_str(&r.into_string().unwrap()).unwrap() };
+    let text = |path: &str| ureq::get(&url(path)).call().unwrap().into_string().unwrap();
+    // A pack whose station shape constrains the name and the code.
+    let station = "http://example.org/pack/rail#Station";
+    let pack = serde_json::json!({
+        "name": "rail",
+        "version": "1.0",
+        "files": { "Station.ttl": format!(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+             @prefix ex: <http://example.com/> .\n\
+             <{station}> a sh:NodeShape ; sh:targetClass ex:Station ;\n\
+               sh:property [ sh:path ex:name ; sh:datatype xsd:string ; sh:maxCount 1 ] ,\n\
+                 [ sh:path ex:code ; sh:minLength 2 ] .\n") },
+    });
+    json(
+        w("PUT", "/pack")
+            .set("Content-Type", "application/json")
+            .send_string(&pack.to_string())
+            .unwrap(),
+    );
+    let edit = |changes: Value| -> Result<Value, (u16, String)> {
+        match w("POST", "/edit")
+            .set("Content-Type", "application/json")
+            .send_string(&serde_json::json!({ "changes": changes }).to_string())
+        {
+            Ok(r) => Ok(json(r)),
+            Err(ureq::Error::Status(code, r)) => Err((code, r.into_string().unwrap())),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let change = |path: Option<&str>, constraint: &str, value: Value| {
+        let mut c =
+            serde_json::json!({ "shape": station, "constraint": constraint, "value": value });
+        if let Some(p) = path {
+            c["path"] = serde_json::json!(p);
+        }
+        c
+    };
+    let name = Some("http://example.com/name");
+    let code = Some("http://example.com/code");
+    let constraints_of = |path: Option<&str>| -> Value {
+        let outline = json(ureq::get(&url("/outline")).call().unwrap());
+        let shape = outline["shapes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["iri"] == station)
+            .unwrap()
+            .clone();
+        match path {
+            None => shape["constraints"].clone(),
+            Some(p) => shape["properties"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|q| q["path"] == p)
+                .map_or(Value::Null, |q| q["constraints"].clone()),
+        }
+    };
+    assert_eq!(constraints_of(name)["maxCount"], 1);
+
+    // A constraint on the pack's shape: the own file refines it with that property shape only,
+    // copied whole, and the pack's other property shape still comes from below.
+    assert_eq!(
+        edit(serde_json::json!([change(
+            name,
+            "minCount",
+            serde_json::json!(1)
+        )]))
+        .unwrap()["version"],
+        1
+    );
+    let own = text("/files/Station.ttl");
+    assert!(own.contains("refines") && own.contains("minCount"), "{own}");
+    assert!(!own.contains("example.com/code"), "{own}");
+    let read = text("");
+    let mut layered = tripletrail::oxigraph::model::Graph::new();
+    for q in tripletrail::oxigraph::io::RdfParser::from_format(RdfFormat::Turtle)
+        .for_slice(read.as_bytes())
+    {
+        layered.insert(&tripletrail::oxigraph::model::Triple::from(q.unwrap()));
+    }
+    let sh = |l: &str| format!("http://www.w3.org/ns/shacl#{l}");
+    let has = |p: &str, o: &str| {
+        layered
+            .iter()
+            .any(|t| t.predicate.as_str() == sh(p) && t.object.to_string() == o)
+    };
+    assert!(
+        has(
+            "minLength",
+            "\"2\"^^<http://www.w3.org/2001/XMLSchema#integer>"
+        ),
+        "{read}"
+    );
+    assert!(
+        has(
+            "maxCount",
+            "\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>"
+        ),
+        "{read}"
+    );
+    assert!(
+        has(
+            "minCount",
+            "\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>"
+        ),
+        "{read}"
+    );
+    let name_constraints = constraints_of(name);
+    assert_eq!(
+        (
+            &name_constraints["minCount"],
+            &name_constraints["maxCount"],
+            &name_constraints["datatype"]
+        ),
+        (
+            &serde_json::json!(1),
+            &serde_json::json!(1),
+            &serde_json::json!("http://www.w3.org/2001/XMLSchema#string")
+        )
+    );
+
+    // Each kind of constraint: set.
+    let date = serde_json::json!({ "value": "2000-01-01", "datatype": "http://www.w3.org/2001/XMLSchema#date" });
+    let set = [
+        (name, "pattern", serde_json::json!("^S")),
+        (name, "flags", serde_json::json!("i")),
+        (name, "minLength", serde_json::json!(1)),
+        (name, "nodeKind", serde_json::json!("Literal")),
+        (name, "languageIn", serde_json::json!(["en", "nl"])),
+        (name, "uniqueLang", serde_json::json!(true)),
+        (
+            name,
+            "in",
+            serde_json::json!(["S1", { "iri": "http://example.com/none" }, 3]),
+        ),
+        (
+            name,
+            "disjoint",
+            serde_json::json!("http://example.com/code"),
+        ),
+        (name, "severity", serde_json::json!("Warning")),
+        (
+            name,
+            "message",
+            serde_json::json!("A station has one name."),
+        ),
+        (code, "minInclusive", date.clone()),
+        (
+            code,
+            "lessThan",
+            serde_json::json!("http://example.com/closed"),
+        ),
+        (
+            code,
+            "or",
+            serde_json::json!(["http://example.org/A", "http://example.org/B"]),
+        ),
+        (code, "not", serde_json::json!("http://example.org/C")),
+        (
+            code,
+            "hasValue",
+            serde_json::json!({ "iri": "http://example.com/x" }),
+        ),
+        (
+            code,
+            "qualifiedValueShape",
+            serde_json::json!("http://example.org/A"),
+        ),
+        (code, "qualifiedMinCount", serde_json::json!(0)),
+        (None, "closed", serde_json::json!(true)),
+        (
+            None,
+            "ignoredProperties",
+            serde_json::json!(["http://www.w3.org/1999/02/22-rdf-syntax-ns#type"]),
+        ),
+        (None, "severity", serde_json::json!("Info")),
+    ];
+    let changes: Vec<Value> = set
+        .iter()
+        .map(|(p, c, v)| change(*p, c, v.clone()))
+        .collect();
+    edit(Value::Array(changes)).unwrap();
+    for (path, c, v) in &set {
+        assert_eq!(&constraints_of(*path)[*c], v, "{c} of {path:?}");
+    }
+    // Change.
+    edit(serde_json::json!([
+        change(name, "minCount", serde_json::json!(0)),
+        change(name, "in", serde_json::json!(["S2"]))
+    ]))
+    .unwrap();
+    assert_eq!(constraints_of(name)["minCount"], 0);
+    assert_eq!(constraints_of(name)["in"], serde_json::json!(["S2"]));
+    // Remove: null, [] and false; a list goes with its cells.
+    edit(serde_json::json!([
+        change(name, "in", Value::Null),
+        change(name, "languageIn", serde_json::json!([])),
+        change(name, "uniqueLang", serde_json::json!(false)),
+        change(code, "or", Value::Null),
+        change(None, "ignoredProperties", Value::Null),
+        change(None, "closed", serde_json::json!(false)),
+    ]))
+    .unwrap();
+    for (path, c) in [
+        (name, "in"),
+        (name, "languageIn"),
+        (name, "uniqueLang"),
+        (code, "or"),
+        (None, "closed"),
+    ] {
+        assert_eq!(constraints_of(path).get(c), None, "{c}");
+    }
+    let own = text("/files/Station.ttl");
+    assert!(
+        !own.contains("rdf-syntax-ns#first") && !own.contains("S2"),
+        "{own}"
+    );
+
+    // Invalid: 400 naming the constraint; nothing is kept.
+    let version = json(ureq::get(&url("/outline")).call().unwrap())["version"].clone();
+    for (path, c, v) in [
+        (name, "minCount", serde_json::json!(-1)),
+        (name, "pattern", serde_json::json!("(")),
+        (name, "nodeKind", serde_json::json!("Thing")),
+        (name, "class", serde_json::json!("not an IRI")),
+        (name, "in", serde_json::json!([[1]])),
+        (name, "closed", serde_json::json!(true)),
+        (None, "minCount", serde_json::json!(1)),
+        (name, "nonsense", serde_json::json!(1)),
+    ] {
+        let (code, message) = edit(serde_json::json!([change(path, c, v)])).unwrap_err();
+        assert_eq!(code, 400, "{c}: {message}");
+        assert!(message.contains(c), "{c}: {message}");
+    }
+    assert_eq!(
+        json(ureq::get(&url("/outline")).call().unwrap())["version"],
+        version
+    );
+
+    // The forms declare the constraints, with their help text.
+    let form = json(ureq::get(&url("/form")).call().unwrap());
+    let min = form["propertyConstraints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["constraint"] == "minCount")
+        .unwrap();
+    assert!(
+        min["description"].as_str().unwrap().contains("required"),
+        "{min}"
+    );
+    assert!(
+        form["nodeConstraints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["constraint"] == "closed")
+    );
+}
+
 #[test]
 fn a_shape_pack_sits_between_the_generated_shapes_and_the_own_set() {
     let dir = temp_dir("shape-pack");
