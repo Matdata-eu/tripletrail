@@ -4835,6 +4835,7 @@ version = "0.5.0-dev"
 dependencies = [
  "async-graphql",
  "clap",
+ "csv",
  "ctrlc",
  "flate2",
  "form_urlencoded",

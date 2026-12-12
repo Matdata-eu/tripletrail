@@ -186,6 +186,8 @@ window.TripleTrailRecords = (function () {
       el("div", { class: "records-grid-head" }, el("h2", {}, c.title || c.id), count, el("span", { class: "grow" }), q, csv, sparql,
         el("a", { class: "btn small", id: "records-shape", href: "/$/ui/shapes/" + enc(state.ds) + "?class=" + enc(c.class),
           title: "The shape of " + (c.title || c.id) + " on the Shapes page, where its form is made" }, "Edit form"),
+        c.writable && window.TripleTrailRecordImport ? el("button", { type: "button", class: "btn small", id: "records-import", title: "Create or change records from a CSV file (#1155)",
+          onclick: () => window.TripleTrailRecordImport.open(ui, { ds: state.ds, cls: c, imported: () => { if (state.table && state.cls === c) state.table.setData(); } }) }, "Import CSV") : null,
         c.writable ? el("button", { type: "button", class: "btn small primary", id: "records-new", onclick: () => edit(null) }, "+ New") : null),
       holder);
     let last = null; // the search of the page shown

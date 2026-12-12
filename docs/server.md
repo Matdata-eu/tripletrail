@@ -4997,6 +4997,17 @@ curl http://localhost:7878/kg/api/openapi.json
     different records can still touch one triple through an inverse key (a section's station,
     and that station's inverse key listing its sections): the later operation in the batch
     decides, and neither is told.
+  - `POST /{ds}/api/import` (#1155) writes the rows of a CSV file (`,` or `;` separated, a
+    header line, up to 1,000 rows) as records of one dataset, through the batch above:
+    `{"dataset": …, "csv": the file's text, "columns": {header: a key, "key@lang" for a key
+    of texts by language, "id", or null}}`. A column `columns` leaves out maps to the key of its
+    name (case aside), or `id`, else to nothing. A row whose `id` is a record of the dataset is
+    a `PATCH` of it (empty cells leave keys as they are); any other row a `POST` (with its `id`
+    when it has one). A key of several values takes them in one cell separated by `|`. The
+    answer reports `columns` (each column's key), `created`, `updated`, `rejected`, `flagged`
+    (shape results) and per row `{row, line, action: "create" | "update" | "reject", status,
+    id, message, errors, violations}`, with the batch's status; `?dry=true` writes nothing.
+    A mapping that names no key, a column the file lacks, or two columns of one key is a 400.
 
   A record read alone has an `ETag` (plain JSON a tag of its own), and so has the answer of a write. `PUT`, `PATCH` and
   `DELETE` with `If-Match` (that tag, or `*` for any existing record) are refused with 412
