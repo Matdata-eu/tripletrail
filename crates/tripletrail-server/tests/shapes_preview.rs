@@ -22,6 +22,15 @@ fn hash(key: &str) -> String {
 /// station without a code in `urn:g:west`, and a depot (a subclass of station by RDFS) in
 /// `urn:g:depots`. Keys: `admin`, and `reader` who may read `urn:g:west` only.
 fn start(dir: &Path, entail: bool) -> String {
+    start_with(dir, entail, None)
+}
+
+fn start_with(dir: &Path, entail: bool, limits: Option<&str>) -> String {
+    let limits = limits.map(|l| {
+        let path = dir.join("limits.json");
+        std::fs::write(&path, l).unwrap();
+        path
+    });
     let config = format!(
         r#"{{"auth": {{"apiKeys": [
             {{"sha256": "{}", "agent": "https://example.org/people/admin", "groups": ["tripletrail:admin"]}},
@@ -58,6 +67,7 @@ fn start(dir: &Path, entail: bool) -> String {
             threads: 2,
             location: Some(dir.join("data")),
             auth_config: Some(dir.join("guard.json")),
+            limits,
             ..Options::default()
         },
     )
@@ -294,4 +304,36 @@ fn urlencode(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[test]
+fn a_union_of_graphs_is_copied_within_the_memory_limit() {
+    let dir = tripletrail_testdir::tempdir("shapes-preview-memory");
+    // A quarter of 4,000 bytes at 200 bytes a quad: 5 quads may be copied.
+    let base = start_with(
+        &dir,
+        false,
+        Some(r#"{"datasets": {"kg": {"maxMemory": 4000}}}"#),
+    );
+    own_set(&base);
+    let body = codes_required(&["StationShape"]);
+    // One graph is validated in place, whatever its size.
+    let (status, answer) = preview(&base, "&graph=default", &body);
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(new_focus(&answer), ["s2"], "{answer}");
+    let (_, answer) = preview(&base, "&graph=urn:g:west", &body);
+    assert_eq!(new_focus(&answer), ["w1"], "{answer}");
+    // The default graph and west together hold more than 5 quads: refused, nothing copied.
+    let (status, answer) = preview(&base, "&graph=default&graph=urn:g:west", &body);
+    assert_eq!(status, 200, "{answer}");
+    let v = &answer["validation"];
+    assert_eq!(v["status"], "failed", "{v}");
+    assert!(
+        v["error"].as_str().unwrap().contains("more than 5 quads"),
+        "{v}"
+    );
+    // Two small graphs fit.
+    let (_, answer) = preview(&base, "&graph=urn:g:west&graph=urn:g:depots", &body);
+    assert_eq!(answer["validation"]["status"], "done", "{answer}");
+    assert_eq!(new_focus(&answer), ["w1"], "{answer}");
 }

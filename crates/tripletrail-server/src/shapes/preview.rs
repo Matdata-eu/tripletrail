@@ -106,12 +106,17 @@ pub(crate) fn validation(
     after: &Graph,
     timeout: Option<Duration>,
 ) -> Value {
-    compare(engine, before, after, timeout, &[])
+    compare(engine, before, after, timeout, &[], None)
 }
+
+/// The bytes a quad of a copied union of graphs is counted at: its ids in the copy's
+/// permutations and the sort that makes them (#1165).
+pub(crate) const COPIED_QUAD_BYTES: usize = 200;
 
 /// The data validated with `before` and with `after` (the validation reader's shapes as they
 /// are and as changed), both in one read of the store so that they see the same data: the
-/// default graph, or the union of `graphs`. Results are told apart by their finding key
+/// default graph, or the union of `graphs`, copied with at most `max_quads` quads (else
+/// `failed`, before anything is copied). Results are told apart by their finding key
 /// (focus node, path, value, shape, component and severity: `ValidationResult::key`), and
 /// folded as they come: a count per result and per shape, the first [`NEW_LISTED`] new ones
 /// in full, and the results of `before` up to [`GONE_HELD`] to list the first gone ones.
@@ -124,6 +129,7 @@ pub(crate) fn compare(
     after: &Graph,
     timeout: Option<Duration>,
     graphs: &[GraphName],
+    max_quads: Option<usize>,
 ) -> Value {
     use std::collections::HashMap;
     let started = std::time::Instant::now();
@@ -142,55 +148,56 @@ pub(crate) fn compare(
     let mut blank: HashMap<(usize, tripletrail::oxigraph::model::Term), String> = HashMap::new();
     let data: Vec<tripletrail::oxigraph::model::GraphNameRef<'_>> =
         graphs.iter().map(GraphName::as_ref).collect();
-    let outcome = engine.validate_graphs_results_in(&data, &[before, after], &mut |set, r| {
-        counts[set] += 1;
-        let shape = match r.source_shape {
-            tripletrail::oxigraph::model::Term::BlankNode(_) => blank
-                .entry((set, r.source_shape.clone()))
-                .or_insert_with(|| inline(sets[set], r.source_shape.as_ref()))
-                .clone(),
-            other => text_of(other),
-        };
-        let index = match shape_index.get(&shape) {
-            Some(i) => *i,
-            None => {
-                let i = shapes.len() as u32;
-                shapes.push(shape.clone());
-                shape_index.insert(shape, i);
-                by_shape.push([0; 3]);
-                i
+    let outcome =
+        engine.validate_graphs_results_in(&data, &[before, after], max_quads, &mut |set, r| {
+            counts[set] += 1;
+            let shape = match r.source_shape {
+                tripletrail::oxigraph::model::Term::BlankNode(_) => blank
+                    .entry((set, r.source_shape.clone()))
+                    .or_insert_with(|| inline(sets[set], r.source_shape.as_ref()))
+                    .clone(),
+                other => text_of(other),
+            };
+            let index = match shape_index.get(&shape) {
+                Some(i) => *i,
+                None => {
+                    let i = shapes.len() as u32;
+                    shapes.push(shape.clone());
+                    shape_index.insert(shape, i);
+                    by_shape.push([0; 3]);
+                    i
+                }
+            };
+            by_shape[index as usize][set] += 1;
+            if !compared {
+                return;
             }
-        };
-        by_shape[index as usize][set] += 1;
-        if !compared {
-            return;
-        }
-        let key = r.key();
-        if found.len() >= RESULTS_COMPARED && !found.contains_key(&key) {
-            compared = false;
-            found = HashMap::new();
-            held = HashMap::new();
-            return;
-        }
-        let entry = found.entry(key).or_insert((0, index));
-        if set == 0 {
-            entry.0 -= 1;
-            if held.len() < GONE_HELD {
-                held.entry(key)
-                    .or_insert_with(|| result_json(&r, &shapes[index as usize]));
+            let key = r.key();
+            if found.len() >= RESULTS_COMPARED && !found.contains_key(&key) {
+                compared = false;
+                found = HashMap::new();
+                held = HashMap::new();
+                return;
             }
-        } else {
-            entry.0 += 1;
-            // Before is done: an occurrence past before's count of it is new.
-            if entry.0 > 0 {
-                new += 1;
-                by_shape[index as usize][2] += 1;
-                if listed.len() < NEW_LISTED {
-                    listed.push(result_json(&r, &shapes[index as usize]));
+            let entry = found.entry(key).or_insert((0, index));
+            if set == 0 {
+                entry.0 -= 1;
+                if held.len() < GONE_HELD {
+                    held.entry(key)
+                        .or_insert_with(|| result_json(&r, &shapes[index as usize]));
+                }
+            } else {
+                entry.0 += 1;
+                // Before is done: an occurrence past before's count of it is new.
+                if entry.0 > 0 {
+                    new += 1;
+                    by_shape[index as usize][2] += 1;
+                    if listed.len() < NEW_LISTED {
+                        listed.push(result_json(&r, &shapes[index as usize]));
+                    }
                 }
             }
-        }
-    });
+        });
     let ms = started.elapsed().as_millis() as u64;
     if let Err(e) = outcome {
         return json!({ "status": "failed", "error": e.to_string(), "ms": ms });
@@ -383,7 +390,12 @@ pub(crate) fn edit_and_validate(
     crate::use_dataset(state, context, entry)?;
     let timeout = context.limits.timeout(asked);
     let _turn = Turn::take(folder)?;
-    let validation = compare(&entry.engine, &before, &after, timeout, &graphs);
+    // A union of graphs is copied within the budget the facet indexes have: a quarter of the
+    // dataset's maxMemory or of the server's --memory-limit, the lower.
+    let max_quads =
+        crate::facet_index::budget(crate::limits::Limits::of(state, &entry.name).max_memory)
+            .map(|bytes| bytes / COPIED_QUAD_BYTES);
+    let validation = compare(&entry.engine, &before, &after, timeout, &graphs, max_quads);
     Ok(crate::json_reply(
         200,
         &json!({ "changed": edited["changed"], "validation": validation }),

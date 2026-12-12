@@ -1027,15 +1027,22 @@ two requests:
     what that one refers to (`sh:node`, `sh:and`…), without targets. A shape in neither set
     answers `404`.
   - `graph=<IRI>` (repeatable, `default` for the default graph) chooses the data, else the
-    default graph (with `--union-default-graph`, all graphs). Named graphs are copied together
-    into one default graph for the check. An unknown graph answers `404`.
+    default graph (with `--union-default-graph`, all graphs). One graph is validated where it
+    is, without a copy. Several graphs are validated as one: their union is made in a copy
+    (by term id, sharing the store's quads, when the default graph is among them; otherwise
+    as a copy of their quads). An unknown graph answers `404`.
   - `inferred=true` adds the graph that keeps the dataset's RDFS or OWL 2 RL entailment
     (`POST /$/datasets/{name}/entailment`, `--rdfs`, `--owl-rl`: see [Admin API](#admin-api)), so targets reach subclasses' instances; without one kept, `400`.
     SHACL rules (`sh:rule`) run during validation either way.
 
   The preview is a read of the dataset under the caller's limits: it ends at the query time
   limit (`timeout`, at most the dataset's), with `status: "failed"` and its `error`, and counts
-  results as a proposal does. Changing shapes needs a dataset admin, who reads all of the
+  results as a proposal does. In memory, a union of graphs (several `graph=`, or
+  `inferred=true`) is copied only when its quads fit the budget the facet indexes have, a
+  quarter of the dataset's `maxMemory` or of the server's `--memory-limit` (the lower; with
+  neither, of the machine's memory), at 200 bytes a quad. Past it the preview is `failed`, with
+  an `error` that names the number of quads, before anything is copied. One graph is never
+  copied. Changing shapes needs a dataset admin, who reads all of the
   dataset's data, so no row rules apply to it; other callers get `403` before anything is read.
   One preview runs at a time on a dataset (`503` for the next).
 

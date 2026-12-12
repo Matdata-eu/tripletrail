@@ -424,6 +424,17 @@ impl Engine {
                 .scratch_copy_as(&name, GraphNameRef::DefaultGraph, CopyScope::All)?
                 .validate_graphs_results(shape_sets, emit);
         }
+        self.results_on(GraphNameRef::DefaultGraph, shape_sets, emit)
+    }
+
+    /// [`Engine::validate_graphs_results`] on graph `data` of the store as it is.
+    fn results_on(
+        &self,
+        data_name: GraphNameRef<'_>,
+        shape_sets: &[&oxigraph::model::Graph],
+        emit: &mut dyn FnMut(usize, ValidationResult<'_>),
+    ) -> Result<(), Error> {
+        let name = NamedNode::new_unchecked("urn:tripletrail:shacl:request");
         let mut sets = Vec::with_capacity(shape_sets.len());
         for shapes in shape_sets {
             let engine = self
@@ -434,7 +445,7 @@ impl Engine {
         }
         // One snapshot for every set, read without holding the store's dictionary lock for
         // the run (each lookup takes it on its own): a write with new terms goes on meanwhile.
-        let data = StoreGraph::new(self.store(), GraphNameRef::DefaultGraph);
+        let data = StoreGraph::new(self.store(), data_name);
         let g: &dyn DataGraph = &data;
         for (i, (shapes, engine, compiled)) in sets.iter().enumerate() {
             let mut ev = Ev::new(engine);
@@ -447,7 +458,10 @@ impl Engine {
             } else {
                 Inferred::new()
             };
-            ev.checks = inferred.is_empty() && !engine.union_default_graph();
+            // Built-in checks query the default graph: not for a named one.
+            ev.checks = data_name.is_default_graph()
+                && inferred.is_empty()
+                && !engine.union_default_graph();
             let with_inferred = Union(vec![g, &inferred]);
             let g: &dyn DataGraph = if inferred.is_empty() {
                 g
@@ -466,24 +480,69 @@ impl Engine {
     }
 
     /// As [`Engine::validate_graphs_results`], on the union of `graphs` (the default graph
-    /// and named graphs) rather than the default graph alone (#1165): they are copied into
-    /// the default graph of a scratch store first, a copy that stops with this engine's
-    /// deadline. No graph is the default graph.
+    /// and named graphs) rather than the default graph alone (#1165). One named graph is
+    /// validated in place. A union is made in a copy, of at most `max_quads` quads (refused
+    /// with [`Error::Request`] past that, before anything is copied), which stops with this
+    /// engine's deadline: on the tripletrail store, with the default graph among `graphs`,
+    /// by id in a [`tripletrail_store::Store::fork`] (#520); otherwise decoded into a scratch
+    /// store.
     pub fn validate_graphs_results_in(
         &self,
         graphs: &[GraphNameRef<'_>],
         shape_sets: &[&oxigraph::model::Graph],
+        max_quads: Option<usize>,
         emit: &mut dyn FnMut(usize, ValidationResult<'_>),
     ) -> Result<(), Error> {
-        if graphs.is_empty() || graphs == [GraphNameRef::DefaultGraph] {
-            return self.validate_graphs_results(shape_sets, emit);
+        let mut graphs = graphs.to_vec();
+        graphs.sort_by_key(|g| g.to_string());
+        graphs.dedup();
+        match graphs.as_slice() {
+            [] | [GraphNameRef::DefaultGraph] => {
+                return self.validate_graphs_results(shape_sets, emit);
+            }
+            [one] => return self.results_on(*one, shape_sets, emit),
+            _ => {}
         }
         use oxigraph::model::{GraphName, Quad};
-        let scratch = match &self.cancellation {
-            Some(token) => Engine::new_tripletrail().with_cancellation_token(token.clone()),
-            None => Engine::new_tripletrail(),
+        if let Some(max) = max_quads {
+            let mut quads = 0usize;
+            for graph in &graphs {
+                quads += self.graph_len(*graph)?;
+                if quads > max {
+                    return Err(Error::Request(format!(
+                        "the chosen graphs hold more than {max} quads, the most a validation \
+                         of several graphs may copy within the memory limit: choose fewer graphs"
+                    )));
+                }
+            }
+        }
+        let with_token = |e: Engine| match &self.cancellation {
+            Some(token) => e.with_cancellation_token(token.clone()),
+            None => e,
         };
-        for graph in graphs {
+        if graphs.contains(&GraphNameRef::DefaultGraph)
+            && let crate::Dataset::TripleTrail(store) = self.store()
+        {
+            let ids: Vec<_> = graphs
+                .iter()
+                .filter(|g| !g.is_default_graph())
+                .filter_map(|g| match g {
+                    GraphNameRef::NamedNode(n) => store.term_id((*n).into()),
+                    GraphNameRef::BlankNode(b) => store.term_id((*b).into()),
+                    GraphNameRef::DefaultGraph => None,
+                })
+                .collect();
+            let fork = store.fork();
+            fork.union_graphs_into_default_graph(&ids)
+                .map_err(crate::DatasetError::from)?;
+            return with_token(Engine::from_store(fork)).results_on(
+                GraphNameRef::DefaultGraph,
+                shape_sets,
+                emit,
+            );
+        }
+        let scratch = with_token(Engine::new_tripletrail());
+        for graph in &graphs {
             let mut error = None;
             let quads = self
                 .store()
@@ -505,7 +564,37 @@ impl Engine {
                 return Err(e.into());
             }
         }
-        scratch.validate_graphs_results(shape_sets, emit)
+        scratch.results_on(GraphNameRef::DefaultGraph, shape_sets, emit)
+    }
+
+    /// The quads of one graph of the store, counted without decoding them where it can.
+    fn graph_len(&self, graph: GraphNameRef<'_>) -> Result<usize, Error> {
+        if let crate::Dataset::TripleTrail(store) = self.store() {
+            let selector = match graph {
+                GraphNameRef::DefaultGraph => tripletrail_store::GraphSelector::Default,
+                GraphNameRef::NamedNode(n) => match store.term_id(n.into()) {
+                    Some(id) => tripletrail_store::GraphSelector::Graph(id),
+                    None => return Ok(0),
+                },
+                GraphNameRef::BlankNode(b) => match store.term_id(b.into()) {
+                    Some(id) => tripletrail_store::GraphSelector::Graph(id),
+                    None => return Ok(0),
+                },
+            };
+            return Ok(store
+                .snapshot()
+                .quad_ids_for_pattern(None, None, None, selector)
+                .count());
+        }
+        let mut n = 0;
+        for q in self
+            .store()
+            .quads_for_pattern(None, None, None, Some(graph))
+        {
+            q?;
+            n += 1;
+        }
+        Ok(n)
     }
 
     /// Runs the SHACL-AF rules (`sh:TripleRule`, `sh:SPARQLRule`) of the shapes in the named
