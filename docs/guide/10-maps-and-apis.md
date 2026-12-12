@@ -1740,6 +1740,11 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/form' | grep -o '"label":"Ma
 "label":"Map colour"
 ```
 
+**Undo** and **Redo** (or Ctrl+Z and Ctrl+Shift+Z, ⌘ on a Mac) step back and forth through the
+changes not saved yet: settings, constraints, groups and new profiles, in the order you made them.
+While you type in a text box, Ctrl+Z undoes your typing there, as usual. Saving, discarding or
+picking another shape starts a new history.
+
 **Preview the Turtle** shows the files a save would write, **Preview on map** opens the
 Map page in a new tab drawn with the unsaved changes (for an hour, saving nothing), **Preview
 a describe page** does the same for the page of one of the shape's instances, **Preview

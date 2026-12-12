@@ -2,7 +2,8 @@
 // readers read (names, order, groups, what each reader shows) in a table, edit the Turtle of
 // the dataset's own files with live checks, and roll back to a kept version. The SHACL Core
 // constraints of a shape (#1137) are set in its form's Constraints block, from a menu that the
-// editor shapes (GET …/shapes/form) fill, and property groups are made, renamed and ordered. Saving goes
+// editor shapes (GET …/shapes/form) fill, and property groups are made, renamed and ordered.
+// Unsaved changes are undone and redone (#1138) with the buttons, Ctrl+Z and Ctrl+Shift+Z. Saving goes
 // through the shapes admin API (/$/datasets/{ds}/shapes/…), which checks every version before
 // it is kept. Plain JavaScript like app.js, which calls TripleTrailShapes.render(ui, args).
 //
@@ -32,7 +33,7 @@ window.TripleTrailShapes = (function () {
     }
     // The link's shape (`?shape=IRI`), else the one picked before on this dataset.
     const linked = new URLSearchParams(location.search).get("shape");
-    state = { ds, names, outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), newGroups: [], added: new Set(), error: null, search: "", profile: "", newProfiles: [], formFor: null, form: state ? state.form : null };
+    state = { ds, names, outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), newGroups: [], added: new Set(), undo: [], redo: [], error: null, search: "", profile: "", newProfiles: [], formFor: null, form: state ? state.form : null };
     await load();
   }
 
@@ -62,6 +63,8 @@ window.TripleTrailShapes = (function () {
   /** How many changes are not saved yet. */
   const pending = () => state.changes.size + state.groupChanges.size;
   function clearChanges() {
+    state.undo = [];
+    state.redo = [];
     state.changes.clear();
     state.groupChanges.clear();
     state.added.clear();
@@ -69,6 +72,70 @@ window.TripleTrailShapes = (function () {
     state.newGroups = [];
     state.error = null;
   }
+
+  // ---------- undo and redo of the unsaved changes (#1138) ----------
+  /** The unsaved changes as they stand, and where the page was. */
+  const snapshot = () => ({
+    changes: [...state.changes], groups: [...state.groupChanges], added: [...state.added],
+    newGroups: state.newGroups.map((g) => ({ ...g })), newProfiles: state.newProfiles.map((p) => ({ ...p })),
+    selected: state.selected, formFor: state.formFor,
+  });
+  /**
+   * Keeps the changes as they stand before one is made: what Undo goes back to. The steps of
+   * one action (a group moved renumbers them all) are one, as they come before the next task.
+   */
+  let remembering = false;
+  function remember() {
+    if (remembering) return;
+    remembering = true;
+    queueMicrotask(() => { remembering = false; });
+    state.undo.push(snapshot());
+    if (state.undo.length > 200) state.undo.shift();
+    state.redo = [];
+  }
+  function restore(to) {
+    state.changes = new Map(to.changes);
+    state.groupChanges = new Map(to.groups);
+    state.added = new Set(to.added);
+    state.newGroups = to.newGroups;
+    state.newProfiles = to.newProfiles;
+    state.selected = to.selected;
+    state.formFor = to.formFor;
+    state.error = null;
+    draw();
+  }
+  function undo() {
+    if (!state || !state.undo.length) return;
+    state.redo.push(snapshot());
+    restore(state.undo.pop());
+    state.focus = "shapes-undo";
+    focusAfter();
+  }
+  function redo() {
+    if (!state || !state.redo.length) return;
+    state.undo.push(snapshot());
+    restore(state.redo.pop());
+    state.focus = "shapes-redo";
+    focusAfter();
+  }
+  /** Back on the button pressed, or where it still can be pressed. */
+  function focusAfter() {
+    const b = document.getElementById(state.focus);
+    state.focus = null;
+    if (b && !b.disabled) b.focus();
+    else document.getElementById(b && b.id === "shapes-undo" ? "shapes-redo" : "shapes-undo")?.focus();
+  }
+  /** Ctrl+Z and Ctrl+Shift+Z (or Ctrl+Y), ⌘ on a Mac; a text being typed keeps its own undo. */
+  const typing = (t) => t && (t.isContentEditable || t.tagName === "TEXTAREA" ||
+    (t.tagName === "INPUT" && !["checkbox", "radio", "button", "submit", "reset", "range", "color", "file"].includes(t.type)));
+  document.addEventListener("keydown", (e) => {
+    if (!state || document.body.dataset.page !== "shapes" || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if ((k !== "z" && k !== "y") || typing(e.target) || document.querySelector("dialog[open]")) return;
+    e.preventDefault();
+    if (k === "y" || e.shiftKey) redo(); else undo();
+  });
+
   /** Whether a shape is in the profile shown: one of its profiles, or in none (so in all). */
   function inProfile(s) {
     if (!state.profile) return true;
@@ -145,6 +212,7 @@ window.TripleTrailShapes = (function () {
   }
   const lang = () => state.lang ?? "";
   function set(path, setting, v) {
+    remember();
     const l = BY_LANGUAGE.has(setting) ? lang() : "";
     state.changes.set(key(state.selected, path, setting, l), { shape: state.selected, path: path || null, setting, value: v, lang: l || null });
     changed();
@@ -156,6 +224,10 @@ window.TripleTrailShapes = (function () {
     const preview = page().querySelector("#shapes-preview");
     if (preview) preview.disabled = false;
     for (const b of page().querySelectorAll("#shapes-propose, #shapes-map, #shapes-describe, #shapes-search, #shapes-api")) b.disabled = false;
+    const back = page().querySelector("#shapes-undo");
+    if (back) back.disabled = !state.undo.length;
+    const again = page().querySelector("#shapes-redo");
+    if (again) again.disabled = !state.redo.length;
   }
   function input(row, path, setting, kind) {
     const editable = state.outline.editable || state.outline.bound;
@@ -336,6 +408,7 @@ window.TripleTrailShapes = (function () {
   /** Whether the block shows the constraint: set, or just added from the menu. */
   const shown = (row, path, f) => given(cValue(row, path, f)) || state.added.has(cKey(path, f));
   function setConstraint(path, f, v, id) {
+    remember();
     const l = f.form === "text" ? lang() : "";
     state.changes.set(cKey(path, f), { shape: state.selected, path: path || null, constraint: f.constraint, value: v, lang: l || null });
     if (state.error && state.error.key === cKey(path, f)) {
@@ -437,6 +510,7 @@ window.TripleTrailShapes = (function () {
     const error = state.error && state.error.key === cKey(path, f) ? state.error.message : null;
     const inLang = f.form === "text" && state.lang ? el("span", { class: "muted small" }, " (" + state.lang + ")") : null;
     const remove = () => {
+      remember();
       const k = cKey(path, f);
       if (!given(cSaved(row, f))) {
         // Added and never saved: dropped.
@@ -480,6 +554,7 @@ window.TripleTrailShapes = (function () {
     const menu = el("select", { id: menuId(path), disabled: !editable, onchange: (e) => {
       const f = spec.find((x) => x.constraint === e.target.value);
       if (!f) return;
+      remember();
       state.added.add(cKey(path, f));
       if (f.form === "flag") setConstraint(path, f, true, fieldId(path, f.constraint));
       state.focus = fieldId(path, f.constraint);
@@ -531,6 +606,7 @@ window.TripleTrailShapes = (function () {
   }
   const groupLabel = (g) => (g.labelByLanguage || {})[lang()] || (g.labelByLanguage || {})[""] || g.label || short(g.iri).replace(/^Group-/, "");
   function changeGroup(iri, change) {
+    remember();
     state.groupChanges.set(iri, { ...(state.groupChanges.get(iri) || { iri }), ...change });
     changed();
   }
@@ -548,6 +624,7 @@ window.TripleTrailShapes = (function () {
   function newGroup(name) {
     name = (name || "").trim();
     if (!name) return;
+    remember();
     const s = current();
     // In the namespace of the shape's class (or of the shape): https://example.org/rail#Group-Identity.
     const ns = ((s.classes && s.classes[0]) || s.iri || "urn:tripletrail:").replace(/[^/#:]*$/, "");
@@ -594,6 +671,7 @@ window.TripleTrailShapes = (function () {
   function newProfile(name) {
     name = (name || "").trim();
     if (!name) return;
+    remember();
     const slug = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "profile";
     let iri = "urn:tripletrail:profile:" + slug;
     for (let n = 2; profiles().some((p) => p.iri === iri); n++) iri = "urn:tripletrail:profile:" + slug + "-" + n;
@@ -681,6 +759,10 @@ window.TripleTrailShapes = (function () {
       state.formFor ? (() => { const p = s.properties.find((q) => q.path === state.formFor); return p ? form(p, p.path) : null; })() : null,
       groupsPanel(),
       el("div", { class: "shapes-actions" },
+        el("button", { type: "button", class: "btn", id: "shapes-undo", disabled: !state.undo.length, onclick: undo,
+          "aria-label": "Undo the last unsaved change", title: "Undo the last unsaved change (Ctrl+Z)" }, "Undo"),
+        el("button", { type: "button", class: "btn", id: "shapes-redo", disabled: !state.redo.length, onclick: redo,
+          "aria-label": "Redo the change undone last", title: "Redo the change undone last (Ctrl+Shift+Z)" }, "Redo"),
         canSave ? el("button", { type: "button", class: "btn primary", id: "shapes-save", disabled: !pending(), onclick: save }, pending() ? `Save ${pending()} change${pending() > 1 ? "s" : ""}` : "Save changes") : null,
         proposing() ? el("button", { type: "button", class: "btn primary", id: "shapes-propose", disabled: !pending(), onclick: proposeForm }, "Propose…") : null,
         el("button", { type: "button", class: "btn", id: "shapes-preview", disabled: !pending(), onclick: preview }, state.outline.bound ? "Export changes" : "Preview the Turtle"),
