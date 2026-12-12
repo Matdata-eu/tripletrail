@@ -310,13 +310,12 @@ fn config(cert: &Path, key: &Path) -> Result<Arc<ServerConfig>, String> {
         return Err(format!("{}: no certificate in the file", cert.display()));
     }
     let key = PrivateKeyDer::from_pem_file(key).map_err(|e| format!("{}: {e}", key.display()))?;
-    let mut config =
-        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(|e| e.to_string())?
-            .with_no_client_auth()
-            .with_single_cert(certs, key)
-            .map_err(|e| format!("the TLS certificate and key do not match or are invalid: {e}"))?;
+    let mut config = ServerConfig::builder_with_provider(Arc::new(ring_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| format!("the TLS certificate and key do not match or are invalid: {e}"))?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
@@ -337,6 +336,14 @@ fn install_sighup() {
 
 #[cfg(not(unix))]
 fn install_sighup() {}
+
+/// rustls' provider on *ring* (#1151). rustls 0.23.48 deprecates `ring::default_provider` for
+/// lacking post-quantum key exchange and names no other way to build it: the build keeps *ring*
+/// (aws-lc-rs would be a new dependency), so the deprecation is allowed here, once.
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
 
 #[cfg(all(test, unix))]
 mod tests {
@@ -365,13 +372,11 @@ mod tests {
         for cert in CertificateDer::pem_file_iter(fixture("ca1.pem")).unwrap() {
             roots.add(cert.unwrap()).unwrap();
         }
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
         let mut conn = rustls::ClientConnection::new(
             Arc::new(config),
             ServerName::try_from("localhost").unwrap(),

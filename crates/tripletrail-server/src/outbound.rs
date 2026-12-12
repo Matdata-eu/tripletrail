@@ -621,6 +621,14 @@ fn proxy_error(outbound: &Outbound, host: &str, e: ureq::Error) -> ureq::Error {
 
 #[cfg(test)]
 mod tests {
+    /// rustls' provider on *ring* (#1151). rustls 0.23.48 deprecates `ring::default_provider` for
+    /// lacking post-quantum key exchange and names no other way to build it: the build keeps *ring*
+    /// (aws-lc-rs would be a new dependency), so the deprecation is allowed here, once.
+    #[allow(deprecated)]
+    fn ring_provider() -> rustls::crypto::CryptoProvider {
+        rustls::crypto::ring::default_provider()
+    }
+
     use super::*;
     use std::collections::HashMap;
 
@@ -941,14 +949,12 @@ mod tests {
         let key =
             rustls::pki_types::PrivateKeyDer::from_pem_file(fixture("proxy-site.key")).unwrap();
         let config = Arc::new(
-            rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(certs, key)
-            .unwrap(),
+            rustls::ServerConfig::builder_with_provider(Arc::new(ring_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .unwrap(),
         );
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
