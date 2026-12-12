@@ -19,6 +19,10 @@ versions may change the store format and the API; the release notes say how to u
   answered `503` until a spatial query built the index. It is retried after 1 s, then up to
   every 60 s, with a line on standard error. See
   [the server](docs/server.md#main-options).
+- Windows (#1100): saving a dataset's own shapes, installing a pack, and the store's backup,
+  copy and restore steps no longer fail with `Access is denied (os error 5)`. A written file
+  is now flushed through a handle opened for writing, which Windows requires. See
+  [Shapes](docs/server.md#shapes).
 
 ## 0.4.0 - 2026-12-06
 
