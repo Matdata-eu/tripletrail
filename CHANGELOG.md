@@ -14,6 +14,10 @@ versions may change the store format and the API; the release notes say how to u
   answered `503` until a spatial query built the index. It is retried after 1 s, then up to
   every 60 s, with a line on standard error. See
   [the server](docs/server.md#main-options).
+- An elected member's `/$/replication/{ds}` no longer says `"role": "leader"` with
+  `failover.state` still `following` (#1125): the election sets its state before the take-over,
+  and the answer reads it after the role. See
+  [automatic failover](docs/server.md#automatic-failover).
 
 ## 0.4.0 - 2026-12-06
 
