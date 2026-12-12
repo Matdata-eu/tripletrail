@@ -6,7 +6,7 @@
 
 use crate::admin::Entry;
 use crate::{Context, HttpError, Params, Reply, State, View};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::sync::Mutex;
 use std::time::Duration;
 use tripletrail::oxigraph::model::vocab::rdf;
@@ -311,7 +311,11 @@ pub(crate) fn edit_and_validate(
     // No change at all (#1166): the shapes as they are, validated once. Their results all
     // come as new ones, against an empty set, and the answer says `current: true`.
     let none = |k: &str| value[k].as_array().is_none_or(Vec::is_empty);
-    let current = none("changes") && none("profiles") && none("groups");
+    // The set's own settings (#1168) are a change too.
+    let current = none("changes")
+        && none("profiles")
+        && none("groups")
+        && value["set"].as_object().is_none_or(Map::is_empty);
     let view = View::default();
     let (mut before, mut after, changed) = if current {
         let now = super::projected(state, entry, Reader::Validation, &view)?;

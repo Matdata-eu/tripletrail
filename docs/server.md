@@ -966,7 +966,9 @@ two requests:
   `groups` (#1137): each property group the shapes declare (`a sh:PropertyGroup`) or put a
   property shape in, in `sh:order`, with its `iri`, `label` and `labelByLanguage` (its
   `rdfs:label`s; for TripleTrail's own `tts:Group-Attributes` and `tts:Group-Links`, the
-  vocabulary's), `order` and the number of property shapes in it (`properties`). It works without `--location` too, read-only.
+  vocabulary's), `order` and the number of property shapes in it (`properties`), and `set`
+  (#1168): the own set's `labelStrip`, `mostSpecificOnly`, `hidesGenerated` and
+  `qualityReport`, as the edit takes them (`{}` before it has an own file). It works without `--location` too, read-only.
 - `GET …/shapes/form` gives the fields of the page's forms, for a node shape (`node`) and a
   property shape (`property`), read from the editor shapes the server ships
   (`src/shapes/editor.ttl`: SHACL with `dash:editor`). Each field has its `setting`, `label`,
@@ -995,6 +997,12 @@ two requests:
   `path` picks the property shape of that `sh:path` (none: the node shape itself); `value:
   null`, `""` or `false` removes the setting; a text replaces the values of its `lang` only;
   `hiddenFrom` and `onlyFor` take a list of reader names, `profiles` a list of IRIs.
+  `"set": {...}` (#1168) sets the own set's settings, for all of its shapes, on its
+  `tts:ShapeSet` node (in `_set.ttl` when no own file has one): `labelStrip` (a regular
+  expression or a list), `mostSpecificOnly` (`true` or `false`), `hidesGenerated` (reader
+  names) and `qualityReport` (graph IRIs). A key left out stays as it is; `null`, `false`, `""`
+  or `[]` removes it, from every own file that says it. A pattern that is no regular
+  expression, an unknown reader or a key the set has not answers `400`.
   A change with `constraint` in place of `setting` sets a SHACL Core constraint (#1136),
   named by the local name of its predicate, and `value: null` (or `""`, `[]`, `false`)
   removes it:

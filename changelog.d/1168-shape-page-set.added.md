@@ -1,0 +1,1 @@
+- Shapes page: **Settings of the set** edits the own set's `tts:labelStrip`, `tts:mostSpecificOnly`, `tts:hidesGenerated` and `tts:qualityReport`; `POST …/shapes/edit` takes them as `"set": {...}` and `GET …/shapes/outline` gives them as `set` (#1168).
