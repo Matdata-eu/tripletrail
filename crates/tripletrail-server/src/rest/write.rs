@@ -211,6 +211,7 @@ pub(crate) fn flagged_write(
         request.precondition,
         request.geometry.as_ref(),
         request.options,
+        true,
         timeout,
         view,
     ) {
@@ -320,6 +321,17 @@ pub(crate) struct Plan {
     pub(crate) violations: Vec<Value>,
 }
 
+impl Plan {
+    /// The triples it takes away, embedded blank nodes left unlinked included, by graph.
+    pub(crate) fn removed(&self) -> Vec<(GraphName, Triple)> {
+        self.removed.iter().chain(&self.dropped).cloned().collect()
+    }
+    /// The triples it adds.
+    pub(crate) fn added(&self) -> &[Triple] {
+        &self.added
+    }
+}
+
 /// Why a write is refused: what is wrong per key (422, `application/problem+json`), or another error.
 pub(crate) enum Refused {
     Problem(u16, String, Vec<Value>),
@@ -343,6 +355,7 @@ pub(crate) fn plan(
     precondition: Option<&dyn Fn() -> Result<(), HttpError>>,
     geometry: Option<&GeometryEdit>,
     options: &tripletrail::UpdateOptions,
+    shape_check: bool,
     timeout: Option<Duration>,
     view: &View,
 ) -> Result<Plan, Refused> {
@@ -639,19 +652,16 @@ pub(crate) fn plan(
     }
     // A record that breaks its shapes is written all the same, with the violations flagged
     // in the answer: the shapes describe the data, they do not stand guard over it.
-    let violations = if op.method == Method::Delete {
+    // A batch works them out once all its records are planned, against the data as the
+    // whole batch leaves it.
+    let violations = if op.method == Method::Delete || !shape_check {
         Vec::new()
     } else {
-        check(
-            state,
-            entry,
-            set,
-            view,
-            &subject_term,
-            &[removed.as_slice(), dropped.as_slice()].concat(),
-            &added,
-            union,
-        )?
+        let mut gone = removed.clone();
+        gone.extend(dropped.iter().cloned());
+        violations(state, entry, view, &gone, &added, &[(set, &subject_term)])?
+            .pop()
+            .unwrap_or_default()
     };
     Ok(Plan {
         named,
@@ -1168,29 +1178,32 @@ fn checked(literal: Literal) -> Result<Term, String> {
 /// The header that counts the violations of a record written that breaks its shapes.
 pub(crate) const VIOLATIONS: &str = "TripleTrail-Violations";
 
-/// The violations of the record as it would be against its node shape in the dataset's own
-/// shapes, as errors by key (empty when it conforms).
-#[allow(clippy::too_many_arguments)]
-fn check(
+/// The violations of each of `records` (its dataset and the record) as the data would be once
+/// `removed` is taken away and `added` added, against its node shape in the dataset's own
+/// shapes, as errors by key (empty when it conforms). The shapes are compiled once for all.
+pub(crate) fn violations(
     state: &State,
     entry: &Entry,
-    set: &ApiSet,
     view: &View,
-    focus: &Term,
     removed: &[(GraphName, Triple)],
     added: &[Triple],
-    union: bool,
-) -> Result<Vec<Value>, HttpError> {
+    records: &[(&ApiSet, &Term)],
+) -> Result<Vec<Vec<Value>>, HttpError> {
+    let mut out = vec![Vec::new(); records.len()];
+    if records.is_empty() {
+        return Ok(out);
+    }
     let projected = crate::shapes::projected(state, entry, Reader::RestApi, view)?;
     let shapes = own(&projected);
-    let Ok(compiled) = Shapes::compile_with(&shapes, std::slice::from_ref(&set.node)) else {
-        return Ok(Vec::new());
+    let mut roots: Vec<Term> = records.iter().map(|(set, _)| set.node.clone()).collect();
+    roots.sort_by_key(ToString::to_string);
+    roots.dedup();
+    let Ok(compiled) = Shapes::compile_with(&shapes, &roots) else {
+        return Ok(out);
     };
-    let Some(shape) = compiled.shape(&set.node) else {
-        return Ok(Vec::new());
-    };
+    let union = entry.engine.union_default_graph();
     let store = entry.engine.store();
-    // The graphs the record is read from.
+    // The graphs the records are read from.
     let graphs: Vec<StoreGraph> = if !union {
         vec![StoreGraph::new(store, GraphNameRef::DefaultGraph)]
     } else if let (None, tripletrail::store::Dataset::TripleTrail(s)) = (&view.graphs, store) {
@@ -1225,22 +1238,26 @@ fn check(
         .collect();
     let edited = Edited::new(&base, removed, graph);
     let validator = Validator::new(&compiled, &edited);
-    let mut errors = Vec::new();
-    explain(
-        &validator,
-        &compiled,
-        &shapes,
-        focus,
-        shape,
-        &set.fields,
-        "",
-        0,
-        &mut errors,
-    );
-    if let Some(e) = validator.take_error() {
-        return Err(HttpError(500, format!("Checking the record failed: {e}")));
+    for ((set, focus), errors) in records.iter().zip(out.iter_mut()) {
+        let Some(shape) = compiled.shape(&set.node) else {
+            continue;
+        };
+        explain(
+            &validator,
+            &compiled,
+            &shapes,
+            focus,
+            shape,
+            &set.fields,
+            "",
+            0,
+            errors,
+        );
+        if let Some(e) = validator.take_error() {
+            return Err(HttpError(500, format!("Checking the record failed: {e}")));
+        }
     }
-    Ok(errors)
+    Ok(out)
 }
 
 /// An embedded object that fails its `sh:node`: the object, its key's keys, and the node

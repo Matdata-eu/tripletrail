@@ -16,7 +16,7 @@
 //! and flagged, as by the single writes. `dry=true` checks the whole batch and writes nothing.
 
 use super::write::{
-    Method, Op, Plan, Refused, commit, may_write_plan, plan, referenced_by, writer,
+    Method, Op, Plan, Refused, commit, may_write_plan, plan, referenced_by, violations, writer,
 };
 use super::{Sets, find, records, sets};
 use crate::View;
@@ -25,7 +25,7 @@ use crate::{HttpError, Params, Reply, State};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::time::Duration;
-use tripletrail::oxigraph::model::NamedNode;
+use tripletrail::oxigraph::model::{NamedNode, Term};
 
 /// The most operations one batch takes.
 pub(crate) const MAX_OPERATIONS: usize = 1_000;
@@ -124,11 +124,13 @@ pub(crate) fn batch(
                 continue;
             }
         };
-        let planned =
-            plan(state, entry, &sets, op, None, None, options, timeout, view).and_then(|p| {
-                may_write_plan(&p, options)?;
-                Ok(p)
-            });
+        let planned = plan(
+            state, entry, &sets, op, None, None, options, false, timeout, view,
+        )
+        .and_then(|p| {
+            may_write_plan(&p, options)?;
+            Ok(p)
+        });
         outcomes.push(match planned {
             Ok(p) => match seen.get(&p.named) {
                 Some(first) => Err(failed(
@@ -183,8 +185,32 @@ pub(crate) fn batch(
             answer.to_string().into_bytes(),
         ));
     }
-    let plans: Vec<(Plan, usize)> = outcomes.into_iter().filter_map(Result::ok).collect();
+    let mut plans: Vec<(Plan, usize)> = outcomes.into_iter().filter_map(Result::ok).collect();
     let method = |i: usize| ops[i].as_ref().map(|o| o.method).ok();
+    // The shape results of each record written, against the data as the whole batch leaves
+    // it: records of one batch may refer to each other.
+    {
+        let mut removed = Vec::new();
+        let mut added = Vec::new();
+        for (p, _) in &plans {
+            removed.extend(p.removed());
+            added.extend(p.added().iter().cloned());
+        }
+        let focus: Vec<(usize, Term)> = plans
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, i))| method(*i) != Some(Method::Delete))
+            .map(|(k, (p, _))| (k, Term::from(p.named.clone())))
+            .collect();
+        let records: Vec<(&super::ApiSet, &Term)> = focus
+            .iter()
+            .filter_map(|(k, t)| Some((ops[plans[*k].1].as_ref().ok()?.set, t)))
+            .collect();
+        let found = violations(state, entry, view, &removed, &added, &records)?;
+        for ((k, _), v) in focus.iter().zip(found) {
+            plans[*k].0.violations = v;
+        }
+    }
     if dry {
         drop(writing);
         let mut results = Vec::with_capacity(plans.len());

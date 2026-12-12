@@ -4927,7 +4927,11 @@ curl http://localhost:7878/kg/api/openapi.json
     violations}]}` and the violations' total in `TripleTrail-Violations`; `?dry=true` checks it
     and writes nothing (`created`, `referencedBy` for a DELETE). More operations are a 413. On
     the tripletrail store the batch is one transaction of exactly its quads, elsewhere one
-    SPARQL update.
+    SPARQL update. The records' shape results (`violations`) are of the data as the whole
+    batch leaves it, so records of one batch may refer to each other. Two operations on
+    different records can still touch one triple through an inverse key (a section's station,
+    and that station's inverse key listing its sections): the later operation in the batch
+    decides, and neither is told.
 
   A record read alone has an `ETag` (plain JSON a tag of its own), and so has the answer of a write. `PUT`, `PATCH` and
   `DELETE` with `If-Match` (that tag, or `*` for any existing record) are refused with 412

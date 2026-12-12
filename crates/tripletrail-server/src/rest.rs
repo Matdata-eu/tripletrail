@@ -2029,7 +2029,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
             "tags": ["Datasets"],
             "parameters": [
                 { "name": "dry", "in": "query", "description": "true: check the batch and write nothing", "schema": { "type": "boolean" } },
-                { "name": "timeout", "in": "query", "description": "The longest the batch may take, as for a query", "schema": { "type": "string" } },
+                { "name": "timeout", "in": "query", "description": "The longest each query of the batch may take (reading the records, checking them), as for a query; not a bound on the whole batch", "schema": { "type": "string" } },
             ],
             "requestBody": { "required": true, "content": { JSON: { "schema": {
                 "type": "object",

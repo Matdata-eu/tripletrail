@@ -1597,3 +1597,105 @@ fn a_batch_writes_many_records_all_or_nothing() {
         assert_eq!(send("GET", &batch, None).0, 405);
     }
 }
+
+/// A batch's shape results are of the data as the whole batch leaves it (#1152): a record
+/// that refers to one the same batch creates conforms, and one whose referent the same batch
+/// deletes does not.
+#[test]
+fn a_batch_checks_its_records_against_the_data_it_leaves() {
+    let dir = tripletrail_testdir::tempdir("rest-batch-shapes");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             ex:st1 a ex:Station ; rdfs:label \"Brussels\" .\n\
+             ex:sec1 a ex:Section ; rdfs:label \"S1\" ; ex:station ex:st1 .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some(TOKEN.to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let shape = "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+        @prefix ex: <http://example.com/> .\n\
+        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+        @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+        ex:SectionShape a sh:NodeShape ; sh:targetClass ex:Section ; tts:key \"Section\" ;\n\
+          sh:property [ sh:path rdfs:label ; sh:maxCount 1 ] ,\n\
+            [ sh:path ex:station ; sh:class ex:Station ; sh:maxCount 1 ] .\n";
+    let saved = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Section.ttl"))
+        .set("Authorization", &format!("Bearer {TOKEN}"))
+        .send_string(shape);
+    assert!(saved.is_ok(), "{saved:?}");
+    let batch = format!("{base}/kg/api/batch");
+
+    // Alone, a section at a station that is not there yet is flagged.
+    let (status, _, answer) = write(
+        "POST",
+        &format!("{batch}?dry=true"),
+        &json!({ "operations": [
+            { "method": "POST", "dataset": "Section", "record": { "id": "http://example.com/sec2", "label": "S2", "station": "http://example.com/st2" } },
+        ] }),
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(
+        answer["results"][0]["violations"][0]["key"], "station",
+        "{answer}"
+    );
+
+    // With the station in the same batch, before or after it, it conforms.
+    for order in [[0, 1], [1, 0]] {
+        let ops = [
+            json!({ "method": "POST", "dataset": "Station", "record": { "id": "http://example.com/st2", "label": "Gent" } }),
+            json!({ "method": "POST", "dataset": "Section", "record": { "id": "http://example.com/sec2", "label": "S2", "station": "http://example.com/st2" } }),
+        ];
+        let (status, _, answer) = write(
+            "POST",
+            &format!("{batch}?dry=true"),
+            &json!({ "operations": [ops[order[0]], ops[order[1]]] }),
+        );
+        assert_eq!(status, 200, "{answer}");
+        for r in answer["results"].as_array().unwrap() {
+            assert_eq!(r["violations"], json!([]), "{answer}");
+        }
+    }
+    let (status, flagged, answer) = write(
+        "POST",
+        &batch,
+        &json!({ "operations": [
+            { "method": "POST", "dataset": "Section", "record": { "id": "http://example.com/sec2", "label": "S2", "station": "http://example.com/st2" } },
+            { "method": "POST", "dataset": "Station", "record": { "id": "http://example.com/st2", "label": "Gent" } },
+        ] }),
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(flagged, None, "{answer}");
+
+    // A section whose station the same batch deletes is flagged.
+    let (status, flagged, answer) = write(
+        "POST",
+        &batch,
+        &json!({ "operations": [
+            { "method": "DELETE", "dataset": "Station", "id": "http://example.com/st1" },
+            { "method": "PATCH", "dataset": "Section", "id": "http://example.com/sec1", "record": { "label": "S1 bis" } },
+        ] }),
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["results"][0]["violations"], json!([]), "{answer}");
+    assert_eq!(
+        answer["results"][1]["violations"][0]["key"], "station",
+        "{answer}"
+    );
+    assert_eq!(flagged.as_deref(), Some("1"), "{answer}");
+}
