@@ -951,4 +951,9 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .records-diff-table th, .records-diff-table td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; vertical-align: top; }
 .records-diff-table del { color: var(--danger); }
 .records-diff-table ins { color: color-mix(in srgb, var(--ok) 60%, var(--text)); text-decoration: underline; }
+.records-bulk .dlg-body { display: flex; flex-direction: column; gap: 10px; min-width: min(560px, 90vw); }
+.records-bulk-field { display: grid; grid-template-columns: 110px 1fr; align-items: center; gap: 8px; }
+.records-bulk-field [hidden] { display: none; }
+.records-bulk-check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.records-bulk-result:empty { display: none; }
 .records .tabulator .tabulator-row.records-row-refused { box-shadow: inset 4px 0 0 var(--danger); }

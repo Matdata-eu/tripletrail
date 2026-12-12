@@ -429,6 +429,9 @@ struct Model {
     q: Option<String>,
 }
 
+/// The most memory a `matches` condition's compiled expression may take.
+const MAX_REGEX_SIZE: usize = 1 << 20;
+
 /// Operators that take no value.
 const NO_VALUE: [&str; 4] = ["exists", "missing", "true", "false"];
 
@@ -572,7 +575,15 @@ fn condition<'a>(
     let (kind, _) = kind(sets, f);
     let path = &f.path;
     let value = w.value.trim();
-    if !NO_VALUE.contains(&w.op.as_str()) && value.is_empty() {
+    // A text to find may be a space; other values are read without their spaces around.
+    let exact = matches!(w.op.as_str(), "has" | "matches");
+    if !NO_VALUE.contains(&w.op.as_str())
+        && (if exact {
+            w.value.is_empty()
+        } else {
+            value.is_empty()
+        })
+    {
         return Err(bad(format!("Give a value for {}", w.key)));
     }
     let lower = || literal(&value.to_lowercase());
@@ -585,6 +596,16 @@ fn condition<'a>(
         }
         "contains" => format!("CONTAINS(LCASE(STR({v})), {})", lower()),
         "starts" => format!("STRSTARTS(LCASE(STR({v})), {})", lower()),
+        // Find and replace (#1154) counts what it would change: the text as typed, case and
+        // all, or a regular expression, both as the replace on the page reads them.
+        "has" => format!("CONTAINS(STR({v}), {})", literal(&w.value)),
+        "matches" => {
+            regex::RegexBuilder::new(&w.value)
+                .size_limit(MAX_REGEX_SIZE)
+                .build()
+                .map_err(|e| bad(format!("{} is no regular expression: {e}", w.value)))?;
+            format!("REGEX(STR({v}), {})", literal(&w.value))
+        }
         "true" | "false" => format!("{v} = {}", w.op),
         "before" => format!("STR({v}) < {}", literal(value)),
         "after" => format!("STR({v}) > {}", literal(value)),

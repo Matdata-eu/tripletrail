@@ -194,6 +194,15 @@
       } else {
         parts.push(el("span", { class: "muted small" }, "Double-click a cell, or select it and press Enter, to edit it. Esc cancels."));
       }
+      // Many records at once (#1154, records-bulk.js): their changes join the ones here.
+      const Bulk = root.TripleTrailRecordBulk;
+      if (Bulk && ctx.model) {
+        const bulk = { ds: ctx.ds, cls, keys: ctx.keys.filter((p) => editable(cls, p)), model: ctx.model, pending: () => pending.size, stage };
+        parts.push(el("button", { type: "button", class: "btn small", id: "records-set-all", disabled: busy,
+          title: "Give one key a value on every record of the filter", onclick: () => Bulk.open(ui, "set", bulk) }, "Set value…"),
+        el("button", { type: "button", class: "btn small", id: "records-replace", disabled: busy,
+          title: "Change a text in one key, on the records of the filter", onclick: () => Bulk.open(ui, "replace", bulk) }, "Find and replace…"));
+      }
       if (undo && !n) {
         parts.push(el("button", { type: "button", class: "btn small", id: "records-undo", disabled: busy, onclick: undoLast,
           title: "Put back the values the last save replaced" }, "Undo last save (" + undo.count + (undo.count === 1 ? " record" : " records") + ")"));
@@ -349,6 +358,29 @@
       if (refused.has(iri)) refused.get(iri).keys = refused.get(iri).keys.filter((k) => k !== key);
       cell.getRow().reformat();
       drawBar();
+    }
+
+    /** Changes from Set value or Find and replace: per row (`{iri, label, values}` from a
+     *  search) key `key` gets `after(value now)`. Answers how many records it changed. */
+    function stage(rows, key, after) {
+      let n = 0;
+      const table = ctx.table();
+      for (const row of rows) {
+        if (!read.has(row.iri)) read.set(row.iri, { label: row.label, values: { ...row.values } });
+        const was = valueOf(row.iri, key);
+        const value = normal(after(was));
+        if (same(value, was)) continue;
+        const keys = pending.get(row.iri) || {};
+        if (same(value, read.get(row.iri).values[key])) delete keys[key];
+        else keys[key] = value;
+        if (Object.keys(keys).length) pending.set(row.iri, keys);
+        else pending.delete(row.iri);
+        n++;
+        const shown = table && table.getRow(row.iri);
+        if (shown) shown.update({ [key]: value }).then(() => shown.reformat());
+      }
+      drawBar();
+      return n;
     }
 
     /** The diff of the pending changes against the records as they are now, then Save. */

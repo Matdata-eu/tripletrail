@@ -4112,6 +4112,10 @@ reader's shapes, and a limited caller sees only what it can read.
     ends included);
   - `contains`, `starts`: in the value's text, case aside; `is`: the text is exactly
     `value`, or, for a reference or IRI, the value is the IRI `value`;
+  - `has`: the value's text holds `value` as given, case and spaces included; `matches`: the
+    value's text matches the regular expression `value` (SPARQL's `REGEX`, case-sensitive
+    unless it starts with `(?i)`; one that does not compile is a 422). The Records grid's
+    **Find and replace** counts what it would change with these;
   - `before`, `after`, `on`: dates and times, compared as text, `on` by prefix (`2026-11`);
   - `true`, `false`: booleans.
 
