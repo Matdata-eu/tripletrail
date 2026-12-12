@@ -231,6 +231,7 @@ window.TripleTrailRecords = (function () {
     if (state.table) { try { state.table.destroy(); } catch (e) { /* gone with its element */ } }
     const undo = state.undo && state.undo.ds === state.ds && state.undo.cls === c.id ? state.undo.batch : null;
     const cells = editing ? Grid.setup(ui, { ds: state.ds, cls: c, bar, undo, table: () => state.table,
+      keys, model: () => last || searchModel([], []),
       reload: () => { if (state.table) state.table.setData(); },
       saved: (batch) => { state.undo = batch ? { ds: state.ds, cls: c.id, batch } : null; } }) : null;
     state.gridEdit = cells;

@@ -487,6 +487,16 @@ New**, for a class you may write) turns the grid into a sheet:
   says how many records break them.
 - **Undo last save** writes back the values the last save replaced, again in one batch. It is
   refused when one of those records changed after the save.
+- **Set value…** (in the bar) gives one key a value on every record the grid's filter keeps,
+  also those on other pages: pick the key, type the value (empty removes it), and **Preview**
+  says how many records it changes and shows the first five, now and after. **Add to the
+  changes** puts them with the others in the bar, to save, discard or undo like the cells you
+  edit.
+- **Find and replace…** changes a text in one key of the filtered records. The text is found as
+  typed, case and spaces included; with **Regular expression**, `$1` in the replacement takes the
+  first group, and `(?i)` at the start ignores case. **Preview** counts the records it changes
+  and shows five, before and after. One save writes at most 1,000 records, those with changes
+  already included: narrow the filter when there are more. Both take keys with one value.
 - Geometries, embedded objects, text with a language and keys with ten values or more are
   edited in the record's form, not in the grid. **Done editing** goes back to opening a record
   with a click; it waits until the changes are saved or discarded.
@@ -507,6 +517,20 @@ curl -s -X POST http://localhost:7878/ds/api/batch -H 'Content-Type: application
 ```text
 "status":424
 "status":412
+```
+
+Find and replace counts its records with a search: `has` finds a text as typed (case and
+all), `matches` a regular expression. Here, the sections whose line is only digits:
+
+<!-- test: run -->
+```sh
+curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={"class": "Section",
+  "where": [{"key": "line", "op": "matches", "value": "^[0-9]+$"}]}' | grep -o '"count":[0-9]*'
+```
+
+<!-- test: output -->
+```text
+"count":11
 ```
 
 ## The Explore page
