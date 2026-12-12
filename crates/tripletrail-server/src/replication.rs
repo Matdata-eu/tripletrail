@@ -1786,8 +1786,23 @@ impl Follower {
         loop {
             if self.handle.state.stopping.load(Ordering::Relaxed)
                 || self.status.stop.load(Ordering::SeqCst)
-                || !self.still_served()
             {
+                return;
+            }
+            if !self.still_served() {
+                // Said, and shown in /$/replication, rather than stopping silently (#1145): the
+                // copy stops taking the leader's writes.
+                eprintln!(
+                    "{}: no longer following {}: the dataset served under that name is not this copy any more",
+                    self.follow.name,
+                    self.follow.url()
+                );
+                self.status.set(|s| {
+                    s.state = "stopped";
+                    s.error = Some(
+                        "the dataset served under this name is not this copy any more".to_owned(),
+                    );
+                });
                 return;
             }
             let next = match self.step() {

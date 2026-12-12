@@ -1407,3 +1407,49 @@ fn a_write_waits_for_its_replica_longer_than_the_lease_while_the_lease_is_renewe
     assert!(took >= Duration::from_millis(1200), "{took:?}");
     assert!(took < Duration::from_secs(20), "{took:?}");
 }
+
+/// A follower whose dataset is replaced through the admin API stops following, and says so
+/// (#1145): its status shows `stopped`, where it showed `following` with nothing applied.
+#[test]
+fn a_follower_whose_dataset_is_replaced_says_it_stopped() {
+    let dir = temp_dir("replaced");
+    let (leader, _leader_handle) = start(&dir.join("leader"));
+    let follower_dir = dir.join("follower");
+    let (follower, handle) = start(&follower_dir);
+    create(&leader, "ds");
+    insert(&leader, "ds", 0, 5);
+    let follow = Follow::parse(
+        &format!("rep={leader}/ds"),
+        Some(TOKEN.to_owned()),
+        Duration::from_millis(200),
+    )
+    .unwrap();
+    tripletrail_server::follow(&handle, &follower_dir, follow).unwrap();
+    wait_for(&follower, "rep", 5);
+    let r = admin("DELETE", &format!("{follower}/$/datasets/rep"))
+        .call()
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let r = admin("POST", &format!("{follower}/$/datasets"))
+        .send_form(&[("dbName", "rep"), ("dbType", "mem")])
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    insert(&leader, "ds", 5, 6);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let s = status(&follower);
+        let replica = &s["datasets"]["rep"]["replica"];
+        if replica["state"] == "stopped" {
+            assert!(
+                replica["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("not this copy")),
+                "{s}"
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "{s}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(count(&follower, "rep"), 0);
+}

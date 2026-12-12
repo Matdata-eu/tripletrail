@@ -1804,7 +1804,9 @@ it is in the leader's log is kept in `NAME.replica`, so a restart goes on from t
 transaction applied again after a crash changes nothing.
 
 `/$/status` and `GET /$/datasets/{name}` show a `replica` object for a followed dataset:
-`state` (`copying`, `following` or `error`, with `error`), the leader's timeline,
+`state` (`copying`, `following`, `error`, or `stopped` once the dataset served under the name
+is no longer the copy, as after it was replaced through the admin API; the last two with
+`error`), the leader's timeline,
 `generation` and `offset` in its log, `behindBytes`, `lagSeconds` (0 when the replica has
 everything the leader has on disk, otherwise the seconds since it last had), `applied`
 transactions, `bases` copied and `lastCommit` (the leader's time of the last transaction
