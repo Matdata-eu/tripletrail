@@ -178,3 +178,13 @@ The tests are in `src/optimizer.rs` (`tripletrail_tests`); run them with
 
 To move to a newer sparopt: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and check the tests.
+
+25. **The closure of a step with one edge per node is a chain** (#1111, in `src/optimizer.rs`,
+    `path_sizes` and `CHAIN_LENGTH`). With estimates from the data, closures keep the fixed
+    guesses (#732): from a bound end, 1,000 times the step. When the store says the step has
+    at most one edge per node from that end, as `rdf:rest` has, the closure walks a chain, so
+    it is sized as 10 rows. Guessed at 10,000 rows, `rdf:rest*` made `?ref
+    :includes/rdf:rest*/rdf:first/(:startsAt|:endsAt)/:hasTopoCoordinate/:onLinearElement ?e`,
+    a UNION branch after `?op :netReference ?ref`, start from every `:hasTopoCoordinate` of the
+    store, once for each `?ref`. On the public RINF data (1.07 million quads of those
+    predicates, 103 graphs): over 120 s, stopped → 0.38 s.
