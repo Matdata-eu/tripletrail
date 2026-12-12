@@ -4789,6 +4789,89 @@ fn the_shapes_editor_keeps_paths_set_in_turtle() {
     );
 }
 
+/// The shapes editor sets the own set's settings (#1168): label patterns, most specific only,
+/// the readers generated shapes are hidden from and the quality report graphs, on the set's
+/// node in `_set.ttl`; a bad pattern or reader is refused, and null takes a setting away.
+#[test]
+fn the_shapes_editor_sets_the_sets_settings() {
+    let dir = temp_dir("shapes-editor-set");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\nex:s1 a ex:Station ; ex:name \"S1\" .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let url = |path: &str| format!("{}/$/datasets/kg/shapes{path}", s.base);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let json =
+        |r: ureq::Response| -> Value { serde_json::from_str(&r.into_string().unwrap()).unwrap() };
+    let set = || json(ureq::get(&url("/outline")).call().unwrap())["set"].clone();
+    let edit = |value: Value| -> Result<Value, (u16, String)> {
+        match w("POST", "/edit")
+            .set("Content-Type", "application/json")
+            .send_string(&serde_json::json!({ "changes": [], "set": value }).to_string())
+        {
+            Ok(r) => Ok(json(r)),
+            Err(ureq::Error::Status(code, r)) => Err((code, r.into_string().unwrap())),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    assert_eq!(set(), serde_json::json!({}));
+    for (bad, says) in [
+        (
+            serde_json::json!({ "labelStrip": "(" }),
+            "not a regular expression",
+        ),
+        (
+            serde_json::json!({ "hidesGenerated": ["nope"] }),
+            "nope is not a reader",
+        ),
+        (
+            serde_json::json!({ "qualityReport": ["not an iri"] }),
+            "is not an IRI",
+        ),
+        (
+            serde_json::json!({ "colour": true }),
+            "unknown set setting colour",
+        ),
+    ] {
+        let (code, why) = edit(bad).unwrap_err();
+        assert_eq!(code, 400, "{why}");
+        assert!(why.contains(says), "{why}");
+    }
+    edit(serde_json::json!({
+        "labelStrip": ["^Station ", " \\(old\\)$"],
+        "mostSpecificOnly": true,
+        "hidesGenerated": ["search", "map"],
+        "qualityReport": ["urn:x:report"],
+    }))
+    .unwrap();
+    assert_eq!(
+        set(),
+        serde_json::json!({
+            "labelStrip": [" \\(old\\)$", "^Station "],
+            "mostSpecificOnly": true,
+            "hidesGenerated": ["map", "search"],
+            "qualityReport": ["urn:x:report"],
+        })
+    );
+    let text = ureq::get(&url("/files/_set.ttl"))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(text.contains("urn:tripletrail:shapes:local"), "{text}");
+    // A key left out stays; null and false take one away.
+    edit(serde_json::json!({ "labelStrip": null, "mostSpecificOnly": false })).unwrap();
+    let now = set();
+    assert_eq!(now["labelStrip"], serde_json::json!([]), "{now}");
+    assert_eq!(now["mostSpecificOnly"], false);
+    assert_eq!(now["hidesGenerated"], serde_json::json!(["map", "search"]));
+}
+
 /// The shapes editor sets a range facet's colour classes (#1168): 2 to 8, rising, the last
 /// without a bound; a list out of order is refused, and null takes the list away whole.
 #[test]

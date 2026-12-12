@@ -33,7 +33,7 @@ window.TripleTrailShapes = (function () {
     }
     // The link's shape (`?shape=IRI`), else the one picked before on this dataset.
     const linked = new URLSearchParams(location.search).get("shape");
-    state = { ds, names, outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), newGroups: [], added: new Set(), undo: [], redo: [], error: null, search: "", profile: "", newProfiles: [], formFor: null, form: state ? state.form : null };
+    state = { ds, names, outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), setChanges: {}, newGroups: [], added: new Set(), undo: [], redo: [], error: null, search: "", profile: "", newProfiles: [], formFor: null, form: state ? state.form : null };
     await load();
   }
 
@@ -59,14 +59,16 @@ window.TripleTrailShapes = (function () {
   const profiles = () => [...(state.outline.profiles || []), ...state.newProfiles];
   const profileName = (iri) => { const p = profiles().find((x) => x.iri === iri); return p && p.label ? p.label : short(iri); };
   /** The edit's body: the changes, the new profiles and the groups made, renamed or moved. */
-  const editBody = () => JSON.stringify({ changes: [...state.changes.values()], profiles: state.newProfiles, groups: [...state.groupChanges.values()] });
+  const editBody = () => JSON.stringify({ changes: [...state.changes.values()], profiles: state.newProfiles, groups: [...state.groupChanges.values()],
+    ...(Object.keys(state.setChanges).length ? { set: state.setChanges } : {}) });
   /** How many changes are not saved yet. */
-  const pending = () => state.changes.size + state.groupChanges.size;
+  const pending = () => state.changes.size + state.groupChanges.size + Object.keys(state.setChanges).length;
   function clearChanges() {
     state.undo = [];
     state.redo = [];
     state.changes.clear();
     state.groupChanges.clear();
+    state.setChanges = {};
     state.added.clear();
     state.newProfiles = [];
     state.newGroups = [];
@@ -76,7 +78,7 @@ window.TripleTrailShapes = (function () {
   // ---------- undo and redo of the unsaved changes (#1138) ----------
   /** The unsaved changes as they stand, and where the page was. */
   const snapshot = () => ({
-    changes: [...state.changes], groups: [...state.groupChanges], added: [...state.added],
+    changes: [...state.changes], groups: [...state.groupChanges], set: { ...state.setChanges }, added: [...state.added],
     newGroups: state.newGroups.map((g) => ({ ...g })), newProfiles: state.newProfiles.map((p) => ({ ...p })),
     selected: state.selected, formFor: state.formFor,
   });
@@ -96,6 +98,7 @@ window.TripleTrailShapes = (function () {
   function restore(to) {
     state.changes = new Map(to.changes);
     state.groupChanges = new Map(to.groups);
+    state.setChanges = { ...to.set };
     state.added = new Set(to.added);
     state.newGroups = to.newGroups;
     state.newProfiles = to.newProfiles;
@@ -780,6 +783,45 @@ window.TripleTrailShapes = (function () {
         el("button", { type: "button", class: "btn small", onclick: () => newGroup(box.value) }, "Add")) : null);
   }
 
+  // ---------- the set's own settings (#1168): for all of its shapes ----------
+  /** A setting of the dataset's own set: the unsaved one, else the saved one. */
+  const setValue = (name) => name in state.setChanges ? state.setChanges[name] : (state.outline.set || {})[name];
+  function changeSet(name, v) {
+    remember();
+    state.setChanges = { ...state.setChanges, [name]: v };
+    changed();
+  }
+  function setPanel() {
+    const editable = !!(state.outline.editable || state.outline.bound);
+    const hidden = setValue("hidesGenerated") || [];
+    const list = (name, id, label, help, placeholder) => el("p", { class: "small" },
+      el("label", { for: id }, label), el("br"),
+      el("textarea", { id, rows: 2, cols: 48, disabled: !editable, placeholder, "aria-describedby": id + "-help",
+        onchange: (e) => { // A pattern keeps its spaces; an IRI is trimmed.
+          const l = name === "labelStrip" ? e.target.value.split(/\r?\n/).filter((x) => x.trim()) : lines(e.target.value);
+          changeSet(name, l.length ? l : null); state.lastField = id; } },
+        (setValue(name) || []).join("\n")),
+      el("br"), el("span", { class: "muted", id: id + "-help" }, help));
+    return el("fieldset", { class: "shapes-groups shapes-set", id: "shapes-set" },
+      el("legend", {}, "Settings of the set"),
+      el("p", { class: "muted small" }, "These apply to all the shapes of the dataset's own set."),
+      list("labelStrip", "shapes-set-labelStrip", "Take out of labels", "One regular expression a line: what it matches is left out of the labels the map shows.", "e.g. ^Station "),
+      el("p", { class: "small" }, el("label", {},
+        el("input", { type: "checkbox", id: "shapes-set-mostSpecificOnly", checked: !!setValue("mostSpecificOnly"), disabled: !editable,
+          onchange: (e) => changeSet("mostSpecificOnly", e.target.checked) }),
+        " Most specific class only: an instance is shown under its most specific class, not also under the classes above it")),
+      el("fieldset", { class: "small", id: "shapes-set-hidesGenerated" },
+        el("legend", {}, "Hide the generated shapes from"),
+        READERS.map((r) => el("label", { class: "shapes-reader" },
+          el("input", { type: "checkbox", value: r, checked: hidden.includes(r), disabled: !editable,
+            onchange: (e) => {
+              const now = (setValue("hidesGenerated") || []).filter((x) => x !== r);
+              if (e.target.checked) now.push(r);
+              changeSet("hidesGenerated", now.length ? READERS.filter((x) => now.includes(x)) : null);
+            } }), " ", r, " "))),
+      list("qualityReport", "shapes-set-qualityReport", "Quality report graphs", "One graph IRI a line: each holds a stored SHACL validation report, shown as a data-quality facet.", "e.g. urn:example:report"));
+  }
+
   /** A field for a new profile's name: adding it puts the shape shown in it. */
   function newProfileForm() {
     const box = el("input", { type: "text", size: 14, placeholder: "e.g. Maintenance", "aria-label": "Name of a new profile" });
@@ -880,6 +922,7 @@ window.TripleTrailShapes = (function () {
         el("tbody", {}, rows))),
       state.formFor ? (() => { const p = s.properties.find((q) => q.path === state.formFor); return p ? form(p, p.path) : null; })() : null,
       groupsPanel(),
+      setPanel(),
       el("div", { class: "shapes-actions" },
         el("button", { type: "button", class: "btn", id: "shapes-undo", disabled: !state.undo.length, onclick: undo,
           "aria-label": "Undo the last unsaved change", title: "Undo the last unsaved change (Ctrl+Z)" }, "Undo"),
