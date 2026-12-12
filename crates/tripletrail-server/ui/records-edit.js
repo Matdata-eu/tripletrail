@@ -14,6 +14,9 @@
 //   `ETag` in `If-Match`; when someone changed the record since, a dialog shows their values
 //   against these, to keep these or take theirs.
 // - Deleting says first how many links to the record would be left (a dry `DELETE`).
+// - The geometry (#1156), when the OGC API can write the class's (`collection`), is WKT with a
+//   map to draw on (records-geometry.js), written by a `PATCH` of the record's feature after
+//   the keys; the server writes it in the CRS of the literal it replaces.
 "use strict";
 
 (function (root) {
@@ -161,7 +164,11 @@
     const api = "/" + enc(ctx.ds) + "/api/v1/" + enc(ctx.cls.rest);
     const recordUrl = (iri) => api + "/" + enc(iri) + "?f=json";
     const fields = ctx.cls.properties.filter((p) => p.writable && p.kind !== "object" && p.kind !== "geometry").map(formField);
-    const others = ctx.cls.properties.filter((p) => !p.writable || p.kind === "object" || p.kind === "geometry");
+    // The geometry (#1156): edited when the OGC API can write it (`collection`), through that API.
+    const Geometry = window.TripleTrailGeometry;
+    const geoKey = ctx.cls.collection && Geometry ? ctx.cls.properties.find((p) => p.kind === "geometry") : null;
+    const others = ctx.cls.properties.filter((p) => p !== geoKey && (!p.writable || p.kind === "object" || p.kind === "geometry"));
+    const items = geoKey ? "/" + enc(ctx.ds) + "/ogc/collections/" + enc(ctx.cls.collection) + "/items/" : null;
     box.replaceChildren(el("p", { class: "muted small" }, ctx.iri ? "Reading the record to edit…" : "A new record…"));
 
     let etag = null;
@@ -172,6 +179,17 @@
       etag = r.etag;
       record = r.json || {};
     }
+    // The geometry as read (CRS84), as edited now (undefined while its text cannot be read), the
+    // feature's ETag and the text's error.
+    const geo = geoKey ? { original: null, now: null, etag: null, error: null } : null;
+    if (geo && ctx.iri) {
+      const r = await call("GET", items + enc(ctx.iri) + "?f=json");
+      if (r.status === 200) {
+        geo.original = geo.now = (r.json && r.json.geometry) || null;
+        geo.etag = r.etag;
+      }
+    }
+    const geoChanged = () => !!geo && geo.now !== undefined && !Geometry.same(geo.now, geo.original);
     // The values being edited, by key: a list per key (rows for text with a language).
     const values = {};
     for (const f of fields) values[f.key] = f.lang ? langRows(record[f.key]) : listOf(record[f.key]);
@@ -206,19 +224,34 @@
     /** Asks the server whether the record as edited would be written (`?dry=true`). */
     async function check() {
       const body = payload();
-      const text = JSON.stringify(body);
+      const text = JSON.stringify(body) + (geo ? "|" + (geo.error ? "!" : Geometry.toWkt(geo.now)) : "");
       if (text === checkedFor) return;
       checkedFor = text;
       const r = ctx.iri
         ? await call("PATCH", api + "/" + enc(ctx.iri) + "?dry=true", body, etag ? { "If-Match": etag } : {})
         : await call("POST", api + "?dry=true", body);
       if (text !== checkedFor) return;
+      // The geometry: the text's error, or what the OGC API says of it (a record not made yet
+      // has no feature to ask about).
+      let refused = geo && geo.error ? geo.error.message : null;
+      let geoFlags = [];
+      if (!refused && geoChanged() && ctx.iri) {
+        const g = await call("PATCH", items + enc(ctx.iri) + "?dry=true", { geometry: geo.now }, geo.etag ? { "If-Match": geo.etag } : {});
+        if (text !== checkedFor) return;
+        if (g.status === 200) geoFlags = ((g.json && g.json.violations) || []).map((v) => v.message || "Breaks the shapes");
+        else if (g.status !== 412) refused = g.text || "Cannot be written: " + g.status;
+      }
       const flagged = r.status === 200 ? problemsByKey({ violations: (r.json && r.json.violations) || [] }) : {};
-      if (r.status === 422) show(problemsByKey(r.json), false);
+      if (geoFlags.length) flagged[geoKey.key] = [...(flagged[geoKey.key] || []), ...geoFlags];
+      // The text's own error is shown at the text; the server's under the map.
+      const byServer = refused && !(geo && geo.error) ? { [geoKey.key]: [refused] } : {};
+      if (r.status === 422) show({ ...problemsByKey(r.json), ...byServer }, false);
+      else if (refused) show(byServer, false);
       else show(flagged, true);
       status.textContent = unpicked.size ? "Pick the records marked below."
+        : refused ? "Fix the fields marked below."
         : r.status === 200 && Object.keys(flagged).length ? "Can be saved, but breaks the shapes as marked below."
-        : r.status === 200 ? (Object.keys(body).length ? "Ready to save." : "No changes.")
+        : r.status === 200 ? (Object.keys(body).length || geoChanged() ? "Ready to save." : "No changes.")
         : r.status === 422 ? "Fix the fields marked below."
         : r.status === 412 ? "Someone changed the record since you opened it."
         : r.text || "Cannot be saved: " + r.status;
@@ -338,6 +371,19 @@
         el("span", {}, rows, problem, f.description ? el("span", { class: "muted small" }, f.description) : null));
     }
 
+    /** The geometry's text and map (records-geometry.js), and what the server says of it. */
+    function geometryField() {
+      const id = "records-edit-" + geoKey.key;
+      const label = geoKey.title || geoKey.key;
+      const problem = el("span", { class: "records-edit-problem", role: "alert", hidden: true });
+      problems[geoKey.key] = problem;
+      const editor = Geometry.field({ el, ds: ctx.ds, id, label, value: geo.original,
+        onChange: (g, error) => { geo.now = g; geo.error = error || null; later(); } });
+      return el("div", { class: "shapes-field records-field records-edit-field records-edit-geometry", "data-key": geoKey.key },
+        el("label", { class: "records-label", for: id }, label),
+        el("span", {}, editor, problem));
+    }
+
     const head = el("div", { class: "records-record-head" },
       el("div", {}, el("h2", {}, ctx.iri ? "Edit " + (ctx.label || ctx.iri) : "New " + (ctx.cls.title || ctx.cls.id)),
         ctx.iri ? el("p", { class: "muted small mono" }, ctx.iri) : null));
@@ -351,7 +397,7 @@
     box.replaceChildren(...[head,
       iriBox ? el("label", { class: "small records-edit-iri" }, "IRI ", iriBox) : null,
       ctx.cls.iriTemplate && !ctx.iri ? el("p", { class: "muted small" }, "The IRI is made from ", el("code", {}, ctx.cls.iriTemplate), ".") : null,
-      el("fieldset", { class: "records-group" }, el("legend", {}, "Values"), ...fields.map(field),
+      el("fieldset", { class: "records-group" }, el("legend", {}, "Values"), ...fields.map(field), geoKey ? geometryField() : null,
         fields.length ? null : el("p", { class: "muted small" }, "No key of this class can be written here: its paths are not one property.")),
       others.length ? el("p", { class: "muted small" }, "Not edited here: ", others.map((p) => p.title || p.key).join(", "), ".") : null,
       problems[""], status,
@@ -362,18 +408,38 @@
       if (pending.size) await Promise.all([...pending]);
       if (unpicked.size) { show(); status.textContent = "Not saved: pick the records marked below."; return; }
       const body = payload();
-      if (ctx.iri && !Object.keys(body).length) { ctx.closed(); return; }
+      if (geo && geo.error) { show(); status.textContent = "Not saved: fix the geometry."; return; }
+      const geometry = geoChanged();
+      if (ctx.iri && !Object.keys(body).length && !geometry) { ctx.closed(); return; }
       save.disabled = true;
       let again = null;
       try {
-        const r = ctx.iri
+        // The keys through the REST API, then the geometry through the OGC API.
+        const keys = !ctx.iri || Object.keys(body).length > 0;
+        const r = !keys ? null : ctx.iri
           ? await call("PATCH", api + "/" + enc(ctx.iri), body, etag ? { "If-Match": etag } : {})
           : await call("POST", api, body);
-        if (r.status === 200 || r.status === 201) {
+        if (!r || r.status === 200 || r.status === 201) {
           const done = ctx.iri ? "Saved" : "Created";
-          if (r.flagged) ui.toast(done + ", but it breaks the shapes in " + (r.flagged === 1 ? "one place" : r.flagged + " places") + ".", "warn");
+          const iri = (r && r.json && r.json.id) || ctx.iri;
+          let flagged = r ? r.flagged : 0;
+          if (geometry) {
+            const g = await saveGeometry(iri, !r);
+            if (!g.ok && !r) {
+              if (g.status === 412) status.textContent = "Someone changed the record since you opened it: open it again.";
+              else { show({ [geoKey.key]: [g.text] }, false); status.textContent = "Not saved: fix the fields marked below."; }
+              return;
+            }
+            if (!g.ok) {
+              ui.toast(done + ", but not the geometry: " + g.text, "warn");
+              ctx.saved(iri);
+              return;
+            }
+            flagged += g.flagged;
+          }
+          if (flagged) ui.toast(done + ", but it breaks the shapes in " + (flagged === 1 ? "one place" : flagged + " places") + ".", "warn");
           else ui.toast(done, "ok");
-          ctx.saved((r.json && r.json.id) || ctx.iri);
+          ctx.saved(iri);
           return;
         }
         if (r.status === 422) { show(problemsByKey(r.json), false); status.textContent = "Not saved: fix the fields marked below."; return; }
@@ -383,6 +449,26 @@
       if (again === "mine") save.onclick();
       else if (again === "theirs") open(shared, ctx);
     };
+
+    /**
+     * Writes the geometry of record `iri` (`PATCH` of its OGC API feature). `first`: nothing
+     * was written before, so the feature's ETag as read still holds. After the keys were
+     * written it does not: the geometry is read again, and written only if it is still the
+     * one the form started from.
+     */
+    async function saveGeometry(iri, first) {
+      let tag = first ? geo.etag : null;
+      if (!first && ctx.iri) {
+        const now = await call("GET", items + enc(iri) + "?f=json");
+        if (now.status !== 200) return { ok: false, status: now.status, text: now.text || String(now.status) };
+        if (!Geometry.same((now.json && now.json.geometry) || null, geo.original)) {
+          return { ok: false, status: 412, text: "someone changed it since you opened the record" };
+        }
+        tag = now.etag;
+      }
+      const g = await call("PATCH", items + enc(iri), { geometry: geo.now }, tag ? { "If-Match": tag } : {});
+      return { ok: g.status === 200, status: g.status, text: g.text || String(g.status), flagged: g.flagged };
+    }
 
     /** Someone changed the record since it was read: their values against these, by key.
      *  Answers "mine" (save again over theirs) or "theirs" (open the record as it is now). */

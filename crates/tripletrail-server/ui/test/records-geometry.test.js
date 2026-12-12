@@ -1,0 +1,49 @@
+// The Records form's geometry helpers (#1156): `node --test "crates/tripletrail-server/ui/test/*.test.js"`.
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert");
+const g = require("../records-geometry.js");
+
+test("WKT is read as GeoJSON and written back", () => {
+  for (const wkt of [
+    "POINT (4.35 50.85)",
+    "LINESTRING (4 50, 4.5 50.5, 5 51)",
+    "POLYGON ((4 50, 5 50, 5 51, 4 50), (4.2 50.2, 4.4 50.2, 4.4 50.4, 4.2 50.2))",
+    "MULTIPOINT ((4 50), (5 51))",
+    "MULTILINESTRING ((4 50, 5 51), (6 52, 7 53))",
+    "MULTIPOLYGON (((4 50, 5 50, 5 51, 4 50)), ((6 50, 7 50, 7 51, 6 50)))",
+    "GEOMETRYCOLLECTION (POINT (4 50), LINESTRING (4 50, 5 51))",
+  ]) assert.strictEqual(g.toWkt(g.parseWkt(wkt)), wkt);
+  assert.deepStrictEqual(g.parseWkt("point(1 2)"), { type: "Point", coordinates: [1, 2] });
+  assert.deepStrictEqual(g.parseWkt("MULTIPOINT (1 2, 3 4)").coordinates, [[1, 2], [3, 4]]);
+  assert.deepStrictEqual(g.parseWkt("POINT Z (1 2 3)").coordinates, [1, 2, 3]);
+  assert.deepStrictEqual(g.parseWkt("<http://www.opengis.net/def/crs/OGC/1.3/CRS84> POINT (1 2)").coordinates, [1, 2]);
+  assert.strictEqual(g.parseWkt("  "), null);
+  assert.strictEqual(g.parseWkt("POINT EMPTY"), null);
+  assert.strictEqual(g.toWkt({ type: "Point", coordinates: [4.123456789, 50.1] }), "POINT (4.1234568 50.1)");
+});
+
+test("WKT that cannot be read says why", () => {
+  const says = (wkt, re) => assert.throws(() => g.parseWkt(wkt), re);
+  says("CIRCLE (1 2)", /CIRCLE is no geometry type/);
+  says("POINT (1)", /Expected a number at character 9/);
+  says("POINT (1 2", /Expected "\)"/);
+  says("POINT (1 2) x", /Unexpected text/);
+  says("POLYGON ((0 0, 1 0, 1 1, 0 1))", /end where it starts/);
+  says("POLYGON ((0 0, 1 0, 0 0))", /4 positions or more/);
+  says("LINESTRING (1 2)", /2 positions or more/);
+  says("POINT (150000 170000)", /not a longitude and latitude/);
+  says("<http://www.opengis.net/def/crs/EPSG/0/31370> POINT (1 2)", /WGS 84.*keeps the CRS/);
+});
+
+test("parts, joined again, and the bounding box", () => {
+  const m = g.parseWkt("MULTIPOLYGON (((4 50, 5 50, 5 51, 4 50)), ((6 50, 7 50, 7 52, 6 50)))");
+  const ps = g.parts(m);
+  assert.strictEqual(ps.length, 2);
+  assert.ok(g.same(g.joined(ps), m));
+  assert.deepStrictEqual(g.joined([ps[0]]), ps[0]);
+  assert.strictEqual(g.joined([]), null);
+  assert.strictEqual(g.joined([ps[0], { type: "Point", coordinates: [1, 2] }]).type, "GeometryCollection");
+  assert.deepStrictEqual(g.bbox(m), [4, 50, 7, 52]);
+  assert.strictEqual(g.bbox(null), null);
+});

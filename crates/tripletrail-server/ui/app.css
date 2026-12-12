@@ -894,6 +894,13 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 /* A shape's violation: flagged, but the record is saved all the same. */
 .records-edit-problem .warn { color: color-mix(in srgb, var(--warn) 55%, var(--text)); }
 .records-edit-field:has(.records-edit-problem.warn:not([hidden])) input { border-color: var(--warn); }
+.records-geometry { display: flex; flex-direction: column; gap: 4px; }
+.records-geometry-wkt { width: 100%; font-size: 0.85rem; }
+.records-geometry-wkt[aria-invalid="true"] { border-color: var(--danger); }
+.records-geometry-tools { display: flex; gap: 4px; flex-wrap: wrap; }
+.records-geometry-tools [aria-pressed="true"] { background: var(--brand-soft); border-color: var(--brand); }
+.records-geometry-map { height: 260px; border: 1px solid var(--border); border-radius: 6px; }
+.records-geometry-map:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .records-edit-iri { display: flex; gap: 6px; align-items: center; margin: 8px 0; }
 /* A saved record that breaks the shapes (#1054): a note above it and the shape's message under
    each value concerned, with an icon, not only a colour. */

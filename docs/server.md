@@ -4083,7 +4083,11 @@ reader's shapes, and a limited caller sees only what it can read.
   `sh:minCount` asks nothing of a write, so it makes no key required). When the caller may write the dataset (#82), a class also has
   `writable` and `rest`, the REST API's dataset its records are written to, and each property
   `writable` (its path is one predicate or the inverse of one there); `iriTemplate` is the
-  class's `tts:iriTemplate`. The **Records** page edits a record through these: `+ New` and
+  class's `tts:iriTemplate`. `collection` (#1156) is the OGC API collection of the same class
+  when that API can write its geometry (its first geometry way is one predicate or two): the
+  **Records** page then edits the geometry as WKT in CRS84 with a map to draw on, reads it from
+  the feature and writes it with a `PATCH` of the feature (`?dry=true` while it is edited,
+  `If-Match` with the feature's ETag), after the keys. The **Records** page edits a record through these: `+ New` and
   `Edit` only for a `writable` class, a field for each `writable` key, checked with
   `?dry=true` on the REST API's writes (its `violations` shown as warnings under their fields,
   a 422's `errors` as errors) and saved with `If-Match`. A record shown of a `writable` class

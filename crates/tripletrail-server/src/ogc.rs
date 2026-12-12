@@ -22,7 +22,7 @@ use tripletrail::shapes::Reader;
 
 mod cql2;
 mod html;
-mod write;
+pub(crate) mod write;
 pub(crate) use write::{Edit, allow, write};
 
 const SH: &str = "http://www.w3.org/ns/shacl#";

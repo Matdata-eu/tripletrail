@@ -1,0 +1,1 @@
+- Records page: a record's geometry is edited as WKT with a map, on which a point, line or polygon is drawn and its vertices moved, added or deleted; it is written through the OGC API in the CRS of the literal it replaces. `/{ds}/search/classes` names the class's OGC `collection` (#1156).

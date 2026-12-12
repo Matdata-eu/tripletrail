@@ -416,22 +416,36 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   `urn:uuid:` IRI.
 - **Delete…** first says how many links from other resources would be left pointing at the
   record (the links you can see: those you may not read are not counted).
-- A key whose path is more than one property, an embedded object and the geometry are shown but
-  not edited here.
+- The geometry is a WKT box with a map under it. Type the WKT in WGS 84, longitude then
+  latitude, and the map follows it; a WKT that cannot be read is named next to the box, and Save
+  writes nothing until it can. On the map, **Point**, **Line** and **Polygon** draw a new part
+  (click each vertex; click the first one again to close a polygon), **Edit** moves a vertex (drag
+  it), adds one (drag the midpoint between two) or deletes one (right-click it), and **Clear**
+  takes the geometry away. What you draw is written into the box. Several parts of one type are a
+  MULTI geometry. The geometry keeps the CRS it is stored in: one in Belgian Lambert 72 is shown in
+  WGS 84 and written back in Lambert 72.
+- A key whose path is more than one property and an embedded object are shown but not edited
+  here, and so is the geometry of a class whose geometry is not one property or two
+  (`geo:hasGeometry/geo:asWKT`).
 
 The page does it with the REST API's writes [below](#the-rest-api) (with `?dry=true` for the
-checks). Which classes and keys you may write is in `/ds/search/classes`: per class `writable`
-and `rest` (where its records are written), per key `writable` and `required`:
+checks), and the geometry with the OGC API's (`PATCH` of the record's feature,
+[below](#ogc-api-features-data-for-gis-tools)). Which classes and keys you may write is in
+`/ds/search/classes`: per class `writable`, `rest` (where its records are written) and
+`collection` (where its geometry is written), per key `writable` and `required`:
 
 <!-- test: run -->
 ```sh
 curl -s http://localhost:7878/ds/search/classes | grep -o '"rest":"[^"]*","title":"[^"]*","writable":true'
+curl -s http://localhost:7878/ds/search/classes | grep -o '"collection":"[^"]*"'
 ```
 
 <!-- test: output -->
 ```text
 "rest":"Section","title":"Section","writable":true
 "rest":"Station","title":"Station","writable":true
+"collection":"Section"
+"collection":"Station"
 ```
 
 ## The Explore page

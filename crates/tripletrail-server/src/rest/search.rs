@@ -121,7 +121,8 @@ pub(crate) fn labels(
 /// kind (`text`, `number`, `boolean`, `date`, `reference` to another class by id, `iri`,
 /// `geometry`, or `object` for embedded blank nodes) and whether it has one value at most.
 /// With `writable` (the caller may write the dataset), per class the REST API's dataset its
-/// records are written to (`rest`) and per property whether it is `writable` there (#82);
+/// records are written to (`rest`), the OGC API collection its geometry is written to
+/// (`collection`, #1156), and per property whether it is `writable` there (#82);
 /// `required` and the class's `iriTemplate` come from the shapes.
 pub(crate) fn classes(
     state: &State,
@@ -136,6 +137,12 @@ pub(crate) fn classes(
         Some(super::sets(state, entry, view)?)
     } else {
         None
+    };
+    // Where its geometry is written (#1156): the OGC API's collection of the same class.
+    let editable = if writable {
+        crate::ogc::write::editable(state, entry, view).unwrap_or_default()
+    } else {
+        Vec::new()
     };
     let out: Vec<_> = sets
         .iter()
@@ -197,6 +204,9 @@ pub(crate) fn classes(
             if let Some(a) = api {
                 c["writable"] = true.into();
                 c["rest"] = a.slug.as_str().into();
+                if let Some((_, id)) = editable.iter().find(|(class, _)| *class == s.class) {
+                    c["collection"] = id.as_str().into();
+                }
             }
             if let Some(t) = &s.iri_template {
                 c["iriTemplate"] = t.as_str().into();
