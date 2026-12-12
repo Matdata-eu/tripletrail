@@ -918,3 +918,95 @@ fn class_counts_follow_the_graphs_a_query_reads() {
         assert_eq!(items["numberMatched"], expected, "union {union}");
     }
 }
+
+/// A search over `count` assets named `Track A-0` … with every seventh `Track b-…`, on `/assets`.
+fn assets(count: usize) -> String {
+    let mut ttl = String::from(
+        "@prefix ex: <http://example.com/> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n",
+    );
+    for i in 0..count {
+        let track = if i % 7 == 0 { "b" } else { "A" };
+        ttl.push_str(&format!(
+            "ex:a{i} a ex:Asset ; rdfs:label \"Asset {i}\" ; ex:track \"Track {track}-{i}\" .\n"
+        ));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("assets".to_owned(), engine)],
+        Options::default(),
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    base
+}
+
+fn count(base: &str, model: &Value) -> Result<u64, (u16, String)> {
+    match ureq::get(&format!("{base}/assets/search/results"))
+        .query("m", &model.to_string())
+        .query("limit", "3")
+        .call()
+    {
+        Ok(r) => {
+            let answer: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+            assert!(answer["rows"].as_array().unwrap().len() <= 3, "{answer}");
+            Ok(answer["count"].as_u64().unwrap())
+        }
+        Err(ureq::Error::Status(code, r)) => Err((code, r.into_string().unwrap())),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+// Find and replace on the Records grid (#1154) previews how many records it changes with a
+// search: `has` finds the text as typed, case and all, `matches` a regular expression.
+#[test]
+fn find_and_replace_counts_its_records_among_thousands() {
+    const N: usize = 3_000;
+    let base = assets(N);
+    let only = |op: &str, value: &str| json!({"class": "Asset", "where": [{"key": "track", "op": op, "value": value}], "show": ["track"]});
+    let sevenths = (0..N).filter(|i| i % 7 == 0).count() as u64;
+    let started = std::time::Instant::now();
+    assert_eq!(count(&base, &only("has", "Track b-")), Ok(sevenths));
+    assert_eq!(
+        count(&base, &only("has", "Track B-")),
+        Ok(0),
+        "has keeps the case"
+    );
+    assert_eq!(
+        count(&base, &only("contains", "Track B-")),
+        Ok(sevenths),
+        "contains does not"
+    );
+    assert_eq!(
+        count(&base, &only("has", "k A")),
+        Ok(N as u64 - sevenths),
+        "spaces count"
+    );
+    let ending_in_5 = (0..N).filter(|i| i % 7 != 0 && i % 10 == 5).count() as u64;
+    assert_eq!(
+        count(&base, &only("matches", r"^Track A-\d*5$")),
+        Ok(ending_in_5)
+    );
+    assert_eq!(
+        count(&base, &only("matches", r"(?i)^track b")),
+        Ok(sevenths)
+    );
+    // With the grid's filter on top: the count is of the filtered records only.
+    let filtered = json!({"class": "Asset", "q": "asset 1", "where": [
+        {"key": "track", "op": "matches", "value": r"-1\d*$"}]});
+    let labels = (0..N).filter(|i| i.to_string().starts_with('1')).count() as u64;
+    assert_eq!(count(&base, &filtered), Ok(labels));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{:?} for seven counts over {N} records",
+        started.elapsed()
+    );
+
+    for (value, says) in [("Track (", "no regular expression"), ("", "Give a value")] {
+        let (code, body) = count(&base, &only("matches", value)).unwrap_err();
+        assert_eq!(code, 422, "{body}");
+        assert!(body.contains(says), "{body}");
+    }
+}
