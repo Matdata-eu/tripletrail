@@ -309,11 +309,11 @@ fn urlencode(s: &str) -> String {
 #[test]
 fn a_union_of_graphs_is_copied_within_the_memory_limit() {
     let dir = tripletrail_testdir::tempdir("shapes-preview-memory");
-    // A quarter of 4,000 bytes at 200 bytes a quad: 5 quads may be copied.
+    // A quarter of 2,400 bytes at 200 bytes a quad: 3 quads may be copied.
     let base = start_with(
         &dir,
         false,
-        Some(r#"{"datasets": {"kg": {"maxMemory": 4000}}}"#),
+        Some(r#"{"datasets": {"kg": {"maxMemory": 2400}}}"#),
     );
     own_set(&base);
     let body = codes_required(&["StationShape"]);
@@ -323,17 +323,17 @@ fn a_union_of_graphs_is_copied_within_the_memory_limit() {
     assert_eq!(new_focus(&answer), ["s2"], "{answer}");
     let (_, answer) = preview(&base, "&graph=urn:g:west", &body);
     assert_eq!(new_focus(&answer), ["w1"], "{answer}");
-    // The default graph and west together hold more than 5 quads: refused, nothing copied.
-    let (status, answer) = preview(&base, "&graph=default&graph=urn:g:west", &body);
+    // West and depots are copied, 4 quads: refused, nothing copied.
+    let (status, answer) = preview(&base, "&graph=urn:g:west&graph=urn:g:depots", &body);
     assert_eq!(status, 200, "{answer}");
     let v = &answer["validation"];
     assert_eq!(v["status"], "failed", "{v}");
     assert!(
-        v["error"].as_str().unwrap().contains("more than 5 quads"),
+        v["error"].as_str().unwrap().contains("more than 3 quads"),
         "{v}"
     );
-    // Two small graphs fit.
-    let (_, answer) = preview(&base, "&graph=urn:g:west&graph=urn:g:depots", &body);
+    // With the default graph, larger than the budget, by id in a fork: only west is copied.
+    let (_, answer) = preview(&base, "&graph=default&graph=urn:g:west", &body);
     assert_eq!(answer["validation"]["status"], "done", "{answer}");
-    assert_eq!(new_focus(&answer), ["w1"], "{answer}");
+    assert_eq!(new_focus(&answer), ["s2", "w1"], "{answer}");
 }
