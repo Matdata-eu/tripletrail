@@ -6,6 +6,7 @@
 //!   (text in the label) and `bbox` (CRS84, when the shape has a geometry).
 //! - `GET /{ds}/api/v1/{dataset}/{id}`: one record; `id` is the percent-encoded IRI.
 //! - `GET /{ds}/api/openapi.json` (and `.yaml`): an OpenAPI 3.1 definition of the same.
+//! - `POST /{ds}/api/batch`: many records written in one transaction (see [`batch`]).
 //!
 //! A record has a key per property shape: `tts:key`, else the predicate's local name
 //! without a leading `has`/`is`, in lower camel case. `sh:maxCount 1` gives one value,
@@ -15,9 +16,11 @@
 //! JSON is RDF. Records are written with `POST`, `PUT`, `PATCH` and `DELETE` (see
 //! [`write`]).
 
+mod batch;
 pub(crate) mod graphql;
 pub(crate) mod search;
 mod write;
+pub(crate) use batch::batch;
 pub(crate) use write::{
     GeometryEdit, Method as WriteMethod, Request as WriteRequest, VIOLATIONS, flagged_write,
     percent_encode, write,
@@ -1987,6 +1990,75 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
             }
         }
     }
+    // Many records in one transaction (#1152).
+    let result = json!({
+        "type": "object",
+        "required": ["index", "status"],
+        "properties": {
+            "index": { "type": "integer", "description": "The operation's place in the batch, from 0" },
+            "status": { "type": "integer", "description": "What the operation's own request answers: 201, 200 or 204 when written; its error; 424 when another operation failed" },
+            "id": { "type": "string", "format": "uri" },
+            "created": { "type": "boolean", "description": "With dry=true" },
+            "etag": { "type": "string" },
+            "record": { "type": "object", "description": "The record as written (not for a DELETE)" },
+            "violations": { "type": "array", "items": { "type": "object" }, "description": "Shape results of the record as written: flagged, not refused" },
+            "referencedBy": { "type": "integer", "description": "With dry=true, for a DELETE: the links to the record it leaves" },
+            "message": { "type": "string" },
+            "errors": { "type": "array", "items": { "type": "object" }, "description": "What is wrong per key (422)" },
+        },
+    });
+    schemas.insert("BatchResult".into(), result);
+    let batch_answer = |description: &str| {
+        json!({ "description": description, "content": { JSON: { "schema": {
+        "type": "object",
+        "required": ["written", "results"],
+        "properties": {
+            "written": { "type": "boolean" },
+            "dry": { "type": "boolean" },
+            "detail": { "type": "string" },
+            "results": { "type": "array", "items": { "$ref": "#/components/schemas/BatchResult" } },
+        },
+    } } } })
+    };
+    paths.insert(
+        "/batch".into(),
+        json!({ "post": {
+            "operationId": "batch",
+            "summary": "Write many records in one transaction",
+            "description": format!("Creates (POST), replaces (PUT), changes (PATCH) and deletes (DELETE) up to {} records of any dataset in one transaction, each as its own request would. All or nothing: when one operation cannot be written, nothing is, the answer has that operation's status and the others say 424. A record is written by one operation at most.", batch::MAX_OPERATIONS),
+            "tags": ["Datasets"],
+            "parameters": [
+                { "name": "dry", "in": "query", "description": "true: check the batch and write nothing", "schema": { "type": "boolean" } },
+                { "name": "timeout", "in": "query", "description": "The longest the batch may take, as for a query", "schema": { "type": "string" } },
+            ],
+            "requestBody": { "required": true, "content": { JSON: { "schema": {
+                "type": "object",
+                "required": ["operations"],
+                "properties": { "operations": { "type": "array", "maxItems": batch::MAX_OPERATIONS, "items": {
+                    "type": "object",
+                    "required": ["method", "dataset"],
+                    "properties": {
+                        "method": { "enum": ["POST", "PUT", "PATCH", "DELETE"] },
+                        "dataset": { "type": "string", "description": "The dataset, as in /v1/{dataset}" },
+                        "id": { "type": "string", "format": "uri", "description": "The record's IRI (not encoded); for PUT, PATCH and DELETE" },
+                        "record": { "type": "object", "description": "The body its own request would send; not for DELETE" },
+                        "ifMatch": { "type": "string", "description": "The ETag the record must still have, as If-Match" },
+                        "graph": { "type": "string", "format": "uri", "description": "For a POST on a union default graph: where the new record goes" },
+                    },
+                } } },
+            } } } },
+            "responses": {
+                "200": batch_answer("Every operation written (or, with dry=true, writable)"),
+                "400": batch_answer("The body or an operation is not well formed"),
+                "403": batch_answer("An operation changes a graph the caller may not write"),
+                "404": batch_answer("An operation names a dataset or record that does not exist"),
+                "409": batch_answer("An operation conflicts with a record, or two write the same record"),
+                "412": batch_answer("A record changed since its ETag was read"),
+                "413": { "description": "More operations than a batch takes" },
+                "422": batch_answer("A record's keys cannot be written"),
+            },
+        }}),
+    );
     json!({
         "openapi": "3.1.0",
         "info": {

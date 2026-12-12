@@ -1395,6 +1395,42 @@ curl -s -X POST 'http://localhost:7878/ds/api/v1/Station?dry=true' \
 
 A dry `DELETE` also says how many links to the record would be left (`referencedBy`).
 
+To write many records at once, as a grid of edits or an imported file does, send them to
+`/ds/api/batch` as a list of operations, each the method, dataset, `id` and `record` its own
+request would have. The batch is one transaction: when one operation cannot be written,
+nothing is. Here Halle goes and Vilvoorde comes in its place, and the answer gives each
+operation's status, as its own request would:
+
+<!-- test: run -->
+```sh
+curl -s -X POST http://localhost:7878/ds/api/batch -H 'Content-Type: application/json' -d '{"operations": [
+  {"method": "POST", "dataset": "Station", "record": {"id": "https://example.org/rail#VV", "label": "Vilvoorde", "code": "VV"}},
+  {"method": "DELETE", "dataset": "Station", "id": "https://example.org/rail#HAL"}]}' \
+  | grep -o '"index":[0-9]*,"record\|"index":[0-9]*,"status":[0-9]*\|"status":[0-9]*'
+```
+
+<!-- test: output -->
+```text
+"index":0,"record
+"status":201
+"index":1,"status":204
+```
+
+When an operation fails, the answer has its status (here 404, for a record that is not there),
+the operations that would have been written say 424, and nothing changed:
+
+<!-- test: run -->
+```sh
+curl -s -X POST http://localhost:7878/ds/api/batch -H 'Content-Type: application/json' -d '{"operations": [
+  {"method": "PATCH", "dataset": "Station", "id": "https://example.org/rail#VV", "record": {"label": "Vilvoorde-Centrum"}},
+  {"method": "PATCH", "dataset": "Station", "id": "https://example.org/rail#NOPE", "record": {"label": "Nowhere"}}]}'
+```
+
+<!-- test: output -->
+```text
+{"detail":"Operation 1 cannot be written, so nothing was","results":[{"index":0,"message":"Not written: operation 1 cannot be","status":424},{"index":1,"message":"No record <https://example.org/rail#NOPE> in Station","status":404}],"written":false}
+```
+
 A value that is a blank node of a class with a shape, such as an address
 (`ex:address [ a ex:Address ; ex:city "Gent" ]`), comes inside the record as an object with
 that shape's keys: `"address": {"type": "…Address", "city": "Gent"}`. Write it the same way:

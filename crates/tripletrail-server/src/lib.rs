@@ -3233,6 +3233,41 @@ fn route(
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
             let view = View::of(context);
+            // Many records in one transaction (#1152).
+            if segments[2..] == ["batch"] {
+                if write != Some(rest::WriteMethod::Create) {
+                    let mut reply = Reply::bytes(
+                        405,
+                        "text/plain; charset=utf-8",
+                        b"POST a batch of operations here".to_vec(),
+                    );
+                    reply.headers.push(("Allow", "POST".to_owned()));
+                    return Ok(reply);
+                }
+                context.operation = Some(Operation::Update);
+                if read_only {
+                    return Err(HttpError(405, "The dataset is read-only".to_owned()));
+                }
+                may_write_as(state, request, context)?;
+                let body = read_bytes(request, state.options.max_body)?;
+                let options = tripletrail::UpdateOptions {
+                    base_iri: None,
+                    using: None,
+                    readable: context.readable.clone(),
+                    writable: context.writable.clone(),
+                    row_rules: context.row_rules.clone(),
+                };
+                return rest::batch(
+                    state,
+                    &entry,
+                    &params,
+                    timeout,
+                    &view,
+                    &body,
+                    &options,
+                    &|| within_quota(context),
+                );
+            }
             if let Some(write) = write {
                 context.operation = Some(Operation::Update);
                 if read_only {

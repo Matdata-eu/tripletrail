@@ -4077,3 +4077,88 @@ fn row_rules_are_built_previewed_and_saved_through_the_access_api() {
         "{listed}"
     );
 }
+
+/// A REST batch (#1152) keeps to graph grants per record, as the single writes do: one record
+/// in a graph the caller may not write refuses the whole batch.
+#[test]
+fn a_rest_batch_keeps_to_graph_grants() {
+    let dir = tripletrail_testdir::tempdir("auth-rest-batch");
+    std::fs::write(
+        dir.join("assets.ttl"),
+        format!(
+            "{SG} ex:Editors a sg:Policy ; sg:group \"editors\" ;
+               sg:readAllGraphs true ; sg:writeGraph <urn:wip> ."
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("guard.json"),
+        format!(
+            r#"{{"auth": {{"apiKeys": [{{"sha256": "{}", "agent": "https://example.org/people/editor", "groups": ["editors"]}}]}}, "datasets": {{"assets": {{"policies": ["assets.ttl"]}}}}}}"#,
+            hash("editor")
+        ),
+    )
+    .unwrap();
+    let engine = Engine::new_tripletrail();
+    engine.set_union_default_graph(true);
+    engine
+        .load(
+            RdfFormat::TriG,
+            &b"@prefix ex: <http://example.com/> .
+               <urn:wip> { ex:a a ex:Asset ; ex:name \"draft\" . }
+               <urn:release> { ex:b a ex:Asset ; ex:name \"released\" . }"[..],
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("assets".to_owned(), engine)],
+        Options {
+            threads: 2,
+            auth_config: Some(dir.join("guard.json")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let batch = |key: Option<&str>, ops: &str| {
+        let mut r =
+            ureq::post(&format!("{base}/assets/api/batch")).set("Content-Type", "application/json");
+        if let Some(key) = key {
+            r = r.set("X-API-Key", key);
+        }
+        match r.send_string(&format!(r#"{{"operations": [{ops}]}}"#)) {
+            Ok(r) => (r.status(), r.into_string().unwrap()),
+            Err(ureq::Error::Status(code, r)) => (code, r.into_string().unwrap()),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let draft = r#"{"method": "PATCH", "dataset": "Asset", "id": "http://example.com/a", "record": {"name": "draft 2"}}"#;
+    let release = r#"{"method": "PATCH", "dataset": "Asset", "id": "http://example.com/b", "record": {"name": "released 2"}}"#;
+    // Anonymous callers may not write at all.
+    assert_eq!(batch(None, draft).0, 401);
+    // One record in a graph the editor may not write: nothing is written.
+    let (code, body) = batch(Some("editor"), &format!("{draft}, {release}"));
+    assert_eq!(code, 403, "{body}");
+    assert!(
+        body.contains(r#""status":424"#) && body.contains("urn:release"),
+        "{body}"
+    );
+    let names = || {
+        ureq::get(&format!("{base}/assets/query"))
+            .set("X-API-Key", "editor")
+            .set("Accept", "application/sparql-results+json")
+            .query(
+                "query",
+                "SELECT ?n WHERE { ?s <http://example.com/name> ?n } ORDER BY ?n",
+            )
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap()
+    };
+    assert!(names().contains("\"draft\""), "{}", names());
+    // Its own graph only: written.
+    assert_eq!(batch(Some("editor"), draft).0, 200);
+    assert!(names().contains("draft 2"), "{}", names());
+}

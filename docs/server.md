@@ -4914,6 +4914,20 @@ curl http://localhost:7878/kg/api/openapi.json
     "created": …, "violations": […]}` (the record's violations of its shape, which the write
     would flag, #624), and for `DELETE` `referencedBy`, the links to the record that would be
     left; a refusal is the same as the write's.
+  - `POST /{ds}/api/batch` (#1152) writes up to 1,000 records, of any datasets, in one
+    transaction: `{"operations": [{"method": "POST" | "PUT" | "PATCH" | "DELETE", "dataset":
+    …, "id": the record's IRI (not encoded; for PUT, PATCH, DELETE), "record": the body its own
+    request would send (not for DELETE), "ifMatch": an ETag, "graph": for a POST}, …]}`. Each
+    operation is checked as its own request would be (keys, `If-Match`, the shape, the graphs
+    the caller may write; row rules refuse the batch), against the data as it was before the
+    batch, so a record is written by one operation at most (another is a 409). All or nothing:
+    when an operation cannot be written, nothing is, the answer has its status and lists per
+    operation `{index, status, message, errors}`, the others `424`. Written, it answers 200
+    with `{"written": true, "results": [{index, status (201, 200 or 204), id, etag, record,
+    violations}]}` and the violations' total in `TripleTrail-Violations`; `?dry=true` checks it
+    and writes nothing (`created`, `referencedBy` for a DELETE). More operations are a 413. On
+    the tripletrail store the batch is one transaction of exactly its quads, elsewhere one
+    SPARQL update.
 
   A record read alone has an `ETag` (plain JSON a tag of its own), and so has the answer of a write. `PUT`, `PATCH` and
   `DELETE` with `If-Match` (that tag, or `*` for any existing record) are refused with 412
