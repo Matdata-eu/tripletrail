@@ -305,10 +305,12 @@ pub(crate) fn round(state: &Arc<State>, name: &str, member: &Member, sync_replic
         return;
     };
     let lease = Arc::new(lease);
+    // Set before the take-over makes this server the leader (#1125): a status read after the
+    // role says `leader` then says so too, never `following`.
+    set("leader");
     match crate::replication::take_over(state, name, &lease) {
         Ok(()) => {
             lease.keep_renewing();
-            set("leader");
             eprintln!(
                 "{name}: {} elected the leader at epoch {} ({reachable} of {} members reached)",
                 member.node,

@@ -1868,7 +1868,8 @@ tripletrail serve --location /data --node-url http://b:7878 \
   round trip more.
 - `/$/replication/{name}` gives the member's view under `failover`: its `node`, `state`
   (`leader`, `following`, `waiting for a quorum`, `behind another member`, `fenced`,
-  `no copy yet`), the lease's `holder` and any `error`. A promotion by hand answers `409` under
+  `no copy yet`), the lease's `holder` and any `error`. An elected member's `state` is
+  `leader` by the time its `role` is (#1125). A promotion by hand answers `409` under
   `--failover`.
 
 TripleTrail reaches etcd without authentication or client certificates for now (`--failover`

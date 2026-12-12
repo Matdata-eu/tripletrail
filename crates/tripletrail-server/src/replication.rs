@@ -272,14 +272,19 @@ pub(crate) fn route(
     if state.stopping.load(Ordering::Relaxed) {
         return Err(HttpError(503, "The server is shutting down".to_owned()));
     }
-    let failover = state.failover.lock_unpoisoned().get(name).cloned();
-    let failover_json = failover.as_ref().map(|m| m.json());
+    // Read after the role (#1125): an election sets its state to `leader` before it takes over,
+    // so an answer that says `leader` never says `following` beside it.
+    let failover_json = || {
+        let failover = state.failover.lock_unpoisoned().get(name).cloned();
+        failover.as_ref().map(|m| m.json())
+    };
     let Some(entry) = state.registry.read_unpoisoned().resolve(name) else {
         // A follower still copying its first base answers where it stands (nowhere yet), so
         // that an election counts it as reachable (#779).
         let status = state.replicas.lock_unpoisoned().get(name).cloned();
         return match (rest, status) {
             ([], Some(status)) => {
+                let failover = failover_json();
                 let s = status.inner.lock_unpoisoned();
                 let mut reply = json_reply(
                     200,
@@ -290,7 +295,7 @@ pub(crate) fn route(
                         "following": { "timeline": s.timeline, "generation": s.generation, "offset": s.offset },
                         "epoch": s.epoch,
                         "appliedEpoch": s.applied_epoch,
-                        "failover": failover_json,
+                        "failover": failover,
                     }),
                 );
                 reply.headers.push((EPOCH_HEADER, s.epoch.to_string()));
@@ -350,7 +355,7 @@ pub(crate) fn route(
                 "epoch": epoch,
                 // What the data is of: a follower's last applied leader, a leader's own (#779).
                 "appliedEpoch": status.as_ref().map_or(epoch, |s| s.inner.lock_unpoisoned().applied_epoch),
-                "failover": failover_json,
+                "failover": failover_json(),
             }),
         )),
         ["log"] => {

@@ -36,6 +36,10 @@ versions may change the store format and the API; the release notes say how to u
   and the side-by-side layout; it stopped at 800 px, leaving empty space below it on a tall
   window. Long results scroll inside the results pane. See
   [the web UI](docs/server.md#web-ui).
+- An elected member's `/$/replication/{ds}` no longer says `"role": "leader"` with
+  `failover.state` still `following` (#1125): the election sets its state before the take-over,
+  and the answer reads it after the role. See
+  [automatic failover](docs/server.md#automatic-failover).
 
 ## 0.4.0 - 2026-12-06
 
