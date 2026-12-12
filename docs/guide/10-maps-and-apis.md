@@ -1795,10 +1795,17 @@ The node shape's form also sets how new records are named and where the class sh
 the REST API or from QGIS: `{code}` is the new record's value of the key `code`, and `{uuid}` a
 random UUID. Type `https://example.org/station/{code}` there and save, and a station added with
 code `HAL` is `https://example.org/station/HAL`. A placeholder that is no key of the shape is
-refused next to the field, with the keys you can use, and nothing is saved. **Searchable**
+refused next to the field, with the keys you can use, and nothing is saved. **Label from** picks
+the property whose value labels an instance, and **Valid from and until** the properties that
+hold the first and last day it is valid, which valid-at queries and the OGC API's `datetime`
+read; either may stay empty for an open side. Both list the shape's own properties, and both
+sides must be among them. A path written in the
+Turtle as a sequence or inverse path is shown read-only, and editing the other side keeps it. **Searchable**
 unticked keeps the class out of search, and **Merge small features below zoom** sets the zoom
 below which the map counts features smaller than a pixel instead of sending each. A property's
-form has **Colour by order**, where the map's **Colour by** lists the facet, and **Ordered
+form has **Colour by order**, where the map's **Colour by** lists the facet, **Colour
+classes**, the classes a map colours a range facet's values in (**+ Class** adds one before the
+last, which takes every higher value; each has its upper bound and a label), and **Ordered
 periods**, which makes validation report a period that ends before it begins.
 
 The page sends what you type to the shapes API, which checks the template the same way:

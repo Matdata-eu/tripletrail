@@ -118,3 +118,111 @@ test("an IRI template is checked, saved and used for a new record, and searchabl
   assert.equal(made.status, 201, JSON.stringify(answer));
   assert.equal(answer.id, "https://example.org/station/HAL");
 });
+
+test("the label and the validity are picked among the shape's properties (#1168)", async (t) => {
+  const base = await serve();
+  assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.getByRole("button", { name: "All settings…" }).click();
+  const label = page.locator("#shapes-f-n-labelPath");
+  await label.waitFor();
+  const choices = await label.locator("option").evaluateAll((os) => os.map((o) => o.value));
+  assert.ok(choices.includes("http://www.w3.org/2000/01/rdf-schema#label"), choices.join("|"));
+  assert.ok(choices.includes(EX + "code"));
+  await label.selectOption("http://www.w3.org/2000/01/rdf-schema#label");
+  // Both sides, one after the other: the second keeps the first.
+  await page.getByLabel("From of the node shape's validity").selectOption(EX + "code");
+  await page.getByLabel("Until of the node shape's validity").selectOption("http://www.w3.org/2000/01/rdf-schema#label");
+  const save = page.locator("#shapes-save");
+  assert.equal(await save.textContent(), "Save 2 changes");
+  await save.click();
+  await page.getByText(/Saved as version 2/).waitFor();
+  await page.locator("#shapes-save", { hasText: "Save changes" }).waitFor();
+  const o = await (await fetch(base + "/$/datasets/ds/shapes/outline")).json();
+  const s = o.shapes.find((x) => x.iri === STATION);
+  assert.equal(s.labelPath, "http://www.w3.org/2000/01/rdf-schema#label");
+  assert.deepEqual(s.validity, { start: EX + "code", end: "http://www.w3.org/2000/01/rdf-schema#label" });
+  // Read back into the pickers (the form stays open after the save).
+  if (!(await page.locator("#shapes-f-n-labelPath").isVisible())) await page.getByRole("button", { name: "All settings…" }).click();
+  assert.equal(await page.locator("#shapes-f-n-labelPath").inputValue(), "http://www.w3.org/2000/01/rdf-schema#label");
+  assert.equal(await page.getByLabel("From of the node shape's validity").inputValue(), EX + "code");
+});
+
+test("a path set in the Turtle is shown read-only, and editing the other validity side keeps it (#1168)", async (t) => {
+  const base = await serve();
+  assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
+  const files = base + "/$/datasets/ds/shapes/files/";
+  const name = (await (await fetch(base + "/$/datasets/ds/shapes/outline")).json()).shapes.find((x) => x.iri === STATION).file;
+  // The generated label path gives way to a sequence path written in the Turtle.
+  const generated = await (await fetch(files + name)).text();
+  const text = generated.replace(/(tts:labelPath|<http:\/\/w3id\.org\/tripletrail\/shapes#labelPath>)\s+\S+\s*;/, "");
+  assert.notEqual(text, generated, generated);
+  const TTS = "http://w3id.org/tripletrail/shapes#";
+  const LABEL = "http://www.w3.org/2000/01/rdf-schema#label";
+  const put = await fetch(files + name, {
+    method: "PUT",
+    body: text + `\n<${STATION}> <${TTS}labelPath> ( <${EX}code> <${LABEL}> ) ;\n` +
+      `  <${TTS}validity> [ <${TTS}start> ( <${EX}code> <${LABEL}> ) ; <${TTS}end> <${EX}code> ] .\n`,
+  });
+  assert.equal(put.status, 200, await put.text());
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.getByRole("button", { name: "All settings…" }).click();
+  await page.locator("#shapes-f-n-validity").waitFor();
+  assert.equal(await page.locator("#shapes-f-n-labelPath").count(), 0);
+  assert.equal(await page.locator("#shapes-f-n-validity-start").count(), 0);
+  assert.match(await page.locator("#shapes-f-n-validity").textContent(), /From A path, set in the Turtle/);
+  await page.getByLabel("Until of the node shape's validity").selectOption(LABEL);
+  await page.locator("#shapes-save").click();
+  await page.getByText(/Saved as version 3/).waitFor();
+  const s = (await (await fetch(base + "/$/datasets/ds/shapes/outline")).json()).shapes.find((x) => x.iri === STATION);
+  assert.deepEqual(s.validity, { start: null, end: LABEL });
+  assert.deepEqual(s.settingsInTurtle, ["labelPath", "validity.start"]);
+});
+
+test("a range facet's colour classes are added, edited and saved (#1168)", async (t) => {
+  const base = await serve();
+  assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
+  const SECTION = "urn:tripletrail:shape:" + encodeURIComponent(EX + "Section");
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(SECTION));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.getByRole("button", { name: "maxSpeed", exact: true }).click();
+  const add = page.getByRole("button", { name: "+ Class" });
+  await add.click();
+  await add.click();
+  // Three classes: two bounds and the last for every higher speed.
+  assert.equal(await page.locator("#shapes-f-p-colorClasses tbody tr").count(), 3);
+  assert.equal(await page.locator("#shapes-f-p-colorClasses tbody tr").last().locator("td").first().textContent(), "and above");
+  await page.getByLabel("Up to, class 1").fill("100");
+  await page.getByLabel("Up to, class 1").press("Tab");
+  await page.getByLabel("Label, class 1").fill("Slow");
+  await page.getByLabel("Label, class 1").press("Tab");
+  await page.getByLabel("Up to, class 2").fill("160");
+  await page.getByLabel("Up to, class 2").press("Tab");
+  await page.getByLabel("Label, class 3").fill("Fast");
+  await page.getByLabel("Label, class 3").press("Tab");
+  // A bound below the one before is refused next to the field.
+  await page.getByLabel("Up to, class 2").fill("50");
+  await page.getByLabel("Up to, class 2").press("Tab");
+  await page.locator("#shapes-save").click();
+  const error = page.locator("#shapes-f-p-colorClasses-error");
+  await error.waitFor();
+  assert.match(await error.textContent(), /class 2: upTo 50 is not above the class before/);
+  await page.getByLabel("Up to, class 2").fill("160");
+  await page.getByLabel("Up to, class 2").press("Tab");
+  await page.locator("#shapes-save").click();
+  await page.getByText(/Saved as version 2/).waitFor();
+  const o = await (await fetch(base + "/$/datasets/ds/shapes/outline")).json();
+  const p = o.shapes.find((x) => x.iri === SECTION).properties.find((x) => x.path === EX + "maxSpeed");
+  assert.deepEqual(p.colorClasses, [{ upTo: 100, label: "Slow" }, { upTo: 160, label: null }, { upTo: null, label: "Fast" }]);
+});

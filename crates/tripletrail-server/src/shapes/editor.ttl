@@ -28,6 +28,10 @@ mge:NodeShapeForm a sh:NodeShape ;
           sh:pattern "^#[0-9a-fA-F]{6}$" ; sh:description "As #rrggbb." ] ,
         [ sh:path tts:minZoom ; sh:order 5 ; sh:name "Shown from zoom" ; dash:editor dash:TextFieldEditor ;
           sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 0 ; sh:maxInclusive 24 ] ,
+        [ sh:path tts:labelPath ; sh:order 3.6 ; sh:name "Label from" ; dash:editor dash:EnumSelectEditor ; sh:maxCount 1 ;
+          sh:description "The property whose value labels an instance on the map, in search and on describe pages." ] ,
+        [ sh:path tts:validity ; sh:order 3.7 ; sh:name "Valid from and until" ; dash:editor dash:DetailsEditor ; sh:maxCount 1 ;
+          sh:description "The properties holding the first and last day (or instant) an instance is valid, for valid-at queries and the OGC API's datetime. One left empty leaves that side open." ] ,
         [ sh:path tts:mergeBelow ; sh:order 5.5 ; sh:name "Merge small features below zoom" ; dash:editor dash:TextFieldEditor ;
           sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 0 ; sh:maxInclusive 24 ;
           sh:description "Below this zoom, a map tile sends features smaller than a pixel as a count. 13 without it; 0 never merges." ] ,
@@ -60,6 +64,8 @@ mge:PropertyShapeForm a sh:NodeShape ;
         [ sh:path tts:facet ; sh:order 7 ; sh:name "Facet" ; dash:editor dash:EnumSelectEditor ; sh:maxCount 1 ;
           sh:in ( tts:Facet-Values tts:Facet-Range tts:Facet-Text ) ;
           sh:description "How the map and search filter on the property." ] ,
+        [ sh:path tts:colorClasses ; sh:order 7.6 ; sh:name "Colour classes" ; dash:editor dash:DetailsEditor ; sh:maxCount 1 ;
+          sh:description "On a range facet: the classes a map colours its values in, low to high, each up to a value and the last for every higher one. 2 to 8; without them, a map makes classes from the values." ] ,
         [ sh:path tts:colorBy ; sh:order 7.5 ; sh:name "Colour by order" ; dash:editor dash:TextFieldEditor ;
           sh:datatype xsd:integer ; sh:maxCount 1 ;
           sh:description "On a facet: where the map's Colour by lists it, lowest first, before the facets without one." ] ,

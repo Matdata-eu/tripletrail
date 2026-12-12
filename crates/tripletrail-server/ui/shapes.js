@@ -367,6 +367,11 @@ window.TripleTrailShapes = (function () {
       if (f.class === "http://w3id.org/tripletrail/shapes#Profile") return input(row, path, f.setting, "profiles");
       if (f.class === "http://www.w3.org/ns/shacl#PropertyGroup") return groupPicker(row);
       if (f.in && f.multiple) return input(row, path, f.setting, "readers");
+      if (!path && f.setting === "labelPath" && !state.changes.has(key(state.selected, null, "labelPath", "")) && inTurtle(row, null, "labelPath")) return settingInTurtle("A path, set");
+      if (!path && f.setting === "labelPath") return pathPicker(row, f, "shapes-f-n-labelPath", value(row, "labelPath", null), (v) => set(null, "labelPath", v));
+      if (!path && f.setting === "validity") return validityPicker(row, f);
+      if (path && f.setting === "colorClasses" && inTurtle(row, path, "colorClasses")) return settingInTurtle("Classes set");
+      if (path && f.setting === "colorClasses") return classesEditor(row, path, f);
       return null;
     };
     const fields = spec.map((f) => {
@@ -402,6 +407,91 @@ window.TripleTrailShapes = (function () {
         fields,
         el("p", { class: "muted small" }, "Anything else is edited in the Turtle of an own file.")),
       constraintBlock(row, path));
+  }
+
+  // ---------- path pickers (#1168): a setting that names one of the shape's properties ----------
+  /** A list of the shape's property paths (IRIs), with "none"; `set` gets the IRI or null. */
+  function pathPicker(row, f, id, current, onSet, label) {
+    const editable = state.outline.editable || state.outline.bound;
+    const paths = (row.properties || []).map((p) => p.path).filter((p) => typeof p === "string" && /^[a-z][a-z0-9+.-]*:/i.test(p));
+    const options = [...new Set(current && !paths.includes(current) ? [...paths, current] : paths)];
+    return el("select", { id, disabled: !editable, "aria-label": label || null, onchange: (e) => onSet(e.target.value || null) },
+      el("option", { value: "", selected: !current }, "none"),
+      options.map((p) => el("option", { value: p, selected: p === current, title: p },
+        (row.properties.find((q) => q.path === p) || {}).name || short(p))));
+  }
+  /** Whether a setting (or a validity side, "validity.start") is set in a way only the Turtle
+   * shows, a sequence or inverse path (#1168): the page shows it read-only. */
+  function inTurtle(row, path, name) {
+    const r = path ? (row.properties || []).find((p) => p.path === path) || {} : row;
+    return (r.settingsInTurtle || []).includes(name);
+  }
+  const settingInTurtle = (what) => el("span", { class: "muted small" }, what + " in the Turtle of the shape's file.");
+  /** tts:validity as a start and an end path; a validity on one path is shown read-only. A
+   * change sends only the side that changed: the server keeps the other as it is. */
+  function validityPicker(row, f) {
+    const k0 = key(state.selected, null, "validity", "");
+    const pending = state.changes.has(k0) ? state.changes.get(k0).value : undefined;
+    const saved = row.validity || {};
+    if (pending === undefined && (saved.path || inTurtle(row, null, "validity"))) {
+      return el("span", { class: "muted small" }, saved.path
+        ? ["Read from ", el("code", { title: saved.path }, short(saved.path)), " (a period or date). "]
+        : "Read from a path set in the Turtle of the shape's file. ",
+        el("button", { type: "button", class: "btn small", onclick: () => set(null, "validity", null) }, "Remove"));
+    }
+    // What is shown: the saved sides, then the unsaved change over them.
+    const v = pending === null ? { start: null, end: null }
+      : { start: saved.path ? null : saved.start ?? null, end: saved.path ? null : saved.end ?? null, ...(pending || {}) };
+    const side = (k, label) => {
+      if (pending === undefined && inTurtle(row, null, "validity." + k)) return el("label", { class: "small" }, label, " ", settingInTurtle("A path, set"));
+      return el("label", { class: "small" }, label, " ",
+        pathPicker(row, f, "shapes-f-n-validity-" + k, v[k] || null, (p) => {
+          // The change as it is now, which a change of the other side since the draw may have set.
+          const now = state.changes.has(k0) ? state.changes.get(k0).value : undefined;
+          // After a removal, or over a validity on one path, both sides are sent.
+          const whole = now === null || (now === undefined && (saved.path || inTurtle(row, null, "validity")));
+          const next = whole ? { start: null, end: null, [k]: p } : { ...(now || {}), [k]: p };
+          set(null, "validity", whole && !next.start && !next.end ? null : next);
+        }, label + " of the node shape's validity"));
+    };
+    return el("span", { class: "shapes-validity", id: "shapes-f-n-validity", role: "group", "aria-label": f.label }, side("start", "From"), " ", side("end", "Until"));
+  }
+
+  /** tts:colorClasses (#1168): a row per class, low to high, the last for every higher value. */
+  function classesEditor(row, path, f) {
+    const editable = state.outline.editable || state.outline.bound;
+    const id = "shapes-f-p-colorClasses";
+    let list = (value(row, "colorClasses", path) || []).map((k) => ({ upTo: k.upTo ?? null, label: k.label ?? "" }));
+    const body = el("tbody");
+    const send = () => set(path, "colorClasses", list.length ? list.map((k, i) => ({
+      upTo: i === list.length - 1 ? null : k.upTo, label: k.label || null })) : null);
+    const redraw = () => {
+      fill(body, list.map((k, i) => {
+        const last = i === list.length - 1;
+        return el("tr", {},
+          el("td", {}, last
+            ? el("span", { class: "muted small" }, list.length > 1 ? "and above" : "every value")
+            : el("input", { type: "number", step: "any", value: k.upTo ?? "", disabled: !editable, "aria-label": `Up to, class ${i + 1}`,
+                onchange: (e) => { k.upTo = e.target.value === "" ? null : Number(e.target.value); send(); } })),
+          el("td", {}, el("input", { type: "text", value: k.label, disabled: !editable, "aria-label": `Label, class ${i + 1}`,
+            onchange: (e) => { k.label = e.target.value; send(); } })),
+          el("td", {}, el("button", { type: "button", class: "btn small", disabled: !editable, "aria-label": `Remove class ${i + 1}`,
+            onclick: () => { list.splice(i, 1); send(); redraw(); } }, "Remove")));
+      }));
+    };
+    redraw();
+    const add = el("button", { type: "button", class: "btn small", disabled: !editable || list.length >= 8, onclick: () => {
+      // A new class goes before the last, which keeps every higher value.
+      const before = list.length > 1 ? list[list.length - 2].upTo : null;
+      if (!list.length) list.push({ upTo: null, label: "" });
+      list.splice(list.length - 1, 0, { upTo: before == null ? null : before + 1, label: "" });
+      send();
+      redraw();
+      add.disabled = list.length >= 8;
+    } }, "+ Class");
+    return el("div", { id, class: "shapes-classes", role: "group", "aria-label": f.label },
+      el("table", { class: "grid small" }, el("thead", {}, el("tr", {}, ["Up to", "Label", ""].map((h) => el("th", { scope: "col" }, h)))), body),
+      add);
   }
 
   // ---------- the constraints (#1137): what validation checks ----------

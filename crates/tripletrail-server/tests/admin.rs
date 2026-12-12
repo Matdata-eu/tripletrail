@@ -4571,3 +4571,321 @@ fn the_shapes_editor_sets_iri_templates_and_map_settings() {
     assert_eq!(row["mergeBelow"], Value::Null);
     assert_ne!(row["searchable"], false);
 }
+
+/// The shapes editor sets a node shape's label path and validity (#1168), each a path of
+/// the shape's own properties, and refuses a path the shape has not.
+#[test]
+fn the_shapes_editor_sets_label_paths_and_validity() {
+    let dir = temp_dir("shapes-editor-1168");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+             ex:s1 a ex:Station ; ex:name \"S1\" ; ex:opened \"2001-01-01\"^^xsd:date ;\n\
+               ex:closed \"2020-01-01\"^^xsd:date .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let url = |path: &str| format!("{}/$/datasets/kg/shapes{path}", s.base);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let json =
+        |r: ureq::Response| -> Value { serde_json::from_str(&r.into_string().unwrap()).unwrap() };
+    let station = || {
+        json(ureq::get(&url("/outline")).call().unwrap())["shapes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["classes"][0] == "http://example.com/Station")
+            .unwrap()
+            .clone()
+    };
+    let shape = station()["iri"].as_str().unwrap().to_owned();
+    let edit = |setting: &str, value: Value, path: Option<&str>| -> Result<Value, (u16, String)> {
+        let mut c = serde_json::json!({ "shape": shape, "setting": setting, "value": value });
+        if let Some(p) = path {
+            c["path"] = serde_json::json!(p);
+        }
+        match w("POST", "/edit")
+            .set("Content-Type", "application/json")
+            .send_string(&serde_json::json!({ "changes": [c] }).to_string())
+        {
+            Ok(r) => Ok(json(r)),
+            Err(ureq::Error::Status(code, r)) => Err((code, r.into_string().unwrap())),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let ex = |l: &str| format!("http://example.com/{l}");
+
+    // A path the shape has not, or a node shape's setting on a property, is refused.
+    let (code, why) = edit("labelPath", serde_json::json!(ex("nope")), None).unwrap_err();
+    assert_eq!(code, 400);
+    assert!(why.contains("no property shape of"), "{why}");
+    let (code, _) = edit(
+        "validity",
+        serde_json::json!({ "start": ex("opened"), "end": ex("nope") }),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(code, 400);
+    assert_eq!(
+        edit(
+            "labelPath",
+            serde_json::json!(ex("name")),
+            Some(&ex("name"))
+        )
+        .unwrap_err()
+        .0,
+        400
+    );
+    let (code, why) = edit(
+        "validity",
+        serde_json::json!({ "path": ex("opened"), "start": ex("opened") }),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(code, 400, "{why}");
+
+    // Set, and read back from the outline.
+    edit("labelPath", serde_json::json!(ex("name")), None).unwrap();
+    edit(
+        "validity",
+        serde_json::json!({ "start": ex("opened"), "end": ex("closed") }),
+        None,
+    )
+    .unwrap();
+    let row = station();
+    assert_eq!(row["labelPath"], ex("name"), "{row}");
+    assert_eq!(
+        row["validity"],
+        serde_json::json!({ "start": ex("opened"), "end": ex("closed") })
+    );
+    // One side open; then one path; then gone, with its node.
+    // A side left out keeps what it was; null clears it.
+    edit("validity", serde_json::json!({ "end": null }), None).unwrap();
+    assert_eq!(
+        station()["validity"],
+        serde_json::json!({ "start": ex("opened"), "end": null })
+    );
+    edit(
+        "validity",
+        serde_json::json!({ "path": ex("opened") }),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        station()["validity"],
+        serde_json::json!({ "path": ex("opened") })
+    );
+    edit("validity", Value::Null, None).unwrap();
+    edit("labelPath", Value::Null, None).unwrap();
+    let row = station();
+    assert_eq!(row["validity"], Value::Null, "{row}");
+    assert_eq!(row["labelPath"], Value::Null);
+    let file = row["file"].as_str().unwrap().to_owned();
+    let text = ureq::get(&url(&format!("/files/{file}")))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(!text.contains("start"), "{text}");
+}
+
+/// A label path or validity side written in Turtle as a sequence path (#1168) is named in
+/// `settingsInTurtle` and kept whole when the other side is edited.
+#[test]
+fn the_shapes_editor_keeps_paths_set_in_turtle() {
+    let dir = temp_dir("shapes-editor-1168-turtle");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             ex:s1 a ex:Station ; ex:name \"S1\" .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let url = |path: &str| format!("{}/$/datasets/kg/shapes{path}", s.base);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let json =
+        |r: ureq::Response| -> Value { serde_json::from_str(&r.into_string().unwrap()).unwrap() };
+    w("PUT", "/files/Station.ttl")
+        .send_string(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             @prefix ex: <http://example.com/> .\n\
+             ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ;\n\
+               tts:labelPath ( ex:operator ex:name ) ;\n\
+               tts:validity [ tts:start ( ex:period ex:from ) ; tts:end ex:closed ] ;\n\
+               sh:property [ sh:path ex:name ] , [ sh:path ex:opened ] , [ sh:path ex:closed ] ,\n\
+                 [ sh:path ex:operator ] , [ sh:path ex:period ] .\n\
+             ex:LineShape a sh:NodeShape ; sh:targetClass ex:Line ;\n\
+               tts:validity [ sh:path ( ex:period ex:span ) ] ;\n\
+               sh:property [ sh:path ex:period ] .\n",
+        )
+        .unwrap();
+    let row = |class: &str| {
+        json(ureq::get(&url("/outline")).call().unwrap())["shapes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["classes"][0] == format!("http://example.com/{class}"))
+            .unwrap()
+            .clone()
+    };
+    let station = row("Station");
+    assert_eq!(
+        station["settingsInTurtle"],
+        serde_json::json!(["labelPath", "validity.start"]),
+        "{station}"
+    );
+    assert_eq!(station["labelPath"], Value::Null);
+    assert_eq!(
+        station["validity"],
+        serde_json::json!({ "start": null, "end": "http://example.com/closed" })
+    );
+    let line = row("Line");
+    assert_eq!(
+        line["settingsInTurtle"],
+        serde_json::json!(["validity"]),
+        "{line}"
+    );
+    assert_eq!(line["validity"], serde_json::json!({ "path": null }));
+
+    // Editing the end keeps the start's sequence path.
+    let shape = station["iri"].as_str().unwrap().to_owned();
+    w("POST", "/edit")
+        .set("Content-Type", "application/json")
+        .send_string(
+            &serde_json::json!({ "changes": [{
+                "shape": shape, "setting": "validity",
+                "value": { "end": "http://example.com/opened" },
+            }] })
+            .to_string(),
+        )
+        .unwrap();
+    let station = row("Station");
+    assert_eq!(
+        station["validity"],
+        serde_json::json!({ "start": null, "end": "http://example.com/opened" }),
+        "{station}"
+    );
+    assert_eq!(
+        station["settingsInTurtle"],
+        serde_json::json!(["labelPath", "validity.start"])
+    );
+    let text = ureq::get(&url("/files/Station.ttl"))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(
+        text.contains("example.com/period> <http://example.com/from>")
+            && text.contains("example.com/operator> <http://example.com/name>"),
+        "{text}"
+    );
+}
+
+/// The shapes editor sets a range facet's colour classes (#1168): 2 to 8, rising, the last
+/// without a bound; a list out of order is refused, and null takes the list away whole.
+#[test]
+fn the_shapes_editor_sets_colour_classes() {
+    let dir = temp_dir("shapes-editor-classes");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             ex:t1 a ex:Track ; ex:speed 40 .\nex:t2 a ex:Track ; ex:speed 160 .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let url = |path: &str| format!("{}/$/datasets/kg/shapes{path}", s.base);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let json =
+        |r: ureq::Response| -> Value { serde_json::from_str(&r.into_string().unwrap()).unwrap() };
+    let track = || {
+        json(ureq::get(&url("/outline")).call().unwrap())["shapes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["classes"][0] == "http://example.com/Track")
+            .unwrap()
+            .clone()
+    };
+    let shape = track()["iri"].as_str().unwrap().to_owned();
+    let speed = "http://example.com/speed";
+    let edit = |value: Value| -> Result<Value, (u16, String)> {
+        let c = serde_json::json!({ "shape": shape, "path": speed, "setting": "colorClasses", "value": value });
+        match w("POST", "/edit")
+            .set("Content-Type", "application/json")
+            .send_string(&serde_json::json!({ "changes": [c] }).to_string())
+        {
+            Ok(r) => Ok(json(r)),
+            Err(ureq::Error::Status(code, r)) => Err((code, r.into_string().unwrap())),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let classes = || {
+        track()["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["path"] == speed)
+            .unwrap()["colorClasses"]
+            .clone()
+    };
+    // Refused: one class, falling bounds, a bound on the last, a missing bound.
+    for (bad, says) in [
+        (serde_json::json!([{ "upTo": null }]), "2 to 8 classes"),
+        (
+            serde_json::json!([{ "upTo": 100 }, { "upTo": 50 }, {}]),
+            "not above the class before",
+        ),
+        (
+            serde_json::json!([{ "upTo": 100 }, { "upTo": 200 }]),
+            "has no upTo",
+        ),
+        (
+            serde_json::json!([{ "label": "slow" }, {}]),
+            "upTo is a number",
+        ),
+    ] {
+        let (code, why) = edit(bad).unwrap_err();
+        assert_eq!(code, 400, "{why}");
+        assert!(why.contains(says), "{why}");
+    }
+    edit(serde_json::json!([
+        { "upTo": 80, "label": "slow" },
+        { "upTo": 120.5 },
+        { "label": "fast" }
+    ]))
+    .unwrap();
+    assert_eq!(
+        classes(),
+        serde_json::json!([
+            { "upTo": 80.0, "label": "slow" },
+            { "upTo": 120.5, "label": null },
+            { "upTo": null, "label": "fast" }
+        ])
+    );
+    // Replaced, then removed with every cell.
+    edit(serde_json::json!([{ "upTo": 100 }, {}])).unwrap();
+    assert_eq!(classes().as_array().unwrap().len(), 2);
+    edit(Value::Null).unwrap();
+    assert_eq!(classes(), Value::Null);
+    let file = track()["file"].as_str().unwrap().to_owned();
+    let text = ureq::get(&url(&format!("/files/{file}")))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(
+        !text.contains("upTo") && !text.contains("rdf:first"),
+        "{text}"
+    );
+}
