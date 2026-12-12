@@ -1868,7 +1868,7 @@ fn writes_go_on_while_the_shacl_service_validates() {
     let validating = {
         let base = base.clone();
         std::thread::spawn(move || {
-            ureq::post(&format!("{base}/kg/shacl?graph=default"))
+            let status = ureq::post(&format!("{base}/kg/shacl?graph=default"))
                 .set("Content-Type", "text/turtle")
                 .send_string(
                     "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
@@ -1877,25 +1877,45 @@ fn writes_go_on_while_the_shacl_service_validates() {
                        sh:property [ sh:path <http://example.com/name> ; sh:minCount 1 ] .\n",
                 )
                 .unwrap()
-                .status()
+                .status();
+            (status, std::time::Instant::now())
         })
     };
-    // Well into the run.
-    std::thread::sleep(Duration::from_secs(1));
-    let started = std::time::Instant::now();
+    // Wait until the validation runs on the dataset, rather than for a fixed time (#1129).
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let stats: serde_json::Value = serde_json::from_str(&body(
+            ureq::get(&format!("{base}/$/stats/kg")).call().unwrap(),
+        ))
+        .unwrap();
+        if stats["datasets"]["/kg"]["running"].as_u64().unwrap_or(0) >= 1 {
+            break;
+        }
+        assert!(
+            !validating.is_finished(),
+            "the validation ended before it was seen running"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the validation never started: {stats}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let r = ureq::post(&format!("{base}/kg/update"))
         .set("Content-Type", "application/sparql-update")
         .send_string("INSERT DATA { <urn:new:1> <urn:newp:1> \"new literal 1\" }")
         .unwrap();
-    let took = started.elapsed();
+    let written = std::time::Instant::now();
     assert_eq!(r.status(), 200);
-    // The write did not wait for the validation, which was still running.
+    // The write did not wait for the validation: it ended while the validation still ran.
+    // No wall-clock budget, so a slow runner cannot fail it (#1129).
+    let (status, validated) = validating.join().unwrap();
+    assert_eq!(status, 200);
     assert!(
-        !validating.is_finished(),
-        "the validation ended too soon to tell"
+        written < validated,
+        "the write ended {:?} after the validation, so it waited for it",
+        written - validated
     );
-    assert!(took < Duration::from_secs(1), "the write took {took:?}");
-    assert_eq!(validating.join().unwrap(), 200);
 }
 
 #[test]
