@@ -195,10 +195,13 @@ pub(crate) fn import(
 const SHAPE: &str =
     "The body must be {\"dataset\": \"…\", \"csv\": \"…\", \"columns\": {\"header\": \"key\", …}}";
 
+/// A CSV's header, rows and the lines where its rows start.
+type Csv = (Vec<String>, Vec<Vec<String>>, Vec<u64>);
+
 /// The CSV's header, its rows (each as long as the header) and the line in the file where each
 /// row starts. Empty lines and cells over several lines make that line differ from the row's
 /// number.
-fn read_csv(text: &str) -> Result<(Vec<String>, Vec<Vec<String>>, Vec<u64>), HttpError> {
+fn read_csv(text: &str) -> Result<Csv, HttpError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     // A spreadsheet's export in some locales separates cells with `;`.
     let first = text.lines().next().unwrap_or("");
