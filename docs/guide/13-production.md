@@ -395,7 +395,9 @@ SELECT ?s ?type WHERE { ?s a ?type }' | grep -o '"executor":"[a-z]*"\|"hints":\[
 ## Monitoring
 
 - `/$/ping` answers while the process lives (liveness); `/$/ready` answers `200` once every
-  dataset is open and indexed (readiness), and `503` before. A script or dashboard that shows
+  dataset is open and indexed (readiness), and `503` before. After a bulk load the server
+  builds the spatial index again by itself, so `/$/ready` turns `200` without a spatial query
+  asking for it. A script or dashboard that shows
   the state rather than routing traffic asks `/$/ready?report`, which answers `200` either
   way, with `ready` in its body. The Docker image's health check calls `tripletrail health`.
 
