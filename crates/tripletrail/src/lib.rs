@@ -1115,6 +1115,14 @@ struct SpatialState {
     warm: AtomicBool,
     /// Whether a background build is under way or about to start.
     building: AtomicBool,
+    /// Whether a background build waits to try again (one per engine, #1082).
+    retrying: AtomicBool,
+    /// Advanced when a memory quota evicts the index, which is then not built again until a
+    /// query needs it: a background build that waits to try again gives up (#1082).
+    evictions: AtomicU64,
+    /// Builds that fail on purpose, for tests of the background build's retries (#1082).
+    #[cfg(test)]
+    failing_builds: std::sync::atomic::AtomicUsize,
     last: Mutex<RewriteStats>,
     counts: Mutex<Counts>,
     /// Value-ordered numeric objects per predicate, for range FILTERs (see `range`).
@@ -1197,6 +1205,17 @@ impl Drop for SavesWait {
 /// then goes on: it holds the store, so the directory stays locked until it ends, and a
 /// process that exits meanwhile leaves a `.tmp` file, which the next open removes.
 const SAVE_WAIT: Duration = Duration::from_secs(120);
+
+/// How long a background build of the spatial index that was not kept waits before it tries
+/// again, doubled each time up to [`INDEX_RETRY_MAX`] (#1082).
+#[cfg(not(test))]
+const INDEX_RETRY_FIRST: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const INDEX_RETRY_FIRST: Duration = Duration::from_millis(10);
+#[cfg(not(test))]
+const INDEX_RETRY_MAX: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const INDEX_RETRY_MAX: Duration = Duration::from_millis(100);
 
 /// Waits until `state`'s index saves are written, at most `limit`; false if they are not.
 /// A wait over a second is logged.
@@ -4327,13 +4346,20 @@ impl Engine {
         }
         let mut index = self.spatial.index.lock_unpoisoned();
         self.spatial.generation.fetch_add(1, Ordering::SeqCst);
+        let mut dropped = false;
         if let Some(i) = index.as_mut()
             && Arc::make_mut(i).apply(&self.store, geometries).is_err()
         {
             *index = None;
+            dropped = true;
         }
         // With the index, so a reader never sees the patched index at the old generation.
         next_indexed_at(&self.spatial.indexed_at, generation);
+        drop(index);
+        // A warm engine builds a dropped index again at once, as `drop_index` does (#1082).
+        if dropped && self.spatial.warm.load(Ordering::Relaxed) {
+            self.build_index_in_background();
+        }
     }
 
     /// The spatial index, built on first use after any change to the data.
@@ -4365,6 +4391,15 @@ impl Engine {
                 SpatialIndex::open_saved(dir, &self.store, predicates.clone(), *key)
             });
             let opened = saved.is_some();
+            #[cfg(test)]
+            if self
+                .spatial
+                .failing_builds
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
+                return Err(Error::Io(std::io::Error::other("failing build (test)")));
+            }
             let built = Arc::new(match saved {
                 Some(saved) => saved,
                 None => SpatialIndex::build_with(&self.store, predicates)?,
@@ -4881,8 +4916,55 @@ impl Engine {
         std::thread::spawn(move || {
             // Cleared first: a write during the build drops what it builds and asks again.
             engine.spatial.building.store(false, Ordering::Release);
-            let _ = engine.spatial_index();
+            engine.build_index_until_kept();
         });
+    }
+
+    /// Builds the spatial index until it is kept (#1082). A build can fail, or be overtaken by
+    /// writes on every attempt and so not be kept; after the last write of a load nothing else
+    /// asks for it, and `/$/ready` would wait for the first spatial query. So it is tried
+    /// again, waiting longer each time, until an index is kept, a memory quota evicts it, or
+    /// the engine is gone. One thread per engine retries: a background build that is not kept
+    /// while another thread retries leaves it to that one.
+    fn build_index_until_kept(&self) {
+        let evictions = self.spatial.evictions.load(Ordering::SeqCst);
+        let mut outcome = self.spatial_index();
+        if self.spatial_index_kept() || self.spatial.retrying.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let mut wait = INDEX_RETRY_FIRST;
+        loop {
+            match &outcome {
+                Err(e) => eprintln!(
+                    "tripletrail: spatial index build failed, trying again in {} s: {e}",
+                    wait.as_secs_f32()
+                ),
+                Ok(_) => eprintln!(
+                    "tripletrail: spatial index built but not kept (writes went on), \
+                     trying again in {} s",
+                    wait.as_secs_f32()
+                ),
+            }
+            std::thread::sleep(wait);
+            // This thread holds the last clone of the engine (`_saves` is shared by the
+            // clones): the dataset is closed or deleted. Other background builds hold one only
+            // while they build, so this holds in the end.
+            if Arc::strong_count(&self._saves) == 1
+                || self.spatial.evictions.load(Ordering::SeqCst) != evictions
+            {
+                break;
+            }
+            outcome = self.spatial_index();
+            if self.spatial_index_kept() {
+                break;
+            }
+            wait = (wait * 2).min(INDEX_RETRY_MAX);
+        }
+        self.spatial.retrying.store(false, Ordering::Release);
+    }
+
+    fn spatial_index_kept(&self) -> bool {
+        self.spatial.index.lock_unpoisoned().is_some()
     }
 
     /// Whether the spatial index is built: a spatial query would not wait for it.
@@ -4991,6 +5073,7 @@ impl Engine {
                     // builds it.
                     let mut index = self.spatial.index.lock_unpoisoned();
                     self.spatial.generation.fetch_add(1, Ordering::SeqCst);
+                    self.spatial.evictions.fetch_add(1, Ordering::SeqCst);
                     *index = None;
                     drop(index);
                     self.spatial.views.lock_unpoisoned().clear();
@@ -6145,6 +6228,92 @@ mod rows_index_tests {
         );
         let (view, checked, shared) = sizes(&engine, &predicate, &store(&engine).snapshot());
         assert_eq!((view, checked, shared), (0, 0, false));
+    }
+}
+
+#[cfg(test)]
+mod background_index_tests {
+    use super::*;
+
+    fn ready_within(engine: &Engine, wait: Duration) -> bool {
+        let until = std::time::Instant::now() + wait;
+        while std::time::Instant::now() < until {
+            if engine.spatial_index_ready() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        engine.spatial_index_ready()
+    }
+
+    /// #1082: after the last write of a load, a warm engine's background build that fails is
+    /// tried again, so the index comes back without a spatial query asking for it.
+    #[test]
+    fn a_failed_background_build_is_tried_again() {
+        let engine = Engine::new_tripletrail();
+        engine.warm_up();
+        assert!(ready_within(&engine, Duration::from_secs(10)));
+        engine.spatial.failing_builds.store(3, Ordering::SeqCst);
+        // A bulk load drops the index; the background build that follows fails 3 times.
+        engine
+            .load(
+                oxigraph::io::RdfFormat::NTriples,
+                "<urn:a> <http://www.opengis.net/ont/geosparql#asWKT> \"POINT(1 1)\"^^<http://www.opengis.net/ont/geosparql#wktLiteral> .\n"
+                    .as_bytes(),
+            )
+            .unwrap();
+        assert!(
+            ready_within(&engine, Duration::from_secs(10)),
+            "the index is built again after the failed builds"
+        );
+        assert_eq!(engine.spatial.failing_builds.load(Ordering::SeqCst), 0);
+    }
+
+    /// Writes while builds keep failing leave one thread retrying, and it ends with the
+    /// engine: a closed dataset is released.
+    #[test]
+    fn one_retrying_build_that_ends_with_the_engine() {
+        let engine = Engine::new_tripletrail();
+        engine.warm_up();
+        assert!(ready_within(&engine, Duration::from_secs(10)));
+        engine
+            .spatial
+            .failing_builds
+            .store(usize::MAX, Ordering::SeqCst);
+        for _ in 0..5 {
+            engine.invalidate();
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert!(engine.spatial.retrying.load(Ordering::SeqCst));
+        let spatial = Arc::downgrade(&engine.spatial);
+        drop(engine);
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while spatial.strong_count() > 0 && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            spatial.strong_count(),
+            0,
+            "the retrying thread let the engine go"
+        );
+    }
+
+    /// A memory quota's eviction is not undone by a build waiting to try again.
+    #[test]
+    fn an_eviction_stops_the_retries() {
+        let engine = Engine::new_tripletrail();
+        engine.warm_up();
+        assert!(ready_within(&engine, Duration::from_secs(10)));
+        engine
+            .spatial
+            .failing_builds
+            .store(usize::MAX, Ordering::SeqCst);
+        engine.invalidate();
+        std::thread::sleep(Duration::from_millis(50));
+        engine.spatial.evictions.fetch_add(1, Ordering::SeqCst);
+        engine.spatial.failing_builds.store(0, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!engine.spatial_index_ready());
     }
 }
 
