@@ -152,7 +152,8 @@
 
   /**
    * Opens the form in `ctx.box`: `ctx.ds`, `ctx.cls` (the `/search/classes` entry), `ctx.iri`
-   * (null for a new record), `ctx.saved(iri)` once written, `ctx.closed()` when left, and
+   * (null for a new record), `ctx.field` (a key to open the form at, #1157), `ctx.saved(iri)`
+   * once written, `ctx.closed()` when left, and
    * `ctx.deleted()` once deleted.
    */
   async function open(shared, ctx) {
@@ -517,6 +518,15 @@
       if (r.status === 204) { ui.toast("Deleted", "ok"); ctx.deleted(); return; }
       status.textContent = r.status === 412 ? "Someone changed the record since you opened it: open it again." : "Not deleted: " + (r.text || r.status);
     };
+
+    // Opened at a field (`ctx.field`, #1157): that field marked, scrolled to and focused.
+    const at = ctx.field ? [...box.querySelectorAll(".records-edit-field")].find((n) => n.dataset.key === ctx.field) : null;
+    if (at) {
+      at.classList.add("records-edit-linked");
+      const control = at.querySelector("input:not([type=hidden]), textarea, select, button");
+      at.scrollIntoView({ block: "center" });
+      if (control) control.focus({ preventScroll: true });
+    }
 
     // The first check: required keys of a new record are named at once.
     if (!ctx.iri) later();

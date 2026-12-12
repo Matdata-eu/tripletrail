@@ -49,6 +49,14 @@ window.TripleTrailShapes = (function () {
       return;
     }
     const shapes = state.outline.shapes;
+    // `?class=IRI` (#1157, the Records page's Edit form): the shape that targets that class, the
+    // dataset's own first.
+    const forClass = new URLSearchParams(location.search).get("class");
+    if (forClass) {
+      const targeting = shapes.filter((s) => (s.classes || []).includes(forClass));
+      const pick = targeting.find((s) => s.layer === "own") || targeting[0];
+      if (pick) state.selected = pick.iri;
+    }
     if (!shapes.some((s) => s.iri === state.selected)) state.selected = shapes.length ? shapes[0].iri : null;
     clearChanges();
     if (state.profile && !profiles().some((p) => p.iri === state.profile)) state.profile = "";
