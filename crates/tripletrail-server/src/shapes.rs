@@ -24,7 +24,7 @@ use tripletrail::shapes::{self, Reader, SetFile};
 /// Versions of a dataset's shape set kept.
 pub(crate) const KEEP: u64 = 10;
 /// The dataset's own set, in the answers.
-const LOCAL_SET: &str = "urn:tripletrail:shapes:local";
+pub(crate) const LOCAL_SET: &str = "urn:tripletrail:shapes:local";
 const CURRENT: &str = "CURRENT";
 /// The installed pack (#148), in the answers, and its folder and description in the shapes
 /// folder.

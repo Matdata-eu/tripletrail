@@ -187,6 +187,49 @@ test("a path set in the Turtle is shown read-only, and editing the other validit
   assert.deepEqual(s.settingsInTurtle, ["labelPath", "validity.start"]);
 });
 
+test("the set's own settings are edited, undone and saved (#1168)", async (t) => {
+  const base = await serve();
+  assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  const strip = page.locator("#shapes-set-labelStrip");
+  // A pattern that is no regular expression: refused next to its field, nothing saved.
+  await strip.fill("(");
+  await strip.press("Tab");
+  await page.locator("#shapes-save").click();
+  const refused = page.locator("#shapes-set-labelStrip-error");
+  await refused.waitFor();
+  assert.match(await refused.textContent(), /labelStrip "\(" is not a regular expression/);
+  assert.equal(await strip.getAttribute("aria-invalid"), "true");
+  assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), "shapes-set-labelStrip");
+  await strip.fill("^Station \n\n (old)$");
+  await strip.press("Tab");
+  await page.locator("#shapes-set-mostSpecificOnly").check();
+  await page.locator("#shapes-set-hidesGenerated").getByLabel("search").check();
+  await page.locator("#shapes-set-hidesGenerated").getByLabel("map").check();
+  const save = page.locator("#shapes-save");
+  assert.equal(await refused.count(), 0);
+  assert.equal(await strip.getAttribute("aria-invalid"), null);
+  assert.equal(await save.textContent(), "Save 3 changes");
+  // Undo takes the last change back.
+  await page.locator("#shapes-undo").click();
+  assert.equal(await page.locator("#shapes-set-hidesGenerated").getByLabel("map").isChecked(), false);
+  await page.locator("#shapes-set-hidesGenerated").getByLabel("map").check();
+  await save.click();
+  await page.getByText(/Saved as version 2/).waitFor();
+  const o = await (await fetch(base + "/$/datasets/ds/shapes/outline")).json();
+  assert.deepEqual(o.set, {
+    labelStrip: [" (old)$", "^Station "].sort(), mostSpecificOnly: true,
+    hidesGenerated: ["map", "search"], qualityReport: [],
+  });
+  // Read back into the panel.
+  assert.equal(await page.locator("#shapes-set-mostSpecificOnly").isChecked(), true);
+  assert.equal(await page.locator("#shapes-set-hidesGenerated").getByLabel("search").isChecked(), true);
+});
+
 test("a range facet's colour classes are added, edited and saved (#1168)", async (t) => {
   const base = await serve();
   assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);

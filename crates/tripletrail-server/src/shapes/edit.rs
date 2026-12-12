@@ -423,6 +423,172 @@ fn color_classes(value: &Value) -> Result<(Vec<Term>, Vec<Triple>), HttpError> {
     Ok((vec![head], triples))
 }
 
+/// The settings of the dataset's own set as a whole (#1168), not of a shape: the edit API's
+/// name, predicate and kind.
+const SET_SETTINGS: [(&str, &str, Kind); 4] = [
+    (
+        "labelStrip",
+        "http://w3id.org/tripletrail/shapes#labelStrip",
+        Kind::Text,
+    ),
+    (
+        "mostSpecificOnly",
+        "http://w3id.org/tripletrail/shapes#mostSpecificOnly",
+        Kind::Flag,
+    ),
+    (
+        "hidesGenerated",
+        "http://w3id.org/tripletrail/shapes#hidesGenerated",
+        Kind::Readers,
+    ),
+    (
+        "qualityReport",
+        "http://w3id.org/tripletrail/shapes#qualityReport",
+        Kind::Iris,
+    ),
+];
+
+/// The own set's settings as the outline gives them: `labelStrip` (the patterns), whether
+/// `mostSpecificOnly`, `hidesGenerated` (reader names) and `qualityReport` (graph IRIs).
+fn set_settings_of(own: Option<&Graph>) -> Value {
+    let mut out = Map::new();
+    let Some(g) = own else {
+        return Value::Object(out);
+    };
+    for (name, p, kind) in SET_SETTINGS {
+        let values: Vec<TermRef<'_>> = g
+            .triples_for_predicate(&NamedNode::new_unchecked(p))
+            .map(|t| t.object)
+            .collect();
+        let v = match kind {
+            Kind::Flag => json!(values.iter().any(
+                |v| matches!(v, TermRef::Literal(l) if l.value() == "true" || l.value() == "1")
+            )),
+            // In the readers' order.
+            Kind::Readers => json!(
+                shapes::Reader::ALL
+                    .iter()
+                    .filter(|r| values.contains(&TermRef::NamedNode(r.iri().as_ref())))
+                    .map(|r| r.name())
+                    .collect::<Vec<_>>()
+            ),
+            _ => {
+                let mut all: Vec<Value> = values.iter().map(|v| term_json(*v)).collect();
+                all.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                all.dedup();
+                json!(all)
+            }
+        };
+        out.insert(name.to_owned(), v);
+    }
+    Value::Object(out)
+}
+
+/// Sets the own set's settings (`"set": {...}` of an edit, #1168) on its `tts:ShapeSet` node:
+/// the one an own file declares, else the dataset's own set in a new `_set.ttl`; a setting
+/// an own file says elsewhere is taken from there. A key left
+/// out is unchanged, `null` (or `false`, `[]`, `""`) removes it; `labelStrip` takes a regular
+/// expression or a list of them.
+fn set_settings(
+    set: &Map<String, Value>,
+    files: &mut Vec<SetFile>,
+    graphs: &mut Vec<Graph>,
+    changed: &mut Vec<bool>,
+) -> Result<(), HttpError> {
+    let bad = |m: String| HttpError::bad_request(format!("edit: {m}"));
+    let shape_set = tts("ShapeSet");
+    let mut values: Vec<(NamedNode, Vec<Term>)> = Vec::new();
+    for (name, v) in set {
+        let Some((_, p, kind)) = SET_SETTINGS.iter().find(|(n, _, _)| n == name) else {
+            return Err(bad(format!(
+                "unknown set setting {name}: the set's settings are {}",
+                SET_SETTINGS.map(|(n, _, _)| n).join(", ")
+            )));
+        };
+        let list = match v {
+            Value::Null | Value::Bool(false) => Vec::new(),
+            Value::String(t) if t.is_empty() => Vec::new(),
+            Value::Array(l) => l.clone(),
+            v => vec![v.clone()],
+        };
+        let mut objects = Vec::new();
+        for v in &list {
+            objects.push(match (kind, v) {
+                (Kind::Text, Value::String(t)) => {
+                    regex::Regex::new(t).map_err(|e| {
+                        bad(format!("{name} {t:?} is not a regular expression: {e}"))
+                    })?;
+                    Term::from(Literal::new_simple_literal(t))
+                }
+                (Kind::Flag, Value::Bool(true)) => Literal::from(true).into(),
+                (Kind::Readers, Value::String(r)) => shapes::Reader::from_name(r)
+                    .map(|r| Term::from(r.iri()))
+                    .ok_or_else(|| {
+                        bad(format!(
+                            "{name}: {r} is not a reader: the readers are {}",
+                            shapes::Reader::ALL.map(|r| r.name()).join(", ")
+                        ))
+                    })?,
+                (Kind::Iris, Value::String(i)) => NamedNode::new(i)
+                    .map(Term::from)
+                    .map_err(|e| bad(format!("{name}: {i} is not an IRI: {e}")))?,
+                (_, v) => return Err(bad(format!("{name} can't be {v}"))),
+            });
+        }
+        values.push((NamedNode::new_unchecked(*p), objects));
+    }
+    // The set reads each wherever an own file says it, so a change takes it from them all.
+    for (p, _) in &values {
+        for (i, g) in graphs.iter_mut().enumerate() {
+            let old: Vec<Triple> = g.triples_for_predicate(p).map(|t| t.into_owned()).collect();
+            for t in &old {
+                g.remove(t);
+            }
+            if !old.is_empty() {
+                changed[i] = true;
+            }
+        }
+    }
+    // The set node an own file declares, else a new file for it.
+    let found = graphs.iter().enumerate().find_map(|(i, g)| {
+        g.subjects_for_predicate_object(rdf::TYPE, &shape_set)
+            .next()
+            .map(|s| (i, s.into_owned()))
+    });
+    let (at, node) = match found {
+        Some(f) => f,
+        None => {
+            if values.iter().all(|(_, o)| o.is_empty()) {
+                return Ok(());
+            }
+            let node: NamedOrBlankNode = NamedNode::new_unchecked(super::LOCAL_SET).into();
+            let mut g = Graph::new();
+            g.insert(&Triple::new(node.clone(), rdf::TYPE, shape_set.clone()));
+            let taken: Vec<String> = files.iter().map(|f| f.name.to_lowercase()).collect();
+            let mut name = "_set.ttl".to_owned();
+            let mut n = 2;
+            while taken.contains(&name) {
+                name = format!("_set_{n}.ttl");
+                n += 1;
+            }
+            files.push(SetFile {
+                name,
+                text: String::new(),
+            });
+            graphs.push(g);
+            changed.push(true);
+            (graphs.len() - 1, node)
+        }
+    };
+    for (p, objects) in values {
+        for o in objects {
+            graphs[at].insert(&Triple::new(node.clone(), p.clone(), o));
+        }
+    }
+    changed[at] = true;
+    Ok(())
+}
+
 /// The API name of a change's setting.
 fn setting_name(c: &Change) -> &'static str {
     SETTINGS
@@ -880,6 +1046,7 @@ pub(crate) fn outline(
         "constraints": constraints::CONSTRAINTS.map(|(n, _, _)| n).to_vec(),
         "profiles": profiles_of(&all),
         "groups": groups_of(&all),
+        "set": set_settings_of(a.own.as_ref()),
         "shapes": list,
     }))
 }
@@ -1246,10 +1413,12 @@ pub(crate) fn edit(
     let changes = body["changes"]
         .as_array()
         .or(Some(&empty))
-        .filter(|c| !c.is_empty() || !declared.is_empty() || !groups.is_empty())
+        .filter(|c| {
+            !c.is_empty() || !declared.is_empty() || !groups.is_empty() || body["set"].is_object()
+        })
         .ok_or_else(|| {
             HttpError::bad_request(
-                "edit takes {\"changes\": [{shape, path?, setting or constraint, value, lang?}], \"profiles\"?: [{iri, label}], \"groups\"?: [{iri, label?, lang?, order?}]}",
+                "edit takes {\"changes\": [{shape, path?, setting or constraint, value, lang?}], \"profiles\"?: [{iri, label}], \"groups\"?: [{iri, label?, lang?, order?}], \"set\"?: {labelStrip?, mostSpecificOnly?, hidesGenerated?, qualityReport?}}",
             )
         })?
         .iter()
@@ -1632,6 +1801,9 @@ pub(crate) fn edit(
             g.insert(t);
         }
         changed[at] = true;
+    }
+    if let Some(set) = body["set"].as_object() {
+        set_settings(set, &mut files, &mut graphs, &mut changed)?;
     }
     for (i, f) in files.iter_mut().enumerate() {
         if changed[i] {
