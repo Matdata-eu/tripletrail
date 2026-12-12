@@ -1953,8 +1953,9 @@ saved. `shape=` validates one node shape, `graph=` (repeatable, `default` for th
 chooses the data, and `inferred=true` adds the dataset's kept RDFS or OWL entailment, so a
 shape that targets a class also checks its subclasses' instances. The preview stops at the
 query time limit, and only one runs at a time on a dataset. Several graphs together are
-validated in a copy, which must fit a quarter of the dataset's memory limit (`maxMemory`, or
-the server's `--memory-limit`); a single graph is validated where it is.
+validated in a copy, whose copied quads must fit a quarter of the dataset's memory limit
+(`maxMemory`, or the server's `--memory-limit`); a single graph is validated where it is, and
+the default graph is shared rather than copied.
 
 On the page, the form of a property (its name in the table) and of the node shape (**All
 settings…**) end in a **Constraints** block: the constraints the shape has, each with a line on

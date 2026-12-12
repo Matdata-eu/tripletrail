@@ -1038,9 +1038,11 @@ two requests:
   The preview is a read of the dataset under the caller's limits: it ends at the query time
   limit (`timeout`, at most the dataset's), with `status: "failed"` and its `error`, and counts
   results as a proposal does. In memory, a union of graphs (several `graph=`, or
-  `inferred=true`) is copied only when its quads fit the budget the facet indexes have, a
-  quarter of the dataset's `maxMemory` or of the server's `--memory-limit` (the lower; with
-  neither, of the machine's memory), at 200 bytes a quad. Past it the preview is `failed`, with
+  `inferred=true`) is copied only when the quads it copies fit the budget the facet indexes
+  have, a quarter of the dataset's `maxMemory` or of the server's `--memory-limit` (the lower;
+  with neither, of the machine's memory), at 200 bytes a quad. On the tripletrail store, with
+  the default graph among them, the default graph is shared, not copied, and does not count:
+  only the named graphs added to it do. Past it the preview is `failed`, with
   an `error` that names the number of quads, before anything is copied. One graph is never
   copied. Changing shapes needs a dataset admin, who reads all of the
   dataset's data, so no row rules apply to it; other callers get `403` before anything is read.
