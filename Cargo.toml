@@ -4,7 +4,7 @@ exclude = ["python", "vendor"]
 members = ["crates/tripletrail-routing", "crates/tripletrail-geo", "crates/tripletrail-pgr", "crates/tripletrail-shacl", "crates/tripletrail-spatial", "crates/tripletrail-store", "crates/tripletrail-fx", "crates/tripletrail-rml", "crates/tripletrail", "crates/tripletrail-server", "crates/tripletrail-testsuite", "crates/tripletrail-testdir"]
 
 [workspace.package]
-version = "1.1.0-dev"
+version = "0.5.0-dev"
 edition = "2024"
 rust-version = "1.95"
 repository = "https://github.com/Matdata-eu/tripletrail"
@@ -43,15 +43,15 @@ thiserror = "2"
 # GraphQL (#144): parsing, validation, introspection and a dynamic schema (MIT OR Apache-2.0).
 async-graphql = { version = "7.2", default-features = false, features = ["dynamic-schema"] }
 pollster = "1"
-tripletrail-geo = { path = "crates/tripletrail-geo", version = "1.1.0-dev" }
-tripletrail-routing = { path = "crates/tripletrail-routing", version = "1.1.0-dev" }
-tripletrail-pgr = { path = "crates/tripletrail-pgr", version = "1.1.0-dev" }
-tripletrail-shacl = { path = "crates/tripletrail-shacl", version = "1.1.0-dev" }
-tripletrail-spatial = { path = "crates/tripletrail-spatial", version = "1.1.0-dev" }
-tripletrail-store = { path = "crates/tripletrail-store", version = "1.1.0-dev" }
-tripletrail-fx = { path = "crates/tripletrail-fx", version = "1.1.0-dev" }
-tripletrail-rml = { path = "crates/tripletrail-rml", version = "1.1.0-dev" }
-tripletrail = { path = "crates/tripletrail", version = "1.1.0-dev" }
+tripletrail-geo = { path = "crates/tripletrail-geo", version = "0.5.0-dev" }
+tripletrail-routing = { path = "crates/tripletrail-routing", version = "0.5.0-dev" }
+tripletrail-pgr = { path = "crates/tripletrail-pgr", version = "0.5.0-dev" }
+tripletrail-shacl = { path = "crates/tripletrail-shacl", version = "0.5.0-dev" }
+tripletrail-spatial = { path = "crates/tripletrail-spatial", version = "0.5.0-dev" }
+tripletrail-store = { path = "crates/tripletrail-store", version = "0.5.0-dev" }
+tripletrail-fx = { path = "crates/tripletrail-fx", version = "0.5.0-dev" }
+tripletrail-rml = { path = "crates/tripletrail-rml", version = "0.5.0-dev" }
+tripletrail = { path = "crates/tripletrail", version = "0.5.0-dev" }
 tripletrail-testdir = { path = "crates/tripletrail-testdir" }
 
 [profile.release]
