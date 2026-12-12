@@ -725,7 +725,8 @@ curl -s -X PATCH -H 'Content-Type: application/geo+json' \
 - A write is a write of the [REST API](#the-rest-api) on the same record: the same access
   rights, the same check against the record's shape (what breaks it is written all the same and
   counted in `TripleTrail-Violations`), and the same audit log. A property is the REST key of
-  the same path; one whose path is more than one property is read-only.
+  the same path; one whose path is more than one property is read-only. The layer's
+  queryables mark those `readOnly`, so QGIS shows them but does not let you edit them.
 - A property you send back as you read it changes nothing, so a feature read without
   `properties` (its facets, an IRI as its label) can be saved as it is; a `PUT` of those
   facets leaves the other properties alone. Text with a language keeps its language; a new

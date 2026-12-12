@@ -5667,6 +5667,88 @@ fn part_4_edits_features() {
     assert_eq!(send("GET", &location, &[], None, &[]).0, 404);
 }
 
+/// #1097: the queryables mark `readOnly` the properties a Part 4 write refuses (a path of more
+/// than one step), so that QGIS neither offers them for editing nor sends them; one predicate
+/// and an inverse one stay writable.
+#[test]
+fn part_4_queryables_mark_the_read_only_properties() {
+    let dir = tripletrail_testdir::tempdir("ogc-read-only");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             ex:p1 a ex:Platform ; ex:name \"Platform 1\" ; ex:onLine ex:l1 ;\n\
+               geo:hasGeometry [ geo:asWKT \"POINT(4.5 50.5)\"^^geo:wktLiteral ] .\n\
+             ex:l1 ex:name \"Line 1\" .\n\
+             ex:s1 ex:hasPlatform ex:p1 .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        vec![("kg".to_owned(), engine)],
+        Options {
+            threads: 4,
+            admin_token: Some("t".to_owned()),
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    ureq::put(&format!("{base}/$/datasets/kg/shapes/files/Platform.ttl"))
+        .set("Authorization", "Bearer t")
+        .send_string(
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix ex: <http://example.com/> .\n\
+             @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+             @prefix geo: <http://www.opengis.net/ont/geosparql#> .\n\
+             @prefix tts: <http://w3id.org/tripletrail/shapes#> .\n\
+             ex:PlatformShape a sh:NodeShape ; sh:targetClass ex:Platform ; tts:key \"Platform\" ;\n\
+               tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ;\n\
+               sh:property [ sh:path ex:name ; tts:key \"name\" ; sh:datatype xsd:string ] ,\n\
+                 [ sh:path [ sh:inversePath ex:hasPlatform ] ; tts:key \"station\" ; sh:nodeKind sh:IRI ] ,\n\
+                 [ sh:path ( ex:onLine ex:name ) ; tts:key \"lineName\" ; sh:datatype xsd:string ] .\n",
+        )
+        .unwrap();
+    let (status, _, queryables) = get(&format!("{base}/kg/ogc/collections/Platform/queryables"));
+    assert_eq!(status, 200, "{queryables}");
+    let read_only = |key: &str| {
+        let p = &queryables["properties"][key];
+        assert!(p.is_object(), "{key} in {queryables}");
+        p["readOnly"] == json!(true)
+    };
+    assert!(read_only("lineName"), "{queryables}");
+    assert!(!read_only("name"), "{queryables}");
+    assert!(!read_only("station"), "{queryables}");
+    // The property marked readOnly is the one a write refuses.
+    let item = format!(
+        "{base}/kg/ogc/collections/Platform/items/{}",
+        "http://example.com/p1"
+            .replace(':', "%3A")
+            .replace('/', "%2F")
+    );
+    let (status, _, body) = send(
+        "PATCH",
+        &item,
+        &[],
+        Some(&json!({ "properties": { "lineName": "Line 2" } })),
+        &[],
+    );
+    assert_eq!(status, 422, "{body}");
+    let (status, _, body) = send(
+        "PATCH",
+        &item,
+        &[],
+        Some(&json!({ "properties": { "name": "Platform 1a" } })),
+        &[],
+    );
+    assert_eq!(status, 200, "{body}");
+}
+
 #[test]
 fn part_4_needs_the_right_to_write() {
     let ttl = "@prefix ex: <http://example.com/> .\n\
