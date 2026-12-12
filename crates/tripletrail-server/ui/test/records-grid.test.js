@@ -64,3 +64,17 @@ test("a refused batch names its refused records, not the ones that only waited",
   assert.deepStrictEqual([...out.keys()], ["https://x/s2"]);
   assert.deepStrictEqual(out.get("https://x/s2").keys, ["maxSpeed"]);
 });
+
+test("a list of references is edited by IRI and keeps the labels it had", () => {
+  const stops = { key: "stops", kind: "reference", single: false, writable: true, target: "Station" };
+  const before = [{ id: "https://x/a", label: "Aalst" }, { id: "https://x/b", label: "Brugge" }];
+  assert.strictEqual(grid.listText(stops, before), "https://x/a\nhttps://x/b");
+  const now = grid.listValues(stops, "https://x/b\n\n https://x/c ", before);
+  assert.deepStrictEqual(now, [{ id: "https://x/b", label: "Brugge" }, { id: "https://x/c", label: null }]);
+  // What a write gets is IRIs, never labels.
+  assert.deepStrictEqual(grid.body(stops, now), ["https://x/b", "https://x/c"]);
+  // Untouched lines are no change.
+  assert.strictEqual(grid.same(grid.listValues(stops, grid.listText(stops, before), before), before), true);
+  // Plain values stay text.
+  assert.deepStrictEqual(grid.listValues(key("tags"), "a\nb", []), ["a", "b"]);
+});

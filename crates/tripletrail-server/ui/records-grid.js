@@ -67,6 +67,23 @@
     return p.single ? (list.length ? list[0] : null) : list;
   }
 
+  /** Whether key `p` holds references: values written by their IRIs. */
+  const isReference = (p) => p.kind === "reference" || p.kind === "iri";
+
+  /** A list's values as the lines of its editor: a reference by its IRI (a write takes no
+   *  label), other values as text. */
+  function listText(p, values) {
+    return values.map((v) => (isReference(p) && v && typeof v === "object" ? v.id || "" : text(v))).join("\n");
+  }
+
+  /** The values the lines of a list's editor give: a reference as `{id, label}`, with the
+   *  label it had among the values `before` when it was there. */
+  function listValues(p, lines, before) {
+    const list = lines.split("\n").map((s) => s.trim()).filter(Boolean);
+    if (!isReference(p)) return list;
+    return list.map((id) => (before || []).find((v) => v && typeof v === "object" && v.id === id) || { id, label: null });
+  }
+
   /** The batch's operations: a `PATCH` per record of `changes` (IRI → {key: value}), under
    *  the record's ETag of `etags` (IRI → tag) when known. */
   function operations(cls, changes, etags) {
@@ -259,10 +276,12 @@
         const id = "records-cell-" + p.key;
         let control;
         if (!p.single) {
-          // A list of plain values: one per line (Shift+Enter for a new line).
+          // A list: one value per line (Shift+Enter for a new line).
           control = el("textarea", { id, rows: 3, "aria-label": p.title || p.key, class: "records-cell-list" });
-          control.value = (now == null ? [] : Array.isArray(now) ? now : [now]).map(text).join("\n");
-          control.addEventListener("input", () => { now = control.value.split("\n").map((s) => s.trim()).filter(Boolean); });
+          // References are listed by their IRIs: a label is not something a write can take.
+          const before = now == null ? [] : Array.isArray(now) ? now : [now];
+          control.value = listText(p, before);
+          control.addEventListener("input", () => { now = listValues(p, control.value, before); });
         } else if (p.kind === "reference" || p.kind === "iri") {
           control = reference(p, now, (v) => { now = v; });
         } else {
@@ -455,7 +474,7 @@
     return { column, loaded, edited, hasChanges: () => pending.size > 0 };
   }
 
-  const api = { setup, editable, normal, text, same, body, operations, inverse, refusals, MAX_LIST };
+  const api = { setup, editable, normal, text, same, body, operations, inverse, refusals, listText, listValues, MAX_LIST };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailRecordGrid = api;
 })(typeof window !== "undefined" ? window : globalThis);
