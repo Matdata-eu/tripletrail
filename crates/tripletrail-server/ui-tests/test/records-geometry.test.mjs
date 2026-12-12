@@ -162,3 +162,42 @@ WHERE { <${EX}BXC> geo:hasGeometry ?g . ?g geo:asWKT ?w }`;
   const [literal] = await stored(base, "BXC");
   assert.match(literal, /^<http:\/\/www\.opengis\.net\/def\/crs\/EPSG\/0\/31370> LINESTRING/, literal);
 });
+
+test("a new record is saved with a geometry, and a record without one is given one", async (t) => {
+  const base = await serve();
+  // A station without a geometry, made through the REST API.
+  const made = await fetch(base + "/ds/api/v1/Station", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: EX + "NONE", label: "No geometry", code: "NON" }),
+  });
+  assert.equal(made.status, 201, await made.text());
+  const { context, page, errors } = await open(base, "/$/ui/records/ds?class=Station");
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+
+  // New: the keys and the geometry, written one after the other.
+  await page.click("#records-new");
+  await page.locator("#records-edit-hasGeometry").waitFor();
+  await page.fill("#records-edit-iri", EX + "NEW");
+  await page.fill("#records-edit-label-0", "New station");
+  await page.fill("#records-edit-code-0", "NEW");
+  await page.fill("#records-edit-hasGeometry", "POINT (4.4 50.9)");
+  await page.click("#records-save");
+  await page.locator(".toast", { hasText: "Created" }).waitFor();
+  assert.deepEqual(await stored(base, "NEW"), ["POINT(4.4 50.9)"]);
+
+  // A record with no geometry: the box is empty, and a point is drawn on the map.
+  const wkt = await edit(page, base, "NONE");
+  assert.equal(await wkt.inputValue(), "");
+  await page.getByRole("button", { name: "Draw a point" }).click();
+  const box = await page.locator("#records-edit-hasGeometry-map").boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.waitForFunction(() => /^POINT \(/.test(document.getElementById("records-edit-hasGeometry").value));
+  await page.locator(".records-edit-status", { hasText: "Ready to save" }).waitFor();
+  await page.click("#records-save");
+  await page.locator(".toast", { hasText: "Saved" }).waitFor();
+  const [literal] = await stored(base, "NONE");
+  assert.match(literal ?? "", /^POINT/, String(literal));
+});
