@@ -429,10 +429,10 @@ struct Model {
     q: Option<String>,
 }
 
-/// Operators that take no value.
 /// The most memory a `matches` condition's compiled expression may take.
 const MAX_REGEX_SIZE: usize = 1 << 20;
 
+/// Operators that take no value.
 const NO_VALUE: [&str; 4] = ["exists", "missing", "true", "false"];
 
 /// The most conditions, and the most extra columns, in one search.
