@@ -28,6 +28,10 @@ mge:NodeShapeForm a sh:NodeShape ;
           sh:pattern "^#[0-9a-fA-F]{6}$" ; sh:description "As #rrggbb." ] ,
         [ sh:path tts:minZoom ; sh:order 5 ; sh:name "Shown from zoom" ; dash:editor dash:TextFieldEditor ;
           sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 0 ; sh:maxInclusive 24 ] ,
+        [ sh:path tts:labelPath ; sh:order 3.6 ; sh:name "Label from" ; dash:editor dash:EnumSelectEditor ; sh:maxCount 1 ;
+          sh:description "The property whose value labels an instance on the map, in search and on describe pages." ] ,
+        [ sh:path tts:validity ; sh:order 3.7 ; sh:name "Valid from and until" ; dash:editor dash:DetailsEditor ; sh:maxCount 1 ;
+          sh:description "The properties holding the first and last day (or instant) an instance is valid, for valid-at queries and the OGC API's datetime. One left empty leaves that side open." ] ,
         [ sh:path tts:mergeBelow ; sh:order 5.5 ; sh:name "Merge small features below zoom" ; dash:editor dash:TextFieldEditor ;
           sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 0 ; sh:maxInclusive 24 ;
           sh:description "Below this zoom, a map tile sends features smaller than a pixel as a count. 13 without it; 0 never merges." ] ,

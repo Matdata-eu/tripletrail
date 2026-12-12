@@ -42,9 +42,14 @@ enum Kind {
     Iris,
     /// `true` or `false`, both written: for a setting whose default is `true` (#1098).
     Bool,
+    /// The IRI of one of the shape's property paths (#1168).
+    Path,
+    /// `tts:validity`: `{"path"}` (a property path of the shape) or `{"start", "end"}` (either
+    /// may be left out), as a predicate or a node with `tts:start` and `tts:end` (#1168).
+    Validity,
 }
 
-const SETTINGS: [(&str, &str, Kind); 22] = [
+const SETTINGS: [(&str, &str, Kind); 24] = [
     ("name", "http://www.w3.org/ns/shacl#name", Kind::Text),
     (
         "description",
@@ -117,6 +122,16 @@ const SETTINGS: [(&str, &str, Kind); 22] = [
         "mergeBelow",
         "http://w3id.org/tripletrail/shapes#mergeBelow",
         Kind::Number,
+    ),
+    (
+        "labelPath",
+        "http://w3id.org/tripletrail/shapes#labelPath",
+        Kind::Path,
+    ),
+    (
+        "validity",
+        "http://w3id.org/tripletrail/shapes#validity",
+        Kind::Validity,
     ),
     // and property shapes'.
     (
@@ -308,6 +323,59 @@ fn setting(name: &str) -> Result<(NamedNode, Kind), HttpError> {
         })
 }
 
+/// The API name of a change's setting.
+fn setting_name(c: &Change) -> &'static str {
+    SETTINGS
+        .iter()
+        .find(|(_, p, _)| *p == c.predicate.as_str())
+        .map_or("setting", |(n, _, _)| n)
+}
+
+/// The objects and triples of a `tts:validity` change (#1168): a path's IRI as the predicate,
+/// or a node with `tts:start` and `tts:end`.
+fn validity(value: &Value) -> Result<(Vec<Term>, Vec<Triple>), HttpError> {
+    let bad = |m: &str| HttpError::bad_request(format!("edit: validity {m}"));
+    let iri = |v: &Value| -> Result<Option<NamedNode>, HttpError> {
+        match v {
+            Value::Null => Ok(None),
+            Value::String(s) if s.is_empty() => Ok(None),
+            Value::String(s) => NamedNode::new(s)
+                .map(Some)
+                .map_err(|e| bad(&format!("{s}: {e}"))),
+            v => Err(bad(&format!("{v} is not the IRI of a path"))),
+        }
+    };
+    let Value::Object(o) = value else {
+        return match value {
+            Value::Null => Ok((Vec::new(), Vec::new())),
+            _ => Err(bad(
+                "is {\"path\"} or {\"start\", \"end\"}, or null to remove it",
+            )),
+        };
+    };
+    if let Some(path) = o.get("path") {
+        if o.get("start").is_some_and(|v| !v.is_null())
+            || o.get("end").is_some_and(|v| !v.is_null())
+        {
+            return Err(bad("takes a path, or a start and an end, not both"));
+        }
+        return Ok((iri(path)?.map(Term::from).into_iter().collect(), Vec::new()));
+    }
+    let side = |k: &str| iri(o.get(k).unwrap_or(&Value::Null));
+    let (start, end) = (side("start")?, side("end")?);
+    if start.is_none() && end.is_none() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let node = tripletrail::oxigraph::model::BlankNode::default();
+    let mut cells = Vec::new();
+    for (p, v) in [("start", start), ("end", end)] {
+        if let Some(v) = v {
+            cells.push(Triple::new(node.clone(), tts(p), v));
+        }
+    }
+    Ok((vec![node.into()], cells))
+}
+
 const IRI_TEMPLATE: &str = "http://w3id.org/tripletrail/shapes#iriTemplate";
 
 /// Checks a `tts:iriTemplate` (#1098): each `{name}` is `uuid` or one of `keys`, the keys of
@@ -450,11 +518,34 @@ fn settings_of(graph: &Graph, subject: NamedOrBlankNodeRef<'_>) -> Map<String, V
             if by_lang.len() > 1 || by_lang.keys().any(|k| !k.is_empty()) {
                 out.insert(format!("{name}ByLanguage"), Value::Object(by_lang));
             }
+        } else if kind == Kind::Validity {
+            out.insert(name.to_owned(), validity_json(graph, values[0]));
         } else {
             out.insert(name.to_owned(), term_json(values[0]));
         }
     }
     out
+}
+
+/// A `tts:validity` as the edit API takes it: `{"path"}` or `{"start", "end"}`, each an IRI
+/// (a path the API can't give is left out).
+fn validity_json(graph: &Graph, v: TermRef<'_>) -> Value {
+    let iri = |t: Option<TermRef<'_>>| match t {
+        Some(TermRef::NamedNode(n)) => json!(n.as_str()),
+        _ => Value::Null,
+    };
+    match v {
+        TermRef::NamedNode(n) => json!({ "path": n.as_str() }),
+        TermRef::BlankNode(b) => {
+            let at = |p: &str| graph.object_for_subject_predicate(b, &tts(p));
+            if let Some(path) = graph.object_for_subject_predicate(b, &sh("path")) {
+                json!({ "path": iri(Some(path)) })
+            } else {
+                json!({ "start": iri(at("start")), "end": iri(at("end")) })
+            }
+        }
+        _ => Value::Null,
+    }
 }
 
 /// A path as text: an IRI, or the Turtle of a complex path.
@@ -803,7 +894,7 @@ fn change(v: &Value) -> Result<Change, HttpError> {
     }
     // #1098: settings of one kind of shape only.
     match (name, &path) {
-        ("iriTemplate" | "searchable" | "mergeBelow", Some(_)) => {
+        ("iriTemplate" | "searchable" | "mergeBelow" | "labelPath" | "validity", Some(_)) => {
             return Err(bad(&format!(
                 "{name} is a setting of a node shape: give no path"
             )));
@@ -905,6 +996,11 @@ fn object(c: &Change) -> Result<Option<Term>, HttpError> {
         (Value::String(s), Kind::Bool) if s == "true" || s == "false" => {
             Some(Literal::from(s == "true").into())
         }
+        (Value::String(s), Kind::Path) => Some(
+            NamedNode::new(s)
+                .map_err(|e| bad(format!("{name} is the IRI of a property path: {e}")))?
+                .into(),
+        ),
         (Value::String(s), Kind::Iri) => Some(
             NamedNode::new(s)
                 .map_err(|e| bad(format!("{name} is an IRI: {e}")))?
@@ -1252,13 +1348,16 @@ pub(crate) fn edit(
                 _ => {}
             }
         }
-        if c.predicate.as_str() == IRI_TEMPLATE
-            && let Value::String(template) = &c.value
-            && !template.is_empty()
-        {
-            // The keys of the shape's records as the REST API names them: the property shapes
-            // of every shape of its class, below and here (a refining shape adds to those it
-            // refines), gathered on this one.
+        let checked = match (&c.value, c.kind) {
+            (Value::Null, _) => false,
+            (Value::String(t), _) if t.is_empty() => false,
+            (_, Kind::Path | Kind::Validity) => true,
+            _ => c.predicate.as_str() == IRI_TEMPLATE,
+        };
+        if checked {
+            // The shape's records as the API reads them: the property shapes of every shape of
+            // its class, below and here (a refining shape adds to those it refines), gathered
+            // on this one.
             let from = below(&mut lower, state, entry, params)?;
             let target = sh("targetClass");
             let classes: Vec<Term> = [from, &graphs[at]]
@@ -1285,7 +1384,42 @@ pub(crate) fn edit(
                     }
                 }
             }
-            iri_template(template, &crate::rest::record_keys(&shape, node.as_ref()))?;
+            match (&c.value, c.kind) {
+                (Value::String(template), Kind::Text) => {
+                    iri_template(template, &crate::rest::record_keys(&shape, node.as_ref()))?;
+                }
+                (value, _) => {
+                    let paths: Vec<String> = shape
+                        .objects_for_subject_predicate(&node, &sh("property"))
+                        .filter_map(node_of)
+                        .filter_map(
+                            |p| match shape.object_for_subject_predicate(&p, &sh("path")) {
+                                Some(TermRef::NamedNode(n)) => Some(n.as_str().to_owned()),
+                                _ => None,
+                            },
+                        )
+                        .collect();
+                    let given: Vec<&Value> = match value {
+                        Value::Object(o) => o.values().filter(|v| !v.is_null()).collect(),
+                        v => vec![v],
+                    };
+                    for v in given {
+                        let Some(path) = v.as_str() else {
+                            return Err(HttpError::bad_request(format!(
+                                "edit: {}: {v} is not the IRI of a path",
+                                setting_name(c)
+                            )));
+                        };
+                        if !paths.iter().any(|p| p == path) {
+                            return Err(HttpError::bad_request(format!(
+                                "edit: {} {path}: no property shape of {} has this path",
+                                setting_name(c),
+                                c.shape
+                            )));
+                        }
+                    }
+                }
+            }
         }
         let g = &mut graphs[at];
         let subject = subject(g, c).ok_or_else(|| {
@@ -1310,6 +1444,7 @@ pub(crate) fn edit(
             .collect();
         let (new, cells) = match c.constraint {
             Some((name, form)) => constraints::objects(name, form, &c.value, c.lang.as_deref())?,
+            None if c.kind == Kind::Validity => validity(&c.value)?,
             None => (objects(c)?, Vec::new()),
         };
         for t in &old {

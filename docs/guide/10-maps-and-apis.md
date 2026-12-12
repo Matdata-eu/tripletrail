@@ -1795,7 +1795,10 @@ The node shape's form also sets how new records are named and where the class sh
 the REST API or from QGIS: `{code}` is the new record's value of the key `code`, and `{uuid}` a
 random UUID. Type `https://example.org/station/{code}` there and save, and a station added with
 code `HAL` is `https://example.org/station/HAL`. A placeholder that is no key of the shape is
-refused next to the field, with the keys you can use, and nothing is saved. **Searchable**
+refused next to the field, with the keys you can use, and nothing is saved. **Label from** picks
+the property whose value labels an instance, and **Valid from and until** the properties that
+hold the first and last day it is valid, which valid-at queries and the OGC API's `datetime`
+read; either may stay empty for an open side. Both list the shape's own properties. **Searchable**
 unticked keeps the class out of search, and **Merge small features below zoom** sets the zoom
 below which the map counts features smaller than a pixel instead of sending each. A property's
 form has **Colour by order**, where the map's **Colour by** lists the facet, and **Ordered

@@ -367,6 +367,8 @@ window.TripleTrailShapes = (function () {
       if (f.class === "http://w3id.org/tripletrail/shapes#Profile") return input(row, path, f.setting, "profiles");
       if (f.class === "http://www.w3.org/ns/shacl#PropertyGroup") return groupPicker(row);
       if (f.in && f.multiple) return input(row, path, f.setting, "readers");
+      if (!path && f.setting === "labelPath") return pathPicker(row, f, "shapes-f-n-labelPath", value(row, "labelPath", null), (v) => set(null, "labelPath", v));
+      if (!path && f.setting === "validity") return validityPicker(row, f);
       return null;
     };
     const fields = spec.map((f) => {
@@ -402,6 +404,34 @@ window.TripleTrailShapes = (function () {
         fields,
         el("p", { class: "muted small" }, "Anything else is edited in the Turtle of an own file.")),
       constraintBlock(row, path));
+  }
+
+  // ---------- path pickers (#1168): a setting that names one of the shape's properties ----------
+  /** A list of the shape's property paths (IRIs), with "none"; `set` gets the IRI or null. */
+  function pathPicker(row, f, id, current, onSet, label) {
+    const editable = state.outline.editable || state.outline.bound;
+    const paths = (row.properties || []).map((p) => p.path).filter((p) => typeof p === "string" && /^[a-z][a-z0-9+.-]*:/i.test(p));
+    const options = [...new Set(current && !paths.includes(current) ? [...paths, current] : paths)];
+    return el("select", { id, disabled: !editable, "aria-label": label || null, onchange: (e) => onSet(e.target.value || null) },
+      el("option", { value: "", selected: !current }, "none"),
+      options.map((p) => el("option", { value: p, selected: p === current, title: p },
+        (row.properties.find((q) => q.path === p) || {}).name || short(p))));
+  }
+  /** tts:validity as a start and an end path; a validity on one path is shown read-only. */
+  function validityPicker(row, f) {
+    const v = value(row, "validity", null) || {};
+    if (v.path) {
+      return el("span", { class: "muted small" }, "Read from ", el("code", { title: v.path }, short(v.path)),
+        " (a period or date). ", el("button", { type: "button", class: "btn small", onclick: () => set(null, "validity", null) }, "Remove"));
+    }
+    const side = (k, label) => el("label", { class: "small" }, label, " ",
+      pathPicker(row, f, "shapes-f-n-validity-" + k, v[k] || null, (p) => {
+        // The other side as it is now, which a change of it since the draw may have set.
+        const now = value(row, "validity", null) || {};
+        const next = { start: now.start || null, end: now.end || null, [k]: p };
+        set(null, "validity", next.start || next.end ? next : null);
+      }, label + " of the node shape's validity"));
+    return el("span", { class: "shapes-validity", id: "shapes-f-n-validity", role: "group", "aria-label": f.label }, side("start", "From"), " ", side("end", "Until"));
   }
 
   // ---------- the constraints (#1137): what validation checks ----------

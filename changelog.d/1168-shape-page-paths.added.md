@@ -1,0 +1,1 @@
+- Shapes page: **Label from** and **Valid from and until** pick a node shape's `tts:labelPath` and `tts:validity` (`tts:start`, `tts:end`) among its properties; `POST …/shapes/edit` takes them as `labelPath` and `validity`, and refuses a path the shape has not (#1168).

@@ -118,3 +118,36 @@ test("an IRI template is checked, saved and used for a new record, and searchabl
   assert.equal(made.status, 201, JSON.stringify(answer));
   assert.equal(answer.id, "https://example.org/station/HAL");
 });
+
+test("the label and the validity are picked among the shape's properties (#1168)", async (t) => {
+  const base = await serve();
+  assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.getByRole("button", { name: "All settings…" }).click();
+  const label = page.locator("#shapes-f-n-labelPath");
+  await label.waitFor();
+  const choices = await label.locator("option").evaluateAll((os) => os.map((o) => o.value));
+  assert.ok(choices.includes("http://www.w3.org/2000/01/rdf-schema#label"), choices.join("|"));
+  assert.ok(choices.includes(EX + "code"));
+  await label.selectOption("http://www.w3.org/2000/01/rdf-schema#label");
+  // Both sides, one after the other: the second keeps the first.
+  await page.getByLabel("From of the node shape's validity").selectOption(EX + "code");
+  await page.getByLabel("Until of the node shape's validity").selectOption("http://www.w3.org/2000/01/rdf-schema#label");
+  const save = page.locator("#shapes-save");
+  assert.equal(await save.textContent(), "Save 2 changes");
+  await save.click();
+  await page.getByText(/Saved as version 2/).waitFor();
+  await page.locator("#shapes-save", { hasText: "Save changes" }).waitFor();
+  const o = await (await fetch(base + "/$/datasets/ds/shapes/outline")).json();
+  const s = o.shapes.find((x) => x.iri === STATION);
+  assert.equal(s.labelPath, "http://www.w3.org/2000/01/rdf-schema#label");
+  assert.deepEqual(s.validity, { start: EX + "code", end: "http://www.w3.org/2000/01/rdf-schema#label" });
+  // Read back into the pickers (the form stays open after the save).
+  if (!(await page.locator("#shapes-f-n-labelPath").isVisible())) await page.getByRole("button", { name: "All settings…" }).click();
+  assert.equal(await page.locator("#shapes-f-n-labelPath").inputValue(), "http://www.w3.org/2000/01/rdf-schema#label");
+  assert.equal(await page.getByLabel("From of the node shape's validity").inputValue(), EX + "code");
+});
