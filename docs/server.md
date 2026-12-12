@@ -937,7 +937,10 @@ two requests:
   `profiles` (the IRIs of its `tts:inProfile`, node shapes only), `color`, `minZoom` and
   `drawOrder` (the map's `tts:` settings of a node shape), and `facet` and `time` (IRIs of
   `tts:facet` and `tts:time`). Each node shape and property shape also has its `constraints`,
-  the SHACL Core constraints it holds, in the forms `…/shapes/edit` takes them (#1136). The
+  the SHACL Core constraints it holds, in the forms `…/shapes/edit` takes them (#1136). A
+  constraint set in a way those forms cannot give (an inline shape, a list with inline
+  members, several values) has no value there and is named in `inTurtle` instead (#1137): the
+  Shapes page shows it read-only, to be changed in the Turtle. The
   answer also gives
   `source`, `version`, `versions`, `bound` (the repository, when the set comes from git),
   `editable`, `settings` and `constraints` (the names the edit API takes), and `profiles`: each profile the shapes declare (`a tts:Profile`) or name, with

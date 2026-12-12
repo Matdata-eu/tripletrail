@@ -371,12 +371,32 @@ pub(crate) fn of(
     subject: NamedOrBlankNodeRef<'_>,
 ) -> serde_json::Map<String, Value> {
     let mut out = serde_json::Map::new();
+    // Those set in a way these forms cannot give (#1137): an inline shape, a list with inline
+    // members, several values. Named, not given, so that an editor shows them as set in the
+    // Turtle and does not replace them unknowingly.
+    let mut in_turtle = Vec::new();
     for (name, form, _) in CONSTRAINTS {
         let p = sh(name);
         let values: Vec<TermRef<'_>> = graph.objects_for_subject_predicate(subject, &p).collect();
         let Some(first) = values.first().copied() else {
             continue;
         };
+        let plain = |t: TermRef<'_>| matches!(t, TermRef::NamedNode(_) | TermRef::Literal(_));
+        let list = |t: TermRef<'_>| {
+            (t == rdf::NIL.into() || node(t).is_some()) && members(graph, t).into_iter().all(plain)
+        };
+        let shown = match form {
+            Form::Text => values.iter().all(|v| matches!(v, TermRef::Literal(_))),
+            _ if values.len() > 1 => false,
+            Form::Iri | Form::NodeKind | Form::Severity => matches!(first, TermRef::NamedNode(_)),
+            Form::Iris | Form::Langs | Form::Terms => list(first),
+            Form::Term => plain(first),
+            _ => matches!(first, TermRef::Literal(_)),
+        };
+        if !shown {
+            in_turtle.push(name);
+            continue;
+        }
         let v = match form {
             Form::Iri | Form::NodeKind | Form::Severity => match first {
                 TermRef::NamedNode(n) => match form {
@@ -434,6 +454,9 @@ pub(crate) fn of(
             }
         };
         out.insert(name.to_owned(), v);
+    }
+    if !in_turtle.is_empty() {
+        out.insert("inTurtle".to_owned(), json!(in_turtle));
     }
     out
 }

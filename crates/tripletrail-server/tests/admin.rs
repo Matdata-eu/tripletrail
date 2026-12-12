@@ -4353,3 +4353,73 @@ fn the_catalog_describes_datasets_on_the_datasets_page() {
     .unwrap();
     assert_eq!(one["description"], "Tracks and stations.");
 }
+
+/// A constraint set in a way the edit forms cannot give (#1137): an inline `sh:or` and
+/// `sh:node`, two `sh:class`. The outline names it in `inTurtle` and gives no value for it.
+#[test]
+fn the_outline_names_constraints_set_in_turtle() {
+    let dir = temp_dir("shapes-in-turtle");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\nex:s1 a ex:Station ; ex:name \"S1\" .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let url = |path: &str| format!("{}/$/datasets/kg/shapes{path}", s.base);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let pack = serde_json::json!({
+        "name": "rail",
+        "version": "1.0",
+        "files": { "Station.ttl":
+            "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+             @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n\
+             @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+             @prefix ex: <http://example.com/> .\n\
+             ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ;\n\
+               sh:property [ sh:path ex:name ; sh:minCount 1 ;\n\
+                 sh:or ( [ sh:datatype xsd:string ] [ sh:datatype rdf:langString ] ) ] ,\n\
+               [ sh:path ex:operator ; sh:node [ sh:property [ sh:path ex:code ; sh:minCount 1 ] ] ;\n\
+                 sh:class ex:Operator , ex:Company ] .\n" },
+    });
+    w("PUT", "/pack")
+        .set("Content-Type", "application/json")
+        .send_string(&pack.to_string())
+        .unwrap();
+    let o: Value = serde_json::from_str(
+        &ureq::get(&url("/outline"))
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    )
+    .unwrap();
+    let shape = o["shapes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["iri"] == "http://example.com/StationShape")
+        .unwrap();
+    let of = |path: &str| {
+        shape["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["path"] == path)
+            .unwrap()["constraints"]
+            .clone()
+    };
+    let name = of("http://example.com/name");
+    assert_eq!(name["inTurtle"], serde_json::json!(["or"]), "{name}");
+    assert_eq!(name.get("or"), None);
+    assert_eq!(name["minCount"], 1);
+    let operator = of("http://example.com/operator");
+    assert_eq!(
+        operator["inTurtle"],
+        serde_json::json!(["class", "node"]),
+        "{operator}"
+    );
+    assert_eq!(operator.get("class"), None);
+}

@@ -1077,9 +1077,13 @@ pub(crate) fn edit(
             match value {
                 Value::Null => {}
                 Value::Number(n) => {
-                    let literal = match n.as_i64() {
-                        Some(i) => Literal::new_typed_literal(i.to_string(), xsd::INTEGER),
-                        None => Literal::new_typed_literal(n.to_string(), xsd::DECIMAL),
+                    // A decimal's lexical form has no exponent: f64's Display writes none.
+                    let literal = match (n.as_i64(), n.as_f64()) {
+                        (Some(i), _) => Literal::new_typed_literal(i.to_string(), xsd::INTEGER),
+                        (None, Some(f)) if f.is_finite() => {
+                            Literal::new_typed_literal(format!("{f}"), xsd::DECIMAL)
+                        }
+                        _ => return Err(bad("a group's order is a finite number")),
                     };
                     g.insert(&Triple::new(iri.clone(), sh("order"), literal));
                 }

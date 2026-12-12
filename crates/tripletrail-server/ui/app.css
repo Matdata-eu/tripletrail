@@ -738,7 +738,7 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .shapes-form { border: 1px solid var(--border); border-radius: 6px; margin: 0.75rem 0; padding: 0.5rem 1rem 0.75rem; display: grid; grid-template-columns: minmax(8rem, max-content) minmax(0, 1fr); gap: 0.4rem 1rem; align-items: start; }
 .shapes-form legend { font-weight: 600; padding: 0 0.3rem; }
 .shapes-field { display: contents; }
-.shapes-field > label { padding-top: 0.3rem; }
+.shapes-field > label, .shapes-constraint-label { padding-top: 0.3rem; }
 .shapes-field > .muted { grid-column: 2; margin-top: -0.25rem; }
 .shapes-form > p { grid-column: 1 / -1; margin: 0.3rem 0 0; }
 .shapes-form textarea, .shapes-form input[type="number"] { max-width: 100%; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; padding: 4px 8px; font: inherit; }

@@ -458,12 +458,25 @@ window.TripleTrailShapes = (function () {
       el("span", { class: "muted small", id: id + "-help" }, f.description || ""));
   }
 
+  /** A constraint set in a way the page cannot show or edit: read-only, with where to change it. */
+  function turtleOnly(f) {
+    const s = current();
+    const where = s.layer === "own" && s.file ? "the Turtle of " + s.file : "Turtle (an own file, or the " + s.layer + " shapes)";
+    return el("div", { class: "shapes-field shapes-constraint", "data-constraint": f.constraint, "data-in-turtle": "true" },
+      el("span", { class: "shapes-constraint-label" }, f.label),
+      el("span", { class: "muted" }, "Set, with a value this page cannot show (such as a shape written inline): change it in " + where + "."),
+      el("span", { class: "muted small" }, f.description || ""));
+  }
+
   /** The Constraints block of a property shape (`path`) or of the node shape. */
   function constraintBlock(row, path) {
     const spec = state.form && state.form[path ? "propertyConstraints" : "nodeConstraints"];
     if (!spec) return null;
     const editable = !!(state.outline.editable || state.outline.bound);
-    const on = spec.filter((f) => shown(row, path, f));
+    // Set in a way the page cannot show (an inline shape, a list of them, several values):
+    // shown as set, kept out of the menu, changed in the Turtle only.
+    const fixed = new Set((row.constraints || {}).inTurtle || []);
+    const on = spec.filter((f) => fixed.has(f.constraint) || shown(row, path, f));
     const menu = el("select", { id: menuId(path), disabled: !editable, onchange: (e) => {
       const f = spec.find((x) => x.constraint === e.target.value);
       if (!f) return;
@@ -478,7 +491,7 @@ window.TripleTrailShapes = (function () {
       state.outline.shapes.filter((n) => n.iri).map((n) => el("option", { value: n.iri }, title(n))));
     return el("fieldset", { class: "shapes-form shapes-constraints" },
       el("legend", {}, "Constraints of " + (path ? short(path) : title(row))),
-      on.length ? on.map((f) => constraintField(row, path, f, editable))
+      on.length ? on.map((f) => fixed.has(f.constraint) ? turtleOnly(f) : constraintField(row, path, f, editable))
         : el("p", { class: "muted small" }, path ? "No constraints: validation accepts any value here. Add one from the menu."
           : "No severity, message or closed set: results are violations with the default text. Add one from the menu."),
       editable ? el("p", {}, el("label", { for: menuId(path), class: "visually-hidden" }, "Add a constraint to " + (path ? short(path) : title(row))), menu) : null,
@@ -491,7 +504,9 @@ window.TripleTrailShapes = (function () {
    */
   function showError(e) {
     const m = e && e.status === 400 && /^edit: (\w+) /.exec(e.message || "");
-    const c = m && [...state.changes.values()].find((x) => x.constraint === m[1]);
+    // The change of that constraint whose value the message quotes, else the first.
+    const same = m ? [...state.changes.values()].filter((x) => x.constraint === m[1]) : [];
+    const c = same.find((x) => e.message.includes(JSON.stringify(x.value))) || same[0];
     if (!c) return false;
     const spec = (state.form && state.form[c.path ? "propertyConstraints" : "nodeConstraints"]) || [];
     const f = spec.find((x) => x.constraint === c.constraint) || { constraint: c.constraint, form: c.lang ? "text" : "" };

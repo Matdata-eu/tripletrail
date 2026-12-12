@@ -194,3 +194,32 @@ test("constraints are added, changed and removed, and groups made and ordered, b
   await page.locator("#shapes-out pre").first().waitFor();
   assert.match(await page.locator("#shapes-out pre").first().textContent(), /minCount 0/);
 });
+
+test("a constraint the page cannot show reads as set in the Turtle, not as none", async (t) => {
+  const base = await serve();
+  assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
+  const shape = `@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex: <${EX}> .
+ex:OperatorShape a sh:NodeShape ; sh:targetClass ex:Operator ;
+  sh:property [ sh:path ex:name ; sh:or ( [ sh:datatype xsd:string ] [ sh:datatype rdf:langString ] ) ] .
+`;
+  const put = await fetch(base + "/$/datasets/ds/shapes/files/operator.ttl",
+    { method: "PUT", headers: { "Content-Type": "text/turtle" }, body: shape });
+  assert.ok(put.ok, `the shape file: ${put.status}`);
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(EX + "OperatorShape"));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.getByRole("button", { name: "name", exact: true }).click();
+  const block = page.locator("fieldset.shapes-constraints", { hasText: "Constraints of name" });
+  await block.waitFor();
+  assert.equal(await block.getByText("No constraints").count(), 0);
+  const row = block.locator('[data-constraint="or"]');
+  assert.match(await row.textContent(), /Set, with a value this page cannot show.*operator\.ttl/);
+  assert.equal(await row.locator("input, textarea, select, button").count(), 0);
+  const offered = await page.getByLabel("Add a constraint to name").locator("option").allTextContents();
+  assert.ok(!offered.includes("Conforms to one or more of"), offered.join("|"));
+});
