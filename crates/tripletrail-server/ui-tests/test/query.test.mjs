@@ -214,6 +214,11 @@ async function fill(page) {
   });
 }
 
+/** Waits until the page has drawn two frames, so a size it was just given is laid out. */
+function settled(page) {
+  return page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+}
+
 test("Query: the query window fills the page's height in both layouts (#1099)", async (t) => {
   const page = await openQuery(t, "SELECT * WHERE { ?s ?p ?o }");
   await page.click(".yasgui-runButton");
@@ -221,6 +226,7 @@ test("Query: the query window fills the page's height in both layouts (#1099)", 
   for (const [width, height] of [[1920, 1080], [2560, 1440]]) {
     await page.setViewportSize({ width, height });
     await page.waitForFunction((h) => innerHeight === h, height);
+    await settled(page);
     const f = await fill(page);
     assert.equal(f.host, 0, `${width}x${height}: MatGUI ends at the bottom of the page: ${JSON.stringify(f)}`);
     assert.ok(f.panel >= 0 && f.panel <= 16, `${width}x${height}: the tab panel fills MatGUI: ${JSON.stringify(f)}`);
@@ -232,7 +238,12 @@ test("Query: the query window fills the page's height in both layouts (#1099)", 
     return holder.scrollHeight > holder.clientHeight;
   }), "the results scroll inside their pane");
 
-  await page.getByTitle("Switch to side-by-side layout").click();
+  // Switch once the page has drawn the last size. The click is dispatched on the button rather
+  // than through the mouse (#1180): in CI the mouse's click once never came back after the page
+  // had grown to 2560x1440, while the button was found, visible and stable. What is tested is
+  // the layout the switch gives, not the pointer; a page that is really stuck still fails here.
+  await settled(page);
+  await page.getByTitle("Switch to side-by-side layout").dispatchEvent("click");
   await page.waitForFunction(() => document.querySelector("#yasgui .tabPanel.active.orientation-horizontal"));
   const f = await fill(page);
   assert.equal(f.host, 0, `side by side: ${JSON.stringify(f)}`);
