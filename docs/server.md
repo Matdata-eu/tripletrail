@@ -4092,7 +4092,7 @@ reader's shapes, and a limited caller sees only what it can read.
   `?dry=true` on the REST API's writes (its `violations` shown as warnings under their fields,
   a 422's `errors` as errors) and saved with `If-Match`. A record shown of a `writable` class
   is checked the same way with no change (`PATCH {}` with `?dry=true`, #1054), and its
-  `violations` are marked on the record view under their keys. The `count` is what a
+  `violations` are marked on the record view under their keys. Its **Edit cells** mode (#1153) edits the `writable` keys in the grid and saves them with one `POST /{ds}/api/batch` of `PATCH` operations, each with the record's ETag (read by `GET …?f=json` for the preview) as `ifMatch`; its undo is the inverse batch, under the ETags the save answered. The `count` is what a
   search of the class without conditions finds (#577): its instances in the graphs a query
   reads, the default graph or, with `--union-default-graph`, every graph; so the Records page's
   list, its grid and the OGC API's `numberMatched` agree. It is counted once per data version,

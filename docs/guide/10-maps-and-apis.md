@@ -465,6 +465,50 @@ curl -s http://localhost:7878/ds/search/classes | grep -o '"collection":"[^"]*"'
 "collection":"Station"
 ```
 
+### Edit in the grid
+
+To change a few values in many records, edit them in the grid. **Edit cells** (next to **+
+New**, for a class you may write) turns the grid into a sheet:
+
+- Click a cell, or move to it with the arrow keys, and press **Enter** to edit it; a
+  double-click does the same. **Enter** keeps the value, **Esc** puts the old one back. A cell
+  is edited with the form's editor for its key: a number box, a checkbox, a date picker, a
+  reference found by its name (type a few letters, or the IRI), and a list of values one per
+  line (**Shift+Enter** for the next line; a list of references shows their IRIs).
+- A changed cell is marked with ✎ and a dashed outline, and its tooltip says what it was. The
+  bar above the grid counts the changes ("3 changes in 3 records"), with **Save…** and
+  **Discard**. The changes stay while you page, sort or filter.
+- **Save…** first reads the records as they are now and shows each change in a table: the
+  record, the field, its value now and after the save. A value someone changed since you read
+  the grid is marked there. **Save** then writes all of them in one batch: all are saved, or
+  none. If a record cannot be written (someone saved it after the preview, or a value cannot be
+  written), nothing is: its row is marked with the server's words, and your changes wait in the
+  bar to be fixed, saved again or discarded. A save that breaks the shapes is saved, and the bar
+  says how many records break them.
+- **Undo last save** writes back the values the last save replaced, again in one batch. It is
+  refused when one of those records changed after the save.
+- Geometries, embedded objects, text with a language and keys with ten values or more are
+  edited in the record's form, not in the grid. **Done editing** goes back to opening a record
+  with a click; it waits until the changes are saved or discarded.
+
+The save is a [batch of the REST API](#the-rest-api): a `PATCH` per record with the keys you
+changed, each with the ETag the preview read as its `ifMatch`, so that a record saved by
+someone else in the meantime is refused (412) and nothing is written:
+
+<!-- test: run -->
+```sh
+curl -s -X POST http://localhost:7878/ds/api/batch -H 'Content-Type: application/json' -d '{"operations": [
+  {"method": "PATCH", "dataset": "Section", "id": "https://example.org/rail#S01", "record": {"maxSpeed": 60}},
+  {"method": "PATCH", "dataset": "Section", "id": "https://example.org/rail#S02", "record": {"maxSpeed": 60},
+   "ifMatch": "\"an-old-etag\""}]}' | grep -o '"status":[0-9]*'
+```
+
+<!-- test: output -->
+```text
+"status":424
+"status":412
+```
+
 ## The Explore page
 
 <http://localhost:7878/$/ui/explore/ds> starts the Explore page without a resource. Type a name
