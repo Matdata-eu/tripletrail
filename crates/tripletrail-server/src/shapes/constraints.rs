@@ -48,6 +48,26 @@ pub(crate) enum Form {
     Text,
 }
 
+impl Form {
+    /// Its name in `GET …/shapes/form`, from which the Shapes page picks the field (#1137).
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Form::Iri => "iri",
+            Form::Count => "count",
+            Form::Term => "term",
+            Form::Terms => "terms",
+            Form::Iris => "iris",
+            Form::Langs => "langs",
+            Form::Flag => "flag",
+            Form::Pattern => "pattern",
+            Form::Flags => "flags",
+            Form::NodeKind => "nodeKind",
+            Form::Severity => "severity",
+            Form::Text => "text",
+        }
+    }
+}
+
 /// Where a constraint goes: on a property shape, a node shape, or either.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum On {
@@ -122,13 +142,13 @@ pub(crate) fn constraint(name: &str) -> Result<(NamedNode, Form, On), HttpError>
         })
 }
 
-/// The constraint whose predicate is `iri`, by name.
-pub(crate) fn by_predicate(iri: &str) -> Option<&'static str> {
+/// The constraint whose predicate is `iri`: its name and form.
+pub(crate) fn by_predicate(iri: &str) -> Option<(&'static str, Form)> {
     let local = iri.strip_prefix(SH)?;
     CONSTRAINTS
         .iter()
         .find(|(n, _, _)| *n == local)
-        .map(|(n, _, _)| *n)
+        .map(|(n, f, _)| (*n, *f))
 }
 
 /// The objects a constraint is set to, with the triples of its RDF list when it is one: none

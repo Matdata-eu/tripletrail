@@ -941,7 +941,11 @@ two requests:
   answer also gives
   `source`, `version`, `versions`, `bound` (the repository, when the set comes from git),
   `editable`, `settings` and `constraints` (the names the edit API takes), and `profiles`: each profile the shapes declare (`a tts:Profile`) or name, with
-  its `iri`, `label` (`skos:prefLabel` or `rdfs:label`) and the number of node `shapes` in it. It works without `--location` too, read-only.
+  its `iri`, `label` (`skos:prefLabel` or `rdfs:label`) and the number of node `shapes` in it, and
+  `groups` (#1137): each property group the shapes declare (`a sh:PropertyGroup`) or put a
+  property shape in, in `sh:order`, with its `iri`, `label` and `labelByLanguage` (its
+  `rdfs:label`s; for TripleTrail's own `tts:Group-Attributes` and `tts:Group-Links`, the
+  vocabulary's), `order` and the number of property shapes in it (`properties`). It works without `--location` too, read-only.
 - `GET …/shapes/form` gives the fields of the page's forms, for a node shape (`node`) and a
   property shape (`property`), read from the editor shapes the server ships
   (`src/shapes/editor.ttl`: SHACL with `dash:editor`). Each field has its `setting`, `label`,
@@ -950,7 +954,12 @@ two requests:
   the values to choose from (`in`: `{value, label}`) or the `class` whose instances are
   offered (`sh:PropertyGroup`, `tts:Profile`). `nodeConstraints` and `propertyConstraints`
   are the fields of the SHACL Core constraints, each with its `constraint` (the name the edit
-  API takes) in place of `setting`, and its help text as `description`.
+  API takes) in place of `setting`, its `form` (how the value is written: `iri`, `count`,
+  `term`, `terms`, `iris`, `langs`, `flag`, `pattern`, `flags`, `nodeKind`, `severity` or
+  `text`), and its help text as `description`. A value to choose from can carry a
+  `description` too: `datatype` offers the XSD and GeoSPARQL literal types (`geo:wktLiteral`…),
+  each with a line on what it holds. The Shapes page builds its **Constraints** block and
+  **+ Constraint** menu from these fields alone.
   The web UI draws these, and the record forms, with one renderer, `/$/ui/forms.js`
   (`window.TripleTrailForms`): editors and viewers are looked up by the local name of a field's
   `dash:editor` or `dash:viewer` (`BooleanSelectEditor`, `EnumSelectEditor`, `TextAreaEditor`,
@@ -987,7 +996,12 @@ two requests:
   form, or a constraint on the wrong kind of shape, answers `400` naming the constraint. The body
   can also hold `"profiles": [{"iri", "label"}]`, profiles to declare (`a tts:Profile ;
   skos:prefLabel`) in the own file that declares profiles, or a new `profiles.ttl`; with
-  them, `changes` may be empty. A shape that is not in the own set
+  them, `changes` may be empty. `"groups": [{"iri", "label"?, "lang"?, "order"?}]` makes,
+  renames and orders property groups (#1137): `a sh:PropertyGroup`, the `rdfs:label` of `lang`
+  (none: without a language) and `sh:order` replaced, a key left out unchanged and `null`
+  removing it, in the own file that declares the group, else the one that declares groups, else
+  a new `groups.ttl`. A group of a lower layer (or TripleTrail's own) is copied there first, and
+  a group declared in a higher layer takes its label and order from there, by predicate. A shape that is not in the own set
   yet (generated, or from the pack) gets a file of its own first, holding a shape that refines
   it (`tts:refines true`, below) with the changed settings and property shapes only, so the
   rest, and properties the data gains later, still come from below. The changed files are rewritten from their triples, so their comments and

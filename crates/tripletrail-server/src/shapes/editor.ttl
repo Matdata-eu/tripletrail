@@ -11,6 +11,8 @@
 @prefix mge:  <urn:tripletrail:editor:> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix geo:  <http://www.opengis.net/ont/geosparql#> .
 
 mge:NodeShapeForm a sh:NodeShape ;
     sh:targetClass sh:NodeShape ;
@@ -86,8 +88,11 @@ mge:PropertyConstraintsForm a sh:NodeShape ;
           sh:description "The most values an instance has." ] ,
         [ sh:path sh:class ; sh:order 3 ; sh:name "Class" ; dash:editor dash:URIEditor ; sh:maxCount 1 ;
           sh:description "Each value is an instance of this class." ] ,
-        [ sh:path sh:datatype ; sh:order 4 ; sh:name "Datatype" ; dash:editor dash:URIEditor ; sh:maxCount 1 ;
-          sh:description "Each value is a literal of this datatype, such as xsd:string or xsd:date." ] ,
+        [ sh:path sh:datatype ; sh:order 4 ; sh:name "Datatype" ; dash:editor dash:EnumSelectEditor ; sh:maxCount 1 ;
+          sh:in ( xsd:string rdf:langString xsd:boolean xsd:integer xsd:nonNegativeInteger xsd:decimal xsd:double
+                  xsd:date xsd:dateTime xsd:time xsd:gYear xsd:duration xsd:anyURI
+                  geo:wktLiteral geo:geoJSONLiteral geo:gmlLiteral ) ;
+          sh:description "Each value is a literal of this datatype. The page also takes another datatype's IRI." ] ,
         [ sh:path sh:nodeKind ; sh:order 5 ; sh:name "Kind of value" ; dash:editor dash:EnumSelectEditor ; sh:maxCount 1 ;
           sh:in ( sh:IRI sh:BlankNode sh:Literal sh:BlankNodeOrIRI sh:BlankNodeOrLiteral sh:IRIOrLiteral ) ;
           sh:description "Whether values are IRIs, blank nodes or literals." ] ,
@@ -150,3 +155,21 @@ mge:PropertyConstraintsForm a sh:NodeShape ;
           sh:description "How bad a result of this property shape is. Without one, a violation." ] ,
         [ sh:path sh:message ; sh:order 32 ; sh:name "Message" ; dash:editor dash:TextAreaWithLangEditor ;
           sh:description "What a result of this property shape says, in place of the default text." ] .
+
+# The datatypes the Datatype field offers (#1137): a label and one line each.
+xsd:string rdfs:label "Text (xsd:string)" ; rdfs:comment "Text without a language." .
+rdf:langString rdfs:label "Text in a language (rdf:langString)" ; rdfs:comment "Text with a language tag, such as \"Brussel\"@nl." .
+xsd:boolean rdfs:label "Yes or no (xsd:boolean)" ; rdfs:comment "true or false." .
+xsd:integer rdfs:label "Whole number (xsd:integer)" ; rdfs:comment "A whole number, such as 42 or -7." .
+xsd:nonNegativeInteger rdfs:label "Count (xsd:nonNegativeInteger)" ; rdfs:comment "A whole number of 0 or more." .
+xsd:decimal rdfs:label "Decimal number (xsd:decimal)" ; rdfs:comment "An exact number with decimals, such as 12.50." .
+xsd:double rdfs:label "Floating-point number (xsd:double)" ; rdfs:comment "A measured number, such as 1.2E3." .
+xsd:date rdfs:label "Date (xsd:date)" ; rdfs:comment "A day, such as 2026-12-12." .
+xsd:dateTime rdfs:label "Date and time (xsd:dateTime)" ; rdfs:comment "A moment, such as 2026-12-12T09:30:00Z." .
+xsd:time rdfs:label "Time of day (xsd:time)" ; rdfs:comment "A time of day, such as 09:30:00." .
+xsd:gYear rdfs:label "Year (xsd:gYear)" ; rdfs:comment "A year, such as 2026." .
+xsd:duration rdfs:label "Duration (xsd:duration)" ; rdfs:comment "A length of time, such as P1DT2H." .
+xsd:anyURI rdfs:label "Web address (xsd:anyURI)" ; rdfs:comment "A URI as a literal, such as a link to a document." .
+geo:wktLiteral rdfs:label "Geometry as WKT (geo:wktLiteral)" ; rdfs:comment "A GeoSPARQL geometry in Well-Known Text, such as POINT(4.35 50.85)." .
+geo:geoJSONLiteral rdfs:label "Geometry as GeoJSON (geo:geoJSONLiteral)" ; rdfs:comment "A GeoSPARQL geometry as a GeoJSON object." .
+geo:gmlLiteral rdfs:label "Geometry as GML (geo:gmlLiteral)" ; rdfs:comment "A GeoSPARQL geometry in GML." .

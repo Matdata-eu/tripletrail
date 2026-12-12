@@ -6,7 +6,7 @@ use oxigraph::io::{RdfFormat, RdfParser};
 use oxigraph::model::dataset::CanonicalizationAlgorithm;
 use oxigraph::model::vocab::{rdf, xsd};
 use oxigraph::model::{
-    Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, TermRef, TripleRef,
+    Graph, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, TermRef, Triple, TripleRef,
 };
 use spargebra::algebra::{AggregateExpression, Expression, GraphPattern, OrderExpression};
 use std::collections::{HashMap, HashSet};
@@ -594,6 +594,24 @@ pub fn overlay(lower: &Graph, upper: &Graph) -> Graph {
             && !dropped.contains(&t.subject.into_owned())
         {
             copy_all(lower, &mut out, t.subject, &mut copied);
+        }
+    }
+    // A property group that `upper` declares too (#1137): its label and order, by predicate,
+    // are `upper`'s.
+    let group = sh("PropertyGroup");
+    for g in upper.subjects_for_predicate_object(rdf::TYPE, &group) {
+        let set: HashSet<NamedNode> = upper
+            .triples_for_subject(g)
+            .map(|t| t.predicate.into_owned())
+            .collect();
+        let below: Vec<Triple> = lower
+            .triples_for_subject(g)
+            .filter(|t| set.contains(&t.predicate.into_owned()))
+            .filter(|t| !upper.contains(*t))
+            .map(TripleRef::into_owned)
+            .collect();
+        for t in &below {
+            out.remove(t);
         }
     }
     out

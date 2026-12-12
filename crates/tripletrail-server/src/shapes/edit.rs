@@ -141,8 +141,9 @@ pub(crate) fn form() -> Result<Value, HttpError> {
                 continue;
             };
             let constraint = key.ends_with("Constraints");
+            let form_of = constraints::by_predicate(path.as_str()).map(|(_, f)| f.name());
             let Some((name, kind)) = (if constraint {
-                constraints::by_predicate(path.as_str()).map(|n| (n, Kind::Iri))
+                constraints::by_predicate(path.as_str()).map(|(n, _)| (n, Kind::Iri))
             } else {
                 SETTINGS
                     .iter()
@@ -166,6 +167,10 @@ pub(crate) fn form() -> Result<Value, HttpError> {
                 (if constraint { "constraint" } else { "setting" }).into(),
                 json!(name),
             );
+            if constraint {
+                // How the page edits its value: `iri`, `count`, `terms`… (constraints.rs).
+                v.insert("form".into(), json!(form_of));
+            }
             v.insert("label".into(), json!(text(&g, f.as_ref(), &sh("name"))));
             if let Some(d) = text(&g, f.as_ref(), &sh("description")) {
                 v.insert("description".into(), json!(d));
@@ -190,18 +195,26 @@ pub(crate) fn form() -> Result<Value, HttpError> {
                     v.insert(k.into(), json!(n));
                 }
             }
+            // A value's label: from the editor shapes (the datatypes), else the vocabulary.
             let label_of = |iri: NamedNodeRef<'_>| -> String {
-                [
-                    NamedNode::new_unchecked(rdfs::LABEL.as_str()),
-                    skos("prefLabel"),
-                ]
-                .iter()
-                .find_map(|p| match vocabulary.object_for_subject_predicate(iri, p) {
-                    Some(TermRef::Literal(l)) => Some(l.value().to_owned()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| local(iri.as_str()))
+                [&g, &vocabulary]
+                    .into_iter()
+                    .find_map(|graph| {
+                        [
+                            NamedNode::new_unchecked(rdfs::LABEL.as_str()),
+                            skos("prefLabel"),
+                        ]
+                        .iter()
+                        .find_map(|p| {
+                            match graph.object_for_subject_predicate(iri, p) {
+                                Some(TermRef::Literal(l)) => Some(l.value().to_owned()),
+                                _ => None,
+                            }
+                        })
+                    })
+                    .unwrap_or_else(|| local(iri.as_str()))
             };
+            let comment = NamedNode::new_unchecked(rdfs::COMMENT.as_str());
             if kind == Kind::Readers {
                 let readers: Vec<Value> = shapes::Reader::ALL
                     .iter()
@@ -215,7 +228,11 @@ pub(crate) fn form() -> Result<Value, HttpError> {
                     .and_then(|n| g.object_for_subject_predicate(&n, rdf::FIRST))
                 {
                     if let TermRef::NamedNode(i) = item {
-                        values.push(json!({ "value": i.as_str(), "label": label_of(i) }));
+                        let mut o = json!({ "value": i.as_str(), "label": label_of(i) });
+                        if let Some(d) = text(&g, i.into(), &comment) {
+                            o["description"] = json!(d);
+                        }
+                        values.push(o);
                     }
                     match subject_of_term(&at)
                         .and_then(|n| g.object_for_subject_predicate(&n, rdf::REST))
@@ -546,6 +563,7 @@ pub(crate) fn outline(
         "settings": SETTINGS.map(|(n, _, _)| n),
         "constraints": constraints::CONSTRAINTS.map(|(n, _, _)| n).to_vec(),
         "profiles": profiles_of(&all),
+        "groups": groups_of(&all),
         "shapes": list,
     }))
 }
@@ -585,6 +603,66 @@ fn profiles_of(all: &Graph) -> Vec<Value> {
             json!({ "iri": p.as_str(), "label": label, "shapes": shapes })
         })
         .collect()
+}
+
+/// The property groups (#1137): those declared (`a sh:PropertyGroup`) and those a property
+/// shape is in, with their label (by language), `sh:order` and the number of property shapes
+/// in each, in order.
+fn groups_of(all: &Graph) -> Vec<Value> {
+    let vocabulary = parse(shapes::VOCABULARY).unwrap_or_default();
+    let group = sh("group");
+    let mut iris: Vec<NamedNode> = all
+        .subjects_for_predicate_object(rdf::TYPE, &sh("PropertyGroup"))
+        .filter_map(|s| match s {
+            NamedOrBlankNodeRef::NamedNode(n) => Some(n.into_owned()),
+            _ => None,
+        })
+        .chain(
+            all.triples_for_predicate(&group)
+                .filter_map(|t| match t.object {
+                    TermRef::NamedNode(n) => Some(n.into_owned()),
+                    _ => None,
+                }),
+        )
+        .collect();
+    iris.sort();
+    iris.dedup();
+    let label = NamedNode::new_unchecked(rdfs::LABEL.as_str());
+    let mut out: Vec<Value> = iris
+        .iter()
+        .map(|g| {
+            // Declared in the shapes, else the vocabulary's own (`tts:Group-Links`).
+            let from = if all.triples_for_subject(g).next().is_some() {
+                all
+            } else {
+                &vocabulary
+            };
+            let mut by_language = Map::new();
+            for l in from.objects_for_subject_predicate(g, &label) {
+                if let TermRef::Literal(l) = l {
+                    by_language.insert(l.language().unwrap_or("").to_owned(), json!(l.value()));
+                }
+            }
+            let first = by_language
+                .get("")
+                .or_else(|| by_language.get("en"))
+                .or_else(|| by_language.values().next())
+                .cloned();
+            let order = match from.object_for_subject_predicate(g, &sh("order")) {
+                Some(TermRef::Literal(l)) => l.value().parse::<f64>().ok(),
+                _ => None,
+            };
+            let properties = all.subjects_for_predicate_object(&group, g).count();
+            json!({ "iri": g.as_str(), "label": first, "labelByLanguage": by_language,
+                    "order": order, "properties": properties })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        let o = |v: &Value| v["order"].as_f64().unwrap_or(f64::MAX);
+        o(a).total_cmp(&o(b))
+            .then_with(|| a["iri"].as_str().cmp(&b["iri"].as_str()))
+    });
+    out
 }
 
 fn skos(local: &str) -> NamedNode {
@@ -639,7 +717,7 @@ fn change(v: &Value) -> Result<Change, HttpError> {
             }
             _ => {}
         }
-        let name = constraints::by_predicate(predicate.as_str()).unwrap_or_default();
+        let name = constraints::by_predicate(predicate.as_str()).map_or("", |(n, _)| n);
         return Ok(Change {
             shape,
             path,
@@ -825,13 +903,14 @@ pub(crate) fn edit(
 ) -> Result<Value, HttpError> {
     let empty = Vec::new();
     let declared = body["profiles"].as_array().unwrap_or(&empty);
+    let groups = body["groups"].as_array().unwrap_or(&empty);
     let changes = body["changes"]
         .as_array()
         .or(Some(&empty))
-        .filter(|c| !c.is_empty() || !declared.is_empty())
+        .filter(|c| !c.is_empty() || !declared.is_empty() || !groups.is_empty())
         .ok_or_else(|| {
             HttpError::bad_request(
-                "edit takes {\"changes\": [{shape, path?, setting or constraint, value, lang?}], \"profiles\"?: [{iri, label}]}",
+                "edit takes {\"changes\": [{shape, path?, setting or constraint, value, lang?}], \"profiles\"?: [{iri, label}], \"groups\"?: [{iri, label?, lang?, order?}]}",
             )
         })?
         .iter()
@@ -899,6 +978,113 @@ pub(crate) fn edit(
                 skos("prefLabel"),
                 Literal::new_simple_literal(label.trim()),
             ));
+        }
+        changed[at] = true;
+    }
+    // Property groups (#1137): made, renamed and ordered, in the own file that declares the
+    // group, else in the one that declares groups (or a new `groups.ttl`). A group of a lower
+    // layer is copied first, so that what is not changed (its other languages) stays.
+    for spec in groups {
+        let bad = |m: &str| HttpError::bad_request(format!("edit: groups: {m}"));
+        let iri = spec["iri"]
+            .as_str()
+            .ok_or_else(|| bad("each group has an iri"))?;
+        let iri = NamedNode::new(iri).map_err(|e| bad(&format!("{iri}: {e}")))?;
+        let kind = Triple::new(iri.clone(), rdf::TYPE, sh("PropertyGroup"));
+        let declares = |g: &Graph| {
+            g.subjects_for_predicate_object(rdf::TYPE, &sh("PropertyGroup"))
+                .next()
+                .is_some()
+        };
+        let at = match graphs
+            .iter()
+            .position(|g| g.triples_for_subject(&iri).next().is_some())
+            .or_else(|| graphs.iter().position(declares))
+        {
+            Some(i) => i,
+            None => {
+                let taken: Vec<String> = files.iter().map(|f| f.name.to_lowercase()).collect();
+                let mut name = "groups.ttl".to_owned();
+                let mut n = 2;
+                while taken.contains(&name) {
+                    name = format!("groups_{n}.ttl");
+                    n += 1;
+                }
+                files.push(SetFile {
+                    name,
+                    text: String::new(),
+                });
+                graphs.push(Graph::new());
+                changed.push(true);
+                graphs.len() - 1
+            }
+        };
+        if graphs[at].triples_for_subject(&iri).next().is_none() {
+            let from = below(&mut lower, state, entry, params)?;
+            let mut copied: Vec<Triple> = from
+                .triples_for_subject(&iri)
+                .map(|t| t.into_owned())
+                .collect();
+            if copied.is_empty() {
+                // The vocabulary's own groups (`tts:Group-Attributes`), which generated shapes name.
+                let vocabulary = parse(shapes::VOCABULARY).unwrap_or_default();
+                copied = vocabulary
+                    .triples_for_subject(&iri)
+                    .map(|t| t.into_owned())
+                    .collect();
+            }
+            for t in &copied {
+                graphs[at].insert(t);
+            }
+        }
+        let g = &mut graphs[at];
+        g.insert(&kind);
+        let label = NamedNode::new_unchecked(rdfs::LABEL.as_str());
+        if let Some(value) = spec.get("label") {
+            let lang = spec["lang"].as_str().filter(|l| !l.is_empty());
+            let old: Vec<Triple> = g
+                .triples_for_subject(&iri)
+                .filter(|t| t.predicate == label.as_ref())
+                .filter(|t| matches!(t.object, TermRef::Literal(l) if l.language() == lang))
+                .map(|t| t.into_owned())
+                .collect();
+            for t in &old {
+                g.remove(t);
+            }
+            match value {
+                Value::Null => {}
+                Value::String(text) if !text.trim().is_empty() => {
+                    let literal = match lang {
+                        Some(l) => Literal::new_language_tagged_literal(text.trim(), l)
+                            .map_err(|e| bad(&format!("lang {l}: {e}")))?,
+                        None => Literal::new_simple_literal(text.trim()),
+                    };
+                    g.insert(&Triple::new(iri.clone(), label.clone(), literal));
+                }
+                Value::String(_) => {}
+                _ => return Err(bad("a group's label is a text")),
+            }
+        }
+        if let Some(value) = spec.get("order") {
+            let old: Vec<Triple> = g
+                .triples_for_subject(&iri)
+                .filter(|t| t.predicate == sh("order").as_ref())
+                .map(|t| t.into_owned())
+                .collect();
+            for t in &old {
+                g.remove(t);
+            }
+            match value {
+                Value::Null => {}
+                Value::Number(n) => {
+                    let literal = match n.as_i64() {
+                        Some(i) => Literal::new_typed_literal(i.to_string(), xsd::INTEGER),
+                        None => Literal::new_typed_literal(n.to_string(), xsd::DECIMAL),
+                    };
+                    g.insert(&Triple::new(iri.clone(), sh("order"), literal));
+                }
+                _ => return Err(bad("a group's order is a number")),
+            }
         }
         changed[at] = true;
     }

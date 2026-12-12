@@ -1,6 +1,8 @@
 // The shapes editor (#145): browse a dataset's shapes by class, change the settings the
 // readers read (names, order, groups, what each reader shows) in a table, edit the Turtle of
-// the dataset's own files with live checks, and roll back to a kept version. Saving goes
+// the dataset's own files with live checks, and roll back to a kept version. The SHACL Core
+// constraints of a shape (#1137) are set in its form's Constraints block, from a menu that the
+// editor shapes (GET …/shapes/form) fill, and property groups are made, renamed and ordered. Saving goes
 // through the shapes admin API (/$/datasets/{ds}/shapes/…), which checks every version before
 // it is kept. Plain JavaScript like app.js, which calls TripleTrailShapes.render(ui, args).
 //
@@ -30,7 +32,7 @@ window.TripleTrailShapes = (function () {
     }
     // The link's shape (`?shape=IRI`), else the one picked before on this dataset.
     const linked = new URLSearchParams(location.search).get("shape");
-    state = { ds, names, outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), search: "", profile: "", newProfiles: [], formFor: null, form: state ? state.form : null };
+    state = { ds, names, outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), newGroups: [], added: new Set(), error: null, search: "", profile: "", newProfiles: [], formFor: null, form: state ? state.form : null };
     await load();
   }
 
@@ -47,8 +49,7 @@ window.TripleTrailShapes = (function () {
     }
     const shapes = state.outline.shapes;
     if (!shapes.some((s) => s.iri === state.selected)) state.selected = shapes.length ? shapes[0].iri : null;
-    state.changes.clear();
-    state.newProfiles = [];
+    clearChanges();
     if (state.profile && !profiles().some((p) => p.iri === state.profile)) state.profile = "";
     draw();
   }
@@ -56,8 +57,18 @@ window.TripleTrailShapes = (function () {
   /** The profiles: those the shapes name, and those made on the page but not saved yet. */
   const profiles = () => [...(state.outline.profiles || []), ...state.newProfiles];
   const profileName = (iri) => { const p = profiles().find((x) => x.iri === iri); return p && p.label ? p.label : short(iri); };
-  /** The edit's body: the changes and the new profiles. */
-  const editBody = () => JSON.stringify({ changes: [...state.changes.values()], profiles: state.newProfiles });
+  /** The edit's body: the changes, the new profiles and the groups made, renamed or moved. */
+  const editBody = () => JSON.stringify({ changes: [...state.changes.values()], profiles: state.newProfiles, groups: [...state.groupChanges.values()] });
+  /** How many changes are not saved yet. */
+  const pending = () => state.changes.size + state.groupChanges.size;
+  function clearChanges() {
+    state.changes.clear();
+    state.groupChanges.clear();
+    state.added.clear();
+    state.newProfiles = [];
+    state.newGroups = [];
+    state.error = null;
+  }
   /** Whether a shape is in the profile shown: one of its profiles, or in none (so in all). */
   function inProfile(s) {
     if (!state.profile) return true;
@@ -95,7 +106,7 @@ window.TripleTrailShapes = (function () {
     const items = shapes.map((s) => el("li", {},
       el("button", {
         type: "button", class: "shapes-item" + (s.iri === state.selected ? " active" : ""), "aria-current": s.iri === state.selected ? "true" : null,
-        onclick: () => { if (leaveChanges()) { state.selected = s.iri; state.formFor = null; state.changes.clear(); draw(); } },
+        onclick: () => { if (leaveChanges()) { state.selected = s.iri; state.formFor = null; clearChanges(); draw(); } },
       },
       el("span", { class: "shapes-item-title" }, title(s)),
       el("span", { class: "shapes-badges" },
@@ -136,8 +147,12 @@ window.TripleTrailShapes = (function () {
   function set(path, setting, v) {
     const l = BY_LANGUAGE.has(setting) ? lang() : "";
     state.changes.set(key(state.selected, path, setting, l), { shape: state.selected, path: path || null, setting, value: v, lang: l || null });
+    changed();
+  }
+  /** The buttons that act on the changes, once there is one. */
+  function changed() {
     const save = page().querySelector("#shapes-save");
-    if (save) { save.disabled = false; save.textContent = `Save ${state.changes.size} change${state.changes.size > 1 ? "s" : ""}`; }
+    if (save) { save.disabled = false; save.textContent = `Save ${pending()} change${pending() > 1 ? "s" : ""}`; }
     const preview = page().querySelector("#shapes-preview");
     if (preview) preview.disabled = false;
     for (const b of page().querySelectorAll("#shapes-propose, #shapes-map, #shapes-describe, #shapes-search, #shapes-api")) b.disabled = false;
@@ -221,7 +236,7 @@ window.TripleTrailShapes = (function () {
       svg("text", { x: 10, y: 17, class: "sd-title" }, clip(title(n), 28)),
       main ? null : svg("text", { x: W - 10, y: 17, "text-anchor": "end", class: "sd-muted" }, n.instances != null ? ui.fmtNum(n.instances) : ""));
     const go = (g, n) => {
-      const pick = () => { if (leaveChanges()) { state.selected = n.iri; state.formFor = null; state.changes.clear(); draw(); } };
+      const pick = () => { if (leaveChanges()) { state.selected = n.iri; state.formFor = null; clearChanges(); draw(); } };
       g.addEventListener("click", pick);
       g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
       return g;
@@ -287,10 +302,268 @@ window.TripleTrailShapes = (function () {
         name: `${f.setting} of ${path ? short(path) : "the node shape"}`,
         set: (v) => set(path, f.setting, v) }, lang);
     });
-    return el("fieldset", { class: "shapes-form" },
-      el("legend", {}, path ? "Settings of " + short(path) : "Settings of " + title(row)),
-      fields,
-      el("p", { class: "muted small" }, "Anything else is edited in the Turtle of an own file."));
+    return el("div", {},
+      el("fieldset", { class: "shapes-form" },
+        el("legend", {}, path ? "Settings of " + short(path) : "Settings of " + title(row)),
+        fields,
+        el("p", { class: "muted small" }, "Anything else is edited in the Turtle of an own file.")),
+      constraintBlock(row, path));
+  }
+
+  // ---------- the constraints (#1137): what validation checks ----------
+  // The fields come from the editor shapes (GET …/shapes/form: propertyConstraints and
+  // nodeConstraints), each with its `form` (count, iri, terms…), which says how its value is
+  // edited and sent to POST …/shapes/edit as {shape, path, constraint, value}.
+  const cKey = (path, f) => key(state.selected, path, "c:" + f.constraint, f.form === "text" ? lang() : "");
+  const slug = (t) => (t || "").replace(/[^A-Za-z0-9]+/g, "_");
+  const fieldId = (path, name) => "shapes-c-" + (path ? "p-" + slug(path) : "n") + "-" + name;
+  const menuId = (path) => "shapes-c-" + (path ? "p-" + slug(path) : "n") + "-add";
+  /** The constraint's value: the unsaved one, else the shape's (a message in the language shown). */
+  function cValue(row, path, f) {
+    const k = cKey(path, f);
+    return state.changes.has(k) ? state.changes.get(k).value : cSaved(row, f);
+  }
+  /** The constraint's value as saved. */
+  function cSaved(row, f) {
+    const c = row.constraints || {};
+    if (f.form === "text") {
+      const by = c[f.constraint + "ByLanguage"];
+      return by ? (by[lang()] ?? null) : (lang() === "" ? c[f.constraint] ?? null : null);
+    }
+    return c[f.constraint] ?? null;
+  }
+  const given = (v) => v != null && v !== false && v !== "" && !(Array.isArray(v) && !v.length);
+  /** Whether the block shows the constraint: set, or just added from the menu. */
+  const shown = (row, path, f) => given(cValue(row, path, f)) || state.added.has(cKey(path, f));
+  function setConstraint(path, f, v, id) {
+    const l = f.form === "text" ? lang() : "";
+    state.changes.set(cKey(path, f), { shape: state.selected, path: path || null, constraint: f.constraint, value: v, lang: l || null });
+    if (state.error && state.error.key === cKey(path, f)) {
+      // The server's word on it is about the value before: gone with it.
+      state.error = null;
+      const out = document.getElementById(id + "-error");
+      if (out) out.remove();
+      document.getElementById(id)?.removeAttribute("aria-invalid");
+    }
+    state.lastField = id;
+    changed();
+  }
+  /** A value term as typed: <iri>, a number, true or false, text@lang, else text (#1136). */
+  const termText = (t) => t == null ? "" : typeof t !== "object" ? String(t)
+    : t.iri ? "<" + t.iri + ">" : t.lang ? t.value + "@" + t.lang : t.value;
+  function termOf(text, datatype) {
+    text = text.trim();
+    const iri = /^<(.+)>$/.exec(text);
+    if (iri) return { iri: iri[1] };
+    // Of the property's datatype, when it has one: a date stays a date.
+    if (datatype && !/#(string|langString)$/.test(datatype)) return { value: text, datatype };
+    if (/^-?\d+(\.\d+)?$/.test(text)) return Number(text);
+    if (text === "true" || text === "false") return text === "true";
+    const tagged = /^(.*)@([A-Za-z]{1,8}(-[A-Za-z0-9]{1,8})*)$/.exec(text);
+    if (tagged) return { value: tagged[1], lang: tagged[2] };
+    return text;
+  }
+  const lines = (text) => text.split(/\n/).map((x) => x.trim()).filter(Boolean);
+  const words = (text) => text.split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+
+  /** The control of one constraint, by its form. */
+  function constraintControl(row, path, f, id, editable) {
+    const v = cValue(row, path, f);
+    const put = (value) => (e) => setConstraint(path, f, value(e.target), id);
+    const common = { id, disabled: !editable, "aria-describedby": id + "-help" + (state.error && state.error.key === cKey(path, f) ? " " + id + "-error" : ""),
+      "aria-invalid": state.error && state.error.key === cKey(path, f) ? "true" : null };
+    const local = (x) => (x || "").replace(/^.*#/, "");
+    switch (f.form) {
+      case "count":
+        return el("input", { ...common, type: "number", min: 0, step: 1, value: v ?? "",
+          onchange: put((t) => (t.value === "" ? null : Number(t.value))) });
+      case "flag":
+        return el("input", { ...common, type: "checkbox", checked: v === true, onchange: put((t) => t.checked) });
+      case "nodeKind":
+      case "severity":
+        return el("select", { ...common, onchange: put((t) => t.value || null) },
+          el("option", { value: "", selected: !v }, "choose…"),
+          (f.in || []).map((o) => el("option", { value: local(o.value), selected: local(o.value) === v, title: o.value }, o.label)));
+      case "iri": {
+        if (f.in) {
+          // A pick list (the datatypes): a line on each, and any other IRI typed.
+          const known = f.in.some((o) => o.value === v);
+          const other = el("input", { type: "text", size: 40, id: id + "-other", hidden: known || !v ? true : null, disabled: !editable,
+            "aria-label": f.label + ": another IRI", value: known ? "" : v ?? "", placeholder: "IRI of the datatype",
+            onchange: (e) => setConstraint(path, f, e.target.value.trim() || null, id) });
+          return el("span", { class: "shapes-pick" },
+            el("select", { ...common, onchange: (e) => {
+              other.hidden = e.target.value !== "+";
+              if (e.target.value === "+") other.focus(); else setConstraint(path, f, e.target.value || null, id);
+            } },
+            el("option", { value: "", selected: !v }, "choose…"),
+            f.in.map((o) => el("option", { value: o.value, selected: o.value === v, title: o.value },
+              o.description ? o.label + ": " + o.description : o.label)),
+            el("option", { value: "+", selected: !!v && !known }, "Another datatype…")),
+            other);
+        }
+        const list = f.class === "http://www.w3.org/ns/shacl#NodeShape" ? "shapes-c-nodeshapes" : null;
+        return el("input", { ...common, type: "text", size: 40, list, value: v ?? "", placeholder: "IRI",
+          onchange: put((t) => t.value.trim() || null) });
+      }
+      case "term":
+        return el("input", { ...common, type: "text", size: 24, value: termText(v),
+          onchange: put((t) => (t.value.trim() === "" ? null : termOf(t.value, row.constraints && row.constraints.datatype))) });
+      case "terms":
+        return el("textarea", { ...common, rows: 3, cols: 40, placeholder: "One value per line",
+          onchange: put((t) => lines(t.value).map((x) => termOf(x, row.constraints && row.constraints.datatype))) },
+        Array.isArray(v) ? v.map(termText).join("\n") : "");
+      case "iris":
+        return el("textarea", { ...common, rows: 2, cols: 40, placeholder: "One IRI per line",
+          onchange: put((t) => words(t.value)) }, Array.isArray(v) ? v.join("\n") : "");
+      case "langs":
+        return el("input", { ...common, type: "text", size: 24, placeholder: "en nl fr", value: Array.isArray(v) ? v.join(" ") : "",
+          onchange: put((t) => words(t.value)) });
+      case "text":
+        return el("textarea", { ...common, rows: 2, cols: 40, onchange: put((t) => t.value.trim() || null) }, v ?? "");
+      default: // pattern, flags
+        return el("input", { ...common, type: "text", size: f.form === "flags" ? 6 : 30, value: v ?? "",
+          pattern: f.form === "flags" ? "[smixq]*" : null, spellcheck: "false",
+          onchange: (e) => {
+            if (!e.target.checkValidity()) { e.target.reportValidity(); return; }
+            setConstraint(path, f, e.target.value || null, id);
+          } });
+    }
+  }
+
+  /** One constraint: its label, control, help, the server's 400 if any, and Remove. */
+  function constraintField(row, path, f, editable) {
+    const id = fieldId(path, f.constraint);
+    const error = state.error && state.error.key === cKey(path, f) ? state.error.message : null;
+    const inLang = f.form === "text" && state.lang ? el("span", { class: "muted small" }, " (" + state.lang + ")") : null;
+    const remove = () => {
+      const k = cKey(path, f);
+      if (!given(cSaved(row, f))) {
+        // Added and never saved: dropped.
+        state.added.delete(k);
+        state.changes.delete(k);
+      } else {
+        state.added.delete(k);
+        setConstraint(path, f, null, id);
+      }
+      if (state.error && state.error.key === k) state.error = null;
+      state.focus = menuId(path);
+      draw();
+    };
+    return el("div", { class: "shapes-field shapes-constraint", "data-constraint": f.constraint },
+      el("label", { for: id }, f.label, inLang),
+      el("span", { class: "shapes-constraint-value" }, constraintControl(row, path, f, id, editable),
+        editable ? el("button", { type: "button", class: "btn small", "aria-label": "Remove " + f.label, title: "Remove " + f.label, onclick: remove }, "Remove") : null),
+      error ? el("span", { class: "error small shapes-field-error", id: id + "-error", role: "alert" }, error) : null,
+      el("span", { class: "muted small", id: id + "-help" }, f.description || ""));
+  }
+
+  /** The Constraints block of a property shape (`path`) or of the node shape. */
+  function constraintBlock(row, path) {
+    const spec = state.form && state.form[path ? "propertyConstraints" : "nodeConstraints"];
+    if (!spec) return null;
+    const editable = !!(state.outline.editable || state.outline.bound);
+    const on = spec.filter((f) => shown(row, path, f));
+    const menu = el("select", { id: menuId(path), disabled: !editable, onchange: (e) => {
+      const f = spec.find((x) => x.constraint === e.target.value);
+      if (!f) return;
+      state.added.add(cKey(path, f));
+      if (f.form === "flag") setConstraint(path, f, true, fieldId(path, f.constraint));
+      state.focus = fieldId(path, f.constraint);
+      draw();
+    } },
+    el("option", { value: "" }, "+ Constraint"),
+    spec.filter((f) => !on.includes(f)).map((f) => el("option", { value: f.constraint, title: f.description || null }, f.label)));
+    const nodeShapes = el("datalist", { id: "shapes-c-nodeshapes" },
+      state.outline.shapes.filter((n) => n.iri).map((n) => el("option", { value: n.iri }, title(n))));
+    return el("fieldset", { class: "shapes-form shapes-constraints" },
+      el("legend", {}, "Constraints of " + (path ? short(path) : title(row))),
+      on.length ? on.map((f) => constraintField(row, path, f, editable))
+        : el("p", { class: "muted small" }, path ? "No constraints: validation accepts any value here. Add one from the menu."
+          : "No severity, message or closed set: results are violations with the default text. Add one from the menu."),
+      editable ? el("p", {}, el("label", { for: menuId(path), class: "visually-hidden" }, "Add a constraint to " + (path ? short(path) : title(row))), menu) : null,
+      nodeShapes);
+  }
+
+  /**
+   * The server's 400 for a constraint (`edit: minCount is …`) shown next to its field, the form
+   * opened and the field focused; true when it was one.
+   */
+  function showError(e) {
+    const m = e && e.status === 400 && /^edit: (\w+) /.exec(e.message || "");
+    const c = m && [...state.changes.values()].find((x) => x.constraint === m[1]);
+    if (!c) return false;
+    const spec = (state.form && state.form[c.path ? "propertyConstraints" : "nodeConstraints"]) || [];
+    const f = spec.find((x) => x.constraint === c.constraint) || { constraint: c.constraint, form: c.lang ? "text" : "" };
+    state.selected = c.shape;
+    state.formFor = c.path || "";
+    state.error = { key: cKey(c.path, f), message: e.message.replace(/^edit: /, "") };
+    state.focus = fieldId(c.path, c.constraint);
+    draw();
+    return true;
+  }
+
+  // ---------- property groups (#1137): made, renamed and ordered ----------
+  /** The groups with the unsaved changes, in order. */
+  function groupList() {
+    const all = [...(state.outline.groups || []), ...state.newGroups].map((g) => {
+      const c = state.groupChanges.get(g.iri) || {};
+      const by = { ...(g.labelByLanguage || {}) };
+      if ("label" in c) by[c.lang || ""] = c.label;
+      return { ...g, labelByLanguage: by, order: "order" in c ? c.order : g.order };
+    });
+    return all.sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity) || a.iri.localeCompare(b.iri));
+  }
+  const groupLabel = (g) => (g.labelByLanguage || {})[lang()] || (g.labelByLanguage || {})[""] || g.label || short(g.iri).replace(/^Group-/, "");
+  function changeGroup(iri, change) {
+    state.groupChanges.set(iri, { ...(state.groupChanges.get(iri) || { iri }), ...change });
+    changed();
+  }
+  /** Moves a group one place up (-1) or down (+1): every group gets its place as sh:order. */
+  function moveGroup(iri, by) {
+    const list = groupList();
+    const i = list.findIndex((g) => g.iri === iri);
+    const j = i + by;
+    if (i < 0 || j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    list.forEach((g, n) => { if (g.order !== n) changeGroup(g.iri, { order: n }); });
+    state.focus = "shapes-g-" + slug(iri) + (by < 0 ? "-up" : "-down");
+    draw();
+  }
+  function newGroup(name) {
+    name = (name || "").trim();
+    if (!name) return;
+    const s = current();
+    // In the namespace of the shape's class (or of the shape): https://example.org/rail#Group-Identity.
+    const ns = ((s.classes && s.classes[0]) || s.iri || "urn:tripletrail:").replace(/[^/#:]*$/, "");
+    const stem = ns + "Group-" + (name.normalize("NFKD").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "group");
+    let iri = stem;
+    for (let n = 2; groupList().some((g) => g.iri === iri); n++) iri = stem + "-" + n;
+    const order = groupList().reduce((m, g) => Math.max(m, g.order ?? -1), -1) + 1;
+    state.newGroups.push({ iri, label: name, labelByLanguage: {}, order, properties: 0 });
+    changeGroup(iri, { label: name, lang: lang() || null, order });
+    state.focus = "shapes-g-new";
+    draw();
+  }
+  function groupsPanel() {
+    const editable = !!(state.outline.editable || state.outline.bound);
+    const list = groupList();
+    const box = el("input", { type: "text", id: "shapes-g-new", size: 18, placeholder: "e.g. Identity", disabled: !editable,
+      onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); newGroup(e.target.value); } } });
+    return el("fieldset", { class: "shapes-groups" },
+      el("legend", {}, "Property groups"),
+      list.length ? el("ol", {}, list.map((g, i) => {
+        const id = "shapes-g-" + slug(g.iri);
+        return el("li", {},
+          el("input", { type: "text", id, size: 18, value: groupLabel(g), disabled: !editable, title: g.iri,
+            "aria-label": "Name of the group " + groupLabel(g) + (state.lang ? " (" + state.lang + ")" : ""),
+            onchange: (e) => { changeGroup(g.iri, { label: e.target.value, lang: lang() || null }); state.lastField = id; } }),
+          el("button", { type: "button", class: "btn small", id: id + "-up", disabled: !editable || i === 0, "aria-label": "Move " + groupLabel(g) + " up", onclick: () => moveGroup(g.iri, -1) }, "↑"),
+          el("button", { type: "button", class: "btn small", id: id + "-down", disabled: !editable || i === list.length - 1, "aria-label": "Move " + groupLabel(g) + " down", onclick: () => moveGroup(g.iri, 1) }, "↓"),
+          el("span", { class: "muted small" }, ` ${g.properties || 0} propert${g.properties === 1 ? "y" : "ies"}`));
+      })) : el("p", { class: "muted small" }, "No groups yet: readers show the properties in one list."),
+      editable ? el("p", { class: "small" }, el("label", { for: "shapes-g-new" }, "New group "), box, " ",
+        el("button", { type: "button", class: "btn small", onclick: () => newGroup(box.value) }, "Add")) : null);
   }
 
   /** A field for a new profile's name: adding it puts the shape shown in it. */
@@ -321,19 +594,13 @@ window.TripleTrailShapes = (function () {
   // The groups of the property shapes: those any shape uses, by their short names.
   function groupPicker(p) {
     const editable = state.outline.editable || state.outline.bound;
-    const groups = new Set();
-    for (const n of state.outline.shapes) for (const q of n.properties) if (q.group) groups.add(q.group);
+    const groups = groupList();
     const v = value(p, "group", p.path);
-    if (v) groups.add(v);
-    return el("select", { disabled: !editable, "aria-label": "group of " + short(p.path), onchange: (e) => {
-      let g = e.target.value;
-      if (g === "+") { g = (prompt("IRI of the group (a sh:PropertyGroup):") || "").trim(); if (!g) { e.target.value = v || ""; return; } }
-      set(p.path, "group", g);
-      if (!groups.has(g)) draw();
-    } },
-    el("option", { value: "", selected: !v }, "none"),
-    [...groups].sort().map((g) => el("option", { value: g, selected: g === v, title: g }, short(g).replace(/^Group-/, ""))),
-    el("option", { value: "+" }, "other…"));
+    if (v && !groups.some((g) => g.iri === v)) groups.push({ iri: v });
+    // New groups are made under the table (Property groups).
+    return el("select", { disabled: !editable, "aria-label": "group of " + short(p.path), onchange: (e) => set(p.path, "group", e.target.value) },
+      el("option", { value: "", selected: !v }, "none"),
+      groups.map((g) => el("option", { value: g.iri, selected: g.iri === v, title: g.iri }, groupLabel(g))));
   }
 
   function languages(s) {
@@ -397,29 +664,33 @@ window.TripleTrailShapes = (function () {
         el("thead", {}, el("tr", {}, ["Property", "Name", "Order", "Group", "Key", "Hidden", "Hidden from", "Deactivated", "Viewer"].map((h) => el("th", { scope: "col" }, h)))),
         el("tbody", {}, rows))),
       state.formFor ? (() => { const p = s.properties.find((q) => q.path === state.formFor); return p ? form(p, p.path) : null; })() : null,
+      groupsPanel(),
       el("div", { class: "shapes-actions" },
-        canSave ? el("button", { type: "button", class: "btn primary", id: "shapes-save", disabled: !state.changes.size, onclick: save }, state.changes.size ? `Save ${state.changes.size} change${state.changes.size > 1 ? "s" : ""}` : "Save changes") : null,
-        proposing() ? el("button", { type: "button", class: "btn primary", id: "shapes-propose", disabled: !state.changes.size, onclick: proposeForm }, "Propose…") : null,
-        el("button", { type: "button", class: "btn", id: "shapes-preview", disabled: !state.changes.size, onclick: preview }, state.outline.bound ? "Export changes" : "Preview the Turtle"),
-        el("button", { type: "button", class: "btn", id: "shapes-map", disabled: !state.changes.size, onclick: previewOnMap }, "Preview on map"),
-        el("button", { type: "button", class: "btn", id: "shapes-describe", disabled: !state.changes.size, onclick: previewDescribe }, "Preview a describe page"),
-        el("button", { type: "button", class: "btn", id: "shapes-search", disabled: !state.changes.size, onclick: previewSearch }, "Preview search"),
-        el("button", { type: "button", class: "btn", id: "shapes-api", disabled: !state.changes.size, onclick: previewApi }, "Preview the REST API"),
-        el("button", { type: "button", class: "btn", onclick: () => { state.changes.clear(); state.newProfiles = []; draw(); } }, "Discard")),
+        canSave ? el("button", { type: "button", class: "btn primary", id: "shapes-save", disabled: !pending(), onclick: save }, pending() ? `Save ${pending()} change${pending() > 1 ? "s" : ""}` : "Save changes") : null,
+        proposing() ? el("button", { type: "button", class: "btn primary", id: "shapes-propose", disabled: !pending(), onclick: proposeForm }, "Propose…") : null,
+        el("button", { type: "button", class: "btn", id: "shapes-preview", disabled: !pending(), onclick: preview }, state.outline.bound ? "Export changes" : "Preview the Turtle"),
+        el("button", { type: "button", class: "btn", id: "shapes-map", disabled: !pending(), onclick: previewOnMap }, "Preview on map"),
+        el("button", { type: "button", class: "btn", id: "shapes-describe", disabled: !pending(), onclick: previewDescribe }, "Preview a describe page"),
+        el("button", { type: "button", class: "btn", id: "shapes-search", disabled: !pending(), onclick: previewSearch }, "Preview search"),
+        el("button", { type: "button", class: "btn", id: "shapes-api", disabled: !pending(), onclick: previewApi }, "Preview the REST API"),
+        el("button", { type: "button", class: "btn", onclick: () => { clearChanges(); draw(); } }, "Discard")),
       el("div", { id: "shapes-out" }),
       s.layer === "own" && s.file ? turtle(s.file) : null);
   }
 
   function leaveChanges() {
-    return state.changes.size === 0 || confirm(`Leave ${state.changes.size} unsaved change(s)?`);
+    return pending() === 0 || confirm(`Leave ${pending()} unsaved change(s)?`);
   }
 
   async function save() {
+    // The field edited last keeps the focus after the save, as the page is drawn again.
+    const focus = state.lastField;
     try {
       const r = await ui.api("POST", base(state.ds) + "/edit", { body: editBody(), type: "application/json" });
       ui.toast(`Saved as version ${r.version} (${r.changed.join(", ")})`, "ok");
+      state.focus = focus;
       await load();
-    } catch (e) { ui.fail(e); }
+    } catch (e) { if (!showError(e)) ui.fail(e); }
   }
 
   async function preview() {
@@ -430,7 +701,7 @@ window.TripleTrailShapes = (function () {
         el("summary", {}, name, " ",
           el("button", { type: "button", class: "btn small", onclick: () => download(name, text) }, "Download")),
         el("pre", { class: "small" }, text))));
-    } catch (e) { ui.fail(e); }
+    } catch (e) { if (!showError(e)) ui.fail(e); }
   }
 
   /**
@@ -586,7 +857,7 @@ window.TripleTrailShapes = (function () {
       } catch (err) { ui.fail(err); }
     };
     fill(out, el("form", { class: "shapes-propose", onsubmit: open },
-      el("h4", {}, `Propose ${state.changes.size} change${state.changes.size > 1 ? "s" : ""}`),
+      el("h4", {}, `Propose ${pending()} change${pending() > 1 ? "s" : ""}`),
       el("p", { class: "muted small" }, "The changed files are committed on a new branch of ", el("code", {}, state.outline.bound),
         " and a pull request is opened for review. Nothing changes here until it is merged and pulled."),
       el("label", { for: "proposal-title" }, "Title"), titleBox,
@@ -659,6 +930,11 @@ window.TripleTrailShapes = (function () {
 
   function draw() {
     fill(page(), header(), el("div", { class: "shapes-layout" }, sidebar(), details()));
+    if (state.focus) {
+      const to = document.getElementById(state.focus);
+      state.focus = null;
+      if (to) to.focus();
+    }
     // The shape shown is in the page's link, so the link can be shared.
     const url = "/$/ui/shapes/" + encodeURIComponent(state.ds) + (state.selected ? "?shape=" + encodeURIComponent(state.selected) : "");
     if (document.body.dataset.page === "shapes" && url !== location.pathname + location.search) history.replaceState(null, "", url + location.hash);

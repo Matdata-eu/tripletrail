@@ -885,3 +885,12 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .limits-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
 .limits-grid .row { grid-column: 1 / -1; margin-top: 12px; }
 @media (max-width: 560px) { .limits-grid { grid-template-columns: 1fr; } }
+.shapes-constraint-value { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.shapes-pick { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.shapes-pick select { max-width: 32rem; }
+.shapes-field-error { grid-column: 2; }
+.shapes-groups { border: 1px solid var(--border); border-radius: 6px; margin: 0.75rem 0; padding: 0.5rem 1rem 0.75rem; }
+.shapes-groups legend { font-weight: 600; padding: 0 0.3rem; }
+.shapes-groups ol { margin: 0.25rem 0; padding-left: 1.5rem; }
+.shapes-groups li { margin: 0.2rem 0; }
+@media (max-width: 640px) { .shapes-field-error { grid-column: 1; } }

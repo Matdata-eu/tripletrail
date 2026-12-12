@@ -1862,6 +1862,45 @@ As with settings, the own file holds the station shape's changed property only, 
 from below, so the constraints the pack or the generated shape give it stay, and so do the
 other properties'.
 
+On the page, the form of a property (its name in the table) and of the node shape (**All
+settings…**) end in a **Constraints** block: the constraints the shape has, each with a line on
+what it checks and **Remove**, and a **+ Constraint** menu that adds one. The menu, the fields
+and their help come from the same editor shapes (`propertyConstraints` and `nodeConstraints` in
+`…/shapes/form`), so the page knows every constraint the API takes. **Datatype** is a pick list
+of the XSD and GeoSPARQL literal types, each with a line on what it holds (`geo:wktLiteral` is a
+geometry in Well-Known Text), and takes another datatype's IRI too. A value the server refuses
+is shown next to its field, with the server's words, and nothing is saved. Every control has a
+label and works from the keyboard, and after a save the focus stays on the field you edited.
+
+**Property groups**, under the table, are the groups readers file the properties under (the
+sections of a describe page). Type a name under **New group** to make one, rename one in its
+box, and move it up or down with the arrows; the table's **Group** column puts a property in
+one. A group is a `sh:PropertyGroup` with an `rdfs:label` and an `sh:order`, and the same
+request makes, renames and orders it (`groups`, with `label`, `lang` and `order`). A group of
+the pack or of TripleTrail's own (`Attributes`, `Links`) is copied into an own file first, so
+its other languages stay:
+
+<!-- test: file groups.json -->
+```json
+{"groups": [{"iri": "https://example.org/rail#Group-Identity", "label": "Identity", "order": -1}],
+ "changes": [{"shape": "https://example.org/pack/rail#Station", "path": "https://example.org/rail#code",
+              "setting": "group", "value": "https://example.org/rail#Group-Identity"}]}
+```
+
+<!-- test: run -->
+```sh
+curl -s -X POST 'http://localhost:7878/$/datasets/ds/shapes/edit' \
+  -H 'Content-Type: application/json' --data-binary @groups.json
+echo
+curl -s 'http://localhost:7878/$/datasets/ds/shapes/outline' | grep -o '"groups":\[{"iri":"[^"]*","label":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+{"changed":["Station.ttl","groups.ttl"],"version":4}
+"groups":[{"iri":"https://example.org/rail#Group-Identity","label":"Identity"
+```
+
 ### Check a pack before you upgrade
 
 Before installing a new release of a pack, ask what it would do: the same `PUT` with
@@ -1947,7 +1986,7 @@ curl -s -D - -o /dev/null 'http://localhost:7878/$/datasets/ds/shapes' | grep -i
 
 <!-- test: output -->
 ```text
-TripleTrail-Shapes: pack rail-pack@v4.0; local; version=3
+TripleTrail-Shapes: pack rail-pack@v4.0; local; version=4
 ```
 
 ### Draw a line between two features
