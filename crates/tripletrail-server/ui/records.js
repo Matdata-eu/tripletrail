@@ -1,7 +1,7 @@
 // The Records page (#81): browse a dataset's records read-only, in three panes. Plain
 // JavaScript like app.js, which calls TripleTrailRecords.render(ui, args).
 //
-// /$/ui/records/{dataset}?class=ID&iri=IRI
+// /$/ui/records/{dataset}?class=ID&iri=IRI&field=KEY
 //
 // - The navigator lists the classes with their number of records (`/search/classes`).
 // - The grid shows a class's records, a column per key, paged, sorted and filtered on the
@@ -11,6 +11,11 @@
 //   drawn by its `dash:viewer` (forms.js), `sh:node` values as tables, inherited rows of
 //   superclass shapes (the describe view, read for the forms reader: `reader=forms`), and the
 //   resources that link to it.
+//
+// - `field` (#1157), with `iri`: the record opens in its edit form at that key (or path), from
+//   a finding such as the Quality page's; after a save the page offers to check the record
+//   against its shapes again. A class that cannot be written shows the record, that row marked.
+// - **Edit form** opens the class's shape on the Shapes page, where its form is made.
 //
 // Everything is read through the dataset's endpoints, so the caller sees only what it may read.
 "use strict";
@@ -75,7 +80,7 @@ window.TripleTrailRecords = (function () {
     const params = new URLSearchParams(location.search);
     const asked = params.get("class");
     const cls = classes.find((c) => c.id === asked) || classes.find((c) => c.class === asked) || classes.find((c) => c.count) || classes[0] || null;
-    state = { ds, classes, cls, iri: params.get("iri") || null, q: "", table: null, filter: "" };
+    state = { ds, classes, cls, iri: params.get("iri") || null, field: params.get("field") || null, q: "", table: null, filter: "" };
     const select = el("select", { id: "records-ds", "aria-label": "Dataset", onchange: (e) => ui.go("records/" + enc(e.target.value)) },
       datasets.map((d) => el("option", { value: d, selected: d === ds }, d)));
     const find = el("input", { type: "search", id: "records-classes-filter", placeholder: "Filter classes", "aria-label": "Filter classes",
@@ -89,8 +94,16 @@ window.TripleTrailRecords = (function () {
         el("section", { class: "records-record card", id: "records-record", "aria-label": "Record", hidden: true })));
     navigator();
     if (state.cls) await grid();
-    if (state.iri) record(state.iri);
+    // A link to a field (#1157): the record's form at that field, or its row where it cannot be written.
+    if (state.iri && state.field && state.cls && state.cls.writable) edit(state.iri, null, state.field);
+    else if (state.iri) record(state.iri);
     writeLink();
+  }
+
+  /** A class's key named by a link's `field`: its key, or its path (an IRI, with or without <…>). */
+  function keyOf(cls, field) {
+    const p = ((cls && cls.properties) || []).find((x) => x.key === field || x.path === field || x.path === "<" + field + ">");
+    return p ? p.key : null;
   }
 
   /** The classes, each with its number of records; the one shown marked. */
@@ -171,6 +184,8 @@ window.TripleTrailRecords = (function () {
     const holder = el("div", { class: "records-table", id: "records-table" });
     box.replaceChildren(
       el("div", { class: "records-grid-head" }, el("h2", {}, c.title || c.id), count, el("span", { class: "grow" }), q, csv, sparql,
+        el("a", { class: "btn small", id: "records-shape", href: "/$/ui/shapes/" + enc(state.ds) + "?class=" + enc(c.class),
+          title: "The shape of " + (c.title || c.id) + " on the Shapes page, where its form is made" }, "Edit form"),
         c.writable && window.TripleTrailRecordImport ? el("button", { type: "button", class: "btn small", id: "records-import", title: "Create or change records from a CSV file (#1155)",
           onclick: () => window.TripleTrailRecordImport.open(ui, { ds: state.ds, cls: c, imported: () => { if (state.table && state.cls === c) state.table.setData(); } }) }, "Import CSV") : null,
         c.writable ? el("button", { type: "button", class: "btn small primary", id: "records-new", onclick: () => edit(null) }, "+ New") : null),
@@ -311,6 +326,17 @@ window.TripleTrailRecords = (function () {
     if (state.iri !== iri) return;
     if (early !== undefined) mark(early, drawn, note, cls);
     else flagging.then((flags) => { if (state.iri === iri && box.contains(head)) mark(flags, drawn, note, cls); });
+    // A link's field on a record that cannot be edited: its row marked (#1157).
+    const linked = state.field && keyOf(cls, state.field);
+    if (linked) {
+      state.field = null;
+      const path = cls.properties.find((p) => p.key === linked).path;
+      const hit = drawn.find(({ r }) => r.key === linked || r.key === path || "<" + r.property + ">" === path);
+      if (hit) {
+        hit.node.classList.add("records-field-linked");
+        queueMicrotask(() => hit.node.scrollIntoView({ block: "center" }));
+      }
+    }
     box.replaceChildren(
       head,
       note,
@@ -321,19 +347,45 @@ window.TripleTrailRecords = (function () {
   }
 
   /** The record `iri` (null for a new one) in the edit form of records-edit.js (#82). */
-  function edit(iri, label) {
+  function edit(iri, label, field) {
     const box = document.getElementById("records-record");
     if (!box || !state.cls || !window.TripleTrailRecordEdit) return;
     box.hidden = false;
     const cls = state.cls;
     const refresh = () => { if (state.table && state.cls === cls) state.table.setData(); };
+    // Opened from a finding (#1157): the form at that key, and an offer to check again after.
+    const focus = field ? keyOf(cls, field) : null;
+    state.field = null;
     reveal(box);
     Promise.resolve(window.TripleTrailRecordEdit.open(ui, {
-      box, ds: state.ds, cls, iri, label: label || null,
-      saved: (id) => { refresh(); record(id); },
+      box, ds: state.ds, cls, iri, label: label || null, field: focus,
+      saved: (id) => { refresh(); record(id).then(() => { if (focus) recheck(id, cls); }); },
       closed: () => (iri ? record(iri) : (state.iri = null, closeRecord(), writeLink())),
       deleted: () => { state.iri = null; closeRecord(); writeLink(); refresh(); },
     })).then(() => reveal(box));
+  }
+
+  /** After a save from a finding (#1157): a button that checks the record against its shapes
+   *  again (the edit form's dry check with no change), and says what it found. */
+  function recheck(iri, cls) {
+    const box = document.getElementById("records-record");
+    if (!box || state.iri !== iri) return;
+    const said = el("span", { class: "small", role: "status" });
+    const go = el("button", { type: "button", class: "btn small", id: "records-recheck", onclick: async () => {
+      go.disabled = true;
+      said.textContent = "Checking…";
+      const flags = await window.TripleTrailRecordEdit.violations(ui, { ds: state.ds, cls, iri });
+      go.disabled = false;
+      if (!flags) { said.textContent = "The record could not be checked."; return; }
+      const all = Object.values(flags).flat();
+      said.textContent = all.length
+        ? "It still breaks the shapes: " + all.join("; ") + "."
+        : "It conforms to its shapes now.";
+    } }, "Check it against its shapes again");
+    const bar = el("p", { class: "records-recheck" }, "Saved. ", go, " ", said);
+    const head = box.querySelector(".records-record-head");
+    if (head) head.after(bar);
+    else box.prepend(bar);
   }
 
   /** Marks the rows whose values break the shapes (#1054), each with the shape's message, and

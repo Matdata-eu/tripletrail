@@ -345,7 +345,9 @@ the middle shows its records in a grid, a column per property:
 Click a record and the right shows it as a form, drawn from the shapes: their groups in their
 order, each property with its viewer (`dash:viewer`), and the resources that link to it under
 **Referenced by**. **Describe**, **Map**, **Explore** and **Open as SPARQL** open the record in
-the other tools. The link holds the class and the record, so it can be shared. A property
+the other tools. The link holds the class and the record, so it can be shared. **Edit form**
+over the grid opens the class's shape on the [Shapes page](#the-shapes-page), where
+the form is made (its names, order, groups and what each reader shows). A property
 kept from the forms with `tts:hiddenFrom tts:Reader-Forms` (see
 [below](#keep-a-property-from-the-record-forms)) does not show in the form.
 
@@ -433,6 +435,12 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   leave those keys as they are; any other row is a new record. A key that takes several values
   takes them in one cell, separated by `|`, and a key of texts with a language takes a column per
   language, mapped as `label@nl`.
+- A link with `field` opens a record's form at that field, marked and with the cursor in it:
+  `/$/ui/records/ds?class=Section&iri=https%3A%2F%2Fexample.org%2Frail%23S07&field=maxSpeed`.
+  The field is a key or its property's IRI, as a validation result names it, so a finding links
+  straight to the value to fix. After the save, **Check it against its shapes again** says
+  whether the record conforms now. Where you may not edit the record, the link shows it with
+  that row marked.
 - A key whose path is more than one property and an embedded object are shown but not edited
   here, and so is the geometry of a class whose geometry is not one property or two
   (`geo:hasGeometry/geo:asWKT`).
@@ -1804,7 +1812,9 @@ curl -s -X PUT 'http://localhost:7878/$/datasets/ds/shapes/pack' \
 The **Shapes** page (`/$/ui/shapes/ds`) is where a dataset's shapes are changed without
 writing Turtle. It lists the node shapes, with a search box, and marks where each comes from:
 `generated` from the data, from the `pack`, or the dataset's `own`, and `overrides` when an
-own shape replaces a lower one (`refines` when it only changes it). Pick a shape to see its property shapes in a table, and change
+own shape replaces a lower one (`refines` when it only changes it). `?shape=` with a shape's IRI
+opens that shape, and `?class=` with a class IRI the shape that targets it (the dataset's own
+first), as the Records page's **Edit form** does. Pick a shape to see its property shapes in a table, and change
 what the readers read:
 
 - **Name** (per language, chosen above the table), **Order**, **Group** and **Key**.

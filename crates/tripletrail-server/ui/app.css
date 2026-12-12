@@ -894,6 +894,9 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 /* A shape's violation: flagged, but the record is saved all the same. */
 .records-edit-problem .warn { color: color-mix(in srgb, var(--warn) 55%, var(--text)); }
 .records-edit-field:has(.records-edit-problem.warn:not([hidden])) input { border-color: var(--warn); }
+/* The field a link opened the record at (#1157): from a finding, so it stands out. */
+.records-edit-linked, .records-field-linked { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 4px; background: var(--brand-soft); }
+.records-recheck { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 .records-geometry { display: flex; flex-direction: column; gap: 4px; }
 .records-geometry-wkt { width: 100%; font-size: 0.85rem; }
 .records-geometry-wkt[aria-invalid="true"] { border-color: var(--danger); }
