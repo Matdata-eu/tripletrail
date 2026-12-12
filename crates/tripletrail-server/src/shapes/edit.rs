@@ -40,9 +40,11 @@ enum Kind {
     Readers,
     /// A list of IRIs.
     Iris,
+    /// `true` or `false`, both written: for a setting whose default is `true` (#1098).
+    Bool,
 }
 
-const SETTINGS: [(&str, &str, Kind); 17] = [
+const SETTINGS: [(&str, &str, Kind); 22] = [
     ("name", "http://www.w3.org/ns/shacl#name", Kind::Text),
     (
         "description",
@@ -100,6 +102,33 @@ const SETTINGS: [(&str, &str, Kind); 17] = [
         Kind::Iri,
     ),
     ("time", "http://w3id.org/tripletrail/shapes#time", Kind::Iri),
+    // #1098: node shapes'
+    (
+        "iriTemplate",
+        "http://w3id.org/tripletrail/shapes#iriTemplate",
+        Kind::Text,
+    ),
+    (
+        "searchable",
+        "http://w3id.org/tripletrail/shapes#searchable",
+        Kind::Bool,
+    ),
+    (
+        "mergeBelow",
+        "http://w3id.org/tripletrail/shapes#mergeBelow",
+        Kind::Number,
+    ),
+    // and property shapes'.
+    (
+        "colorBy",
+        "http://w3id.org/tripletrail/shapes#colorBy",
+        Kind::Number,
+    ),
+    (
+        "orderedPeriod",
+        "http://w3id.org/tripletrail/shapes#orderedPeriod",
+        Kind::Flag,
+    ),
 ];
 
 /// The editor shapes of the forms.
@@ -277,6 +306,36 @@ fn setting(name: &str) -> Result<(NamedNode, Kind), HttpError> {
                 SETTINGS.map(|(n, _, _)| n).join(", ")
             ))
         })
+}
+
+const IRI_TEMPLATE: &str = "http://w3id.org/tripletrail/shapes#iriTemplate";
+
+/// Checks a `tts:iriTemplate` (#1098): each `{name}` is `uuid` or one of `keys`, the keys of
+/// the shape's records, and the braces close.
+fn iri_template(template: &str, keys: &[String]) -> Result<(), HttpError> {
+    let bad = |m: String| HttpError::bad_request(format!("edit: iriTemplate {template}: {m}"));
+    let mut rest = template;
+    while let Some(start) = rest.find(['{', '}']) {
+        if rest[start..].starts_with('}') {
+            return Err(bad("a } without its {".to_owned()));
+        }
+        let end = rest[start..]
+            .find('}')
+            .ok_or_else(|| bad("a { is not closed".to_owned()))?;
+        let name = &rest[start + 1..start + end];
+        if name != "uuid" && !keys.iter().any(|k| k == name) {
+            return Err(bad(format!(
+                "{{{name}}} is no key of the shape: use {{uuid}} or one of {}",
+                if keys.is_empty() {
+                    "its keys (it has none)".to_owned()
+                } else {
+                    keys.join(", ")
+                }
+            )));
+        }
+        rest = &rest[start + end + 1..];
+    }
+    Ok(())
 }
 
 /// The node shapes of a graph: typed `sh:NodeShape`, or with a target class or property shapes.
@@ -742,6 +801,20 @@ fn change(v: &Value) -> Result<Change, HttpError> {
             "profiles are set on node shapes: property shapes take their node shape's",
         ));
     }
+    // #1098: settings of one kind of shape only.
+    match (name, &path) {
+        ("iriTemplate" | "searchable" | "mergeBelow", Some(_)) => {
+            return Err(bad(&format!(
+                "{name} is a setting of a node shape: give no path"
+            )));
+        }
+        ("colorBy" | "orderedPeriod", None) => {
+            return Err(bad(&format!(
+                "{name} is a setting of a property shape: give its path"
+            )));
+        }
+        _ => {}
+    }
     Ok(Change {
         shape,
         path,
@@ -827,6 +900,10 @@ fn object(c: &Change) -> Result<Option<Term>, HttpError> {
         (Value::Bool(b), Kind::Flag) => {
             // false is the default: no triple.
             b.then(|| Literal::new_typed_literal("true", xsd::BOOLEAN).into())
+        }
+        (Value::Bool(b), Kind::Bool) => Some(Literal::from(*b).into()),
+        (Value::String(s), Kind::Bool) if s == "true" || s == "false" => {
+            Some(Literal::from(s == "true").into())
         }
         (Value::String(s), Kind::Iri) => Some(
             NamedNode::new(s)
@@ -1174,6 +1251,41 @@ pub(crate) fn edit(
                 }
                 _ => {}
             }
+        }
+        if c.predicate.as_str() == IRI_TEMPLATE
+            && let Value::String(template) = &c.value
+            && !template.is_empty()
+        {
+            // The keys of the shape's records as the REST API names them: the property shapes
+            // of every shape of its class, below and here (a refining shape adds to those it
+            // refines), gathered on this one.
+            let from = below(&mut lower, state, entry, params)?;
+            let target = sh("targetClass");
+            let classes: Vec<Term> = [from, &graphs[at]]
+                .iter()
+                .flat_map(|g| g.objects_for_subject_predicate(&node, &target))
+                .map(TermRef::into_owned)
+                .collect();
+            let mut shape = Graph::new();
+            for g in [from, &graphs[at]] {
+                let mut of_class: Vec<NamedOrBlankNode> = classes
+                    .iter()
+                    .flat_map(|c| g.subjects_for_predicate_object(&target, c))
+                    .map(NamedOrBlankNodeRef::into_owned)
+                    .collect();
+                of_class.push(node.clone());
+                for n in of_class {
+                    copy_shape(g, &mut shape, n.as_ref());
+                    let properties: Vec<Term> = g
+                        .objects_for_subject_predicate(&n, &sh("property"))
+                        .map(TermRef::into_owned)
+                        .collect();
+                    for p in properties {
+                        shape.insert(&Triple::new(node.clone(), sh("property"), p));
+                    }
+                }
+            }
+            iri_template(template, &crate::rest::record_keys(&shape, node.as_ref()))?;
         }
         let g = &mut graphs[at];
         let subject = subject(g, c).ok_or_else(|| {

@@ -4423,3 +4423,151 @@ fn the_outline_names_constraints_set_in_turtle() {
     );
     assert_eq!(operator.get("class"), None);
 }
+
+/// The shapes editor sets the record and map settings of #1098: the IRI template (checked
+/// against the shape's keys, and used for new records), searchable (written when false),
+/// merge-below, and colour-by and ordered periods on a property; each on its kind of shape.
+#[test]
+fn the_shapes_editor_sets_iri_templates_and_map_settings() {
+    let dir = temp_dir("shapes-editor-1098");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             ex:s1 a ex:Station ; ex:name \"S1\" ; ex:code \"C1\" .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let url = |path: &str| format!("{}/$/datasets/kg/shapes{path}", s.base);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let json =
+        |r: ureq::Response| -> Value { serde_json::from_str(&r.into_string().unwrap()).unwrap() };
+    let station = || {
+        json(ureq::get(&url("/outline")).call().unwrap())["shapes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["classes"][0] == "http://example.com/Station")
+            .unwrap()
+            .clone()
+    };
+    let shape = station()["iri"].as_str().unwrap().to_owned();
+    let edit = |changes: Value| -> Result<Value, (u16, String)> {
+        match w("POST", "/edit")
+            .set("Content-Type", "application/json")
+            .send_string(&serde_json::json!({ "changes": changes }).to_string())
+        {
+            Ok(r) => Ok(json(r)),
+            Err(ureq::Error::Status(code, r)) => Err((code, r.into_string().unwrap())),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    let set = |path: Option<&str>, setting: &str, value: Value| {
+        let mut c = serde_json::json!({ "shape": shape, "setting": setting, "value": value });
+        if let Some(p) = path {
+            c["path"] = serde_json::json!(p);
+        }
+        c
+    };
+
+    // A placeholder that is no key of the shape, or a brace left open, is refused.
+    let (code, why) = edit(serde_json::json!([set(
+        None,
+        "iriTemplate",
+        serde_json::json!("http://example.com/station/{nope}")
+    )]))
+    .unwrap_err();
+    assert_eq!(code, 400);
+    assert!(why.contains("{nope} is no key of the shape"), "{why}");
+    assert!(why.contains("code"), "{why}");
+    let (code, why) = edit(serde_json::json!([set(
+        None,
+        "iriTemplate",
+        serde_json::json!("http://example.com/station/{code")
+    )]))
+    .unwrap_err();
+    assert_eq!(code, 400, "{why}");
+    // On a property shape, a node shape's setting is refused, and the other way round.
+    let code_path = Some("http://example.com/code");
+    assert_eq!(
+        edit(serde_json::json!([set(
+            code_path,
+            "searchable",
+            serde_json::json!(false)
+        )]))
+        .unwrap_err()
+        .0,
+        400
+    );
+    assert_eq!(
+        edit(serde_json::json!([set(
+            None,
+            "colorBy",
+            serde_json::json!(1)
+        )]))
+        .unwrap_err()
+        .0,
+        400
+    );
+
+    // Set: each round-trips through the outline.
+    edit(serde_json::json!([
+        set(
+            None,
+            "iriTemplate",
+            serde_json::json!("http://example.com/station/{code}-{uuid}")
+        ),
+        set(None, "searchable", serde_json::json!(false)),
+        set(None, "mergeBelow", serde_json::json!(10)),
+        set(code_path, "colorBy", serde_json::json!(1)),
+        set(code_path, "orderedPeriod", serde_json::json!(true)),
+    ]))
+    .unwrap();
+    let row = station();
+    assert_eq!(
+        row["iriTemplate"],
+        "http://example.com/station/{code}-{uuid}"
+    );
+    assert_eq!(row["searchable"], false, "{row}");
+    assert_eq!(row["mergeBelow"], 10);
+    let code_row = row["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["path"] == "http://example.com/code")
+        .unwrap()
+        .clone();
+    assert_eq!(code_row["colorBy"], 1, "{code_row}");
+    assert_eq!(code_row["orderedPeriod"], true);
+
+    // A new record gets its IRI from the template.
+    let made = s
+        .admin("POST", "/kg/api/v1/Station")
+        .set("Content-Type", "application/json")
+        .send_string(r#"{"name": "S2", "code": "C2"}"#)
+        .unwrap();
+    let made = json(made);
+    assert!(
+        made["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("http://example.com/station/C2-"),
+        "{made}"
+    );
+
+    // Removed: null takes each away again (searchable back to the generated shape's true).
+    edit(serde_json::json!([
+        set(None, "iriTemplate", Value::Null),
+        set(None, "searchable", Value::Null),
+        set(None, "mergeBelow", Value::Null),
+        set(code_path, "colorBy", Value::Null),
+        set(code_path, "orderedPeriod", Value::Null),
+    ]))
+    .unwrap();
+    let row = station();
+    assert_eq!(row["iriTemplate"], Value::Null, "{row}");
+    assert_eq!(row["mergeBelow"], Value::Null);
+    assert_ne!(row["searchable"], false);
+}

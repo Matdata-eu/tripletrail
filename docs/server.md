@@ -934,9 +934,16 @@ two requests:
   Settings are `name`, `description`, `label` and `key` (text; with several languages also
   `nameByLanguage` and the like), `order`, `group`, `viewer` (IRIs), `hidden`
   (`dash:hidden`), `deactivated`, `hiddenFrom` and `onlyFor` (lists of readers), and
-  `profiles` (the IRIs of its `tts:inProfile`, node shapes only), `color`, `minZoom` and
-  `drawOrder` (the map's `tts:` settings of a node shape), and `facet` and `time` (IRIs of
-  `tts:facet` and `tts:time`). Each node shape and property shape also has its `constraints`,
+  `profiles` (the IRIs of its `tts:inProfile`, node shapes only), `color`, `minZoom`,
+  `mergeBelow` and `drawOrder` (the map's `tts:` settings of a node shape), `iriTemplate`
+  (`tts:iriTemplate`, the IRI of a new record) and `searchable` (`tts:searchable`, `true` or
+  `false`, both written) of a node shape (#1098), `facet` and `time` (IRIs of `tts:facet` and
+  `tts:time`), and `colorBy` (a whole number, `tts:colorBy`) and `orderedPeriod`
+  (`tts:orderedPeriod`) of a property shape. `iriTemplate`, `searchable` and `mergeBelow` with
+  a `path`, or `colorBy` and `orderedPeriod` without one, answer `400`. An `iriTemplate` is
+  checked before it is kept: each `{name}` is `uuid` or a key of the shape's records (as the
+  REST API names them, over the shapes of its class it refines), and the braces close; else
+  `400`, `edit: iriTemplate …: {name} is no key of the shape: use {uuid} or one of …`. Each node shape and property shape also has its `constraints`,
   the SHACL Core constraints it holds, in the forms `…/shapes/edit` takes them (#1136). A
   constraint set in a way those forms cannot give (an inline shape, a list with inline
   members, several values) has no value there and is named in `inTurtle` instead (#1137): the

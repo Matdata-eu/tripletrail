@@ -1,0 +1,120 @@
+// The record and map settings of the Shapes page (#1098): an IRI template refused next to its
+// field when it names no key, then saved and used for a new record; Searchable unticked and
+// saved as false. `TRIPLETRAIL_BIN` names the `tripletrail` binary (`target/debug/tripletrail`
+// by default).
+
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+
+const here = dirname(fileURLToPath(import.meta.url));
+const workspace = join(here, "..", "..", "..", "..");
+const bin =
+  process.env.TRIPLETRAIL_BIN ??
+  join(resolve(workspace, process.env.CARGO_TARGET_DIR ?? "target"), "debug", "tripletrail");
+const network = join(workspace, "docs", "guide", "data", "network.ttl");
+
+const cleanup = [];
+let browser;
+after(async () => {
+  await browser?.close();
+  for (const f of cleanup.reverse()) await f();
+});
+
+/** A server on the guide's network in a store of its own; its base URL. */
+async function serve() {
+  assert.ok(existsSync(bin), `no tripletrail binary at ${bin}: cargo build -p tripletrail-server`);
+  const dir = mkdtempSync(join(tmpdir(), "ui-shapes-settings-"));
+  const server = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--location", join(dir, "store"), "--load", network],
+    { stdio: ["ignore", "pipe", "pipe"] });
+  // Wait for the server to exit before removing its store, which it may still be writing.
+  cleanup.push(async () => {
+    server.kill();
+    await new Promise((r) => (server.exitCode === null ? server.on("exit", r) : r()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const base = await new Promise((done, fail) => {
+    let seen = "";
+    const look = (chunk) => {
+      seen += chunk;
+      const m = seen.match(/listening on (https?:\/\/[^/\s]+)\//);
+      if (m) done(m[1]);
+    };
+    server.stdout.on("data", look);
+    server.stderr.on("data", look);
+    server.on("exit", (code) => fail(new Error(`tripletrail exited (${code}): ${seen}`)));
+  });
+  for (let i = 0; i < 200; i++) {
+    const r = await fetch(base + "/$/ready").catch(() => null);
+    if (r && r.ok && (await r.json()).ready) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  browser ??= await chromium.launch();
+  return base;
+}
+
+async function open(base, path) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
+  await context.route("**/*", (route) =>
+    route.request().url().startsWith(base) ? route.continue() : route.abort());
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(base + path);
+  return { context, page, errors };
+}
+
+
+const EX = "https://example.org/rail#";
+const STATION = "urn:tripletrail:shape:" + encodeURIComponent(EX + "Station");
+
+test("an IRI template is checked, saved and used for a new record, and searchable is turned off", async (t) => {
+  const base = await serve();
+  assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  const save = page.locator("#shapes-save");
+  await page.getByRole("button", { name: "All settings…" }).click();
+  const template = page.locator("#shapes-f-n-iriTemplate");
+
+  // A placeholder that is no key: refused, shown next to the field, nothing saved.
+  await template.fill("https://example.org/station/{nope}");
+  await template.press("Tab");
+  await save.click();
+  const error = page.locator("#shapes-f-n-iriTemplate-error");
+  await error.waitFor();
+  assert.match(await error.textContent(), /\{nope\} is no key of the shape: use \{uuid\} or one of .*code/);
+  assert.equal(await page.locator("#shapes-f-n-iriTemplate").getAttribute("aria-invalid"), "true");
+  assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), "shapes-f-n-iriTemplate");
+
+  // A key of the shape: saved, and a record made without an IRI gets one from it.
+  await page.locator("#shapes-f-n-iriTemplate").fill("https://example.org/station/{code}");
+  await page.locator("#shapes-f-n-iriTemplate").press("Tab");
+  assert.equal(await error.count(), 0);
+  await page.getByLabel("searchable of the node shape").uncheck();
+  await save.click();
+  await page.getByText(/Saved as version 2/).waitFor();
+  await page.locator("#shapes-save", { hasText: "Save changes" }).waitFor();
+  const o = await (await fetch(base + "/$/datasets/ds/shapes/outline")).json();
+  const s = o.shapes.find((x) => x.iri === STATION);
+  assert.equal(s.iriTemplate, "https://example.org/station/{code}");
+  assert.equal(s.searchable, false);
+  const made = await fetch(base + "/ds/api/v1/Station", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label: "Halle", code: "HAL" }),
+  });
+  const answer = await made.json();
+  assert.equal(made.status, 201, JSON.stringify(answer));
+  assert.equal(answer.id, "https://example.org/station/HAL");
+});
