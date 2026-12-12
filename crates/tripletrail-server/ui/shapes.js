@@ -784,9 +784,10 @@ window.TripleTrailShapes = (function () {
     const focus = state.lastField;
     try {
       const r = await ui.api("POST", base(state.ds) + "/edit", { body: editBody(), type: "application/json" });
-      ui.toast(`Saved as version ${r.version} (${r.changed.join(", ")})`, "ok");
       state.focus = focus;
       await load();
+      // Once the page is drawn again with the saved set, so that "Saved" means it shows (#1163).
+      ui.toast(`Saved as version ${r.version} (${r.changed.join(", ")})`, "ok");
     } catch (e) { if (!showError(e)) ui.fail(e); }
   }
 
