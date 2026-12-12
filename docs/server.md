@@ -490,8 +490,11 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   `SOURCE_DATE_EPOCH` are kept), in a temporary folder, without downloading what a schema
   imports, for at most 120 seconds.
 - The spatial index is built in the background at start, and again after a write that drops
-  it, rather than on the first spatial query. `/$/ready` answers 200 once every dataset is open
-  and its index built (503 before), and `/$/status` gives the state per dataset.
+  it (a bulk load, say), rather than on the first spatial query. A background build that fails,
+  or that writes kept overtaking, is tried again after 1 s, then 2, 4, … up to every 60 s, with
+  a `spatial index build failed` or `not kept` line on standard error, until the index is
+  kept (#1082). `/$/ready` answers 200 once every dataset is open and its index built (503
+  before), and `/$/status` gives the state per dataset.
 - With `--location`, routing networks and their contraction hierarchies are kept in
   `<location>/<dataset>.networks`, so a restart does not rebuild them, and so are the graphs
   of `tt:nearest` (in `vectors/`, see [vector search](vector-search.md#exact-then-approximate)).

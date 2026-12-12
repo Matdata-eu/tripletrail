@@ -14,6 +14,11 @@ versions may change the store format and the API; the release notes say how to u
   instead of `same-origin`, so the tile requests send the server's origin as `Referer`, as
   OpenStreetMap's tile usage policy requires; other sites still never see a page's path or
   query. See [server](docs/server.md#running-it-in-production).
+- After a bulk load, the server builds the spatial index again until it is kept (#1082): a
+  background build that failed, or that writes overtook, was not tried again, so `/$/ready`
+  answered `503` until a spatial query built the index. It is retried after 1 s, then up to
+  every 60 s, with a line on standard error. See
+  [the server](docs/server.md#main-options).
 
 ## 0.4.0 - 2026-12-06
 
