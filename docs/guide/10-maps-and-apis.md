@@ -438,7 +438,8 @@ around Brussels-Central: the station, the two sections that link to it and its g
 geometry has no IRI of its own (it is a blank node), so its node is named by the link to it and
 its WKT type, `hasGeometry · Point`; a blank node with a class shows the class instead, and
 one with a label its label. Click a node to open its links. Click S01 and then Brussels-South, and the graph grows to the sections leaving
-Brussels-South and the stations at their other ends.
+Brussels-South and the stations at their other ends. The new nodes appear around the one you
+opened; the nodes already drawn stay where they are.
 
 - A node with many links of one kind shows the first 8 and a box such as `has (9,950 more)`;
   click it for 50 more.

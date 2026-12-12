@@ -3337,7 +3337,10 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   map (its layer shown) and opens its page beside it.
 - **Explore** (`/$/ui/explore/{ds}?iri=…`): the graph around a resource, drawn as nodes and
   links. Clicking a node opens its links: up to 8 per predicate and direction are drawn, the
-  rest stay in a group box (`has (9,950 more)`) that shows 50 more at each click. The panel
+  rest stay in a group box (`has (9,950 more)`) that shows 50 more at each click. A node's
+  small groups come in one query with their labels and classes; its new neighbours are placed
+  around it and settle, while the nodes already drawn stay where they are. A shared link
+  reopens its nodes a level at a time, six side by side. The panel
   beside the graph has the selected node's values, its links with how many are shown, and
   *Collapse*, *Pin* (drag a node to pin it too), *Hide*, *Open page* (its describe page) and
   *Start here*. *Filter* hides predicates and classes. At most 1,500 nodes are drawn. A blank

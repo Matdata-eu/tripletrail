@@ -102,13 +102,16 @@ window.TripleTrailExplore = (function () {
     const id = nodeId(term);
     let n = state.nodes.get(id);
     if (n) return n;
-    const angle = Math.random() * 2 * Math.PI;
-    const r = near ? 60 + Math.random() * 40 : 0;
+    // New neighbours go on a ring around the node they came from, spread by the golden angle,
+    // so that only they need to settle (#1107).
+    const k = near ? (near.children = (near.children || 0) + 1) : 0;
+    const angle = near ? (near.ring ??= Math.random() * 2 * Math.PI) + k * 2.39996 : 0;
+    const r = near ? 80 + 12 * Math.sqrt(k) : 0;
     n = {
       id, iri: term.type === "uri" ? term.value : null, blank: term.type === "bnode",
       label: term.type === "uri" ? shortName(term.value) : via ? shortName(via) : "blank node",
       classes: [], x: (near ? near.x : 0) + r * Math.cos(angle), y: (near ? near.y : 0) + r * Math.sin(angle),
-      vx: 0, vy: 0, pinned: false,
+      vx: 0, vy: 0, pinned: false, fresh: true,
     };
     state.nodes.set(id, n);
     return n;
@@ -162,12 +165,57 @@ window.TripleTrailExplore = (function () {
       if (b.l && !d.label) d.label = b.l.value;
       if (b.w && !d.wkt) d.wkt = wktType(b.w.value);
     }
-    for (const [n, d] of seen) {
-      n.classes = [...d.classes].sort();
-      const kind = n.classes.length ? shortName(n.classes[0]) : d.wkt;
-      n.label = d.label || (kind ? shortName(pred) + " · " + kind : shortName(pred));
-      n.described = true;
+    for (const [n, d] of seen) describe(n, d.label, [...d.classes], d.wkt, pred);
+  }
+  /**
+   * Gives `n` its label and classes. A blank node without a label is named by the predicate
+   * `via` with its first class or its geometry's WKT type (#1056).
+   */
+  function describe(n, label, classes, wkt, via) {
+    n.classes = [...new Set(classes)].sort();
+    if (n.blank) {
+      const kind = n.classes.length ? shortName(n.classes[0]) : wkt;
+      n.label = label || (kind ? shortName(via) + " · " + kind : shortName(via));
+    } else if (label) {
+      n.label = label;
     }
+    n.described = true;
+  }
+  /** The optional patterns that give `?o` a label (?l), its classes (?c) and a WKT (?w). */
+  const DESCRIBE_O = "OPTIONAL { VALUES ?lp { " + LABELS.map((l) => "<" + l + ">").join(" ") + " } ?o ?lp ?l } " +
+    "OPTIONAL { ?o <" + RDF_TYPE + "> ?c FILTER(isIRI(?c)) } OPTIONAL { FILTER(isBlank(?o)) ?o <" + AS_WKT + "> ?w } ";
+  /**
+   * Draws all the neighbours of the small `groups` of `node` (each of at most INLINE) from one
+   * query, which also names them, instead of a query or two per group (#1107).
+   */
+  async function openSmall(node, groups) {
+    const x = iriRef(node.iri);
+    const byKey = new Map();
+    const preds = { out: [], in: [] };
+    for (const g of groups) {
+      const p = iriRef(g.pred);
+      if (!x || !p) continue;
+      byKey.set(g.dir + "|" + g.pred, g);
+      preds[g.dir].push(p);
+    }
+    if (!byKey.size) return;
+    const branches = [];
+    if (preds.out.length) branches.push("{ VALUES ?p { " + preds.out.join(" ") + " } " + x + " ?p ?o FILTER(!isLiteral(?o)) BIND(\"out\" AS ?dir) }");
+    if (preds.in.length) branches.push("{ VALUES ?p { " + preds.in.join(" ") + " } ?o ?p " + x + " BIND(\"in\" AS ?dir) }");
+    const rows = await select("SELECT ?dir ?p ?o (SAMPLE(?l) AS ?label) (GROUP_CONCAT(DISTINCT STR(?c); separator=\" \") AS ?cs) (SAMPLE(?w) AS ?wkt) " +
+      "WHERE { " + branches.join(" UNION ") + " " + DESCRIBE_O + "} GROUP BY ?dir ?p ?o ORDER BY ?dir ?p ?o");
+    for (const b of rows) {
+      const g = byKey.get(b.dir.value + "|" + b.p.value);
+      if (!g) continue;
+      const other = addNode(b.o, node, g.pred);
+      if (g.dir === "out") addEdge(node, g.pred, other);
+      else addEdge(other, g.pred, node);
+      if (!other.described) {
+        describe(other, b.label ? b.label.value : null, b.cs && b.cs.value ? b.cs.value.split(" ") : [],
+          b.wkt ? wktType(b.wkt.value) : null, g.pred);
+      }
+    }
+    for (const g of byKey.values()) g.shown = g.count;
   }
 
   /** Expands `node`: its groups, small ones drawn at once. */
@@ -175,13 +223,23 @@ window.TripleTrailExplore = (function () {
     if (!node.iri || state.open.has(node.iri)) return;
     state.open.add(node.iri);
     const groups = await summary(node);
+    // The small groups come in one query, the opened pages of large ones beside it (#1107).
+    const small = [], paged = [];
+    let room = MAX_NODES - state.nodes.size, full = false;
     for (const g of groups) {
       const key = node.iri + "|" + g.dir + "|" + g.pred;
       const group = { key, node, dir: g.dir, pred: g.pred, count: g.count, shown: 0 };
       state.groups.set(key, group);
-      if (g.count <= INLINE) await openGroup(group, 1, true);
-      else if (state.openGroups.has(key)) await openGroup(group, state.openGroups.get(key), true);
+      if (g.count <= INLINE) {
+        if (g.count > room) { full = true; continue; }
+        room -= g.count;
+        small.push(group);
+      } else if (state.openGroups.has(key)) {
+        paged.push(group);
+      }
     }
+    if (full) ui.toast("At most " + MAX_NODES.toLocaleString() + " nodes: hide or collapse some first.", "bad");
+    await Promise.all([openSmall(node, small), ...paged.map((g) => openGroup(g, state.openGroups.get(g.key), true))]);
     if (!quiet) { await describeNodes(); restart(); save(); }
   }
   /** Shows `pages` pages of `group`'s neighbours. */
@@ -192,8 +250,10 @@ window.TripleTrailExplore = (function () {
       ui.toast("At most " + MAX_NODES.toLocaleString() + " nodes: hide or collapse some first.", "bad");
       return;
     }
-    for (let k = Math.floor(group.shown / size); k * size < want; k++) {
-      for (const term of await neighbours(group.node, group.dir, group.pred, k, size)) {
+    const requests = [];
+    for (let k = Math.floor(group.shown / size); k * size < want; k++) requests.push(neighbours(group.node, group.dir, group.pred, k, size));
+    for (const terms of await Promise.all(requests)) {
+      for (const term of terms) {
         const other = addNode(term, group.node, group.pred);
         if (group.dir === "out") addEdge(group.node, group.pred, other);
         else addEdge(other, group.pred, group.node);
@@ -243,19 +303,19 @@ window.TripleTrailExplore = (function () {
   /** Labels and classes of the nodes that have none yet. */
   async function describeNodes() {
     const todo = [...state.nodes.values()].filter((n) => n.iri && !n.described && iriRef(n.iri));
-    for (let i = 0; i < todo.length; i += 200) {
-      const part = todo.slice(i, i + 200);
-      const values = "VALUES ?s { " + part.map((n) => iriRef(n.iri)).join(" ") + " }";
-      const [labels, types] = await Promise.all([
-        select("SELECT ?s (SAMPLE(?l) AS ?label) WHERE { " + values + " VALUES ?p { " + LABELS.map((p) => "<" + p + ">").join(" ") +
-          " } ?s ?p ?l } GROUP BY ?s"),
-        select("SELECT ?s ?c WHERE { " + values + " ?s <" + RDF_TYPE + "> ?c FILTER(isIRI(?c)) } ORDER BY ?s ?c"),
-      ]);
+    const parts = [];
+    for (let i = 0; i < todo.length; i += 200) parts.push(todo.slice(i, i + 200));
+    // A label and the classes of each in one query per 200 nodes, the parts side by side.
+    await Promise.all(parts.map(async (part) => {
+      const rows = await select("SELECT ?o (SAMPLE(?l) AS ?label) (GROUP_CONCAT(DISTINCT STR(?c); separator=\" \") AS ?cs) WHERE { VALUES ?o { " +
+        part.map((n) => iriRef(n.iri)).join(" ") + " } " + DESCRIBE_O + "} GROUP BY ?o");
       const byIri = new Map(part.map((n) => [n.iri, n]));
-      for (const b of labels) if (b.label && byIri.has(b.s.value)) byIri.get(b.s.value).label = b.label.value;
-      for (const b of types) if (byIri.has(b.s.value)) byIri.get(b.s.value).classes.push(b.c.value);
+      for (const b of rows) {
+        const n = byIri.get(b.o.value);
+        if (n) describe(n, b.label ? b.label.value : null, b.cs && b.cs.value ? b.cs.value.split(" ") : [], null);
+      }
       for (const n of part) n.described = true;
-    }
+    }));
   }
   /**
    * Adds a shortest path from `a` to `b` (IRIs), over links of any predicate followed either
@@ -332,7 +392,7 @@ window.TripleTrailExplore = (function () {
     for (const g of groups) {
       if (g.x == null) {
         const a = Math.random() * 2 * Math.PI;
-        Object.assign(g, { x: g.node.x + 80 * Math.cos(a), y: g.node.y + 80 * Math.sin(a), vx: 0, vy: 0 });
+        Object.assign(g, { x: g.node.x + 80 * Math.cos(a), y: g.node.y + 80 * Math.sin(a), vx: 0, vy: 0, fresh: true });
       }
     }
     return groups;
@@ -341,9 +401,20 @@ window.TripleTrailExplore = (function () {
   let frame = null;
   /** Whether the user moved or zoomed the view since the layout last started. */
   let userView = false;
-  function restart() {
+  /** Whether the view follows the layout while it settles: when a link is opened, not on expands. */
+  let following = false;
+  /** Repulsion reaches this far. */
+  const REACH = 500;
+  /** The side of the grid's squares the layout buckets bodies in. */
+  const CELL = 125;
+  /**
+   * Lets the new bodies settle (#1107): those added since the last layout, around the nodes
+   * they came from. Bodies already placed stay where they are, so the picture keeps its shape.
+   */
+  function restart(follow) {
     state.ticks = 0;
     userView = false;
+    following = !!follow;
     if (!frame) frame = requestAnimationFrame(tick);
     draw();
     updateMap();
@@ -355,39 +426,74 @@ window.TripleTrailExplore = (function () {
     const nodes = visibleNodes(edges);
     const groups = placeGroups(visibleGroups());
     const bodies = [...nodes, ...groups];
+    const moving = new Set(bodies.filter((b) => b.fresh && !b.pinned && b !== dragging && b.id !== state.start));
     const alpha = Math.max(0.02, 1 - state.ticks / 300);
-    // Repulsion between every pair (a few hundred bodies: fine).
-    for (let i = 0; i < bodies.length; i++) {
-      const a = bodies[i];
-      for (let j = i + 1; j < bodies.length; j++) {
-        const b = bodies[j];
-        let dx = a.x - b.x, dy = a.y - b.y;
-        let d2 = dx * dx + dy * dy;
-        if (d2 < 1) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = 1; }
-        if (d2 > 250000) continue;
-        const f = (1600 / d2) * alpha;
-        a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+    // Repulsion on the moving bodies from those within REACH, through a grid of CELL squares:
+    // exact from the bodies in the squares next to it, and from each farther square as one
+    // body of its weight at its centre, so a frame costs about (moving × squares), not
+    // (bodies²) (#1107).
+    const grid = new Map();
+    const cell = (v) => Math.floor(v / CELL);
+    // A number for each square: strings would cost more than the forces.
+    const at = (i, j) => i * 1048576 + j;
+    for (const b of bodies) {
+      const key = at(cell(b.x), cell(b.y));
+      let c = grid.get(key);
+      if (!c) grid.set(key, (c = { bodies: [], x: 0, y: 0 }));
+      c.bodies.push(b); c.x += b.x; c.y += b.y;
+    }
+    const push = (a, dx, dy, weight) => {
+      let d2 = dx * dx + dy * dy;
+      if (d2 < 1) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = 1; }
+      if (d2 > REACH * REACH) return;
+      const f = (1600 / d2) * alpha * weight;
+      a.vx += dx * f; a.vy += dy * f;
+    };
+    const span = Math.ceil(REACH / CELL);
+    for (const a of moving) {
+      const cx = cell(a.x), cy = cell(a.y);
+      for (let i = cx - span; i <= cx + span; i++) {
+        for (let j = cy - span; j <= cy + span; j++) {
+          const c = grid.get(at(i, j));
+          if (!c) continue;
+          if (Math.abs(i - cx) <= 1 && Math.abs(j - cy) <= 1) {
+            for (const b of c.bodies) if (b !== a) push(a, a.x - b.x, a.y - b.y, 1);
+          } else {
+            const n = c.bodies.length;
+            push(a, a.x - c.x / n, a.y - c.y / n, n);
+          }
+        }
       }
     }
     const spring = (a, b, len) => {
+      if (!a.fresh && !b.fresh) return;
       const dx = b.x - a.x, dy = b.y - a.y;
       const d = Math.sqrt(dx * dx + dy * dy) || 1;
       const f = ((d - len) / d) * 0.06 * alpha;
-      a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+      if (a.fresh) { a.vx += dx * f; a.vy += dy * f; }
+      if (b.fresh) { b.vx -= dx * f; b.vy -= dy * f; }
     };
     for (const e of edges) spring(e.from, e.to, 90);
     for (const g of groups) spring(g.node, g, 70);
-    for (const b of bodies) {
+    let most = 0;
+    for (const b of moving) {
       b.vx -= b.x * 0.002 * alpha; b.vy -= b.y * 0.002 * alpha;
-      if (b.pinned || b === dragging) { b.vx = 0; b.vy = 0; continue; }
       b.vx *= 0.6; b.vy *= 0.6;
+      // At most 30 px a frame: a node pulled by many links at once does not overshoot.
+      const speed = Math.hypot(b.vx, b.vy);
+      if (speed > 30) { b.vx *= 30 / speed; b.vy *= 30 / speed; }
       b.x += b.vx; b.y += b.vy;
+      most = Math.max(most, Math.abs(b.vx) + Math.abs(b.vy));
     }
+    for (const b of bodies) if (!moving.has(b)) { b.vx = 0; b.vy = 0; }
     state.ticks++;
-    // While the layout settles, the view follows it unless the user took over.
-    if (!userView && (state.ticks % 30 === 0 || state.ticks === 300)) fit(true);
-    draw();
-    if (state.ticks < 300) frame = requestAnimationFrame(tick);
+    // Settled: nothing moves more than a tenth of a pixel, or 300 frames.
+    const done = !moving.size || state.ticks >= 300 || (state.ticks > 20 && most < 0.1);
+    if (done) for (const b of bodies) b.fresh = false;
+    // While a link opens, the view follows the layout unless the user took over.
+    if (following && !userView && (state.ticks % 30 === 0 || done)) fit(true);
+    move();
+    if (!done) frame = requestAnimationFrame(tick);
   }
 
   /** Fits the view to what is shown (at most 1.5 times), drawing it unless `quiet`. */
@@ -413,32 +519,62 @@ window.TripleTrailExplore = (function () {
     return e;
   };
   const predName = (p) => shortName(p);
-  function draw() {
-    if (!svg || !state) return;
+  /** The elements the last draw made, to move them while the layout settles. */
+  let drawn = null;
+  /** Sets the view's transform and the zoom classes. */
+  function view() {
     const v = state.view;
     layer.setAttribute("transform", "translate(" + v.x + "," + v.y + ") scale(" + v.k + ")");
     // Zoomed out, labels keep about 9 px on screen; edge labels go, and so do all below 0.2.
     layer.style.setProperty("--ex-label", Math.max(11, 9 / v.k).toFixed(1) + "px");
     layer.classList.toggle("ex-far", v.k < 0.6);
     layer.classList.toggle("ex-very-far", v.k < 0.2);
+  }
+  /**
+   * Moves what the last draw made to where the bodies are now, without making the elements
+   * again: a frame of the layout or a drag stays cheap with many nodes (#1107).
+   */
+  function move() {
+    if (!svg || !state) return;
+    if (!drawn) { draw(); return; }
+    view();
+    for (const [e, line, t] of drawn.edges) {
+      line.setAttribute("x1", e.from.x); line.setAttribute("y1", e.from.y);
+      line.setAttribute("x2", e.to.x); line.setAttribute("y2", e.to.y);
+      if (t) { t.setAttribute("x", (e.from.x + e.to.x) / 2); t.setAttribute("y", (e.from.y + e.to.y) / 2 - 3); }
+    }
+    for (const [g, box, link] of drawn.groups) {
+      box.setAttribute("transform", "translate(" + g.x + "," + g.y + ")");
+      link.setAttribute("x1", g.node.x); link.setAttribute("y1", g.node.y);
+      link.setAttribute("x2", g.x); link.setAttribute("y2", g.y);
+    }
+    for (const [n, g] of drawn.nodes) g.setAttribute("transform", "translate(" + n.x + "," + n.y + ")");
+  }
+  function draw() {
+    if (!svg || !state) return;
+    view();
     const edges = visibleEdges();
     const nodes = visibleNodes(edges);
     const groups = visibleGroups();
     const out = [];
+    drawn = { edges: [], groups: [], nodes: [] };
     for (const e of edges) {
       const line = svgEl("line", { x1: e.from.x, y1: e.from.y, x2: e.to.x, y2: e.to.y, class: "ex-edge" + (state.pathEdges.has(e.key) ? " ex-path" : ""), "marker-end": "url(#ex-arrow)" });
       const title = svgEl("title");
       title.textContent = predName(e.pred) + " (" + e.pred + ")";
       line.append(title);
       out.push(line);
+      let t = null;
       if (edges.length <= 150) {
-        const t = svgEl("text", { x: (e.from.x + e.to.x) / 2, y: (e.from.y + e.to.y) / 2 - 3, class: "ex-edge-label" });
+        t = svgEl("text", { x: (e.from.x + e.to.x) / 2, y: (e.from.y + e.to.y) / 2 - 3, class: "ex-edge-label" });
         t.textContent = predName(e.pred);
         out.push(t);
       }
+      drawn.edges.push([e, line, t]);
     }
     for (const g of placeGroups(groups)) {
-      out.push(svgEl("line", { x1: g.node.x, y1: g.node.y, x2: g.x, y2: g.y, class: "ex-edge ex-group-edge" }));
+      const link = svgEl("line", { x1: g.node.x, y1: g.node.y, x2: g.x, y2: g.y, class: "ex-edge ex-group-edge" });
+      out.push(link);
       const box = svgEl("g", { class: "ex-group", transform: "translate(" + g.x + "," + g.y + ")", tabindex: "0", role: "button" });
       box.dataset.group = g.key;
       const text = (g.dir === "in" ? "← " : "") + predName(g.pred) + " (" + (g.count - g.shown).toLocaleString() + (g.shown ? " more" : "") + ")";
@@ -451,6 +587,7 @@ window.TripleTrailExplore = (function () {
       title.textContent = "Show " + Math.min(PAGE, g.count - g.shown) + " more of " + g.pred + (g.dir === "in" ? " (incoming)" : "");
       box.append(title);
       out.push(box);
+      drawn.groups.push([g, box, link]);
     }
     for (const n of nodes) {
       const open = n.iri && state.open.has(n.iri);
@@ -468,6 +605,7 @@ window.TripleTrailExplore = (function () {
       title.textContent = (n.iri || n.label) + (n.classes.length ? "\n" + n.classes.map(shortName).join(", ") : "");
       g.append(title);
       out.push(g);
+      drawn.nodes.push([n, g]);
     }
     layer.replaceChildren(...out);
     const status = page().querySelector(".ex-status");
@@ -503,18 +641,31 @@ window.TripleTrailExplore = (function () {
     for (const p of words(q, "hidePredicates")) state.hiddenPredicates.add(p);
     for (const c of words(q, "hideClasses")) state.hiddenClasses.add(c);
     await expand(start, true);
-    for (const iri of words(q, "open")) {
-      const n = state.nodes.get(iri);
-      if (n) await expand(n, true);
+    // The opened nodes level by level: those the graph reaches so far, a few at a time (#1107).
+    const opened = words(q, "open");
+    let todo = opened;
+    while (todo.length) {
+      const ready = todo.filter((iri) => state.nodes.has(iri));
+      if (!ready.length) break;
+      todo = todo.filter((iri) => !state.nodes.has(iri));
+      await inParallel(ready, 6, (iri) => expand(state.nodes.get(iri), true));
     }
+    // The link keeps them in its order.
+    state.open = new Set([...[state.start, ...opened].filter((i) => state.open.has(i)), ...state.open]);
     for (const p of words(q, "paths").slice(0, 10)) {
       const i = p.indexOf("|");
       if (i > 0) await addPath(p.slice(0, i), p.slice(i + 1), true);
     }
     await describeNodes();
     select_(start);
-    restart();
+    restart(true);
     save();
+  }
+  /** Runs `f` on each of `items`, at most `n` at a time. */
+  async function inParallel(items, n, f) {
+    let next = 0;
+    const worker = async () => { while (next < items.length) await f(items[next++]); };
+    await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker));
   }
 
   // ---------- side panel ----------
@@ -534,7 +685,7 @@ window.TripleTrailExplore = (function () {
         n.iri ? (state.open.has(n.iri)
           ? el("button", { class: "btn small", onclick: () => collapse(n) }, "Collapse")
           : el("button", { class: "btn small", onclick: () => expand(n).then(() => select_(n)).catch(ui.fail) }, "Expand")) : null,
-        el("button", { class: "btn small", onclick: () => { n.pinned = !n.pinned; select_(n); restart(); } }, n.pinned ? "Unpin" : "Pin"),
+        el("button", { class: "btn small", onclick: () => { n.pinned = !n.pinned; n.fresh = !n.pinned; select_(n); restart(); } }, n.pinned ? "Unpin" : "Pin"),
         n.id !== state.start ? el("button", { class: "btn small", onclick: () => { state.hidden.add(n.id); select_(null); restart(); save(); } }, "Hide") : null,
         n.iri ? el("a", { class: "btn small", href: "/" + encodeURIComponent(state.ds) + "/describe?iri=" + encodeURIComponent(n.iri), target: "_blank", rel: "noopener" }, "Open page") : null,
         n.iri && n.id !== state.start ? el("button", { class: "btn small", onclick: () => ui.go("explore/" + encodeURIComponent(state.ds) + "?iri=" + encodeURIComponent(n.iri)) }, "Start here") : null,
@@ -562,7 +713,8 @@ window.TripleTrailExplore = (function () {
     show(head, el("p", { class: "muted small" }, "Loading values…"));
     if (!n.iri || !iriRef(n.iri)) { show(head); return; }
     try {
-      const rows = await select("SELECT ?p ?o WHERE { " + iriRef(n.iri) + " ?p ?o FILTER(isLiteral(?o)) } ORDER BY ?p ?o LIMIT " + (MAX_LITERALS + 1));
+      // Read once per node: selecting it again, or after it opens, asks nothing (#1107).
+      const rows = n.values || (n.values = await select("SELECT ?p ?o WHERE { " + iriRef(n.iri) + " ?p ?o FILTER(isLiteral(?o)) } ORDER BY ?p ?o LIMIT " + (MAX_LITERALS + 1)));
       if (state.selected !== n.id) return;
       const table = el("dl", { class: "kv ex-values" });
       for (const b of rows.slice(0, MAX_LITERALS)) {
@@ -683,6 +835,7 @@ window.TripleTrailExplore = (function () {
     if (map) { try { map.remove(); } catch (e) { /* gone */ } }
     map = null; mapReady = null;
     state.showMap = q.get("map") === "1";
+    drawn = null;
     svg = svgEl("svg", { class: "ex-graph", role: "img", "aria-label": "The graph around " + start });
     const defs = svgEl("defs");
     const marker = svgEl("marker", { id: "ex-arrow", viewBox: "0 0 10 10", refX: "18", refY: "5", markerWidth: "6", markerHeight: "6", orient: "auto-start-reverse" });
@@ -849,8 +1002,8 @@ window.TripleTrailExplore = (function () {
       if (!ev.target.closest("[data-group]")) { pan = { x: ev.clientX - state.view.x, y: ev.clientY - state.view.y }; svg.setPointerCapture(ev.pointerId); }
     });
     svg.addEventListener("pointermove", (ev) => {
-      if (dragging) { const p = point(ev); dragging.x = p.x; dragging.y = p.y; moved = true; draw(); }
-      else if (pan) { state.view.x = ev.clientX - pan.x; state.view.y = ev.clientY - pan.y; moved = true; userView = true; draw(); }
+      if (dragging) { const p = point(ev); dragging.x = p.x; dragging.y = p.y; moved = true; move(); }
+      else if (pan) { state.view.x = ev.clientX - pan.x; state.view.y = ev.clientY - pan.y; moved = true; userView = true; move(); }
     });
     svg.addEventListener("pointerup", () => {
       if (dragging && moved) { dragging.pinned = true; restart(); }
