@@ -9,6 +9,7 @@
 //! the shapes), the last [`KEEP`] of them.
 
 use crate::admin::{Entry, rfc3339};
+use crate::shapes::preview::{inline, validation};
 use crate::shapes::{self as local, Binding};
 use crate::{HttpError, Params, State};
 use serde_json::{Value, json};
@@ -500,11 +501,6 @@ pub(crate) fn propose(
 
 /// Longest a proposal's background validation runs, both sets of shapes together.
 const VALIDATION_TIME: Duration = Duration::from_secs(60 * 60);
-/// New results a validation lists, at most.
-const NEW_LISTED: usize = 20;
-/// Distinct results a validation tells apart, at most: past it, it gives counts by shape and
-/// not which results are new or gone.
-const RESULTS_COMPARED: usize = tripletrail::shacl::FINDING_KEYS_HELD;
 
 /// One background validation at a time on the server: the others wait, `queued`.
 static VALIDATING: Mutex<()> = Mutex::new(());
@@ -520,160 +516,6 @@ fn this_server() -> &'static str {
             .unwrap_or_default();
         format!("{}-{nanos:x}", std::process::id())
     })
-}
-
-/// A term as text: an IRI as it is, anything else as in N-Triples.
-fn text_of(t: &tripletrail::oxigraph::model::Term) -> String {
-    match t {
-        tripletrail::oxigraph::model::Term::NamedNode(n) => n.as_str().to_owned(),
-        other => other.to_string(),
-    }
-}
-
-/// A SHACL path as text, in SPARQL's syntax.
-fn path_text(p: &tripletrail::shacl::Path) -> String {
-    use tripletrail::shacl::Path;
-    let inner = |p: &Path| match p {
-        Path::Predicate(_) => path_text(p),
-        _ => format!("({})", path_text(p)),
-    };
-    match p {
-        Path::Predicate(n) => n.as_str().to_owned(),
-        Path::Inverse(p) => format!("^{}", inner(p)),
-        Path::Sequence(list) => list.iter().map(inner).collect::<Vec<_>>().join("/"),
-        Path::Alternative(list) => list.iter().map(inner).collect::<Vec<_>>().join("|"),
-        Path::ZeroOrMore(p) => format!("{}*", inner(p)),
-        Path::OneOrMore(p) => format!("{}+", inner(p)),
-        Path::ZeroOrOne(p) => format!("{}?", inner(p)),
-    }
-}
-
-/// The dataset's data validated with `before` and with `after` (the validation reader's
-/// shapes as they are and as proposed), both in one read of the store so that they see the
-/// same data. Results are told apart by their finding key (focus node, path, value, shape,
-/// component and severity: `ValidationResult::key`), and folded as they come: a count per
-/// result and per shape,
-/// and the first [`NEW_LISTED`] new ones in full. Gives how many results each set gives,
-/// how many are new and gone, the new ones by shape, and the first new ones; past
-/// [`RESULTS_COMPARED`] distinct results, the counts by shape only (`compared: false`).
-fn validation(
-    engine: &tripletrail::Engine,
-    before: &Graph,
-    after: &Graph,
-    timeout: Option<Duration>,
-) -> Value {
-    use std::collections::HashMap;
-    let started = std::time::Instant::now();
-    let (engine, _deadline) = crate::with_deadline(engine, timeout);
-    // Per result: after's count less before's, and its shape (an index into `shapes`).
-    let mut found: HashMap<u128, (i64, u32)> = HashMap::new();
-    let mut shapes: Vec<String> = Vec::new();
-    let mut shape_index: HashMap<String, u32> = HashMap::new();
-    let mut by_shape: Vec<[u64; 3]> = Vec::new(); // before, after, new
-    let (mut counts, mut new, mut compared) = ([0u64; 2], 0u64, true);
-    let mut listed: Vec<Value> = Vec::new();
-    // A blank node shape is told by what it says (in its set), not by its label.
-    let sets = [before, after];
-    let mut blank: HashMap<(usize, tripletrail::oxigraph::model::Term), String> = HashMap::new();
-    let outcome = engine.validate_graphs_results(&[before, after], &mut |set, r| {
-        counts[set] += 1;
-        let shape = match r.source_shape {
-            tripletrail::oxigraph::model::Term::BlankNode(_) => blank
-                .entry((set, r.source_shape.clone()))
-                .or_insert_with(|| inline(sets[set], r.source_shape.as_ref()))
-                .clone(),
-            other => text_of(other),
-        };
-        let index = match shape_index.get(&shape) {
-            Some(i) => *i,
-            None => {
-                let i = shapes.len() as u32;
-                shapes.push(shape.clone());
-                shape_index.insert(shape, i);
-                by_shape.push([0; 3]);
-                i
-            }
-        };
-        by_shape[index as usize][set] += 1;
-        if !compared {
-            return;
-        }
-        let key = r.key();
-        if found.len() >= RESULTS_COMPARED && !found.contains_key(&key) {
-            compared = false;
-            found = HashMap::new();
-            return;
-        }
-        let entry = found.entry(key).or_insert((0, index));
-        if set == 0 {
-            entry.0 -= 1;
-        } else {
-            entry.0 += 1;
-            // Before is done: an occurrence past before's count of it is new.
-            if entry.0 > 0 {
-                new += 1;
-                by_shape[index as usize][2] += 1;
-                if listed.len() < NEW_LISTED {
-                    let [focus, path, value, shape, component, severity] = [
-                        text_of(&r.focus_node),
-                        r.result_path.as_deref().map(path_text).unwrap_or_default(),
-                        r.value.as_ref().map(text_of).unwrap_or_default(),
-                        shapes[index as usize].clone(),
-                        text_of(&r.source_constraint_component),
-                        text_of(r.severity),
-                    ];
-                    let mut one = json!({ "focus": focus, "shape": shape, "component": component, "severity": severity });
-                    if !path.is_empty() {
-                        one["path"] = json!(path);
-                    }
-                    if !value.is_empty() {
-                        one["value"] = json!(value);
-                    }
-                    listed.push(one);
-                }
-            }
-        }
-    });
-    let ms = started.elapsed().as_millis() as u64;
-    if let Err(e) = outcome {
-        return json!({ "status": "failed", "error": e.to_string(), "ms": ms });
-    }
-    let gone: u64 = found.values().map(|(k, _)| (-k).max(0) as u64).sum();
-    let mut order: Vec<usize> = (0..shapes.len()).collect();
-    let mut answer = json!({
-        "status": "done",
-        "before": counts[0],
-        "after": counts[1],
-        "compared": compared,
-        "ms": ms,
-    });
-    if compared {
-        order.retain(|i| by_shape[*i][2] > 0);
-        order.sort_by(|a, b| {
-            by_shape[*b][2]
-                .cmp(&by_shape[*a][2])
-                .then(shapes[*a].cmp(&shapes[*b]))
-        });
-        answer["new"] = json!(new);
-        answer["gone"] = json!(gone);
-        answer["newByShape"] = json!(
-            order
-                .iter()
-                .take(NEW_LISTED)
-                .map(|i| json!({ "shape": shapes[*i], "results": by_shape[*i][2] }))
-                .collect::<Vec<_>>()
-        );
-        answer["newResults"] = json!(listed);
-    } else {
-        // Too many to tell apart: the shapes with more results than before.
-        let more = |i: &usize| by_shape[*i][1].saturating_sub(by_shape[*i][0]);
-        order.retain(|i| more(i) > 0);
-        order.sort_by(|a, b| more(b).cmp(&more(a)).then(shapes[*a].cmp(&shapes[*b])));
-        answer["moreByShape"] = json!(order.iter().take(NEW_LISTED)
-            .map(|i| json!({ "shape": shapes[*i], "before": by_shape[*i][0], "after": by_shape[*i][1] }))
-            .collect::<Vec<_>>());
-    }
-    answer
 }
 
 /// A validation for the pull request: a short Markdown comment. It gives counts, by shape;
@@ -800,49 +642,6 @@ fn effects(
 fn term(t: TermRef<'_>) -> String {
     match t {
         TermRef::NamedNode(n) => n.as_str().to_owned(),
-        other => other.to_string(),
-    }
-}
-
-/// A term as text, a blank node written out with its triples (sorted), within `g`.
-/// A blank node already on the path is written `[ … ]`, and one term writes at most
-/// [`INLINE_STEPS`] blank nodes, so blank nodes that point at each other take bounded work.
-fn inline(g: &Graph, t: TermRef<'_>) -> String {
-    let mut path = Vec::new();
-    let mut steps = INLINE_STEPS;
-    inline_within(g, t, &mut path, &mut steps)
-}
-
-/// Blank nodes one written term goes through, at most.
-const INLINE_STEPS: usize = 2_000;
-
-fn inline_within(
-    g: &Graph,
-    t: TermRef<'_>,
-    path: &mut Vec<tripletrail::oxigraph::model::BlankNode>,
-    steps: &mut usize,
-) -> String {
-    match t {
-        TermRef::BlankNode(b) => {
-            if *steps == 0 || path.iter().any(|p| p.as_ref() == b) {
-                return "[ … ]".to_owned();
-            }
-            *steps -= 1;
-            path.push(b.into_owned());
-            let mut parts: Vec<String> = g
-                .triples_for_subject(b)
-                .map(|t| {
-                    format!(
-                        "{} {}",
-                        t.predicate,
-                        inline_within(g, t.object, path, steps)
-                    )
-                })
-                .collect();
-            path.pop();
-            parts.sort();
-            format!("[ {} ]", parts.join(" ; "))
-        }
         other => other.to_string(),
     }
 }

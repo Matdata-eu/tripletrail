@@ -952,6 +952,28 @@ pub(crate) fn route(
             };
             match more {
                 [] if get => crate::shapes::reply(state, &entry, request, params),
+                // A dry edit validated (#1165): a read of the dataset under its limits.
+                ["edit"]
+                    if method == Method::Post
+                        && params
+                            .get("validate")
+                            .is_some_and(|v| !matches!(v, "false" | "0")) =>
+                {
+                    if !crate::shapes::dry_run(params)? {
+                        return Err(HttpError::bad_request(
+                            "validate=true previews: give dry=true too, nothing is saved",
+                        ));
+                    }
+                    let folder = crate::shapes::folder_of(state, &entry).ok_or_else(|| {
+                        HttpError(
+                            409,
+                            format!("Dataset {name} has no shapes of its own to edit: it needs --location"),
+                        )
+                    })?;
+                    crate::shapes::preview::edit_and_validate(
+                        state, &entry, &folder, request, params, context,
+                    )
+                }
                 [] => Err(HttpError(405, "The shapes are read with GET".to_owned())),
                 // A pack from git names files and URLs of the server, as a binding does:
                 // only server admins may install one (#148).

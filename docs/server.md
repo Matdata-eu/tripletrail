@@ -1016,6 +1016,36 @@ two requests:
   `all=true` as well, `files` holds every file of the set as it would be, which the page's
   **Preview on map** sends to `POST /{ds}/tiles/preview`.
 
+  With `dry=true&validate=true` (#1165) the dry edit is also validated, and nothing is saved:
+  the dataset's data is validated with the validation reader's shapes as they are and as the
+  changes would make them, and the answer is `{"changed", "validation"}`, `changed` naming the
+  files the edit changes and `validation` as for a [proposal](#proposed-shape-changes-tripletrail-enterprise)
+  (`status`, `before`, `after`, `new`, `gone`, `newByShape`, `goneByShape`, `newResults`,
+  `goneResults`, `ms`, or `compared: false` and `moreByShape`). `validate=true` without
+  `dry=true` answers `400`. What is validated:
+  - `shape=<IRI>` validates one node shape, before and after: the other node shapes keep only
+    what that one refers to (`sh:node`, `sh:and`…), without targets. A shape in neither set
+    answers `404`.
+  - `graph=<IRI>` (repeatable, `default` for the default graph) chooses the data, else the
+    default graph (with `--union-default-graph`, all graphs). One graph is validated where it
+    is, without a copy. Several graphs are validated as one: their union is made in a copy
+    (by term id, sharing the store's quads, when the default graph is among them; otherwise
+    as a copy of their quads). An unknown graph answers `404`.
+  - `inferred=true` adds the graph that keeps the dataset's RDFS or OWL 2 RL entailment
+    (`POST /$/datasets/{name}/entailment`, `--rdfs`, `--owl-rl`: see [Admin API](#admin-api)), so targets reach subclasses' instances; without one kept, `400`.
+    SHACL rules (`sh:rule`) run during validation either way.
+
+  The preview is a read of the dataset under the caller's limits: it ends at the query time
+  limit (`timeout`, at most the dataset's), with `status: "failed"` and its `error`, and counts
+  results as a proposal does. In memory, a union of graphs (several `graph=`, or
+  `inferred=true`) is copied only when its quads fit the budget the facet indexes have, a
+  quarter of the dataset's `maxMemory` or of the server's `--memory-limit` (the lower; with
+  neither, of the machine's memory), at 200 bytes a quad. Past it the preview is `failed`, with
+  an `error` that names the number of quads, before anything is copied. One graph is never
+  copied. Changing shapes needs a dataset admin, who reads all of the
+  dataset's data, so no row rules apply to it; other callers get `403` before anything is read.
+  One preview runs at a time on a dataset (`503` for the next).
+
 The check parses every file and then checks the `tts:` annotations: terms the vocabulary
 defines, readers that are readers, colours `#rrggbb`, zooms from 0 to 24, keys used once
 among the node shapes and once among a node shape's property shapes, one `sh:path` per
@@ -1275,7 +1305,8 @@ curl -X POST -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/jso
   [finding key](validation-and-reasoning.md#finding-keys) (focus node, path, value, source
   shape by its stable IRI, constraint component and severity). In the answer, a blank source
   shape is written out, IRIs are as they are and other terms as in N-Triples. With them come `newByShape` (the 20 shapes with the most new results) and
-  `newResults` (the first 20), and `ms`. Results are counted as they are found, some 40 bytes
+  `newResults` (the first 20), `goneByShape` and `goneResults` (the same for gone results,
+  of which the first 10,000 are kept to list), and `ms`. Results are counted as they are found, some 40 bytes
   for each distinct one (about 75 MB for 3 million results on 1 million nodes); past 4 million
   distinct results, `compared` is `false` and `moreByShape` gives the shapes with more results
   than before (`before`, `after`) in place of `new`, `gone` and the lists.

@@ -1918,6 +1918,44 @@ As with settings, the own file holds the station shape's changed property only, 
 from below, so the constraints the pack or the generated shape give it stay, and so do the
 other properties'.
 
+Before you keep a change to what validation checks, see what it would find. `dry=true` with
+`validate=true` validates the data with the shapes as they are and as the change would make
+them, saves nothing, and answers how many results are `new` and `gone`, by shape
+(`newByShape`, `goneByShape`), with the first of them (`newResults`, `goneResults`). Two
+stations, Leuven and Liège, have two-letter codes, which the pattern above reports. This asks
+what allowing two or three capitals would change:
+
+<!-- test: file two-or-three.json -->
+```json
+{"changes": [{"shape": "https://example.org/pack/rail#Station", "path": "https://example.org/rail#code",
+              "constraint": "pattern", "value": "^[A-Z]{2,3}$"}]}
+```
+
+<!-- test: run -->
+```sh
+curl -s -X POST 'http://localhost:7878/$/datasets/ds/shapes/edit?dry=true&validate=true' \
+  -H 'Content-Type: application/json' --data-binary @two-or-three.json \
+  | grep -o '"new":[0-9]*\|"gone":[0-9]*\|"focus":"[^"]*"'
+curl -s -D - -o /dev/null 'http://localhost:7878/$/datasets/ds/shapes' | grep -i '^tripletrail-shapes'
+```
+
+<!-- test: output -->
+```text
+"gone":2
+"focus":"https://example.org/rail#LG"
+"focus":"https://example.org/rail#LV"
+"new":0
+TripleTrail-Shapes: pack rail-pack@v2.0; local; version=3
+```
+
+The two warnings would go and none would come, and the set is still at version 3: nothing was
+saved. `shape=` validates one node shape, `graph=` (repeatable, `default` for the default graph)
+chooses the data, and `inferred=true` adds the dataset's kept RDFS or OWL entailment, so a
+shape that targets a class also checks its subclasses' instances. The preview stops at the
+query time limit, and only one runs at a time on a dataset. Several graphs together are
+validated in a copy, which must fit a quarter of the dataset's memory limit (`maxMemory`, or
+the server's `--memory-limit`); a single graph is validated where it is.
+
 On the page, the form of a property (its name in the table) and of the node shape (**All
 settings…**) end in a **Constraints** block: the constraints the shape has, each with a line on
 what it checks and **Remove**, and a **+ Constraint** menu that adds one. The menu, the fields

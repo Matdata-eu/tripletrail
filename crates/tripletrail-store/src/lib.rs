@@ -1081,6 +1081,24 @@ impl Store {
         self.bulk_finish(sorter, &mut writer)
     }
 
+    /// Adds the triples of the named graphs `graphs` to the default graph, by id, as
+    /// [`Store::union_into_default_graph`] does for every named graph: for a [`Store::fork`]
+    /// that validates a chosen union of graphs (#1165). Returns the quads read.
+    pub fn union_graphs_into_default_graph(&self, graphs: &[TermId]) -> Result<usize, StoreError> {
+        let mut writer = self.lock_writer()?;
+        let mut sorter = Sorter::new(writer.as_ref().map(|d| Arc::clone(&d.spill)));
+        let snapshot = self.snapshot();
+        for g in graphs {
+            for [s, p, o, _] in
+                snapshot.quad_ids_for_pattern(None, None, None, GraphSelector::Graph(*g))
+            {
+                sorter.push([s.0, p.0, o.0, 0]);
+            }
+        }
+        drop(snapshot);
+        self.bulk_finish(sorter, &mut writer)
+    }
+
     /// An overlay of the store (#406): a [`Store::fork`] that never copies the store's quads.
     /// Its writes stay in runs beside the shared segments, never folded into them (in the
     /// background or otherwise), so it takes memory in proportion to its changes. Reads see
