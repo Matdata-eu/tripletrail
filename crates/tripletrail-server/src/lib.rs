@@ -3233,13 +3233,18 @@ fn route(
                 .limits
                 .timeout(params.get("timeout").map(parse_timeout).transpose()?);
             let view = View::of(context);
-            // Many records in one transaction (#1152).
-            if segments[2..] == ["batch"] {
+            // Many records in one transaction (#1152), or the rows of a CSV file (#1155).
+            if segments[2..] == ["batch"] || segments[2..] == ["import"] {
+                let csv = segments[2] == "import";
                 if write != Some(rest::WriteMethod::Create) {
                     let mut reply = Reply::bytes(
                         405,
                         "text/plain; charset=utf-8",
-                        b"POST a batch of operations here".to_vec(),
+                        if csv {
+                            b"POST a CSV import here".to_vec()
+                        } else {
+                            b"POST a batch of operations here".to_vec()
+                        },
                     );
                     reply.headers.push(("Allow", "POST".to_owned()));
                     return Ok(reply);
@@ -3257,7 +3262,8 @@ fn route(
                     writable: context.writable.clone(),
                     row_rules: context.row_rules.clone(),
                 };
-                return rest::batch(
+                let write = if csv { rest::import } else { rest::batch };
+                return write(
                     state,
                     &entry,
                     &params,

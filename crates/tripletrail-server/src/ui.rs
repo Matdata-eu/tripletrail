@@ -34,6 +34,7 @@ const RECORDS_JS: &str = include_str!("../ui/records.js");
 const RECORDS_EDIT_JS: &str = include_str!("../ui/records-edit.js");
 const RECORDS_GRID_JS: &str = include_str!("../ui/records-grid.js");
 const RECORDS_GEOMETRY_JS: &str = include_str!("../ui/records-geometry.js");
+const RECORDS_IMPORT_JS: &str = include_str!("../ui/records-import.js");
 const FORMS_JS: &str = include_str!("../ui/forms.js");
 const ROW_RULES_JS: &str = include_str!("../ui/row-rules.js");
 const BASE_JS: &str = include_str!("../ui/base.js");
@@ -420,6 +421,7 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
         ["records-edit.js"] => Ok(page("text/javascript; charset=utf-8", RECORDS_EDIT_JS)),
         ["records-grid.js"] => Ok(page("text/javascript; charset=utf-8", RECORDS_GRID_JS)),
         ["records-geometry.js"] => Ok(page("text/javascript; charset=utf-8", RECORDS_GEOMETRY_JS)),
+        ["records-import.js"] => Ok(page("text/javascript; charset=utf-8", RECORDS_IMPORT_JS)),
         ["forms.js"] => Ok(page("text/javascript; charset=utf-8", FORMS_JS)),
         ["row-rules.js"] => Ok(page("text/javascript; charset=utf-8", ROW_RULES_JS)),
         ["describe-map.js"] => Ok(page("text/javascript; charset=utf-8", DESCRIBE_MAP_JS)),
@@ -519,6 +521,7 @@ mod tests {
             ("records-edit.js", super::RECORDS_EDIT_JS),
             ("records-grid.js", super::RECORDS_GRID_JS),
             ("records-geometry.js", super::RECORDS_GEOMETRY_JS),
+            ("records-import.js", super::RECORDS_IMPORT_JS),
             ("forms.js", super::FORMS_JS),
             ("row-rules.js", super::ROW_RULES_JS),
             ("base.js", super::BASE_JS),

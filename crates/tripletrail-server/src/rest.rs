@@ -7,6 +7,7 @@
 //! - `GET /{ds}/api/v1/{dataset}/{id}`: one record; `id` is the percent-encoded IRI.
 //! - `GET /{ds}/api/openapi.json` (and `.yaml`): an OpenAPI 3.1 definition of the same.
 //! - `POST /{ds}/api/batch`: many records written in one transaction (see [`batch`]).
+//! - `POST /{ds}/api/import`: the rows of a CSV file as records (see [`import`]).
 //!
 //! A record has a key per property shape: `tts:key`, else the predicate's local name
 //! without a leading `has`/`is`, in lower camel case. `sh:maxCount 1` gives one value,
@@ -18,9 +19,11 @@
 
 mod batch;
 pub(crate) mod graphql;
+mod import;
 pub(crate) mod search;
 mod write;
 pub(crate) use batch::batch;
+pub(crate) use import::import;
 pub(crate) use write::{
     GeometryEdit, Method as WriteMethod, Request as WriteRequest, VIOLATIONS, flagged_write,
     percent_encode, write,
@@ -2065,6 +2068,65 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
                 "412": batch_answer("A record changed since its ETag was read"),
                 "413": { "description": "More operations than a batch takes" },
                 "422": batch_answer("A record's keys cannot be written"),
+            },
+        }}),
+    );
+    // The rows of a CSV file as records (#1155).
+    let import_answer = |description: &str| {
+        json!({ "description": description, "content": { JSON: { "schema": {
+        "type": "object",
+        "required": ["written", "rows"],
+        "properties": {
+            "dry": { "type": "boolean" },
+            "written": { "type": "boolean" },
+            "detail": { "type": "string" },
+            "columns": { "type": "array", "items": { "type": "object", "properties": {
+                "column": { "type": "string" }, "key": { "type": ["string", "null"] } } } },
+            "created": { "type": "integer" },
+            "updated": { "type": "integer" },
+            "rejected": { "type": "integer" },
+            "flagged": { "type": "integer", "description": "Shape results of the records, flagged, not refused" },
+            "rows": { "type": "array", "items": { "type": "object", "properties": {
+                "row": { "type": "integer", "description": "The row, from 1 under the header" },
+                "line": { "type": "integer", "description": "Its line in the file" },
+                "action": { "enum": ["create", "update", "reject"] },
+                "status": { "type": "integer" },
+                "id": { "type": "string", "format": "uri" },
+                "message": { "type": "string" },
+                "errors": { "type": "array", "items": { "type": "object" } },
+                "violations": { "type": "array", "items": { "type": "object" } },
+            } } },
+        },
+    } } } })
+    };
+    paths.insert(
+        "/import".into(),
+        json!({ "post": {
+            "operationId": "import",
+            "summary": "Create or change records from a CSV file",
+            "description": format!("Writes the rows of a CSV file (a header line, up to {} rows, `,` or `;` between cells) as records of one dataset, in one transaction, through the batch. Each column goes to the key `columns` names, else to the key of its name; a row whose id is a record changes it (PATCH), any other row is a new record (POST). Several values of a key are separated by `|` in a cell.", batch::MAX_OPERATIONS),
+            "tags": ["Datasets"],
+            "parameters": [
+                { "name": "dry", "in": "query", "description": "true: report what each row would do and write nothing", "schema": { "type": "boolean" } },
+                { "name": "timeout", "in": "query", "description": "As for the batch", "schema": { "type": "string" } },
+            ],
+            "requestBody": { "required": true, "content": { JSON: { "schema": {
+                "type": "object",
+                "required": ["dataset", "csv"],
+                "properties": {
+                    "dataset": { "type": "string", "description": "The dataset, as in /v1/{dataset}" },
+                    "csv": { "type": "string", "description": "The file's text" },
+                    "columns": { "type": "object", "description": "Per column header: a key, key@lang for a key of texts by language, id, or null to leave it out", "additionalProperties": { "type": ["string", "null"] } },
+                },
+            } } } },
+            "responses": {
+                "200": import_answer("Every row written (or, with dry=true, writable)"),
+                "400": { "description": "The body, the CSV or the mapping is not well formed" },
+                "403": import_answer("A row changes a graph the caller may not write"),
+                "404": { "description": "No such dataset" },
+                "409": import_answer("A row conflicts with a record, or two rows write the same record"),
+                "413": { "description": "More rows than an import takes" },
+                "422": import_answer("A row's values cannot be written"),
             },
         }}),
     );
