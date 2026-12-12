@@ -16,7 +16,7 @@ Matdata and for customers' operators.
 | Image | `ghcr.io/matdata-eu/tripletrail` | `docker build --build-arg EDITION=enterprise .`, published as `ghcr.io/matdata-eu/tripletrail-enterprise` |
 | Binary | `tripletrail` | `tripletrail` (the same name, so scripts do not change) |
 | Downloads | [releases](https://github.com/Matdata-eu/tripletrail/releases) of this repository | [releases](https://github.com/Matdata-eu/tripletrail-enterprise-releases/releases) of `Matdata-eu/tripletrail-enterprise-releases` |
-| `tripletrail --version` | `0.4.0` | `0.4.0 (enterprise)` |
+| `tripletrail --version` | `0.4.1` | `0.4.1 (enterprise)` |
 | `GET /$/server` | `"edition": "open"` | `"edition": "enterprise"` |
 
 The enterprise code lives in `crates/tripletrail-enterprise`, which is proprietary (see its
@@ -231,9 +231,9 @@ first reads do not wait for them.
   cosign signature beside it (`<file>.sigstore.json`), made by the enterprise release workflow:
 
   ```sh
-  cosign verify-blob tripletrail-enterprise-0.4.0-x86_64-unknown-linux-gnu.tar.gz \
-    --bundle tripletrail-enterprise-0.4.0-x86_64-unknown-linux-gnu.tar.gz.sigstore.json \
-    --certificate-identity https://github.com/Matdata-eu/tripletrail-enterprise/.github/workflows/release.yml@refs/tags/v0.4.0 \
+  cosign verify-blob tripletrail-enterprise-0.4.1-x86_64-unknown-linux-gnu.tar.gz \
+    --bundle tripletrail-enterprise-0.4.1-x86_64-unknown-linux-gnu.tar.gz.sigstore.json \
+    --certificate-identity https://github.com/Matdata-eu/tripletrail-enterprise/.github/workflows/release.yml@refs/tags/v0.4.1 \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
 - From 1.0, an LTS branch (`release/N.x`) gets security and data-loss fixes for 24 months for
