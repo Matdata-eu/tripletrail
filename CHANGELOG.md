@@ -23,6 +23,10 @@ versions may change the store format and the API; the release notes say how to u
   copy and restore steps no longer fail with `Access is denied (os error 5)`. A written file
   is now flushed through a handle opened for writing, which Windows requires. See
   [Shapes](docs/server.md#shapes).
+- The Query page's MatGUI window fills the page down to the footer (#1099), in both the stacked
+  and the side-by-side layout; it stopped at 800 px, leaving empty space below it on a tall
+  window. Long results scroll inside the results pane. See
+  [the web UI](docs/server.md#web-ui).
 
 ## 0.4.0 - 2026-12-06
 
