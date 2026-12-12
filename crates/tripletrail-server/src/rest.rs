@@ -728,6 +728,15 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
     out
 }
 
+/// The keys of the records of node shape `node` in `shapes`, as the API names them: for the
+/// shapes editor's check of `tts:iriTemplate` (#1098).
+pub(crate) fn record_keys(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> Vec<String> {
+    fields_of(shapes, &HashMap::new(), &mut HashMap::new(), node, 0)
+        .into_iter()
+        .map(|f| f.key)
+        .collect()
+}
+
 /// The embedded keys of node shapes, by shape and depth.
 type Embeds = HashMap<(NamedOrBlankNode, usize), Option<Arc<Vec<Field>>>>;
 

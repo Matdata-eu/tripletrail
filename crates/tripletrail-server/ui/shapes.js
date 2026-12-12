@@ -354,6 +354,8 @@ window.TripleTrailShapes = (function () {
   }
 
   // ---------- forms from the editor shapes (GET …/shapes/form) ----------
+  /** The key of a setting's error, as `state.error` holds it. */
+  const sKey = (path, setting) => "s:" + (path || "") + ":" + setting;
   /** The form of the node shape (`path` null) or of its property shape of `path`. */
   function form(row, path) {
     const spec = state.form && state.form[path ? "property" : "node"];
@@ -370,9 +372,29 @@ window.TripleTrailShapes = (function () {
     const fields = spec.map((f) => {
       const id = "shapes-f-" + (path ? "p-" : "n-") + f.setting;
       const lang = BY_LANGUAGE.has(f.setting) && state.lang ? el("span", { class: "muted small" }, " (" + state.lang + ")") : null;
-      return Forms.field(f, { el, id, value: value(row, f.setting, path), editable, custom,
+      const field = Forms.field(f, { el, id, value: value(row, f.setting, path), editable, custom,
         name: `${f.setting} of ${path ? short(path) : "the node shape"}`,
-        set: (v) => set(path, f.setting, v) }, lang);
+        set: (v) => {
+          // A new value takes the refusal of the old one away.
+          if (state.error && state.error.key === sKey(path, f.setting)) {
+            state.error = null;
+            document.getElementById(id + "-error")?.remove();
+            const control = document.getElementById(id);
+            control?.removeAttribute("aria-invalid");
+            control?.removeAttribute("aria-describedby");
+          }
+          set(path, f.setting, v);
+        } }, lang);
+      // The server's 400 for this setting, next to it.
+      if (state.error && state.error.key === sKey(path, f.setting)) {
+        const control = field.querySelector("#" + CSS.escape(id));
+        if (control) {
+          control.setAttribute("aria-invalid", "true");
+          control.setAttribute("aria-describedby", id + "-error");
+        }
+        field.append(el("span", { class: "error small shapes-field-error", id: id + "-error", role: "alert" }, state.error.message));
+      }
+      return field;
     });
     return el("div", {},
       el("fieldset", { class: "shapes-form" },
@@ -582,6 +604,16 @@ window.TripleTrailShapes = (function () {
     // The change of that constraint whose value the message quotes, else the first.
     const same = m ? [...state.changes.values()].filter((x) => x.constraint === m[1]) : [];
     const c = same.find((x) => e.message.includes(JSON.stringify(x.value))) || same[0];
+    // A setting refused (#1098, an IRI template that names no key): shown in its form.
+    const s = !c && m && [...state.changes.values()].find((x) => x.setting === m[1]);
+    if (s) {
+      state.selected = s.shape;
+      state.formFor = s.path || "";
+      state.error = { key: sKey(s.path, s.setting), message: e.message.replace(/^edit: /, "") };
+      state.focus = "shapes-f-" + (s.path ? "p-" : "n-") + s.setting;
+      draw();
+      return true;
+    }
     if (!c) return false;
     const spec = (state.form && state.form[c.path ? "propertyConstraints" : "nodeConstraints"]) || [];
     const f = spec.find((x) => x.constraint === c.constraint) || { constraint: c.constraint, form: c.lang ? "text" : "" };

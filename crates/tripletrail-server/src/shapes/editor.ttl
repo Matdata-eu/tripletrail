@@ -22,10 +22,15 @@ mge:NodeShapeForm a sh:NodeShape ;
         [ sh:path sh:description ; sh:order 2 ; sh:name "Description" ; dash:editor dash:TextAreaWithLangEditor ] ,
         [ sh:path tts:key ; sh:order 3 ; sh:name "Key" ; dash:editor dash:TextFieldEditor ; sh:maxCount 1 ;
           sh:description "Its name in the OGC API, the REST API and GraphQL." ] ,
+        [ sh:path tts:iriTemplate ; sh:order 3.5 ; sh:name "IRI template" ; dash:editor dash:TextFieldEditor ; sh:maxCount 1 ;
+          sh:description "The IRI of a record made without one (the Records page, the REST API, QGIS): {uuid} is a random UUID and {key} the record's value of that key, as https://example.org/station/{code}. Without it, urn:uuid: and a UUID." ] ,
         [ sh:path tts:color ; sh:order 4 ; sh:name "Map colour" ; dash:editor dash:TextFieldEditor ; sh:maxCount 1 ;
           sh:pattern "^#[0-9a-fA-F]{6}$" ; sh:description "As #rrggbb." ] ,
         [ sh:path tts:minZoom ; sh:order 5 ; sh:name "Shown from zoom" ; dash:editor dash:TextFieldEditor ;
           sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 0 ; sh:maxInclusive 24 ] ,
+        [ sh:path tts:mergeBelow ; sh:order 5.5 ; sh:name "Merge small features below zoom" ; dash:editor dash:TextFieldEditor ;
+          sh:datatype xsd:integer ; sh:maxCount 1 ; sh:minInclusive 0 ; sh:maxInclusive 24 ;
+          sh:description "Below this zoom, a map tile sends features smaller than a pixel as a count. 13 without it; 0 never merges." ] ,
         [ sh:path tts:drawOrder ; sh:order 6 ; sh:name "Draw order" ; dash:editor dash:TextFieldEditor ;
           sh:datatype xsd:integer ; sh:maxCount 1 ; sh:description "Higher is drawn on top." ] ,
         [ sh:path tts:hiddenFrom ; sh:order 7 ; sh:name "Hidden from" ; dash:editor dash:EnumSelectEditor ;
@@ -34,6 +39,8 @@ mge:NodeShapeForm a sh:NodeShape ;
           sh:class tts:Reader ] ,
         [ sh:path tts:inProfile ; sh:order 9 ; sh:name "Profiles" ; dash:editor dash:InstancesSelectEditor ;
           sh:class tts:Profile ; sh:description "A shape in no profile is in all of them." ] ,
+        [ sh:path tts:searchable ; sh:order 9.5 ; sh:name "Searchable" ; dash:editor dash:BooleanSelectEditor ;
+          sh:maxCount 1 ; sh:description "Whether search lists the instances." ] ,
         [ sh:path sh:deactivated ; sh:order 10 ; sh:name "Deactivated" ; dash:editor dash:BooleanSelectEditor ;
           sh:maxCount 1 ] .
 
@@ -53,12 +60,18 @@ mge:PropertyShapeForm a sh:NodeShape ;
         [ sh:path tts:facet ; sh:order 7 ; sh:name "Facet" ; dash:editor dash:EnumSelectEditor ; sh:maxCount 1 ;
           sh:in ( tts:Facet-Values tts:Facet-Range tts:Facet-Text ) ;
           sh:description "How the map and search filter on the property." ] ,
+        [ sh:path tts:colorBy ; sh:order 7.5 ; sh:name "Colour by order" ; dash:editor dash:TextFieldEditor ;
+          sh:datatype xsd:integer ; sh:maxCount 1 ;
+          sh:description "On a facet: where the map's Colour by lists it, lowest first, before the facets without one." ] ,
         [ sh:path tts:time ; sh:order 8 ; sh:name "Time" ; dash:editor dash:EnumSelectEditor ; sh:maxCount 1 ;
           sh:in ( tts:Time-Instant tts:Time-Start tts:Time-End ) ] ,
         [ sh:path dash:hidden ; sh:order 9 ; sh:name "Hidden" ; dash:editor dash:BooleanSelectEditor ; sh:maxCount 1 ;
           sh:description "Describe pages leave the row out." ] ,
         [ sh:path tts:hiddenFrom ; sh:order 10 ; sh:name "Hidden from" ; dash:editor dash:EnumSelectEditor ;
           sh:class tts:Reader ] ,
+        [ sh:path tts:orderedPeriod ; sh:order 10.5 ; sh:name "Ordered periods" ; dash:editor dash:BooleanSelectEditor ;
+          sh:maxCount 1 ;
+          sh:description "For a property that leads to periods or instants: validation reports a period that ends before it begins." ] ,
         [ sh:path sh:deactivated ; sh:order 11 ; sh:name "Deactivated" ; dash:editor dash:BooleanSelectEditor ;
           sh:maxCount 1 ] .
 
