@@ -911,6 +911,12 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .records-edit-iri input { flex: 1; }
 .records-actions .grow { flex: 1; }
 .records-conflict table { width: 100%; }
+/* The Records CSV import (#1155). */
+.records-import { width: min(960px, calc(100vw - 32px)); }
+.records-import table { width: 100%; }
+.records-import-map select { width: 100%; }
+.records-import-report { max-height: 40dvh; overflow: auto; }
+.records-import-reject td { color: var(--danger); }
 /* A dataset's limits (#18): two fields a row, one on a phone. */
 .limits-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
 .limits-grid .row { grid-column: 1 / -1; margin-top: 12px; }

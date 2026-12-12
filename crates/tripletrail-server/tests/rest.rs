@@ -1699,3 +1699,123 @@ fn a_batch_checks_its_records_against_the_data_it_leaves() {
     );
     assert_eq!(flagged.as_deref(), Some("1"), "{answer}");
 }
+
+/// A CSV import (#1155): columns mapped to keys (by name, or as asked), a dry run that says per
+/// row what would be created, changed or rejected and writes nothing, then the rows written in
+/// one transaction; a row that cannot be written leaves the others unwritten.
+#[test]
+fn a_csv_import_reports_a_dry_run_then_writes_all_rows() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+             ex:s1 a ex:Station ; rdfs:label \"Brussels\" ; ex:tracks 4 .\n\
+             ex:s2 a ex:Station ; rdfs:label \"Gent\" ; ex:tracks 2 .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let base = start(engine);
+    let import = format!("{base}/kg/api/import");
+    let labels = || -> Vec<String> {
+        let r = ureq::get(&format!("{base}/kg/query"))
+            .query(
+                "query",
+                "SELECT ?l WHERE { ?s a <http://example.com/Station> ; <http://www.w3.org/2000/01/rdf-schema#label> ?l } ORDER BY ?l",
+            )
+            .call()
+            .unwrap();
+        let v: Value = serde_json::from_str(&r.into_string().unwrap()).unwrap();
+        v["results"]["bindings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["l"]["value"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // `Label` and `ID` map by name, case aside; `Platforms` as asked; `Note` is left out.
+    let csv = "ID,Label,Platforms,Note\n\
+               http://example.com/s1,,6,more tracks\n\
+               http://example.com/s3,Liège,3,new\n\
+               ,Namur,2,new without id\n";
+    let body = json!({ "dataset": "Station", "csv": csv, "columns": { "Platforms": "tracks" } });
+    let (status, _, report) = write("POST", &format!("{import}?dry=true"), &body);
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(report["dry"], true);
+    assert_eq!(report["written"], false);
+    assert_eq!(
+        (&report["created"], &report["updated"], &report["rejected"]),
+        (&json!(2), &json!(1), &json!(0)),
+        "{report}"
+    );
+    let actions: Vec<&str> = report["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(actions, ["update", "create", "create"], "{report}");
+    assert_eq!(report["rows"][0]["line"], 2);
+    assert_eq!(
+        report["columns"],
+        json!([
+            { "column": "ID", "key": "id" },
+            { "column": "Label", "key": "label" },
+            { "column": "Platforms", "key": "tracks" },
+            { "column": "Note", "key": null },
+        ])
+    );
+    // Nothing written by the dry run.
+    assert_eq!(labels(), ["Brussels", "Gent"]);
+
+    // Written: the empty label cell leaves Brussels's label as it was.
+    let (status, _, report) = write("POST", &import, &body);
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(report["written"], true, "{report}");
+    assert_eq!(labels(), ["Brussels", "Gent", "Liège", "Namur"]);
+    let (_, _, s1) = get(&format!(
+        "{base}/kg/api/v1/Station/http%3A%2F%2Fexample.com%2Fs1"
+    ));
+    assert_eq!(s1["tracks"], 6, "{s1}");
+
+    // A row that cannot be written (a key the dataset does not have is fine to leave out,
+    // but a value of two for one id is not): rejected with its reason, nothing written.
+    let csv = "id,label\nhttp://example.com/s5,Leuven\nhttp://example.com/s5,Leuven again\nnot an iri,Mons\n";
+    let body = json!({ "dataset": "Station", "csv": csv });
+    let (status, _, report) = write("POST", &import, &body);
+    assert_ne!(status, 200, "{report}");
+    assert_eq!(report["written"], false, "{report}");
+    assert_eq!(report["rejected"], 2, "{report}");
+    assert_eq!(report["rows"][0]["action"], "create");
+    assert_eq!(report["rows"][1]["action"], "reject");
+    assert_eq!(report["rows"][1]["status"], 409);
+    assert_eq!(report["rows"][2]["status"], 422, "{report}");
+    assert!(report["detail"].as_str().unwrap().contains("2 rows"));
+    assert_eq!(labels(), ["Brussels", "Gent", "Liège", "Namur"]);
+
+    // Mapping errors are the request's.
+    for (body, part) in [
+        (
+            json!({ "dataset": "Station", "csv": "a\n1\n", "columns": { "a": "colour" } }),
+            "colour (for the column a) is no key of Station",
+        ),
+        (
+            json!({ "dataset": "Station", "csv": "a\n1\n", "columns": { "b": "label" } }),
+            "no column of the CSV",
+        ),
+        (
+            json!({ "dataset": "Station", "csv": "label,Label\n1,2\n" }),
+            "Two columns map to label",
+        ),
+        (json!({ "dataset": "Station", "csv": "label\n" }), "no rows"),
+        (
+            json!({ "dataset": "Nope", "csv": "label\nx\n" }),
+            "No class Nope",
+        ),
+    ] {
+        let (status, _, answer) = write("POST", &import, &body);
+        assert!(status == 400 || status == 404, "{status} {answer}");
+        assert!(answer.to_string().contains(part), "{part}: {answer}");
+    }
+}

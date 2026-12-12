@@ -424,6 +424,15 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   takes the geometry away. What you draw is written into the box. Several parts of one type are a
   MULTI geometry. The geometry keeps the CRS it is stored in: one in Belgian Lambert 72 is shown in
   WGS 84 and written back in Lambert 72.
+- **Import CSV** on the grid creates or changes records of the class from a CSV file (`,` or
+  `;` between cells, up to 1,000 rows). Map each column to a key, to `id` or to nothing: a
+  column named as a key (case aside) is mapped to it at first. **Check** then says for each row
+  what it would do (create a record, change one, or why it cannot be written) and what would
+  break the shapes, and writes nothing; **Import** writes every row at once, and is offered once
+  a check rejects no row. A row whose `id` is a record already changes it, and its empty cells
+  leave those keys as they are; any other row is a new record. A key that takes several values
+  takes them in one cell, separated by `|`, and a key of texts with a language takes a column per
+  language, mapped as `label@nl`.
 - A key whose path is more than one property and an embedded object are shown but not edited
   here, and so is the geometry of a class whose geometry is not one property or two
   (`geo:hasGeometry/geo:asWKT`).
@@ -1444,6 +1453,32 @@ curl -s -X POST http://localhost:7878/ds/api/batch -H 'Content-Type: application
 ```text
 {"detail":"Operation 1 cannot be written, so nothing was","results":[{"index":0,"message":"Not written: operation 1 cannot be","status":424},{"index":1,"message":"No record <https://example.org/rail#NOPE> in Station","status":404}],"written":false}
 ```
+
+A CSV file is imported the same way, in one transaction, through `/ds/api/import`: the file's
+text in `csv`, the class's dataset in `dataset`, and in `columns` the key of each column that is
+not named as one (`null` leaves a column out). With `?dry=true` it says per row what it would
+do and writes nothing. Here Vilvoorde gets a new code and Aalst comes in, and the `Name` column
+is the label:
+
+<!-- test: run -->
+```sh
+curl -s -X POST 'http://localhost:7878/ds/api/import?dry=true' -H 'Content-Type: application/json' -d '{
+  "dataset": "Station", "columns": {"Name": "label"},
+  "csv": "id,Name,code\nhttps://example.org/rail#VV,,VIL\nhttps://example.org/rail#AL,Aalst,AL\n"}' \
+  | grep -o '"created":[0-9]*\|"rejected":[0-9]*\|"action":"[a-z]*"\|"updated":[0-9]*'
+```
+
+<!-- test: output -->
+```text
+"created":1
+"rejected":0
+"action":"update"
+"action":"create"
+"updated":1
+```
+
+Without `?dry=true` the rows are written, all or nothing; a row that cannot be written is listed
+with `"action": "reject"`, its status and why, and nothing is written.
 
 A value that is a blank node of a class with a shape, such as an address
 (`ex:address [ a ex:Address ; ex:city "Gent" ]`), comes inside the record as an object with
