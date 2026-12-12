@@ -16,6 +16,9 @@ tripletrail serve --load network.ttl
 
 <http://localhost:7878/$/ui/map/ds> draws the dataset on OpenStreetMap, a layer per class with
 a geometry: here Station and Section.
+`/$/ui/map` without a dataset opens the one you looked at last, else the server's
+`--default-dataset`, else the first dataset that has something to map. A dataset without a
+geometry says so in its Layers panel and links to the datasets that have layers.
 
 - **Counts**: the number beside a layer is how many of its features the map draws under the
   layer's filters and the drawn area, whether its filter panel is open or not. Features without

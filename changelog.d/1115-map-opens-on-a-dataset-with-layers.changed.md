@@ -1,0 +1,1 @@
+- The Map page opens on a dataset with something to map (#1115): without a dataset in its address and without `--default-dataset`, `/$/ui/map` skips the datasets that have no layer, and a dataset without a geometry links to the datasets that have layers.

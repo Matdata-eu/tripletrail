@@ -3358,7 +3358,9 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   server's HTML answer (which other clients still get, as from Fuseki); one that fails shows the
   server's error.
 - **Map** (`/$/ui/map/{ds}`): the dataset's features on a map, a layer per collection (see
-  [Vector tiles](#vector-tiles)), with a layer list, facets to filter each collection with
+  [Vector tiles](#vector-tiles); without `{ds}` it opens the dataset shown last, else
+  `--default-dataset`, else the first whose map has a collection, and a dataset without one
+  links to those that have, #1115), with a layer list, facets to filter each collection with
   their counts, and the features under a click. Each layer's count in the list is the
   `features` of `/{ds}/tiles/facets?collection=…` for all layers at once, under the filters,
   the area and the time shown (#464), with its `unlocated` shown apart under the layer. A feature's describe page opens in a panel

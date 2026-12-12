@@ -145,6 +145,31 @@ window.TripleTrailMap = (function () {
     return r.json();
   }
 
+  // ---------- which datasets have something to map (#1115) ----------
+  /** Per dataset, whether its map has a layer: asked once, and set again each time its map opens. */
+  const layered = new Map();
+  let datasetNames = [];
+  function hasLayers(ds) {
+    if (!layered.has(ds)) {
+      layered.set(ds, fetch(service(ds, "tiles/style.json"), { headers: { Accept: "application/json", ...headers() } })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((style) => !!(style && style.metadata && (style.metadata["tripletrail:collections"] || []).length))
+        .catch(() => false));
+    }
+    return layered.get(ds);
+  }
+  /**
+   * The dataset to open when none is named: the server's --default-dataset when it names one the
+   * viewer may see; else the first that has layers, else the first.
+   */
+  async function firstWithLayers(datasets) {
+    const preferred = ui.preferred(datasets);
+    if (datasets.includes(document.documentElement.dataset.defaultDataset)) return preferred;
+    const order = [preferred, ...datasets.filter((d) => d !== preferred)];
+    const answers = await Promise.all(order.map(hasLayers));
+    return order[answers.indexOf(true)] ?? preferred;
+  }
+
   async function render(shared, args) {
     ui = shared;
     const root = page();
@@ -153,7 +178,9 @@ window.TripleTrailMap = (function () {
       datasets = (await ui.api("GET", "/$/datasets")).datasets.map((d) => d.name);
     } catch (e) { ui.fail(e); }
     let name = args[0] ? decodeURIComponent(args[0]) : null;
-    if (!name || !datasets.includes(name)) name = datasets.includes(shown) ? shown : ui.preferred(datasets);
+    datasetNames = datasets;
+    // No dataset named: the one shown last, else one with something to map (#1115).
+    if (!name || !datasets.includes(name)) name = datasets.includes(shown) ? shown : datasets.length ? await firstWithLayers(datasets) : null;
     if (!name) {
       leave();
       root.replaceChildren(el("p", { class: "muted loading" }, "No dataset to map yet."));
@@ -197,6 +224,7 @@ window.TripleTrailMap = (function () {
     }
     if (shown !== name) return;
     const collections = (style.metadata && style.metadata["tripletrail:collections"]) || [];
+    if (!preview) layered.set(name, Promise.resolve(collections.length > 0));
     tileVersion = (style.metadata && style.metadata["tripletrail:tileVersion"]) || null;
     if (tileVersion) followVersion(name);
     drawn = collections;
@@ -663,6 +691,15 @@ window.TripleTrailMap = (function () {
   function legend(target, collections, ds, tiles, state) {
     if (!collections.length) {
       target.replaceChildren(el("p", { class: "muted small" }, "Nothing with a geometry in this dataset: features need a GeoSPARQL geometry (geo:hasGeometry/geo:asWKT)."));
+      // The datasets that do have layers, to go to (#1115).
+      const others = datasetNames.filter((d) => d !== ds);
+      Promise.all(others.map(hasLayers)).then((answers) => {
+        const mapped = others.filter((d, i) => answers[i]);
+        if (!mapped.length || shown !== ds || !target.isConnected) return;
+        const links = [];
+        mapped.forEach((d, i) => { if (i) links.push(", "); links.push(el("a", { href: "/$/ui/map/" + encodeURIComponent(d), "data-route": "" }, d)); });
+        target.append(el("p", { class: "small map-elsewhere" }, mapped.length === 1 ? "This dataset has layers: " : "These datasets have layers: ", ...links, "."));
+      });
       return;
     }
     // Chosen values per collection and facet key: {id: {key: Set | {min, max}}}.
