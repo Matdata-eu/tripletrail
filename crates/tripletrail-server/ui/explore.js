@@ -47,8 +47,8 @@ window.TripleTrailExplore = (function () {
   const headers = () => ui.viewAs.headers();
   /** An IRI as SPARQL, or null when it cannot be written as one. */
   const iriRef = (iri) => (/[\s<>"{}|^`\\]/.test(iri) ? null : "<" + iri + ">");
-  async function select(query) {
-    const r = await fetch("/" + encodeURIComponent(state.ds) + "/sparql", {
+  async function select(query, ds = state.ds) {
+    const r = await fetch("/" + encodeURIComponent(ds) + "/sparql", {
       method: "POST",
       headers: { "Content-Type": "application/sparql-query", Accept: "application/sparql-results+json", ...headers() },
       body: query,
@@ -56,6 +56,13 @@ window.TripleTrailExplore = (function () {
     const text = await r.text();
     if (!r.ok) throw new ui.ApiError(r.status, text.trim() || r.statusText);
     return JSON.parse(text).results.bindings;
+  }
+  /** A GET of the dataset's search API as JSON, as the caller. */
+  async function search(ds, what, params) {
+    const r = await fetch("/" + encodeURIComponent(ds) + "/search/" + what + "?" + new URLSearchParams(params || {}), { headers: headers() });
+    const text = await r.text();
+    if (!r.ok) throw new ui.ApiError(r.status, text.trim() || r.statusText);
+    return JSON.parse(text);
   }
 
   // ---------- names ----------
@@ -84,6 +91,7 @@ window.TripleTrailExplore = (function () {
       hiddenClasses: new Set(),
       selected: null,
       classColour: new Map(),
+      highlight: null, // the class whose nodes the legend highlights ("" for those without)
       view: { x: 0, y: 0, k: 1 },
       ticks: 0,
     };
@@ -592,7 +600,8 @@ window.TripleTrailExplore = (function () {
     for (const n of nodes) {
       const open = n.iri && state.open.has(n.iri);
       const g = svgEl("g", {
-        class: "ex-node" + (n.id === state.selected ? " selected" : "") + (n.pinned ? " pinned" : "") + (n.id === state.start ? " start" : ""),
+        class: "ex-node" + (n.id === state.selected ? " selected" : "") + (n.pinned ? " pinned" : "") + (n.id === state.start ? " start" : "") +
+          (state.highlight !== null && (n.classes[0] || "") !== state.highlight ? " ex-dim" : ""),
         transform: "translate(" + n.x + "," + n.y + ")", tabindex: "0", role: "button",
       });
       g.dataset.node = n.id;
@@ -602,7 +611,7 @@ window.TripleTrailExplore = (function () {
       t.textContent = n.label.length > 40 ? n.label.slice(0, 39) + "…" : n.label;
       g.append(t);
       const title = svgEl("title");
-      title.textContent = (n.iri || n.label) + (n.classes.length ? "\n" + n.classes.map(shortName).join(", ") : "");
+      title.textContent = (n.iri || n.label) + (n.classes.length ? "\n" + n.classes.map(className).join(", ") : "");
       g.append(title);
       out.push(g);
       drawn.nodes.push([n, g]);
@@ -610,6 +619,7 @@ window.TripleTrailExplore = (function () {
     layer.replaceChildren(...out);
     const status = page().querySelector(".ex-status");
     if (status) status.textContent = nodes.length.toLocaleString() + " nodes, " + edges.length.toLocaleString() + " links shown";
+    legend(nodes);
   }
 
   // ---------- link ----------
@@ -805,6 +815,219 @@ window.TripleTrailExplore = (function () {
     download("explore.svg", "image/svg+xml", new XMLSerializer().serializeToString(copy));
   }
 
+  // ---------- the start: a search or a class (#1108) ----------
+  /** Class chips shown before the filter asks to narrow them. */
+  const MAX_CHIPS = 60;
+  /** Instances of a class the type-ahead lists. */
+  const CLASS_PAGE = 50;
+  /** The classes of each dataset (`/search/classes`: the shapes' names, counts from the profile), asked once a visit. */
+  const classLists = new Map();
+  function classesOf(ds) {
+    if (!classLists.has(ds)) {
+      const p = search(ds, "classes").then((r) => (r.classes || []).slice().sort((a, b) => (b.count ?? -1) - (a.count ?? -1) || a.title.localeCompare(b.title)));
+      p.catch(() => classLists.delete(ds));
+      classLists.set(ds, p);
+    }
+    return classLists.get(ds);
+  }
+  /** Text that names a resource rather than words to search for: a full IRI. */
+  const isIri = (text) => /^[a-z][a-z0-9+.-]*:(\/\/|[^\s/]*:)[^\s<>"{}|^`\\]*$/i.test(text) || /^urn:[^\s<>"{}|^`\\]+$/i.test(text);
+  let boxes = 0;
+
+  /**
+   * A search box with type-ahead: words search the labels (of `cls` when one is chosen), a full
+   * IRI is offered as itself, and a chosen class with no words lists its instances. `dataset()`
+   * names the dataset; `pick(iri)` starts there.
+   */
+  function pickBox(dataset, pick) {
+    const { el } = ui;
+    const id = "ex-pick-" + ++boxes;
+    let items = [], active = -1, timer = null, asked = 0, cls = null;
+    const input = el("input", { type: "search", placeholder: "Search by name or paste an IRI", "aria-label": "Search by name or paste an IRI",
+      autocomplete: "off", spellcheck: "false", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": id });
+    const list = el("div", { class: "top-search-list ex-pick-list", id, role: "listbox", "aria-label": "Where to start", hidden: true });
+    const status = el("span", { class: "visually-hidden", role: "status", "aria-live": "polite" });
+    const close = () => { list.hidden = true; input.setAttribute("aria-expanded", "false"); input.removeAttribute("aria-activedescendant"); };
+    function show(message) {
+      const out = [];
+      if (message) out.push(el("div", { class: "top-search-msg" }, message));
+      let group = null;
+      items.forEach((it, i) => {
+        if (it.group !== group) { group = it.group; out.push(el("div", { class: "ex-pick-group", role: "presentation" }, group)); }
+        out.push(el("div", { id: id + "-" + i, role: "option", class: "top-search-item" + (i === active ? " active" : ""), "aria-selected": i === active ? "true" : "false", title: it.iri,
+          onclick: () => choose(i) }, el("span", { class: "top-search-label" }, it.label), el("span", { class: "top-search-class" }, it.note || "")));
+      });
+      list.replaceChildren(...out);
+      list.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+      if (active >= 0) input.setAttribute("aria-activedescendant", id + "-" + active); else input.removeAttribute("aria-activedescendant");
+      status.textContent = message || items.length + (items.length === 1 ? " result" : " results");
+    }
+    function choose(i) {
+      const it = items[i];
+      if (it) { close(); pick(it.iri); }
+    }
+    async function find() {
+      const text = input.value.trim(), ds = dataset();
+      if ((!text && !cls) || !ds) { items = []; close(); return; }
+      const n = ++asked;
+      const found = isIri(text) ? [{ iri: text, label: text, note: "IRI", group: "Start at this IRI" }] : [];
+      try {
+        if (text) {
+          const params = { q: text, limit: "20" };
+          if (cls) params.class = cls.id;
+          const r = await search(ds, "labels", params);
+          for (const x of r.results) found.push({ iri: x.iri, label: x.label, note: shortName(x.iri), group: x.classTitle || x.class });
+        } else {
+          const ref = iriRef(cls.class);
+          const rows = ref ? await select("SELECT ?s (SAMPLE(?l) AS ?label) WHERE { { SELECT ?s WHERE { ?s a " + ref + " FILTER(isIRI(?s)) } LIMIT " + CLASS_PAGE +
+            " } OPTIONAL { VALUES ?lp { " + LABELS.map((l) => "<" + l + ">").join(" ") + " } ?s ?lp ?l } } GROUP BY ?s", ds) : [];
+          for (const r of rows) found.push({ iri: r.s.value, label: r.label ? r.label.value : shortName(r.s.value), note: shortName(r.s.value), group: cls.title });
+          found.sort((a, b) => a.label.localeCompare(b.label));
+        }
+        if (n !== asked) return; // an answer to older text
+        items = found; active = items.length ? 0 : -1;
+        show(items.length ? null : text ? "Nothing found" + (cls ? " among the " + cls.title : "") : "No " + cls.title + " to show");
+      } catch (e) {
+        if (n !== asked) return;
+        items = found; active = items.length ? 0 : -1;
+        show(e.status === 401 || e.status === 403 ? "Not allowed to search " + ds : "The search failed: " + (e.message || e));
+      }
+    }
+    input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(find, 150); });
+    input.addEventListener("focus", () => { if (items.length) show(); });
+    input.addEventListener("blur", () => setTimeout(close, 150));
+    input.addEventListener("keydown", (e) => {
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && items.length) {
+        e.preventDefault();
+        if (list.hidden) { show(); return; }
+        active = (active + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
+        show();
+        const o = document.getElementById(id + "-" + active);
+        if (o) o.scrollIntoView({ block: "nearest" });
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const text = input.value.trim();
+        if (!list.hidden && active >= 0) choose(active);
+        else if (isIri(text)) { close(); pick(text); }
+        else { clearTimeout(timer); find(); }
+      } else if (e.key === "Escape" && !list.hidden) {
+        e.preventDefault();
+        close();
+      } else if (e.key === "Backspace" && !input.value && cls) {
+        box.setClass(null);
+      }
+    });
+    // A press inside the list keeps the focus in the box.
+    list.addEventListener("mousedown", (e) => e.preventDefault());
+    const box = {
+      element: el("div", { class: "ex-pick" }, input, list, status),
+      input,
+      /** Narrows the search to `c` (an entry of `/search/classes`) and lists its instances. */
+      setClass(c) {
+        cls = c;
+        input.placeholder = c ? "Search the " + c.title + " by name" : "Search by name or paste an IRI";
+        if (box.onclass) box.onclass(c);
+        input.focus();
+        find();
+      },
+      onclass: null,
+    };
+    return box;
+  }
+
+  /** The dataset picker and the search box, as on the start page and above the graph. */
+  function startForm(ds) {
+    const { el } = ui;
+    const picker = el("select", { "aria-label": "Dataset", onchange: () => ui.go("explore/" + encodeURIComponent(picker.value)) });
+    const go = (iri) => ui.go("explore/" + encodeURIComponent(picker.value) + "?iri=" + encodeURIComponent(iri));
+    const box = pickBox(() => picker.value, go);
+    const form = el("form", { class: "toolbar ex-start", role: "search", onsubmit: (ev) => {
+      ev.preventDefault();
+      const text = box.input.value.trim();
+      if (isIri(text)) go(text);
+      else box.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    } }, picker, box.element, el("button", { class: "btn primary", type: "submit" }, "Explore"));
+    const datasets = ui.api("GET", "/$/datasets").then((r) => {
+      const names = r.datasets.map((d) => d.name).filter((n) => !n.startsWith("$"));
+      const chosen = ds && names.includes(ds) ? ds : ui.preferred(names);
+      picker.replaceChildren(...names.map((n) => el("option", { value: n, selected: n === chosen }, n)));
+      return names;
+    });
+    return { form, box, picker, datasets };
+  }
+
+  /** The page without a start: the search box and the dataset's classes. */
+  function startPage(ds) {
+    const { el } = ui;
+    const { form, box, picker, datasets } = startForm(ds);
+    const chips = el("div", { class: "ex-classes", role: "group", "aria-label": "Classes" });
+    const note = el("p", { class: "muted small", role: "status" }, "Reading the classes…");
+    const filter = el("input", { type: "search", class: "ex-class-filter", placeholder: "Filter the classes", "aria-label": "Filter the classes", hidden: true });
+    let classes = [];
+    function drawChips() {
+      const words = filter.value.trim().toLowerCase();
+      const shown = classes.filter((c) => !words || c.title.toLowerCase().includes(words) || c.class.toLowerCase().includes(words));
+      chips.replaceChildren(...shown.slice(0, MAX_CHIPS).map((c) => el("button", {
+        type: "button", class: "ex-class-chip", "aria-pressed": "false", title: c.class + (c.description ? "\n" + c.description : ""),
+        onclick: (ev) => box.setClass(ev.currentTarget.getAttribute("aria-pressed") === "true" ? null : c),
+      }, el("span", {}, c.title), c.count != null ? el("span", { class: "ex-class-count" }, c.count.toLocaleString()) : null)));
+      chips.dataset.ids = shown.slice(0, MAX_CHIPS).map((c) => c.id).join(" ");
+      note.textContent = shown.length > MAX_CHIPS ? "The " + MAX_CHIPS + " largest of " + shown.length.toLocaleString() + " classes: filter to find the others."
+        : words && !shown.length ? "No class matches “" + filter.value.trim() + "”." : "";
+    }
+    box.onclass = (c) => {
+      const ids = (chips.dataset.ids || "").split(" ");
+      [...chips.children].forEach((b, i) => b.setAttribute("aria-pressed", String(!!c && ids[i] === c.id)));
+    };
+    filter.addEventListener("input", drawChips);
+    page().replaceChildren(el("div", { class: "card ex-home" }, el("h1", {}, "Explore"),
+      el("p", { class: "muted" }, "Walk out from a resource: search for it by name, paste its IRI, or start from one of the dataset's classes. Explore on a search result or a map feature starts here too."),
+      form,
+      el("h2", { class: "ex-home-h" }, "Start from a class"), filter, chips, note));
+    datasets.then(async (names) => {
+      if (!names.length) { note.textContent = "There are no datasets to explore yet: import some data first."; form.hidden = true; return; }
+      const d = picker.value;
+      try { classes = await classesOf(d); } catch (e) {
+        note.className = "error small";
+        note.textContent = "The classes of " + d + " could not be read: " + (e.message || e);
+        return;
+      }
+      if (!classes.length) { note.textContent = d + " has no typed resources yet: search by name or paste an IRI."; return; }
+      filter.hidden = classes.length <= 12;
+      drawChips();
+    }).catch((e) => { note.className = "error small"; note.textContent = "The datasets could not be read: " + (e.message || e); });
+    box.input.focus();
+  }
+
+  // ---------- the legend: the classes drawn ----------
+  /** A class as the shapes name it, else its IRI's last part. */
+  const className = (c) => (state.classTitles && state.classTitles.get(c)) || shortName(c);
+  /** The legend's last content, so a redraw that changes nothing leaves it (and its focus) alone. */
+  let legendKey = null;
+  function legend(nodes) {
+    const box = page().querySelector(".ex-legend");
+    if (!box) return;
+    const counts = new Map(); // first class ("" for none) -> nodes drawn
+    for (const n of nodes) { const c = n.classes[0] || ""; counts.set(c, (counts.get(c) || 0) + 1); }
+    const name = (c) => (c ? className(c) : "No class");
+    const drawnClasses = [...counts].sort((a, b) => b[1] - a[1] || name(a[0]).localeCompare(name(b[0])));
+    const hidden = [...state.hiddenClasses].sort();
+    const key = JSON.stringify([drawnClasses, hidden, state.highlight, state.classTitles ? state.classTitles.size : 0]);
+    if (key === legendKey) return;
+    legendKey = key;
+    const { el } = ui;
+    const items = drawnClasses.map(([c, n]) => el("span", { class: "ex-legend-item" },
+      el("button", { type: "button", class: "ex-legend-chip", "aria-pressed": String(state.highlight === c), title: (c || "Nodes without a class") + "\nHighlight these nodes",
+        onclick: () => { state.highlight = state.highlight === c ? null : c; draw(); } },
+      el("span", { class: "ex-swatch", style: "background:" + (c ? colourOf({ classes: [c] }) : "var(--muted)") }), name(c), el("span", { class: "ex-class-count" }, n.toLocaleString())),
+      c ? el("button", { type: "button", class: "ex-legend-hide", "aria-label": "Hide " + name(c), title: "Hide " + name(c),
+        onclick: () => { state.hiddenClasses.add(c); if (state.highlight === c) state.highlight = null; restart(); save(); } }, "×") : null));
+    const back = hidden.map((c) => el("button", { type: "button", class: "ex-legend-chip ex-legend-hidden", title: c + "\nShow these nodes again",
+      onclick: () => { state.hiddenClasses.delete(c); restart(); save(); } }, el("span", { class: "ex-swatch", style: "background:" + colourOf({ classes: [c] }) }), name(c), " (hidden)"));
+    box.replaceChildren(el("span", { class: "muted small" }, "Classes on the canvas"), ...items, ...back);
+  }
+
   // ---------- page ----------
   function render(shared, args) {
     ui = shared;
@@ -812,22 +1035,10 @@ window.TripleTrailExplore = (function () {
     const ds = args[0] ? decodeURIComponent(args[0]) : null;
     const q = new URLSearchParams(location.search);
     const start = q.get("iri");
-    const form = el("form", { class: "toolbar ex-start", onsubmit: (ev) => {
-      ev.preventDefault();
-      const d = form.querySelector("select").value, i = form.querySelector("input").value.trim();
-      if (d && i) ui.go("explore/" + encodeURIComponent(d) + "?iri=" + encodeURIComponent(i));
-    } },
-    el("select", { "aria-label": "Dataset" }),
-    el("input", { type: "url", placeholder: "Start at an IRI", value: start || "", "aria-label": "Start IRI", required: true }),
-    el("button", { class: "btn primary", type: "submit" }, "Explore"));
-    ui.api("GET", "/$/datasets").then((r) => {
-      const names = r.datasets.map((d) => d.name).filter((n) => !n.startsWith("$"));
-      form.querySelector("select").replaceChildren(...names.map((n) => el("option", { value: n, selected: n === (ds || ui.preferred(names)) }, n)));
-    }).catch(() => {});
     if (!ds || !start) {
       state = null;
-      page().replaceChildren(el("div", { class: "card" }, el("h1", {}, "Explore"),
-        el("p", { class: "muted" }, "Start at a resource and walk out from it: pick a dataset and give an IRI, or use Explore on a search result or a map feature."), form));
+      classLists.clear(); // the counts as they are now
+      startPage(ds);
       return;
     }
     if (state && state.ds === ds && state.start === start && svg && page().contains(svg)) { save(); return; }
@@ -836,6 +1047,10 @@ window.TripleTrailExplore = (function () {
     map = null; mapReady = null;
     state.showMap = q.get("map") === "1";
     drawn = null;
+    legendKey = null;
+    // The classes' names as the shapes give them, for the legend.
+    classesOf(ds).then((list) => { if (state && state.ds === ds) { state.classTitles = new Map(list.map((c) => [c.class, c.title])); draw(); } }).catch(() => {});
+    const { form } = startForm(ds);
     svg = svgEl("svg", { class: "ex-graph", role: "img", "aria-label": "The graph around " + start });
     const defs = svgEl("defs");
     const marker = svgEl("marker", { id: "ex-arrow", viewBox: "0 0 10 10", refX: "18", refY: "5", markerWidth: "6", markerHeight: "6", orient: "auto-start-reverse" });
@@ -854,6 +1069,7 @@ window.TripleTrailExplore = (function () {
         el("span", { class: "muted small ex-status" })),
       el("div", { class: "ex-body" }, el("div", { class: "ex-canvas card" }, svg),
         el("div", { class: "ex-map card", hidden: true }), panel),
+      el("div", { class: "ex-legend", role: "group", "aria-label": "Classes on the canvas" }),
       el("p", { class: "muted small ex-map-status" }));
     interact();
     const box = svg.getBoundingClientRect();

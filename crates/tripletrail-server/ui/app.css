@@ -675,6 +675,29 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
   .ex-map { min-height: 320px; }
 }
 .page-explore > .card { padding: 16px; }
+/* Explore's start (#1108): a search box with type-ahead, the dataset's classes, and a legend. */
+.ex-pick { position: relative; flex: 1; min-width: 160px; display: flex; }
+.ex-pick input { flex: 1; min-width: 0; height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; }
+.ex-pick-list { z-index: 30; }
+.ex-pick-group { padding: 6px 8px 2px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; opacity: .7; }
+.ex-pick .top-search-item { cursor: pointer; }
+.ex-home .ex-start { max-width: 760px; }
+.ex-home-h { font-size: 15px; margin: 20px 0 8px; }
+.ex-class-filter { height: 28px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); margin-bottom: 8px; width: min(320px, 100%); }
+.ex-classes { display: flex; flex-wrap: wrap; gap: 6px; }
+.ex-class-chip, .ex-legend-chip { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); cursor: pointer; }
+.ex-class-chip:hover, .ex-legend-chip:hover { border-color: var(--muted); }
+.ex-class-chip[aria-pressed="true"], .ex-legend-chip[aria-pressed="true"] { background: var(--brand-soft); border-color: var(--brand); }
+.ex-class-chip:focus-visible, .ex-legend-chip:focus-visible, .ex-legend-hide:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.ex-class-count { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.ex-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ex-legend:empty { display: none; }
+.ex-legend-item { display: inline-flex; align-items: center; }
+.ex-legend-hide { font: inherit; font-size: 14px; line-height: 1; padding: 2px 6px; margin-left: 1px; border: 0; background: none; color: var(--text-2); cursor: pointer; border-radius: 999px; }
+.ex-legend-hide:hover { color: var(--text); background: var(--surface-2); }
+.ex-legend-hidden { opacity: .6; text-decoration: line-through; }
+.ex-swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.ex-node.ex-dim { opacity: .2; }
 
 /* Workbench: the AI assistant (#146) */
 .wb-pane-ai { min-height: 0; }

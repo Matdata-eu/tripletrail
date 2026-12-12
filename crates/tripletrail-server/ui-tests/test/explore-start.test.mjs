@@ -1,0 +1,201 @@
+// The Explore page's start (#1108): without a start IRI it offers a search box with type-ahead
+// and the dataset's classes with their counts, named as the shapes name them; on the canvas a
+// legend lists the classes drawn, highlights one and hides one. Also the empty, error and
+// keyboard states. `TRIPLETRAIL_BIN` names the `tripletrail` binary (`target/debug/tripletrail`
+// of the workspace by default).
+
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+
+const here = dirname(fileURLToPath(import.meta.url));
+const workspace = join(here, "..", "..", "..", "..");
+const bin =
+  process.env.TRIPLETRAIL_BIN ??
+  join(resolve(workspace, process.env.CARGO_TARGET_DIR ?? "target"), "debug", "tripletrail");
+const EX = "https://example.org/start#";
+
+/** Five stations, two tracks between them, one operator. */
+const DATA = `@prefix ex: <${EX}> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+ex:Gent a ex:Station ; rdfs:label "Gent-Sint-Pieters" .
+ex:Brugge a ex:Station ; rdfs:label "Brugge" .
+ex:Aalst a ex:Station ; rdfs:label "Aalst" .
+ex:Leuven a ex:Station ; rdfs:label "Leuven" .
+ex:Mechelen a ex:Station ; rdfs:label "Mechelen" .
+ex:T1 a ex:Track ; rdfs:label "Track Gent-Brugge" ; ex:from ex:Gent ; ex:to ex:Brugge ; ex:operator ex:Infrabel .
+ex:T2 a ex:Track ; rdfs:label "Track Gent-Aalst" ; ex:from ex:Gent ; ex:to ex:Aalst ; ex:operator ex:Infrabel .
+ex:Infrabel a ex:Operator ; rdfs:label "Infra manager" .
+`;
+/** The dataset's own shapes name the stations their way. */
+const SHAPES = `@prefix ex: <${EX}> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix tts: <http://w3id.org/tripletrail/shapes#> .
+ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ; tts:refines true ; sh:name "Railway station" .
+`;
+
+let server;
+let browser;
+let base;
+let dir;
+
+before(async () => {
+  assert.ok(existsSync(bin), `no tripletrail binary at ${bin}: cargo build -p tripletrail-server`);
+  dir = mkdtempSync(join(tmpdir(), "tt-explore-start-"));
+  writeFileSync(join(dir, "start.ttl"), DATA);
+  server = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--location", join(dir, "store"), "--load", join(dir, "start.ttl")], { stdio: ["ignore", "pipe", "pipe"] });
+  base = await new Promise((resolve, reject) => {
+    let seen = "";
+    const look = (chunk) => {
+      seen += chunk;
+      const m = seen.match(/listening on (https?:\/\/[^/\s]+)\//);
+      if (m) resolve(m[1]);
+    };
+    server.stdout.on("data", look);
+    server.stderr.on("data", look);
+    server.on("exit", (code) => reject(new Error(`tripletrail exited (${code}): ${seen}`)));
+  });
+  for (let i = 0; i < 600; i++) {
+    const r = await fetch(base + "/$/ready").catch(() => null);
+    if (r && r.ok && (await r.json()).ready) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const put = await fetch(base + "/$/datasets/ds/shapes/files/names.ttl", { method: "PUT", headers: { "Content-Type": "text/turtle" }, body: SHAPES });
+  assert.ok(put.ok, "the shapes file: " + put.status + " " + (await put.text()));
+  // A second dataset with nothing typed in it.
+  const made = await fetch(base + "/$/datasets", { method: "POST", body: new URLSearchParams({ dbName: "plain", dbType: "mem" }) });
+  assert.ok(made.ok, "the plain dataset: " + made.status);
+  const update = await fetch(base + "/plain/update", { method: "POST", headers: { "Content-Type": "application/sparql-update" },
+    body: `INSERT DATA { <${EX}x> <${EX}knows> <${EX}y> }` });
+  assert.ok(update.ok, "the plain data: " + update.status);
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  await browser?.close();
+  server?.kill();
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A page reaching only the test's server, without the first-visit tour; errors on it fail the test. */
+async function open(t) {
+  const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+  await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
+  await context.route("**/*", (route) => (route.request().url().startsWith(base) ? route.continue() : route.abort()));
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  return page;
+}
+const box = (page) => page.getByRole("combobox", { name: "Search by name or paste an IRI" });
+const chips = (page) => page.locator(".ex-class-chip");
+const options = (page) => page.locator(".ex-pick [role=option]");
+
+test("the start page lists the classes, largest first, with the shapes' names and counts", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/explore/ds");
+  await chips(page).first().waitFor();
+  const texts = await chips(page).allTextContents();
+  assert.deepEqual(texts.slice(0, 3), ["Railway station5", "Track2", "Operator1"]);
+  // The box has the focus: typing searches at once.
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute("role")), "combobox");
+});
+
+test("typing a name, the arrow keys and Enter start the exploration", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/explore/ds");
+  await box(page).fill("Gent");
+  await options(page).first().waitFor();
+  // Grouped by class: the station, then the tracks.
+  assert.deepEqual(await page.locator(".ex-pick-group").allTextContents(), ["Railway station", "Track"]);
+  assert.equal(await box(page).getAttribute("aria-expanded"), "true");
+  await box(page).press("ArrowDown");
+  const second = await options(page).nth(1).textContent();
+  assert.equal(await options(page).nth(1).getAttribute("aria-selected"), "true");
+  assert.equal(await box(page).getAttribute("aria-activedescendant"), await options(page).nth(1).getAttribute("id"));
+  await box(page).press("Escape");
+  assert.equal(await box(page).getAttribute("aria-expanded"), "false");
+  await box(page).press("ArrowDown"); // opens the list again where it was
+  await box(page).press("Enter");
+  await page.waitForURL(/[?&]iri=/);
+  const iri = new URL(page.url()).searchParams.get("iri");
+  assert.ok(second.startsWith("Track Gent-"), second);
+  assert.ok(iri.startsWith(EX + "T"), iri);
+  await page.locator(".ex-node", { hasText: "Track Gent-" }).first().waitFor();
+});
+
+test("a class chip lists its instances, and Backspace leaves the class", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/explore/ds");
+  await chips(page).first().waitFor();
+  await chips(page).filter({ hasText: "Railway station" }).click();
+  assert.equal(await chips(page).first().getAttribute("aria-pressed"), "true");
+  await options(page).filter({ hasText: "Mechelen" }).waitFor();
+  assert.deepEqual(await options(page).locator(".top-search-label").allTextContents(), ["Aalst", "Brugge", "Gent-Sint-Pieters", "Leuven", "Mechelen"]);
+  // Words search within the class only.
+  await box(page).fill("Gent");
+  await page.waitForFunction(() => document.querySelectorAll(".ex-pick [role=option]").length === 1);
+  await box(page).fill("");
+  await box(page).press("Backspace");
+  assert.equal(await chips(page).first().getAttribute("aria-pressed"), "false");
+  assert.equal(await box(page).getAttribute("placeholder"), "Search by name or paste an IRI");
+});
+
+test("a pasted IRI starts there with Enter, and words that match nothing say so", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/explore/ds");
+  await box(page).fill("zzzz");
+  await page.locator(".top-search-msg", { hasText: "Nothing found" }).waitFor();
+  await box(page).fill(EX + "Leuven");
+  await options(page).filter({ hasText: "Leuven" }).first().waitFor();
+  await box(page).press("Enter");
+  await page.waitForURL((u) => u.searchParams.get("iri") === EX + "Leuven");
+  await page.locator(".ex-node", { hasText: "Leuven" }).first().waitFor();
+});
+
+test("a dataset without classes, and classes or a search that fail, say so", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/explore/plain");
+  await page.getByText("plain has no typed resources yet").waitFor();
+  assert.equal(await chips(page).count(), 0);
+
+  await page.route("**/ds/search/classes*", (r) => r.fulfill({ status: 500, body: "the store is gone" }));
+  await page.route("**/ds/search/labels*", (r) => r.fulfill({ status: 500, body: "the index is gone" }));
+  await page.goto(base + "/$/ui/explore/ds");
+  await page.locator(".error", { hasText: "The classes of ds could not be read: the store is gone" }).waitFor();
+  await box(page).fill("Gent");
+  await page.locator(".top-search-msg", { hasText: "The search failed: the index is gone" }).waitFor();
+});
+
+test("the legend lists the classes drawn, highlights one and hides one", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/explore/ds?iri=" + encodeURIComponent(EX + "T1"));
+  const legend = page.getByRole("group", { name: "Classes on the canvas" });
+  await legend.locator(".ex-legend-chip", { hasText: "Operator" }).waitFor();
+  const station = legend.locator(".ex-legend-chip", { hasText: "Railway station" });
+  assert.equal(await station.textContent(), "Railway station2");
+  // Highlight: the other classes' nodes fade.
+  await station.click();
+  assert.equal(await station.getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator(".ex-node.ex-dim").count(), 2); // the track and the operator
+  await station.click();
+  assert.equal(await page.locator(".ex-node.ex-dim").count(), 0);
+  // Hide, with the keyboard: the stations leave the canvas and the link.
+  await legend.getByRole("button", { name: "Hide Railway station" }).focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => !document.querySelector(".ex-node[data-node$='#Gent']"));
+  assert.ok(new URL(page.url()).searchParams.get("hideClasses").includes(EX + "Station"));
+  await legend.locator(".ex-legend-hidden", { hasText: "Railway station" }).click();
+  await page.locator(".ex-node[data-node$='#Brugge']").waitFor();
+});
