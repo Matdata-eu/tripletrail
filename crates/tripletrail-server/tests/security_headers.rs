@@ -86,7 +86,11 @@ fn assert_safe(page: &Page) {
         page.content_type
     );
     assert!(page.nosniff, "{url}");
-    assert_eq!(page.referrer.as_deref(), Some("same-origin"), "{url}");
+    assert_eq!(
+        page.referrer.as_deref(),
+        Some("strict-origin-when-cross-origin"),
+        "{url}"
+    );
     let csp = page
         .csp
         .as_deref()
@@ -190,7 +194,10 @@ fn the_ui_pages_keep_their_own_policy() {
         Some("frame-ancestors 'self'; base-uri 'self'; form-action 'self'")
     );
     assert!(ui.nosniff);
-    assert_eq!(ui.referrer.as_deref(), Some("same-origin"));
+    assert_eq!(
+        ui.referrer.as_deref(),
+        Some("strict-origin-when-cross-origin")
+    );
     let api = fetch(&format!("{base}/$/ui/api/kg"), "text/html", false);
     assert!(
         api.csp

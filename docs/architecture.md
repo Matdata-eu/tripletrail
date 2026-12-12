@@ -243,7 +243,8 @@ decision. Target-state additions: the narrow side of a join is evaluated too (�
 numeric range index gets estimates from the store's counts (✅ #71). The steps of a property path
 are sized from the same counts as triple patterns (✅ #732). Inside `GRAPH ?g`, the shared graph variable
 does not by itself make a pattern the next lookup: patterns linked by a subject or an object come
-first, as in a named graph (✅ #970).
+first, as in a named graph (✅ #970). A closure such as `rdf:rest*`, over a step with one edge per
+node, is sized from a bound end as a chain of 10 rows, not as a tree (✅ #1111).
 
 ### 5.3 Function dispatch
 - ✅ Functions are `with_custom_function` closures over `Term`s; aggregates are custom aggregates.

@@ -194,3 +194,48 @@ SELECT ?km ?sections ?geometry WHERE {
   await lines.first().waitFor();
   assert.equal(await lines.count(), 1);
 });
+
+/**
+ * Where the query window ends against the page: the gap between MatGUI's tab panel and the
+ * bottom of the page's content area (`main` less its padding), and whether the page scrolls.
+ */
+async function fill(page) {
+  return page.evaluate(() => {
+    const main = document.querySelector("main").getBoundingClientRect();
+    const panel = document.querySelector("#yasgui .tabPanel.active").getBoundingClientRect();
+    const host = document.querySelector("#yasgui").getBoundingClientRect();
+    const padding = parseFloat(getComputedStyle(document.querySelector("main")).paddingBottom);
+    return {
+      host: Math.round(main.bottom - padding - host.bottom),
+      panel: Math.round(main.bottom - padding - panel.bottom),
+      scrolls: document.documentElement.scrollHeight > innerHeight + 1,
+      orientation: document.querySelector("#yasgui .tabPanel.active").className,
+    };
+  });
+}
+
+test("Query: the query window fills the page's height in both layouts (#1099)", async (t) => {
+  const page = await openQuery(t, "SELECT * WHERE { ?s ?p ?o }");
+  await page.click(".yasgui-runButton");
+  await page.waitForFunction(() => document.querySelectorAll(".yasr .tabulator-row").length > 10);
+  for (const [width, height] of [[1920, 1080], [2560, 1440]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForFunction((h) => innerHeight === h, height);
+    const f = await fill(page);
+    assert.equal(f.host, 0, `${width}x${height}: MatGUI ends at the bottom of the page: ${JSON.stringify(f)}`);
+    assert.ok(f.panel >= 0 && f.panel <= 16, `${width}x${height}: the tab panel fills MatGUI: ${JSON.stringify(f)}`);
+    assert.equal(f.scrolls, false, `${width}x${height}: no page scrollbar`);
+  }
+  // The many results scroll inside their pane, not the page.
+  assert.ok(await page.evaluate(() => {
+    const holder = document.querySelector(".yasr .tabulator-tableholder");
+    return holder.scrollHeight > holder.clientHeight;
+  }), "the results scroll inside their pane");
+
+  await page.getByTitle("Switch to side-by-side layout").click();
+  await page.waitForFunction(() => document.querySelector("#yasgui .tabPanel.active.orientation-horizontal"));
+  const f = await fill(page);
+  assert.equal(f.host, 0, `side by side: ${JSON.stringify(f)}`);
+  assert.ok(f.panel >= 0 && f.panel <= 16, `side by side: ${JSON.stringify(f)}`);
+  assert.equal(f.scrolls, false, "side by side: no page scrollbar");
+});
