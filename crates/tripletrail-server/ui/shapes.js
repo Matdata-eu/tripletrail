@@ -223,7 +223,7 @@ window.TripleTrailShapes = (function () {
     if (save) { save.disabled = false; save.textContent = `Save ${pending()} change${pending() > 1 ? "s" : ""}`; }
     const preview = page().querySelector("#shapes-preview");
     if (preview) preview.disabled = false;
-    for (const b of page().querySelectorAll("#shapes-propose, #shapes-map, #shapes-describe, #shapes-search, #shapes-api")) b.disabled = false;
+    for (const b of page().querySelectorAll("#shapes-propose, #shapes-map, #shapes-describe, #shapes-search, #shapes-api, #shapes-validate")) b.disabled = false;
     const back = page().querySelector("#shapes-undo");
     if (back) back.disabled = !state.undo.length;
     const again = page().querySelector("#shapes-redo");
@@ -770,7 +770,12 @@ window.TripleTrailShapes = (function () {
         el("button", { type: "button", class: "btn", id: "shapes-describe", disabled: !pending(), onclick: previewDescribe }, "Preview a describe page"),
         el("button", { type: "button", class: "btn", id: "shapes-search", disabled: !pending(), onclick: previewSearch }, "Preview search"),
         el("button", { type: "button", class: "btn", id: "shapes-api", disabled: !pending(), onclick: previewApi }, "Preview the REST API"),
+        el("button", { type: "button", class: "btn", id: "shapes-validate", disabled: !pending(), onclick: () => validate(false),
+          title: "Validate the data with the shapes as they are and as the unsaved changes would make them, saving nothing" }, "Preview validation"),
+        el("button", { type: "button", class: "btn", id: "shapes-validate-shape", onclick: () => validate(true),
+          title: "Validate the data with this node shape only (with the unsaved changes, if any), saving nothing" }, "Validate this shape"),
         el("button", { type: "button", class: "btn", onclick: () => { clearChanges(); draw(); } }, "Discard")),
+      dataChoice(),
       el("div", { id: "shapes-out" }),
       s.layer === "own" && s.file ? turtle(s.file) : null);
   }
@@ -857,6 +862,113 @@ window.TripleTrailShapes = (function () {
       if (tab) tab.close();
       ui.fail(e);
     }
+  }
+
+  // ---------- validation, saving nothing (#1166, POST …/shapes/edit?dry=true&validate=true) ----------
+  /** The data a validation reads: graphs (none: the default graph) and the kept entailment. */
+  function dataChoice() {
+    state.vgraphs ??= new Set();
+    const list = el("div", { class: "shapes-graphs", role: "group", "aria-label": "Graphs to validate" },
+      el("span", { class: "muted small" }, "Loading the graphs…"));
+    const box = (value, label) => el("label", { class: "small", title: value },
+      el("input", { type: "checkbox", value, checked: state.vgraphs.has(value),
+        onchange: (e) => { if (e.target.checked) state.vgraphs.add(value); else state.vgraphs.delete(value); } }), " ", label);
+    graphNames().then((names) => fill(list, box("default", "Default graph"), names.map((g) => box(g, short(g) || g)),
+      names.length >= GRAPHS_LISTED ? el("span", { class: "muted small" }, "The first " + GRAPHS_LISTED + " graphs.") : null))
+      .catch(() => fill(list, box("default", "Default graph")));
+    return el("details", { class: "shapes-validate-data" },
+      el("summary", {}, "Data to validate"),
+      el("p", { class: "muted small" }, "None ticked: the default graph. Several are validated as one."),
+      list,
+      el("label", { class: "small" }, el("input", { type: "checkbox", id: "shapes-validate-inferred", checked: !!state.vinferred,
+        onchange: (e) => { state.vinferred = e.target.checked; } }), " With the inferred triples (the RDFS or OWL entailment the dataset keeps)"));
+  }
+  const GRAPHS_LISTED = 200;
+  /** The dataset's named graphs, read once. */
+  function graphNames() {
+    state.graphNames ??= ui.api("GET", "/" + encodeURIComponent(state.ds) + "/query", { params: {
+      query: "SELECT DISTINCT ?g WHERE { GRAPH ?g { } } ORDER BY ?g LIMIT " + GRAPHS_LISTED, format: "json" } })
+      .then((r) => r.results.bindings.map((b) => b.g.value).filter(dataGraph));
+    return state.graphNames;
+  }
+  // Graphs the server writes for itself are not data to pick.
+  const dataGraph = (g) => !/^urn:tripletrail:(shacl|shapes):/.test(g);
+
+  /** Validates with the unsaved changes (all shapes, or the one shown: `one`), and shows what changes. */
+  async function validate(one) {
+    const out = page().querySelector("#shapes-out");
+    const shape = current();
+    const q = new URLSearchParams({ dry: "true", validate: "true" });
+    if (one && shape) q.set("shape", shape.iri);
+    for (const g of state.vgraphs || []) q.append("graph", g);
+    if (state.vinferred) q.set("inferred", "true");
+    const abort = new AbortController();
+    const status = el("p", { role: "status", class: "small" }, "Validating", one && shape ? " " + title(shape) : "", "…");
+    const cancel = el("button", { type: "button", class: "btn small", id: "shapes-validate-cancel", onclick: () => abort.abort() }, "Cancel");
+    fill(out, el("div", { class: "shapes-validation", "aria-busy": "true" }, status, cancel));
+    cancel.focus();
+    try {
+      const r = await ui.api("POST", base(state.ds) + "/edit?" + q, { body: editBody(), type: "application/json", signal: abort.signal });
+      fill(out, validationView(r, one && shape ? title(shape) : null));
+    } catch (e) {
+      if (e.name === "AbortError") {
+        fill(out, el("p", { role: "status", class: "small" }, "Cancelled. The server finishes the run in the background, within the query time limit, so a new one may have to wait for it."));
+      } else if (!showError(e)) {
+        fill(out, el("p", { role: "alert", class: "error" }, e.message));
+      }
+    }
+    out.querySelector("[data-focus]")?.focus();
+  }
+
+  /** What a validation found: counts first, then the first results, each linked to its describe page. */
+  function validationView(r, of) {
+    const v = r.validation || {};
+    const head = (text) => el("h3", { tabindex: "-1", "data-focus": "" }, text);
+    const where = of ? " of " + of : "";
+    if (v.status !== "done") {
+      const e = v.error || "the validation failed";
+      const why = /quads/.test(e) ? " The graphs chosen are more than the memory limit lets the server copy: choose fewer."
+        : /time|deadline|cancel/i.test(e) ? " It ran into the query time limit: validate one shape, or less data." : "";
+      return el("div", { class: "shapes-validation" }, head("Validation" + where + " stopped"),
+        el("p", { role: "alert", class: "error" }, e + "." + why));
+    }
+    const describe = (iri) => "/" + encodeURIComponent(state.ds) + "/describe?" + new URLSearchParams({ iri });
+    const results = (list, caption) => list && list.length ? el("div", { class: "table-wrap" }, el("table", { class: "grid small" },
+      el("caption", {}, caption),
+      el("thead", {}, el("tr", {}, ["Focus node", "Path", "Constraint", "Value", "Severity"].map((h) => el("th", { scope: "col" }, h)))),
+      el("tbody", {}, list.map((x) => el("tr", {},
+        el("td", {}, /^[a-z][a-z0-9+.-]*:/i.test(x.focus) ? el("a", { href: describe(x.focus), title: x.focus }, short(x.focus)) : x.focus),
+        el("td", { title: x.path || "" }, x.path ? short(x.path) : ""),
+        el("td", { title: x.component }, short(x.component).replace(/ConstraintComponent$/, "")),
+        el("td", { title: x.value || "" }, x.value || ""),
+        el("td", {}, short(x.severity))))))) : null;
+    const byShape = (list, caption) => list && list.length ? el("div", { class: "table-wrap" }, el("table", { class: "grid small" },
+      el("caption", {}, caption),
+      el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Shape"), el("th", { scope: "col" }, "Results"))),
+      el("tbody", {}, list.map((x) => el("tr", {}, el("td", { title: x.shape }, short(x.shape)), el("td", {}, String(x.results))))))) : null;
+    const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+    if (r.current) {
+      // No unsaved change: the results the shapes give now.
+      const count = v.after ?? 0;
+      return el("div", { class: "shapes-validation" }, head("Validation" + where),
+        el("p", { role: "status" }, count ? n(count, "result", "results") + (count > (v.newResults || []).length ? `, the first ${(v.newResults || []).length} below` : "") + "." : "No results: the data conforms."),
+        byShape(v.newByShape, "Results by shape"), results(v.newResults, "Results"));
+    }
+    if (v.compared === false) {
+      return el("div", { class: "shapes-validation" }, head("Preview of validation" + where),
+        el("p", { role: "status" }, `${v.before} results now, ${v.after} with the changes: too many to tell which are new.`),
+        el("div", { class: "table-wrap" }, el("table", { class: "grid small" }, el("caption", {}, "Shapes with more results"),
+          el("thead", {}, el("tr", {}, ["Shape", "Now", "With the changes"].map((h) => el("th", { scope: "col" }, h)))),
+          el("tbody", {}, (v.moreByShape || []).map((x) => el("tr", {}, el("td", { title: x.shape }, short(x.shape)), el("td", {}, String(x.before)), el("td", {}, String(x.after))))))));
+    }
+    const summary = v.new || v.gone
+      ? `${n(v.new, "new result", "new results")} and ${n(v.gone, "gone result", "gone results")} (${v.before} now, ${v.after} with the changes). Nothing was saved.`
+      : "No new or gone results. Nothing was saved.";
+    return el("div", { class: "shapes-validation" }, head("Preview of validation" + where),
+      el("p", { role: "status" }, summary),
+      byShape(v.newByShape, "New results by shape"), byShape(v.goneByShape, "Gone results by shape"),
+      results(v.newResults, "New results" + (v.new > (v.newResults || []).length ? ", the first " + v.newResults.length : "")),
+      results(v.goneResults, "Gone results" + (v.gone > (v.goneResults || []).length ? ", the first " + v.goneResults.length : "")));
   }
 
   function download(name, text) {

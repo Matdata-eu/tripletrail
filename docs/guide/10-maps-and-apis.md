@@ -1790,6 +1790,16 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/form' | grep -o '"label":"Ma
 "label":"Map colour"
 ```
 
+**Preview validation** validates the data with the shapes as they are and as your unsaved
+changes would make them, and saves nothing. It says how many results are new and how many are
+gone, by shape, then lists the first of them, each focus node linked to its describe page; "No
+new or gone results" when the changes report nothing more or less. **Validate this shape**
+does the same for the shape shown alone, and with no unsaved change it lists the results the
+shape gives now. **Data to validate** chooses the graphs (none ticked: the default graph) and
+whether the inferred triples the dataset keeps are included. A run shows **Cancel** while it
+works, and one that reaches the query time limit, or more data than the memory limit lets the
+server copy, says so. The results take the focus, so screen readers read them out.
+
 **Undo** and **Redo** (or Ctrl+Z and Ctrl+Shift+Z, ⌘ on a Mac) step back and forth through the
 changes not saved yet: settings, constraints, groups and new profiles, in the order you made them.
 While you type in a text box, Ctrl+Z undoes your typing there, as usual. Saving, discarding or

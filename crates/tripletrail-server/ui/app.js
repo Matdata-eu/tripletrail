@@ -136,7 +136,7 @@
   class ApiError extends Error {
     constructor(status, message) { super(message); this.status = status; }
   }
-  async function api(method, path, { params, form, body, type } = {}) {
+  async function api(method, path, { params, form, body, type, signal } = {}) {
     const url = new URL(path, location.origin);
     if (params) for (const [k, v] of Object.entries(params)) if (v != null && v !== "") url.searchParams.set(k, v);
     // The UI's own requests: a workspace's history leaves them out.
@@ -146,7 +146,7 @@
     let payload = body;
     if (form) { payload = new URLSearchParams(form); headers["Content-Type"] = "application/x-www-form-urlencoded"; }
     if (type) headers["Content-Type"] = type;
-    const r = await fetch(url, { method, headers, body: payload });
+    const r = await fetch(url, { method, headers, body: payload, signal });
     const text = await r.text();
     if (!r.ok) {
       if (r.status === 401) openToken("That needs the admin token.");

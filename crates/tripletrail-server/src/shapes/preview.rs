@@ -308,30 +308,42 @@ pub(crate) fn edit_and_validate(
     let body = crate::read_body(request, state.options.max_body)?;
     let value: Value = serde_json::from_str(&body)
         .map_err(|e| HttpError::bad_request(format!("Invalid JSON: {e}")))?;
-    // The whole set as the edit makes it, written nowhere.
-    let mut dry = Params(
-        params
-            .0
-            .iter()
-            .filter(|(k, _)| k != "dry" && k != "all")
-            .cloned()
-            .collect(),
-    );
-    dry.0.push(("dry".to_owned(), "true".to_owned()));
-    dry.0.push(("all".to_owned(), "true".to_owned()));
-    let edited = super::edit::edit(state, entry, folder, &dry, &value)?;
-    let files: Vec<SetFile> = edited["files"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(name, text)| SetFile {
-            name: name.clone(),
-            text: text.as_str().unwrap_or_default().to_owned(),
-        })
-        .collect();
+    // No change at all (#1166): the shapes as they are, validated once. Their results all
+    // come as new ones, against an empty set, and the answer says `current: true`.
+    let none = |k: &str| value[k].as_array().is_none_or(Vec::is_empty);
+    let current = none("changes") && none("profiles") && none("groups");
     let view = View::default();
-    let mut before = super::projected(state, entry, Reader::Validation, &view)?;
-    let mut after = super::projected_with(state, entry, Reader::Validation, &view, &files)?;
+    let (mut before, mut after, changed) = if current {
+        let now = super::projected(state, entry, Reader::Validation, &view)?;
+        (Graph::new(), now, json!([]))
+    } else {
+        // The whole set as the edit makes it, written nowhere.
+        let mut dry = Params(
+            params
+                .0
+                .iter()
+                .filter(|(k, _)| k != "dry" && k != "all")
+                .cloned()
+                .collect(),
+        );
+        dry.0.push(("dry".to_owned(), "true".to_owned()));
+        dry.0.push(("all".to_owned(), "true".to_owned()));
+        let edited = super::edit::edit(state, entry, folder, &dry, &value)?;
+        let files: Vec<SetFile> = edited["files"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, text)| SetFile {
+                name: name.clone(),
+                text: text.as_str().unwrap_or_default().to_owned(),
+            })
+            .collect();
+        (
+            super::projected(state, entry, Reader::Validation, &view)?,
+            super::projected_with(state, entry, Reader::Validation, &view, &files)?,
+            edited["changed"].clone(),
+        )
+    };
     if let Some(shape) = params.get("shape") {
         let shape =
             NamedNode::new(shape).map_err(|e| HttpError::bad_request(format!("shape: {e}")))?;
@@ -398,7 +410,7 @@ pub(crate) fn edit_and_validate(
     let validation = compare(&entry.engine, &before, &after, timeout, &graphs, max_quads);
     Ok(crate::json_reply(
         200,
-        &json!({ "changed": edited["changed"], "validation": validation }),
+        &json!({ "changed": changed, "current": current, "validation": validation }),
     ))
 }
 

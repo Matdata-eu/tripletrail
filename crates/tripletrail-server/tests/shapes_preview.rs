@@ -337,3 +337,35 @@ fn a_union_of_graphs_is_copied_within_the_memory_limit() {
     assert_eq!(answer["validation"]["status"], "done", "{answer}");
     assert_eq!(new_focus(&answer), ["w1"], "{answer}");
 }
+
+#[test]
+fn without_changes_the_shapes_are_validated_as_they_are() {
+    let dir = tripletrail_testdir::tempdir("shapes-preview-current");
+    let base = start(&dir, false);
+    own_set(&base);
+    // The own set asks a name of stations and operators: all have one, so nothing.
+    let (status, answer) = preview(&base, "", &json!({ "changes": [] }));
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["current"], true, "{answer}");
+    assert_eq!(answer["changed"], json!([]));
+    assert_eq!(answer["validation"]["after"], 0, "{answer}");
+    // Saved with codes required: s2 and o1 lack one, listed as the shapes' results now.
+    let (status, saved) = call(
+        "POST",
+        &format!("{base}/$/datasets/kg/shapes/edit"),
+        "admin",
+        Some(&codes_required(&["StationShape", "OperatorShape"])),
+    );
+    assert_eq!(status, 200, "{saved}");
+    let (_, answer) = preview(&base, "", &json!({}));
+    assert_eq!(answer["validation"]["after"], 2, "{answer}");
+    assert_eq!(new_focus(&answer), ["o1", "s2"], "{answer}");
+    // One shape.
+    let (_, answer) = preview(
+        &base,
+        &format!("&shape={}", urlencode(&format!("{EX}OperatorShape"))),
+        &json!({}),
+    );
+    assert_eq!(new_focus(&answer), ["o1"], "{answer}");
+    assert_eq!(preview(&base, "&shape=urn:x:none", &json!({})).0, 404);
+}
