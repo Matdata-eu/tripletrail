@@ -137,3 +137,25 @@ test("unsaved changes and one shape are validated, results link to describe page
   await page.getByRole("button", { name: "Validate this shape" }).click();
   await out.getByRole("status").filter({ hasText: /No results: the data conforms\./ }).waitFor();
 });
+
+test("current results too many to list are shown as counts by shape (#1166)", async (t) => {
+  const base = await serve();
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  // More distinct results than the server compares: an answer as it gives one then.
+  await page.route("**/shapes/edit?*validate=true*", (route) => route.fulfill({
+    status: 200, contentType: "application/json",
+    body: JSON.stringify({ changed: [], current: true, validation: {
+      status: "done", compared: false, before: 0, after: 150000,
+      moreByShape: [{ shape: STATION, before: 0, after: 150000 }] } }),
+  }));
+  await page.getByRole("button", { name: "Validate this shape" }).click();
+  const out = page.locator("#shapes-out");
+  await out.getByRole("status").filter({ hasText: "150000 results: too many to list them." }).waitFor();
+  const cells = await out.locator("table tbody td").allTextContents();
+  assert.equal(cells[1], "150000", cells.join("|"));
+  assert.equal(await out.locator("table caption").textContent(), "Results by shape");
+});

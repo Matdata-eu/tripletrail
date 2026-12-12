@@ -982,6 +982,12 @@ window.TripleTrailShapes = (function () {
     if (r.current) {
       // No unsaved change: the results the shapes give now.
       const count = v.after ?? 0;
+      if (v.compared === false) {
+        // Too many to list: the counts by shape (against none, so all of them are "more").
+        return el("div", { class: "shapes-validation" }, head("Validation" + where),
+          el("p", { role: "status" }, n(count, "result", "results") + ": too many to list them."),
+          byShape((v.moreByShape || []).map((x) => ({ shape: x.shape, results: x.after })), "Results by shape"));
+      }
       return el("div", { class: "shapes-validation" }, head("Validation" + where),
         el("p", { role: "status" }, count ? n(count, "result", "results") + (count > (v.newResults || []).length ? `, the first ${(v.newResults || []).length} below` : "") + "." : "No results: the data conforms."),
         byShape(v.newByShape, "Results by shape"), results(v.newResults, "Results"));
