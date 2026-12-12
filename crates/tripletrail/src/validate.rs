@@ -481,7 +481,7 @@ impl Engine {
 
     /// As [`Engine::validate_graphs_results`], on the union of `graphs` (the default graph
     /// and named graphs) rather than the default graph alone (#1165). One named graph is
-    /// validated in place. A union is made in a copy, of at most `max_quads` quads (refused
+    /// validated in place. A union is made in a copy, of at most `max_quads` copied quads (refused
     /// with [`Error::Request`] past that, before anything is copied), which stops with this
     /// engine's deadline: on the tripletrail store, with the default graph among `graphs`,
     /// by id in a [`tripletrail_store::Store::fork`] (#520); otherwise decoded into a scratch
@@ -504,9 +504,12 @@ impl Engine {
             _ => {}
         }
         use oxigraph::model::{GraphName, Quad};
+        // A fork shares the store's quads: of its default graph, nothing is copied.
+        let by_fork = graphs.contains(&GraphNameRef::DefaultGraph)
+            && matches!(self.store(), crate::Dataset::TripleTrail(_));
         if let Some(max) = max_quads {
             let mut quads = 0usize;
-            for graph in &graphs {
+            for graph in graphs.iter().filter(|g| !(by_fork && g.is_default_graph())) {
                 quads += self.graph_len(*graph)?;
                 if quads > max {
                     return Err(Error::Request(format!(
@@ -520,9 +523,7 @@ impl Engine {
             Some(token) => e.with_cancellation_token(token.clone()),
             None => e,
         };
-        if graphs.contains(&GraphNameRef::DefaultGraph)
-            && let crate::Dataset::TripleTrail(store) = self.store()
-        {
+        if by_fork && let crate::Dataset::TripleTrail(store) = self.store() {
             let ids: Vec<_> = graphs
                 .iter()
                 .filter(|g| !g.is_default_graph())
