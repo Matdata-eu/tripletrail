@@ -30,6 +30,8 @@ ex:s1 a ex:Station ; rdfs:label "Station 1"@en ; ex:tracks 3 ; ex:open true ;
 TTL
 
 # The server picks a free port itself and logs it (#1128): a port chosen here could be taken.
+# The log exists before the first look at it, which may come before the server opens it.
+: > "$work/serve.log"
 "$bin" serve --bind 127.0.0.1:0 --dataset network --dataset embedded > "$work/serve.log" 2>&1 &
 pid=$!
 port=
