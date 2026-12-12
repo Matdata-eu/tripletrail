@@ -928,6 +928,35 @@ fn has(graph: Option<&Graph>, node: &NamedOrBlankNode) -> bool {
     graph.is_some_and(|g| g.triples_for_subject(node).next().is_some())
 }
 
+/// The constraints the generator profiles from the data (#1186): a property's value list and
+/// counts. They describe the data, and a write is not checked against them.
+const PROFILED: [&str; 3] = ["in", "minCount", "maxCount"];
+
+/// Whether property shape `p` comes from the generated layer alone (no pack or own file has it).
+fn generated_only(a: &Active, p: &NamedOrBlankNode) -> bool {
+    !has(a.own.as_ref(), p) && !has(a.pack.as_ref(), p) && has(Some(&a.generated), p)
+}
+
+/// Takes from `p` in `g` the profiled constraints (with their lists), except `keep`, the one a
+/// change sets: copied into an own file, they would be checked (#1186).
+fn drop_profiled(g: &mut Graph, p: NamedOrBlankNodeRef<'_>, keep: &NamedNode) {
+    for name in PROFILED {
+        let predicate = sh(name);
+        if predicate == *keep {
+            continue;
+        }
+        let old: Vec<Triple> = g
+            .triples_for_subject(p)
+            .filter(|t| t.predicate == predicate.as_ref())
+            .map(|t| t.into_owned())
+            .collect();
+        for t in &old {
+            g.remove(t);
+            constraints::remove_unused(g, t.object.as_ref());
+        }
+    }
+}
+
 /// `GET …/shapes/outline`.
 pub(crate) fn outline(
     state: &State,
@@ -982,6 +1011,16 @@ pub(crate) fn outline(
                     }
                     if let NamedOrBlankNode::NamedNode(iri) = &p {
                         v.insert("iri".into(), json!(iri.as_str()));
+                    }
+                    // Found in the data, and not checked (#1186).
+                    if generated_only(&a, &p) {
+                        let found: Vec<&str> = PROFILED
+                            .into_iter()
+                            .filter(|c| v["constraints"].get(*c).is_some())
+                            .collect();
+                        if !found.is_empty() {
+                            v.insert("profiled".into(), json!(found));
+                        }
                     }
                     Value::Object(v)
                 })
@@ -1664,7 +1703,13 @@ pub(crate) fn edit(
                 Some(_) if subject(g, c).is_none() => {
                     if let Some(p) = subject(from, c) {
                         copy_shape(from, g, p.as_ref());
-                        g.insert(&Triple::new(c.shape.clone(), sh("property"), p));
+                        g.insert(&Triple::new(c.shape.clone(), sh("property"), p.clone()));
+                        // A generated property's value list and counts describe the data and
+                        // are not checked; copied here they would be, unasked (#1186).
+                        let a = active(state, entry, params, &View::default(), None)?;
+                        if generated_only(&a, &p) {
+                            drop_profiled(g, p.as_ref(), &c.predicate);
+                        }
                     }
                 }
                 None if g

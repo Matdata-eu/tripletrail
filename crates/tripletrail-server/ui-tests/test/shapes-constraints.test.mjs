@@ -223,3 +223,29 @@ ex:OperatorShape a sh:NodeShape ; sh:targetClass ex:Operator ;
   const offered = await page.getByLabel("Add a constraint to name").locator("option").allTextContents();
   assert.ok(!offered.includes("Conforms to one or more of"), offered.join("|"));
 });
+
+test("a generated property's value list and counts are marked as not checked, and a change leaves them out (#1186)", async (t) => {
+  const base = await serve();
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(SECTION));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  const speed = EX + "maxSpeed";
+  await page.getByTitle("All settings of " + speed).click();
+  const block = page.locator("fieldset.shapes-constraints", { hasText: "Constraints of maxSpeed" });
+  await block.waitFor();
+  const marked = await block.locator(".shapes-constraint[data-profiled]").evaluateAll((ns) => ns.map((n) => n.dataset.constraint));
+  assert.deepEqual(marked.sort(), ["in", "maxCount", "minCount"]);
+  assert.match(await block.locator(".shapes-profiled").first().textContent(), /Found in the data, not checked/);
+  await page.getByLabel("Add a constraint to maxSpeed").selectOption("minInclusive");
+  await page.locator("#shapes-c-p-" + speed.replace(/[^A-Za-z0-9]+/g, "_") + "-minInclusive").fill("100");
+  await page.locator("#shapes-c-p-" + speed.replace(/[^A-Za-z0-9]+/g, "_") + "-minInclusive").press("Tab");
+  await page.locator("#shapes-save").click();
+  await page.getByText(/Saved as version/).waitFor();
+  const c = propOf(await outline(base), SECTION, speed).constraints;
+  assert.equal(c.minInclusive, 100);
+  assert.equal(c.in, undefined, JSON.stringify(c));
+  assert.equal(c.minCount, undefined);
+  assert.equal(c.maxCount, undefined);
+});

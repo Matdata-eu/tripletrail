@@ -1,0 +1,1 @@
+Changing a property of a generated shape on the Shapes page no longer starts checking the value list and counts the generator found in the data (`sh:in`, `minCount`, `maxCount`): the own file gets only the changed constraint, and the page marks those as found in the data, not checked (#1186).

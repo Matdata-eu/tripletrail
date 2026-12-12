@@ -4884,6 +4884,91 @@ fn the_shapes_editor_sets_the_sets_settings() {
     assert_eq!(set()["mostSpecificOnly"], false);
 }
 
+/// A change to a generated property copies it without the value list and counts the generator
+/// found in the data (#1186): they are not checked below, and a save must not start checking
+/// them. The outline names them as `profiled`.
+#[test]
+fn the_shapes_editor_leaves_profiled_constraints_below() {
+    let dir = temp_dir("shapes-editor-1186");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             ex:t1 a ex:Track ; ex:speed 40 .\nex:t2 a ex:Track ; ex:speed 160 .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let url = |path: &str| format!("{}/$/datasets/kg/shapes{path}", s.base);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let json =
+        |r: ureq::Response| -> Value { serde_json::from_str(&r.into_string().unwrap()).unwrap() };
+    let speed = "http://example.com/speed";
+    let row = || {
+        json(ureq::get(&url("/outline")).call().unwrap())["shapes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["classes"][0] == "http://example.com/Track")
+            .unwrap()
+            .clone()
+    };
+    let property = |r: &Value| {
+        r["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["path"] == speed)
+            .unwrap()
+            .clone()
+    };
+    let before = property(&row());
+    assert_eq!(
+        before["profiled"],
+        serde_json::json!(["minCount", "maxCount"]),
+        "{before}"
+    );
+    let shape = row()["iri"].as_str().unwrap().to_owned();
+    let saved = json(
+        w("POST", "/edit")
+            .set("Content-Type", "application/json")
+            .send_string(
+                &serde_json::json!({ "changes": [{
+                    "shape": shape, "path": speed, "constraint": "minInclusive", "value": 10,
+                }] })
+                .to_string(),
+            )
+            .unwrap(),
+    );
+    let file = saved["changed"][0].as_str().unwrap().to_owned();
+    let text = ureq::get(&url(&format!("/files/{file}")))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(text.contains("minInclusive"), "{text}");
+    for profiled in ["sh:in", "minCount", "maxCount"] {
+        assert!(!text.contains(profiled), "{profiled} in {text}");
+    }
+    let after = property(&row());
+    assert_eq!(after["constraints"]["minInclusive"], 10, "{after}");
+    assert_eq!(after["profiled"], Value::Null);
+    // Setting a profiled one keeps it: it is the user's now.
+    json(
+        w("POST", "/edit")
+            .set("Content-Type", "application/json")
+            .send_string(
+                &serde_json::json!({ "changes": [{
+                    "shape": shape, "path": speed, "constraint": "maxCount", "value": 1,
+                }] })
+                .to_string(),
+            )
+            .unwrap(),
+    );
+    assert_eq!(property(&row())["constraints"]["maxCount"], 1);
+}
+
 /// The shapes editor sets a range facet's colour classes (#1168): 2 to 8, rising, the last
 /// without a bound; a list out of order is refused, and null takes the list away whole.
 #[test]
