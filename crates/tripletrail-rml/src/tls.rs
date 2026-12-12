@@ -106,7 +106,7 @@ pub(crate) fn connector(
     mode: Mode,
     root_cert: Option<&str>,
 ) -> Result<MakeRustlsConnect, RmlError> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(ring_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| RmlError::Mapping(format!("TLS: {e}")))?;
@@ -242,6 +242,14 @@ impl ServerCertVerifier for AnyName {
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         self.0.supported_verify_schemes()
     }
+}
+
+/// rustls' provider on *ring* (#1151). rustls 0.23.48 deprecates `ring::default_provider` for
+/// lacking post-quantum key exchange and names no other way to build it: the build keeps *ring*
+/// (aws-lc-rs would be a new dependency), so the deprecation is allowed here, once.
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
 }
 
 #[cfg(test)]

@@ -88,13 +88,11 @@ fn client_config() -> std::sync::Arc<rustls::ClientConfig> {
         roots.add(cert.unwrap()).unwrap();
     }
     std::sync::Arc::new(
-        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth(),
+        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(ring_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
     )
 }
 
@@ -261,4 +259,12 @@ fn a_map_request_over_tls_stops_when_its_client_goes_away() {
         running(&base) == 0
     });
     assert!(took < Duration::from_secs(3), "{took:?}");
+}
+
+/// rustls' provider on *ring* (#1151). rustls 0.23.48 deprecates `ring::default_provider` for
+/// lacking post-quantum key exchange and names no other way to build it: the build keeps *ring*
+/// (aws-lc-rs would be a new dependency), so the deprecation is allowed here, once.
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
 }

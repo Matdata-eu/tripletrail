@@ -23,13 +23,11 @@ fn agent(ca: &str) -> ureq::Agent {
     for cert in CertificateDer::pem_file_iter(fixture(ca)).unwrap() {
         roots.add(cert.unwrap()).unwrap();
     }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(ring_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     ureq::AgentBuilder::new()
         .tls_config(Arc::new(config))
         .timeout(Duration::from_secs(10))
@@ -201,4 +199,12 @@ fn cert_and_key_go_together() {
     );
     let e = r.err().expect("a key of another certificate");
     assert!(e.to_string().contains("do not match"), "{e}");
+}
+
+/// rustls' provider on *ring* (#1151). rustls 0.23.48 deprecates `ring::default_provider` for
+/// lacking post-quantum key exchange and names no other way to build it: the build keeps *ring*
+/// (aws-lc-rs would be a new dependency), so the deprecation is allowed here, once.
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
 }

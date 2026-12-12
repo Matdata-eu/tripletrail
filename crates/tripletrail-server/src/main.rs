@@ -5238,6 +5238,14 @@ fn health(url: &str, tls: bool) -> std::result::Result<bool, String> {
 /// this machine's, whether it is ready, and sends nothing secret.
 #[cfg(feature = "tls")]
 mod tls_client {
+    /// rustls' provider on *ring* (#1151). rustls 0.23.48 deprecates `ring::default_provider` for
+    /// lacking post-quantum key exchange and names no other way to build it: the build keeps *ring*
+    /// (aws-lc-rs would be a new dependency), so the deprecation is allowed here, once.
+    #[allow(deprecated)]
+    fn ring_provider() -> rustls::crypto::CryptoProvider {
+        rustls::crypto::ring::default_provider()
+    }
+
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
     use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -5293,7 +5301,7 @@ mod tls_client {
     }
 
     pub(super) fn connect(host: &str) -> Result<rustls::ClientConnection, String> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(ring_provider());
         let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
             .with_safe_default_protocol_versions()
             .map_err(|e| e.to_string())?
