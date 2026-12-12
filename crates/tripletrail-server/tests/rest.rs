@@ -1780,8 +1780,9 @@ fn a_csv_import_reports_a_dry_run_then_writes_all_rows() {
     assert_eq!(s1["tracks"], 6, "{s1}");
 
     // A row that cannot be written (a key the dataset does not have is fine to leave out,
-    // but a value of two for one id is not): rejected with its reason, nothing written.
-    let csv = "id,label\nhttp://example.com/s5,Leuven\nhttp://example.com/s5,Leuven again\nnot an iri,Mons\n";
+    // but a value of two for one id is not): rejected with its reason, nothing written. The
+    // report names each row's line in the file, past an empty line and a cell over two lines.
+    let csv = "id,label\n\nhttp://example.com/s5,\"Leuven\nCentraal\"\nhttp://example.com/s5,Leuven again\nnot an iri,Mons\n";
     let body = json!({ "dataset": "Station", "csv": csv });
     let (status, _, report) = write("POST", &import, &body);
     assert_ne!(status, 200, "{report}");
@@ -1791,6 +1792,13 @@ fn a_csv_import_reports_a_dry_run_then_writes_all_rows() {
     assert_eq!(report["rows"][1]["action"], "reject");
     assert_eq!(report["rows"][1]["status"], 409);
     assert_eq!(report["rows"][2]["status"], 422, "{report}");
+    let lines: Vec<&Value> = report["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["line"])
+        .collect();
+    assert_eq!(lines, [&json!(3), &json!(5), &json!(6)], "{report}");
     assert!(report["detail"].as_str().unwrap().contains("2 rows"));
     assert_eq!(labels(), ["Brussels", "Gent", "Liège", "Namur"]);
 

@@ -95,7 +95,7 @@ pub(crate) fn import(
     };
     let all = sets(state, entry, view)?;
     let set = find(&all, slug)?;
-    let (headers, rows) = read_csv(text)?;
+    let (headers, rows, lines) = read_csv(text)?;
     if rows.is_empty() {
         return Err(HttpError::bad_request(
             "The CSV has no rows under its header",
@@ -186,7 +186,7 @@ pub(crate) fn import(
     std::io::Read::read_to_end(&mut reader, &mut body)
         .map_err(|e| HttpError(500, e.to_string()))?;
     let batch: Value = serde_json::from_slice(&body).map_err(|e| HttpError(500, e.to_string()))?;
-    let report = report(&batch, &actions, &headers, &targets, dry);
+    let report = report(&batch, &actions, &lines, &headers, &targets, dry);
     let mut reply = Reply::bytes(status, "application/json", report.to_string().into_bytes());
     reply.headers.append(&mut headers_out);
     Ok(reply)
@@ -195,8 +195,10 @@ pub(crate) fn import(
 const SHAPE: &str =
     "The body must be {\"dataset\": \"…\", \"csv\": \"…\", \"columns\": {\"header\": \"key\", …}}";
 
-/// The CSV's header and rows, each row as long as the header.
-fn read_csv(text: &str) -> Result<(Vec<String>, Vec<Vec<String>>), HttpError> {
+/// The CSV's header, its rows (each as long as the header) and the line in the file where each
+/// row starts. Empty lines and cells over several lines make that line differ from the row's
+/// number.
+fn read_csv(text: &str) -> Result<(Vec<String>, Vec<Vec<String>>, Vec<u64>), HttpError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     // A spreadsheet's export in some locales separates cells with `;`.
     let first = text.lines().next().unwrap_or("");
@@ -225,14 +227,18 @@ fn read_csv(text: &str) -> Result<(Vec<String>, Vec<Vec<String>>), HttpError> {
         )));
     }
     let mut rows = Vec::new();
-    for (i, record) in reader.records().enumerate() {
-        let record = record.map_err(|e| {
-            HttpError::bad_request(format!("Line {} of the CSV cannot be read: {e}", i + 2))
+    let mut lines = Vec::new();
+    for record in reader.records() {
+        let record = record.map_err(|e| match e.position() {
+            Some(at) => {
+                HttpError::bad_request(format!("Line {} of the CSV cannot be read: {e}", at.line()))
+            }
+            None => HttpError::bad_request(format!("The CSV cannot be read: {e}")),
         })?;
+        let line = record.position().map_or(0, |at| first_line(text, at));
         if record.len() > headers.len() {
             return Err(HttpError::bad_request(format!(
-                "Line {} of the CSV has {} cells, more than its header's {}",
-                i + 2,
+                "Line {line} of the CSV has {} cells, more than its header's {}",
                 record.len(),
                 headers.len()
             )));
@@ -243,8 +249,20 @@ fn read_csv(text: &str) -> Result<(Vec<String>, Vec<Vec<String>>), HttpError> {
             continue;
         }
         rows.push(row);
+        lines.push(line);
     }
-    Ok((headers, rows))
+    Ok((headers, rows, lines))
+}
+
+/// The line where a record's cells start: the reader's position is where it began reading,
+/// before the empty lines it skipped.
+fn first_line(text: &str, at: &csv::Position) -> u64 {
+    let skipped = text.as_bytes()[(at.byte() as usize).min(text.len())..]
+        .iter()
+        .take_while(|b| matches!(b, b'\r' | b'\n'))
+        .filter(|b| **b == b'\n')
+        .count();
+    at.line() + skipped as u64
 }
 
 /// Where each column goes: as `columns` says, else to the key of the same name (case aside).
@@ -402,6 +420,7 @@ fn existing<'a>(
 fn report(
     batch: &Value,
     actions: &[&str],
+    lines: &[u64],
     headers: &[String],
     targets: &[Option<Target>],
     dry: bool,
@@ -418,7 +437,11 @@ fn report(
             let i = r["index"].as_u64().unwrap_or(0) as usize;
             let status = r["status"].as_u64().unwrap_or(0);
             let action = actions.get(i).copied().unwrap_or("create");
-            let mut row = json!({ "row": i + 1, "line": i + 2, "status": status });
+            let mut row = json!({
+                "row": i + 1,
+                "line": lines.get(i).copied().unwrap_or(0),
+                "status": status
+            });
             if status >= 400 && status != 424 {
                 rejected += 1;
                 row["action"] = "reject".into();
@@ -488,18 +511,29 @@ mod tests {
 
     #[test]
     fn a_semicolon_csv_with_a_bom_and_quotes_is_read() {
-        let (h, rows) = read_csv("\u{feff}id;Name\n;\"Halle; Zuid\"\n\n;Gent\n").unwrap();
+        let (h, rows, lines) = read_csv("\u{feff}id;Name\n;\"Halle; Zuid\"\n\n;Gent\n").unwrap();
         assert_eq!(h, ["id", "Name"]);
         assert_eq!(rows, [vec!["", "Halle; Zuid"], vec!["", "Gent"]]);
+        assert_eq!(lines, [2, 4]);
     }
 
     #[test]
     fn short_rows_are_padded_and_long_ones_refused() {
-        let (_, rows) = read_csv("a,b,c\n1\n").unwrap();
+        let (_, rows, _) = read_csv("a,b,c\n1\n").unwrap();
         assert_eq!(rows, [vec!["1", "", ""]]);
         let e = read_csv("a,b\n1,2,3\n").unwrap_err();
         assert!(e.1.contains("Line 2"), "{}", e.1);
         let e = read_csv("a,a\n1,2\n").unwrap_err();
         assert!(e.1.contains("two columns a"), "{}", e.1);
+    }
+
+    #[test]
+    fn a_row_keeps_its_line_after_empty_lines_and_cells_over_several_lines() {
+        let text = "a,b\n\n1,\"two\nlines\"\n,\n\n3,4\n5,6,7\n";
+        let e = read_csv(text).unwrap_err();
+        assert!(e.1.contains("Line 8 "), "{}", e.1);
+        let (_, rows, lines) = read_csv(&text.replace(",7", "")).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(lines, [3, 7, 8]);
     }
 }
