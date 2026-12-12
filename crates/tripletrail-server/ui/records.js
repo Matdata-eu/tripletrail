@@ -115,7 +115,10 @@ window.TripleTrailRecords = (function () {
       ? el("ul", { class: "records-class-list" }, shown.map((c) => el("li", {},
         el("button", { type: "button", class: "records-class" + (state.cls && c.id === state.cls.id ? " active" : ""), title: c.class,
           "aria-current": state.cls && c.id === state.cls.id ? "true" : null,
-          onclick: () => { state.cls = c; state.iri = null; navigator(); grid(); closeRecord(); writeLink(); } },
+          onclick: () => {
+            if (state.gridEdit && state.gridEdit.hasChanges()) { ui.toast("Save or discard the changes in the grid first.", "bad"); return; }
+            state.cls = c; state.iri = null; navigator(); grid(); closeRecord(); writeLink();
+          } },
         el("span", {}, c.title || c.id), el("span", { class: "muted small" }, c.count == null ? "" : ui.fmtNum(c.count))))))
       : el("p", { class: "muted small" }, state.classes.length ? "No class matches." : "No class with records yet."));
   }
@@ -182,14 +185,26 @@ window.TripleTrailRecords = (function () {
     const csv = el("button", { type: "button", class: "btn small", id: "records-csv", title: "The filtered records as CSV (up to 10,000)" }, "CSV");
     const sparql = el("button", { type: "button", class: "btn small", title: "Open the grid's query on the Query page" }, "Open as SPARQL");
     const holder = el("div", { class: "records-table", id: "records-table" });
+    // Editing in the grid (#1153, records-grid.js): a writable class's cells, saved together.
+    const Grid = window.TripleTrailRecordGrid;
+    const canEdit = !!(c.writable && c.rest && Grid && keys.some((p) => Grid.editable(c, p)));
+    const editing = !!(canEdit && state.editing);
+    const bar = el("div", { class: "records-pending", id: "records-pending", role: "status", hidden: true });
+    const toggle = canEdit ? el("button", { type: "button", class: "btn small", id: "records-edit-cells", "aria-pressed": String(editing),
+      title: editing ? "Back to opening records with a click" : "Edit the values in the grid, and save them together",
+      onclick: () => {
+        if (state.gridEdit && state.gridEdit.hasChanges()) { ui.toast("Save or discard the changes first.", "bad"); return; }
+        state.editing = !editing;
+        grid();
+      } }, editing ? "Done editing" : "Edit cells") : null;
     box.replaceChildren(
       el("div", { class: "records-grid-head" }, el("h2", {}, c.title || c.id), count, el("span", { class: "grow" }), q, csv, sparql,
         el("a", { class: "btn small", id: "records-shape", href: "/$/ui/shapes/" + enc(state.ds) + "?class=" + enc(c.class),
           title: "The shape of " + (c.title || c.id) + " on the Shapes page, where its form is made" }, "Edit form"),
         c.writable && window.TripleTrailRecordImport ? el("button", { type: "button", class: "btn small", id: "records-import", title: "Create or change records from a CSV file (#1155)",
-          onclick: () => window.TripleTrailRecordImport.open(ui, { ds: state.ds, cls: c, imported: () => { if (state.table && state.cls === c) state.table.setData(); } }) }, "Import CSV") : null,
+          onclick: () => window.TripleTrailRecordImport.open(ui, { ds: state.ds, cls: c, imported: () => { if (state.table && state.cls === c) state.table.setData(); } }) }, "Import CSV") : null, toggle,
         c.writable ? el("button", { type: "button", class: "btn small primary", id: "records-new", onclick: () => edit(null) }, "+ New") : null),
-      holder);
+      bar, holder);
     let last = null; // the search of the page shown
     // Read with the caller's token (a plain link would carry none), then saved from a blob.
     csv.onclick = async () => {
@@ -214,6 +229,11 @@ window.TripleTrailRecords = (function () {
     };
     try { await tabulator(); } catch (e) { holder.replaceChildren(el("p", { class: "error" }, e.message)); return; }
     if (state.table) { try { state.table.destroy(); } catch (e) { /* gone with its element */ } }
+    const undo = state.undo && state.undo.ds === state.ds && state.undo.cls === c.id ? state.undo.batch : null;
+    const cells = editing ? Grid.setup(ui, { ds: state.ds, cls: c, bar, undo, table: () => state.table,
+      reload: () => { if (state.table) state.table.setData(); },
+      saved: (batch) => { state.undo = batch ? { ds: state.ds, cls: c.id, batch } : null; } }) : null;
+    state.gridEdit = cells;
     const filterOf = (p) => (p.kind === "boolean" ? { headerFilter: "list", headerFilterParams: { values: { "": "", yes: "yes", no: "no" } } }
       : p.kind === "reference" || p.kind === "iri" ? { headerFilter: false } : { headerFilter: "input", headerFilterPlaceholder: p.kind === "number" ? ">5, 5..10" : "" });
     const table = new window.Tabulator(holder, {
@@ -234,10 +254,14 @@ window.TripleTrailRecords = (function () {
         const out = await ui.api("GET", url, { params: { m: JSON.stringify(m), limit: String(PAGE), offset: String(offset) } });
         last = m;
         count.textContent = ui.fmtNum(out.count) + (out.count === 1 ? " record" : " records");
-        return { last_page: Math.max(1, Math.ceil(out.count / PAGE)), data: out.rows.map((r) => ({ iri: r.iri, _label: r.label || r.iri, ...r.values })) };
+        const data = out.rows.map((r) => ({ iri: r.iri, _label: r.label || r.iri, ...r.values }));
+        return { last_page: Math.max(1, Math.ceil(out.count / PAGE)), data: cells ? cells.loaded(data) : data };
       },
+      // In edit mode a cell is chosen with a click or the arrow keys, and edited with a
+      // double-click or Enter (below); Esc cancels an edit.
+      ...(editing ? { selectableRange: 1, selectableRangeColumns: false, selectableRangeRows: false, editTriggerEvent: "dblclick" } : {}),
       columns: [
-        { title: "Label", field: "_label", frozen: true, headerFilter: false, formatter: (cell) => {
+        { title: "Label", field: "_label", frozen: !editing, headerFilter: false, formatter: (cell) => {
           const r = cell.getRow().getData();
           return el("a", { href: "/$/ui/records/" + enc(state.ds) + "?class=" + enc(c.id) + "&iri=" + enc(r.iri), title: r.iri,
             onclick: (e) => { e.preventDefault(); record(r.iri); } }, r._label);
@@ -247,10 +271,21 @@ window.TripleTrailRecords = (function () {
         ...keys.map((p) => ({ title: p.key, titleFormatter: () => document.createTextNode(p.title || p.key),
           field: p.key, headerSort: p.single, ...filterOf(p),
           hozAlign: p.kind === "number" ? "right" : "left",
-          formatter: (cell) => document.createTextNode(cellText(cell.getValue())) })),
+          formatter: (cell) => document.createTextNode(cellText(cell.getValue())),
+          ...(cells ? cells.column(p) : {}) })),
       ],
     });
-    table.on("rowClick", (e, row) => { if (!e.target.closest("a")) record(row.getData().iri); });
+    if (cells) {
+      table.on("cellEdited", (cell) => cells.edited(cell));
+      holder.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || e.target.closest(".records-cell-editor") || e.target.closest(".tabulator-header")) return;
+        const range = table.getRanges()[0];
+        const cell = range && range.getCells().flat()[0];
+        if (cell) { e.preventDefault(); cell.edit(); }
+      });
+    } else {
+      table.on("rowClick", (e, row) => { if (!e.target.closest("a")) record(row.getData().iri); });
+    }
     state.table = table;
     let typing = null;
     q.addEventListener("input", () => {
@@ -465,6 +500,7 @@ window.TripleTrailRecords = (function () {
 
   function leave() {
     if (state && state.table) { try { state.table.destroy(); } catch (e) { /* gone */ } state.table = null; }
+    if (state) state.gridEdit = null;
   }
 
   return { render, leave, condition };

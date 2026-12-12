@@ -933,3 +933,22 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .shapes-groups ol { margin: 0.25rem 0; padding-left: 1.5rem; }
 .shapes-groups li { margin: 0.2rem 0; }
 @media (max-width: 640px) { .shapes-field-error { grid-column: 1; } }
+/* Editing in the Records grid (#1153): a changed cell has a pencil and a dashed outline, not
+   only a colour; a refused one a warning sign. The bar counts the changes. */
+.records-pending { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); font-size: 13px; }
+.records-pending[hidden] { display: none; }
+.records-pending-count { font-weight: 600; }
+.records-pending-note.ok { color: color-mix(in srgb, var(--ok) 60%, var(--text)); }
+.records-pending-note.warn { color: color-mix(in srgb, var(--warn) 55%, var(--text)); }
+.records-pending-note.error { color: var(--danger); }
+.records-refused { flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--danger); }
+.records .tabulator .tabulator-row .tabulator-cell.records-cell-changed { outline: 2px dashed color-mix(in srgb, var(--warn) 70%, var(--text)); outline-offset: -3px; background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.records .tabulator .tabulator-row .tabulator-cell.records-cell-refused { outline: 2px solid var(--danger); outline-offset: -3px; }
+.records-cell-mark { font-weight: 700; }
+.records-cell-editor { display: flex; width: 100%; }
+.records-cell-editor input, .records-cell-editor select, .records-cell-editor textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+.records-diff-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.records-diff-table th, .records-diff-table td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; vertical-align: top; }
+.records-diff-table del { color: var(--danger); }
+.records-diff-table ins { color: color-mix(in srgb, var(--ok) 60%, var(--text)); text-decoration: underline; }
+.records .tabulator .tabulator-row.records-row-refused { box-shadow: inset 4px 0 0 var(--danger); }
