@@ -477,6 +477,53 @@ fn meetings(lower: &Graph, upper: &Graph) -> Vec<Meeting> {
     out
 }
 
+/// `all` (the layers overlaid on `generated`) with the profile a refined generated property
+/// keeps for the readers (#1186): a property shape that a refining node shape (`tts:refines`)
+/// puts in place of a generated one of the same `sh:path` takes the generated one's `sh:in`,
+/// `sh:minCount` and `sh:maxCount` where it has none of its own. The shapes editor leaves those
+/// out of what it writes, as they only describe the data the profile was made of; the readers
+/// still need them (one value or a list, a choice list), and as the generated shapes are made
+/// again from the data, they hold for it.
+pub fn keep_profile(all: &Graph, generated: &Graph) -> Graph {
+    let (property, path, refines) = (sh("property"), sh("path"), tts("refines"));
+    let mut out = all.clone();
+    let mut copied = HashSet::new();
+    for t in generated.triples_for_predicate(&property) {
+        let (node, Some(lower)) = (t.subject, subject_of(t.object)) else {
+            continue;
+        };
+        let refined = all
+            .object_for_subject_predicate(node, &refines)
+            .is_some_and(|v| matches!(v, TermRef::Literal(l) if l.value() == "true"));
+        if !refined {
+            continue;
+        }
+        let Some(p) = generated.object_for_subject_predicate(lower, &path) else {
+            continue;
+        };
+        let Some(upper) = all
+            .objects_for_subject_predicate(node, &property)
+            .filter_map(subject_of)
+            .find(|q| all.object_for_subject_predicate(*q, &path) == Some(p))
+        else {
+            continue;
+        };
+        for name in ["in", "minCount", "maxCount"] {
+            let c = sh(name);
+            if all.object_for_subject_predicate(upper, &c).is_some() {
+                continue;
+            }
+            if let Some(v) = generated.object_for_subject_predicate(lower, &c) {
+                out.insert(TripleRef::new(upper, &c, v));
+                if let TermRef::BlankNode(b) = v {
+                    copy_all(generated, &mut out, b.into(), &mut copied);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// `upper` on top of `lower`: a node shape of `lower` that `upper` says anything about is
 /// replaced, with its property shapes, by `upper`'s, and so is one whose every target class
 /// is the target of a node shape of `upper` written for the readers (with an `tts:`

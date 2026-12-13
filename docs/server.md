@@ -960,8 +960,9 @@ two requests:
   members, several values) has no value there and is named in `inTurtle` instead (#1137): the
   Shapes page shows it read-only, to be changed in the Turtle. A property only the generated
   shape has names in `profiled` the constraints it found in the data (`in`, `minCount`,
-  `maxCount`): they are not checked, and a change to that property copies it into the own file
-  without them, unless the change sets one of them itself (#1186). The
+  `maxCount`): a change to that property copies it into the own file without them, unless the
+  change sets one of them itself, and the readers keep taking them from the generated shape,
+  made again from the data, where the own property says none (#1186). The
   answer also gives
   `source`, `version`, `versions`, `bound` (the repository, when the set comes from git),
   `editable`, `settings` and `constraints` (the names the edit API takes), and `profiles`: each profile the shapes declare (`a tts:Profile`) or name, with

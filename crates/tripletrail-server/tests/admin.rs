@@ -4885,8 +4885,9 @@ fn the_shapes_editor_sets_the_sets_settings() {
 }
 
 /// A change to a generated property copies it without the value list and counts the generator
-/// found in the data (#1186): they are not checked below, and a save must not start checking
-/// them. The outline names them as `profiled`.
+/// found in the data (#1186): a save must not freeze them into rules of its own. The readers
+/// keep them from the generated layer (one value per record), and the outline names them as
+/// `profiled`.
 #[test]
 fn the_shapes_editor_leaves_profiled_constraints_below() {
     let dir = temp_dir("shapes-editor-1186");
@@ -4895,7 +4896,7 @@ fn the_shapes_editor_leaves_profiled_constraints_below() {
         .load(
             RdfFormat::Turtle,
             "@prefix ex: <http://example.com/> .\n\
-             ex:t1 a ex:Track ; ex:speed 40 .\nex:t2 a ex:Track ; ex:speed 160 .\n"
+             ex:t1 a ex:Track ; ex:speed 40 ; ex:gauge 1435 .\nex:t2 a ex:Track ; ex:speed 160 ; ex:gauge 1000 .\n"
                 .as_bytes(),
         )
         .unwrap();
@@ -4953,7 +4954,44 @@ fn the_shapes_editor_leaves_profiled_constraints_below() {
     }
     let after = property(&row());
     assert_eq!(after["constraints"]["minInclusive"], 10, "{after}");
-    assert_eq!(after["profiled"], Value::Null);
+    // The readers keep the profile: one value per record, as before the change.
+    assert_eq!(after["constraints"]["maxCount"], 1, "{after}");
+    assert_eq!(
+        after["profiled"],
+        serde_json::json!(["minCount", "maxCount"]),
+        "{after}"
+    );
+    // A settings change to another generated property copies it the same way.
+    json(
+        w("POST", "/edit")
+            .set("Content-Type", "application/json")
+            .send_string(
+                &serde_json::json!({ "changes": [{
+                    "shape": shape, "path": "http://example.com/gauge", "setting": "name",
+                    "value": "Gauge",
+                }] })
+                .to_string(),
+            )
+            .unwrap(),
+    );
+    let records: Value = json(
+        ureq::get(&format!("{}/kg/api/v1/Track", s.base))
+            .call()
+            .unwrap(),
+    );
+    let text = records.to_string();
+    for key in ["\"speed\":40", "\"gauge\":1435"] {
+        assert!(text.contains(key), "{key} in {text}");
+    }
+    for key in ["speed", "gauge"] {
+        let m = serde_json::json!({
+            "class": "http://example.com/Track", "where": [], "show": [key], "sort": key,
+        });
+        let found = ureq::get(&format!("{}/kg/search/results", s.base))
+            .query("m", &m.to_string())
+            .call();
+        assert!(found.is_ok(), "sort by {key}: {found:?}");
+    }
     // Setting a profiled one keeps it: it is the user's now.
     json(
         w("POST", "/edit")
@@ -4966,7 +5004,9 @@ fn the_shapes_editor_leaves_profiled_constraints_below() {
             )
             .unwrap(),
     );
-    assert_eq!(property(&row())["constraints"]["maxCount"], 1);
+    let kept = property(&row());
+    assert_eq!(kept["constraints"]["maxCount"], 1);
+    assert_eq!(kept["profiled"], serde_json::json!(["minCount"]), "{kept}");
 }
 
 /// The shapes editor sets a range facet's colour classes (#1168): 2 to 8, rising, the last

@@ -921,6 +921,9 @@ fn layered(a: &Active) -> Graph {
     if let Some(own) = &a.own {
         all = shapes::overlay(&all, own);
     }
+    if a.pack.is_some() || a.own.is_some() {
+        all = shapes::keep_profile(&all, &a.generated);
+    }
     all
 }
 
@@ -935,6 +938,21 @@ const PROFILED: [&str; 3] = ["in", "minCount", "maxCount"];
 /// Whether property shape `p` comes from the generated layer alone (no pack or own file has it).
 fn generated_only(a: &Active, p: &NamedOrBlankNode) -> bool {
     !has(a.own.as_ref(), p) && !has(a.pack.as_ref(), p) && has(Some(&a.generated), p)
+}
+
+/// The profiled constraints of property shape `p` that only the generated layer gives it: the
+/// readers keep them (`tripletrail::shapes::keep_profile`), and no file of the set says them.
+fn profiled(a: &Active, p: &NamedOrBlankNode) -> Vec<&'static str> {
+    let says = |g: Option<&Graph>, c: &NamedNode| {
+        g.is_some_and(|g| g.object_for_subject_predicate(p, c).is_some())
+    };
+    PROFILED
+        .into_iter()
+        .filter(|name| {
+            let c = sh(name);
+            says(Some(&a.generated), &c) && !says(a.own.as_ref(), &c) && !says(a.pack.as_ref(), &c)
+        })
+        .collect()
 }
 
 /// Takes from `p` in `g` the profiled constraints (with their lists), except `keep`, the one a
@@ -1013,8 +1031,8 @@ pub(crate) fn outline(
                         v.insert("iri".into(), json!(iri.as_str()));
                     }
                     // Found in the data, and not checked (#1186).
-                    if generated_only(&a, &p) {
-                        let found: Vec<&str> = PROFILED
+                    {
+                        let found: Vec<&str> = profiled(&a, &p)
                             .into_iter()
                             .filter(|c| v["constraints"].get(*c).is_some())
                             .collect();
@@ -1639,6 +1657,8 @@ pub(crate) fn edit(
         }
         changed[at] = true;
     }
+    // The layers as they are, read once for the changes that copy a generated property.
+    let mut layers: Option<Active> = None;
     for c in &changes {
         let node: NamedOrBlankNode = c.shape.clone().into();
         let at = match graphs
@@ -1705,9 +1725,12 @@ pub(crate) fn edit(
                         copy_shape(from, g, p.as_ref());
                         g.insert(&Triple::new(c.shape.clone(), sh("property"), p.clone()));
                         // A generated property's value list and counts describe the data and
-                        // are not checked; copied here they would be, unasked (#1186).
-                        let a = active(state, entry, params, &View::default(), None)?;
-                        if generated_only(&a, &p) {
+                        // follow it; copied here they would be frozen into rules, unasked
+                        // (#1186). The readers keep them from the generated layer.
+                        if layers.is_none() {
+                            layers = Some(active(state, entry, params, &View::default(), None)?);
+                        }
+                        if layers.as_ref().is_some_and(|a| generated_only(a, &p)) {
                             drop_profiled(g, p.as_ref(), &c.predicate);
                         }
                     }
