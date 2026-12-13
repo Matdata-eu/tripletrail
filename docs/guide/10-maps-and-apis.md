@@ -1961,7 +1961,10 @@ https://example.org/station/{code}
 **Preview validation** validates the data with the shapes as they are and as your unsaved
 changes would make them, and saves nothing. It says how many results are new and how many are
 gone, by shape, then lists the first of them, each focus node linked to its describe page; "No
-new or gone results" when the changes report nothing more or less. **Validate this shape**
+new or gone results" when the changes report nothing more or less. The results use the page's
+own words: a shape is named as in the list (*Section › maxSpeed* for a property), a constraint
+as the Constraints block names it (*Minimum*), and a value as plain text (`50`), with the IRI
+or the literal as written in its tooltip. **Validate this shape**
 does the same for the shape shown alone, and with no unsaved change it lists the results the
 shape gives now. **Data to validate** chooses the graphs (none ticked: the default graph) and
 whether the inferred triples the dataset keeps are included. A run shows **Cancel** while it
