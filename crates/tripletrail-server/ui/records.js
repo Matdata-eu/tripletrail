@@ -235,8 +235,10 @@ window.TripleTrailRecords = (function () {
       reload: () => { if (state.table) state.table.setData(); },
       saved: (batch) => { state.undo = batch ? { ds: state.ds, cls: c.id, batch } : null; } }) : null;
     state.gridEdit = cells;
-    const filterOf = (p) => (p.kind === "boolean" ? { headerFilter: "list", headerFilterParams: { values: { "": "", yes: "yes", no: "no" } } }
-      : p.kind === "reference" || p.kind === "iri" ? { headerFilter: false } : { headerFilter: "input", headerFilterPlaceholder: p.kind === "number" ? ">5, 5..10" : "" });
+    // Each filter box says what it takes (#1189); its name is set once the table is built.
+    const filterOf = (p) => (p.kind === "boolean" ? { headerFilter: "list", headerFilterPlaceholder: "yes / no", headerFilterParams: { values: { "": "", yes: "yes", no: "no" } } }
+      : p.kind === "reference" || p.kind === "iri" ? { headerFilter: false }
+      : { headerFilter: "input", headerFilterPlaceholder: p.kind === "number" ? ">5, 5..10" : p.kind === "date" ? "YYYY-MM-DD" : "contains…" });
     const table = new window.Tabulator(holder, {
       layout: "fitDataStretch",
       height: "100%",
@@ -275,6 +277,14 @@ window.TripleTrailRecords = (function () {
           formatter: (cell) => document.createTextNode(cellText(cell.getValue())),
           ...(cells ? cells.column(p) : {}) })),
       ],
+    });
+    // A header filter is named after its column: "Filter maxSpeed" (#1189).
+    table.on("tableBuilt", () => {
+      for (const p of keys) {
+        const column = table.getColumn(p.key);
+        const box = column && column.getElement().querySelector(".tabulator-header-filter input, .tabulator-header-filter select");
+        if (box) box.setAttribute("aria-label", "Filter " + (p.title || p.key));
+      }
     });
     if (cells) {
       table.on("cellEdited", (cell) => cells.edited(cell));

@@ -334,8 +334,9 @@ an application would.
 lists its tables. On the left are the classes with how many records each has. Pick one, and
 the middle shows its records in a grid, a column per property:
 
-- Click a column's header to sort by it. Each header has a filter box: text that a value
-  contains, a number with `>`, `<=` or a range such as `20..60`, yes or no for a boolean.
+- Click a column's header to sort by it. Each header has a filter box, named after its column
+  and with a hint of what it takes: text that a value contains, a number with `>`, `<=` or a
+  range such as `20..60`, yes or no for a boolean.
 - **Label contains…** keeps the records whose label holds the text.
 - The grid pages through the records 50 at a time, and the server does the sorting, the
   filtering and the paging, so a class of a million records stays quick.
