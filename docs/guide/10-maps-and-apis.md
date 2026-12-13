@@ -1973,6 +1973,11 @@ whether the inferred triples the dataset keeps are included. A run shows **Cance
 works, and one that reaches the query time limit, or more data than the memory limit lets the
 server copy, says so. The results take the focus, so screen readers read them out.
 
+While there are unsaved changes, the bar with **Save**, **Undo**, **Redo**, the previews and
+**Discard** stays at the foot of the window, so you can save from anywhere on a long page
+(on a phone it is one row that scrolls sideways). **Discard** is off when there is nothing to
+discard. On a narrow screen the property table scrolls sideways in its own box.
+
 **Undo** and **Redo** (or Ctrl+Z and Ctrl+Shift+Z, ⌘ on a Mac) step back and forth through the
 changes not saved yet: settings, constraints, groups and new profiles, in the order you made them.
 While you type in a text box, Ctrl+Z undoes your typing there, as usual. Saving, discarding or
