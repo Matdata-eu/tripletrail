@@ -334,8 +334,9 @@ an application would.
 lists its tables. On the left are the classes with how many records each has. Pick one, and
 the middle shows its records in a grid, a column per property:
 
-- Click a column's header to sort by it. Each header has a filter box: text that a value
-  contains, a number with `>`, `<=` or a range such as `20..60`, yes or no for a boolean.
+- Click a column's header to sort by it. Each header has a filter box, named after its column
+  and with a hint of what it takes: text that a value contains, a number with `>`, `<=` or a
+  range such as `20..60`, yes or no for a boolean.
 - **Label contains…** keeps the records whose label holds the text.
 - The grid pages through the records 50 at a time, and the server does the sorting, the
   filtering and the paging, so a class of a million records stays quick.
@@ -1963,12 +1964,20 @@ https://example.org/station/{code}
 **Preview validation** validates the data with the shapes as they are and as your unsaved
 changes would make them, and saves nothing. It says how many results are new and how many are
 gone, by shape, then lists the first of them, each focus node linked to its describe page; "No
-new or gone results" when the changes report nothing more or less. **Validate this shape**
+new or gone results" when the changes report nothing more or less. The results use the page's
+own words: a shape is named as in the list (*Section › maxSpeed* for a property), a constraint
+as the Constraints block names it (*Minimum*), and a value as plain text (`50`), with the IRI
+or the literal as written in its tooltip. **Validate this shape**
 does the same for the shape shown alone, and with no unsaved change it lists the results the
 shape gives now. **Data to validate** chooses the graphs (none ticked: the default graph) and
 whether the inferred triples the dataset keeps are included. A run shows **Cancel** while it
 works, and one that reaches the query time limit, or more data than the memory limit lets the
 server copy, says so. The results take the focus, so screen readers read them out.
+
+While there are unsaved changes, the bar with **Save**, **Undo**, **Redo**, the previews and
+**Discard** stays at the foot of the window, so you can save from anywhere on a long page
+(on a phone it is one row that scrolls sideways). **Discard** is off when there is nothing to
+discard. On a narrow screen the property table scrolls sideways in its own box.
 
 **Undo** and **Redo** (or Ctrl+Z and Ctrl+Shift+Z, ⌘ on a Mac) step back and forth through the
 changes not saved yet: settings, constraints, groups and new profiles, in the order you made them.

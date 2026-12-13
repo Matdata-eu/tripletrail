@@ -225,3 +225,25 @@ test("Enter on a cell the grid does not edit says where it is edited, without an
   await page.locator(".records-cell-editor input").waitFor();
   await page.keyboard.press("Escape");
 });
+
+test("each filter box of the grid has a name and says what it takes (#1189)", async (t) => {
+  const base = await serve();
+  const { context, page, errors } = await open(base, grid);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.locator(".tabulator-row a[title$='#S01']").waitFor();
+  const boxes = await page.evaluate(() => [...document.querySelectorAll(".tabulator-header-filter :is(input, select)")]
+    .map((b) => [b.getAttribute("aria-label"), b.getAttribute("placeholder")]));
+  assert.deepEqual(boxes, [
+    ["Filter electrified", "yes / no"],
+    ["Filter lengthKm", ">5, 5..10"],
+    ["Filter line", "contains…"],
+    ["Filter maxSpeed", ">5, 5..10"],
+  ]);
+  // Found by its name, and it filters.
+  await page.getByRole("searchbox", { name: "Filter maxSpeed" }).fill(">200");
+  await page.keyboard.press("Enter");
+  await page.locator("#records-count", { hasText: /^1 record$/ }).waitFor();
+});
