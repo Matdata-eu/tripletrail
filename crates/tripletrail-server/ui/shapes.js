@@ -234,7 +234,8 @@ window.TripleTrailShapes = (function () {
     if (save) { save.disabled = false; save.textContent = `Save ${pending()} change${pending() > 1 ? "s" : ""}`; }
     const preview = page().querySelector("#shapes-preview");
     if (preview) preview.disabled = false;
-    for (const b of page().querySelectorAll("#shapes-propose, #shapes-map, #shapes-describe, #shapes-search, #shapes-api, #shapes-validate")) b.disabled = false;
+    for (const b of page().querySelectorAll("#shapes-propose, #shapes-map, #shapes-describe, #shapes-search, #shapes-api, #shapes-validate, #shapes-discard")) b.disabled = false;
+    page().querySelector(".shapes-actions")?.setAttribute("data-pending", "");
     const back = page().querySelector("#shapes-undo");
     if (back) back.disabled = !state.undo.length;
     const again = page().querySelector("#shapes-redo");
@@ -954,7 +955,7 @@ window.TripleTrailShapes = (function () {
       state.formFor ? (() => { const p = s.properties.find((q) => q.path === state.formFor); return p ? form(p, p.path) : null; })() : null,
       groupsPanel(),
       setPanel(),
-      el("div", { class: "shapes-actions" },
+      el("div", { class: "shapes-actions", "data-pending": pending() ? "" : null, role: "toolbar", "aria-label": "Unsaved changes" },
         el("button", { type: "button", class: "btn", id: "shapes-undo", disabled: !state.undo.length, onclick: undo,
           "aria-label": "Undo the last unsaved change", title: "Undo the last unsaved change (Ctrl+Z)" }, "Undo"),
         el("button", { type: "button", class: "btn", id: "shapes-redo", disabled: !state.redo.length, onclick: redo,
@@ -970,7 +971,7 @@ window.TripleTrailShapes = (function () {
           title: "Validate the data with the shapes as they are and as the unsaved changes would make them, saving nothing" }, "Preview validation"),
         el("button", { type: "button", class: "btn", id: "shapes-validate-shape", onclick: () => validate(true),
           title: "Validate the data with this node shape only (with the unsaved changes, if any), saving nothing" }, "Validate this shape"),
-        el("button", { type: "button", class: "btn", onclick: () => { clearChanges(); draw(); } }, "Discard")),
+        el("button", { type: "button", class: "btn", id: "shapes-discard", disabled: !pending(), onclick: () => { clearChanges(); draw(); } }, "Discard")),
       dataChoice(),
       el("div", { id: "shapes-out" }),
       s.layer === "own" && s.file ? turtle(s.file) : null);
