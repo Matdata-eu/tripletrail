@@ -159,3 +159,36 @@ test("current results too many to list are shown as counts by shape (#1166)", as
   assert.equal(cells[1], "150000", cells.join("|"));
   assert.equal(await out.locator("table caption").textContent(), "Results by shape");
 });
+
+test("results are in the page's own words: shape and property names, constraint labels, plain values (#1185)", async (t) => {
+  const base = await serve();
+  const SECTION = "urn:tripletrail:shape:" + encodeURIComponent(EX + "Section");
+  const speed = EX + "maxSpeed";
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(SECTION));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  await page.getByTitle("All settings of " + speed).click();
+  await page.getByLabel("Add a constraint to maxSpeed").selectOption("minInclusive");
+  const field = page.locator("#shapes-c-p-" + speed.replace(/[^A-Za-z0-9]+/g, "_") + "-minInclusive");
+  await field.fill("100");
+  await field.press("Tab");
+  const label = await page.locator(".shapes-constraint[data-constraint=minInclusive] > label").first().textContent();
+  await page.getByRole("button", { name: "Preview validation" }).click();
+  const out = page.locator("#shapes-out");
+  await out.getByRole("status").filter({ hasText: /new result/ }).waitFor();
+  const byShape = out.locator("table", { has: page.locator("caption", { hasText: "New results by shape" }) });
+  const shapeCell = byShape.locator("tbody tr td").first();
+  assert.match(await shapeCell.textContent(), /^Section › maxSpeed$/i);
+  assert.ok((await shapeCell.getAttribute("title")).startsWith("urn:tripletrail:shape:"));
+  const rows = out.locator("table", { has: page.locator("caption", { hasText: /^New results(, the first \d+)?$/ }) }).locator("tbody tr");
+  const cells = await rows.first().locator("td").allTextContents();
+  // Focus node, path, constraint, value, severity.
+  assert.equal(cells[1], "maxSpeed");
+  assert.equal(cells[2], label.trim());
+  assert.match(cells[3], /^\d+$/, cells.join(" | "));
+  assert.match(await rows.first().locator("td").nth(3).getAttribute("title"), /integer/);
+  assert.equal(cells[4], "Violation");
+  assert.doesNotMatch(cells.join(" "), /%3A|ConstraintComponent|\^\^/);
+});

@@ -769,6 +769,13 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .shapes-form input[type="checkbox"] { justify-self: start; margin-top: 0.4rem; }
 @media (max-width: 640px) { .shapes-form { grid-template-columns: minmax(0, 1fr); } .shapes-field > .muted { grid-column: 1; } }
 .shapes-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+/* With unsaved changes the bar stays at the foot of the window, so Save is in reach from the
+   top of a long page (#1188). */
+.shapes-actions[data-pending] { position: sticky; bottom: 0; z-index: 5; background: var(--bg); border-top: 1px solid var(--border); padding: 8px 0; margin: 12px 0 0; }
+@media (max-width: 760px) { .shapes-actions[data-pending] { flex-wrap: nowrap; overflow-x: auto; } .shapes-actions[data-pending] .btn { flex: none; } }
+/* On a phone the page is as wide as the screen: wide content scrolls in its own box (#1188). */
+.shapes-main fieldset { min-inline-size: 0; }
+.shapes-main textarea, .shapes-main input[type=text], .shapes-main select { max-width: 100%; box-sizing: border-box; }
 .shapes-propose { display: grid; gap: 6px; max-width: 720px; margin: 8px 0; }
 .shapes-propose h4, .shapes-propose p { margin: 0; }
 .shapes-propose label { font-weight: 600; margin-top: 4px; }
@@ -925,11 +932,11 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .limits-grid .row { grid-column: 1 / -1; margin-top: 12px; }
 @media (max-width: 560px) { .limits-grid { grid-template-columns: 1fr; } }
 .shapes-constraint-value { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
-/* A constraint the generator found in the data (#1186): shown, but not checked. */
+/* A constraint the generator found in the data (#1186): it follows the data, no rule of the set. */
 .shapes-profiled { grid-column: 1 / -1; color: color-mix(in srgb, var(--warn) 55%, var(--text)); }
 .shapes-constraint[data-profiled] .shapes-constraint-value { opacity: 0.75; }
-.shapes-pick { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-.shapes-pick select { max-width: 32rem; }
+.shapes-pick { display: flex; flex-wrap: wrap; gap: 0.4rem; min-width: 0; max-width: 100%; }
+.shapes-pick select { max-width: min(32rem, 100%); }
 .shapes-field-error { grid-column: 2; }
 .shapes-groups { border: 1px solid var(--border); border-radius: 6px; margin: 0.75rem 0; padding: 0.5rem 1rem 0.75rem; }
 .shapes-groups legend { font-weight: 600; padding: 0 0.3rem; }

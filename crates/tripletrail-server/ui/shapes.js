@@ -234,7 +234,8 @@ window.TripleTrailShapes = (function () {
     if (save) { save.disabled = false; save.textContent = `Save ${pending()} change${pending() > 1 ? "s" : ""}`; }
     const preview = page().querySelector("#shapes-preview");
     if (preview) preview.disabled = false;
-    for (const b of page().querySelectorAll("#shapes-propose, #shapes-map, #shapes-describe, #shapes-search, #shapes-api, #shapes-validate")) b.disabled = false;
+    for (const b of page().querySelectorAll("#shapes-propose, #shapes-map, #shapes-describe, #shapes-search, #shapes-api, #shapes-validate, #shapes-discard")) b.disabled = false;
+    page().querySelector(".shapes-actions")?.setAttribute("data-pending", "");
     const back = page().querySelector("#shapes-undo");
     if (back) back.disabled = !state.undo.length;
     const again = page().querySelector("#shapes-redo");
@@ -959,7 +960,7 @@ window.TripleTrailShapes = (function () {
       state.formFor ? (() => { const p = s.properties.find((q) => q.path === state.formFor); return p ? form(p, p.path) : null; })() : null,
       groupsPanel(),
       setPanel(),
-      el("div", { class: "shapes-actions" },
+      el("div", { class: "shapes-actions", "data-pending": pending() ? "" : null, role: "toolbar", "aria-label": "Unsaved changes" },
         el("button", { type: "button", class: "btn", id: "shapes-undo", disabled: !state.undo.length, onclick: undo,
           "aria-label": "Undo the last unsaved change", title: "Undo the last unsaved change (Ctrl+Z)" }, "Undo"),
         el("button", { type: "button", class: "btn", id: "shapes-redo", disabled: !state.redo.length, onclick: redo,
@@ -975,7 +976,7 @@ window.TripleTrailShapes = (function () {
           title: "Validate the data with the shapes as they are and as the unsaved changes would make them, saving nothing" }, "Preview validation"),
         el("button", { type: "button", class: "btn", id: "shapes-validate-shape", onclick: () => validate(true),
           title: "Validate the data with this node shape only (with the unsaved changes, if any), saving nothing" }, "Validate this shape"),
-        el("button", { type: "button", class: "btn", onclick: () => { clearChanges(); draw(); } }, "Discard")),
+        el("button", { type: "button", class: "btn", id: "shapes-discard", disabled: !pending(), onclick: () => { clearChanges(); draw(); } }, "Discard")),
       dataChoice(),
       el("div", { id: "shapes-out" }),
       s.layer === "own" && s.file ? turtle(s.file) : null);
@@ -1121,6 +1122,45 @@ window.TripleTrailShapes = (function () {
     out.querySelector("[data-focus]")?.focus();
   }
 
+  // ---------- validation results in the page's own words (#1185) ----------
+  /** A result's shape as the page names it: the node shape's title, or "Node › property". */
+  function shapeWords(iri) {
+    for (const s of state.outline.shapes) {
+      if (s.iri === iri) return title(s);
+      const q = (s.properties || []).find((p) => p.iri === iri);
+      if (q) return title(s) + " › " + (q.name || short(q.path));
+    }
+    return tailWords(iri);
+  }
+  /** The last part of an IRI, decoded (a minted property shape IRI ends in an encoded path). */
+  function tailWords(iri) {
+    let t = short(iri);
+    try { t = decodeURIComponent(t); } catch { /* keep it as it is */ }
+    return /^[a-z][a-z0-9+.-]*:/i.test(t) ? short(t) || t : t;
+  }
+  /** A result path as the page names it: the property's name in the result's shape, else in any. */
+  function pathWords(path, shape) {
+    const all = state.outline.shapes.flatMap((s) => s.properties || []);
+    const own = all.filter((q) => q.path === path);
+    const q = own.find((p) => p.iri === shape) || own.find((p) => p.name) || own[0];
+    return (q && q.name) || short(path);
+  }
+  /** A constraint component as the Constraints block names it (sh:MinInclusiveConstraintComponent: "Minimum"). */
+  function constraintWords(component) {
+    const c = short(component).replace(/ConstraintComponent$/, "");
+    const key = c.charAt(0).toLowerCase() + c.slice(1);
+    const f = [...(state.form?.propertyConstraints || []), ...(state.form?.nodeConstraints || [])].find((x) => x.constraint === key);
+    return f ? f.label : c;
+  }
+  /** A value as text: a literal's lexical form (its datatype or language as the tooltip), an IRI's last part. */
+  function valueWords(v) {
+    const m = /^"((?:[^"\\]|\\.)*)"(?:@([A-Za-z0-9-]+)|\^\^<([^>]*)>)?$/s.exec(v || "");
+    if (!m) return { text: /^[a-z][a-z0-9+.-]*:/i.test(v || "") ? short(v) : v || "", hint: v || "" };
+    let text = m[1];
+    try { text = JSON.parse('"' + m[1] + '"'); } catch { /* keep the escapes */ }
+    return { text, hint: m[2] ? "Language " + m[2] : m[3] ? short(m[3]) + ", as written: " + v : v };
+  }
+
   /** What a validation found: counts first, then the first results, each linked to its describe page. */
   function validationView(r, of) {
     const v = r.validation || {};
@@ -1139,14 +1179,14 @@ window.TripleTrailShapes = (function () {
       el("thead", {}, el("tr", {}, ["Focus node", "Path", "Constraint", "Value", "Severity"].map((h) => el("th", { scope: "col" }, h)))),
       el("tbody", {}, list.map((x) => el("tr", {},
         el("td", {}, /^[a-z][a-z0-9+.-]*:/i.test(x.focus) ? el("a", { href: describe(x.focus), title: x.focus }, short(x.focus)) : x.focus),
-        el("td", { title: x.path || "" }, x.path ? short(x.path) : ""),
-        el("td", { title: x.component }, short(x.component).replace(/ConstraintComponent$/, "")),
-        el("td", { title: x.value || "" }, x.value || ""),
+        el("td", { title: x.path || "" }, x.path ? pathWords(x.path, x.shape) : ""),
+        el("td", { title: x.component }, constraintWords(x.component)),
+        ((w) => el("td", { title: w.hint }, w.text))(valueWords(x.value)),
         el("td", {}, short(x.severity))))))) : null;
     const byShape = (list, caption) => list && list.length ? el("div", { class: "table-wrap" }, el("table", { class: "grid small" },
       el("caption", {}, caption),
       el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Shape"), el("th", { scope: "col" }, "Results"))),
-      el("tbody", {}, list.map((x) => el("tr", {}, el("td", { title: x.shape }, short(x.shape)), el("td", {}, String(x.results))))))) : null;
+      el("tbody", {}, list.map((x) => el("tr", {}, el("td", { title: x.shape }, shapeWords(x.shape)), el("td", {}, String(x.results))))))) : null;
     const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
     if (r.current) {
       // No unsaved change: the results the shapes give now.
@@ -1166,7 +1206,7 @@ window.TripleTrailShapes = (function () {
         el("p", { role: "status" }, `${v.before} results now, ${v.after} with the changes: too many to tell which are new.`),
         el("div", { class: "table-wrap" }, el("table", { class: "grid small" }, el("caption", {}, "Shapes with more results"),
           el("thead", {}, el("tr", {}, ["Shape", "Now", "With the changes"].map((h) => el("th", { scope: "col" }, h)))),
-          el("tbody", {}, (v.moreByShape || []).map((x) => el("tr", {}, el("td", { title: x.shape }, short(x.shape)), el("td", {}, String(x.before)), el("td", {}, String(x.after))))))));
+          el("tbody", {}, (v.moreByShape || []).map((x) => el("tr", {}, el("td", { title: x.shape }, shapeWords(x.shape)), el("td", {}, String(x.before)), el("td", {}, String(x.after))))))));
     }
     const summary = v.new || v.gone
       ? `${n(v.new, "new result", "new results")} and ${n(v.gone, "gone result", "gone results")} (${v.before} now, ${v.after} with the changes). Nothing was saved.`

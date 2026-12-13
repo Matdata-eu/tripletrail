@@ -540,8 +540,10 @@ in its box, such as `Brussels`, and the matches appear as you type, grouped by c
 with the arrow keys and Enter (or a click) to start there. A pasted IRI starts there too. Under
 the box, a chip for each class of the dataset gives its number of instances, the largest first,
 named as the dataset's shapes name it (a filter box narrows a long list): click a chip and the
-box lists that class's resources, and words typed then search that class only. Backspace in the
-empty box goes back to all classes.
+box lists that class's resources, and words typed then search that class only. A resource
+without a label is listed by the last part of its IRI (`S07` for the sections of the sample
+network), marked "no label", and typing that name finds it. Backspace in the empty box goes back
+to all classes.
 
 <http://localhost:7878/$/ui/explore/ds?iri=https://example.org/rail%23BXC> draws the graph
 around Brussels-Central: the station, the two sections that link to it and its geometry. The
@@ -1961,12 +1963,20 @@ https://example.org/station/{code}
 **Preview validation** validates the data with the shapes as they are and as your unsaved
 changes would make them, and saves nothing. It says how many results are new and how many are
 gone, by shape, then lists the first of them, each focus node linked to its describe page; "No
-new or gone results" when the changes report nothing more or less. **Validate this shape**
+new or gone results" when the changes report nothing more or less. The results use the page's
+own words: a shape is named as in the list (*Section › maxSpeed* for a property), a constraint
+as the Constraints block names it (*Minimum*), and a value as plain text (`50`), with the IRI
+or the literal as written in its tooltip. **Validate this shape**
 does the same for the shape shown alone, and with no unsaved change it lists the results the
 shape gives now. **Data to validate** chooses the graphs (none ticked: the default graph) and
 whether the inferred triples the dataset keeps are included. A run shows **Cancel** while it
 works, and one that reaches the query time limit, or more data than the memory limit lets the
 server copy, says so. The results take the focus, so screen readers read them out.
+
+While there are unsaved changes, the bar with **Save**, **Undo**, **Redo**, the previews and
+**Discard** stays at the foot of the window, so you can save from anywhere on a long page
+(on a phone it is one row that scrolls sideways). **Discard** is off when there is nothing to
+discard. On a narrow screen the property table scrolls sideways in its own box.
 
 **Undo** and **Redo** (or Ctrl+Z and Ctrl+Shift+Z, ⌘ on a Mac) step back and forth through the
 changes not saved yet: settings, constraints, groups and new profiles, in the order you made them.

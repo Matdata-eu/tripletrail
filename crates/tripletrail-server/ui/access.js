@@ -12,6 +12,8 @@ window.TripleTrailAccess = (function () {
   const ANYONE = SG + "Anyone";
   const SIGNED_IN = SG + "AuthenticatedAgent";
   const DEFAULT_GRAPH = "urn:x-arq:DefaultGraph";
+  /** The user guide's chapter on access control (docs/guide/12-access-control.md). */
+  const GUIDE = "https://docs.tripletrail.eu/guide/12-access-control";
   let ui = null;
   const el = (...a) => ui.el(...a);
   const page = () => document.getElementById("page-access");
@@ -645,12 +647,28 @@ window.TripleTrailAccess = (function () {
     return box;
   }
 
+  /** The page of a server without access control: what it is, and how to turn it on. */
+  function off() {
+    return [
+      el("h2", {}, "Access"),
+      el("div", { class: "card access-off", id: "access-off" },
+        el("h3", {}, "Access control is off"),
+        el("p", { class: "muted" }, "This server was started without an access configuration, so there is nothing to show here. With one, callers get API keys " +
+          "or a sign-in, in groups, and policies say per dataset and per graph who may read and who may write: these pages show and change them."),
+        el("p", { class: "muted" }, "To turn it on, start the server with ", el("code", {}, "--auth-config"), " and a configuration file, as ",
+          el("a", { href: GUIDE, target: "_blank", rel: "noopener" }, "the guide's chapter on access control"), " shows.")),
+    ];
+  }
+
   async function render(shared, args) {
     ui = shared;
     try {
       if (args[0]) await matrix(decodeURIComponent(args[0]));
       else await overview();
     } catch (e) {
+      // A server started without --auth-config answers 404 here: a normal setup, not a
+      // failure (#1190).
+      if (e.status === 404 && /not configured/i.test(e.message || "")) { fill(page(), off()); return; }
       fill(page(), el("p", { class: "error" }, e.status === 403 ? "The access pages need the group tripletrail:admin." :
         e.status === 404 ? e.message : "The access pages could not be loaded: " + e.message));
     }

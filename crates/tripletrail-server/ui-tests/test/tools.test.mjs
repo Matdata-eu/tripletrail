@@ -422,3 +422,14 @@ test("Records: a typed label two records share still asks to pick one (#578)", a
   await page.locator(".records-edit-status", { hasText: "Not saved: pick the records" }).waitFor();
   assert.equal(writes, 0);
 });
+
+test("Access: a server without an access configuration says so as a normal state (#1190)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/access");
+  const off = page.locator("#access-off");
+  await off.getByRole("heading", { name: "Access control is off" }).waitFor();
+  assert.equal(await page.locator("#page-access .error").count(), 0, "not an error");
+  const link = off.getByRole("link", { name: "the guide's chapter on access control" });
+  assert.equal(await link.getAttribute("href"), "https://docs.tripletrail.eu/guide/12-access-control");
+  assert.match(await off.textContent(), /--auth-config/);
+});
