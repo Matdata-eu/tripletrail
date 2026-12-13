@@ -4896,7 +4896,10 @@ fn the_shapes_editor_leaves_profiled_constraints_below() {
         .load(
             RdfFormat::Turtle,
             "@prefix ex: <http://example.com/> .\n\
-             ex:t1 a ex:Track ; ex:speed 40 ; ex:gauge 1435 .\nex:t2 a ex:Track ; ex:speed 160 ; ex:gauge 1000 .\n"
+             ex:t1 a ex:Track ; ex:speed 40 ; ex:gauge 1435 ; ex:kind \"main\" .\n\
+             ex:t2 a ex:Track ; ex:speed 160 ; ex:gauge 1000 ; ex:kind \"branch\" .\n\
+             ex:t3 a ex:Track ; ex:speed 80 ; ex:gauge 1668 ; ex:kind \"main\" .\n\
+             ex:t4 a ex:Track ; ex:speed 120 ; ex:gauge 600 ; ex:kind \"branch\" .\n"
                 .as_bytes(),
         )
         .unwrap();
@@ -4915,15 +4918,16 @@ fn the_shapes_editor_leaves_profiled_constraints_below() {
             .unwrap()
             .clone()
     };
-    let property = |r: &Value| {
+    let property_of = |r: &Value, path: &str| {
         r["properties"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|p| p["path"] == speed)
+            .find(|p| p["path"] == path)
             .unwrap()
             .clone()
     };
+    let property = |r: &Value| property_of(r, speed);
     let before = property(&row());
     assert_eq!(
         before["profiled"],
@@ -4967,8 +4971,8 @@ fn the_shapes_editor_leaves_profiled_constraints_below() {
             .set("Content-Type", "application/json")
             .send_string(
                 &serde_json::json!({ "changes": [{
-                    "shape": shape, "path": "http://example.com/gauge", "setting": "name",
-                    "value": "Gauge",
+                    "shape": shape, "path": "http://example.com/kind", "setting": "name",
+                    "value": "Kind",
                 }] })
                 .to_string(),
             )
@@ -4980,7 +4984,12 @@ fn the_shapes_editor_leaves_profiled_constraints_below() {
             .unwrap(),
     );
     let text = records.to_string();
-    for key in ["\"speed\":40", "\"gauge\":1435"] {
+    let kind = property_of(&row(), "http://example.com/kind");
+    assert!(
+        kind["profiled"].as_array().unwrap().contains(&"in".into()),
+        "{kind}"
+    );
+    for key in ["\"speed\":40", "\"gauge\":1435", "\"kind\":\"main\""] {
         assert!(text.contains(key), "{key} in {text}");
     }
     for key in ["speed", "gauge"] {
@@ -5004,9 +5013,44 @@ fn the_shapes_editor_leaves_profiled_constraints_below() {
             )
             .unwrap(),
     );
+    // Writes are not checked against the profile the readers keep: no record is flagged for a
+    // missing speed or a kind not seen before. (A refined property is not checked on writes at
+    // all yet: #1196.)
+    let dry = |body: &str| -> Value {
+        json(
+            s.admin("POST", "/kg/api/v1/Track?dry=true")
+                .set("Content-Type", "application/json")
+                .send_string(body)
+                .unwrap(),
+        )["violations"]
+            .clone()
+    };
+    assert_eq!(
+        dry(r#"{"gauge": 1435, "kind": "main"}"#),
+        serde_json::json!([])
+    );
+    assert_eq!(
+        dry(r#"{"speed": 120, "gauge": 7, "kind": "siding"}"#),
+        serde_json::json!([])
+    );
+    // The set's validation finds what the own shapes say, not the profile: a record without a
+    // speed, of a kind not seen before, conforms.
+    s.admin("POST", "/kg/api/v1/Track")
+        .set("Content-Type", "application/json")
+        .send_string(r#"{"gauge": 7, "kind": "siding"}"#)
+        .unwrap();
+    let checked = json(
+        w("POST", "/edit?dry=true&validate=true")
+            .set("Content-Type", "application/json")
+            .send_string(r#"{"changes": []}"#)
+            .unwrap(),
+    );
+    assert_eq!(checked["validation"]["after"], 0, "{checked}");
     let kept = property(&row());
     assert_eq!(kept["constraints"]["maxCount"], 1);
-    assert_eq!(kept["profiled"], serde_json::json!(["minCount"]), "{kept}");
+    // maxCount is the file's now; minCount followed the data (a track without a speed).
+    assert_eq!(kept["profiled"], Value::Null, "{kept}");
+    assert_eq!(kept["constraints"]["minCount"], Value::Null, "{kept}");
 }
 
 /// The shapes editor sets a range facet's colour classes (#1168): 2 to 8, rising, the last
