@@ -204,6 +204,28 @@ test("out of edit mode a click opens the record", async (t) => {
   assert.equal(await page.locator("#records-pending:not([hidden])").count(), 0);
 });
 
+test("Enter on a cell the grid does not edit says where it is edited, without an error (#1184)", async (t) => {
+  const base = await serve();
+  const { context, page, errors } = await editing(base);
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  // The Label cell, picked with the arrow keys from the first key's cell.
+  await cell(page, "S01", "electrified").click();
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Enter");
+  await page.locator(".records-pending-note", { hasText: "The label is edited in the record's form" }).waitFor();
+  assert.equal(await page.locator(".records-cell-editor").count(), 0);
+  // A double-click on it opens no editor either; a key's cell still edits.
+  await page.locator(".tabulator-row a[title$='#S02']").evaluate((a) => a.closest(".tabulator-cell").dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
+  assert.equal(await page.locator(".records-cell-editor").count(), 0);
+  await cell(page, "S01", "maxSpeed").click();
+  await page.keyboard.press("Enter");
+  await page.locator(".records-cell-editor input").waitFor();
+  await page.keyboard.press("Escape");
+});
+
 test("each filter box of the grid has a name and says what it takes (#1189)", async (t) => {
   const base = await serve();
   const { context, page, errors } = await open(base, grid);

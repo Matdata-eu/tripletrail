@@ -268,7 +268,7 @@ window.TripleTrailRecords = (function () {
           const r = cell.getRow().getData();
           return el("a", { href: "/$/ui/records/" + enc(state.ds) + "?class=" + enc(c.id) + "&iri=" + enc(r.iri), title: r.iri,
             onclick: (e) => { e.preventDefault(); record(r.iri); } }, r._label);
-        } },
+        }, ...(cells ? cells.label() : {}) },
         // Titles and cells come from the shapes and the data: Tabulator takes a string as HTML,
         // so both are given as text nodes.
         ...keys.map((p) => ({ title: p.key, titleFormatter: () => document.createTextNode(p.title || p.key),
@@ -292,7 +292,10 @@ window.TripleTrailRecords = (function () {
         if (e.key !== "Enter" || e.target.closest(".records-cell-editor") || e.target.closest(".tabulator-header")) return;
         const range = table.getRanges()[0];
         const cell = range && range.getCells().flat()[0];
-        if (cell) { e.preventDefault(); cell.edit(); }
+        if (!cell) return;
+        e.preventDefault();
+        if (cells.canEdit(cell)) cell.edit();
+        else cells.explain(cell);
       });
     } else {
       table.on("rowClick", (e, row) => { if (!e.target.closest("a")) record(row.getData().iri); });

@@ -22,7 +22,7 @@ const bin =
   join(resolve(workspace, process.env.CARGO_TARGET_DIR ?? "target"), "debug", "tripletrail");
 const EX = "https://example.org/start#";
 
-/** Five stations, two tracks between them, one operator. */
+/** Five stations, three tracks between them (one without a label), one operator. */
 const DATA = `@prefix ex: <${EX}> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 ex:Gent a ex:Station ; rdfs:label "Gent-Sint-Pieters" .
@@ -32,6 +32,7 @@ ex:Leuven a ex:Station ; rdfs:label "Leuven" .
 ex:Mechelen a ex:Station ; rdfs:label "Mechelen" .
 ex:T1 a ex:Track ; rdfs:label "Track Gent-Brugge" ; ex:from ex:Gent ; ex:to ex:Brugge ; ex:operator ex:Infrabel .
 ex:T2 a ex:Track ; rdfs:label "Track Gent-Aalst" ; ex:from ex:Gent ; ex:to ex:Aalst ; ex:operator ex:Infrabel .
+ex:T3 a ex:Track ; ex:from ex:Brugge ; ex:to ex:Aalst .
 ex:Infrabel a ex:Operator ; rdfs:label "Infra manager" .
 `;
 /** The dataset's own shapes name the stations their way. */
@@ -107,7 +108,7 @@ test("the start page lists the classes, largest first, with the shapes' names an
   await page.goto(base + "/$/ui/explore/ds");
   await chips(page).first().waitFor();
   const texts = await chips(page).allTextContents();
-  assert.deepEqual(texts.slice(0, 3), ["Railway station5", "Track2", "Operator1"]);
+  assert.deepEqual(texts.slice(0, 3), ["Railway station5", "Track3", "Operator1"]);
   // The box has the focus: typing searches at once.
   assert.equal(await page.evaluate(() => document.activeElement.getAttribute("role")), "combobox");
 });
@@ -150,6 +151,29 @@ test("a class chip lists its instances, and Backspace leaves the class", async (
   await box(page).press("Backspace");
   assert.equal(await chips(page).first().getAttribute("aria-pressed"), "false");
   assert.equal(await box(page).getAttribute("placeholder"), "Search by name or paste an IRI");
+});
+
+test("a class's records without a label are found by the name its list shows (#1187)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/explore/ds");
+  await chips(page).first().waitFor();
+  await chips(page).filter({ hasText: "Track" }).click();
+  await options(page).filter({ hasText: "T3" }).waitFor();
+  // The list names T3 by its IRI's last part, and typing that name finds it, case aside.
+  await box(page).fill("t3");
+  await page.waitForFunction(() => document.querySelectorAll(".ex-pick [role=option]").length === 1);
+  assert.deepEqual(await options(page).locator(".top-search-label").allTextContents(), ["T3"]);
+  assert.equal(await options(page).locator(".top-search-class").textContent(), "no label");
+  // Labelled records are still found by their labels, not by their IRIs.
+  await box(page).fill("T1");
+  await page.locator(".top-search-msg", { hasText: "Nothing found among the Track" }).waitFor();
+  await box(page).fill("brugge");
+  await options(page).filter({ hasText: "Track Gent-Brugge" }).waitFor();
+  assert.equal(await options(page).count(), 1);
+  await box(page).fill("T3");
+  await page.waitForFunction(() => [...document.querySelectorAll(".ex-pick [role=option] .top-search-label")].map((e) => e.textContent).join() === "T3");
+  await box(page).press("Enter");
+  await page.waitForURL((u) => u.searchParams.get("iri") === EX + "T3");
 });
 
 test("a pasted IRI starts there with Enter, and words that match nothing say so", async (t) => {

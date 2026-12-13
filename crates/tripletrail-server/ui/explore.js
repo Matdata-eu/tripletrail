@@ -834,6 +834,18 @@ window.TripleTrailExplore = (function () {
   const isIri = (text) => /^[a-z][a-z0-9+.-]*:(\/\/|[^\s/]*:)[^\s<>"{}|^`\\]*$/i.test(text) || /^urn:[^\s<>"{}|^`\\]+$/i.test(text);
   let boxes = 0;
 
+  /** The records of class `c` that have no label and whose IRI's last part (the name the class's
+   *  list shows for them) holds `text`, case aside: at most 20, by name. */
+  async function namedOnly(c, text, ds) {
+    const ref = iriRef(c.class);
+    if (!ref) return [];
+    const lower = text.toLowerCase();
+    const rows = await select("SELECT ?s WHERE { ?s a " + ref + " FILTER(isIRI(?s)) FILTER(CONTAINS(LCASE(STR(?s)), " + JSON.stringify(lower) + "))" +
+      " FILTER NOT EXISTS { VALUES ?lp { " + LABELS.map((l) => "<" + l + ">").join(" ") + " } ?s ?lp ?l } } LIMIT 200", ds);
+    return rows.map((r) => r.s.value).filter((iri) => shortName(iri).toLowerCase().includes(lower))
+      .sort((a, b) => shortName(a).localeCompare(shortName(b))).slice(0, 20);
+  }
+
   /**
    * A search box with type-ahead: words search the labels (of `cls` when one is chosen), a full
    * IRI is offered as itself, and a chosen class with no words lists its instances. `dataset()`
@@ -876,8 +888,12 @@ window.TripleTrailExplore = (function () {
         if (text) {
           const params = { q: text, limit: "20" };
           if (cls) params.class = cls.id;
-          const r = await search(ds, "labels", params);
+          // A class's records without a label are listed by their IRI's last part, so that
+          // name finds them too (#1187). That query reads the whole class when few match: when
+          // it fails or runs out of time, the labels found are still shown.
+          const [r, unlabelled] = await Promise.all([search(ds, "labels", params), cls ? namedOnly(cls, text, ds).catch(() => []) : []]);
           for (const x of r.results) found.push({ iri: x.iri, label: x.label, note: shortName(x.iri), group: x.classTitle || x.class });
+          for (const iri of unlabelled) if (!found.some((f) => f.iri === iri)) found.push({ iri, label: shortName(iri), note: "no label", group: cls.title });
         } else {
           const ref = iriRef(cls.class);
           const rows = ref ? await select("SELECT ?s (SAMPLE(?l) AS ?label) WHERE { { SELECT ?s WHERE { ?s a " + ref + " FILTER(isIRI(?s)) } LIMIT " + CLASS_PAGE +
