@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tripletrail::oxigraph::io::{RdfFormat, RdfSerializer};
 use tripletrail::oxigraph::model::vocab::{rdf, xsd};
-use tripletrail::oxigraph::model::{Graph, Literal, NamedNode, Triple};
+use tripletrail::oxigraph::model::{Graph, Literal, NamedNode, NamedOrBlankNode, TermRef, Triple};
 use tripletrail::shapes::{self, Reader, SetFile};
 
 /// Versions of a dataset's shape set kept.
@@ -470,17 +470,44 @@ fn own_set(version: u64, files: &[SetFile], source: Option<&Value>) -> Result<Gr
 
 /// The generated set (with the pack's shapes on top), without what makes it the generated
 /// one or the pack, as the start of a set.
-fn customisable(generated: &Graph) -> Graph {
+///
+/// The generated property shapes come without their profile (`sh:in`, `sh:minCount`,
+/// `sh:maxCount`): it describes the data as it is today, the readers keep taking it from the
+/// generated layer ([`shapes::keep_profile`]), and copied it would be checked on writes as rules
+/// of the set (#1196).
+fn customisable(start: &Graph, generated: &Graph) -> Graph {
     let in_set = NamedNode::new_unchecked(format!("{}inSet", shapes::TTS));
     let set = NamedNode::new_unchecked(shapes::GENERATED_SET);
     let pack = NamedNode::new_unchecked(PACK_SET);
     let mut graph = Graph::new();
-    for t in generated.iter() {
+    for t in start.iter() {
         if t.predicate != in_set.as_ref()
             && t.subject != set.as_ref().into()
             && t.subject != pack.as_ref().into()
         {
             graph.insert(t);
+        }
+    }
+    let property = NamedNode::new_unchecked("http://www.w3.org/ns/shacl#property");
+    for t in generated.triples_for_predicate(&property) {
+        let p: NamedOrBlankNode = match t.object {
+            TermRef::NamedNode(n) => n.into_owned().into(),
+            TermRef::BlankNode(b) => b.into_owned().into(),
+            _ => continue,
+        };
+        for c in ["in", "minCount", "maxCount"] {
+            let c = NamedNode::new_unchecked(format!("http://www.w3.org/ns/shacl#{c}"));
+            let old: Vec<Triple> = graph
+                .triples_for_subject(&p)
+                // Only what the generator found: a pack's own list or count of the same
+                // property is a rule, and stays.
+                .filter(|t| t.predicate == c.as_ref() && generated.contains(*t))
+                .map(|t| t.into_owned())
+                .collect();
+            for t in &old {
+                graph.remove(t);
+                constraints::remove_unused(&mut graph, t.object.as_ref());
+            }
         }
     }
     graph
@@ -986,7 +1013,8 @@ fn active(
     if let Some(own) = &own {
         all = shapes::overlay(&all, own);
     }
-    // A refined generated property keeps its profile (sh:in, counts) for the readers (#1186).
+    // A refined or customised generated property keeps its profile (sh:in, counts) for the
+    // readers (#1186, #1196).
     if pack.is_some() || own.is_some() {
         all = shapes::keep_profile(&all, &generated);
     }
@@ -1500,11 +1528,12 @@ pub(crate) fn route(
             let profile = crate::profile::compute(state, entry, params, &View::default())?;
             // The start is what is read without a set of its own: the generated shapes with
             // the pack's on top (#148).
-            let mut start = shapes::generate(&profile);
+            let generated = shapes::generate(&profile);
+            let mut start = generated.clone();
             if let Some((info, files)) = pack_files(&folder)? {
                 start = shapes::overlay(&start, &pack_set(&info, &files)?);
             }
-            let files = shapes::files_of(&customisable(&start));
+            let files = shapes::files_of(&customisable(&start, &generated));
             shapes::load(&files).map_err(|e| invalid(&e))?;
             let version = write_version(&folder, &files, None)?;
             ok(json!({ "version": version, "files": files.len() }))

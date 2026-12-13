@@ -477,27 +477,22 @@ fn meetings(lower: &Graph, upper: &Graph) -> Vec<Meeting> {
     out
 }
 
-/// `all` (the layers overlaid on `generated`) with the profile a refined generated property
-/// keeps for the readers (#1186): a property shape that a refining node shape (`tts:refines`)
-/// puts in place of a generated one of the same `sh:path` takes the generated one's `sh:in`,
-/// `sh:minCount` and `sh:maxCount` where it has none of its own. The shapes editor leaves those
-/// out of what it writes, as they only describe the data the profile was made of; the readers
-/// still need them (one value or a list, a choice list), and as the generated shapes are made
-/// again from the data, they hold for it.
+/// `all` (the layers overlaid on `generated`) with the profile a generated property keeps for
+/// the readers (#1186, #1196): a property shape that a node shape of a higher set puts in place
+/// of a generated one of the same `sh:path`, under the generated node shape's IRI (refining it
+/// with `tts:refines`, or a customised copy of it), takes the generated one's `sh:in`,
+/// `sh:minCount` and `sh:maxCount` where it has none of its own. The shapes editor and
+/// customising leave those out of what they write, as they only describe the data the profile
+/// was made of; the readers still need them (one value or a list, a choice list), and as the
+/// generated shapes are made again from the data, they hold for it.
 pub fn keep_profile(all: &Graph, generated: &Graph) -> Graph {
-    let (property, path, refines) = (sh("property"), sh("path"), tts("refines"));
+    let (property, path) = (sh("property"), sh("path"));
     let mut out = all.clone();
     let mut copied = HashSet::new();
     for t in generated.triples_for_predicate(&property) {
         let (node, Some(lower)) = (t.subject, subject_of(t.object)) else {
             continue;
         };
-        let refined = all
-            .object_for_subject_predicate(node, &refines)
-            .is_some_and(|v| matches!(v, TermRef::Literal(l) if l.value() == "true"));
-        if !refined {
-            continue;
-        }
         let Some(p) = generated.object_for_subject_predicate(lower, &path) else {
             continue;
         };

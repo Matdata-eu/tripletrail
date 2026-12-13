@@ -908,7 +908,10 @@ The answer of `GET …/shapes` then says `TripleTrail-Shapes: local; version=N`,
 `urn:tripletrail:shapes:local` carries `tts:version`.
 
 - `POST /$/datasets/{name}/shapes/customise` writes the generated shapes as the dataset's set,
-  one file per class (named by its `tts:key`) and `_set.ttl` for the class hierarchy. `409`
+  one file per class (named by its `tts:key`) and `_set.ttl` for the class hierarchy. The
+  generated property shapes come without their profile (`sh:in`, `sh:minCount`,
+  `sh:maxCount`): the readers keep taking it from the data, and only what you add is checked
+  on writes (#1196). `409`
   when the dataset has a set already; `force=true` starts it again (as a new version).
 - `GET …/shapes/files` lists the files of the current version, the version and the kept
   versions; `GET …/shapes/files/{file}` answers one file.
@@ -5034,7 +5037,11 @@ curl http://localhost:7878/kg/api/openapi.json
   the same form: an unknown or read-only key, a value that is not of its key's datatype (a
   text in an `xsd:integer` key), a wrong `id` or `type`. (Refusing a write that breaks the
   shapes, per dataset or per shape, is #625.) The generated shapes describe the data as it is,
-  so they constrain nothing: they only decide how values are read. The record's triples are in the default graph. When the default graph is the
+  so they constrain nothing: they only decide how values are read. A generated property shape
+  that the pack or the own set states (refined on the Shapes page, or in a customised set) is
+  checked for every constraint the set's files state; the value list and counts the readers
+  take from the generated shape where the files state none (`sh:in`, `sh:minCount`,
+  `sh:maxCount`, the profile) are not checked (#1196). The record's triples are in the default graph. When the default graph is the
   union of all graphs, a key's values are removed from every graph that holds them, new values
   go to the graph of the record's type triple, and a new record to the default graph or
   `?graph=`. Removing an embedded blank node removes its triples too, and those of the blank

@@ -1194,7 +1194,8 @@ pub(crate) fn violations(
         return Ok(out);
     }
     let projected = crate::shapes::projected(state, entry, Reader::RestApi, view)?;
-    let shapes = own(&projected);
+    let declared = crate::shapes::declared(state, entry, Reader::RestApi)?.unwrap_or_default();
+    let shapes = own(&projected, &declared);
     let mut roots: Vec<Term> = records.iter().map(|(set, _)| set.node.clone()).collect();
     roots.sort_by_key(ToString::to_string);
     roots.dedup();
@@ -1389,20 +1390,47 @@ fn default_message(e: &Map<String, Value>) -> String {
     format!("Fails {constraint}")
 }
 
-/// The dataset's own shapes of a projected shapes graph: the generated property shapes and
-/// the generated node shapes' own constraints left out.
-fn own(projected: &Graph) -> Graph {
+/// The dataset's own shapes of a projected shapes graph, as writes are checked against them
+/// (#1196): the generated property shapes are left out, except one that the pack or the own
+/// set states (`declared`: a copy refined on the Shapes page, or a customised set). Of such a
+/// copy every constraint the set states counts; the value list and counts the readers take
+/// from the generated layer (`sh:in`, `sh:minCount`, `sh:maxCount` the set does not state, see
+/// `tripletrail::shapes::keep_profile`) do not.
+fn own(projected: &Graph, declared: &Graph) -> Graph {
     let property = NamedNode::new_unchecked(format!("{SH}property"));
-    let generated =
-        |t: TermRef<'_>| matches!(t, TermRef::NamedNode(n) if n.as_str().starts_with(GENERATED));
+    let profile =
+        ["in", "minCount", "maxCount"].map(|c| NamedNode::new_unchecked(format!("{SH}{c}")));
+    let is_generated = |t: NamedOrBlankNodeRef<'_>| matches!(t, NamedOrBlankNodeRef::NamedNode(n) if n.as_str().starts_with(GENERATED));
+    let stated = |n: NamedOrBlankNodeRef<'_>| declared.triples_for_subject(n).next().is_some();
     let mut out = Graph::new();
     for t in projected {
-        if t.predicate == property.as_ref() && generated(t.object) {
+        if t.predicate == property.as_ref()
+            && let Some(p) = node_ref(t.object)
+            && is_generated(p)
+            && !stated(p)
+        {
+            continue;
+        }
+        if is_generated(t.subject)
+            && profile.iter().any(|c| t.predicate == c.as_ref())
+            && declared
+                .object_for_subject_predicate(t.subject, t.predicate)
+                .is_none()
+        {
             continue;
         }
         out.insert(t);
     }
     out
+}
+
+/// `t` as a node (a property shape is one), if it is.
+fn node_ref(t: TermRef<'_>) -> Option<NamedOrBlankNodeRef<'_>> {
+    match t {
+        TermRef::NamedNode(n) => Some(n.into()),
+        TermRef::BlankNode(b) => Some(b.into()),
+        _ => None,
+    }
 }
 
 /// One SPARQL update that removes `removed` (from their graphs) and inserts `added` into

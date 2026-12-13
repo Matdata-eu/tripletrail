@@ -130,9 +130,9 @@ test("constraints are added, changed and removed, and groups made and ordered, b
   await menu.selectOption("pattern");
   await page.locator(id("pattern")).fill("([A-Z");
   await page.locator(id("pattern")).press("Tab");
-  // maxCount removed.
-  await page.getByRole("button", { name: "Remove At most" }).click();
-  assert.equal(await focused(page), "shapes-c-p-" + code.replace(/[^A-Za-z0-9]+/g, "_") + "-add");
+  // maxCount is the data's (customising copies no profile, #1196): nothing to remove.
+  assert.equal(await page.locator(id("maxCount") + "-profiled").count(), 1);
+  assert.equal(await page.getByRole("button", { name: "Remove At most" }).count(), 0);
   await page.locator("#shapes-save").click();
   // The 400 next to the pattern, which has the focus; nothing saved.
   const error = page.locator(id("pattern") + "-error");
@@ -176,14 +176,15 @@ test("constraints are added, changed and removed, and groups made and ordered, b
   assert.equal(c.constraints.minLength, 2);
   assert.equal(c.constraints.pattern, "^[A-Z]{3}$");
   assert.equal(c.constraints.datatype, "http://www.w3.org/2001/XMLSchema#token");
-  assert.equal(c.constraints.maxCount, undefined);
+  assert.equal(c.constraints.maxCount, 1);
+  assert.ok(c.profiled.includes("maxCount"), JSON.stringify(c));
   assert.equal(c.group, codes);
   assert.deepEqual(o.groups.map((g) => g.label), ["Codes", "Details", "Links", "Identity"]);
   await page.reload();
   await page.getByRole("button", { name: "code", exact: true }).click();
   await block.waitFor();
   assert.equal(await page.locator(id("pattern")).inputValue(), "^[A-Z]{3}$");
-  assert.equal(await page.locator(id("maxCount")).count(), 0);
+  assert.equal(await page.locator(id("maxCount") + "-profiled").count(), 1);
   assert.equal(await page.locator(id("datatype") + "-other").inputValue(), "http://www.w3.org/2001/XMLSchema#token");
   const names = await page.locator(".shapes-groups li input[type=text]").evaluateAll((l) => l.map((i) => i.value));
   assert.deepEqual(names, ["Codes", "Details", "Links", "Identity"]);
