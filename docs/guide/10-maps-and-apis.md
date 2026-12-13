@@ -2096,7 +2096,13 @@ The outline gives each shape's and property's `constraints` in the same form (he
 negative count, a pattern that is no regular expression) answers `400` naming the constraint.
 As with settings, the own file holds the station shape's changed property only, copied whole
 from below, so the constraints the pack or the generated shape give it stay, and so do the
-other properties'.
+other properties'. One exception: the value list and the counts a generated shape found in the
+data (`sh:in`, `minCount`, `maxCount`) are a profile, not rules: they follow the data as it
+changes. (The type it found, `datatype`, `class` or `nodeKind`, is copied and checked: it is
+what the page shows as the property's type.) A change to a property only the generated shape has leaves them out of the own file,
+unless the change sets one of them, and the readers still take them from the generated shape
+(a key with one value stays one value in the REST API). The outline names them in the
+property's `profiled`.
 
 Before you keep a change to what validation checks, see what it would find. `dry=true` with
 `validate=true` validates the data with the shapes as they are and as the change would make
@@ -2146,6 +2152,8 @@ of the XSD and GeoSPARQL literal types, each with a line on what it holds (`geo:
 geometry in Well-Known Text), and takes another datatype's IRI too. A value the server refuses
 is shown next to its field, with the server's words, and nothing is saved. Every control has a
 label and works from the keyboard, and after a save the focus stays on the field you edited.
+A constraint the generated shape only found in the data is greyed out, with the note *Found in
+the data*: it follows the data, and a save leaves it out of your own shapes unless you change it.
 
 **Property groups**, under the table, are the groups readers file the properties under (the
 sections of a describe page). Type a name under **New group** to make one, rename one in its

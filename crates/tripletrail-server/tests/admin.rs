@@ -4884,6 +4884,175 @@ fn the_shapes_editor_sets_the_sets_settings() {
     assert_eq!(set()["mostSpecificOnly"], false);
 }
 
+/// A change to a generated property copies it without the value list and counts the generator
+/// found in the data (#1186): a save must not freeze them into rules of its own. The readers
+/// keep them from the generated layer (one value per record), and the outline names them as
+/// `profiled`.
+#[test]
+fn the_shapes_editor_leaves_profiled_constraints_below() {
+    let dir = temp_dir("shapes-editor-1186");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             ex:t1 a ex:Track ; ex:speed 40 ; ex:gauge 1435 ; ex:kind \"main\" .\n\
+             ex:t2 a ex:Track ; ex:speed 160 ; ex:gauge 1000 ; ex:kind \"branch\" .\n\
+             ex:t3 a ex:Track ; ex:speed 80 ; ex:gauge 1668 ; ex:kind \"main\" .\n\
+             ex:t4 a ex:Track ; ex:speed 120 ; ex:gauge 600 ; ex:kind \"branch\" .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let url = |path: &str| format!("{}/$/datasets/kg/shapes{path}", s.base);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let json =
+        |r: ureq::Response| -> Value { serde_json::from_str(&r.into_string().unwrap()).unwrap() };
+    let speed = "http://example.com/speed";
+    let row = || {
+        json(ureq::get(&url("/outline")).call().unwrap())["shapes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["classes"][0] == "http://example.com/Track")
+            .unwrap()
+            .clone()
+    };
+    let property_of = |r: &Value, path: &str| {
+        r["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["path"] == path)
+            .unwrap()
+            .clone()
+    };
+    let property = |r: &Value| property_of(r, speed);
+    let before = property(&row());
+    assert_eq!(
+        before["profiled"],
+        serde_json::json!(["minCount", "maxCount"]),
+        "{before}"
+    );
+    let shape = row()["iri"].as_str().unwrap().to_owned();
+    let saved = json(
+        w("POST", "/edit")
+            .set("Content-Type", "application/json")
+            .send_string(
+                &serde_json::json!({ "changes": [{
+                    "shape": shape, "path": speed, "constraint": "minInclusive", "value": 10,
+                }] })
+                .to_string(),
+            )
+            .unwrap(),
+    );
+    let file = saved["changed"][0].as_str().unwrap().to_owned();
+    let text = ureq::get(&url(&format!("/files/{file}")))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(text.contains("minInclusive"), "{text}");
+    for profiled in ["sh:in", "minCount", "maxCount"] {
+        assert!(!text.contains(profiled), "{profiled} in {text}");
+    }
+    let after = property(&row());
+    assert_eq!(after["constraints"]["minInclusive"], 10, "{after}");
+    // The readers keep the profile: one value per record, as before the change.
+    assert_eq!(after["constraints"]["maxCount"], 1, "{after}");
+    assert_eq!(
+        after["profiled"],
+        serde_json::json!(["minCount", "maxCount"]),
+        "{after}"
+    );
+    // A settings change to another generated property copies it the same way.
+    json(
+        w("POST", "/edit")
+            .set("Content-Type", "application/json")
+            .send_string(
+                &serde_json::json!({ "changes": [{
+                    "shape": shape, "path": "http://example.com/kind", "setting": "name",
+                    "value": "Kind",
+                }] })
+                .to_string(),
+            )
+            .unwrap(),
+    );
+    let records: Value = json(
+        ureq::get(&format!("{}/kg/api/v1/Track", s.base))
+            .call()
+            .unwrap(),
+    );
+    let text = records.to_string();
+    let kind = property_of(&row(), "http://example.com/kind");
+    assert!(
+        kind["profiled"].as_array().unwrap().contains(&"in".into()),
+        "{kind}"
+    );
+    for key in ["\"speed\":40", "\"gauge\":1435", "\"kind\":\"main\""] {
+        assert!(text.contains(key), "{key} in {text}");
+    }
+    for key in ["speed", "gauge"] {
+        let m = serde_json::json!({
+            "class": "http://example.com/Track", "where": [], "show": [key], "sort": key,
+        });
+        let found = ureq::get(&format!("{}/kg/search/results", s.base))
+            .query("m", &m.to_string())
+            .call();
+        assert!(found.is_ok(), "sort by {key}: {found:?}");
+    }
+    // Setting a profiled one keeps it: it is the user's now.
+    json(
+        w("POST", "/edit")
+            .set("Content-Type", "application/json")
+            .send_string(
+                &serde_json::json!({ "changes": [{
+                    "shape": shape, "path": speed, "constraint": "maxCount", "value": 1,
+                }] })
+                .to_string(),
+            )
+            .unwrap(),
+    );
+    // Writes are not checked against the profile the readers keep: no record is flagged for a
+    // missing speed or a kind not seen before. (A refined property is not checked on writes at
+    // all yet: #1196.)
+    let dry = |body: &str| -> Value {
+        json(
+            s.admin("POST", "/kg/api/v1/Track?dry=true")
+                .set("Content-Type", "application/json")
+                .send_string(body)
+                .unwrap(),
+        )["violations"]
+            .clone()
+    };
+    assert_eq!(
+        dry(r#"{"gauge": 1435, "kind": "main"}"#),
+        serde_json::json!([])
+    );
+    assert_eq!(
+        dry(r#"{"speed": 120, "gauge": 7, "kind": "siding"}"#),
+        serde_json::json!([])
+    );
+    // The set's validation finds what the own shapes say, not the profile: a record without a
+    // speed, of a kind not seen before, conforms.
+    s.admin("POST", "/kg/api/v1/Track")
+        .set("Content-Type", "application/json")
+        .send_string(r#"{"gauge": 7, "kind": "siding"}"#)
+        .unwrap();
+    let checked = json(
+        w("POST", "/edit?dry=true&validate=true")
+            .set("Content-Type", "application/json")
+            .send_string(r#"{"changes": []}"#)
+            .unwrap(),
+    );
+    assert_eq!(checked["validation"]["after"], 0, "{checked}");
+    let kept = property(&row());
+    assert_eq!(kept["constraints"]["maxCount"], 1);
+    // maxCount is the file's now; minCount followed the data (a track without a speed).
+    assert_eq!(kept["profiled"], Value::Null, "{kept}");
+    assert_eq!(kept["constraints"]["minCount"], Value::Null, "{kept}");
+}
+
 /// Writes are checked against a generated property refined on the Shapes page (#1196): what
 /// the change states counts, the generator's profile (value list, counts) does not.
 #[test]

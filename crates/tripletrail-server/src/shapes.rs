@@ -993,6 +993,10 @@ fn active(
     if let Some(own) = &own {
         all = shapes::overlay(&all, own);
     }
+    // A refined generated property keeps its profile (sh:in, counts) for the readers (#1186).
+    if pack.is_some() || own.is_some() {
+        all = shapes::keep_profile(&all, &generated);
+    }
     // A higher set may keep the generated shapes it does not take over from some readers.
     let uppers: Vec<&Graph> = pack.iter().map(|(_, g)| g).chain(own.as_ref()).collect();
     let all = shapes::hide_generated(&all, &generated, &uppers);
