@@ -540,8 +540,10 @@ in its box, such as `Brussels`, and the matches appear as you type, grouped by c
 with the arrow keys and Enter (or a click) to start there. A pasted IRI starts there too. Under
 the box, a chip for each class of the dataset gives its number of instances, the largest first,
 named as the dataset's shapes name it (a filter box narrows a long list): click a chip and the
-box lists that class's resources, and words typed then search that class only. Backspace in the
-empty box goes back to all classes.
+box lists that class's resources, and words typed then search that class only. A resource
+without a label is listed by the last part of its IRI (`S07` for the sections of the sample
+network), marked "no label", and typing that name finds it. Backspace in the empty box goes back
+to all classes.
 
 <http://localhost:7878/$/ui/explore/ds?iri=https://example.org/rail%23BXC> draws the graph
 around Brussels-Central: the station, the two sections that link to it and its geometry. The
