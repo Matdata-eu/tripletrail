@@ -499,7 +499,9 @@ fn customisable(start: &Graph, generated: &Graph) -> Graph {
             let c = NamedNode::new_unchecked(format!("http://www.w3.org/ns/shacl#{c}"));
             let old: Vec<Triple> = graph
                 .triples_for_subject(&p)
-                .filter(|t| t.predicate == c.as_ref())
+                // Only what the generator found: a pack's own list or count of the same
+                // property is a rule, and stays.
+                .filter(|t| t.predicate == c.as_ref() && generated.contains(*t))
                 .map(|t| t.into_owned())
                 .collect();
             for t in &old {
