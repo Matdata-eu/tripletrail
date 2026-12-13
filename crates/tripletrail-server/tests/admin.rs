@@ -4884,6 +4884,76 @@ fn the_shapes_editor_sets_the_sets_settings() {
     assert_eq!(set()["mostSpecificOnly"], false);
 }
 
+/// Writes are checked against a generated property refined on the Shapes page (#1196): what
+/// the change states counts, the generator's profile (value list, counts) does not.
+#[test]
+fn writes_are_checked_against_a_refined_generated_property() {
+    let dir = temp_dir("shapes-editor-1196");
+    let engine = Engine::new_tripletrail();
+    let mut ttl = "@prefix ex: <http://example.com/> .\n".to_owned();
+    for (i, (speed, kind)) in [(40, "main"), (160, "branch"), (80, "main"), (120, "branch")]
+        .into_iter()
+        .enumerate()
+    {
+        ttl.push_str(&format!(
+            "ex:t{i} a ex:Track ; ex:speed {speed} ; ex:kind \"{kind}\" .\n"
+        ));
+    }
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let json =
+        |r: ureq::Response| -> Value { serde_json::from_str(&r.into_string().unwrap()).unwrap() };
+    let outline = json(
+        ureq::get(&format!("{}/$/datasets/kg/shapes/outline", s.base))
+            .call()
+            .unwrap(),
+    );
+    let shape = outline["shapes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["classes"][0] == "http://example.com/Track")
+        .unwrap()["iri"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let edit = |changes: Value| {
+        w("POST", "/edit")
+            .set("Content-Type", "application/json")
+            .send_string(&serde_json::json!({ "changes": changes }).to_string())
+            .unwrap();
+    };
+    let dry = |body: &str| -> Value {
+        json(
+            s.admin("POST", "/kg/api/v1/Track?dry=true")
+                .set("Content-Type", "application/json")
+                .send_string(body)
+                .unwrap(),
+        )["violations"]
+            .clone()
+    };
+    edit(serde_json::json!([
+        { "shape": shape, "path": "http://example.com/speed", "constraint": "minInclusive", "value": 10 },
+        { "shape": shape, "path": "http://example.com/kind", "setting": "name", "value": "Kind" },
+    ]));
+    // Under the minimum: flagged.
+    let low = dry(r#"{"speed": 5, "kind": "main"}"#);
+    assert_eq!(low.as_array().unwrap().len(), 1, "{low}");
+    assert_eq!(low[0]["key"], "speed");
+    assert_eq!(low[0]["constraint"], "sh:minInclusive");
+    // Without a speed, or of a kind not seen before: the profile, not checked.
+    assert_eq!(dry(r#"{"kind": "siding"}"#), serde_json::json!([]));
+    // A count the set states otherwise than the data has it counts.
+    edit(serde_json::json!([
+        { "shape": shape, "path": "http://example.com/kind", "constraint": "maxCount", "value": 2 },
+        { "shape": shape, "path": "http://example.com/kind", "constraint": "minCount", "value": 2 },
+    ]));
+    let few = dry(r#"{"speed": 50, "kind": "main"}"#);
+    assert_eq!(few.as_array().unwrap().len(), 1, "{few}");
+    assert_eq!(few[0]["constraint"], "sh:minCount");
+}
+
 /// The shapes editor sets a range facet's colour classes (#1168): 2 to 8, rising, the last
 /// without a bound; a list out of order is refused, and null takes the list away whole.
 #[test]

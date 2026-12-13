@@ -1194,7 +1194,9 @@ pub(crate) fn violations(
         return Ok(out);
     }
     let projected = crate::shapes::projected(state, entry, Reader::RestApi, view)?;
-    let shapes = own(&projected);
+    let declared = crate::shapes::declared(state, entry, Reader::RestApi)?.unwrap_or_default();
+    let generated = crate::shapes::generated(state, entry, view)?;
+    let shapes = own(&projected, &declared, &generated);
     let mut roots: Vec<Term> = records.iter().map(|(set, _)| set.node.clone()).collect();
     roots.sort_by_key(ToString::to_string);
     roots.dedup();
@@ -1389,20 +1391,94 @@ fn default_message(e: &Map<String, Value>) -> String {
     format!("Fails {constraint}")
 }
 
-/// The dataset's own shapes of a projected shapes graph: the generated property shapes and
-/// the generated node shapes' own constraints left out.
-fn own(projected: &Graph) -> Graph {
+/// The dataset's own shapes of a projected shapes graph, as writes are checked against them
+/// (#1196): the generated property shapes are left out, except one that the pack or the own
+/// set states (`declared`: a copy refined on the Shapes page, or a customised set). Of such a
+/// copy every constraint counts, except a value list or count (`sh:in`, `sh:minCount`,
+/// `sh:maxCount`) that is the generator's profile: one the set does not state, or states as
+/// the generator now finds it in the data (`generated`).
+fn own(projected: &Graph, declared: &Graph, generated: &Graph) -> Graph {
     let property = NamedNode::new_unchecked(format!("{SH}property"));
-    let generated =
-        |t: TermRef<'_>| matches!(t, TermRef::NamedNode(n) if n.as_str().starts_with(GENERATED));
+    let profile =
+        ["in", "minCount", "maxCount"].map(|c| NamedNode::new_unchecked(format!("{SH}{c}")));
+    let is_generated = |t: NamedOrBlankNodeRef<'_>| matches!(t, NamedOrBlankNodeRef::NamedNode(n) if n.as_str().starts_with(GENERATED));
+    let stated = |n: NamedOrBlankNodeRef<'_>| declared.triples_for_subject(n).next().is_some();
     let mut out = Graph::new();
     for t in projected {
-        if t.predicate == property.as_ref() && generated(t.object) {
+        if t.predicate == property.as_ref()
+            && let Some(p) = node_ref(t.object)
+            && is_generated(p)
+            && !stated(p)
+        {
+            continue;
+        }
+        if is_generated(t.subject)
+            && profile.iter().any(|c| t.predicate == c.as_ref())
+            && (declared
+                .object_for_subject_predicate(t.subject, t.predicate)
+                .is_none()
+                || same_value(
+                    projected,
+                    t.object,
+                    generated,
+                    generated.object_for_subject_predicate(t.subject, t.predicate),
+                ))
+        {
             continue;
         }
         out.insert(t);
     }
     out
+}
+
+/// `t` as a node (a property shape is one), if it is.
+fn node_ref(t: TermRef<'_>) -> Option<NamedOrBlankNodeRef<'_>> {
+    match t {
+        TermRef::NamedNode(n) => Some(n.into()),
+        TermRef::BlankNode(b) => Some(b.into()),
+        _ => None,
+    }
+}
+
+/// Whether `a` in `ga` and `b` in `gb` give the same value: the same literal, or RDF lists of
+/// the same members in any order (an `sh:in`).
+fn same_value(ga: &Graph, a: TermRef<'_>, gb: &Graph, b: Option<TermRef<'_>>) -> bool {
+    let Some(b) = b else {
+        return false;
+    };
+    match (a, b) {
+        (TermRef::Literal(x), TermRef::Literal(y)) => x.value() == y.value(),
+        (
+            TermRef::BlankNode(_) | TermRef::NamedNode(_),
+            TermRef::BlankNode(_) | TermRef::NamedNode(_),
+        ) => {
+            let (Some(x), Some(y)) = (members(ga, a), members(gb, b)) else {
+                return false;
+            };
+            x.len() == y.len() && x.iter().all(|m| y.contains(m))
+        }
+        _ => false,
+    }
+}
+
+/// The members of the RDF list `head` in `g`, if it is one.
+fn members(g: &Graph, head: TermRef<'_>) -> Option<Vec<Term>> {
+    let mut out = Vec::new();
+    let mut at = head.into_owned();
+    for _ in 0..10_000 {
+        if at == Term::from(rdf::NIL.into_owned()) {
+            return Some(out);
+        }
+        let node = node_ref(at.as_ref())?;
+        out.push(
+            g.object_for_subject_predicate(node, rdf::FIRST)?
+                .into_owned(),
+        );
+        at = g
+            .object_for_subject_predicate(node, rdf::REST)?
+            .into_owned();
+    }
+    None
 }
 
 /// One SPARQL update that removes `removed` (from their graphs) and inserts `added` into

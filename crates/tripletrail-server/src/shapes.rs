@@ -832,6 +832,13 @@ pub(crate) fn projected(
     Ok(active(state, entry, &params, view, None)?.graph)
 }
 
+/// The shapes generated from `entry`'s data (seen through `view`), alone: the profile the
+/// write checks tell apart from the rules a set states (#1196).
+pub(crate) fn generated(state: &State, entry: &Entry, view: &View) -> Result<Graph, HttpError> {
+    let profile = crate::profile::compute(state, entry, &Params(Vec::new()), view)?;
+    Ok(shapes::generate(&profile))
+}
+
 /// The shapes `reader` reads of the layers the dataset was given, its pack and its own set,
 /// without the generated layer: `None` when it has neither. Unlike [`projected`], nothing in
 /// it comes from the data, so what is made of it tells nothing of graphs a caller may not
