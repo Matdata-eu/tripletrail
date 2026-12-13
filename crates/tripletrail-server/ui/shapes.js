@@ -648,8 +648,13 @@ window.TripleTrailShapes = (function () {
       state.focus = menuId(path);
       draw();
     };
-    return el("div", { class: "shapes-field shapes-constraint", "data-constraint": f.constraint },
+    // Found in the data by the generator (#1186): it follows the data, and is left out of a save unless
+    // it is changed here.
+    const profiled = (row.profiled || []).includes(f.constraint) && !state.changes.has(cKey(path, f));
+    return el("div", { class: "shapes-field shapes-constraint", "data-constraint": f.constraint, "data-profiled": profiled ? "" : null },
       el("label", { for: id }, f.label, inLang),
+      profiled ? el("span", { class: "shapes-profiled small", id: id + "-profiled" },
+        "Found in the data: it follows the data as it changes, and is no rule of yours. A save leaves it out of the own shapes unless you change it here.") : null,
       el("span", { class: "shapes-constraint-value" }, constraintControl(row, path, f, id, editable),
         editable ? el("button", { type: "button", class: "btn small", "aria-label": "Remove " + f.label, title: "Remove " + f.label, onclick: remove }, "Remove") : null),
       error ? el("span", { class: "error small shapes-field-error", id: id + "-error", role: "alert" }, error) : null,

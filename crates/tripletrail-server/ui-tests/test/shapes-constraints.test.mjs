@@ -223,3 +223,34 @@ ex:OperatorShape a sh:NodeShape ; sh:targetClass ex:Operator ;
   const offered = await page.getByLabel("Add a constraint to name").locator("option").allTextContents();
   assert.ok(!offered.includes("Conforms to one or more of"), offered.join("|"));
 });
+
+test("a generated property's value list and counts are marked as not checked, and a change leaves them out (#1186)", async (t) => {
+  const base = await serve();
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(SECTION));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  const speed = EX + "maxSpeed";
+  await page.getByTitle("All settings of " + speed).click();
+  const block = page.locator("fieldset.shapes-constraints", { hasText: "Constraints of maxSpeed" });
+  await block.waitFor();
+  const marked = await block.locator(".shapes-constraint[data-profiled]").evaluateAll((ns) => ns.map((n) => n.dataset.constraint));
+  assert.deepEqual(marked.sort(), ["in", "maxCount", "minCount"]);
+  assert.match(await block.locator(".shapes-profiled").first().textContent(), /Found in the data/);
+  await page.getByLabel("Add a constraint to maxSpeed").selectOption("minInclusive");
+  await page.locator("#shapes-c-p-" + speed.replace(/[^A-Za-z0-9]+/g, "_") + "-minInclusive").fill("100");
+  await page.locator("#shapes-c-p-" + speed.replace(/[^A-Za-z0-9]+/g, "_") + "-minInclusive").press("Tab");
+  await page.locator("#shapes-save").click();
+  await page.getByText(/Saved as version/).waitFor();
+  const o = await outline(base);
+  const row = propOf(o, SECTION, speed);
+  assert.equal(row.constraints.minInclusive, 100);
+  // The readers keep the profile (one value, the choice list); the own file does not say it.
+  assert.deepEqual([...row.profiled].sort(), ["in", "maxCount", "minCount"], JSON.stringify(row));
+  const file = shapeOf(o, SECTION).file;
+  const text = await (await fetch(base + "/$/datasets/ds/shapes/files/" + encodeURIComponent(file))).text();
+  assert.match(text, /minInclusive/);
+  for (const c of ["sh:in", "minCount", "maxCount"]) assert.ok(!text.includes(c), c + " in " + text);
+  await page.locator(".shapes-constraint[data-constraint=in][data-profiled]").waitFor();
+});

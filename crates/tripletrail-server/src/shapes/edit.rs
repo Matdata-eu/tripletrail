@@ -921,11 +921,58 @@ fn layered(a: &Active) -> Graph {
     if let Some(own) = &a.own {
         all = shapes::overlay(&all, own);
     }
+    if a.pack.is_some() || a.own.is_some() {
+        all = shapes::keep_profile(&all, &a.generated);
+    }
     all
 }
 
 fn has(graph: Option<&Graph>, node: &NamedOrBlankNode) -> bool {
     graph.is_some_and(|g| g.triples_for_subject(node).next().is_some())
+}
+
+/// The constraints the generator profiles from the data (#1186): a property's value list and
+/// counts. They describe the data, and a write is not checked against them.
+const PROFILED: [&str; 3] = ["in", "minCount", "maxCount"];
+
+/// Whether property shape `p` comes from the generated layer alone (no pack or own file has it).
+fn generated_only(a: &Active, p: &NamedOrBlankNode) -> bool {
+    !has(a.own.as_ref(), p) && !has(a.pack.as_ref(), p) && has(Some(&a.generated), p)
+}
+
+/// The profiled constraints of property shape `p` that only the generated layer gives it: the
+/// readers keep them (`tripletrail::shapes::keep_profile`), and no file of the set says them.
+fn profiled(a: &Active, p: &NamedOrBlankNode) -> Vec<&'static str> {
+    let says = |g: Option<&Graph>, c: &NamedNode| {
+        g.is_some_and(|g| g.object_for_subject_predicate(p, c).is_some())
+    };
+    PROFILED
+        .into_iter()
+        .filter(|name| {
+            let c = sh(name);
+            says(Some(&a.generated), &c) && !says(a.own.as_ref(), &c) && !says(a.pack.as_ref(), &c)
+        })
+        .collect()
+}
+
+/// Takes from `p` in `g` the profiled constraints (with their lists), except `keep`, the one a
+/// change sets: copied into an own file, they would be checked (#1186).
+fn drop_profiled(g: &mut Graph, p: NamedOrBlankNodeRef<'_>, keep: &NamedNode) {
+    for name in PROFILED {
+        let predicate = sh(name);
+        if predicate == *keep {
+            continue;
+        }
+        let old: Vec<Triple> = g
+            .triples_for_subject(p)
+            .filter(|t| t.predicate == predicate.as_ref())
+            .map(|t| t.into_owned())
+            .collect();
+        for t in &old {
+            g.remove(t);
+            constraints::remove_unused(g, t.object.as_ref());
+        }
+    }
 }
 
 /// `GET …/shapes/outline`.
@@ -982,6 +1029,16 @@ pub(crate) fn outline(
                     }
                     if let NamedOrBlankNode::NamedNode(iri) = &p {
                         v.insert("iri".into(), json!(iri.as_str()));
+                    }
+                    // Found in the data, and not checked (#1186).
+                    {
+                        let found: Vec<&str> = profiled(&a, &p)
+                            .into_iter()
+                            .filter(|c| v["constraints"].get(*c).is_some())
+                            .collect();
+                        if !found.is_empty() {
+                            v.insert("profiled".into(), json!(found));
+                        }
                     }
                     Value::Object(v)
                 })
@@ -1600,6 +1657,8 @@ pub(crate) fn edit(
         }
         changed[at] = true;
     }
+    // The layers as they are, read once for the changes that copy a generated property.
+    let mut layers: Option<Active> = None;
     for c in &changes {
         let node: NamedOrBlankNode = c.shape.clone().into();
         let at = match graphs
@@ -1664,7 +1723,16 @@ pub(crate) fn edit(
                 Some(_) if subject(g, c).is_none() => {
                     if let Some(p) = subject(from, c) {
                         copy_shape(from, g, p.as_ref());
-                        g.insert(&Triple::new(c.shape.clone(), sh("property"), p));
+                        g.insert(&Triple::new(c.shape.clone(), sh("property"), p.clone()));
+                        // A generated property's value list and counts describe the data and
+                        // follow it; copied here they would be frozen into rules, unasked
+                        // (#1186). The readers keep them from the generated layer.
+                        if layers.is_none() {
+                            layers = Some(active(state, entry, params, &View::default(), None)?);
+                        }
+                        if layers.as_ref().is_some_and(|a| generated_only(a, &p)) {
+                            drop_profiled(g, p.as_ref(), &c.predicate);
+                        }
                     }
                 }
                 None if g

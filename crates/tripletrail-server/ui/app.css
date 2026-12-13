@@ -932,6 +932,9 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .limits-grid .row { grid-column: 1 / -1; margin-top: 12px; }
 @media (max-width: 560px) { .limits-grid { grid-template-columns: 1fr; } }
 .shapes-constraint-value { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+/* A constraint the generator found in the data (#1186): it follows the data, no rule of the set. */
+.shapes-profiled { grid-column: 1 / -1; color: color-mix(in srgb, var(--warn) 55%, var(--text)); }
+.shapes-constraint[data-profiled] .shapes-constraint-value { opacity: 0.75; }
 .shapes-pick { display: flex; flex-wrap: wrap; gap: 0.4rem; min-width: 0; max-width: 100%; }
 .shapes-pick select { max-width: min(32rem, 100%); }
 .shapes-field-error { grid-column: 2; }
