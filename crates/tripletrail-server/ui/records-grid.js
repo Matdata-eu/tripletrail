@@ -132,6 +132,8 @@
 
   let ui = null;
   let el = null;
+  /** The editor of a cell the grid does not edit: never opened (its `editable` says no). */
+  const never = () => false;
 
   /** Fetches `path` with the page's token and view-as headers; answers status, ETag and body. */
   async function call(method, path, payload) {
@@ -497,13 +499,33 @@
       const can = editable(cls, p);
       return {
         formatter: formatter(p),
-        editor: can ? editor(p) : false,
-        editable: can ? (cell) => p.single || (Array.isArray(cell.getValue()) ? cell.getValue().length < MAX_LIST : true) : false,
+        // A column the grid does not edit still has an editor that never opens: the table's
+        // keys (Enter on a picked cell) ask every column for one (#1184).
+        editor: can ? editor(p) : never,
+        editable: can ? (cell) => p.single || (Array.isArray(cell.getValue()) ? cell.getValue().length < MAX_LIST : true) : () => false,
       };
     }
 
+    /** Settings for the label's column: shown, not edited here. */
+    const label = () => ({ editor: never, editable: () => false });
+
+    /** Whether the grid edits `cell` now. */
+    function canEdit(cell) {
+      const d = cell.getColumn().getDefinition();
+      return d.editor !== never && typeof d.editable === "function" && !!d.editable(cell);
+    }
+
+    /** Says in the bar why `cell` is not edited here, for Enter on it. */
+    function explain(cell) {
+      const key = cell.getField();
+      const p = cls.properties.find((x) => x.key === key);
+      drawBar(key === "_label" ? "The label is edited in the record's form: click it to open the record."
+        : p && editable(cls, p) ? "This list has " + MAX_LIST + " values or more: edit it in the record's form."
+        : "“" + ((p && (p.title || p.key)) || key) + "” is edited in the record's form, not in the grid.");
+    }
+
     drawBar();
-    return { column, loaded, edited, hasChanges: () => pending.size > 0 };
+    return { column, label, canEdit, explain, loaded, edited, hasChanges: () => pending.size > 0 };
   }
 
   const api = { setup, editable, normal, text, same, body, operations, inverse, refusals, listText, listValues, MAX_LIST };
