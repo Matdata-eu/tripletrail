@@ -7,6 +7,18 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+## 0.4.1 - 2026-12-12
+
+Fixes for 0.4.0: the Map page's OpenStreetMap base map loads again on a public server, a bulk load no longer leaves `/$/ready` at `503` until a spatial query, and saving shapes, installing a pack and the store's backup, copy and restore steps work on Windows again. RDF-list paths in a `UNION` branch no longer read the whole store, and serde_json is updated for three RustSec advisories.
+
+### Upgrading from 0.4.0
+
+- **Store format.** Unchanged: 0.4.1 opens 0.4.0 datasets as they are, and 0.4.0 opens datasets 0.4.1 wrote.
+
+### Security
+
+- serde_json is updated to 1.0.157 for three RustSec advisories (#1086).
+
 ### Performance
 
 - A `UNION` after the pattern that binds its subject, with a branch through an RDF list
