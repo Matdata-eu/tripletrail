@@ -5014,8 +5014,7 @@ fn the_shapes_editor_leaves_profiled_constraints_below() {
             .unwrap(),
     );
     // Writes are not checked against the profile the readers keep: no record is flagged for a
-    // missing speed or a kind not seen before. (A refined property is not checked on writes at
-    // all yet: #1196.)
+    // missing speed or a kind not seen before (#1196).
     let dry = |body: &str| -> Value {
         json(
             s.admin("POST", "/kg/api/v1/Track?dry=true")
@@ -5054,7 +5053,8 @@ fn the_shapes_editor_leaves_profiled_constraints_below() {
 }
 
 /// Writes are checked against a generated property refined on the Shapes page (#1196): what
-/// the change states counts, the generator's profile (value list, counts) does not.
+/// the set states counts, the generator's profile the readers keep (value list, counts) does
+/// not.
 #[test]
 fn writes_are_checked_against_a_refined_generated_property() {
     let dir = temp_dir("shapes-editor-1196");
@@ -5113,7 +5113,7 @@ fn writes_are_checked_against_a_refined_generated_property() {
     assert_eq!(low[0]["constraint"], "sh:minInclusive");
     // Without a speed, or of a kind not seen before: the profile, not checked.
     assert_eq!(dry(r#"{"kind": "siding"}"#), serde_json::json!([]));
-    // A count the set states otherwise than the data has it counts.
+    // A count the set states counts.
     edit(serde_json::json!([
         { "shape": shape, "path": "http://example.com/kind", "constraint": "maxCount", "value": 2 },
         { "shape": shape, "path": "http://example.com/kind", "constraint": "minCount", "value": 2 },
@@ -5121,6 +5121,78 @@ fn writes_are_checked_against_a_refined_generated_property() {
     let few = dry(r#"{"speed": 50, "kind": "main"}"#);
     assert_eq!(few.as_array().unwrap().len(), 1, "{few}");
     assert_eq!(few[0]["constraint"], "sh:minCount");
+}
+
+/// A customised set starts without the generator's profile (#1196): its files state no value
+/// list or count the data happened to have, the readers still read one value per key, and a
+/// write of a value not seen before is not flagged.
+#[test]
+fn a_customised_set_leaves_the_profile_to_the_data() {
+    let dir = temp_dir("shapes-customise-1196");
+    let engine = Engine::new_tripletrail();
+    let mut ttl = "@prefix ex: <http://example.com/> .\n".to_owned();
+    for (i, (speed, kind)) in [(40, "main"), (160, "branch"), (80, "main"), (120, "branch")]
+        .into_iter()
+        .enumerate()
+    {
+        ttl.push_str(&format!(
+            "ex:t{i} a ex:Track ; ex:speed {speed} ; ex:kind \"{kind}\" .\n"
+        ));
+    }
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let json =
+        |r: ureq::Response| -> Value { serde_json::from_str(&r.into_string().unwrap()).unwrap() };
+    let made = json(
+        s.admin("POST", "/$/datasets/kg/shapes/customise")
+            .call()
+            .unwrap(),
+    );
+    assert!(made["files"].as_u64().unwrap() > 0, "{made}");
+    let outline = json(
+        ureq::get(&format!("{}/$/datasets/kg/shapes/outline", s.base))
+            .call()
+            .unwrap(),
+    );
+    let track = outline["shapes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["classes"][0] == "http://example.com/Track")
+        .unwrap()
+        .clone();
+    let file = track["file"].as_str().unwrap();
+    let text = ureq::get(&format!("{}/$/datasets/kg/shapes/files/{file}", s.base))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    for profiled in ["sh:in", "minCount", "maxCount"] {
+        assert!(!text.contains(profiled), "{profiled} in {text}");
+    }
+    let kind = track["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["path"] == "http://example.com/kind")
+        .unwrap()
+        .clone();
+    assert!(kind["constraints"]["in"].is_array(), "{kind}");
+    assert_eq!(kind["constraints"]["maxCount"], 1, "{kind}");
+    let records = json(
+        ureq::get(&format!("{}/kg/api/v1/Track", s.base))
+            .call()
+            .unwrap(),
+    )
+    .to_string();
+    assert!(records.contains("\"kind\":\"main\""), "{records}");
+    let dry = json(
+        s.admin("POST", "/kg/api/v1/Track?dry=true")
+            .set("Content-Type", "application/json")
+            .send_string(r#"{"kind": "siding"}"#)
+            .unwrap(),
+    );
+    assert_eq!(dry["violations"], serde_json::json!([]), "{dry}");
 }
 
 /// The shapes editor sets a range facet's colour classes (#1168): 2 to 8, rising, the last

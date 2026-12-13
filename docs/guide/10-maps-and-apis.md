@@ -2153,7 +2153,11 @@ geometry in Well-Known Text), and takes another datatype's IRI too. A value the 
 is shown next to its field, with the server's words, and nothing is saved. Every control has a
 label and works from the keyboard, and after a save the focus stays on the field you edited.
 A constraint the generated shape only found in the data is greyed out, with the note *Found in
-the data*: it follows the data, and a save leaves it out of your own shapes unless you change it.
+the data*: it follows the data, has no **Remove**, and a save leaves it out of your own shapes
+unless you change it. Writes to records are checked against what your shapes state, never
+against what was only found in the data. A set customised before 0.5.0 holds copies of those
+lists and counts, and a write of a value the data did not have then is flagged *Fails sh:in*:
+**Remove** them here, or customise again.
 
 **Property groups**, under the table, are the groups readers file the properties under (the
 sections of a describe page). Type a name under **New group** to make one, rename one in its
