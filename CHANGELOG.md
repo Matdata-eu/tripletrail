@@ -11,6 +11,55 @@ Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.
 release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
 `.github/scripts/changelog.py show` prints them as they will stand here.
 
+## 0.4.1 - 2026-12-12
+
+Fixes for 0.4.0: the Map page's OpenStreetMap base map loads again on a public server, a bulk load no longer leaves `/$/ready` at `503` until a spatial query, and saving shapes, installing a pack and the store's backup, copy and restore steps work on Windows again. RDF-list paths in a `UNION` branch no longer read the whole store, and serde_json is updated for three RustSec advisories.
+
+### Upgrading from 0.4.0
+
+- **Store format.** Unchanged: 0.4.1 opens 0.4.0 datasets as they are, and 0.4.0 opens datasets 0.4.1 wrote.
+
+### Security
+
+- serde_json is updated to 1.0.157 for three RustSec advisories (#1086).
+
+### Performance
+
+- A `UNION` after the pattern that binds its subject, with a branch through an RDF list
+  (`?op era:netReference ?ref . { … } UNION { ?ref era:includes/rdf:rest*/rdf:first/… ?e }`),
+  starts that branch from the bound subject again (#1111). The planner sized `rdf:rest*` as a
+  tree and started the branch from the far end of the path, over the whole store, once for each
+  row: on public RINF data it ran past two minutes and now takes 0.4 s, as the query split into
+  one `GRAPH` block per branch does. See [Cost model](docs/architecture.md#52-cost-model-).
+
+### Fixed
+
+- The Map page's OpenStreetMap base map loads again on a public server instead of "Access
+  blocked" (#1091). HTML pages now carry `Referrer-Policy: strict-origin-when-cross-origin`
+  instead of `same-origin`, so the tile requests send the server's origin as `Referer`, as
+  OpenStreetMap's tile usage policy requires; other sites still never see a page's path or
+  query. See [server](docs/server.md#running-it-in-production).
+- After a bulk load, the server builds the spatial index again until it is kept (#1082): a
+  background build that failed, or that writes overtook, was not tried again, so `/$/ready`
+  answered `503` until a spatial query built the index. It is retried after 1 s, then up to
+  every 60 s, with a line on standard error. See
+  [the server](docs/server.md#main-options).
+- Windows (#1100): saving a dataset's own shapes, installing a pack, and the store's backup,
+  copy and restore steps no longer fail with `Access is denied (os error 5)`. A written file
+  is now flushed through a handle opened for writing, which Windows requires. See
+  [Shapes](docs/server.md#shapes).
+- The Query page's MatGUI window fills the page down to the footer (#1099), in both the stacked
+  and the side-by-side layout; it stopped at 800 px, leaving empty space below it on a tall
+  window. Long results scroll inside the results pane. See
+  [the web UI](docs/server.md#web-ui).
+- An elected member's `/$/replication/{ds}` no longer says `"role": "leader"` with
+  `failover.state` still `following` (#1125): the election sets its state before the take-over,
+  and the answer reads it after the role. See
+  [automatic failover](docs/server.md#automatic-failover).
+- A read replica whose dataset was replaced or detached no longer stops following silently
+  (#1145): it says so on standard error, and `/$/status` shows its `state` as `stopped` with the
+  reason. See [replication](docs/server.md#read-replicas).
+
 ## 0.4.0 - 2026-12-06
 
 Hardening for 1.0. A newer TripleTrail now upgrades a dataset as the server opens it and keeps a restore point to roll back to; a cluster of servers fails over by itself; the dictionary is compacted offline, online and at idle moments; and map tiles name the data they show, so browsers and CDNs keep them. Spatial data in several coordinate systems is tested and measured across them. Map facets, filtered tiles, OGC API and REST API pages, row rules and reads beside kept entailment are much faster on large datasets, and memory stays within its limits in map warm-ups, text searches and spatial joins. Errors say what is wrong. Some answers change to match Jena and GeoSPARQL 1.1: read the upgrade notes first.
