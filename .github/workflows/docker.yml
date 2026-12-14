@@ -9,6 +9,8 @@ name: Docker image
 # image other images can copy the command from (#93). Otherwise manual, to save runner time:
 # start it from the Actions tab; run on main it publishes tag `main`. A short-sha tag either way.
 # A pre-release tag (`v0.1.0-rc.3`) publishes only `0.1.0-rc.3`: `1.2` and `latest` move on releases.
+# A tag must name the workspace version of Cargo.toml (.github/scripts/tag-version.sh, tested in
+# CI): any other tag, or a `-dev` one, stops the run before anything is built or pushed (#1209).
 # Untick "publish" to only build and smoke-test (e.g. to try an image change on a branch).
 #
 # Keyless signing writes the repository name, workflow, ref and commit SHA to Sigstore's
@@ -47,6 +49,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # First, before anything is built or pushed: a tag that is not Cargo.toml's version (v0.4.2
+      # on a main at 1.1.0-dev) publishes nothing (#1209).
+      - name: Tag names the workspace version
+        run: |
+          version=$(.github/scripts/tag-version.sh)
+          echo "Version $version" >> "$GITHUB_STEP_SUMMARY"
       # The image carries the third-party license list in /usr/share/doc/tripletrail.
       - name: Third-party licenses
         run: |
