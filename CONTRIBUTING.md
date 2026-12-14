@@ -162,6 +162,8 @@ approach; to work on an open issue, say so in a comment on it.
    run passes (the release pull request itself skips `test` when it only bumps versions), then
    tag `v1.2.3` on main and push the tag. The tag is `v` and the version exactly as `Cargo.toml` has it: a
    release candidate is `v0.1.0-rc.2`, with the dot, not `v0.1.0-rc2`.
+   The Docker image workflow refuses any other tag before it builds anything (#1209); check a tag
+   first with `GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v1.2.3 .github/scripts/tag-version.sh`.
    Creating the release on GitHub's Releases page with that new tag on main works too: it
    pushes the tag, and the workflow adds the files and, when the release has none, the notes.
 5. Merge the upgrade fixture's pull request, "test(upgrade): the 1.2.3 upgrade fixture", that the
