@@ -4,7 +4,7 @@
   "description": "Browser tests of the web UI (dev and CI only, never shipped)",
   "type": "module",
   "devDependencies": {
-    "playwright": "1.65.1"
+    "playwright": "1.65.2"
   },
   "scripts": {
     "test": "node --test"
