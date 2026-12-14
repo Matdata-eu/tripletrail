@@ -7,6 +7,14 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
+### Performance
+
+- A `GRAPH ?g { … }` after a `VALUES` block, with a filter on the graph name such as
+  `FILTER(!STRSTARTS(STR(?g), "urn:…"))`, is looked up from the block's rows in each graph
+  (#1200), instead of read over every named graph first. On 6 million quads in 101 graphs it
+  went from 0.9 s (`?f a ?c`) and 4.2 s (`?f ?p ?o`) to 0.25 s, the same as with
+  `#pragma tt.id-rewrites off`.
+
 ## 0.4.1 - 2026-12-12
 
 Fixes for 0.4.0: the Map page's OpenStreetMap base map loads again on a public server, a bulk load no longer leaves `/$/ready` at `503` until a spatial query, and saving shapes, installing a pack and the store's backup, copy and restore steps work on Windows again. RDF-list paths in a `UNION` branch no longer read the whole store, and serde_json is updated for three RustSec advisories.

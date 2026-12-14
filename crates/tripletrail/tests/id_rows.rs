@@ -4053,3 +4053,77 @@ fn counts_of_unions_joined_with_small_values_are_the_evaluators() {
         }
     }
 }
+
+/// A `GRAPH ?g` joined after a `VALUES` block and followed by a filter on `?g` is looked up
+/// from the block's rows in each graph (#1200), not read over every graph first: the same
+/// rows as the evaluator's and as without the id rewrites, for few and many values, `UNDEF`,
+/// a constant graph and a block that binds `?g`, and far faster than reading every graph.
+#[test]
+fn graph_after_values_is_looked_up_from_the_values() {
+    let engine = Engine::new_tripletrail();
+    let mut data = String::from("@prefix ex: <http://example.org/> .\n");
+    for g in 0..60 {
+        let name = if g == 59 {
+            "urn:report:quality".to_owned()
+        } else {
+            format!("http://example.org/graph{g}")
+        };
+        data.push_str(&format!("<{name}> {{\n"));
+        for i in 0..1000 {
+            if (i + g) % 7 == 0 {
+                continue;
+            }
+            data.push_str(&format!(
+                "ex:f{i} a ex:C{} ; ex:next ex:f{} .\n",
+                (i + g) % 5,
+                (i + 1) % 1000
+            ));
+        }
+        data.push_str("}\n");
+    }
+    engine.load(RdfFormat::TriG, data.as_bytes()).unwrap();
+    let prefix = "PREFIX ex: <http://example.org/>";
+    let filter = "FILTER(!STRSTARTS(STR(?g), \"urn:report:\"))";
+    let many = format!(
+        "VALUES ?f {{ {} }}",
+        (0..300)
+            .map(|i| format!("ex:f{}", i * 3))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let few = "VALUES ?f { ex:f1 ex:f2 ex:f7 ex:nothing }";
+    let undef = "VALUES (?f ?c) { (ex:f1 UNDEF) (UNDEF ex:C3) (ex:f8 ex:C0) }";
+    let bound = "VALUES (?f ?g) { (ex:f1 <http://example.org/graph3>) (ex:f2 UNDEF) }";
+    for seed in [few, undef, bound, many.as_str()] {
+        for body in [
+            format!("{seed} GRAPH ?g {{ ?f a ?c }} {filter}"),
+            format!("{seed} GRAPH ?g {{ ?f ?p ?o }} {filter}"),
+            format!("{seed} GRAPH ?g {{ ?f a ?c ; ex:next ?n }} FILTER(?g != ex:graph2)"),
+            format!("{seed} GRAPH ex:graph4 {{ ?f a ?c }}"),
+            format!("{seed} OPTIONAL {{ GRAPH ?g {{ ?f ex:next ?n }} {filter} }}"),
+        ] {
+            let q = format!("{prefix} SELECT * WHERE {{ {body} }}");
+            let run =
+                |executor: &str| rows(&engine, &format!("#pragma tt.executor {executor}\n{q}"));
+            let ids = run("ids");
+            assert_eq!(ids, run("spareval"), "{q}");
+            let off = rows(
+                &engine,
+                &format!("#pragma tt.executor ids\n#pragma tt.id-rewrites off\n{q}"),
+            );
+            assert_eq!(ids, off, "{q}");
+        }
+    }
+    let time = |body: &str| {
+        let q = format!("{prefix} SELECT (COUNT(*) AS ?n) WHERE {{ {body} }}");
+        let start = std::time::Instant::now();
+        rows(&engine, &q);
+        start.elapsed()
+    };
+    let all = time(&format!("GRAPH ?g {{ ?f a ?c }} {filter}"));
+    let seeded = time(&format!("{few} GRAPH ?g {{ ?f a ?c }} {filter}"));
+    assert!(
+        seeded * 10 < all,
+        "{seeded:?} from the values against {all:?} for every graph"
+    );
+}
