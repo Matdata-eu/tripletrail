@@ -1880,12 +1880,34 @@ curl -s -X PUT 'http://localhost:7878/$/datasets/ds/shapes/pack' \
 
 ### The Shapes page
 
-The **Shapes** page (`/$/ui/shapes/ds`) is where a dataset's shapes are changed without
-writing Turtle. It lists the node shapes, with a search box, and marks where each comes from:
-`generated` from the data, from the `pack`, or the dataset's `own`, and `overrides` when an
-own shape replaces a lower one (`refines` when it only changes it). `?shape=` with a shape's IRI
-opens that shape, and `?class=` with a class IRI the shape that targets it (the dataset's own
-first), as the Records page's **Edit form** does. Pick a shape to see its property shapes in a table, and change
+The **Shapes** page (`/$/ui/shapes/ds`) is where a dataset's shapes are looked through and
+changed without writing Turtle. On the left a tree groups the node shapes by area: their group
+(`sh:group` or `tts:group`), a file of the dataset's own set that holds several shapes, the
+rest of the own set, the pack, and the shapes generated from the data. Each shape is marked
+with where it comes from (`own`, `pack`) and `overrides` when an own shape replaces a lower one
+(`refines` when it only changes it). The search box above the tree finds shapes by name, class
+or property, and opens the areas with a match. The arrow keys move through the tree: Right
+opens an area or a shape's property shapes, Left closes it, Enter opens what is picked. On a
+phone a list to pick from takes the tree's place.
+
+A shape opens on tabs:
+
+- **Overview**: its description, the classes it targets (each a link to their records), how
+  many instances there are, its key, where it comes from, the readers that read it, its
+  profiles and its map colour.
+- **Properties**: its settings and its property shapes in a table, described below.
+- **Diagram**: the shape with its properties and the shapes it links to.
+- **Turtle**: the shape as saved, or, while there are unsaved changes, the files a save would
+  write.
+- **Used by**: the readers that read it and those that don't, its layer and profiles, the other
+  shapes that link to it (pick one to open it), and the pages that show its data.
+
+The tab stays while you pick other shapes, so one tab can be read for shape after shape. Every
+tab follows the bar at the top: the draft, or the saved version. `?shape=` with a shape's IRI
+opens that shape, `?tab=` a tab (`overview`, `properties`, `diagram`, `turtle`, `usedby`), and
+`?class=` with a class IRI the shape that targets it (the dataset's own first).
+
+Picking a property shape in the tree opens **Properties** at its settings. On that tab you change
 what the readers read:
 
 - **Name** (per language, chosen above the table), **Order**, **Group** and **Key**.
@@ -1899,11 +1921,27 @@ what the readers read:
   it. A shape in no profile is in all of them, and the box above the list shows only the
   shapes of one profile.
 
-The page's link names the shape shown (`?shape=IRI`), so **Share** in the top bar copies a
-link that opens the same shape.
+The page's link names the shape and the tab shown (`?shape=IRI&tab=…`), so **Share** in the
+top bar copies a link that opens the same view.
 
 **Diagram** draws the shape with its properties, the shapes they link to (by `sh:class`) on
 the right and the shapes that link to it on the left; pick one to show it.
+
+The **Turtle** tab reads one shape from `…/shapes?shape=` with the shape's IRI: the node shape
+and its property shapes (`reader=` and `profile=` apply as for all the shapes). The pack's
+station shape:
+
+<!-- test: run -->
+```sh
+curl -s -H 'Accept: text/turtle' \
+  'http://localhost:7878/$/datasets/ds/shapes?shape=https://example.org/pack/rail%23Station' \
+  | grep -c 'sh:NodeShape'
+```
+
+<!-- test: output -->
+```text
+1
+```
 
 **All settings…** beside the shape's settings, or a property's name in the table, opens a form
 with everything the page can change: also descriptions, the map colour, the zoom it shows

@@ -754,6 +754,11 @@ AI assistant), in Turtle or another RDF format (`Accept`, or `format=`). A datas
 data version in `TripleTrail-Data-Generation`. The profile parameters (`sample`, `path_sample`,
 `classes`, `timeout`) apply.
 
+`shape=` with a node shape's IRI answers that shape alone: its triples, those of its property
+shapes (`sh:property`) and of the blank nodes they hold, with `reader=` and `profile=` applied as
+for the whole set. A shape that is not there is a 404, and a value that is not an IRI a 400. The
+Shapes page's **Turtle** tab reads it.
+
 The generated set has a node shape per class (`urn:tripletrail:shape:` and the class IRI,
 percent-encoded, so a customised set can override it by IRI) with:
 

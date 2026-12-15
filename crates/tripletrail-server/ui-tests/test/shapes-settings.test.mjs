@@ -79,7 +79,7 @@ const STATION = "urn:tripletrail:shape:" + encodeURIComponent(EX + "Station");
 test("an IRI template is checked, saved and used for a new record, and searchable is turned off", async (t) => {
   const base = await serve();
   assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
-  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION) + "&tab=properties");
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
@@ -122,7 +122,7 @@ test("an IRI template is checked, saved and used for a new record, and searchabl
 test("the label and the validity are picked among the shape's properties (#1168)", async (t) => {
   const base = await serve();
   assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
-  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION) + "&tab=properties");
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
@@ -169,7 +169,7 @@ test("a path set in the Turtle is shown read-only, and editing the other validit
       `  <${TTS}validity> [ <${TTS}start> ( <${EX}code> <${LABEL}> ) ; <${TTS}end> <${EX}code> ] .\n`,
   });
   assert.equal(put.status, 200, await put.text());
-  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION) + "&tab=properties");
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
@@ -190,7 +190,7 @@ test("a path set in the Turtle is shown read-only, and editing the other validit
 test("the set's own settings are edited, undone and saved (#1168)", async (t) => {
   const base = await serve();
   assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
-  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION) + "&tab=properties");
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
@@ -234,7 +234,7 @@ test("a range facet's colour classes are added, edited and saved (#1168)", async
   const base = await serve();
   assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
   const SECTION = "urn:tripletrail:shape:" + encodeURIComponent(EX + "Section");
-  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(SECTION));
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(SECTION) + "&tab=properties");
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");

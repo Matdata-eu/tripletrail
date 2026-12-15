@@ -1117,7 +1117,42 @@ fn sparql(
     Ok(reply)
 }
 
-/// `GET /$/datasets/{name}/shapes`.
+/// One node shape of `graph` (#1225): its triples, those of its property shapes (`sh:property`),
+/// and of every blank node they hold (lists, `sh:or`), as the Shapes page's Turtle tab shows it.
+/// A shape the graph does not describe is a 404.
+fn one_shape(graph: &Graph, iri: &str) -> Result<Graph, HttpError> {
+    let node = NamedNode::new(iri)
+        .map_err(|e| HttpError::bad_request(format!("shape is not an IRI: {e}")))?;
+    let property = NamedNode::new_unchecked("http://www.w3.org/ns/shacl#property");
+    let mut out = Graph::new();
+    let mut todo: Vec<NamedOrBlankNode> = vec![node.clone().into()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(subject) = todo.pop() {
+        if !seen.insert(subject.clone()) {
+            continue;
+        }
+        let top = subject == NamedOrBlankNode::from(node.clone());
+        for t in graph.triples_for_subject(&subject) {
+            match t.object {
+                TermRef::BlankNode(b) => todo.push(b.into_owned().into()),
+                TermRef::NamedNode(n) if top && t.predicate == property.as_ref() => {
+                    todo.push(n.into_owned().into());
+                }
+                _ => {}
+            }
+            out.insert(t);
+        }
+    }
+    if out.is_empty() {
+        return Err(HttpError(
+            404,
+            format!("No shape {iri} in the dataset's shapes"),
+        ));
+    }
+    Ok(out)
+}
+
+/// `GET /$/datasets/{name}/shapes`, or one shape of them with `?shape=IRI`.
 pub(crate) fn reply(
     state: &State,
     entry: &Entry,
@@ -1131,6 +1166,11 @@ pub(crate) fn reply(
         generation,
         ..
     } = active(state, entry, params, &View::default(), None)?;
+    // `?shape=IRI` (#1225): that node shape alone, with its property shapes.
+    let graph = match params.get("shape") {
+        Some(iri) => one_shape(&graph, iri)?,
+        None => graph,
+    };
     let body = if format == RdfFormat::Turtle {
         shapes::to_turtle(&graph).into_bytes()
     } else {

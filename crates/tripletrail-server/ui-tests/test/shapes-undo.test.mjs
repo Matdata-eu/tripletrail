@@ -81,7 +81,7 @@ const id = (name) => "#shapes-c-p-" + code.replace(/[^A-Za-z0-9]+/g, "_") + "-" 
 test("unsaved changes are undone and redone, by button and keyboard, and the save keeps what is left", async (t) => {
   const base = await serve();
   assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
-  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION) + "&tab=properties");
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
