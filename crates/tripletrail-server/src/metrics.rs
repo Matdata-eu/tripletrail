@@ -176,7 +176,7 @@ fn page_size() -> u64 {
 }
 
 /// The resident memory of this process, in bytes (Linux only).
-fn resident_bytes() -> Option<u64> {
+pub(crate) fn resident_bytes() -> Option<u64> {
     let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
     let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
     Some(pages * page_size())
