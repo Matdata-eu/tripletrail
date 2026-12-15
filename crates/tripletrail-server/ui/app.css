@@ -758,6 +758,23 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .shapes-readers-list { list-style: none; padding-left: 0 !important; }
 .shapes-turtle-out pre, .shapes-file pre { max-height: 60vh; overflow: auto; }
 .shapes-empty { padding: 24px; border: 1px dashed var(--border); border-radius: var(--radius); }
+/* Table (#1227): every node shape in one table, a view per reader. */
+.shapes-mode { display: inline-flex; gap: 4px; }
+.shapes-mode .btn[aria-pressed="true"] { font-weight: 600; border-color: currentColor; }
+.shapes-table-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 8px; }
+.shapes-grid { border-collapse: collapse; width: 100%; }
+.shapes-grid th, .shapes-grid td { padding: 4px 6px; vertical-align: top; text-align: left; border-bottom: 1px solid var(--border); }
+.shapes-grid thead th { white-space: nowrap; }
+.shapes-grid .th-sort { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: inherit; cursor: pointer; }
+.shapes-grid .shapes-filters td { padding-top: 0; }
+.shapes-filter { width: 100%; min-width: 5em; box-sizing: border-box; font-size: 12px; }
+.shapes-grid .shapes-cell:focus { outline: 2px solid var(--brand); outline-offset: -2px; }
+.shapes-grid .shapes-cell[data-changed] { background: color-mix(in srgb, var(--warn) 14%, transparent); box-shadow: inset 3px 0 0 var(--warn); }
+.shapes-grid .cell-changed { color: var(--warn); font-size: 10px; margin-right: 4px; vertical-align: middle; }
+.shapes-grid .kind-count { text-align: right; font-variant-numeric: tabular-nums; }
+.shapes-grid .kind-shape { white-space: nowrap; }
+.shapes-grid input[type=text] { min-width: 7em; }
+.shapes-grid input[type=number] { width: 5em; }
 .shapes-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shapes-badges { display: flex; gap: 4px; align-items: center; flex-shrink: 0; }
 .shapes-layer { display: inline-block; padding: 0 6px; border-radius: 10px; font-size: 12px; font-weight: normal; background: var(--surface-2); color: var(--text-2); }
