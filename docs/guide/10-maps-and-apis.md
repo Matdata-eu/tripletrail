@@ -564,6 +564,12 @@ opened; the nodes already drawn stay where they are.
 - The panel beside the graph shows the selected node's values and links, with **Collapse**,
   **Pin** (or drag the node), **Hide**, **Open page** for its describe page, and **Start here**.
 - **Filter** hides links by predicate and nodes by class, and **Fit** brings everything into view.
+- **View** sets how the graph is drawn, as the Query page's graph view does: edges straight or
+  curved, edge labels as names, as short symbols (`a` for `rdf:type`, `⊂` for
+  `rdfs:subClassOf`, `geo` for `geo:hasGeometry`…) or none, node labels on or off, and the
+  node size. The browser keeps the choice; **Reset** goes back to straight edges with names.
+- Ctrl+click a node (⌘+click on a Mac), or press Ctrl+Enter on it, to describe it in the panel
+  without opening its links; a plain click or Enter opens them as well.
 - Under the graph, **Classes on the canvas** gives each class drawn its colour and number of
   nodes. Click one to highlight its nodes (the others fade), and again to stop; **×** hides
   the class, and its chip, struck through, shows it again.
