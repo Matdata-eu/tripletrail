@@ -858,6 +858,23 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 /* Table (#1227): every node shape in one table, a view per reader. */
 .shapes-mode { display: inline-flex; gap: 4px; }
 .shapes-mode .btn[aria-pressed="true"] { font-weight: 600; border-color: currentColor; }
+.shapes-count { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 11px; background: var(--brand); color: #fff; }
+.shapes-count[hidden] { display: none; }
+/* Changes (#1228): the summary, the previews and the box that makes the draft live. */
+.shapes-changes h3 { margin: 4px 0; }
+.shapes-changes-grid { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.shapes-changes-main { flex: 999 1 520px; min-width: 0; }
+.shapes-changes-side { flex: 1 1 300px; max-width: 400px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.shapes-changes-box { padding: 14px; display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
+.shapes-changes-box h4 { margin: 0; }
+.shapes-changes-box p { margin: 0; }
+.shapes-change-kind { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; background: var(--brand-soft); color: var(--brand); }
+.shapes-change-kind.added { background: color-mix(in srgb, var(--ok, #12b76a) 15%, var(--surface)); color: color-mix(in srgb, var(--ok, #12b76a) 70%, var(--text)); }
+.shapes-change-kind.removed { background: color-mix(in srgb, var(--danger) 12%, var(--surface)); color: var(--danger); }
+.shapes-preview-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+.shapes-preview-card { display: flex; flex-direction: column; gap: 4px; text-align: left; font: inherit; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: inherit; cursor: pointer; }
+.shapes-preview-card:hover:not(:disabled) { border-color: var(--brand); }
+.shapes-preview-card:disabled { cursor: default; opacity: 0.6; }
 .shapes-table-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 8px; }
 .shapes-grid { border-collapse: collapse; width: 100%; }
 .shapes-grid th, .shapes-grid td { padding: 4px 6px; vertical-align: top; text-align: left; border-bottom: 1px solid var(--border); }

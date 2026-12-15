@@ -1,0 +1,92 @@
+// The Shapes page's Changes (#1228): what the draft changes, item by item, against the saved
+// shapes, for the summary of the Changes page. Plain JavaScript, loaded before shapes.js;
+// `node --test` reads it as a module.
+"use strict";
+
+(function (root, make) {
+  if (typeof module === "object" && module.exports) module.exports = make();
+  else root.TripleTrailShapesChanges = make();
+})(typeof self !== "undefined" ? self : this, function () {
+  const tail = (iri) => String(iri || "").replace(/^.*[/#:]/, "");
+  const BY_LANGUAGE = new Set(["name", "description", "message"]);
+  const given = (v) => v != null && v !== "" && !(Array.isArray(v) && !v.length);
+
+  /** A value as words: IRIs by their tail, terms by their value, lists joined. */
+  function words(v) {
+    if (!given(v)) return "none";
+    if (v === true) return "yes";
+    if (v === false) return "no";
+    if (Array.isArray(v)) return v.map(words).join(", ");
+    if (typeof v === "object") return v.iri ? tail(v.iri) : v.value != null ? String(v.value) + (v.lang ? "@" + v.lang : "") : "set";
+    const s = String(v);
+    // The vocabulary's terms by their word: `tts:Facet-Range` as "range".
+    if (!/^(https?:|urn:)/.test(s)) return s;
+    const t = tail(s);
+    const term = /^(?:Facet|Time|Reader)-(\w+)$/.exec(t) || /^(Violation|Warning|Info)$/.exec(t);
+    return term ? term[1].toLowerCase() : t;
+  }
+
+  /** A setting's or constraint's value as saved on `row`, in `lang` for those given per language. */
+  function saved(row, name, constraint, lang) {
+    const from = constraint ? row.constraints || {} : row;
+    if (BY_LANGUAGE.has(name)) {
+      const by = from[name + "ByLanguage"];
+      if (by && lang in by) return by[lang];
+      return lang ? null : from[name];
+    }
+    return from[name];
+  }
+
+  const same = (a, b) => JSON.stringify(given(a) ? a : null) === JSON.stringify(given(b) ? b : null);
+
+  /**
+   * The draft's changes as rows: `{ kind, shape, path, item, what, before, after }`, kind
+   * Added, Changed or Removed. `draft` is the page's draft (shapes-draft.js), `shapes` the
+   * outline's shapes, `label(kind, name)` the form's name of a setting or constraint, `title(s)`
+   * a shape's name and `groupName(iri)` a group's. A change back to the saved value is no row.
+   */
+  function summarize(draft, shapes, { label = (k, n) => n, title = (s) => tail(s.iri), groupName = tail, newGroups = [] } = {}) {
+    const rows = [];
+    const kindOf = (before, after) => (!given(before) ? "Added" : !given(after) ? "Removed" : "Changed");
+    for (const [, c] of draft.changes || []) {
+      const shape = shapes.find((s) => s.iri === c.shape);
+      const prop = shape && c.path ? (shape.properties || []).find((p) => p.path === c.path) : null;
+      const row = prop || (c.path ? null : shape);
+      const name = c.constraint || c.setting;
+      const before = row ? saved(row, name, !!c.constraint, c.lang || "") : null;
+      if (same(before, c.value)) continue;
+      const of = shape ? title(shape) : tail(c.shape);
+      rows.push({
+        kind: kindOf(before, c.value), shape: c.shape, path: c.path || null,
+        item: c.path ? of + " › " + ((prop && prop.name) || tail(c.path)) : of,
+        what: label(c.constraint ? "constraint" : "setting", name) + (c.lang ? " (" + c.lang + ")" : ""),
+        before: words(before), after: words(c.value),
+      });
+    }
+    const made = new Set(newGroups.map((g) => g.iri));
+    for (const [iri, g] of draft.groups || []) {
+      for (const k of ["label", "order"]) {
+        if (!(k in g)) continue;
+        rows.push({ kind: made.has(iri) ? "Added" : "Changed", shape: null, path: null, group: iri,
+          item: "Group " + groupName(iri), what: k === "label" ? "Name" + (g.lang ? " (" + g.lang + ")" : "") : "Order",
+          before: made.has(iri) ? "none" : "", after: words(g[k]) });
+      }
+    }
+    for (const g of newGroups) {
+      if ((draft.groups || []).some(([iri]) => iri === g.iri)) continue;
+      rows.push({ kind: "Added", shape: null, path: null, group: g.iri, item: "Group " + groupName(g.iri), what: "New group", before: "none", after: words(g.label) });
+    }
+    for (const p of draft.newProfiles || []) {
+      rows.push({ kind: "Added", shape: null, path: null, item: "Profile " + (p.label || tail(p.iri)), what: "New profile", before: "none", after: words(p.label || p.iri) });
+    }
+    for (const [k, v] of Object.entries(draft.set || {})) {
+      rows.push({ kind: given(v) ? "Changed" : "Removed", shape: null, path: null, item: "The set", what: label("set", k), before: "", after: words(v) });
+    }
+    return rows;
+  }
+
+  /** How many shapes the rows touch, for the summary's first line. */
+  const shapesTouched = (rows) => new Set(rows.filter((r) => r.shape).map((r) => r.shape)).size;
+
+  return { words, saved, summarize, shapesTouched };
+});

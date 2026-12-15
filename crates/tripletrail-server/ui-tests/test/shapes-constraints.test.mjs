@@ -188,10 +188,11 @@ test("constraints are added, changed and removed, and groups made and ordered, b
   assert.equal(await page.locator(id("datatype") + "-other").inputValue(), "http://www.w3.org/2001/XMLSchema#token");
   const names = await page.locator(".shapes-groups li input[type=text]").evaluateAll((l) => l.map((i) => i.value));
   assert.deepEqual(names, ["Codes", "Details", "Links", "Identity"]);
-  // "Preview the Turtle" works as before.
+  // "Export Turtle", on Changes (#1228), shows the files a save writes.
   await page.locator(id("minCount")).fill("0");
   await page.locator(id("minCount")).press("Tab");
-  await page.getByRole("button", { name: "Preview the Turtle" }).click();
+  await page.locator("#shapes-mode-changes").click();
+  await page.getByRole("button", { name: "Export Turtle" }).click();
   await page.locator("#shapes-out pre").first().waitFor();
   assert.match(await page.locator("#shapes-out pre").first().textContent(), /minCount 0/);
 });

@@ -45,7 +45,7 @@ window.TripleTrailShapes = (function () {
     const lens = link.get("lens") || (state && state.ds === ds ? state.lens : "all");
     // The Table (#1227): `?mode=table`, its reader's view (`?reader=`) and sort (`?sort=`, `?dir=`).
     const same = state && state.ds === ds;
-    const mode = link.get("mode") === "table" ? "table" : link.has("shape") || !same ? "browse" : state.mode;
+    const mode = ["table", "changes"].includes(link.get("mode")) ? link.get("mode") : link.has("shape") || !same ? "browse" : state.mode;
     const tview = Table && Table.isView(link.get("reader")) ? link.get("reader") : same ? state.tview : "all";
     const tsort = link.get("sort") || (same ? state.tsort : null);
     const tdir = link.get("dir") === "desc" ? "desc" : link.get("sort") ? "asc" : same ? state.tdir : "asc";
@@ -393,7 +393,9 @@ window.TripleTrailShapes = (function () {
     if (save) { save.disabled = false; save.textContent = `Save ${pending()} change${pending() > 1 ? "s" : ""}`; }
     const preview = page().querySelector("#shapes-preview");
     if (preview) preview.disabled = false;
-    for (const b of page().querySelectorAll("#shapes-propose, #shapes-map, #shapes-describe, #shapes-search, #shapes-api, #shapes-validate, #shapes-discard")) b.disabled = false;
+    for (const b of page().querySelectorAll("#shapes-propose, #shapes-review, #shapes-discard")) b.disabled = false;
+    const count = page().querySelector("#shapes-changes-count");
+    if (count) { count.hidden = !pending(); count.textContent = String(pending()); }
     page().querySelector(".shapes-actions")?.setAttribute("data-pending", "");
     persist();
     showingBar();
@@ -874,11 +876,14 @@ window.TripleTrailShapes = (function () {
    * opened and the field focused; true when it was one.
    */
   function showError(e) {
+    // The field is on Browse, at the shape's Properties.
+    const toField = () => { if (state.mode !== "browse") { state.mode = "browse"; state.tab = "properties"; } };
     // A setting of the set refused (#1168): shown next to its field in the set's panel.
     const sm = e && e.status === 400 && /^edit: (labelStrip|mostSpecificOnly|hidesGenerated|qualityReport)\b/.exec(e.message || "");
     if (sm && sm[1] in state.setChanges) {
       state.error = { key: "set:" + sm[1], message: e.message.replace(/^edit: /, "") };
       state.focus = sm[1] === "hidesGenerated" ? null : "shapes-set-" + sm[1];
+      toField();
       draw();
       return true;
     }
@@ -893,6 +898,8 @@ window.TripleTrailShapes = (function () {
       state.formFor = s.path || "";
       state.error = { key: sKey(s.path, s.setting), message: e.message.replace(/^edit: /, "") };
       state.focus = "shapes-f-" + (s.path ? "p-" : "n-") + s.setting;
+      toField();
+      if (s.path) state.tab = "properties";
       draw();
       return true;
     }
@@ -903,6 +910,8 @@ window.TripleTrailShapes = (function () {
     state.formFor = c.path || "";
     state.error = { key: cKey(c.path, f), message: e.message.replace(/^edit: /, "") };
     state.focus = fieldId(c.path, c.constraint);
+    toField();
+    if (c.path) state.tab = "properties";
     draw();
     return true;
   }
@@ -1075,8 +1084,9 @@ window.TripleTrailShapes = (function () {
   function modeSwitch() {
     const pick = (m) => { state.mode = m; state.focus = "shapes-mode-" + m; draw(); };
     return el("div", { class: "shapes-mode", role: "group", "aria-label": "Show the shapes as" },
-      [["browse", "Browse"], ["table", "Table"]].map(([m, label]) => el("button", { type: "button", class: "btn small keep-on", id: "shapes-mode-" + m,
-        "aria-pressed": String(state.mode === m), onclick: () => pick(m) }, label)));
+      [["browse", "Browse"], ["table", "Table"], ["changes", "Changes"]].map(([m, label]) => el("button", { type: "button", class: "btn small keep-on", id: "shapes-mode-" + m,
+        "aria-pressed": String(state.mode === m), onclick: () => pick(m) }, label,
+        m === "changes" ? el("span", { class: "shapes-count", id: "shapes-changes-count", hidden: !pending() }, String(pending())) : null)));
   }
   /** A node shape's setting in the table, with the draft's change if any. */
   const cell = (sh, setting) => value(sh, setting, null, sh.iri);
@@ -1428,20 +1438,90 @@ window.TripleTrailShapes = (function () {
           "aria-label": "Undo the last unsaved change", title: "Undo the last unsaved change (Ctrl+Z)" }, "Undo"),
         el("button", { type: "button", class: "btn", id: "shapes-redo", disabled: !state.redo.length, onclick: redo,
           "aria-label": "Redo the change undone last", title: "Redo the change undone last (Ctrl+Shift+Z)" }, "Redo"),
-        canSave ? el("button", { type: "button", class: "btn primary", id: "shapes-save", disabled: !pending(), onclick: save }, pending() ? `Save ${pending()} change${pending() > 1 ? "s" : ""}` : "Save changes") : null,
-        proposing() ? el("button", { type: "button", class: "btn primary", id: "shapes-propose", disabled: !pending(), onclick: proposeForm }, "Propose…") : null,
-        el("button", { type: "button", class: "btn", id: "shapes-preview", disabled: !pending(), onclick: preview }, state.outline.bound ? "Export changes" : "Preview the Turtle"),
-        el("button", { type: "button", class: "btn", id: "shapes-map", disabled: !pending(), onclick: previewOnMap }, "Preview on map"),
-        el("button", { type: "button", class: "btn", id: "shapes-describe", disabled: !pending(), onclick: previewDescribe }, "Preview a describe page"),
-        el("button", { type: "button", class: "btn", id: "shapes-search", disabled: !pending(), onclick: previewSearch }, "Preview search"),
-        el("button", { type: "button", class: "btn", id: "shapes-api", disabled: !pending(), onclick: previewApi }, "Preview the REST API"),
-        el("button", { type: "button", class: "btn", id: "shapes-validate", disabled: !pending(), onclick: () => validate(false),
-          title: "Validate the data with the shapes as they are and as the unsaved changes would make them, saving nothing" }, "Preview validation"),
-        current() && state.mode !== "table" ? el("button", { type: "button", class: "btn", id: "shapes-validate-shape", onclick: () => validate(true),
-          title: "Validate the data with this node shape only (with the unsaved changes, if any), saving nothing" }, "Validate this shape") : null,
+        canSave ? el("button", { type: "button", class: "btn primary", id: "shapes-save", disabled: !pending(), onclick: save }, saveText()) : null,
+        el("button", { type: "button", class: "btn", id: "shapes-review", disabled: !pending(), onclick: review,
+          title: "What the draft changes, its previews and validation before and after, then Save, Propose, Export or Discard" }, "Review the changes"),
         el("button", { type: "button", class: "btn", id: "shapes-discard", disabled: !pending(), onclick: discard }, "Discard")),
-      dataChoice(),
       el("div", { id: "shapes-out" })];
+  }
+  const saveText = () => (pending() ? `Save ${pending()} change${pending() > 1 ? "s" : ""}` : "Save changes");
+  function review() {
+    state.mode = "changes";
+    state.focus = "shapes-changes-title";
+    draw();
+  }
+
+  // ---------- Changes (#1228): the draft reviewed, then made live ----------
+  const Changes = window.TripleTrailShapesChanges;
+  /** The form's name of a setting or a constraint. */
+  function nameOf(kind, name) {
+    const lists = kind === "constraint" ? ["propertyConstraints", "nodeConstraints"] : kind === "setting" ? ["property", "node"] : [];
+    for (const l of lists) {
+      const f = ((state.form && state.form[l]) || []).find((x) => (x.setting || x.constraint) === name);
+      if (f && f.label) return f.label;
+    }
+    return name;
+  }
+  /** Opens where a change was made: the shape's Properties, at the property shape's settings. */
+  function goTo(r) {
+    state.mode = "browse";
+    if (r.shape) state.selected = r.shape;
+    state.tab = "properties";
+    state.formFor = r.shape ? r.path ?? "" : null;
+    state.inspect = null;
+    draw();
+  }
+  function changesView() {
+    const o = state.outline;
+    const rows = Changes ? Changes.summarize(toDraft(), o.shapes, { label: nameOf, title, groupName, newGroups: state.newGroups }) : [];
+    const n = pending();
+    const s = current();
+    const canSave = o.editable;
+    const tag = (k) => el("span", { class: "shapes-change-kind " + k.toLowerCase() }, k);
+    const summary = rows.length ? el("div", { class: "table-wrap" }, el("table", { class: "grid shapes-changes-table" },
+      el("caption", { class: "visually-hidden" }, "What the draft changes"),
+      el("thead", {}, el("tr", {}, ["Change", "Item", "What", "Before", "After"].map((h) => el("th", { scope: "col" }, h)))),
+      el("tbody", {}, rows.map((r) => el("tr", {},
+        el("td", {}, tag(r.kind)),
+        el("th", { scope: "row" }, el("button", { type: "button", class: "link", title: "Open where it was changed", onclick: () => goTo(r) }, r.item)),
+        el("td", {}, r.what),
+        el("td", {}, r.before ? el("s", { class: "muted" }, r.before) : null),
+        el("td", {}, el("b", {}, r.after)))))))
+      : el("p", { class: "muted" }, n ? "The changes put the saved values back: saving changes nothing." : "No unsaved changes. Change a shape on Browse or Table, and it shows here.");
+    const card = (id, head, text, onclick, off) => el("button", { type: "button", class: "shapes-preview-card", id, disabled: !n || !!off, onclick },
+      el("b", {}, head, " ↗"), el("span", { class: "muted small" }, text));
+    const forShape = s && s.classes.length ? title(s) : null;
+    return el("div", { class: "shapes-changes" },
+      el("h3", { id: "shapes-changes-title", tabindex: "-1" }, "What the draft changes"),
+      el("p", { class: "muted" }, n ? `${rows.length} item${rows.length === 1 ? "" : "s"} differ${rows.length === 1 ? "s" : ""}` +
+        (Changes ? ` in ${Changes.shapesTouched(rows)} shape${Changes.shapesTouched(rows) === 1 ? "" : "s"}` : "") +
+        (o.version != null ? ` from version ${o.version}` : "") + ". Nothing here is live until it is saved." : ""),
+      el("div", { class: "shapes-changes-grid" },
+        el("div", { class: "shapes-changes-main" },
+          summary,
+          el("h4", {}, "See it as the readers will"),
+          el("div", { class: "shapes-preview-cards" },
+            card("shapes-map", "Map", "The dataset's map drawn with the draft, in a new tab.", previewOnMap),
+            card("shapes-describe", "Describe page", forShape ? "One " + forShape + " with the draft." : "Pick a shape with a class on Browse first.", previewDescribe, !forShape),
+            card("shapes-search", "Search", forShape ? "Search on " + forShape + " with the draft." : "Search with the draft.", previewSearch),
+            card("shapes-api", "REST API", "The API's documentation with the draft.", previewApi)),
+          el("div", { id: "shapes-out" })),
+        el("aside", { class: "shapes-changes-side" },
+          el("section", { class: "card shapes-changes-box" },
+            el("h4", {}, "Validation"),
+            el("p", { class: "muted small" }, "Validates the data with the shapes as saved and as the draft makes them, saving nothing, and shows what changes."),
+            el("button", { type: "button", class: "btn", id: "shapes-validate", onclick: () => validate(false) }, "Validate before and after"),
+            s ? el("button", { type: "button", class: "btn", id: "shapes-validate-shape", onclick: () => validate(true),
+              title: "Validate the data with this node shape only, saving nothing" }, "Only " + title(s)) : null,
+            dataChoice()),
+          el("section", { class: "card shapes-changes-box" },
+            el("h4", {}, "Make it live"),
+            canSave ? el("button", { type: "button", class: "btn primary", id: "shapes-save", disabled: !n, onclick: save }, saveText()) : null,
+            proposing() ? el("button", { type: "button", class: "btn", id: "shapes-propose", disabled: !n, onclick: proposeForm }, "Propose as a pull request…") : null,
+            el("button", { type: "button", class: "btn", id: "shapes-preview", disabled: !n, onclick: preview }, "Export Turtle"),
+            el("button", { type: "button", class: "btn danger", id: "shapes-discard", disabled: !n, onclick: discard }, "Discard the draft"),
+            el("p", { class: "muted small" }, canSave ? "Saving writes the dataset's own set as a new version." :
+              o.bound ? "The shapes come from " + o.bound + ": propose or export the changes there." : "This dataset can't keep shapes: export the changes as Turtle.")))));
   }
   // ---------- Properties (#1225) with the reader lens (#1226): "Seen by" ----------
   const Lens = window.TripleTrailShapesLens;
@@ -2169,7 +2249,7 @@ window.TripleTrailShapes = (function () {
   function draw() {
     if (state.view === "saved" && !pending()) state.view = "draft";
     const saved = state.view === "saved";
-    const build = () => state.mode === "table" && Table ? tableView() : el("div", { class: "shapes-layout" }, tree(), details());
+    const build = () => state.mode === "table" && Table ? tableView() : state.mode === "changes" ? changesView() : el("div", { class: "shapes-layout" }, tree(), details());
     const layout = saved ? savedView(build) : build();
     if (saved) {
       layout.querySelector(".shapes-actions")?.remove();
@@ -2184,7 +2264,9 @@ window.TripleTrailShapes = (function () {
     }
     // The shape shown is in the page's link, so the link can be shared.
     const q = new URLSearchParams();
-    if (state.mode === "table") {
+    if (state.mode === "changes") {
+      q.set("mode", "changes");
+    } else if (state.mode === "table") {
       q.set("mode", "table");
       if (state.tview !== "all") q.set("reader", state.tview);
       if (state.tsort) { q.set("sort", state.tsort); q.set("dir", state.tdir); }

@@ -88,10 +88,13 @@ test("unsaved changes and one shape are validated, results link to describe page
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
   });
-  const preview = page.getByRole("button", { name: "Preview validation" });
-  const one = page.getByRole("button", { name: "Validate this shape" });
+  // Validation is on Changes (#1228): before and after, or the shape picked on Browse only.
+  const preview = page.getByRole("button", { name: "Validate before and after" });
+  const one = page.getByRole("button", { name: "Only Station" });
+  const changes = page.locator("#shapes-mode-changes");
+  const browse = page.locator("#shapes-mode-browse");
+  await changes.click();
   await one.waitFor();
-  assert.equal(await preview.isDisabled(), true);
   const out = page.locator("#shapes-out");
 
   // One shape as it is: the guide's stations conform.
@@ -100,10 +103,11 @@ test("unsaved changes and one shape are validated, results link to describe page
   assert.match(await out.locator("h3").textContent(), /^Validation of /);
 
   // Two codes on every station: ten new results, by shape and each linked to its describe page.
+  await browse.click();
   await page.getByRole("button", { name: "code", exact: true }).click();
   await page.locator(id("minCount")).fill("2");
   await page.locator(id("minCount")).press("Tab");
-  assert.equal(await preview.isDisabled(), false);
+  await changes.click();
   await preview.click();
   const status = out.getByRole("status").filter({ hasText: /new result/ });
   await status.waitFor();
@@ -132,9 +136,9 @@ test("unsaved changes and one shape are validated, results link to describe page
   await page.getByLabel(/With the inferred triples/).uncheck();
 
   // Discarded: the set is as it was, and the shape validates as before.
-  await page.getByRole("button", { name: "Discard" }).click();
+  await page.getByRole("button", { name: "Discard the draft" }).click();
   assert.equal(await version(), saved);
-  await page.getByRole("button", { name: "Validate this shape" }).click();
+  await one.click();
   await out.getByRole("status").filter({ hasText: /No results: the data conforms\./ }).waitFor();
 });
 
@@ -152,7 +156,8 @@ test("current results too many to list are shown as counts by shape (#1166)", as
       status: "done", compared: false, before: 0, after: 150000,
       moreByShape: [{ shape: STATION, before: 0, after: 150000 }] } }),
   }));
-  await page.getByRole("button", { name: "Validate this shape" }).click();
+  await page.locator("#shapes-mode-changes").click();
+  await page.getByRole("button", { name: "Only Station" }).click();
   const out = page.locator("#shapes-out");
   await out.getByRole("status").filter({ hasText: "150000 results: too many to list them." }).waitFor();
   const cells = await out.locator("table tbody td").allTextContents();
@@ -175,7 +180,8 @@ test("results are in the page's own words: shape and property names, constraint 
   await field.fill("100");
   await field.press("Tab");
   const label = await page.locator(".shapes-constraint[data-constraint=minInclusive] > label").first().textContent();
-  await page.getByRole("button", { name: "Preview validation" }).click();
+  await page.locator("#shapes-mode-changes").click();
+  await page.getByRole("button", { name: "Validate before and after" }).click();
   const out = page.locator("#shapes-out");
   await out.getByRole("status").filter({ hasText: /new result/ }).waitFor();
   const byShape = out.locator("table", { has: page.locator("caption", { hasText: "New results by shape" }) });

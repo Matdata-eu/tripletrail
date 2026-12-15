@@ -1052,7 +1052,7 @@ two requests:
   nothing is written and the answer gives the changed `files` as text, also for a
   set bound to git or a dataset attached read-only, whose other changes answer `409`; with
   `all=true` as well, `files` holds every file of the set as it would be, which the page's
-  **Preview on map** sends to `POST /{ds}/tiles/preview`.
+  **Map** preview on its Changes page sends to `POST /{ds}/tiles/preview`.
 
   With `dry=true&validate=true` (#1165) the dry edit is also validated, and nothing is saved:
   the dataset's data is validated with the validation reader's shapes as they are and as the

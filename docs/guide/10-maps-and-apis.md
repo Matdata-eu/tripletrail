@@ -2039,21 +2039,32 @@ curl -s -X POST 'http://localhost:7878/$/datasets/ds/shapes/edit?dry=true' \
 https://example.org/station/{code}
 ```
 
-**Preview validation** validates the data with the shapes as they are and as your unsaved
+**Changes**, the third page beside **Browse** and **Table** (`?mode=changes`, with the number
+of unsaved changes on it), reviews the draft before it takes effect. It lists what the draft
+changes, one row per setting, constraint, group, profile or setting of the set: **Added**,
+**Changed** or **Removed**, the item (*Section › maxSpeed*), what (*Facet*), the saved value
+struck through and the new one. A change that puts the saved value back is no row. Pick an item
+to open the shape at that setting on Browse. Under the list, **Map**, **Describe page**,
+**Search** and **REST API** open those pages in a new tab drawn with the draft. Beside it are
+**Validation** and **Make it live**: **Save**, **Propose as a pull request…** (TripleTrail
+Enterprise, when the shapes come from git), **Export Turtle** and **Discard the draft**. A save
+the server refuses opens Browse at the field it is about, with the reason next to it.
+
+**Validate before and after**, on Changes, validates the data with the shapes as they are and as your unsaved
 changes would make them, and saves nothing. It says how many results are new and how many are
 gone, by shape, then lists the first of them, each focus node linked to its describe page; "No
 new or gone results" when the changes report nothing more or less. The results use the page's
 own words: a shape is named as in the list (*Section › maxSpeed* for a property), a constraint
 as the Constraints block names it (*Minimum*), and a value as plain text (`50`), with the IRI
-or the literal as written in its tooltip. **Validate this shape**
-does the same for the shape shown alone, and with no unsaved change it lists the results the
+or the literal as written in its tooltip. **Only** followed by the shape picked on Browse
+does the same for that shape alone, and with no unsaved change it lists the results the
 shape gives now. **Data to validate** chooses the graphs (none ticked: the default graph) and
 whether the inferred triples the dataset keeps are included. A run shows **Cancel** while it
 works, and one that reaches the query time limit, or more data than the memory limit lets the
 server copy, says so. The results take the focus, so screen readers read them out.
 
-While there are unsaved changes, the bar with **Save**, **Undo**, **Redo**, the previews and
-**Discard** stays at the foot of the window, so you can save from anywhere on a long page
+While there are unsaved changes, the bar with **Undo**, **Redo**, **Save**, **Review the
+changes** (it opens Changes) and **Discard** stays at the foot of Browse and Table, so you can save from anywhere on a long page
 (on a phone it is one row that scrolls sideways). **Discard** is off when there is nothing to
 discard. On a narrow screen the property table scrolls sideways in its own box.
 
@@ -2070,17 +2081,17 @@ saved, read-only, with the draft kept aside, and **Draft** brings it back. When 
 were saved again since the draft was started, the bar says so. **Save** and **Discard** empty
 the draft. It lives in this browser only: another browser or another person doesn't see it.
 
-**Preview the Turtle** shows the files a save would write, **Preview on map** opens the
-Map page in a new tab drawn with the unsaved changes (for an hour, saving nothing), **Preview
-a describe page** does the same for the page of one of the shape's instances, **Preview
-search** and **Preview the REST API** for the Search page and the API's docs page, and **Save changes** keeps them as
+On Changes, **Export Turtle** shows the files a save would write, each with a download,
+**Map** opens the Map page in a new tab drawn with the unsaved changes (for an hour, saving
+nothing), **Describe page** does the same for the page of one instance of the shape picked on
+Browse, **Search** and **REST API** for the Search page and the API's docs page, and **Save** keeps them as
 the next version of the dataset's own set. A shape that is generated or from the pack gets a file
 of its own that refines it (`tts:refines true`): it holds only what you changed, so the rest of
 the shape, and properties the data gains later, still come from below. Every save is checked first, and
 **Versions** lists the kept versions, each with a rollback. The Turtle of an own file can be
 edited on the page as well, checked as you type. When the shapes come from a git repository,
 the page saves nothing: change the repository, or download the changed files with **Export
-changes**. With TripleTrail Enterprise, the changes can instead be proposed with **Propose…**,
+Turtle**. With TripleTrail Enterprise, the changes can instead be proposed with **Propose as a pull request…**,
 which asks for a title and a description and can first show what the changes do: the server commits
 them on a new branch of the repository and opens a pull request (a merge request on GitLab),
 whose review decides, and the merge goes live through the push webhook. The pull request
