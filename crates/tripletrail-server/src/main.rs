@@ -1517,6 +1517,11 @@ struct ServeUiArgs {
     /// TripleTrail's GitHub issues: an http(s) URL (a helpdesk, a contact page).
     #[arg(long, env = "TRIPLETRAIL_SUPPORT_URL", value_name = "URL")]
     support_url: Option<String>,
+    /// Where the web UI's documentation links point (About, the Documentation link, the
+    /// pages' guide links): the site that has the user guide at /guide/, an http(s) URL or a
+    /// path on this server. https://docs.tripletrail.eu by default.
+    #[arg(long, env = "TRIPLETRAIL_DOCS_URL", value_name = "URL")]
+    docs_url: Option<String>,
     /// The e-mail address of whoever runs this server: shown in the About dialog, and the
     /// datasets' contact point in the DCAT catalog when --catalog gives none.
     #[arg(long, env = "TRIPLETRAIL_CONTACT_EMAIL", value_name = "ADDRESS")]
@@ -2889,6 +2894,7 @@ fn serve(args: ServeArgs) -> Result<()> {
                 banner_link,
                 site_links,
                 support_url,
+                docs_url,
                 contact_email,
                 default_dataset,
                 ui_home,
@@ -3457,7 +3463,8 @@ fn serve(args: ServeArgs) -> Result<()> {
                 ui_theme.as_deref(),
                 &map_view.iter().map(String::as_str).collect::<Vec<_>>(),
             )?
-            .with_css(ui_css.as_deref())?,
+            .with_css(ui_css.as_deref())?
+            .with_docs(docs_url.as_deref())?,
             hide_version,
             examples: tripletrail_server::examples::Examples::read(&examples, &default_query)?,
             log_requests,

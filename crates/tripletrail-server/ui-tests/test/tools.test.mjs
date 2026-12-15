@@ -423,6 +423,35 @@ test("Records: a typed label two records share still asks to pick one (#578)", a
   assert.equal(writes, 0);
 });
 
+test("Documentation: a fixed link, page intros with their chapter, About and a tour step point at docs.tripletrail.eu (#1222)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/tasks");
+  const docs = page.getByRole("link", { name: "Documentation" });
+  assert.equal(await docs.getAttribute("href"), "https://docs.tripletrail.eu/guide/");
+  assert.equal(await docs.getAttribute("target"), "_blank");
+  // Tasks and Backups say what they are for, also with nothing in them yet.
+  await page.locator("#tasks-empty").waitFor();
+  assert.match(await page.locator("#tasks-intro").textContent(), /loads, backups, snapshots/);
+  assert.equal(await page.locator("#tasks-intro a").getAttribute("href"), "https://docs.tripletrail.eu/guide/13-production");
+  assert.equal(await page.locator("#backups-intro a").getAttribute("href"), "https://docs.tripletrail.eu/guide/13-production#backups");
+  assert.ok(await page.locator("#backups-intro").isVisible());
+  // About: the documentation site, not the docs on GitHub.
+  await page.locator("#about-btn").click();
+  const about = page.locator("dialog.about-dialog");
+  await about.waitFor();
+  assert.ok(await about.locator("a[href='https://docs.tripletrail.eu/guide/']").count() >= 1);
+  assert.equal(await about.locator("a[href*='blob/main/docs']").count(), 0);
+  await about.locator(".close").click();
+  // The tour's last page points at the link.
+  await page.locator("#help-btn").click();
+  const tour = page.locator("dialog.tour-dialog");
+  await tour.waitFor();
+  const dots = tour.locator(".tour-dot");
+  await dots.last().click();
+  await tour.getByRole("heading", { name: "Documentation" }).waitFor();
+  assert.match(await tour.locator(".tour-body").textContent(), /book button in the top bar/);
+});
+
 test("Access: a server without an access configuration says so as a normal state (#1190)", async (t) => {
   const page = await open(t);
   await page.goto(base + "/$/ui/access");
