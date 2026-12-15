@@ -1,6 +1,6 @@
-// Between records and their shapes (#1157): a class's Edit form link opens its shape on the
-// Shapes page; a link with `field` opens a record's form at that field, and after the save the
-// page offers to check the record again. `TRIPLETRAIL_BIN` names the `tripletrail` binary
+// Between records and their shapes (#1157): a link with `field` opens a record's form at that
+// field, and after the save the page offers to check the record again. The grid has no Edit
+// form button to the Shapes page (#1218). `TRIPLETRAIL_BIN` names the `tripletrail` binary
 // (`target/debug/tripletrail` by default).
 
 import { test, after } from "node:test";
@@ -80,20 +80,16 @@ ex:SpeedShape a sh:NodeShape ; sh:targetClass ex:Section ;
     sh:message "A section's maximum speed is at most 250 km/h" ] .
 `;
 
-test("a class's Edit form link opens its shape on the Shapes page", async (t) => {
+test("the Records grid has no Edit form button (#1218)", async (t) => {
   const base = await serve();
   const { context, page, errors } = await open(base, "/$/ui/records/ds?class=Station");
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
   });
-  const link = page.locator("#records-shape");
-  await link.waitFor();
-  assert.equal(await link.textContent(), "Edit form");
-  await link.click();
-  await page.waitForURL(/\/\$\/ui\/shapes\/ds\?shape=/);
-  await page.locator(".shapes-main h3", { hasText: "Station" }).waitFor();
-  assert.match(decodeURIComponent(page.url()), /Station/);
+  await page.locator(".records-grid-head h2").waitFor();
+  assert.equal(await page.locator("#records-shape").count(), 0);
+  assert.equal(await page.getByText("Edit form", { exact: true }).count(), 0);
 });
 
 test("a link to a field opens the record's form there, and offers a check after the save", async (t) => {

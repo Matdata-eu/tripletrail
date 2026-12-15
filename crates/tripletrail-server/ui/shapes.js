@@ -55,7 +55,7 @@ window.TripleTrailShapes = (function () {
       return;
     }
     const shapes = state.outline.shapes;
-    // `?class=IRI` (#1157, the Records page's Edit form): the shape that targets that class, the
+    // `?class=IRI` (#1157): the shape that targets that class, the
     // dataset's own first.
     const forClass = new URLSearchParams(location.search).get("class");
     if (forClass) {
