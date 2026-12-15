@@ -3436,7 +3436,11 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   links to those that have, #1115), with a layer list, facets to filter each collection with
   their counts, and the features under a click. Each layer's count in the list is the
   `features` of `/{ds}/tiles/facets?collection=…` for all layers at once, under the filters,
-  the area and the time shown (#464), with its `unlocated` shown apart under the layer. A feature's describe page opens in a panel
+  the area and the time shown (#464), with its `unlocated` shown apart under the layer. Its
+  Overview (#1214) asks the same request with the map's view as `bbox`, and lists each layer
+  shown with its count, its facets' values with their counts and its ranges; its downloads page
+  through `/{ds}/ogc/collections/{id}/items` (`limit=10000`, `bbox`, the filters as CQL2) and
+  write one GeoJSON FeatureCollection or CSV in the browser, at most 50,000 features. A feature's describe page opens in a panel
   beside the map (at once when the click hit one feature), and its links to other resources
   open there too. The page's link holds the view, so it can be shared: the position in its
   hash (`#zoom/lat/lon`), the hidden layers as `hide=id,id`, the feature open beside the map as

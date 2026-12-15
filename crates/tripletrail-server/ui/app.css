@@ -1184,6 +1184,35 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .map-ogc-layers { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .map-ogc-layer .with-copy { display: flex; margin-top: 2px; }
 .map-ogc-edit.ok { color: color-mix(in srgb, var(--ok) 60%, var(--text)); }
+
+/* map overview (#1214): what the layers shown hold in view; a bottom sheet on a phone */
+.map-overview { width: 300px; max-width: calc(100vw - 24px); color: var(--text); font: 13px var(--font); text-align: left; box-shadow: var(--shadow); padding: 0; }
+.map-ov-head { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: none; padding: 6px 10px; font: inherit; color: inherit; cursor: pointer; text-align: left; }
+.map-ov-head:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.map-ov-caret::before { content: "▸"; display: inline-block; width: 1em; }
+.map-overview.open .map-ov-caret::before { content: "▾"; }
+.map-ov-total { margin-left: auto; }
+.map-ov-body { padding: 0 10px 8px; max-height: 45vh; overflow: auto; }
+.map-ov-intro { margin: 0 0 6px; }
+.map-ov-busy .map-ov-list { opacity: 0.6; }
+.map-ov-layer { border-top: 1px solid var(--border); padding: 6px 0; }
+.map-ov-layer h4 { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; font-size: 13px; }
+.map-ov-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-ov-facet { margin: 2px 0 4px 18px; }
+.map-ov-facet ul { list-style: none; margin: 2px 0 0; padding: 0; }
+.map-ov-facet li { display: flex; gap: 8px; justify-content: space-between; }
+.map-ov-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-ov-range { margin: 2px 0 4px 18px; }
+.map-ov-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; border-top: 1px solid var(--border); padding-top: 6px; }
+.map-ov-foot > span { flex: 1 0 100%; }
+.map-ov-note:empty { display: none; }
+.map-ov-note { margin: 4px 0 0; }
+@media (max-width: 720px) {
+  .map-overview.open { position: fixed; left: 0; right: 0; bottom: 0; width: auto; max-width: none; z-index: 30; margin: 0 !important; border-radius: 12px 12px 0 0; }
+  .map-overview.open .map-ov-body { max-height: 50dvh; }
+  /* Over the map's other controls, which sit in containers of their own. */
+  .maplibregl-ctrl-top-left:has(.map-overview.open) { z-index: 30; }
+}
 /* Explore's View menu (#1219) */
 path.ex-edge { fill: none; }
 .ex-no-labels .ex-node text { display: none; }
