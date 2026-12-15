@@ -67,6 +67,7 @@ window.TripleTrailShapes = (function () {
       if (pick) state.selected = pick.iri;
     }
     if (!shapes.some((s) => s.iri === state.selected)) state.selected = shapes.length ? shapes[0].iri : null;
+    state.sample = null;
     clearChanges();
     fromDraft();
     if (state.profile && !profiles().some((p) => p.iri === state.profile)) state.profile = "";
@@ -1415,9 +1416,7 @@ window.TripleTrailShapes = (function () {
       return [...by].sort(([a], [b]) => order.indexOf(a) - order.indexOf(b));
     };
     const facets = rows.filter((x) => x.get("facet"));
-    const json = (o) => el("pre", { class: "small" }, JSON.stringify(o, null, 2));
-    const fields = Object.fromEntries(rows.map((x) => [x.get("key") || short(x.p.path), val(x) || null]));
-    const id = data.subject ? short(data.subject) : null;
+    const api = r === "ogc-features" || r === "rest-api" || r === "graphql";
     let body;
     switch (r) {
       case "map": body = [el("div", { class: "shapes-popup" }, el("b", {}, name), dl(rows)),
@@ -1427,16 +1426,21 @@ window.TripleTrailShapes = (function () {
         list.map((x) => el("label", { class: "small" }, x.name, " ", el("input", { type: "text", value: val(x), readonly: "" }))))); break;
       case "search": body = [el("div", { class: "shapes-popup" }, el("b", {}, name), el("p", { class: "small muted" }, rows.slice(0, 3).map((x) => x.name + ": " + (val(x) || "—")).join(" · "))),
         facets.length ? el("p", { class: "small" }, "Filters: ", facets.map((x) => x.name).join(", ")) : null]; break;
-      case "ogc-features": body = json({ type: "Feature", id, properties: fields }); break;
-      case "graphql": body = json({ data: { [short(s.classes[0] || "item")]: [{ id, ...fields }] } }); break;
-      case "rest-api": body = json({ id, ...fields }); break;
+      // The fields the API gives and the record's values as text: a sketch, not the API's answer.
+      case "ogc-features": case "graphql": case "rest-api": body = el("table", { class: "grid small shapes-lens-fields" },
+        el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Field"), el("th", { scope: "col" }, "Value, as text"))),
+        el("tbody", {}, rows.map((x) => el("tr", {}, el("th", { scope: "row" }, x.get("key") || short(x.p.path)),
+          el("td", {}, val(x) || el("span", { class: "muted" }, "—")))))); break;
       case "validation": body = el("ul", { class: "small" }, rows.map((x) => el("li", {}, x.name, ": ", x.get("values"), ", ", x.get("count"),
         x.get("severity") ? ", " + Lens.words(x.get("severity")) : ""))); break;
       default: body = el("dl", { class: "shapes-facts" }, rows.flatMap((x) => [el("dt", {}, x.name),
         el("dd", {}, x.get("description") || el("span", { class: "muted" }, "no description"))])); break;
     }
-    return fill(box, head, el("p", { class: "muted small" }, rows.length ? (data.subject ? "One record, " + short(data.subject) + ", as " + label + " shows it with the unsaved changes."
-      : "No record of the class: the fields as " + label + " shows them.") : label + " reads no property of this shape."), body), box;
+    const about = !rows.length ? label + " reads no property of this shape."
+      : api ? "The fields " + label + " gives, with the unsaved changes, and " + (data.subject ? "one record's values (" + short(data.subject) + ")" : "no record's values") +
+        " as text: a sketch, not the API's exact answer, whose types, lists and ids differ. Open the API for that."
+      : data.subject ? "One record, " + short(data.subject) + ", as " + label + " shows it with the unsaved changes." : "No record of the class: the fields as " + label + " shows them.";
+    return fill(box, head, el("p", { class: "muted small shapes-lens-about" }, about), body), box;
   }
   /** The lens's table and preview again, as an edit changes them (the inspector keeps its focus). */
   function relens() {

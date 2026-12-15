@@ -122,6 +122,13 @@ test("All readers, a cell in the inspector, one reader and its preview (#1226)",
   await preview.locator(".shapes-popup").waitFor();
   assert.match(await preview.textContent(), /Map, with the draft/);
   assert.match(await preview.textContent(), /maxSpeed/);
+  // An API's preview is the fields and the values as text, said so, with no made-up envelope.
+  await lens.getByRole("radio", { name: "REST" }).click();
+  await preview.locator(".shapes-lens-fields").waitFor();
+  assert.match(await preview.locator(".shapes-lens-about").textContent(), /a sketch, not the API's exact answer/);
+  assert.equal(await preview.locator("pre").count(), 0);
+  assert.equal(await preview.getByRole("rowheader", { name: "maxSpeed" }).count(), 1);
+  await lens.getByRole("radio", { name: "Map" }).click();
   // The arrow keys move the lens; unticking Read hides the property from that reader.
   await lens.getByRole("radio", { name: "Map" }).press("ArrowRight");
   assert.equal(await lens.getByRole("radio", { checked: true }).textContent(), "Describe");
