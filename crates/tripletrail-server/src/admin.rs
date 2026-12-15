@@ -558,6 +558,7 @@ fn stats_json(state: &State, registry: &Registry, entry: &Entry) -> Value {
         .max();
     let gate = entry.gate.counts();
     let memory = crate::memory::of(entry);
+    let cache = entry.engine.result_cache_stats();
     json!({
         "Requests": n(&s.requests),
         "RequestsGood": n(&s.good),
@@ -594,6 +595,7 @@ fn stats_json(state: &State, registry: &Registry, entry: &Entry) -> Value {
         "rejectedQuota": n(&entry.gate.rejected_quota),
         "quotaEvictions": n(&entry.gate.evictions),
         "memoryBytes": memory.map(|m| m.total()),
+        "resultCache": {"hits": cache.hits, "misses": cache.misses, "on": cache.budget > 0},
         "memory": memory.map(|m| {
             m.parts()
                 .into_iter()
@@ -1282,6 +1284,12 @@ fn server_info(state: &State) -> Reply {
             "location": state.options.location.as_ref().map(|p| p.display().to_string()),
             "configFile": state.options.config_file.as_ref().map(|p| p.display().to_string()),
             "runningTasks": state.tasks.running(),
+            "requestsInFlight": state.in_flight.load(Ordering::Relaxed),
+            "threads": state.options.threads,
+            "slowQueryMs": state.options.slow_query.map(|d| d.as_millis()),
+            "residentBytes": crate::metrics::resident_bytes(),
+            "memoryLimit": tripletrail::store::Store::memory_limit(),
+            "freeDiskBytes": state.options.location.as_deref().and_then(crate::auto_compact::free_bytes),
             "datasets": datasets,
         }),
     )

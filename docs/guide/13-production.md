@@ -398,6 +398,16 @@ SELECT ?s ?type WHERE { ?s a ?type }' | grep -o '"executor":"[a-z]*"\|"hints":\[
 
 ## Monitoring
 
+The **Server** page of the web UI shows, at a glance, what the server already keeps count of:
+the version and uptime, the memory the process uses against `--memory-limit`, the free space
+where the datasets live, the requests being answered and the requests per minute, and the share
+of queries the result cache answered. Below that, one row per dataset gives its triples, its
+size on disk and in memory, its requests per minute, its cache hits, whether its spatial index
+is built, and when it last took a write and was last backed up. The figures refresh every 10
+seconds while the page is open, and pause while the browser tab is hidden. None of them scans
+the data, so the page stays fast on a large store. For alerts and history, scrape the endpoints
+below instead.
+
 - `/$/ping` answers while the process lives (liveness); `/$/ready` answers `200` once every
   dataset is open and indexed (readiness), and `503` before. After a bulk load the server
   builds the spatial index again by itself, so `/$/ready` turns `200` without a spatial query

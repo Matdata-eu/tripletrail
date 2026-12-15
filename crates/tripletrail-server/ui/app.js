@@ -88,9 +88,11 @@
     for (const c of children.flat()) if (c != null) e.append(c.nodeType ? c : String(c));
     return e;
   }
+  /** Figure tiles: `[label, value, extra, hint]`, the hint a one-line explanation under it. */
   function stats(target, items) {
-    target.replaceChildren(...items.map(([label, value, extra]) =>
-      el("div", {}, el("dt", {}, label), el("dd", {}, el("strong", {}, value), extra ? el("span", { class: "muted small" }, extra) : null))));
+    target.replaceChildren(...items.map(([label, value, extra, hint]) =>
+      el("div", {}, el("dt", {}, label), el("dd", {}, el("strong", {}, value), extra ? el("span", { class: "muted small" }, extra) : null),
+        hint ? el("p", { class: "stat-hint muted small" }, hint) : null)));
   }
   function kv(target, items) {
     target.replaceChildren(...items.filter(([, v]) => v != null && v !== "").flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));
@@ -1018,23 +1020,92 @@
   }
 
   // ---------- server ----------
-  async function renderServer() {
+  // Only figures the server already keeps (#1223): /$/server, /$/stats and the backup list.
+  // They refresh every 10 s while the page is shown and the tab visible; the backup list,
+  // which reads the backup folder, only on opening the page and on Refresh.
+  const SERVER_EVERY = 10000;
+  const serverView = { timer: null, busy: false, prev: null, backups: null };
+  /** Requests per minute between two samples of `Requests` counters (`null` without two). */
+  function perMinute(prev, now, name) {
+    if (!prev || prev.counts[name] == null || now.counts[name] == null) return null;
+    const minutes = (now.at - prev.at) / 60000;
+    return minutes > 0 ? Math.max(0, now.counts[name] - prev.counts[name]) / minutes : null;
+  }
+  const fmtRate = (r) => (r == null ? "–" : r < 10 ? r.toFixed(1) : fmtNum(Math.round(r)));
+  const fmtShare = (hits, misses) => (hits + misses ? Math.round((100 * hits) / (hits + misses)) + " %" : "–");
+  async function renderServer(opts = {}) {
+    if (serverView.busy) return;
+    serverView.busy = true;
     try {
-      const [info, ready] = await Promise.all([api("GET", "/$/server"), fetch("/$/ready?report").then((r) => r.json()).catch(() => ({}))]);
-      serverInfo = info;
-      stats($("#server-stats"), [
-        ["Version", info.version], ["Uptime", fmtDuration(info.uptime)], ["Datasets", fmtNum(info.datasets.length)], ["Running tasks", fmtNum(info.runningTasks)],
+      const [info, ready, st] = await Promise.all([
+        api("GET", "/$/server"),
+        fetch("/$/ready?report").then((r) => r.json()).catch(() => ({})),
+        api("GET", "/$/stats").catch(() => ({ datasets: {} })),
       ]);
+      // A server without a backup folder (no --location) has no list to ask for.
+      const backups = !info.backupDir ? { files: [] }
+        : opts.tick && serverView.backups ? serverView.backups
+        : await api("GET", "/$/backups-list").catch(() => ({ files: [] }));
+      serverView.backups = backups;
+      serverInfo = info;
+      const rows = Object.entries(st.datasets || {}).map(([k, d]) => ({ name: k.replace(/^\//, ""), d }));
+      const now = { at: Date.now(), counts: Object.fromEntries(rows.map(({ name, d }) => [name, d.Requests])) };
+      now.counts[""] = rows.reduce((a, { d }) => a + (d.Requests || 0), 0);
+      const prev = serverView.prev;
+      serverView.prev = now;
+      const hits = rows.reduce((a, { d }) => a + (d.resultCache?.hits || 0), 0);
+      const misses = rows.reduce((a, { d }) => a + (d.resultCache?.misses || 0), 0);
+      const total = perMinute(prev, now, "");
+      stats($("#server-stats"), [
+        ["Version", info.version, info.edition === "enterprise" ? "Enterprise" : "open core", "The TripleTrail release this server runs."],
+        ["Uptime", fmtDuration(info.uptime), null, "Time since the server started."],
+        ["Memory in use", fmtBytes(info.residentBytes), info.memoryLimit ? "of " + fmtBytes(info.memoryLimit) : "no limit set",
+          "Resident memory of the server, against --memory-limit."],
+        ["Free disk", info.location ? fmtBytes(info.freeDiskBytes) : "–", null,
+          info.location ? "Free space on the file system of the dataset location." : "No dataset location: datasets live in memory."],
+        ["Requests now", fmtNum(info.requestsInFlight), null, "Being answered right now, this page's own included."],
+        ["Requests / min", total == null ? "measuring…" : fmtRate(total), null, "Requests to all datasets, between the last two refreshes."],
+        ["Cache hits", fmtShare(hits, misses), null, "Cacheable queries answered from the result cache since the start."],
+        ["Datasets", fmtNum(info.datasets.length), fmtNum(info.runningTasks) + " tasks running", "Datasets and aliases attached, and background tasks running."],
+      ]);
+      const lastBackup = {};
+      for (const f of backups.files || []) {
+        const t = f.modified ? Date.parse(f.modified) : NaN;
+        if (f.dataset && !isNaN(t) && !(lastBackup[f.dataset] >= t)) lastBackup[f.dataset] = t;
+      }
+      const num = (v) => el("td", { class: "num" }, v);
+      $("#server-datasets tbody").replaceChildren(...rows.map(({ name, d }) => el("tr", {},
+        el("td", {}, el("a", { href: UI + "datasets/" + encodeURIComponent(name) }, name)),
+        num(fmtNum(d.triples)), num(fmtBytes(d.sizeOnDisk)), num(fmtBytes(d.memoryBytes)),
+        num(fmtRate(perMinute(prev, now, name))),
+        num(d.resultCache && d.resultCache.on === false ? "off" : fmtShare(d.resultCache?.hits || 0, d.resultCache?.misses || 0)),
+        el("td", {}, d.spatialIndexReady === false ? el("span", { class: "warn" }, "building") : "ready"),
+        el("td", {}, d.lastWrite ? fmtAgo(Date.parse(d.lastWrite)) : "–"),
+        el("td", {}, lastBackup[name] ? fmtAgo(lastBackup[name]) : info.backupDir ? "none" : "–"))));
       kv($("#server-kv"), [
         ["Started", fmtTime(info.startDateTime)],
         ["Ready", ready.ready ? "yes" : "no" + (ready.starting ? " (opening datasets)" : ready.stopping ? " (stopping)" : " (building spatial indexes)")],
         ["Query timeout", info.timeoutSeconds != null ? info.timeoutSeconds + " s" : "none"],
+        ["Memory limit", info.memoryLimit ? fmtBytes(info.memoryLimit) : "none (--memory-limit)"],
+        ["Worker threads", info.threads ? fmtNum(info.threads) : null],
+        ["Slow query log", info.slowQueryMs != null ? "queries over " + fmtNum(info.slowQueryMs) + " ms" : "off"],
         ["Admin token", info.adminToken ? "required for changes" : "not configured: anyone who reaches the server can change datasets"],
         ["Dataset location", info.location], ["Backups", info.backupDir], ["MatGUI", new URL(MATGUI, location.href).href],
       ]);
+      $("#server-updated").textContent = "Updated " + new Date().toLocaleTimeString();
       tokenState();
-    } catch (e) { fail(e); }
+    } catch (e) {
+      if (opts.tick) $("#server-updated").textContent = "Could not refresh: " + (e.message || e);
+      else fail(e);
+    } finally {
+      serverView.busy = false;
+    }
+    if (!serverView.timer) serverView.timer = setInterval(() => {
+      if (page !== "server") { clearInterval(serverView.timer); serverView.timer = null; serverView.prev = null; return; }
+      if (!document.hidden) renderServer({ tick: true });
+    }, SERVER_EVERY);
   }
+  $("#server-refresh").addEventListener("click", () => renderServer());
 
   // ---------- banner (--banner, #262) ----------
   // Dismissed for the browser session, until its text changes.
