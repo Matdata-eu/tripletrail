@@ -1209,3 +1209,8 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
   /* Over the map's other controls, which sit in containers of their own. */
   .maplibregl-ctrl-top-left:has(.map-overview.open) { z-index: 30; }
 }
+/* Explore's View menu (#1219) */
+path.ex-edge { fill: none; }
+.ex-no-labels .ex-node text { display: none; }
+.ex-view-set { border: 0; padding: 0; margin: 0 0 8px; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.ex-view-set legend { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
