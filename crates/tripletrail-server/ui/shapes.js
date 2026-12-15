@@ -1132,9 +1132,8 @@ window.TripleTrailShapes = (function () {
             Object.entries(r.files).map(([name, text]) => el("details", { open: true, class: "shapes-file" },
               el("summary", {}, name), el("pre", { class: "small" }, text))));
         } else {
-          const r = await fetch(base(state.ds) + "?shape=" + encodeURIComponent(s.iri), { headers: { Accept: "text/turtle" } });
-          const text = await r.text();
-          if (!r.ok) throw new Error(text);
+          // Through ui.api, so that it carries the token on a server that asks for one.
+          const text = await ui.api("GET", base(state.ds), { params: { shape: s.iri, format: "text/turtle" } });
           fill(out, el("pre", { class: "small", "aria-label": "Turtle of " + title(s) }, text));
         }
       } catch (e) { fill(out, el("p", { class: "error" }, e.message)); }
