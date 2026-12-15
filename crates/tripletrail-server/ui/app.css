@@ -190,10 +190,10 @@ table.grid { width: 100%; border-collapse: collapse; }
 /* Many columns: smaller type and padding, so that every column still fits the page (#1210). */
 .ds-table.ds-many th { font-size: 10px; letter-spacing: 0; }
 .ds-table.ds-many td { font-size: 12px; }
-.ds-table.ds-many .ds-wide { min-width: 90px; }
-.ds-table.ds-many .ds-desc { min-width: 110px; }
+.ds-table.ds-many .ds-wide { min-width: 76px; }
+.ds-table.ds-many .ds-desc { min-width: 96px; }
 .ds-table.ds-many .chip { padding: 1px 6px; }
-.ds-table.ds-many th, .ds-table.ds-many td { padding: 6px 4px; }
+.ds-table.ds-many th, .ds-table.ds-many td { padding: 6px 3px; }
 .ds-table.ds-many .ds-open .btn { padding: 0 6px; }
 .ds-table.ds-many .ds-open .btn + .btn { margin-left: 4px; }
 .ds-table.ds-many .bad-text { white-space: normal; }
