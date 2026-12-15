@@ -1,6 +1,6 @@
 // A richer Records grid (#1217): how many rows a page shows, a filter on every column (Label and
 // references too), fitting the columns from the header's menu or the Columns menu, and Ctrl+click /
-// Ctrl+Shift+click (and Ctrl+Enter) to describe an IRI. `TRIPLETRAIL_BIN` names the `tripletrail`
+// Ctrl+Shift+click (and Ctrl+Enter) to describe an IRI or what links to it. `TRIPLETRAIL_BIN` names the `tripletrail`
 // binary (`target/debug/tripletrail` by default).
 
 import { test, after } from "node:test";
@@ -92,6 +92,14 @@ test("page size, a filter on every column, fitting the columns (#1217)", async (
   // Every column has a filter, Label and the references too.
   for (const name of ["Label", "from", "to", "maxSpeed"]) assert.equal(await page.getByLabel("Filter " + name).count(), 1, name);
   assert.equal(await page.getByLabel("Filter from").getAttribute("placeholder"), "label or IRI contains…");
+  // Label's filter is the label search, and emptied it searches nothing again.
+  await page.getByLabel("Filter Label").fill("S0");
+  await page.getByLabel("Filter Label").press("Enter");
+  await page.waitForFunction(() => document.querySelector("#records-count").textContent === "9 records");
+  await page.getByLabel("Filter Label").fill("");
+  await page.getByLabel("Filter Label").press("Enter");
+  await page.waitForFunction(() => document.querySelector("#records-count").textContent === "12 records");
+  assert.equal(await rows(page).count(), 12);
   // A reference by its label…
   await page.getByLabel("Filter from").fill("south");
   await page.getByLabel("Filter from").press("Enter");
@@ -127,7 +135,7 @@ test("page size, a filter on every column, fitting the columns (#1217)", async (
   assert.ok(Math.abs(fitted.sum - fitted.room) < 30, JSON.stringify(fitted));
 });
 
-test("Ctrl+click describes an IRI in place, Ctrl+Shift+click in a new tab (#1217)", async (t) => {
+test("Ctrl+click describes an IRI in place, Ctrl+Shift+click shows what links to it (#1217)", async (t) => {
   const base = await serve();
   const { context, page, errors } = await open(base, "/$/ui/records/ds?class=Section");
   t.after(async () => {
@@ -140,12 +148,13 @@ test("Ctrl+click describes an IRI in place, Ctrl+Shift+click in a new tab (#1217
   await station.click({ modifiers: ["Control"] });
   await page.waitForFunction(() => new URL(location.href).searchParams.get("iri") === "https://example.org/rail#BXS");
   assert.equal(new URL(page.url()).searchParams.get("class"), "Section");
-  // Ctrl+Shift+click: its describe page in a new tab.
-  const [tab] = await Promise.all([context.waitForEvent("page"), station.click({ modifiers: ["Control", "Shift"] })]);
-  await tab.waitForLoadState();
-  assert.equal(new URL(tab.url()).pathname, "/ds/describe");
-  assert.equal(new URL(tab.url()).searchParams.get("iri"), EX + "BXS");
-  await tab.close();
+  assert.notEqual(await page.locator(".records-record-head h2").first().textContent(), "");
+  // Ctrl+Shift+click: what links to it, first and focused, as on the Query page.
+  await station.click({ modifiers: ["Control", "Shift"] });
+  await page.waitForFunction(() => document.activeElement && document.activeElement.closest("#records-incoming"));
+  const order = await page.evaluate(() => [...document.querySelector("#records-record").children].map((c) => c.id || c.className));
+  assert.ok(order.indexOf("records-incoming") < order.findIndex((c) => /records-group/.test(c) && c !== "records-incoming"), order.join(" "));
+  assert.match(await page.locator("#records-incoming").textContent(), /from|to/);
   // With the keys: Ctrl+Enter on a link describes it here.
   const other = page.locator("#records-table a.records-iri", { hasText: "Mechelen" }).first();
   await other.focus();

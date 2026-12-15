@@ -161,7 +161,9 @@ window.TripleTrailRecords = (function () {
   function searchModel(filters, sorters) {
     const keys = columnsOf(state.cls);
     const where = [];
-    let q = state.q;
+    // The table's filters decide: an emptied Label filter is left out of them, so no label
+    // search then. A q from the link reaches them as the Label filter's first value.
+    let q = "";
     for (const f of filters || []) {
       // The Label column's filter is the label search (#1217).
       if (f.field === "_label") { q = String(f.value || "").trim(); continue; }
@@ -313,8 +315,8 @@ window.TripleTrailRecords = (function () {
       }
       holder.querySelector(".tabulator-page-size")?.setAttribute("aria-label", "Records per page");
     });
-    // Ctrl+click (⌘ on a Mac) on an IRI describes it in place, in the record panel;
-    // Ctrl+Shift+click opens its describe page in a new tab (#1217), as on the Query page.
+    // Ctrl+click (⌘ on a Mac) on an IRI describes it in place, in the record panel, and
+    // Ctrl+Shift+click shows what links to it first (#1217), as the Query page's table does.
     holder.addEventListener("click", (e) => {
       if (!(e.ctrlKey || e.metaKey) || e.button !== 0) return;
       const iri = iriAt(e.target, table);
@@ -375,10 +377,12 @@ window.TripleTrailRecords = (function () {
     const field = el.getAttribute("tabulator-field");
     return field === "_label" ? r.getData().iri : firstIri(r.getData()[field]);
   }
-  /** Describes an IRI: in the record panel, or on its describe page in a new tab. */
-  function describeIri(iri, newTab) {
-    if (newTab) window.open(base() + "/describe?iri=" + enc(iri), "_blank", "noopener");
-    else record(iri);
+  /**
+   * Describes an IRI in the record panel, as the Query page's table does: its own values, or
+   * with `incoming` (Ctrl+Shift+click) the resources that link to it first.
+   */
+  function describeIri(iri, incoming) {
+    record(iri, { incoming });
   }
   /** A reference or IRI cell: each value a link to its describe page (Ctrl+click describes it). */
   function iriLinks(v) {
@@ -389,7 +393,7 @@ window.TripleTrailRecords = (function () {
       const iri = firstIri(x);
       const text = cellText(x);
       if (!iri) { out.append(text); return; }
-      out.append(el("a", { class: "records-iri", href: base() + "/describe?iri=" + enc(iri), "data-iri": iri, title: iri + " (Ctrl+click: describe here; Ctrl+Shift+click: in a new tab)",
+      out.append(el("a", { class: "records-iri", href: base() + "/describe?iri=" + enc(iri), "data-iri": iri, title: iri + " (Ctrl+click: describe it; Ctrl+Shift+click: what links to it)",
         onclick: (e) => { if (!e.ctrlKey && !e.metaKey) e.preventDefault(); } }, text));
     });
     return out;
@@ -420,7 +424,8 @@ window.TripleTrailRecords = (function () {
     if (top < 0 || top > window.innerHeight * 0.5) box.scrollIntoView({ block: "start" });
   }
 
-  async function record(iri) {
+  /** The record `iri` in the panel; with `incoming`, the resources that link to it first (#1217). */
+  async function record(iri, { incoming = false } = {}) {
     state.iri = iri;
     writeLink();
     const box = document.getElementById("records-record");
@@ -481,13 +486,15 @@ window.TripleTrailRecords = (function () {
         queueMicrotask(() => hit.node.scrollIntoView({ block: "center" }));
       }
     }
+    const refs = el("details", { class: "records-group records-incoming", id: "records-incoming", open: true }, el("summary", {}, "Referenced by"), referencedBy(view));
+    const body = groups.length ? groups : [el("p", { class: "muted" }, "Nothing to show for this record.")];
     box.replaceChildren(
       head,
       note,
       el("p", { class: "muted small" }, (view.classes || []).map((k) => k.label || k.iri.replace(/^.*[#/]/, "")).join(", ")),
-      ...(groups.length ? groups : [el("p", { class: "muted" }, "Nothing to show for this record.")]),
-      el("details", { class: "records-group records-incoming", id: "records-incoming", open: true }, el("summary", {}, "Referenced by"), referencedBy(view)));
+      ...(incoming ? [refs, ...body] : [...body, refs]));
     reveal(box);
+    if (incoming) { refs.querySelector("summary").focus({ preventScroll: true }); refs.scrollIntoView({ block: "nearest" }); }
   }
 
   /** The record `iri` (null for a new one) in the edit form of records-edit.js (#82). */
