@@ -45,7 +45,7 @@ window.TripleTrailShapes = (function () {
     const lens = link.get("lens") || (state && state.ds === ds ? state.lens : "all");
     // The Table (#1227): `?mode=table`, its reader's view (`?reader=`) and sort (`?sort=`, `?dir=`).
     const same = state && state.ds === ds;
-    const mode = ["table", "changes"].includes(link.get("mode")) ? link.get("mode") : link.has("shape") || !same ? "browse" : state.mode;
+    const mode = ["table", "diagram", "changes"].includes(link.get("mode")) ? link.get("mode") : link.has("shape") || !same ? "browse" : state.mode;
     const tview = Table && Table.isView(link.get("reader")) ? link.get("reader") : same ? state.tview : "all";
     const tsort = link.get("sort") || (same ? state.tsort : null);
     const tdir = link.get("dir") === "desc" ? "desc" : link.get("sort") ? "asc" : same ? state.tdir : "asc";
@@ -76,6 +76,7 @@ window.TripleTrailShapes = (function () {
     }
     if (!shapes.some((s) => s.iri === state.selected)) state.selected = shapes.length ? shapes[0].iri : null;
     state.sample = null;
+    state.dparents = null;
     clearChanges();
     fromDraft();
     if (state.profile && !profiles().some((p) => p.iri === state.profile)) state.profile = "";
@@ -1084,7 +1085,7 @@ window.TripleTrailShapes = (function () {
   function modeSwitch() {
     const pick = (m) => { state.mode = m; state.focus = "shapes-mode-" + m; draw(); };
     return el("div", { class: "shapes-mode", role: "group", "aria-label": "Show the shapes as" },
-      [["browse", "Browse"], ["table", "Table"], ["changes", "Changes"]].map(([m, label]) => el("button", { type: "button", class: "btn small keep-on", id: "shapes-mode-" + m,
+      [["browse", "Browse"], ["table", "Table"], ["diagram", "Diagram"], ["changes", "Changes"]].map(([m, label]) => el("button", { type: "button", class: "btn small keep-on", id: "shapes-mode-" + m,
         "aria-pressed": String(state.mode === m), onclick: () => pick(m) }, label,
         m === "changes" ? el("span", { class: "shapes-count", id: "shapes-changes-count", hidden: !pending() }, String(pending())) : null)));
   }
@@ -1449,6 +1450,271 @@ window.TripleTrailShapes = (function () {
     state.mode = "changes";
     state.focus = "shapes-changes-title";
     draw();
+  }
+
+  // ---------- Diagram (#1106): every node shape as a class diagram ----------
+  const Dgm = window.TripleTrailShapesDiagram;
+  const LAYERS = [["own", "Own set"], ["pack", "Pack"], ["generated", "Generated"]];
+  const dKey = () => "tripletrail-shapes-diagram:" + state.ds;
+  /** The positions dragged to, kept in this browser per dataset. */
+  function keptPositions() {
+    if (state.dkept && state.dkept.ds === state.ds) return state.dkept.pos;
+    let pos = {};
+    try { pos = JSON.parse((storage() && storage().getItem(dKey())) || "{}") || {}; } catch (e) { pos = {}; }
+    state.dkept = { ds: state.ds, pos };
+    return pos;
+  }
+  function keepPositions() {
+    try { storage() && storage().setItem(dKey(), JSON.stringify(state.dkept.pos)); } catch (e) { /* storage off */ }
+  }
+  /** A node shape as the draft makes it, for the diagram: its name and its properties' names and constraints. */
+  function drafted(s) {
+    const cv = (path, n) => { const k = key(s.iri, path, "c:" + n, ""); return state.changes.has(k) ? state.changes.get(k).value : undefined; };
+    const properties = s.properties.map((p) => {
+      const c = { ...(p.constraints || {}) };
+      for (const n of ["minCount", "maxCount", "datatype", "class", "node", "nodeKind"]) {
+        const v = cv(p.path, n);
+        if (v === undefined) continue;
+        if (v == null || v === "") delete c[n]; else c[n] = typeof v === "object" ? v.iri || v.value : v;
+      }
+      return { ...p, name: value(p, "name", p.path, s.iri) || p.name, constraints: c };
+    });
+    return { ...s, label: undefined, name: value(s, "name", null, s.iri) || s.label || s.name, properties };
+  }
+  /** The superclasses' shapes, from `GET …/shapes/diagram`, read once a load. */
+  function diagramParents() {
+    if (state.dparents) return state.dparents;
+    state.dparents = new Map();
+    ui.api("GET", base(state.ds) + "/diagram").then((r) => {
+      state.dparents = new Map(r.shapes.map((s) => [s.iri, s.parents]));
+      if (state.mode === "diagram") draw();
+    }).catch(() => {});
+    return state.dparents;
+  }
+  /** What the diagram shows: the filters, as kept in the page. */
+  function diagramModel() {
+    const f = state.dfilter ??= { layers: [], areas: [], instances: false, attributes: true };
+    const parents = diagramParents();
+    const all = state.outline.shapes.filter(inProfile)
+      .filter((s) => !f.areas.length || !f.areas.includes(areaOf(s).key))
+      .filter((s) => !f.instances || s.instances > 0)
+      .map(drafted);
+    return Dgm.model(all, f.layers, (iri) => parents.get(iri) || []);
+  }
+  function diagramView() {
+    const f = state.dfilter ??= { layers: [], areas: [], instances: false, attributes: true };
+    const m = diagramModel();
+    const total = state.outline.shapes.length;
+    const kept = keptPositions();
+    const pos = Dgm.layout(m, { kept, withAttributes: f.attributes });
+    state.dpos = pos;
+    const b = Dgm.bounds(pos);
+    const zoom = state.dzoom ?? 1;
+    const refilter = () => draw();
+    const check = (label, on, set, count) => el("label", { class: "small" }, el("input", { type: "checkbox", class: "keep-on", checked: on, onchange: (e) => { set(e.target.checked); refilter(); } }), " ", label,
+      count != null ? el("span", { class: "muted" }, " " + count) : null);
+    const allAreas = (() => { const by = new Map(); for (const s of state.outline.shapes.filter(inProfile)) { const a = areaOf(s); by.set(a.key, { ...a, n: (by.get(a.key)?.n || 0) + 1 }); } return [...by.values()].sort((x, y) => x.rank - y.rank || x.label.localeCompare(y.label)); })();
+    const profilePicker = profiles().length ? el("select", { class: "keep-on", "aria-label": "Profile", onchange: (e) => { state.profile = e.target.value; draw(); } },
+      el("option", { value: "", selected: !state.profile }, "All profiles"),
+      profiles().map((p) => el("option", { value: p.iri, selected: p.iri === state.profile, title: p.iri }, profileName(p.iri)))) : null;
+    const filters = el("aside", { class: "shapes-dgm-filters", "aria-label": "What the diagram shows" },
+      el("p", { role: "status", class: "small", id: "shapes-dgm-count" }, `${m.shapes.length} of ${total} node shapes`),
+      el("fieldset", {}, el("legend", {}, "Layers"), LAYERS.map(([k, label]) => check(label, !f.layers.length || f.layers.includes(k), (on) => {
+        const now = new Set(f.layers.length ? f.layers : LAYERS.map(([x]) => x));
+        if (on) now.add(k); else now.delete(k);
+        f.layers = now.size === LAYERS.length ? [] : LAYERS.map(([x]) => x).filter((x) => now.has(x));
+      }, state.outline.shapes.filter((s) => s.layer === k).length))),
+      allAreas.length > 1 ? el("fieldset", {}, el("legend", {}, "Areas"), allAreas.map((a) => check(a.label, !f.areas.includes(a.key), (on) => {
+        f.areas = on ? f.areas.filter((x) => x !== a.key) : [...f.areas, a.key];
+      }, a.n))) : null,
+      profilePicker ? el("label", { class: "small shapes-dgm-profile" }, "Profile ", profilePicker) : null,
+      el("fieldset", {}, el("legend", {}, "Show"),
+        check("Attributes", f.attributes, (on) => { f.attributes = on; }),
+        check("Only shapes with instances", f.instances, (on) => { f.instances = on; })),
+      el("p", { class: "muted small" }, "Drag a box to move it; the arrow keys move the box picked. Positions are kept in this browser."));
+    const zoomTo = (z) => { state.dzoom = Math.max(0.2, Math.min(2.5, z)); draw(); };
+    const fit = () => {
+      const wrap = page().querySelector(".shapes-dgm-wrap");
+      const w = wrap ? wrap.clientWidth - 4 : 900;
+      zoomTo(Math.min(1.5, w / b.w));
+    };
+    const toolbar = el("div", { class: "shapes-dgm-tools", role: "toolbar", "aria-label": "Diagram" },
+      el("button", { type: "button", class: "btn small keep-on", onclick: () => { state.dkept.pos = {}; keepPositions(); draw(); },
+        title: "Place every box again, forgetting where they were dragged" }, "Auto layout"),
+      el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-fit", onclick: fit }, "Fit"),
+      el("button", { type: "button", class: "btn small keep-on", "aria-label": "Zoom out", onclick: () => zoomTo(zoom / 1.25) }, "−"),
+      el("span", { class: "small", "aria-live": "polite" }, Math.round(zoom * 100) + "%"),
+      el("button", { type: "button", class: "btn small keep-on", "aria-label": "Zoom in", onclick: () => zoomTo(zoom * 1.25) }, "+"),
+      el("span", { class: "shapes-dgm-gap" }),
+      el("span", { class: "small muted" }, "Export"),
+      el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-svg", onclick: () => exportSvg() }, "SVG"),
+      el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-png", onclick: () => exportPng() }, "PNG"),
+      el("button", { type: "button", class: "btn small keep-on", id: "shapes-dgm-mermaid", onclick: () => showMermaid(m) }, "Mermaid"));
+    const picked = m.shapes.find((s) => s.iri === state.dpick);
+    return el("div", { class: "shapes-dgm" },
+      filters,
+      el("div", { class: "shapes-dgm-main" }, toolbar,
+        el("div", { class: "shapes-dgm-wrap" }, diagramSvg(m, pos, b, zoom)),
+        el("div", { id: "shapes-dgm-out" })),
+      picked ? diagramPicked(m, picked) : null);
+  }
+  /** The diagram itself: boxes, links and superclass arrows. */
+  function diagramSvg(m, pos, b, zoom) {
+    const byIri = new Map(m.shapes.map((s) => [s.iri, s]));
+    const f = state.dfilter;
+    // Several lines between the same two boxes lie side by side.
+    const pairKey = (a, z) => (a < z ? a + " " + z : z + " " + a);
+    const pairs = new Map();
+    for (const sh of m.shapes) for (const t of [...sh.parents, ...sh.links.map((l) => l.target)]) pairs.set(pairKey(sh.iri, t), (pairs.get(pairKey(sh.iri, t)) || 0) + 1);
+    const nth = new Map();
+    const line = (from, to, cls, label, aria) => {
+      const a = pos[from], z = pos[to];
+      if (!a || !z) return null;
+      const k = pairKey(from, to);
+      const i = nth.get(k) || 0;
+      nth.set(k, i + 1);
+      const shift = (i - ((pairs.get(k) || 1) - 1) / 2) * 22;
+      const p0 = Dgm.edgePoint(a, z), q0 = Dgm.edgePoint(z, a);
+      const len = Math.hypot(q0.x - p0.x, q0.y - p0.y) || 1;
+      const nx = -(q0.y - p0.y) / len * shift, ny = (q0.x - p0.x) / len * shift;
+      const p = { x: p0.x + nx, y: p0.y + ny }, q = { x: q0.x + nx, y: q0.y + ny };
+      return svg("g", { class: "sdg-edge " + cls, role: aria ? "img" : null, "aria-label": aria },
+        svg("line", { x1: p.x, y1: p.y, x2: q.x, y2: q.y, "marker-end": cls === "up" ? "url(#sdg-up)" : "url(#sdg-to)" }),
+        label ? svg("text", { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 - 4, "text-anchor": "middle" }, label) : null);
+    };
+    const edges = m.shapes.flatMap((s) => [
+      ...s.parents.map((p) => line(s.iri, p, "up", "", `${s.name} is a ${(byIri.get(p) || {}).name}`)),
+      ...s.links.map((l) => line(s.iri, l.target, "to", `${l.name} ${l.multiplicity}`, `${s.name} to ${(byIri.get(l.target) || {}).name}, ${l.name}, ${l.multiplicity}`)),
+    ]);
+    const boxes = m.shapes.map((s) => {
+      const p = pos[s.iri];
+      const ls = Dgm.lines(s, f.attributes);
+      const g = svg("g", { class: "sdg-box" + (state.dpick === s.iri ? " picked" : "") + " " + s.layer, transform: `translate(${p.x},${p.y})`,
+        tabindex: "0", role: "button", "data-iri": s.iri, id: "sdg-" + m.shapes.indexOf(s),
+        "aria-label": `${s.name}, ${s.layer}, ${s.attributes.length} attributes, ${s.links.length} links` },
+        svg("rect", { width: p.w, height: p.h, rx: 6 }),
+        svg("text", { x: 12, y: 20, class: "sdg-name" }, s.name),
+        svg("text", { x: 12, y: 33, class: "sdg-meta" }, s.layer + (s.instances != null ? " · " + ui.fmtNum(s.instances) : "")),
+        ls.length ? svg("line", { x1: 0, y1: Dgm.HEAD, x2: p.w, y2: Dgm.HEAD, class: "sdg-rule" }) : null,
+        ls.map((t, i) => svg("text", { x: 12, y: Dgm.HEAD + 14 + i * Dgm.LINE, class: "sdg-attr" }, t)));
+      dragBox(g, s.iri);
+      return g;
+    });
+    const root = svg("svg", { xmlns: SVG, class: "shapes-dgm-svg", role: "group", "aria-label": "Class diagram of the node shapes",
+      viewBox: `${b.x} ${b.y} ${b.w} ${b.h}`, width: Math.round(b.w * zoom), height: Math.round(b.h * zoom) },
+      svg("defs", {},
+        svg("marker", { id: "sdg-to", viewBox: "0 0 10 10", refX: 10, refY: 5, markerWidth: 8, markerHeight: 8, orient: "auto-start-reverse" }, svg("path", { d: "M0,0 L10,5 L0,10 z", class: "sdg-head" })),
+        svg("marker", { id: "sdg-up", viewBox: "0 0 12 12", refX: 12, refY: 6, markerWidth: 12, markerHeight: 12, orient: "auto-start-reverse" }, svg("path", { d: "M0,0 L12,6 L0,12 z", class: "sdg-up-head" }))),
+      edges, boxes);
+    return root;
+  }
+  /** Picking, dragging and the arrow keys on a box. */
+  function dragBox(g, iri) {
+    const pick = () => { state.dpick = iri; state.focus = g.id; draw(); };
+    g.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); return; }
+      const d = { ArrowLeft: [-20, 0], ArrowRight: [20, 0], ArrowUp: [0, -20], ArrowDown: [0, 20] }[e.key];
+      if (!d) return;
+      e.preventDefault();
+      const p = state.dpos[iri];
+      state.dkept.pos[iri] = { x: p.x + d[0], y: p.y + d[1] };
+      keepPositions();
+      state.focus = g.id;
+      draw();
+    });
+    g.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      const root = g.ownerSVGElement;
+      const at = (ev) => { const pt = root.createSVGPoint(); pt.x = ev.clientX; pt.y = ev.clientY; return pt.matrixTransform(root.getScreenCTM().inverse()); };
+      const start = at(e);
+      const p = state.dpos[iri];
+      let moved = false;
+      g.setPointerCapture(e.pointerId);
+      const move = (ev) => {
+        const q = at(ev);
+        const x = p.x + q.x - start.x, y = p.y + q.y - start.y;
+        if (Math.abs(q.x - start.x) + Math.abs(q.y - start.y) > 3) moved = true;
+        g.setAttribute("transform", `translate(${x},${y})`);
+        state.dkept.pos[iri] = { x, y };
+      };
+      const up = () => {
+        g.removeEventListener("pointermove", move);
+        g.removeEventListener("pointerup", up);
+        if (moved) { keepPositions(); state.focus = g.id; draw(); } else pick();
+      };
+      g.addEventListener("pointermove", move);
+      g.addEventListener("pointerup", up);
+    });
+  }
+  /** The box picked: its classes, links in and out, and the way to its page. */
+  function diagramPicked(m, s) {
+    const name = (iri) => (m.shapes.find((x) => x.iri === iri) || {}).name || short(iri);
+    const incoming = m.shapes.flatMap((o) => o.links.filter((l) => l.target === s.iri).map((l) => [o, l]));
+    const open = () => { state.mode = "browse"; state.selected = s.iri; state.tab = "overview"; draw(); };
+    return el("aside", { class: "shapes-dgm-picked", "aria-label": "Picked node shape" },
+      el("div", { class: "muted small" }, "Node shape"),
+      el("h4", {}, s.name),
+      el("p", { class: "small" }, s.classes.map(short).join(", ") || "no target class", " · ", s.layer, s.instances != null ? " · " + ui.fmtNum(s.instances) + " instances" : ""),
+      s.parents.length ? el("p", { class: "small" }, "Is a ", s.parents.map(name).join(", ")) : null,
+      el("ul", { class: "small" },
+        s.links.map((l) => el("li", {}, "→ ", name(l.target), " · ", l.name, " · ", l.multiplicity)),
+        incoming.map(([o, l]) => el("li", {}, "← ", o.name, " · ", l.name, " · ", l.multiplicity))),
+      el("button", { type: "button", class: "btn small keep-on", onclick: open }, "Open the shape's page"),
+      el("button", { type: "button", class: "btn small keep-on", onclick: () => { state.dpick = null; draw(); } }, "Close"));
+  }
+  /** The diagram as an SVG file, with its styles in it. */
+  function svgText() {
+    const svgEl = page().querySelector(".shapes-dgm-svg");
+    if (!svgEl) return "";
+    const copy = svgEl.cloneNode(true);
+    copy.removeAttribute("width");
+    copy.removeAttribute("height");
+    const vb = svgEl.viewBox.baseVal;
+    copy.setAttribute("width", vb.width);
+    copy.setAttribute("height", vb.height);
+    copy.insertBefore(svg("style", {}, DIAGRAM_CSS), copy.firstChild);
+    return new XMLSerializer().serializeToString(copy);
+  }
+  const DIAGRAM_CSS = ".sdg-box rect{fill:#fff;stroke:#9fb0c3;stroke-width:1.2}.sdg-box.own rect{stroke:#0563bb}.sdg-box.generated rect{stroke-dasharray:4 3}" +
+    "text{font-family:system-ui,sans-serif;fill:#1c2633}.sdg-name{font-weight:600;font-size:13px}.sdg-meta{font-size:10px;fill:#6a7380}" +
+    ".sdg-attr{font-family:ui-monospace,monospace;font-size:11px}.sdg-rule{stroke:#dfe5ec}.sdg-edge line{stroke:#56606c;stroke-width:1.3}" +
+    ".sdg-edge text{font-size:10px;fill:#56606c;font-family:ui-monospace,monospace}.sdg-head{fill:#56606c}.sdg-up-head{fill:#fff;stroke:#56606c}";
+  const fileName = (ext) => "shapes-" + state.ds + "." + ext;
+  function exportSvg() {
+    download(fileName("svg"), svgText());
+  }
+  function exportPng() {
+    const text = svgText();
+    const vb = page().querySelector(".shapes-dgm-svg").viewBox.baseVal;
+    const img = new Image();
+    img.onload = () => {
+      const scale = 2;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil(vb.width * scale);
+      canvas.height = Math.ceil(vb.height * scale);
+      const g = canvas.getContext("2d");
+      g.fillStyle = "#fff";
+      g.fillRect(0, 0, canvas.width, canvas.height);
+      g.scale(scale, scale);
+      g.drawImage(img, 0, 0);
+      canvas.toBlob((blob) => {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = fileName("png");
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      }, "image/png");
+    };
+    img.onerror = () => ui.fail(new Error("The diagram could not be drawn as a PNG"));
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text);
+  }
+  function showMermaid(m) {
+    const text = Dgm.mermaid(m);
+    fill(page().querySelector("#shapes-dgm-out"), el("details", { open: true, class: "shapes-file" },
+      el("summary", {}, "Mermaid classDiagram ", ui.copyButton(text), " ",
+        el("button", { type: "button", class: "btn small keep-on", onclick: () => download(fileName("mmd"), text) }, "Download")),
+      el("pre", { class: "small", id: "shapes-dgm-mermaid-text" }, text),
+      el("p", { class: "muted small" }, "The same as ", el("code", {}, "GET …/shapes/diagram?format=mermaid"), ", with the draft's changes and the filters above.")));
   }
 
   // ---------- Changes (#1228): the draft reviewed, then made live ----------
@@ -2044,8 +2310,8 @@ window.TripleTrailShapes = (function () {
       results(v.goneResults, "Gone results" + (v.gone > (v.goneResults || []).length ? ", the first " + v.goneResults.length : "")));
   }
 
-  function download(name, text) {
-    const a = el("a", { href: URL.createObjectURL(new Blob([text], { type: "text/turtle" })), download: name });
+  function download(name, text, type = name.endsWith(".svg") ? "image/svg+xml" : name.endsWith(".ttl") ? "text/turtle" : "text/plain") {
+    const a = el("a", { href: URL.createObjectURL(new Blob([text], { type })), download: name });
     document.body.append(a); a.click(); a.remove();
   }
 
@@ -2249,7 +2515,7 @@ window.TripleTrailShapes = (function () {
   function draw() {
     if (state.view === "saved" && !pending()) state.view = "draft";
     const saved = state.view === "saved";
-    const build = () => state.mode === "table" && Table ? tableView() : state.mode === "changes" ? changesView() : el("div", { class: "shapes-layout" }, tree(), details());
+    const build = () => state.mode === "table" && Table ? tableView() : state.mode === "changes" ? changesView() : state.mode === "diagram" && Dgm ? diagramView() : el("div", { class: "shapes-layout" }, tree(), details());
     const layout = saved ? savedView(build) : build();
     if (saved) {
       layout.querySelector(".shapes-actions")?.remove();
@@ -2264,8 +2530,8 @@ window.TripleTrailShapes = (function () {
     }
     // The shape shown is in the page's link, so the link can be shared.
     const q = new URLSearchParams();
-    if (state.mode === "changes") {
-      q.set("mode", "changes");
+    if (state.mode === "changes" || state.mode === "diagram") {
+      q.set("mode", state.mode);
     } else if (state.mode === "table") {
       q.set("mode", "table");
       if (state.tview !== "all") q.set("reader", state.tview);

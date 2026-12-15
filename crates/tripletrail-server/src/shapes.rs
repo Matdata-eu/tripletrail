@@ -6,6 +6,7 @@
 //! See [`tripletrail::shapes`].
 
 pub(crate) mod constraints;
+pub(crate) mod diagram;
 pub(crate) mod edit;
 pub(crate) mod preview;
 
@@ -1213,6 +1214,20 @@ pub(crate) fn route(
             200,
             &edit::outline(state, entry, folder.as_deref(), params)?,
         ));
+    }
+    // The class diagram of the shapes (#1106): JSON, or Mermaid text.
+    if matches!(method, Method::Get | Method::Head) && rest == ["diagram"] {
+        let folder = folder(state, entry).ok();
+        let (model, mermaid) = diagram::answer(state, entry, folder.as_deref(), params)?;
+        return Ok(if mermaid {
+            Reply::bytes(
+                200,
+                "text/vnd.mermaid; charset=utf-8",
+                diagram::mermaid(&model).into_bytes(),
+            )
+        } else {
+            crate::json_reply(200, &model)
+        });
     }
     let folder = match folder(state, entry) {
         Ok(folder) => folder,

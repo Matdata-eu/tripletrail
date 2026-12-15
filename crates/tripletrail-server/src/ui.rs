@@ -31,6 +31,7 @@ const DATASETS_TABLE_JS: &str = include_str!("../ui/datasets-table.js");
 const SHAPES_DRAFT_JS: &str = include_str!("../ui/shapes-draft.js");
 const SHAPES_LENS_JS: &str = include_str!("../ui/shapes-lens.js");
 const SHAPES_CHANGES_JS: &str = include_str!("../ui/shapes-changes.js");
+const SHAPES_DIAGRAM_JS: &str = include_str!("../ui/shapes-diagram.js");
 const SHAPES_TABLE_JS: &str = include_str!("../ui/shapes-table.js");
 const EXPLORE_JS: &str = include_str!("../ui/explore.js");
 const AI_JS: &str = include_str!("../ui/ai.js");
@@ -421,6 +422,7 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
         ["shapes-draft.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_DRAFT_JS)),
         ["shapes-lens.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_LENS_JS)),
         ["shapes-changes.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_CHANGES_JS)),
+        ["shapes-diagram.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_DIAGRAM_JS)),
         ["shapes-table.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_TABLE_JS)),
         ["explore.js"] => Ok(page("text/javascript; charset=utf-8", EXPLORE_JS)),
         ["ai.js"] => Ok(page("text/javascript; charset=utf-8", AI_JS)),
@@ -533,6 +535,7 @@ mod tests {
             ("shapes-draft.js", super::SHAPES_DRAFT_JS),
             ("shapes-lens.js", super::SHAPES_LENS_JS),
             ("shapes-changes.js", super::SHAPES_CHANGES_JS),
+            ("shapes-diagram.js", super::SHAPES_DIAGRAM_JS),
             ("shapes-table.js", super::SHAPES_TABLE_JS),
             ("explore.js", super::EXPLORE_JS),
             ("ai.js", super::AI_JS),

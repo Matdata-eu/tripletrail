@@ -701,6 +701,7 @@ admin token is accepted there too. Queries need no token.
 | `PUT /$/datasets/{name}/shapes/files` | the whole set as its next version: `{"files": {name: text}, "source": {…}}`, checked as one set (the Workbench's **Promote shapes…**) |
 | `POST /$/datasets/{name}/shapes/customise`, `…/validate`, `…/rollback?version=N` | start the set from the generated shapes, check a file, go back to a kept version |
 | `GET /$/datasets/{name}/shapes/outline`, `POST …/shapes/edit` | the shapes editor's view of the layers and its changes to reader settings: see [The shapes editor](#the-shapes-editor) |
+| `GET /$/datasets/{name}/shapes/diagram` | every node shape as a class diagram, as JSON or Mermaid: see [The shapes editor](#the-shapes-editor) |
 | `GET`/`POST /$/datasets/{name}/shapes/sparql` | a SPARQL query over the shapes: see [Querying the shapes](#querying-the-shapes) |
 | `POST /$/datasets` | `name` (or Fuseki's `dbName`) and one of: `location` + `mode` (attach a directory), `type=mem` or `type=disk` (new empty dataset; `disk` goes to `<location>/<name>`), `alias-of` (an alias), plus `from=<backup file>` to restore into a new dataset; `unionDefaultGraph=true`; `entailment=rdfs` or `entailment=owl-rl` (with `entailmentGraph=`, default `urn:tripletrail:inferred`) keeps the RDFS or OWL 2 RL entailment up to date with every write, like `--rdfs` and `--owl-rl` |
 | `DELETE /$/datasets/{name}` | detach once its running requests finish; `delete-files=true` also removes its directory (only a dataset directory); refused while an alias points at it unless `force=true` |
@@ -1004,6 +1005,18 @@ two requests:
   Values come from the data, so the viewers link only `http` and `https` IRIs and show any
   other IRI (`urn:`, `javascript:`…) as text; `ImageViewer` shows only web images, fetched
   without a referrer, so their host does not learn which record shows them.
+- `GET …/shapes/diagram` (#1106) gives the node shapes of the outline as a class diagram,
+  the one the page's **Diagram** draws: `{"shapes": [{"iri", "name", "classes", "layer",
+  "instances", "parents", "attributes", "links"}]}`. `parents` are the shapes of the classes
+  just above the shape's classes (`rdfs:subClassOf` in the data or the shapes, nearest only); an attribute is
+  `{"path", "name", "kind", "multiplicity"}`, with `kind` the local name of its datatype, class
+  or node kind; a link is a property shape whose values are another shape's (its `sh:node`, or
+  its `sh:class` targeted by a shape drawn), `{"path", "name", "target", "multiplicity"}`. The
+  multiplicity is `1`, `0..1`, `1..*`, `2..5`… from `sh:minCount` and `sh:maxCount`.
+  `layer=own,pack,generated` (a comma list) keeps those layers' shapes, and `format=mermaid`
+  answers the diagram as a Mermaid `classDiagram` (`text/vnd.mermaid`), one class per shape
+  named after it (a name used twice gets `_2`), `<|--` for a parent and `-->` for a link,
+  labelled with the property's name and its multiplicity. Another `format` answers `400`.
 - `POST …/shapes/edit` with `{"changes": [{"shape", "path"?, "setting", "value", "lang"?}]}`
   changes settings in the own set and keeps it as its next version (`{"version", "changed"}`).
   `path` picks the property shape of that `sh:path` (none: the node shape itself); `value:
