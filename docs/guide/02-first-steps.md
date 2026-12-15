@@ -151,8 +151,7 @@ line,sections,km
 After a query has run, the **Explain** tab of the results shows the plan TripleTrail ran. Its
 **Engine** list reads **Detect (TripleTrail)**, and the **Execution plan** gives every step
 (joins, sorts, triple patterns) with the rows it gave and the time it took, the slowest step
-in orange. **Algebra** below it is the query as SPARQL algebra. The **Explain** button above
-MatGUI gives the same plan in a dialog, with the decisions of the spatial index.
+in orange. **Algebra** below it is the query as SPARQL algebra.
 
 The plan comes from `/ds/explain`, which takes a query like `/ds/query` does:
 
