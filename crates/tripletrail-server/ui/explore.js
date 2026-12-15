@@ -37,6 +37,60 @@ window.TripleTrailExplore = (function () {
   /** Colours of the classes, by first class (Tableau 10). */
   const COLOURS = ["#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948", "#b07aa1", "#ff9da7", "#9c755f", "#bab0ac"];
   const SVG = "http://www.w3.org/2000/svg";
+  /**
+   * How the graph is drawn (#1219), as the Query page's graph view offers it, kept in the
+   * browser: edges straight or curved; edge labels as names, symbols or none; node labels;
+   * node size.
+   */
+  const VIEW_KEY = "tripletrail-explore-view";
+  const VIEW_DEFAULT = { edges: "straight", edgeLabels: "name", nodeLabels: true, size: "m" };
+  const SIZES = { s: 0.7, m: 1, l: 1.4 };
+  function viewOptions() {
+    let v = {};
+    try { v = JSON.parse(localStorage.getItem(VIEW_KEY) || "{}") || {}; } catch (e) { v = {}; }
+    const o = { ...VIEW_DEFAULT, ...v };
+    if (!["straight", "curved"].includes(o.edges)) o.edges = "straight";
+    if (!["name", "symbol", "none"].includes(o.edgeLabels)) o.edgeLabels = "name";
+    if (!(o.size in SIZES)) o.size = "m";
+    o.nodeLabels = o.nodeLabels !== false;
+    return o;
+  }
+  function keepViewOptions(o) {
+    try { localStorage.setItem(VIEW_KEY, JSON.stringify(o)); } catch (e) { /* storage off */ }
+  }
+  /** Short symbols of common predicates, for edge labels as symbols (the Query page's graph view's). */
+  const SYMBOLS = {
+    "http://www.w3.org/1999/02/22-rdf-syntax-ns#type": "a",
+    "http://www.w3.org/2000/01/rdf-schema#label": "lbl",
+    "http://www.w3.org/2000/01/rdf-schema#comment": "cmt",
+    "http://www.w3.org/2000/01/rdf-schema#subClassOf": "⊂",
+    "http://www.w3.org/2000/01/rdf-schema#subPropertyOf": "⊆",
+    "http://www.w3.org/2000/01/rdf-schema#seeAlso": "see",
+    "http://www.w3.org/2002/07/owl#sameAs": "≡",
+    "http://www.w3.org/2002/07/owl#equivalentClass": "≅",
+    "http://www.w3.org/2002/07/owl#inverseOf": "⇄",
+    "http://www.w3.org/2004/02/skos/core#prefLabel": "★",
+    "http://www.w3.org/2004/02/skos/core#altLabel": "☆",
+    "http://www.w3.org/2004/02/skos/core#broader": "↑",
+    "http://www.w3.org/2004/02/skos/core#narrower": "↓",
+    "http://www.w3.org/2004/02/skos/core#related": "↔",
+    "http://www.w3.org/2004/02/skos/core#exactMatch": "≡",
+    "http://www.w3.org/2004/02/skos/core#closeMatch": "≈",
+    "http://purl.org/dc/terms/title": "ttl",
+    "http://purl.org/dc/terms/creator": "by",
+    "http://purl.org/dc/terms/subject": "sbj",
+    "http://xmlns.com/foaf/0.1/knows": "⟷",
+    "http://www.opengis.net/ont/geosparql#hasGeometry": "geo",
+    "http://www.opengis.net/ont/geosparql#asWKT": "wkt",
+  };
+  /** An edge's path: a line, or a bend to the right of its direction; and its label's point. */
+  function edgeShape(a, b, curved) {
+    if (!curved) return { d: "M" + a.x + " " + a.y + " L" + b.x + " " + b.y, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 3 };
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const cx = (a.x + b.x) / 2 - dy * 0.2, cy = (a.y + b.y) / 2 + dx * 0.2;
+    return { d: "M" + a.x + " " + a.y + " Q" + cx + " " + cy + " " + b.x + " " + b.y,
+      x: 0.25 * a.x + 0.5 * cx + 0.25 * b.x, y: 0.25 * a.y + 0.5 * cy + 0.25 * b.y - 3 };
+  }
 
   let ui = null;
   let state = null;
@@ -82,6 +136,7 @@ window.TripleTrailExplore = (function () {
       paths: [], // [from IRI, to IRI] of the paths shown, in order
       pathEdges: new Set(), // keys of the edges on a shown path
       pathFrom: null, // the node a path is to start from, once "Path from here" is picked
+      look: viewOptions(), // how the graph is drawn (#1219)
       edges: new Map(), // "from|pred|to" -> edge
       groups: new Map(), // "iri|dir|pred" -> group
       open: new Set(), // expanded IRIs, in order
@@ -546,10 +601,11 @@ window.TripleTrailExplore = (function () {
     if (!svg || !state) return;
     if (!drawn) { draw(); return; }
     view();
+    const curved = state.look.edges === "curved";
     for (const [e, line, t] of drawn.edges) {
-      line.setAttribute("x1", e.from.x); line.setAttribute("y1", e.from.y);
-      line.setAttribute("x2", e.to.x); line.setAttribute("y2", e.to.y);
-      if (t) { t.setAttribute("x", (e.from.x + e.to.x) / 2); t.setAttribute("y", (e.from.y + e.to.y) / 2 - 3); }
+      const sh = edgeShape(e.from, e.to, curved);
+      line.setAttribute("d", sh.d);
+      if (t) { t.setAttribute("x", sh.x); t.setAttribute("y", sh.y); }
     }
     for (const [g, box, link] of drawn.groups) {
       box.setAttribute("transform", "translate(" + g.x + "," + g.y + ")");
@@ -566,16 +622,20 @@ window.TripleTrailExplore = (function () {
     const groups = visibleGroups();
     const out = [];
     drawn = { edges: [], groups: [], nodes: [] };
+    const look = state.look;
+    const scale = SIZES[look.size];
+    layer.classList.toggle("ex-no-labels", !look.nodeLabels);
     for (const e of edges) {
-      const line = svgEl("line", { x1: e.from.x, y1: e.from.y, x2: e.to.x, y2: e.to.y, class: "ex-edge" + (state.pathEdges.has(e.key) ? " ex-path" : ""), "marker-end": "url(#ex-arrow)" });
+      const sh = edgeShape(e.from, e.to, look.edges === "curved");
+      const line = svgEl("path", { d: sh.d, class: "ex-edge" + (state.pathEdges.has(e.key) ? " ex-path" : ""), "marker-end": "url(#ex-arrow)" });
       const title = svgEl("title");
       title.textContent = predName(e.pred) + " (" + e.pred + ")";
       line.append(title);
       out.push(line);
       let t = null;
-      if (edges.length <= 150) {
-        t = svgEl("text", { x: (e.from.x + e.to.x) / 2, y: (e.from.y + e.to.y) / 2 - 3, class: "ex-edge-label" });
-        t.textContent = predName(e.pred);
+      if (edges.length <= 150 && look.edgeLabels !== "none") {
+        t = svgEl("text", { x: sh.x, y: sh.y, class: "ex-edge-label" });
+        t.textContent = look.edgeLabels === "symbol" ? SYMBOLS[e.pred] || predName(e.pred) : predName(e.pred);
         out.push(t);
       }
       drawn.edges.push([e, line, t]);
@@ -605,9 +665,9 @@ window.TripleTrailExplore = (function () {
         transform: "translate(" + n.x + "," + n.y + ")", tabindex: "0", role: "button",
       });
       g.dataset.node = n.id;
-      g.append(svgEl("circle", { r: n.id === state.start ? 11 : 8, fill: colourOf(n), "stroke-dasharray": n.blank ? "2 2" : null }));
-      if (n.iri && !open) g.append(svgEl("circle", { r: 3, class: "ex-more" }));
-      const t = svgEl("text", { x: 13, y: 4 });
+      g.append(svgEl("circle", { r: (n.id === state.start ? 11 : 8) * scale, fill: colourOf(n), "stroke-dasharray": n.blank ? "2 2" : null }));
+      if (n.iri && !open) g.append(svgEl("circle", { r: 3 * scale, class: "ex-more" }));
+      const t = svgEl("text", { x: 5 + 8 * scale, y: 4 });
       t.textContent = n.label.length > 40 ? n.label.slice(0, 39) + "…" : n.label;
       g.append(t);
       const title = svgEl("title");
@@ -744,6 +804,27 @@ window.TripleTrailExplore = (function () {
   }
 
   // ---------- filters and export ----------
+  /** The View menu (#1219): how the graph is drawn, kept in the browser. */
+  function viewMenu() {
+    const { el } = ui;
+    const set = (k, v) => { state.look = { ...state.look, [k]: v }; keepViewOptions(state.look); draw(); };
+    const choice = (legend, k, options) => el("fieldset", { class: "ex-view-set" }, el("legend", {}, legend),
+      ...options.map(([v, label]) => el("label", { class: "small" },
+        el("input", { type: "radio", name: "ex-view-" + k, value: v, checked: state.look[k] === v, onchange: () => set(k, v) }), " ", label)));
+    const dialog = el("dialog", { class: "ex-filters ex-view", "aria-label": "View" },
+      el("h3", {}, "View"),
+      choice("Edges", "edges", [["straight", "Straight"], ["curved", "Curved"]]),
+      choice("Edge labels", "edgeLabels", [["name", "Names"], ["symbol", "Symbols"], ["none", "None"]]),
+      choice("Node size", "size", [["s", "Small"], ["m", "Medium"], ["l", "Large"]]),
+      el("label", { class: "small" }, el("input", { type: "checkbox", id: "ex-view-node-labels", checked: state.look.nodeLabels, onchange: (ev) => set("nodeLabels", ev.target.checked) }), " Node labels"),
+      el("p", { class: "muted small" }, "Ctrl+click (⌘ on a Mac) a node, or Ctrl+Enter, to describe it in the panel without opening its links."),
+      el("div", { class: "toolbar" },
+        el("button", { class: "btn", onclick: () => { state.look = { ...VIEW_DEFAULT }; keepViewOptions(state.look); draw(); dialog.close(); dialog.remove(); } }, "Reset"),
+        el("button", { class: "btn", onclick: () => { dialog.close(); dialog.remove(); } }, "Close")));
+    dialog.addEventListener("close", () => { dialog.remove(); document.getElementById("ex-view-btn")?.focus(); });
+    document.body.append(dialog);
+    dialog.showModal();
+  }
   function filters() {
     const { el } = ui;
     const preds = [...new Set([...state.edges.values()].map((e) => e.pred).concat([...state.groups.values()].map((g) => g.pred)))].sort();
@@ -808,7 +889,7 @@ window.TripleTrailExplore = (function () {
     const css = getComputedStyle(page());
     const colour = (v) => css.getPropertyValue(v).trim() || "#888";
     const style = document.createElementNS(SVG, "style");
-    style.textContent = ".ex-edge{stroke:" + colour("--muted") + ";stroke-width:1}.ex-edge-label,.ex-node text,.ex-group text{font:11px sans-serif;fill:" + colour("--text") +
+    style.textContent = ".ex-edge{fill:none;stroke:" + colour("--muted") + ";stroke-width:1}.ex-no-labels .ex-node text{display:none}.ex-edge-label,.ex-node text,.ex-group text{font:11px sans-serif;fill:" + colour("--text") +
       "}.ex-edge-label{fill:" + colour("--muted") + ";font-size:9px}.ex-group rect{fill:" + colour("--surface-2") + ";stroke:" + colour("--border") + "}.ex-more{fill:#fff}.ex-node circle{stroke:#fff;stroke-width:1.5}";
     copy.prepend(style);
     copy.setAttribute("xmlns", SVG);
@@ -1079,6 +1160,7 @@ window.TripleTrailExplore = (function () {
       el("div", { class: "toolbar ex-bar" }, form,
         el("button", { class: "btn", onclick: () => fit(false) }, "Fit"),
         el("button", { class: "btn", onclick: filters }, "Filter"),
+        el("button", { class: "btn", id: "ex-view-btn", onclick: viewMenu, title: "How the graph is drawn: edges, labels, node size" }, "View"),
         el("button", { class: "btn ex-map-btn", "aria-pressed": "false", onclick: toggleMap, title: "Show the nodes that have a geometry on a map beside the graph" }, "Map"),
         el("button", { class: "btn", onclick: exportSvg }, "SVG"),
         el("button", { class: "btn", onclick: () => download("explore.rq", "application/sparql-query", constructQuery()) }, "CONSTRUCT"),
@@ -1251,7 +1333,7 @@ window.TripleTrailExplore = (function () {
       userView = true;
       draw();
     }, { passive: false });
-    const activate = (target) => {
+    const activate = (target, describeOnly) => {
       const group = target.closest("[data-group]");
       if (group) { const g = state.groups.get(group.dataset.group); if (g) openGroup(g, (state.openGroups.get(g.key) || 0) + 1).then(() => { const n = state.nodes.get(state.selected); if (n) select_(n); }).catch(ui.fail); return; }
       const node = target.closest("[data-node]");
@@ -1259,10 +1341,12 @@ window.TripleTrailExplore = (function () {
       const n = state.nodes.get(node.dataset.node);
       if (!n) return;
       select_(n);
+      // Ctrl+click (⌘) describes the node in the panel without opening its links (#1219).
+      if (describeOnly) return;
       if (n.iri && !state.open.has(n.iri)) expand(n).then(() => { if (state.selected === n.id) select_(n); }).catch(ui.fail);
     };
-    svg.addEventListener("click", (ev) => { if (!moved) activate(down && svg.contains(down) ? down : ev.target); down = null; });
-    svg.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); activate(ev.target); } });
+    svg.addEventListener("click", (ev) => { if (!moved) activate(down && svg.contains(down) ? down : ev.target, ev.ctrlKey || ev.metaKey); down = null; });
+    svg.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); activate(ev.target, ev.ctrlKey || ev.metaKey); } });
   }
 
   /** Called when another page opens. */
