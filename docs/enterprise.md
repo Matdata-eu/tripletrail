@@ -139,7 +139,7 @@ On a dataset whose shapes come from a git repository, the shapes editor's change
 proposed as a pull request (GitHub) or merge request (GitLab) instead of being made on the
 server (#145, licence feature `review`): `POST /$/datasets/{ds}/shapes/proposals`. The server
 commits the changed files on a new branch through the forge's API, the repository's review
-decides, and the merge goes live through the push webhook. On the Shapes page, **Propose…**
+decides, and the merge goes live through the push webhook. On the Shapes page, **Propose as a pull request…** (on Changes)
 opens the pull request from the changes made there, and **Proposals** lists them. Besides the
 dataset's admins, the agents and groups in `datasets.<name>.shapeEditors` of the auth
 configuration (SSO groups, say) may propose: editors propose, the forge's reviewers approve,

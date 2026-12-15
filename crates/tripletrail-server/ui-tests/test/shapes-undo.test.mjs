@@ -126,9 +126,11 @@ test("unsaved changes are undone and redone, by button and keyboard, and the sav
   assert.equal(await page.locator(id("minCount")).inputValue(), "0");
   assert.equal(await redo.isDisabled(), false);
 
-  // The Turtle a save writes, then the save; the history goes with it.
-  await page.getByRole("button", { name: "Preview the Turtle" }).click();
+  // The Turtle a save writes, on Changes (#1228), then the save; the history goes with it.
+  await page.locator("#shapes-mode-changes").click();
+  await page.getByRole("button", { name: "Export Turtle" }).click();
   const turtle = await page.locator("#shapes-out pre").first().textContent();
+  await page.locator("#shapes-mode-browse").click();
   assert.match(turtle, /Railway station/);
   assert.match(turtle, /minCount 0/);
   await save.click();
