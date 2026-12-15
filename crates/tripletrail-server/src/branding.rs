@@ -56,6 +56,9 @@ pub struct Branding {
     pub(crate) links: Vec<(String, String)>,
     pub(crate) support_url: Option<String>,
     pub(crate) contact_email: Option<String>,
+    /// `--docs-url`: where the web UI's documentation links point, without a final `/`
+    /// ([`DOCS_URL`] without it).
+    pub(crate) docs_url: Option<String>,
     /// What a new viewer of the web UI starts on (`--default-dataset`, `--ui-home`,
     /// `--ui-theme`, `--map-view`).
     pub(crate) defaults: Defaults,
@@ -78,6 +81,9 @@ pub(crate) struct Defaults {
     /// The same for one dataset (`--map-view NAME=ZOOM/LAT/LON`), by name.
     pub(crate) map_views: Vec<(String, String)>,
 }
+
+/// Where the web UI's documentation links point unless `--docs-url` says otherwise (#1222).
+pub const DOCS_URL: &str = "https://docs.tripletrail.eu";
 
 /// The pages `--ui-home` may name.
 pub const HOMES: [&str; 5] = ["datasets", "query", "map", "search", "explore"];
@@ -469,6 +475,7 @@ impl Branding {
                 })),
                 "links": self.links.iter().map(|(label, url)| json!({ "label": label, "url": url })).collect::<Vec<_>>(),
                 "supportUrl": self.support_url,
+                "docsUrl": self.docs(),
                 "contactEmail": self.contact_email,
                 "defaults": {
                     "dataset": self.defaults.dataset,
@@ -528,6 +535,25 @@ fn one_line(option: &str, text: &str, max: usize) -> Result<String, String> {
         return Err(format!("{option} takes one line of text"));
     }
     Ok(text.to_owned())
+}
+
+/// `--docs-url`: an http(s) URL, or a path on this server (`/docs`) for documentation served
+/// next to it; a final `/` is dropped, as the pages add the chapter's path.
+fn docs_url(value: &str) -> Result<String, String> {
+    let value = value.trim().trim_end_matches('/');
+    if value.starts_with('/') && !value.starts_with("//") {
+        if value
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '<' | '>' | '\\'))
+        {
+            return Err(format!(
+                "--docs-url takes an http(s) URL or a path, not {value}"
+            ));
+        }
+        return Ok(value.to_owned());
+    }
+    checked_url("--docs-url", value)
+        .map_err(|_| format!("--docs-url takes an http(s) URL or a path, not {value}"))
 }
 
 /// An `http(s)` URL that can go in an HTML attribute as it is.
@@ -661,9 +687,50 @@ fn contrast(a: Rgb, b: Rgb) -> f64 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
+impl Branding {
+    /// Sets where the web UI's documentation links point (`--docs-url`, #1222): an http(s) URL
+    /// or a path on this server; nothing keeps [`DOCS_URL`].
+    pub fn with_docs(mut self, url: Option<&str>) -> Result<Branding, String> {
+        self.docs_url = match url.map(str::trim) {
+            None | Some("") => None,
+            Some(u) => Some(docs_url(u)?),
+        };
+        Ok(self)
+    }
+
+    /// Where the documentation links point, without a final `/`.
+    pub(crate) fn docs(&self) -> &str {
+        self.docs_url.as_deref().unwrap_or(DOCS_URL)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_docs_url_is_a_url_or_a_path_without_a_final_slash() {
+        let b = Branding::new(None, None, None, None, None).unwrap();
+        assert_eq!(b.docs(), "https://docs.tripletrail.eu");
+        let docs = |u: &str| b.clone().with_docs(Some(u)).map(|b| b.docs().to_owned());
+        assert_eq!(
+            docs("https://docs.example.org/tt/").unwrap(),
+            "https://docs.example.org/tt"
+        );
+        assert_eq!(docs("/docs/").unwrap(), "/docs");
+        assert_eq!(docs("  ").unwrap(), "https://docs.tripletrail.eu");
+        for bad in [
+            "docs.example.org",
+            "javascript:alert(1)",
+            "//evil.example",
+            "/a b",
+            "/a\"x",
+        ] {
+            assert!(docs(bad).is_err(), "{bad} is refused");
+        }
+        let json = b.with_docs(Some("/docs")).unwrap().config_json();
+        assert_eq!(json["site"]["docsUrl"], "/docs");
+    }
 
     #[test]
     fn nothing_set_changes_nothing() {

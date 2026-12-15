@@ -12,8 +12,13 @@ window.TripleTrailAccess = (function () {
   const ANYONE = SG + "Anyone";
   const SIGNED_IN = SG + "AuthenticatedAgent";
   const DEFAULT_GRAPH = "urn:x-arq:DefaultGraph";
-  /** The user guide's chapter on access control (docs/guide/12-access-control.md). */
-  const GUIDE = "https://docs.tripletrail.eu/guide/12-access-control";
+  /** The user guide's chapter on access control (docs/guide/12-access-control.md), on the
+   *  documentation site --docs-url names (#1222). */
+  const guide = (anchor) => ui.docs("guide/12-access-control" + (anchor ? "#" + anchor : ""));
+  const guideLink = () => el("a", { href: guide(), target: "_blank", rel: "noopener" }, "Access control, in the guide");
+  /** What a dataset's Access page is for, with the guide's chapter (#1222). */
+  const intro = () => el("p", { class: "page-intro muted", id: "access-intro" },
+    "Who may read and write this dataset's graphs, policy by policy. ", guideLink());
   let ui = null;
   const el = (...a) => ui.el(...a);
   const page = () => document.getElementById("page-access");
@@ -52,8 +57,8 @@ window.TripleTrailAccess = (function () {
     if (anonymousRowRules && !o.anonymous) warnings.push("A policy is for Anyone, but anonymous access is off in the configuration: it applies to every identified caller only.");
     fill(page(),
       el("h2", {}, "Access"),
-      el("p", { class: "muted" }, "Who may read and write each dataset. Changes are written as sparql-guard policies in ", el("code", {}, o.configFile), "'s policy files and ",
-        o.review ? "apply when a second admin approves them." : "apply at once."),
+      el("p", { class: "page-intro muted", id: "access-intro" }, "Who may read and write each dataset. Changes are written as sparql-guard policies in ", el("code", {}, o.configFile), "'s policy files and ",
+        o.review ? "apply when a second admin approves them. " : "apply at once. ", guideLink()),
       warnings.map((w) => el("p", { class: "access-warning", role: "note" }, w)),
       o.review ? await proposalsSection() : null,
       table("Datasets", ["Dataset", "Policies", "Files", ""], o.datasets.map((d) =>
@@ -382,6 +387,7 @@ window.TripleTrailAccess = (function () {
     fill(page(),
       el("p", {}, el("a", { href: "/$/ui/access", "data-route": true }, "← Access")),
       el("h2", {}, `Access to ${name}`),
+      intro(),
       !d.editable ? el("p", { class: "access-warning" }, "These policies are not in Turtle (.ttl) files and cannot be edited here.") : null,
       !d.ownPolicies ? el("p", { class: "muted" }, "This dataset uses the default policies. Saving gives it its own policy file, starting as a copy of them.") : null,
       blank ? el("p", { class: "muted small" }, `${blank} polic${blank > 1 ? "ies" : "y"} without an IRI are not shown and stay as they are.`) : null,
@@ -656,7 +662,7 @@ window.TripleTrailAccess = (function () {
         el("p", { class: "muted" }, "This server was started without an access configuration, so there is nothing to show here. With one, callers get API keys " +
           "or a sign-in, in groups, and policies say per dataset and per graph who may read and who may write: these pages show and change them."),
         el("p", { class: "muted" }, "To turn it on, start the server with ", el("code", {}, "--auth-config"), " and a configuration file, as ",
-          el("a", { href: GUIDE, target: "_blank", rel: "noopener" }, "the guide's chapter on access control"), " shows.")),
+          el("a", { href: guide(), target: "_blank", rel: "noopener" }, "the guide's chapter on access control"), " shows.")),
     ];
   }
 
@@ -669,7 +675,7 @@ window.TripleTrailAccess = (function () {
       // A server started without --auth-config answers 404 here: a normal setup, not a
       // failure (#1190).
       if (e.status === 404 && /not configured/i.test(e.message || "")) { fill(page(), off()); return; }
-      fill(page(), el("p", { class: "error" }, e.status === 403 ? "The access pages need the group tripletrail:admin." :
+      fill(page(), el("h2", {}, "Access"), el("p", { class: "page-intro muted", id: "access-intro" }, guideLink()), el("p", { class: "error" }, e.status === 403 ? "The access pages need the group tripletrail:admin." :
         e.status === 404 ? e.message : "The access pages could not be loaded: " + e.message));
     }
   }

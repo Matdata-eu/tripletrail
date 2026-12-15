@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-site-name="{{SITE_NAME}}" data-support-url="{{SUPPORT}}" data-contact-email="{{CONTACT}}" data-ui-home="{{UI_HOME}}" data-ui-theme="{{UI_THEME}}" data-default-dataset="{{DEFAULT_DATASET}}" data-map-view="{{MAP_VIEW}}" data-map-views="{{MAP_VIEWS}}">
+<html lang="en" data-site-name="{{SITE_NAME}}" data-support-url="{{SUPPORT}}" data-docs-url="{{DOCS}}" data-contact-email="{{CONTACT}}" data-ui-home="{{UI_HOME}}" data-ui-theme="{{UI_THEME}}" data-default-dataset="{{DEFAULT_DATASET}}" data-map-view="{{MAP_VIEW}}" data-map-views="{{MAP_VIEWS}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -80,6 +80,9 @@
     <button class="icon-btn" id="help-btn" type="button" title="Help: a short tour of the server" aria-label="Help">
       <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6.1 6.2a1.95 1.95 0 1 1 2.7 1.8c-.5.2-.8.6-.8 1.1v.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="11.6" r="1" fill="currentColor"/></svg>
     </button>
+    <a class="icon-btn docs-link" id="docs-link" data-docs="guide/" target="_blank" rel="noopener" title="Documentation: the user guide, in a new tab" aria-label="Documentation">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>
+    </a>
     <button class="icon-btn" id="about-btn" type="button" title="About, credits and feedback" aria-label="About, credits and feedback">
       <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 7.2v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="4.9" r="1" fill="currentColor"/></svg>
     </button>
@@ -135,6 +138,7 @@
 
   <section class="page" id="page-tasks" hidden>
     <div class="toolbar"><h1>Tasks</h1><span class="grow"></span><button class="btn" id="tasks-refresh" type="button">Refresh</button></div>
+    <p class="page-intro muted" id="tasks-intro">The loads, backups, snapshots and compactions that ran since the server started, and how each went. <a data-docs="guide/13-production" target="_blank" rel="noopener">Running in production, in the guide</a></p>
     <div class="card table-wrap">
       <table class="grid" id="tasks-table">
         <thead><tr><th>Task</th><th>Dataset</th><th>Started</th><th>Finished</th><th class="num">Quads</th><th>Result</th></tr></thead>
@@ -143,6 +147,7 @@
       <p class="empty muted" id="tasks-empty" hidden>No tasks have run since the server started.</p>
     </div>
     <div class="toolbar"><h1>Backups</h1><span class="muted small" id="backup-dir"></span></div>
+    <p class="page-intro muted" id="backups-intro">Each dataset's backups, as compressed N-Quads files: restore one as a new dataset. <a data-docs="guide/13-production#backups" target="_blank" rel="noopener">Backups, in the guide</a></p>
     <div class="card table-wrap">
       <table class="grid" id="backups-table">
         <thead><tr><th>File</th><th class="num">Size</th><th>Written</th><th></th></tr></thead>

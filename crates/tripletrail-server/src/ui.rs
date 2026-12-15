@@ -335,6 +335,7 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
                     "{{CONTACT}}",
                     &html_attribute(brand.contact_email.as_deref().unwrap_or_default()),
                 )
+                .replace("{{DOCS}}", &html_attribute(brand.docs()))
                 .replace("{{CUSTOM_CSS}}", brand.css_link())
                 .replace(
                     "{{MAP_VIEWS}}",

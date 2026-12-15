@@ -1084,8 +1084,13 @@
   // The dataset a page opens on when its link names none and the viewer has not picked one:
   // the server's --default-dataset when the viewer may see it, else the first.
   const DEFAULT_DATASET = document.documentElement.dataset.defaultDataset || "";
+  // Where the documentation is (--docs-url, #1222): the one base of every guide link. A link
+  // with `data-docs="guide/…"` gets its address from it.
+  const DOCS = (document.documentElement.dataset.docsUrl || "https://docs.tripletrail.eu").replace(/\/+$/, "");
+  const docs = (path) => DOCS + "/" + String(path || "").replace(/^\/+/, "");
+  for (const a of document.querySelectorAll("a[data-docs]")) a.href = docs(a.dataset.docs);
   const preferred = (names) => (DEFAULT_DATASET && names.includes(DEFAULT_DATASET) ? DEFAULT_DATASET : names[0]);
-  const shared = { preferred, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
+  const shared = { preferred, docs, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
   window.addEventListener("popstate", route);
   // Tabs that do not fit the top bar go into a More menu at the end of the row (#549), last tab
   // first, so none runs under the search box. On narrow screens (the CSS puts the tabs on a row of
