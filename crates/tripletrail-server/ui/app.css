@@ -1187,3 +1187,8 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .records-columns-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; display: flex; flex-direction: column; gap: 4px; padding: 6px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 4px 12px rgba(0,0,0,.12); white-space: nowrap; }
 .records-table a.records-iri { color: var(--brand); text-decoration: none; }
 .records-table a.records-iri:hover { text-decoration: underline; }
+/* Explore's View menu (#1219) */
+path.ex-edge { fill: none; }
+.ex-no-labels .ex-node text { display: none; }
+.ex-view-set { border: 0; padding: 0; margin: 0 0 8px; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.ex-view-set legend { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
