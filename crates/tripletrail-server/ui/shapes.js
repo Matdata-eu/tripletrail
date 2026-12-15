@@ -3,7 +3,10 @@
 // the dataset's own files with live checks, and roll back to a kept version. The SHACL Core
 // constraints of a shape (#1137) are set in its form's Constraints block, from a menu that the
 // editor shapes (GET …/shapes/form) fill, and property groups are made, renamed and ordered.
-// Unsaved changes are undone and redone (#1138) with the buttons, Ctrl+Z and Ctrl+Shift+Z. Saving goes
+// Unsaved changes are undone and redone (#1138) with the buttons, Ctrl+Z and Ctrl+Shift+Z. They are
+// one draft for the whole dataset (#1224, shapes-draft.js), kept in the browser across reloads
+// until Save or Discard, and the bar above the page shows either the draft or the saved
+// version. Saving goes
 // through the shapes admin API (/$/datasets/{ds}/shapes/…), which checks every version before
 // it is kept. Plain JavaScript like app.js, which calls TripleTrailShapes.render(ui, args).
 //
@@ -21,6 +24,8 @@ window.TripleTrailShapes = (function () {
   const base = (ds) => "/$/datasets/" + encodeURIComponent(ds) + "/shapes";
   const short = (iri) => (iri || "").replace(/^.*[/#:]/, "") || iri;
   const title = (s) => s.label || s.name || (s.classes && s.classes[0] ? short(s.classes[0]) : short(s.iri)) || "(unnamed shape)";
+  const Draft = window.TripleTrailShapesDraft;
+  const storage = () => { try { return window.localStorage; } catch (e) { return null; } };
 
   async function render(shared, args) {
     ui = shared;
@@ -33,7 +38,8 @@ window.TripleTrailShapes = (function () {
     }
     // The link's shape (`?shape=IRI`), else the one picked before on this dataset.
     const linked = new URLSearchParams(location.search).get("shape");
-    state = { ds, names, outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), setChanges: {}, newGroups: [], added: new Set(), undo: [], redo: [], error: null, search: "", profile: "", newProfiles: [], formFor: null, form: state ? state.form : null };
+    const who = ui.who ? await ui.who().catch(() => "") : "";
+    state = { ds, names, who, view: "draft", outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), setChanges: {}, newGroups: [], added: new Set(), undo: [], redo: [], error: null, search: "", profile: "", newProfiles: [], formFor: null, form: state ? state.form : null };
     await load();
   }
 
@@ -59,6 +65,7 @@ window.TripleTrailShapes = (function () {
     }
     if (!shapes.some((s) => s.iri === state.selected)) state.selected = shapes.length ? shapes[0].iri : null;
     clearChanges();
+    fromDraft();
     if (state.profile && !profiles().some((p) => p.iri === state.profile)) state.profile = "";
     draw();
   }
@@ -67,10 +74,40 @@ window.TripleTrailShapes = (function () {
   const profiles = () => [...(state.outline.profiles || []), ...state.newProfiles];
   const profileName = (iri) => { const p = profiles().find((x) => x.iri === iri); return p && p.label ? p.label : short(iri); };
   /** The edit's body: the changes, the new profiles and the groups made, renamed or moved. */
-  const editBody = () => JSON.stringify({ changes: [...state.changes.values()], profiles: state.newProfiles, groups: [...state.groupChanges.values()],
-    ...(Object.keys(state.setChanges).length ? { set: state.setChanges } : {}) });
+  const editBody = () => JSON.stringify(Draft.body(toDraft()));
   /** How many changes are not saved yet. */
   const pending = () => state.changes.size + state.groupChanges.size + Object.keys(state.setChanges).length;
+  /** The unsaved changes as a draft (shapes-draft.js). */
+  const toDraft = () => ({
+    changes: [...state.changes], groups: [...state.groupChanges], set: { ...state.setChanges }, added: [...state.added],
+    newGroups: state.newGroups.map((g) => ({ ...g })), newProfiles: state.newProfiles.map((p) => ({ ...p })),
+  });
+  /** The draft kept in the browser for this dataset (#1224), if any, as the unsaved changes. */
+  function fromDraft() {
+    const d = storage() && Draft.read(storage(), state.ds, state.who);
+    if (!d) { state.draftVersion = null; return; }
+    state.changes = new Map(d.changes);
+    state.groupChanges = new Map(d.groups);
+    state.setChanges = { ...d.set };
+    state.added = new Set(d.added);
+    state.newGroups = d.newGroups;
+    state.newProfiles = d.newProfiles;
+    state.draftVersion = d.version ?? null;
+  }
+  /** Keeps the unsaved changes in the browser, or removes them there once there are none. */
+  function persist() {
+    if (!state || !state.outline || !storage()) return;
+    if (!pending() && !state.newGroups.length && !state.newProfiles.length) state.draftVersion = null;
+    else if (state.draftVersion == null) state.draftVersion = state.outline.version ?? null;
+    Draft.keep(storage(), state.ds, state.who, toDraft(), state.draftVersion);
+  }
+  /** Discard: the draft is gone, here and in the browser. */
+  function discard() {
+    clearChanges();
+    if (storage()) Draft.drop(storage(), state.ds, state.who);
+    state.view = "draft";
+    draw();
+  }
   function clearChanges() {
     state.undo = [];
     state.redo = [];
@@ -184,7 +221,7 @@ window.TripleTrailShapes = (function () {
     const items = shapes.map((s) => el("li", {},
       el("button", {
         type: "button", class: "shapes-item" + (s.iri === state.selected ? " active" : ""), "aria-current": s.iri === state.selected ? "true" : null,
-        onclick: () => { if (leaveChanges()) { state.selected = s.iri; state.formFor = null; clearChanges(); draw(); } },
+        onclick: () => { state.selected = s.iri; state.formFor = null; draw(); },
       },
       el("span", { class: "shapes-item-title" }, title(s)),
       el("span", { class: "shapes-badges" },
@@ -236,6 +273,8 @@ window.TripleTrailShapes = (function () {
     if (preview) preview.disabled = false;
     for (const b of page().querySelectorAll("#shapes-propose, #shapes-map, #shapes-describe, #shapes-search, #shapes-api, #shapes-validate, #shapes-discard")) b.disabled = false;
     page().querySelector(".shapes-actions")?.setAttribute("data-pending", "");
+    persist();
+    showingBar();
     const back = page().querySelector("#shapes-undo");
     if (back) back.disabled = !state.undo.length;
     const again = page().querySelector("#shapes-redo");
@@ -320,7 +359,7 @@ window.TripleTrailShapes = (function () {
       svg("text", { x: 10, y: 17, class: "sd-title" }, clip(title(n), 28)),
       main ? null : svg("text", { x: W - 10, y: 17, "text-anchor": "end", class: "sd-muted" }, n.instances != null ? ui.fmtNum(n.instances) : ""));
     const go = (g, n) => {
-      const pick = () => { if (leaveChanges()) { state.selected = n.iri; state.formFor = null; clearChanges(); draw(); } };
+      const pick = () => { state.selected = n.iri; state.formFor = null; draw(); };
       g.addEventListener("click", pick);
       g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } });
       return g;
@@ -977,21 +1016,26 @@ window.TripleTrailShapes = (function () {
           title: "Validate the data with the shapes as they are and as the unsaved changes would make them, saving nothing" }, "Preview validation"),
         el("button", { type: "button", class: "btn", id: "shapes-validate-shape", onclick: () => validate(true),
           title: "Validate the data with this node shape only (with the unsaved changes, if any), saving nothing" }, "Validate this shape"),
-        el("button", { type: "button", class: "btn", id: "shapes-discard", disabled: !pending(), onclick: () => { clearChanges(); draw(); } }, "Discard")),
+        el("button", { type: "button", class: "btn", id: "shapes-discard", disabled: !pending(), onclick: discard }, "Discard")),
       dataChoice(),
       el("div", { id: "shapes-out" }),
       s.layer === "own" && s.file ? turtle(s.file) : null);
   }
 
-  function leaveChanges() {
-    return pending() === 0 || confirm(`Leave ${pending()} unsaved change(s)?`);
-  }
+  // A tab closed or reloaded with a draft asks first (#1224); the draft is kept either way.
+  window.addEventListener("beforeunload", (e) => {
+    if (!state || !state.outline || document.body.dataset.page !== "shapes" || !pending()) return;
+    e.preventDefault();
+    e.returnValue = "";
+  });
 
   async function save() {
     // The field edited last keeps the focus after the save, as the page is drawn again.
     const focus = state.lastField;
     try {
       const r = await ui.api("POST", base(state.ds) + "/edit", { body: editBody(), type: "application/json" });
+      if (storage()) Draft.drop(storage(), state.ds, state.who);
+      state.view = "draft";
       state.focus = focus;
       await load();
       // Once the page is drawn again with the saved set, so that "Saved" means it shows (#1163).
@@ -1386,8 +1430,52 @@ window.TripleTrailShapes = (function () {
     dialog.showModal();
   }
 
+  // ---------- the "Showing: draft / saved version" bar (#1224) ----------
+  /** The bar: what the page shows, the switch, and how many changes the draft holds. */
+  function showing() {
+    const n = pending();
+    const saved = state.view === "saved";
+    const o = state.outline;
+    const stale = n && state.draftVersion != null && o.version != null && state.draftVersion !== o.version;
+    return el("div", { class: "shapes-showing" + (saved ? " saved" : ""), id: "shapes-showing", role: "status" },
+      el("span", { class: "shapes-showing-what" }, "Showing: ", el("strong", {}, saved ? "saved version" : "draft")),
+      el("span", { class: "muted small", id: "shapes-showing-count" },
+        n ? `${n} unsaved change${n > 1 ? "s" : ""}` : "no unsaved changes"),
+      stale ? el("span", { class: "small access-warning" }, `The draft was started on version ${state.draftVersion}; the shapes were saved as version ${o.version} since.`) : null,
+      el("span", { class: "shapes-showing-switch", role: "group", "aria-label": "Show" },
+        el("button", { type: "button", class: "btn small", id: "shapes-show-draft", "aria-pressed": saved ? "false" : "true",
+          onclick: () => { state.view = "draft"; draw(); } }, "Draft"),
+        el("button", { type: "button", class: "btn small", id: "shapes-show-saved", "aria-pressed": saved ? "true" : "false",
+          disabled: !n && !saved, title: n ? "The shapes as saved, without the draft's changes" : "There are no unsaved changes",
+          onclick: () => { state.view = "saved"; draw(); } }, "Saved version")));
+  }
+  /** The bar again, once a change is made without drawing the page again. */
+  function showingBar() {
+    const bar = page().querySelector("#shapes-showing");
+    if (bar) bar.replaceWith(showing());
+  }
+  /**
+   * The page as saved: drawn without the draft's changes, which stay as they are, and with
+   * nothing that changes the shapes.
+   */
+  function savedView(build) {
+    const keep = { changes: state.changes, groups: state.groupChanges, set: state.setChanges, added: state.added, newGroups: state.newGroups, newProfiles: state.newProfiles };
+    state.changes = new Map(); state.groupChanges = new Map(); state.setChanges = {}; state.added = new Set(); state.newGroups = []; state.newProfiles = [];
+    try { return build(); } finally {
+      state.changes = keep.changes; state.groupChanges = keep.groups; state.setChanges = keep.set; state.added = keep.added; state.newGroups = keep.newGroups; state.newProfiles = keep.newProfiles;
+    }
+  }
   function draw() {
-    fill(page(), header(), el("div", { class: "shapes-layout" }, sidebar(), details()));
+    if (state.view === "saved" && !pending()) state.view = "draft";
+    const saved = state.view === "saved";
+    const layout = saved ? savedView(() => el("div", { class: "shapes-layout" }, sidebar(), details()))
+      : el("div", { class: "shapes-layout" }, sidebar(), details());
+    if (saved) {
+      layout.querySelector(".shapes-actions")?.remove();
+      for (const c of layout.querySelectorAll(".shapes-main input, .shapes-main select, .shapes-main textarea, .shapes-main button:not([aria-expanded]):not([aria-pressed]):not(.copy-btn)")) c.disabled = true;
+    }
+    fill(page(), header(), showing(), layout);
+    persist();
     if (state.focus) {
       const to = document.getElementById(state.focus);
       state.focus = null;
