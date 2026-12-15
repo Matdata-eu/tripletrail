@@ -467,7 +467,7 @@
   /** The endpoints of a dataset, each with the clients that use it. */
   function endpoints(ds) {
     const base = location.origin + "/" + encodeURIComponent(ds.name);
-    const writes = ds.alias || ds.mode === "read-write";
+    const writes = ds.mode === "read-write";
     return [
       ["SPARQL query", base + "/sparql", "Any SPARQL 1.1 client: MatGUI, rdflib, Jena, YASGUI."],
       ["SPARQL update", base + "/update", writes ? "SPARQL 1.1 Update; needs a write token when the server asks for one." : "Read-only: updates are refused."],
@@ -566,6 +566,8 @@
     try {
       mine = await api("GET", "/$/limits/" + encodeURIComponent(ds.name));
     } catch (e) {
+      // The section always shows now (#1211): never leave another dataset's limits in the form.
+      if (current && current.name === ds.name) { form.hidden = true; note.textContent = "The limits could not be read: " + e.message; }
       return;
     }
     if (!current || current.name !== ds.name) return;
