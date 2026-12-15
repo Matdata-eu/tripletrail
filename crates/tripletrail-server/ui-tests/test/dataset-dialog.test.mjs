@@ -104,7 +104,7 @@ test("the dialog groups a dataset by task, the section in the link (#1211)", asy
   assert.equal(await page.locator("#ds-stats").isVisible(), false);
   // Maintenance: back up, snapshot and detach, each said in a line.
   await nav.getByRole("button", { name: "Maintenance" }).click();
-  assert.deepEqual(await page.locator("#ds-actions .ds-card h4").allInnerTexts(), ["Back up", "Snapshot", "Detach"]);
+  assert.deepEqual(await page.locator("#ds-actions .ds-task h4").allInnerTexts(), ["Back up", "Snapshot", "Detach"]);
   // Add data, from the link too.
   await page.goto(base + "/$/ui/datasets/ds?section=add");
   await page.locator("#ds-upload").waitFor();

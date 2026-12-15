@@ -365,7 +365,7 @@
       oninput: (e) => { dsView.q = e.target.value; drawDatasets(); } });
     const modes = el("div", { class: "ds-modes", role: "group", "aria-label": "Mode" },
       [["all", "All"], ["read-write", "Read-write"], ["read-only", "Read-only"], ["alias", "Aliases"]].map(([k, label]) =>
-        el("button", { type: "button", class: "btn small", "data-mode": k, "aria-pressed": String(dsView.mode === k),
+        el("button", { type: "button", class: "btn", "data-mode": k, "aria-pressed": String(dsView.mode === k),
           onclick: () => { dsView.mode = k; for (const b of modes.querySelectorAll("[data-mode]")) b.setAttribute("aria-pressed", String(b.dataset.mode === k)); drawDatasets(); } }, label)));
     const menu = el("div", { class: "ds-cols-menu", id: "datasets-columns", hidden: true });
     const drawMenu = () => menu.replaceChildren(
@@ -425,7 +425,7 @@
       const open = () => go("datasets/" + encodeURIComponent(d.name));
       return el("tr", { class: "clickable", onclick: (e) => { if (!e.target.closest("button, a, input")) open(); } },
         el("td", { class: "ds-open" },
-          el("button", { class: "btn small primary", type: "button", title: "Query " + d.name, onclick: () => go("query/" + encodeURIComponent(d.name)) }, "Query"),
+          el("button", { class: "btn small", type: "button", title: "Query " + d.name, onclick: () => go("query/" + encodeURIComponent(d.name)) }, "Query"),
           el("button", { class: "btn small", type: "button", title: "Open " + d.name + " on the map", onclick: () => go("map/" + encodeURIComponent(d.name)) }, "Map")),
         el("td", { class: "ds-name" }, el("span", { class: "name" }, readyDot(d),
           el("button", { type: "button", class: "link-btn", title: "Details of " + d.name, onclick: open }, d.name),
@@ -507,7 +507,7 @@
     $("#ds-nav").replaceChildren(...list.map(([k, label]) => el("button", { type: "button", class: "ds-nav-btn", id: "ds-nav-" + k, "data-section": k,
       onclick: () => showSection(ds, k) }, label)));
     const btn = (label, fn, cls = "") => el("button", { class: "btn " + cls, type: "button", onclick: fn }, label);
-    const card = (h, p, button, danger) => el("div", { class: "ds-card" + (danger ? " danger" : "") },
+    const card = (h, p, button, danger) => el("div", { class: "ds-task" + (danger ? " danger" : "") },
       el("div", { class: "grow" }, el("h4", {}, h), el("p", { class: "muted small" }, p)), button);
     const group = (h, items) => { const dl = el("dl", { class: "kv" }); kv(dl, items); return el("div", { class: "ds-group" }, el("h4", {}, h), dl); };
     if (ds.alias) {
