@@ -56,6 +56,7 @@ window.TripleTrailMap = (function () {
   let when = ""; // the time shown (`datetime`, map-share.js), or "" for every time
   let preview = null; // the id of proposed shapes it is drawn with (/{ds}/tiles/preview/{id}), or null
   let labelStrip = null; // what the shapes take out of labels (tts:labelStrip), or null
+  let ogcShown = null; // the collections in view, for the OGC API panel (map-ogc.js)
   /** Tile URL template `tiles` with filter query `q`: after its own query (its `?v=`, #869), if
    *  it has one. */
   const withQuery = (tiles, q) => (q ? tiles + (tiles.includes("?") ? "&" : "?") + q : tiles);
@@ -216,7 +217,9 @@ window.TripleTrailMap = (function () {
         el("span", { class: "grow" }),
         preview ? el("span", { class: "map-preview", role: "status" }, "Preview of proposed shapes, not saved. ",
           el("a", { href: "/$/ui/map/" + encodeURIComponent(name) }, "The dataset's own map")) : null,
-        el("a", { class: "btn", href: service(name, "ogc/collections?f=html"), title: "The same collections as OGC API – Features" }, "OGC API"),
+        // What the OGC API is and how to use it in a GIS (map-ogc.js, #1215).
+        el("button", { type: "button", class: "btn", id: "map-ogc-btn", title: "Use this map's layers in QGIS and other GIS tools (OGC API – Features)",
+          onclick: () => window.TripleTrailMapOgc && window.TripleTrailMapOgc.open({ ui, ds: name, shown: () => (ogcShown ? ogcShown() : []) }) }, "OGC API"),
         el("a", { class: "btn", href: "/$/ui/workbench?configure=" + encodeURIComponent(name), "data-route": "", title: "Change what the map shows by asking an AI model, with your own key, in a new workspace" }, "Configure with AI")),
       el("div", { class: "map-wrap" }, el("aside", { class: "map-side card" }, views, el("h3", {}, "Layers"), layers), canvas,
         el("aside", { class: "map-detail card", id: "map-detail", hidden: true })));
@@ -247,6 +250,7 @@ window.TripleTrailMap = (function () {
     } catch (e) { /* a pattern JavaScript reads otherwise strips nothing */ }
     // The link's hidden layers and filters, drawn from the start.
     const state = readState(collections);
+    ogcShown = () => collections.filter((c) => !state.hidden.has(c.id));
     when = new URLSearchParams(location.search).get("datetime") || "";
     // The base maps to switch between, and the one the link, or this browser last, picked.
     const basemaps = basemapChoices(style);

@@ -54,6 +54,11 @@ geometry says so in its Layers panel and links to the datasets that have layers.
 - **Tools**, the ruler under the base map button, draws an area that every layer is filtered
   by, measures lengths and areas, and shows the coordinates under the pointer: see
   [Draw an area, measure and read coordinates](#draw-an-area-measure-and-read-coordinates).
+- **OGC API**, beside the dataset picker, explains how to open the map in a GIS: the dataset's
+  OGC API address with a copy button, the address of each layer in view, the steps in QGIS, and
+  whether you may edit each layer from there (see
+  [Edit a layer in QGIS](#edit-a-layer-in-qgis)). The addresses come from the server, so they
+  are right behind a reverse proxy with `--base-path` too.
 - The feature open beside the map is outlined in navy.
 - The page's link keeps the view, the filters, hidden layers, the base map, the area and the
   feature open beside the map (`feature=IRI`), so it can be shared: **Share** in the top bar
@@ -653,7 +658,8 @@ step,from,edge,to
 `/ds/ogc` serves the dataset as [OGC API – Features](https://ogcapi.ogc.org/features/), which
 QGIS, ArcGIS, Leaflet and OpenLayers read without SPARQL. In QGIS: *Layer → Add Layer → Add
 WFS / OGC API – Features Layer*, a new connection with the URL `http://localhost:7878/ds/ogc`,
-then pick a collection.
+then pick a collection. The Map page's **OGC API** button shows the same steps with the
+address to copy.
 
 Each class with a geometry is a collection:
 
