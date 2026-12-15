@@ -30,7 +30,9 @@
 <script src="/$/ui/shapes.js" defer></script>
 <script src="/$/ui/map-tools.js" defer></script>
 <script src="/$/ui/map-ogc.js" defer></script>
+<script src="/$/ui/map-context.js" defer></script>
 <script src="/$/ui/map-share.js" defer></script>
+<script src="/$/ui/map-overview.js" defer></script>
 <script src="/$/ui/map.js" defer></script>
 <script src="/$/ui/search.js" defer></script>
 <script src="/$/ui/import.js" defer></script>
@@ -162,8 +164,28 @@
   </section>
 
   <section class="page" id="page-server" hidden>
-    <div class="toolbar"><h1>Server</h1></div>
-    <dl class="ds-stats" id="server-stats"></dl>
+    <div class="toolbar"><h1>Server</h1><span class="muted small" id="server-updated" aria-live="polite"></span><button class="btn small server-refresh" id="server-refresh" type="button">Refresh</button></div>
+    <p class="page-intro muted">Figures the server already keeps, refreshed every 10 seconds while this page is open. <a data-docs="guide/13-production#monitoring" target="_blank" rel="noopener">Monitoring, in the guide</a></p>
+    <dl class="ds-stats server-stats" id="server-stats"></dl>
+    <h2 class="server-h">Datasets</h2>
+    <div class="card table-wrap">
+      <table class="grid" id="server-datasets">
+        <thead><tr>
+          <th>Dataset</th>
+          <th class="num" title="Triples in all graphs">Triples</th>
+          <th class="num" title="Size of the dataset's files">On disk</th>
+          <th class="num" title="Memory the dataset's indexes and caches hold">Memory</th>
+          <th class="num" title="Requests per minute, between the last two refreshes">Requests / min</th>
+          <th class="num" title="Cacheable queries answered from the result cache, since the server started">Cache hits</th>
+          <th title="Whether the spatial index is built: map and spatial queries wait for it">Spatial index</th>
+          <th>Last write</th>
+          <th>Last backup</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="muted small server-legend">Requests / min counts every request to the dataset between the last two refreshes. Cache hits is the share of cacheable SELECT and ASK queries answered from the result cache since the server started. Last backup is the newest file of the dataset in the backup folder.</p>
+    <h2 class="server-h">Settings</h2>
     <div class="card"><dl class="kv" id="server-kv"></dl></div>
     <p class="muted small">MatGUI is used under the MIT license (<a href="{{MATGUI}}LICENSE" target="_blank" rel="noopener">license</a>); the Workbench uses CodeMirror (<a href="/$/ui/vendor/codemirror/LICENSES.txt" target="_blank" rel="noopener">licenses</a>) and Tabulator (<a href="/$/ui/vendor/tabulator/LICENSE" target="_blank" rel="noopener">license</a>), both MIT. TripleTrail {{VERSION}}.</p>
   </section>

@@ -99,7 +99,7 @@ pub fn local_minute() -> u32 {
 }
 
 /// The bytes free for this process on the file system of `dir`; `None` where not known.
-fn free_bytes(dir: &std::path::Path) -> Option<u64> {
+pub(crate) fn free_bytes(dir: &std::path::Path) -> Option<u64> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;

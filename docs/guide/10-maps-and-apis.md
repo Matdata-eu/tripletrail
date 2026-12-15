@@ -29,6 +29,14 @@ geometry says so in its Layers panel and links to the datasets that have layers.
   with every layer on, under a small `--query-memory`): the other layers keep their counts.
 - **Filters**: each layer has facets for its properties with counts (electrified, maximum
   speed), and a range for numbers (length).
+- **Overview**, at the top left of the map, opens a summary of what the layers shown hold in
+  the map's view, under the filters, the area and the time: how many features of each layer,
+  how many per value of its facets (the most frequent first), and the span of its numbers. It
+  counts again as you pan, zoom, filter or show a layer, from the same facet index as the
+  counts beside the layers, so a large layer costs no more than a small one. **GeoJSON** and
+  **CSV** under it download the listed features (up to 50,000), each with its layer; the CSV
+  has a column per property and the geometry as WKT. It stays open or closed as you left it,
+  and on a phone it opens as a sheet over the bottom of the screen.
 - **Colour by** draws a layer in a colour per value of a facet, with a key. A facet's
   `tts:colorBy` (a number, lowest first) puts it at the top of that list.
 - **Click** a feature to open its describe page beside the map. The page's small map uses the
@@ -59,6 +67,13 @@ geometry says so in its Layers panel and links to the datasets that have layers.
   whether you may edit each layer from there (see
   [Edit a layer in QGIS](#edit-a-layer-in-qgis)). The addresses come from the server, so they
   are right behind a reverse proxy with `--base-path` too.
+- **Right-click** the map (a long press on a touch screen) for a menu about that place: copy
+  its coordinates (latitude, longitude), as WKT, or in the EPSG code the Tools panel shows;
+  **What's here?** lists the features under it, each opening its describe page; **Measure from
+  here** starts a length there; **Show only what lies near here** filters every layer to what
+  lies within the Tools panel's distance of it; centre or zoom in there; or open the place in
+  OpenStreetMap. Esc or a click elsewhere closes it, and Shift+right-click gives the browser's
+  own menu.
 - The feature open beside the map is outlined in navy.
 - The page's link keeps the view, the filters, hidden layers, the base map, the area and the
   feature open beside the map (`feature=IRI`), so it can be shared: **Share** in the top bar

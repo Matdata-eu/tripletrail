@@ -56,6 +56,7 @@ window.TripleTrailMap = (function () {
   let when = ""; // the time shown (`datetime`, map-share.js), or "" for every time
   let preview = null; // the id of proposed shapes it is drawn with (/{ds}/tiles/preview/{id}), or null
   let labelStrip = null; // what the shapes take out of labels (tts:labelStrip), or null
+  let overview = null; // what the layers hold in view (map-overview.js, #1214)
   let ogcShown = null; // the collections in view, for the OGC API panel (map-ogc.js)
   /** Tile URL template `tiles` with filter query `q`: after its own query (its `?v=`, #869), if
    *  it has one. */
@@ -299,6 +300,16 @@ window.TripleTrailMap = (function () {
       layer: (c) => layerQuery(name, c, state),
     }) : null;
     if (share) map.addControl(share.control, "top-right");
+    // What the layers shown hold in view, per layer and facet value, to download (#1214).
+    overview = window.TripleTrailMapOverview ? window.TripleTrailMapOverview.control({
+      map, ui, ds: name,
+      shown: () => collections.filter((c) => !state.hidden.has(c.id)),
+      filters: () => new URLSearchParams(filterQuery(state.chosen, {}, state.area)),
+      facetsUrl: (q) => service(name, tilesPath("facets?" + q)),
+      items: (c) => ogcItems(name, c, state.chosen, "json", state.area),
+      getJson,
+    }) : null;
+    if (overview) map.addControl(overview.control, "top-left");
     // Fullscreen takes the layer list and the detail panel along.
     map.addControl(new lib.FullscreenControl({ container: canvas.parentElement }), "top-right");
     map.addControl(new lib.ScaleControl(), "bottom-left");
@@ -341,6 +352,10 @@ window.TripleTrailMap = (function () {
       map.getCanvas().style.cursor = hits.length ? "pointer" : "";
     });
     map.on("click", (e) => { if (!(tools && tools.click(e))) pick(name, e, collections, pickable()); });
+    // Right-click or long press: a menu for that place (map-context.js, #1216).
+    if (window.TripleTrailMapContext) window.TripleTrailMapContext.attach({ map, ui, tools, busy: () => !!(tools && tools.busy()),
+      hasFeatures: (point) => map.queryRenderedFeatures(box(point, 4), { layers: pickable() }).length > 0,
+      whatsHere: (point, p) => pick(name, { point, lngLat: { lng: p[0], lat: p[1] } }, collections, pickable()) });
     searchBox(name, find, found, collections);
     if (!positioned) fit(name);
     // The link's open feature (`feature=IRI`), beside the map again.
@@ -631,6 +646,8 @@ window.TripleTrailMap = (function () {
     if (open) q.set("feature", open);
     const search = q.toString();
     history.replaceState(history.state, "", location.pathname + (search ? "?" + search : "") + location.hash);
+    // The filters, the area or the layers shown changed: the overview counts again.
+    if (overview) overview.update();
   }
 
   /** A collection's filters as CQL2 text for the OGC API: values with `IN`, ranges with `>=`
@@ -1340,6 +1357,7 @@ window.TripleTrailMap = (function () {
     stopVersion();
     tileVersion = null;
     tools = null;
+    overview = null;
     shown = null;
   }
 

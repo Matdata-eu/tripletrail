@@ -24,7 +24,9 @@ const DESCRIBE_JS: &str = include_str!("../ui/describe.js");
 const MAP_JS: &str = include_str!("../ui/map.js");
 const MAP_TOOLS_JS: &str = include_str!("../ui/map-tools.js");
 const MAP_OGC_JS: &str = include_str!("../ui/map-ogc.js");
+const MAP_CONTEXT_JS: &str = include_str!("../ui/map-context.js");
 const MAP_SHARE_JS: &str = include_str!("../ui/map-share.js");
+const MAP_OVERVIEW_JS: &str = include_str!("../ui/map-overview.js");
 const SEARCH_JS: &str = include_str!("../ui/search.js");
 const SHAPES_JS: &str = include_str!("../ui/shapes.js");
 const DATASETS_TABLE_JS: &str = include_str!("../ui/datasets-table.js");
@@ -414,7 +416,9 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
         ["map.js"] => Ok(page("text/javascript; charset=utf-8", MAP_JS)),
         ["map-tools.js"] => Ok(page("text/javascript; charset=utf-8", MAP_TOOLS_JS)),
         ["map-ogc.js"] => Ok(page("text/javascript; charset=utf-8", MAP_OGC_JS)),
+        ["map-context.js"] => Ok(page("text/javascript; charset=utf-8", MAP_CONTEXT_JS)),
         ["map-share.js"] => Ok(page("text/javascript; charset=utf-8", MAP_SHARE_JS)),
+        ["map-overview.js"] => Ok(page("text/javascript; charset=utf-8", MAP_OVERVIEW_JS)),
         ["search.js"] => Ok(page("text/javascript; charset=utf-8", SEARCH_JS)),
         ["shapes.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_JS)),
         ["datasets-table.js"] => Ok(page("text/javascript; charset=utf-8", DATASETS_TABLE_JS)),
@@ -526,7 +530,9 @@ mod tests {
             ("map.js", super::MAP_JS),
             ("map-tools.js", super::MAP_TOOLS_JS),
             ("map-ogc.js", super::MAP_OGC_JS),
+            ("map-context.js", super::MAP_CONTEXT_JS),
             ("map-share.js", super::MAP_SHARE_JS),
+            ("map-overview.js", super::MAP_OVERVIEW_JS),
             ("search.js", super::SEARCH_JS),
             ("shapes.js", super::SHAPES_JS),
             ("datasets-table.js", super::DATASETS_TABLE_JS),
