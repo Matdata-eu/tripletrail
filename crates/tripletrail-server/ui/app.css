@@ -864,6 +864,36 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .shapes-mode .btn[aria-pressed="true"] { font-weight: 600; border-color: currentColor; }
 .shapes-count { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 11px; background: var(--brand); color: #fff; }
 .shapes-count[hidden] { display: none; }
+/* Diagram (#1106): the filters, the drawing and the box picked. */
+.shapes-dgm { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; margin-top: 8px; }
+.shapes-dgm-filters { flex: 1 1 200px; max-width: 230px; display: flex; flex-direction: column; gap: 10px; }
+.shapes-dgm-filters fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.shapes-dgm-filters legend { font-weight: 600; font-size: 13px; padding: 0; margin-bottom: 2px; }
+.shapes-dgm-filters p { margin: 0; }
+.shapes-dgm-main { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.shapes-dgm-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.shapes-dgm-gap { flex: 1; }
+.shapes-dgm-wrap { overflow: auto; max-height: 75vh; border: 1px solid var(--border); border-radius: 8px; background-color: var(--surface);
+  background-image: radial-gradient(var(--border) 1px, transparent 1px); background-size: 20px 20px; }
+.shapes-dgm-svg { display: block; }
+.shapes-dgm-svg .sdg-box { cursor: grab; }
+.shapes-dgm-svg .sdg-box rect { fill: var(--surface); stroke: color-mix(in srgb, var(--muted) 60%, var(--surface)); stroke-width: 1.2; }
+.shapes-dgm-svg .sdg-box.own rect { stroke: var(--brand); }
+.shapes-dgm-svg .sdg-box.generated rect { stroke-dasharray: 4 3; }
+.shapes-dgm-svg .sdg-box.picked rect, .shapes-dgm-svg .sdg-box:focus-visible rect { stroke: var(--brand); stroke-width: 2.5; }
+.shapes-dgm-svg .sdg-box:focus { outline: none; }
+.shapes-dgm-svg text { fill: var(--text); font-family: inherit; }
+.shapes-dgm-svg .sdg-name { font-weight: 600; font-size: 13px; }
+.shapes-dgm-svg .sdg-meta { font-size: 10px; fill: var(--muted); }
+.shapes-dgm-svg .sdg-attr { font-family: ui-monospace, monospace; font-size: 11px; }
+.shapes-dgm-svg .sdg-rule { stroke: var(--border); }
+.shapes-dgm-svg .sdg-edge line { stroke: var(--text-2); stroke-width: 1.3; }
+.shapes-dgm-svg .sdg-edge text { font-size: 10px; fill: var(--text-2); font-family: ui-monospace, monospace; paint-order: stroke; stroke: var(--surface); stroke-width: 3px; }
+.shapes-dgm-svg .sdg-head { fill: var(--text-2); }
+.shapes-dgm-svg .sdg-up-head { fill: var(--surface); stroke: var(--text-2); }
+.shapes-dgm-picked { flex: 1 1 220px; max-width: 260px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--surface); display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.shapes-dgm-picked h4, .shapes-dgm-picked p, .shapes-dgm-picked ul { margin: 0; }
+.shapes-dgm-picked ul { padding-left: 0; list-style: none; }
 /* Changes (#1228): the summary, the previews and the box that makes the draft live. */
 .shapes-changes h3 { margin: 4px 0; }
 .shapes-changes-grid { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }

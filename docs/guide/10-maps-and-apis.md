@@ -2095,6 +2095,32 @@ to open the shape at that setting on Browse. Under the list, **Map**, **Describe
 Enterprise, when the shapes come from git), **Export Turtle** and **Discard the draft**. A save
 the server refuses opens Browse at the field it is about, with the reason next to it.
 
+**Diagram**, the fourth page (`?mode=diagram`), draws every node shape of the dataset as a box,
+like a UML class diagram: its name, its layer, its attributes (`maxSpeed : integer [1]`) and the
+arrows to the shapes its values point to (`sh:node`, or the class of another shape), named after
+the property and its multiplicity (`1`, `0..1`, `1..*`). Open arrows point to a superclass's
+shape. It follows the draft, so a shape you renamed has its new name. **What the diagram shows**
+picks the layers (own set, pack, generated), the areas of the contents tree, whether the
+attributes are listed, and whether only shapes with instances are drawn. Drag a box to move it,
+or pick it (click, or Enter) and move it with the arrow keys; the browser keeps the positions per
+dataset, and **Auto layout** forgets them. A picked box lists its links in and out, with
+**Open the shape's page**. **Fit**, **+** and **−** zoom; **SVG** and **PNG** download the
+drawing, and **Mermaid** shows it as a Mermaid class diagram to paste in a README or a wiki.
+
+The server gives the same diagram, of the saved shapes, as Mermaid text (or as JSON with
+`format=json`, the default; `layer=` keeps some layers, as a comma list):
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/$/datasets/ds/shapes/diagram?format=mermaid'
+```
+
+<!-- test: output contains -->
+```text
+  Section --> "1" Station : from
+  Section --> "1" Station : to
+```
+
 **Validate before and after**, on Changes, validates the data with the shapes as they are and as your unsaved
 changes would make them, and saves nothing. It says how many results are new and how many are
 gone, by shape, then lists the first of them, each focus node linked to its describe page; "No

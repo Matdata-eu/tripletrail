@@ -982,6 +982,16 @@ pub(crate) fn outline(
     folder: Option<&Path>,
     params: &Params,
 ) -> Result<Value, HttpError> {
+    Ok(outline_and_shapes(state, entry, folder, params)?.0)
+}
+
+/// The outline, and the layers together that it reads (the diagram's superclasses, #1106).
+pub(crate) fn outline_and_shapes(
+    state: &State,
+    entry: &Entry,
+    folder: Option<&Path>,
+    params: &Params,
+) -> Result<(Value, Graph), HttpError> {
     let a = active(state, entry, params, &View::default(), None)?;
     let all = layered(&a);
     let own = folder.map(own_files).transpose()?.flatten();
@@ -1092,7 +1102,7 @@ pub(crate) fn outline(
         )
     });
     let bound = folder.and_then(Binding::read);
-    Ok(json!({
+    let outline = json!({
         "dataset": entry.name,
         "source": a.source,
         "version": folder.and_then(current),
@@ -1105,7 +1115,8 @@ pub(crate) fn outline(
         "groups": groups_of(&all),
         "set": set_settings_of(a.own.as_ref()),
         "shapes": list,
-    }))
+    });
+    Ok((outline, all))
 }
 
 /// The profiles the shapes name: those declared (`a tts:Profile`) and those a shape is in,
