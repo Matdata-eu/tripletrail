@@ -482,3 +482,29 @@ test("Access: a server without an access configuration says so as a normal state
   assert.equal(await link.getAttribute("href"), "https://docs.tripletrail.eu/guide/12-access-control");
   assert.match(await off.textContent(), /--auth-config/);
 });
+
+test("Access: the access-control-off message sits inside its card like other empty states, wide and narrow (#1221)", async (t) => {
+  const page = await open(t);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(base + "/$/ui/access");
+    const off = page.locator("#access-off");
+    await off.getByRole("heading", { name: "Access control is off" }).waitFor();
+    const box = await off.evaluate((card) => {
+      const c = card.getBoundingClientRect();
+      return [...card.children].map((k) => {
+        const r = k.getBoundingClientRect();
+        return { left: r.left - c.left, right: c.right - r.right, top: r.top - c.top, bottom: c.bottom - r.bottom };
+      });
+    });
+    // Every line is inset by the 16 px (plus the border) that `.empty` gives other pages' empty
+    // states, on both sides; the first and last keep no extra margin.
+    for (const k of box) {
+      assert.ok(Math.abs(k.left - 17) <= 1 && Math.abs(k.right - 17) <= 1, `${width} px: inset ${JSON.stringify(k)}`);
+    }
+    assert.ok(Math.abs(box[0].top - 17) <= 1, `${width} px: top ${box[0].top}`);
+    assert.ok(Math.abs(box[box.length - 1].bottom - 17) <= 1, `${width} px: bottom ${box[box.length - 1].bottom}`);
+    // No sideways scrolling on a phone.
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${width} px: no horizontal overflow`);
+  }
+});

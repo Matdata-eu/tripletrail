@@ -135,6 +135,15 @@ test("Query: the results download as CSV, and the share link opens the same quer
   assert.match(await other.locator(".yasr .tabulator-row").first().innerText(), /Antwerp-Central/);
 });
 
+test("Query: MatGUI's Explain shows TripleTrail's plan, the only Explain on the page (#1212)", async (t) => {
+  const page = await openQuery(t, STATIONS);
+  assert.equal(await page.locator("#explain-btn").count(), 0);
+  await run(page, 10);
+  await page.locator(".yasr").getByText("Explain", { exact: true }).first().click();
+  await page.locator(".yasr").getByText("Execution plan").first().waitFor();
+  assert.match(await page.locator(".yasr").innerText(), /TripleTrail/);
+});
+
 test("Query: a syntax error shows the server's message, not a table", async (t) => {
   const page = await openQuery(t, "SELECT ?s WHERE { ?s ?p }");
   await page.click(".yasgui-runButton");
