@@ -779,14 +779,8 @@
   }
   $("#query-ds").addEventListener("change", (e) => go("query/" + encodeURIComponent(e.target.value)));
 
-  // Explain: the plan TripleTrail ran, with row counts and timings per step.
-  $("#explain-btn").addEventListener("click", () => {
-    const name = $("#query-ds").value;
-    const tab = yasgui && yasgui.getTab();
-    const query = tab ? tab.getQuery() : "";
-    if (!name || !query) { toast("Write a query first."); return; }
-    explain(serviceOf(name, "explain"), query);
-  });
+  // Explain: the plan TripleTrail ran, with row counts and timings per step, in a dialog (the
+  // Workbench's Explain). The Query page uses MatGUI's own Explain tab (#1212).
   async function explain(url, query) {
     const d = $("#explain-dialog");
     $("#explain-tree").replaceChildren(el("p", { class: "muted" }, "Running…"));
