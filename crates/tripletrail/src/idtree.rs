@@ -919,6 +919,18 @@ impl Eval<'_> {
     /// that holds quads, its rows joined with the graph's name. `None` for a graph the store
     /// doesn't know, or more than [`MAX_GRAPHS`] graphs.
     fn named(&self, name: &NamedNodePattern, inner: &GraphPattern) -> Option<Table> {
+        self.named_from(name, inner, None)
+    }
+
+    /// [`Self::named`], with `inner` in each graph looked up from the rows of `seed` when it
+    /// has some (#1200): `VALUES ?f { … } GRAPH ?g { ?f a ?c }` reads the types of the block's
+    /// values in each graph, not every type of every graph first.
+    fn named_from(
+        &self,
+        name: &NamedNodePattern,
+        inner: &GraphPattern,
+        seed: Option<&Table>,
+    ) -> Option<Table> {
         let snapshot = match self.graph {
             GraphSelector::All => self.named?,
             _ => self.snapshot,
@@ -932,17 +944,26 @@ impl Eval<'_> {
         };
         let v = match name {
             NamedNodePattern::NamedNode(n) => {
-                return within(snapshot.term_id(n.as_ref().into())?).eval(inner);
+                let within = within(snapshot.term_id(n.as_ref().into())?);
+                return match seed {
+                    Some(seed) => within.right(seed, inner),
+                    None => within.eval(inner),
+                };
             }
             NamedNodePattern::Variable(v) => v,
         };
+        // A seed that binds the graph's variable is joined afterwards, as before.
+        let seed = seed.filter(|t| t.col(v).is_none());
         let graphs = snapshot.graph_ids();
         if graphs.is_empty() || graphs.len() > MAX_GRAPHS {
             return None;
         }
         let mut all: Option<Table> = None;
         for g in graphs {
-            let mut t = within(g).eval(inner)?;
+            let mut t = match seed {
+                Some(seed) => within(g).right(seed, inner)?,
+                None => within(g).eval(inner)?,
+            };
             match t.col(v) {
                 // The pattern binds the variable too: rows where it is the graph's name (an
                 // unbound cell takes it).
@@ -1779,6 +1800,16 @@ impl Eval<'_> {
             // rows, and the rows it keeps of `t`'s are those it keeps of all.
             GraphPattern::Union { left, right } => {
                 union(self.right(t, left)?, self.right(t, right)?)
+            }
+            // `GRAPH`, in each graph from `t`'s rows (#1200), where `eval` takes it.
+            GraphPattern::Graph { name, inner }
+                if crate::executor_ids()
+                    && (self.graph == GraphSelector::Default
+                        || (self.graph == GraphSelector::All && self.named.is_some()))
+                    && !matches!(&**inner, GraphPattern::Bgp { patterns } if patterns.is_empty()) =>
+            {
+                let r = self.named_from(name, inner, Some(t))?;
+                (r.ids.len() <= max_ids()).then_some(r)
             }
             GraphPattern::Filter { expr, inner }
                 if matches!(
