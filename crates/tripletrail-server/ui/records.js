@@ -15,7 +15,6 @@
 // - `field` (#1157), with `iri`: the record opens in its edit form at that key (or path), from
 //   a finding such as the Quality page's; after a save the page offers to check the record
 //   against its shapes again. A class that cannot be written shows the record, that row marked.
-// - **Edit form** opens the class's shape on the Shapes page, where its form is made.
 //
 // Everything is read through the dataset's endpoints, so the caller sees only what it may read.
 "use strict";
@@ -199,8 +198,6 @@ window.TripleTrailRecords = (function () {
       } }, editing ? "Done editing" : "Edit cells") : null;
     box.replaceChildren(
       el("div", { class: "records-grid-head" }, el("h2", {}, c.title || c.id), count, el("span", { class: "grow" }), q, csv, sparql,
-        el("a", { class: "btn small", id: "records-shape", href: "/$/ui/shapes/" + enc(state.ds) + "?class=" + enc(c.class),
-          title: "The shape of " + (c.title || c.id) + " on the Shapes page, where its form is made" }, "Edit form"),
         c.writable && window.TripleTrailRecordImport ? el("button", { type: "button", class: "btn small", id: "records-import", title: "Create or change records from a CSV file (#1155)",
           onclick: () => window.TripleTrailRecordImport.open(ui, { ds: state.ds, cls: c, imported: () => { if (state.table && state.cls === c) state.table.setData(); } }) }, "Import CSV") : null, toggle,
         c.writable ? el("button", { type: "button", class: "btn small primary", id: "records-new", onclick: () => edit(null) }, "+ New") : null),
