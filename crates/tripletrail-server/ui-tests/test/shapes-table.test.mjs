@@ -127,19 +127,34 @@ test("the Table edits every shape per reader with the keys, and one Save keeps i
   assert.equal(await page.evaluate(() => document.activeElement.dataset.col), "drawOrder");
   assert.equal(await drawCell.getAttribute("data-changed"), null);
 
+  // Esc puts back the value kept last, not the one the table was drawn with.
+  const nameCell = grid.locator("tbody tr", { hasText: "Station" }).locator("td[data-col=name]");
+  const nameBox = page.getByLabel("Name of Station");
+  await nameCell.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Stop");
+  await page.keyboard.press("Enter");
+  await nameCell.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Halt");
+  await page.keyboard.press("Escape");
+  assert.equal(await nameBox.inputValue(), "Stop");
+  assert.equal(await nameCell.getAttribute("data-changed"), "");
+  assert.equal(await page.locator("#shapes-showing-count").textContent(), "2 unsaved changes");
+
   // "Reads it" off for the map: Space on the cell. All readers shows it as Hidden from.
   const readsCell = grid.locator("tbody tr", { hasText: "Section" }).locator("td[data-col=reads]");
   await readsCell.focus();
   await page.keyboard.press(" ");
   assert.equal(await page.getByLabel("Reads it of Section").isChecked(), false);
-  assert.equal(await page.locator("#shapes-showing-count").textContent(), "2 unsaved changes");
+  assert.equal(await page.locator("#shapes-showing-count").textContent(), "3 unsaved changes");
   await page.getByLabel("View for").selectOption("all");
   const hidden = grid.locator("tbody tr", { hasText: "Section" }).locator("td[data-col=hiddenFrom]");
   assert.match(await hidden.textContent(), /map/);
   assert.equal(await hidden.getAttribute("data-changed"), "");
 
   // Filters on any column.
-  await page.getByLabel("Filter Name").fill("sta");
+  await page.getByLabel("Filter Name").fill("sto");
   assert.deepEqual(await grid.locator("tbody th").allTextContents(), ["Station"]);
   await page.getByRole("button", { name: "Clear the filters" }).click();
   assert.equal(await grid.locator("tbody tr").count(), 2);
@@ -151,6 +166,7 @@ test("the Table edits every shape per reader with the keys, and one Save keeps i
   const station = outline.shapes.find((s) => s.iri === shapeIri("Station"));
   const section = outline.shapes.find((s) => s.iri === shapeIri("Section"));
   assert.equal(station.color, "#ff0000");
+  assert.equal(station.name, "Stop");
   assert.deepEqual(section.hiddenFrom, ["map"]);
   assert.equal(await grid.locator("[data-changed]").count(), 0);
 });
@@ -172,4 +188,11 @@ test("the saved version of the Table can be sorted and filtered, not edited (#12
   assert.equal(await page.getByLabel("View for").isDisabled(), false);
   await page.locator("#shapes-show-draft").click();
   assert.equal(await page.getByLabel("Map colour of Station").inputValue(), "#00ff00");
+
+  // Deactivated: no reader reads it, at once.
+  await page.getByLabel("View for").selectOption("validation");
+  assert.equal(await page.getByLabel("Reads it of Station").isChecked(), true);
+  await page.getByLabel("Deactivated of Station").check();
+  assert.equal(await page.getByLabel("Reads it of Station").isChecked(), false);
+  assert.equal(await page.getByLabel("Reads it of Station").isDisabled(), true);
 });

@@ -1187,8 +1187,16 @@ window.TripleTrailShapes = (function () {
         id: "shapes-cell-" + r + "-" + i, "data-col": c.key, class: "shapes-cell kind-" + c.kind });
       const editor = cellEditor(sh, c, td);
       if (editor != null) td.append(editor);
-      // After the editor's own change handler: the cell says whether the draft changes it.
-      td.addEventListener("change", () => markChanged(td, cellChanged(sh, c)));
+      // After the editor's own change handler: the cell says whether the draft changes it, and
+      // the value kept is what Esc puts back next time (the cell is not drawn again).
+      td.addEventListener("change", (e) => {
+        const box = e.target;
+        if (box.tagName === "INPUT" && box.type !== "checkbox") box.defaultValue = box.value;
+        if (box.tagName === "SELECT") for (const o of box.options) o.defaultSelected = o.selected;
+        // Deactivated changes whether any reader reads it: the row is drawn again.
+        if (c.setting === "deactivated") { state.focus = td.id; draw(); return; }
+        markChanged(td, cellChanged(sh, c));
+      });
       if (cellChanged(sh, c)) markChanged(td, true);
       return td;
     }))));
@@ -1386,7 +1394,8 @@ window.TripleTrailShapes = (function () {
     if (!s) return el("section", { class: "shapes-main" }, el("div", { class: "shapes-empty" },
       el("h3", {}, "No shapes yet"),
       el("p", { class: "muted" }, "This dataset has no node shapes. Load data and its shapes are generated from it, or install a shape pack.")));
-    const panel = { overview, properties: propertiesTab, diagram, turtle: turtleTab, usedby: usedBy }[state.tab] || overview;
+    // A Map, not an object: `?tab=` from the link never names an inherited method.
+    const panel = new Map([["overview", overview], ["properties", propertiesTab], ["diagram", diagram], ["turtle", turtleTab], ["usedby", usedBy]]).get(state.tab) || overview;
     return el("section", { class: "shapes-main" },
       el("h3", {}, title(s), " ", el("span", { class: "shapes-layer " + s.layer }, s.layer)),
       el("p", { class: "muted small" }, el("code", {}, s.iri), ui.copyButton(s.iri), " · ", layerText(s),
