@@ -78,7 +78,7 @@ async function open(t) {
 
 test("a dataset's limits are set, applied and cleared from its dialog", async (t) => {
   const page = await open(t);
-  await page.goto(base + "/$/ui/datasets/ds");
+  await page.goto(base + "/$/ui/datasets/ds?section=limits");
   const form = page.locator("#limits-form");
   await form.waitFor();
   // The file's entry, with the defaults as placeholders.
@@ -117,7 +117,7 @@ test("without a limits file the dialog says how to get one", async (t) => {
   // there is no file, instead of asking GET /$/limits, which answers 409 then.
   const failed = [];
   page.on("response", (r) => { if (r.status() >= 400) failed.push(`${r.status()} ${new URL(r.url()).pathname}`); });
-  await page.goto(address + "/$/ui/datasets/ds", { waitUntil: "networkidle" });
+  await page.goto(address + "/$/ui/datasets/ds?section=limits", { waitUntil: "networkidle" });
   await page.locator("#limits-note", { hasText: "--limits FILE" }).waitFor();
   assert.equal(await page.locator("#limits-form").isHidden(), true);
   assert.deepEqual(failed, []);

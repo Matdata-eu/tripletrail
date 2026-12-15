@@ -99,7 +99,7 @@ test("files go from the drop to a named graph, and the lift into a workspace", a
     rmSync(workspaces, { recursive: true, force: true });
   });
   const page = await open(t, base);
-  await page.goto(base + "/$/ui/datasets/ds");
+  await page.goto(base + "/$/ui/datasets/ds?section=add");
   await page.locator("#ds-upload").waitFor();
   // One drop: RDF loads as it is, the others are lifted.
   await page.setInputFiles("#upload-file", [
@@ -209,7 +209,7 @@ test("an XML Schema becomes an ontology, shapes and code lists in the dataset", 
     rmSync(tools, { recursive: true, force: true });
   });
   const page = await open(t, base);
-  await page.goto(base + "/$/ui/datasets/ds");
+  await page.goto(base + "/$/ui/datasets/ds?section=add");
   await page.locator("#ds-upload").waitFor();
   await page.setInputFiles("#upload-file", [file("stations.xsd", "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'/>", "application/xml")]);
   await page.click("#upload-btn");

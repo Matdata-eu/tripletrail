@@ -166,15 +166,31 @@
 </main>
 {{FOOTER}}
 
-<dialog class="dlg" id="ds-dialog">
+<dialog class="dlg ds-dlg" id="ds-dialog" aria-labelledby="ds-title">
   <div class="dlg-head"><h2 id="ds-title"></h2><button class="icon-btn close" type="button" data-close aria-label="Close">✕</button></div>
-  <div class="dlg-body">
-    <p class="ds-about muted" id="ds-about" hidden></p>
-    <dl class="ds-stats" id="ds-stats"></dl>
-    <dl class="kv" id="ds-kv"></dl>
-    <div class="actions" id="ds-actions"></div>
-    <div id="ds-swap" hidden>
-      <h3>Swap alias</h3>
+  <div class="ds-top">
+    <div class="ds-about" id="ds-about" hidden></div>
+    <div class="ds-open" id="ds-open"></div>
+  </div>
+  <div class="ds-body">
+    <nav class="ds-nav" id="ds-nav" aria-label="Dataset sections"></nav>
+    <div class="ds-panels">
+    <section class="ds-sec" data-section="overview" aria-labelledby="ds-nav-overview">
+      <h3 class="visually-hidden">Overview</h3>
+      <dl class="ds-stats" id="ds-stats"></dl>
+      <div class="ds-groups" id="ds-kv"></div>
+    </section>
+    <section class="ds-sec" data-section="connect" aria-labelledby="ds-nav-connect" hidden>
+      <h3 class="visually-hidden">Connect</h3>
+      <p class="muted small" id="ds-connect-note"></p>
+      <ul class="ds-connect" id="ds-connect"></ul>
+    </section>
+    <section class="ds-sec" data-section="maint" aria-labelledby="ds-nav-maint" hidden>
+      <h3 class="visually-hidden">Maintenance</h3>
+      <div class="ds-maint" id="ds-actions"></div>
+    </section>
+    <div class="ds-sec" id="ds-swap" data-section="swap" hidden>
+      <h3 class="visually-hidden">Swap target</h3>
       <p class="muted small">New requests go to the chosen dataset at once; requests already running finish on the old one.</p>
       <div class="row">
         <select id="swap-to"></select>
@@ -183,8 +199,11 @@
         <button class="btn" id="rollback-btn" type="button">Roll back</button>
       </div>
     </div>
-    <div id="ds-upload" hidden>
-      <h3>Add data</h3>
+    <div class="ds-sec" id="ds-readonly" data-section="add" hidden>
+      <p class="note-box small">This dataset is read-only. Attach it read-write, or add the data to a copy, to change it.</p>
+    </div>
+    <div class="ds-sec" id="ds-upload" data-section="add" hidden>
+      <h3 class="visually-hidden">Add data</h3>
       <label class="imp-drop add-drop" for="upload-file">
         <strong>Drop files here, or choose them</strong>
         <span class="muted small">RDF loads as it is. CSV, JSON, XML, spreadsheets and the other formats Facade-X reads are lifted: you see the drafted query before anything is written.</span>
@@ -199,8 +218,8 @@
       <progress id="upload-progress" max="1" value="0" hidden></progress>
       <p class="small" id="upload-msg"></p>
     </div>
-    <div id="ds-limits" hidden>
-      <h3>Limits</h3>
+    <div class="ds-sec" id="ds-limits" data-section="limits" hidden>
+      <h3 class="visually-hidden">Limits</h3>
       <p class="muted small" id="limits-note"></p>
       <form id="limits-form" class="limits-grid">
         <label class="field">Concurrent requests <input name="maxConcurrent" inputmode="numeric"></label>
@@ -218,6 +237,7 @@
           <button class="btn" id="limits-clear" type="button">Use the defaults</button>
         </div>
       </form>
+    </div>
     </div>
   </div>
 </dialog>

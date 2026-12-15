@@ -68,6 +68,25 @@ Whatever columns you pick, the table keeps to the page's width on a computer scr
 descriptions take two lines, and the whole text shows on hover. On a phone the table scrolls
 sideways in its own box.
 
+A click on a row opens the dataset's dialog. Its top shows the name, the mode, the title and
+the description. Below that, **Open in** opens the dataset in Query, Map, Search, Records,
+Explore or Shapes, and **Copy SPARQL endpoint** copies its address. A menu on the left switches
+between the sections, one at a time:
+
+- **Overview**: the counts (triples, graphs, size on disk, queries, updates, failed requests),
+  where it is stored, and whether its spatial index is ready.
+- **Connect**: every endpoint of the dataset (SPARQL query and update, the Graph Store, OGC API
+  Features, vector tiles, GraphQL, the REST API, VoID), each with the clients that use it and a
+  button that copies it.
+- **Add data**: drop files to load or lift (see [Add data while the server
+  runs](03-data.md#add-data-while-the-server-runs)).
+- **Limits**: the dataset's limits, when the server has a limits file.
+- **Maintenance**: back up, snapshot or detach.
+
+An alias has **Overview**, **Connect**, **Swap target** and **Remove alias** instead. The section
+shown is in the page's link (`/$/ui/datasets/ds?section=connect`), so a link can open the
+dialog where you need it.
+
 Wherever a page shows an IRI, such as `https://example.org/rail#BXC` beside the station you
 clicked, the small button after it copies the IRI. **Share** in the top bar copies a link to
 what you see: a colleague who opens it gets the same page, with the same query, map position,
