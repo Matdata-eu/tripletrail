@@ -57,7 +57,11 @@ curl -s -X POST -H 'Authorization: Bearer adm1n' 'http://localhost:7878/$/backup
   and with `--wal-archive` a store backup restores to any moment after it (`until=`).
 
 Run backups from cron or your scheduler with `curl`, and copy `data/backups` off the machine.
-The **Tasks & backups** page of the web UI does the same by hand. See
+The **Tasks & backups** page of the web UI does the same by hand. It says what each list is for
+and links to this chapter, as the Access pages link to [Access control](12-access-control.md);
+the book button in the top bar opens the whole guide. Those links go to docs.tripletrail.eu: a
+server whose users cannot reach it, or that serves its own copy of the guide, points them
+elsewhere with `--docs-url` (an http(s) URL, or a path on the server such as `/docs`). See
 [backups](../server.md#backups).
 
 ## New data without downtime
@@ -1157,7 +1161,8 @@ two `X-Forwarded-` headers are what a reverse proxy sends: the IRIs are then the
 ones, here `https://data.example.org/`. Each caller sees only the datasets it may list.
 
 The same titles and descriptions tell visitors what each dataset holds on the web UI's
-Datasets page: the description shows under the dataset's name, and in its dialog. The admin
+Datasets page: the title and the description have columns of their own in the table, and show in
+the dataset's dialog. The admin
 API's `/$/datasets` gives them as `title` and `description`, for the alias `rail` too:
 
 <!-- test: run -->

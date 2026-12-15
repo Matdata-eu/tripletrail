@@ -34,7 +34,7 @@ before(async () => {
     "--site-name", "Rail KG", "--site-logo", logo, "--site-color", "#00634f",
     "--banner", "Demo: data is reset nightly", "--banner-level", "warning",
     "--site-link", "Privacy|https://example.org/privacy", "--support-url", "https://example.org/help",
-    "--contact-email", "data@example.org"], { stdio: ["ignore", "pipe", "pipe"] });
+    "--contact-email", "data@example.org", "--docs-url", "https://docs.example.org/tt/"], { stdio: ["ignore", "pipe", "pipe"] });
   base = await new Promise((resolve, reject) => {
     let seen = "";
     const look = (chunk) => {
@@ -114,5 +114,31 @@ test("the banner can be dismissed for the session, and the footer and About name
   await about.waitFor({ timeout: 5000 });
   assert.ok(await about.locator("a[href='https://example.org/help']").count() === 1);
   assert.ok(await about.locator("a[href='mailto:data@example.org']").count() === 1);
+  assert.deepEqual(errors, [], "errors on the page");
+});
+
+test("every documentation link follows --docs-url (#1222)", async (t) => {
+  const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+  await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
+  await context.route("**/*", (route) =>
+    route.request().url().startsWith(base) ? route.continue() : route.abort());
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  t.after(() => context.close());
+
+  await page.goto(base + "/$/ui/tasks");
+  await page.locator("#tasks-intro").waitFor();
+  assert.equal(await page.locator("#docs-link").getAttribute("href"), "https://docs.example.org/tt/guide/");
+  assert.equal(await page.locator("#tasks-intro a").getAttribute("href"), "https://docs.example.org/tt/guide/13-production");
+  assert.equal(await page.locator("#backups-intro a").getAttribute("href"), "https://docs.example.org/tt/guide/13-production#backups");
+  await page.goto(base + "/$/ui/access");
+  await page.locator("#access-off").waitFor();
+  assert.equal(await page.locator("#access-off a").getAttribute("href"), "https://docs.example.org/tt/guide/12-access-control");
+  await page.locator("#about-btn").click();
+  const about = page.locator("dialog.about-dialog");
+  await about.waitFor({ timeout: 5000 });
+  assert.equal(await about.locator("a[href='https://docs.example.org/tt/guide/']").count(), 2);
+  assert.equal(await about.locator("a[href*='blob/main/docs']").count(), 0, "no GitHub docs link");
   assert.deepEqual(errors, [], "errors on the page");
 });

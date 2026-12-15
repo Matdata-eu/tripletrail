@@ -172,3 +172,17 @@ test("terms only TripleTrail enforces are marked, and read-only rules are not", 
   await rows.locator("pre", { hasText: "sh:zeroOrMorePath" }).waitFor();
   assert.equal(await marks.count(), 0);
 });
+
+test("the Access pages say what they are for, with the guide's chapter (#1222)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/access");
+  const intro = page.locator("#access-intro");
+  await intro.waitFor();
+  assert.match(await intro.textContent(), /Who may read and write each dataset/);
+  assert.equal(await intro.getByRole("link", { name: "Access control, in the guide" }).getAttribute("href"),
+    "https://docs.tripletrail.eu/guide/12-access-control");
+  await page.goto(base + "/$/ui/access/ds");
+  await page.locator("h2", { hasText: "Access to ds" }).waitFor();
+  assert.match(await page.locator("#access-intro").textContent(), /this dataset's graphs/);
+  assert.equal(await page.locator("#access-intro a").getAttribute("href"), "https://docs.tripletrail.eu/guide/12-access-control");
+});

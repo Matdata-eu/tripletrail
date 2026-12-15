@@ -57,6 +57,17 @@ menu's button carries its name.
 - **Map** shows the whole dataset on OpenStreetMap: a layer for the stations and one for the
   sections. Click a station to read everything known about it.
 
+Each row of the Datasets table starts with **Query** and **Map**, which open that dataset on those pages.
+The search box above the table narrows it to the datasets whose name, title or description holds
+what you type, and **All**, **Read-write**, **Read-only** and **Aliases** keep one kind. A click
+on a column's header sorts by it, and a second click reverses the order; the search and the
+sort stay in the page's link. **Columns** shows and hides the other columns: graphs, the memory
+mapped, queries, updates, failed requests, the spatial index, the store, when it was attached and
+where it lives. Name and the Query and Map buttons always show. Your choice is kept in this browser.
+Whatever columns you pick, the table keeps to the page's width on a computer screen; long titles and
+descriptions take two lines, and the whole text shows on hover. On a phone the table scrolls
+sideways in its own box.
+
 Wherever a page shows an IRI, such as `https://example.org/rail#BXC` beside the station you
 clicked, the small button after it copies the IRI. **Share** in the top bar copies a link to
 what you see: a colleague who opens it gets the same page, with the same query, map position,

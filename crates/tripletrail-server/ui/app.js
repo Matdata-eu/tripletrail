@@ -63,6 +63,15 @@
     const d = new Date(s);
     return isNaN(d) ? s : d.toLocaleString();
   }
+  /** A time (ms since 1970) as "5 min ago", "3 h ago", "2 days ago"; a date once older. */
+  function fmtAgo(ms) {
+    const sec = Math.max(0, Math.round((Date.now() - ms) / 1000));
+    if (sec < 60) return "just now";
+    if (sec < 3600) return Math.round(sec / 60) + " min ago";
+    if (sec < 86400) return Math.round(sec / 3600) + " h ago";
+    if (sec < 30 * 86400) return Math.round(sec / 86400) + " days ago";
+    return new Date(ms).toLocaleDateString();
+  }
   function fmtDuration(sec) {
     if (sec == null) return "–";
     const d = Math.floor(sec / 86400), h = Math.floor(sec / 3600) % 24, m = Math.floor(sec / 60) % 60;
@@ -315,22 +324,119 @@
       ["Requests", fmtNum(total("Requests")), total("RequestsBad") ? `${fmtNum(total("RequestsBad"))} failed` : null],
       ["Uptime", fmtDuration(serverInfo.uptime)],
     ]);
-    const tbody = $("#datasets-table tbody");
-    tbody.replaceChildren(...datasets.map((d) => {
-      const s = allStats["/" + (d.alias ? d.target : d.name)] || {};
-      return el("tr", { class: "clickable", onclick: (e) => { if (!e.target.closest("button")) go("datasets/" + encodeURIComponent(d.name)); } },
-        el("td", {}, el("span", { class: "name" }, readyDot(d), d.name, ...(d.aliases || []).map((a) => el("span", { class: "chip alias", title: "alias" }, a))),
-          d.title || d.description ? el("div", { class: "ds-about muted" }, ...(d.title ? [el("strong", {}, d.title), d.description ? " · " : ""] : []), d.description || "") : ""),
-        el("td", {}, modeChip(d)),
-        el("td", { class: "num" }, d.alias ? "" : fmtNum(s.triples)),
-        el("td", { class: "num" }, d.alias ? "" : fmtBytes(s.sizeOnDisk)),
-        el("td", { class: "num" }, d.alias ? "" : fmtNum(s.Requests)),
-        el("td", { class: "path", title: d.alias ? d.target : d.location || "" }, d.alias ? "→ " + d.target : d.location || el("span", { class: "muted" }, "in memory")),
-        el("td", { class: "row-actions" },
-          el("button", { class: "btn small", type: "button", onclick: () => go("query/" + encodeURIComponent(d.name)) }, "Query"),
-          el("button", { class: "btn small", type: "button", onclick: () => go("map/" + encodeURIComponent(d.name)) }, "Map")));
+    datasetsTools();
+    drawDatasets();
+  }
+
+  // ---------- the datasets table (#1210): search, mode, sort and columns ----------
+  const DT = window.TripleTrailDatasetsTable;
+  const DS_COLS_KEY = "tripletrail-datasets-columns";
+  // Search, mode and sort are in the page's link (?q=, ?mode=, ?sort=, ?dir=), the columns in the browser.
+  const dsView = { q: "", mode: "all", sort: "name", dir: 1, cols: DT.shownColumns(store.get(DS_COLS_KEY)) };
+  function dsFromLink() {
+    const p = new URLSearchParams(location.search);
+    dsView.q = p.get("q") || "";
+    dsView.mode = ["read-write", "read-only", "alias"].includes(p.get("mode")) ? p.get("mode") : "all";
+    dsView.sort = p.get("sort") === "name" || DT.COLUMNS.some((c) => c.key === p.get("sort")) ? p.get("sort") : "name";
+    dsView.dir = p.get("dir") === "desc" ? -1 : 1;
+  }
+  function dsToLink() {
+    if (page !== "datasets" || /\/datasets\/./.test((window.ttPath?.() ?? location.pathname))) return;
+    const p = new URLSearchParams();
+    if (dsView.q) p.set("q", dsView.q);
+    if (dsView.mode !== "all") p.set("mode", dsView.mode);
+    if (dsView.sort !== "name") p.set("sort", dsView.sort);
+    if (dsView.dir < 0) p.set("dir", "desc");
+    const qs = p.toString();
+    history.replaceState(null, "", (window.ttPath?.() ?? location.pathname) + (qs ? "?" + qs : "") + location.hash);
+  }
+  /** The search box, the mode filter, the count and the Columns menu: made once, kept while typing. */
+  function datasetsTools() {
+    const box = $("#datasets-tools");
+    if (box.dataset.made) {
+      box.querySelector("#datasets-search").value = dsView.q;
+      for (const b of box.querySelectorAll("[data-mode]")) b.setAttribute("aria-pressed", String(b.dataset.mode === dsView.mode));
+      return;
+    }
+    box.dataset.made = "1";
+    const search = el("input", { type: "search", id: "datasets-search", class: "ds-search", placeholder: "Search by name, title or description", "aria-label": "Search datasets", value: dsView.q,
+      oninput: (e) => { dsView.q = e.target.value; drawDatasets(); } });
+    const modes = el("div", { class: "ds-modes", role: "group", "aria-label": "Mode" },
+      [["all", "All"], ["read-write", "Read-write"], ["read-only", "Read-only"], ["alias", "Aliases"]].map(([k, label]) =>
+        el("button", { type: "button", class: "btn small", "data-mode": k, "aria-pressed": String(dsView.mode === k),
+          onclick: () => { dsView.mode = k; for (const b of modes.querySelectorAll("[data-mode]")) b.setAttribute("aria-pressed", String(b.dataset.mode === k)); drawDatasets(); } }, label)));
+    const menu = el("div", { class: "ds-cols-menu", id: "datasets-columns", hidden: true });
+    const drawMenu = () => menu.replaceChildren(
+      el("div", { class: "ds-cols-head" }, el("span", { class: "muted small" }, "Show columns"),
+        el("button", { type: "button", class: "btn small", onclick: () => { dsView.cols = DT.defaults(); store.set(DS_COLS_KEY, null); drawMenu(); drawDatasets(); } }, "Reset")),
+      el("div", { class: "ds-cols-list" }, DT.COLUMNS.map((c) => el("label", {},
+        el("input", { type: "checkbox", checked: dsView.cols.includes(c.key), onchange: (e) => {
+          dsView.cols = DT.COLUMNS.map((x) => x.key).filter((k) => (k === c.key ? e.target.checked : dsView.cols.includes(k)));
+          store.set(DS_COLS_KEY, JSON.stringify(dsView.cols));
+          drawDatasets();
+        } }), " ", c.label))),
+      el("p", { class: "muted small" }, "Name and the Query and Map buttons are always shown. The choice is kept in this browser."));
+    drawMenu();
+    const toggle = el("button", { type: "button", class: "btn", id: "datasets-columns-btn", "aria-expanded": "false", "aria-controls": "datasets-columns",
+      onclick: () => { menu.hidden = !menu.hidden; toggle.setAttribute("aria-expanded", String(!menu.hidden)); } }, "Columns");
+    const wrap = el("div", { class: "ds-cols" }, toggle, menu);
+    document.addEventListener("click", (e) => { if (!menu.hidden && !wrap.contains(e.target)) { menu.hidden = true; toggle.setAttribute("aria-expanded", "false"); } });
+    wrap.addEventListener("keydown", (e) => { if (e.key === "Escape" && !menu.hidden) { menu.hidden = true; toggle.setAttribute("aria-expanded", "false"); toggle.focus(); } });
+    box.replaceChildren(search, modes, el("span", { class: "grow" }), el("span", { class: "muted small", id: "datasets-count", "aria-live": "polite" }), wrap);
+  }
+  /** One cell of a column. */
+  function dsCell(c, r) {
+    const { d, s } = r;
+    const v = c.value(r);
+    const blank = () => el("td", { class: c.num ? "num" : "" }, el("span", { class: "muted" }, "–"));
+    switch (c.key) {
+      case "title": return el("td", { class: "ds-wide ds-title" }, v ? el("div", { class: "clamp", title: v }, v) : "");
+      case "description": return el("td", { class: "ds-wide ds-desc muted" }, v ? el("div", { class: "clamp", title: v, tabindex: "0", role: "note", "aria-label": "Description: " + v }, v) : "");
+      case "mode": return el("td", {}, modeChip(d));
+      case "triples": case "graphs": case "queries": case "updates": case "failed": return v == null ? blank() : el("td", { class: "num" }, fmtNum(v));
+      case "requests": return v == null ? blank() : el("td", { class: "num" }, fmtNum(v), s.RequestsBad ? el("div", { class: "small bad-text" }, fmtNum(s.RequestsBad) + " failed") : null);
+      case "sizeOnDisk": case "mappedBytes": return v == null ? blank() : el("td", { class: "num" }, fmtBytes(v));
+      case "lastWrite": case "attached": return v == null ? blank() : el("td", { class: "num muted", title: fmtTime(c.key === "lastWrite" ? s.lastWrite : s.attached || d.attached) }, fmtAgo(v));
+      case "location": return el("td", { class: "path", title: v || "" }, v || el("span", { class: "muted" }, "in memory"));
+      default: return v == null ? blank() : el("td", {}, v);
+    }
+  }
+  function drawDatasets() {
+    const rows = datasets.map((d) => ({ d, s: allStats["/" + (d.alias ? d.target : d.name)] || {} }));
+    const shown = DT.sort(DT.filter(rows, dsView.q, dsView.mode), dsView.sort, dsView.dir);
+    const cols = DT.COLUMNS.filter((c) => dsView.cols.includes(c.key));
+    const head = (key, label, cls) => {
+      const on = dsView.sort === key;
+      return el("th", { scope: "col", class: cls || null, "aria-sort": on ? (dsView.dir > 0 ? "ascending" : "descending") : "none" },
+        el("button", { type: "button", class: "th-sort" + (on ? " on" : ""), "data-sort": key,
+          title: on ? `Sorted by ${label.toLowerCase()}, ${dsView.dir > 0 ? "ascending" : "descending"}: click to reverse` : `Sort by ${label.toLowerCase()}`,
+          onclick: () => { dsView.dir = on ? -dsView.dir : 1; dsView.sort = key; drawDatasets(); $(`#datasets-table [data-sort="${key}"]`)?.focus(); } },
+        label, el("span", { class: "th-arrow", "aria-hidden": "true" }, on ? (dsView.dir > 0 ? "▲" : "▼") : "↕")));
+    };
+    $("#datasets-table").classList.toggle("ds-many", cols.length > 8);
+    $("#datasets-table thead").replaceChildren(el("tr", {},
+      el("th", { scope: "col", class: "ds-open" }, el("span", { class: "visually-hidden" }, "Open in")),
+      head("name", "Name", "ds-name"),
+      cols.map((c) => head(c.key, c.label, (c.num ? "num" : "") + (c.wide ? " ds-wide" : "")))));
+    $("#datasets-table tbody").replaceChildren(...shown.map((r) => {
+      const d = r.d;
+      const open = () => go("datasets/" + encodeURIComponent(d.name));
+      return el("tr", { class: "clickable", onclick: (e) => { if (!e.target.closest("button, a, input")) open(); } },
+        el("td", { class: "ds-open" },
+          el("button", { class: "btn small primary", type: "button", title: "Query " + d.name, onclick: () => go("query/" + encodeURIComponent(d.name)) }, "Query"),
+          el("button", { class: "btn small", type: "button", title: "Open " + d.name + " on the map", onclick: () => go("map/" + encodeURIComponent(d.name)) }, "Map")),
+        el("td", { class: "ds-name" }, el("span", { class: "name" }, readyDot(d),
+          el("button", { type: "button", class: "link-btn", title: "Details of " + d.name, onclick: open }, d.name),
+          ...(d.aliases || []).map((a) => el("span", { class: "chip alias", title: "alias" }, a)))),
+        cols.map((c) => dsCell(c, r)));
     }));
+    $("#datasets-count").textContent = datasets.length ? `${shown.length} of ${datasets.length}` : "";
     $("#datasets-empty").hidden = datasets.length > 0;
+    const none = $("#datasets-nomatch");
+    none.hidden = !datasets.length || shown.length > 0;
+    if (!none.hidden) none.replaceChildren("No dataset matches the search. ",
+      el("button", { type: "button", class: "btn small", onclick: () => { dsView.q = ""; dsView.mode = "all"; datasetsTools(); drawDatasets(); $("#datasets-search").focus(); } }, "Clear the search"));
+    dsToLink();
   }
   $("#refresh-btn").addEventListener("click", renderDatasets);
 
@@ -910,7 +1016,7 @@
     fitTabs();
     const site = document.documentElement.dataset.siteName || "TripleTrail";
     document.title = tab ? `${tab.textContent.trim()} · ${site}` : site;
-    if (page === "datasets") { renderDatasets(); if (name) openDataset(name); }
+    if (page === "datasets") { if (!name) dsFromLink(); renderDatasets(); if (name) openDataset(name); }
     else if (page === "query") renderQuery(name);
     else if (page === "map") {
       if (window.TripleTrailMap) window.TripleTrailMap.render(shared, name ? [encodeURIComponent(name)] : []);
@@ -978,8 +1084,13 @@
   // The dataset a page opens on when its link names none and the viewer has not picked one:
   // the server's --default-dataset when the viewer may see it, else the first.
   const DEFAULT_DATASET = document.documentElement.dataset.defaultDataset || "";
+  // Where the documentation is (--docs-url, #1222): the one base of every guide link. A link
+  // with `data-docs="guide/…"` gets its address from it.
+  const DOCS = (document.documentElement.dataset.docsUrl || "https://docs.tripletrail.eu").replace(/\/+$/, "");
+  const docs = (path) => DOCS + "/" + String(path || "").replace(/^\/+/, "");
+  for (const a of document.querySelectorAll("a[data-docs]")) a.href = docs(a.dataset.docs);
   const preferred = (names) => (DEFAULT_DATASET && names.includes(DEFAULT_DATASET) ? DEFAULT_DATASET : names[0]);
-  const shared = { preferred, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
+  const shared = { preferred, docs, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
   window.addEventListener("popstate", route);
   // Tabs that do not fit the top bar go into a More menu at the end of the row (#549), last tab
   // first, so none runs under the search box. On narrow screens (the CSS puts the tabs on a row of
