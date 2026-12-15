@@ -1055,7 +1055,8 @@ two requests:
   one of `sh:datatype`, `sh:class` or `sh:node`, and `sh:name`) to a node shape, a generated or
   pack shape getting a refining shape first, and `{"shape", "path", "delete": true}` deletes one
   of the own set. A shape or property that exists already answers `409`, and so does deleting
-  one that comes from the generated shapes or the pack (hide it from the readers instead); one
+  one that comes from the generated shapes or the pack, also when the own set refines it (hide it
+  from the readers instead); a `lang` that is no language tag answers `400`, and one
   that is nowhere answers `404`.
 
   Lists are written as RDF lists, and a removed list goes with its cells. A value of the wrong
