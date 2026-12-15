@@ -21,8 +21,17 @@
 
 window.TripleTrailRecords = (function () {
   const VENDOR = "/$/ui/vendor/";
-  /** Rows a grid page holds. */
-  const PAGE = 50;
+  /** Rows a grid page holds: one of SIZES, the one picked last kept in the browser (#1217). */
+  const SIZES = [25, 50, 100, 500];
+  const SIZE_KEY = "tripletrail-records-page-size";
+  function pageSize() {
+    let n = 50;
+    try { n = Number(localStorage.getItem(SIZE_KEY)) || 50; } catch (e) { /* storage off */ }
+    return SIZES.includes(n) ? n : 50;
+  }
+  function keepPageSize(n) {
+    try { localStorage.setItem(SIZE_KEY, String(n)); } catch (e) { /* storage off */ }
+  }
   /** Columns a grid shows at most (a search shows 20 keys). */
   const MAX_COLUMNS = 20;
   let ui = null;
@@ -144,7 +153,7 @@ window.TripleTrailRecords = (function () {
     }
     if (p.kind === "boolean") return /^(yes|true|1)$/i.test(t) ? { key: p.key, op: "true" } : /^(no|false|0)$/i.test(t) ? { key: p.key, op: "false" } : null;
     if (p.kind === "date") return { key: p.key, op: "on", value: t };
-    if (p.kind === "reference" || p.kind === "iri") return null; // filtered by their text below
+    // A reference or an IRI: its label or its IRI holds the text (#1217).
     return { key: p.key, op: "contains", value: t };
   }
 
@@ -152,12 +161,18 @@ window.TripleTrailRecords = (function () {
   function searchModel(filters, sorters) {
     const keys = columnsOf(state.cls);
     const where = [];
+    // The table's filters decide: an emptied Label filter is left out of them, so no label
+    // search then. A q from the link reaches them as the Label filter's first value.
+    let q = "";
     for (const f of filters || []) {
+      // The Label column's filter is the label search (#1217).
+      if (f.field === "_label") { q = String(f.value || "").trim(); continue; }
       const p = keys.find((k) => k.key === f.field);
       const c = p && condition(p, f.value);
       if (c) where.push(c);
     }
     const m = { class: state.cls.id, where, show: keys.map((p) => p.key) };
+    state.q = q || "";
     if (state.q) m.q = state.q;
     const s = (sorters || [])[0];
     if (s) m.sort = { key: s.field === "_label" ? "label" : s.field, desc: s.dir === "desc" };
@@ -179,11 +194,17 @@ window.TripleTrailRecords = (function () {
     if (!box || !state.cls) return;
     const c = state.cls;
     const keys = columnsOf(c);
-    const q = el("input", { type: "search", id: "records-q", placeholder: "Label contains…", "aria-label": "Search the labels", value: state.q });
     const count = el("span", { class: "muted small", id: "records-count", role: "status" });
     const csv = el("button", { type: "button", class: "btn small", id: "records-csv", title: "The filtered records as CSV (up to 10,000)" }, "CSV");
     const sparql = el("button", { type: "button", class: "btn small", title: "Open the grid's query on the Query page" }, "Open as SPARQL");
     const holder = el("div", { class: "records-table", id: "records-table" });
+    // Fitting the columns (#1217): the header's right-click menu, and this menu for the keys.
+    const fit = (how) => { if (state.table) fitColumns(state.table, holder, how); };
+    const columnsMenu = el("details", { class: "records-columns" },
+      el("summary", { class: "btn small", title: "Fit the columns to the page or to their content" }, "Columns"),
+      el("div", { class: "records-columns-menu", role: "group", "aria-label": "Columns" },
+        el("button", { type: "button", class: "btn small", id: "records-fit-page", onclick: () => { fit("page"); columnsMenu.open = false; } }, "Fit columns to the page"),
+        el("button", { type: "button", class: "btn small", id: "records-fit-content", onclick: () => { fit("content"); columnsMenu.open = false; } }, "Fit to content")));
     // Editing in the grid (#1153, records-grid.js): a writable class's cells, saved together.
     const Grid = window.TripleTrailRecordGrid;
     const canEdit = !!(c.writable && c.rest && Grid && keys.some((p) => Grid.editable(c, p)));
@@ -197,7 +218,7 @@ window.TripleTrailRecords = (function () {
         grid();
       } }, editing ? "Done editing" : "Edit cells") : null;
     box.replaceChildren(
-      el("div", { class: "records-grid-head" }, el("h2", {}, c.title || c.id), count, el("span", { class: "grow" }), q, csv, sparql,
+      el("div", { class: "records-grid-head" }, el("h2", {}, c.title || c.id), count, el("span", { class: "grow" }), columnsMenu, csv, sparql,
         c.writable && window.TripleTrailRecordImport ? el("button", { type: "button", class: "btn small", id: "records-import", title: "Create or change records from a CSV file (#1155)",
           onclick: () => window.TripleTrailRecordImport.open(ui, { ds: state.ds, cls: c, imported: () => { if (state.table && state.cls === c) state.table.setData(); } }) }, "Import CSV") : null, toggle,
         c.writable ? el("button", { type: "button", class: "btn small primary", id: "records-new", onclick: () => edit(null) }, "+ New") : null),
@@ -234,8 +255,13 @@ window.TripleTrailRecords = (function () {
     state.gridEdit = cells;
     // Each filter box says what it takes (#1189); its name is set once the table is built.
     const filterOf = (p) => (p.kind === "boolean" ? { headerFilter: "list", headerFilterPlaceholder: "yes / no", headerFilterParams: { values: { "": "", yes: "yes", no: "no" } } }
-      : p.kind === "reference" || p.kind === "iri" ? { headerFilter: false }
-      : { headerFilter: "input", headerFilterPlaceholder: p.kind === "number" ? ">5, 5..10" : p.kind === "date" ? "YYYY-MM-DD" : "contains…" });
+      : { headerFilter: "input", headerFilterPlaceholder: p.kind === "number" ? ">5, 5..10" : p.kind === "date" ? "YYYY-MM-DD"
+        : p.kind === "reference" || p.kind === "iri" ? "label or IRI contains…" : "contains…" });
+    const menu = [
+      { label: "Fit columns to the page", action: () => fit("page") },
+      { label: "Fit to content", action: () => fit("content") },
+    ];
+    const size = pageSize();
     const table = new window.Tabulator(holder, {
       layout: "fitDataStretch",
       height: "100%",
@@ -243,46 +269,75 @@ window.TripleTrailRecords = (function () {
       index: "iri",
       pagination: true,
       paginationMode: "remote",
-      paginationSize: PAGE,
+      paginationSize: size,
+      paginationSizeSelector: SIZES,
       sortMode: "remote",
       filterMode: "remote",
       headerFilterLiveFilterDelay: 500,
       ajaxURL: base() + "/search/results",
       ajaxRequestFunc: async (url, config, params) => {
         const m = searchModel(params.filter, params.sort);
-        const offset = ((params.page || 1) - 1) * PAGE;
-        const out = await ui.api("GET", url, { params: { m: JSON.stringify(m), limit: String(PAGE), offset: String(offset) } });
+        const rows = SIZES.includes(params.size) ? params.size : size;
+        keepPageSize(rows);
+        const offset = ((params.page || 1) - 1) * rows;
+        const out = await ui.api("GET", url, { params: { m: JSON.stringify(m), limit: String(rows), offset: String(offset) } });
         last = m;
         count.textContent = ui.fmtNum(out.count) + (out.count === 1 ? " record" : " records");
         const data = out.rows.map((r) => ({ iri: r.iri, _label: r.label || r.iri, ...r.values }));
-        return { last_page: Math.max(1, Math.ceil(out.count / PAGE)), data: cells ? cells.loaded(data) : data };
+        return { last_page: Math.max(1, Math.ceil(out.count / rows)), data: cells ? cells.loaded(data) : data };
       },
       // In edit mode a cell is chosen with a click or the arrow keys, and edited with a
       // double-click or Enter (below); Esc cancels an edit.
       ...(editing ? { selectableRange: 1, selectableRangeColumns: false, selectableRangeRows: false, editTriggerEvent: "dblclick" } : {}),
+      initialHeaderFilter: state.q ? [{ field: "_label", value: state.q }] : [],
+      columnDefaults: { headerContextMenu: menu },
       columns: [
-        { title: "Label", field: "_label", frozen: !editing, headerFilter: false, formatter: (cell) => {
+        { title: "Label", field: "_label", frozen: !editing, headerFilter: "input", headerFilterPlaceholder: "contains…", formatter: (cell) => {
           const r = cell.getRow().getData();
-          return el("a", { href: "/$/ui/records/" + enc(state.ds) + "?class=" + enc(c.id) + "&iri=" + enc(r.iri), title: r.iri,
-            onclick: (e) => { e.preventDefault(); record(r.iri); } }, r._label);
+          return el("a", { href: "/$/ui/records/" + enc(state.ds) + "?class=" + enc(c.id) + "&iri=" + enc(r.iri), title: r.iri, "data-iri": r.iri,
+            onclick: (e) => { e.preventDefault(); if (!e.ctrlKey && !e.metaKey) record(r.iri); } }, r._label);
         }, ...(cells ? cells.label() : {}) },
         // Titles and cells come from the shapes and the data: Tabulator takes a string as HTML,
         // so both are given as text nodes.
         ...keys.map((p) => ({ title: p.key, titleFormatter: () => document.createTextNode(p.title || p.key),
           field: p.key, headerSort: p.single, ...filterOf(p),
           hozAlign: p.kind === "number" ? "right" : "left",
-          formatter: (cell) => document.createTextNode(cellText(cell.getValue())),
+          formatter: (cell) => (p.kind === "reference" || p.kind === "iri" ? iriLinks(cell.getValue()) : document.createTextNode(cellText(cell.getValue()))),
           ...(cells ? cells.column(p) : {}) })),
       ],
     });
     // A header filter is named after its column: "Filter maxSpeed" (#1189).
     table.on("tableBuilt", () => {
-      for (const p of keys) {
-        const column = table.getColumn(p.key);
+      for (const [field, name] of [["_label", "Label"], ...keys.map((p) => [p.key, p.title || p.key])]) {
+        const column = table.getColumn(field);
         const box = column && column.getElement().querySelector(".tabulator-header-filter input, .tabulator-header-filter select");
-        if (box) box.setAttribute("aria-label", "Filter " + (p.title || p.key));
+        if (box) box.setAttribute("aria-label", "Filter " + name);
       }
+      holder.querySelector(".tabulator-page-size")?.setAttribute("aria-label", "Records per page");
     });
+    // Ctrl+click (⌘ on a Mac) on an IRI describes it in place, in the record panel, and
+    // Ctrl+Shift+click shows what links to it first (#1217), as the Query page's table does.
+    holder.addEventListener("click", (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.button !== 0) return;
+      const iri = iriAt(e.target, table);
+      if (!iri) return;
+      e.preventDefault();
+      e.stopPropagation();
+      describeIri(iri, e.shiftKey);
+    }, true);
+    holder.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || !(e.ctrlKey || e.metaKey) || e.target.closest(".tabulator-header")) return;
+      let iri = e.target.dataset && e.target.dataset.iri;
+      if (!iri && cells) {
+        const range = table.getRanges()[0];
+        const cell = range && range.getCells().flat()[0];
+        iri = cell && (cell.getField() === "_label" ? cell.getRow().getData().iri : firstIri(cell.getValue()));
+      }
+      if (!iri) return;
+      e.preventDefault();
+      e.stopPropagation();
+      describeIri(iri, e.shiftKey);
+    }, true);
     if (cells) {
       table.on("cellEdited", (cell) => cells.edited(cell));
       holder.addEventListener("keydown", (e) => {
@@ -295,14 +350,61 @@ window.TripleTrailRecords = (function () {
         else cells.explain(cell);
       });
     } else {
-      table.on("rowClick", (e, row) => { if (!e.target.closest("a")) record(row.getData().iri); });
+      table.on("rowClick", (e, row) => {
+        const a = e.target.closest("a");
+        if ((!a || a.classList.contains("records-iri")) && !e.ctrlKey && !e.metaKey) record(row.getData().iri);
+      });
     }
     state.table = table;
-    let typing = null;
-    q.addEventListener("input", () => {
-      clearTimeout(typing);
-      typing = setTimeout(() => { state.q = q.value.trim(); table.setData(); }, 400);
+  }
+
+  // ---------- the grid's columns and IRIs (#1217) ----------
+  /** The first IRI of a cell's value: a reference's, or a text that is one. */
+  function firstIri(v) {
+    if (Array.isArray(v)) { for (const x of v) { const i = firstIri(x); if (i) return i; } return null; }
+    if (v && typeof v === "object") return v.iri || v.id || null;
+    return typeof v === "string" && /^[a-z][a-z0-9+.-]*:\S+$/i.test(v) ? v : null;
+  }
+  /** The IRI under a click: a value's link, else the first of its cell (the row's, in Label). */
+  function iriAt(target, table) {
+    const own = target.closest("[data-iri]");
+    if (own) return own.dataset.iri;
+    const el = target.closest(".tabulator-cell");
+    if (!el) return null;
+    const row = el.closest(".tabulator-row");
+    const r = row && table.getRows().find((x) => x.getElement() === row);
+    if (!r) return null;
+    const field = el.getAttribute("tabulator-field");
+    return field === "_label" ? r.getData().iri : firstIri(r.getData()[field]);
+  }
+  /**
+   * Describes an IRI in the record panel, as the Query page's table does: its own values, or
+   * with `incoming` (Ctrl+Shift+click) the resources that link to it first.
+   */
+  function describeIri(iri, incoming) {
+    record(iri, { incoming });
+  }
+  /** A reference or IRI cell: each value a link to its describe page (Ctrl+click describes it). */
+  function iriLinks(v) {
+    const list = (Array.isArray(v) ? v : v == null || v === "" ? [] : [v]);
+    const out = document.createDocumentFragment();
+    list.forEach((x, i) => {
+      if (i) out.append(", ");
+      const iri = firstIri(x);
+      const text = cellText(x);
+      if (!iri) { out.append(text); return; }
+      out.append(el("a", { class: "records-iri", href: base() + "/describe?iri=" + enc(iri), "data-iri": iri, title: iri + " (Ctrl+click: describe it; Ctrl+Shift+click: what links to it)",
+        onclick: (e) => { if (!e.ctrlKey && !e.metaKey) e.preventDefault(); } }, text));
     });
+    return out;
+  }
+  /** Fits the columns to the page (each in proportion to its width now) or to their content. */
+  function fitColumns(table, holder, how) {
+    const columns = table.getColumns().filter((c) => c.isVisible());
+    if (how === "content") { for (const c of columns) c.setWidth(true); return; }
+    const room = holder.clientWidth - 2;
+    const total = columns.reduce((n, c) => n + c.getWidth(), 0) || 1;
+    for (const c of columns) c.setWidth(Math.max(40, Math.floor(c.getWidth() * room / total)));
   }
 
   // ---------- the record ----------
@@ -322,7 +424,8 @@ window.TripleTrailRecords = (function () {
     if (top < 0 || top > window.innerHeight * 0.5) box.scrollIntoView({ block: "start" });
   }
 
-  async function record(iri) {
+  /** The record `iri` in the panel; with `incoming`, the resources that link to it first (#1217). */
+  async function record(iri, { incoming = false } = {}) {
     state.iri = iri;
     writeLink();
     const box = document.getElementById("records-record");
@@ -383,13 +486,15 @@ window.TripleTrailRecords = (function () {
         queueMicrotask(() => hit.node.scrollIntoView({ block: "center" }));
       }
     }
+    const refs = el("details", { class: "records-group records-incoming", id: "records-incoming", open: true }, el("summary", {}, "Referenced by"), referencedBy(view));
+    const body = groups.length ? groups : [el("p", { class: "muted" }, "Nothing to show for this record.")];
     box.replaceChildren(
       head,
       note,
       el("p", { class: "muted small" }, (view.classes || []).map((k) => k.label || k.iri.replace(/^.*[#/]/, "")).join(", ")),
-      ...(groups.length ? groups : [el("p", { class: "muted" }, "Nothing to show for this record.")]),
-      el("details", { class: "records-group records-incoming", id: "records-incoming", open: true }, el("summary", {}, "Referenced by"), referencedBy(view)));
+      ...(incoming ? [refs, ...body] : [...body, refs]));
     reveal(box);
+    if (incoming) { refs.querySelector("summary").focus({ preventScroll: true }); refs.scrollIntoView({ block: "nearest" }); }
   }
 
   /** The record `iri` (null for a new one) in the edit form of records-edit.js (#82). */

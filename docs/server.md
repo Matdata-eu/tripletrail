@@ -4143,8 +4143,9 @@ reader's shapes, and a limited caller sees only what it can read.
   - `exists`, `missing`: the property has a value, or none;
   - `eq`, `ne`, `lt`, `le`, `gt`, `ge` with a number, and `between` with `"10..20"` (both
     ends included);
-  - `contains`, `starts`: in the value's text, case aside; `is`: the text is exactly
-    `value`, or, for a reference or IRI, the value is the IRI `value`;
+  - `contains`, `starts`: in the value's text, case aside (`contains` on a reference or IRI:
+    in its IRI or in its label, #1217); `is`: the text is exactly `value`, or, for a
+    reference or IRI, the value is the IRI `value`;
   - `has`: the value's text holds `value` as given, case and spaces included; `matches`: the
     value's text matches the regular expression `value` (SPARQL's `REGEX`, case-sensitive
     unless it starts with `(?i)`; one that does not compile is a 422). The Records grid's
