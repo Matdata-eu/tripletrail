@@ -1394,8 +1394,16 @@ window.TripleTrailShapes = (function () {
     if (!s) return el("section", { class: "shapes-main" }, el("div", { class: "shapes-empty" },
       el("h3", {}, "No shapes yet"),
       el("p", { class: "muted" }, "This dataset has no node shapes. Load data and its shapes are generated from it, or install a shape pack.")));
-    // A Map, not an object: `?tab=` from the link never names an inherited method.
-    const panel = new Map([["overview", overview], ["properties", propertiesTab], ["diagram", diagram], ["turtle", turtleTab], ["usedby", usedBy]]).get(state.tab) || overview;
+    // Named calls, not a lookup by `?tab=` from the link: that never reaches an inherited method.
+    const panel = (shape) => {
+      switch (state.tab) {
+        case "properties": return propertiesTab(shape);
+        case "diagram": return diagram(shape);
+        case "turtle": return turtleTab(shape);
+        case "usedby": return usedBy(shape);
+        default: return overview(shape);
+      }
+    };
     return el("section", { class: "shapes-main" },
       el("h3", {}, title(s), " ", el("span", { class: "shapes-layer " + s.layer }, s.layer)),
       el("p", { class: "muted small" }, el("code", {}, s.iri), ui.copyButton(s.iri), " · ", layerText(s),
