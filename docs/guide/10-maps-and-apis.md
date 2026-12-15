@@ -1908,6 +1908,16 @@ tab follows the bar at the top: the draft, or the saved version. `?shape=` with 
 opens that shape, `?tab=` a tab (`overview`, `properties`, `diagram`, `turtle`, `usedby`), and
 `?class=` with a class IRI the shape that targets it (the dataset's own first).
 
+**Table**, beside **Browse** at the top, shows every node shape in one table instead
+(`?mode=table`), to change many at once. **View for** picks a reader (`?reader=map`…): its
+columns are the settings that reader reads, such as the map colour, the zoom it shows from and
+the draw order for the map, and **Reads it** switches the reader on or off for a shape (as
+**Hidden from** does). **All readers** shows the name, key, readers, profiles and whether the
+shape is deactivated. Each column sorts (click its name) and has a filter. The keys work as in
+the Records grid: the arrows move between cells, Enter or F2 edits a cell, Enter keeps the new
+value and Esc puts the old one back. A changed cell is marked with a dot and tinted; every change
+goes into the same draft, and the one bar under the table saves them all.
+
 Picking a property shape in the tree opens **Properties** at its settings. One shape is read by
 many readers (validation, the map, describe pages, search, the OGC API, the REST API, GraphQL,
 the AI assistant and the record forms), so the tab has a **Seen by** switch:

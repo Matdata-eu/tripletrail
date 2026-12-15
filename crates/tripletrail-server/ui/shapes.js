@@ -15,6 +15,7 @@
 "use strict";
 
 window.TripleTrailShapes = (function () {
+  const Table = typeof TripleTrailShapesTable !== "undefined" ? TripleTrailShapesTable : null;
   const READERS = ["validation", "map", "describe", "search", "ogc-features", "rest-api", "graphql", "ai", "forms"];
   let ui = null;
   let state = null;
@@ -42,11 +43,18 @@ window.TripleTrailShapes = (function () {
     const tab = TABS.some(([k]) => k === link.get("tab")) ? link.get("tab") : state && state.ds === ds ? state.tab : "overview";
     const who = ui.who ? await ui.who().catch(() => "") : "";
     const lens = link.get("lens") || (state && state.ds === ds ? state.lens : "all");
-    state = { ds, names, who, view: "draft", tab, lens, sample: null, open: new Set(), outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), setChanges: {}, newGroups: [], added: new Set(), undo: [], redo: [], error: null, search: "", profile: "", newProfiles: [], formFor: null, form: state ? state.form : null };
+    // The Table (#1227): `?mode=table`, its reader's view (`?reader=`) and sort (`?sort=`, `?dir=`).
+    const same = state && state.ds === ds;
+    const mode = link.get("mode") === "table" ? "table" : link.has("shape") || !same ? "browse" : state.mode;
+    const tview = Table && Table.isView(link.get("reader")) ? link.get("reader") : same ? state.tview : "all";
+    const tsort = link.get("sort") || (same ? state.tsort : null);
+    const tdir = link.get("dir") === "desc" ? "desc" : link.get("sort") ? "asc" : same ? state.tdir : "asc";
+    state = { ds, names, who, view: "draft", tab, lens, sample: null, mode, tview, tsort, tdir, tfilters: same ? state.tfilters : {}, open: new Set(), outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), setChanges: {}, newGroups: [], added: new Set(), undo: [], redo: [], error: null, search: "", profile: "", newProfiles: [], formFor: null, form: state ? state.form : null };
     await load();
   }
 
   async function load() {
+    state.dry = null;
     try {
       state.outline = await ui.api("GET", base(state.ds) + "/outline");
       if (!state.form) state.form = await ui.api("GET", base(state.ds) + "/form").catch(() => null);
@@ -210,7 +218,7 @@ window.TripleTrailShapes = (function () {
     else if (!o.editable) notes.push(el("p", { class: "access-warning", role: "note" }, "This dataset can't keep shapes of its own (it is read-only, or in memory without --location): the shapes are shown, not changed."));
     return [
       el("div", { class: "shapes-head" },
-        el("h2", {}, "Shapes"), picker,
+        el("h2", {}, "Shapes"), picker, Table ? modeSwitch() : null,
         el("span", { class: "muted small" }, "In use: ", o.source),
         o.version ? el("button", { type: "button", class: "btn small", onclick: versions }, `Versions (${o.versions.length})`) : null,
         state.review ? el("button", { type: "button", class: "btn small", onclick: proposalList }, `Proposals (${state.review.proposals.length})`) : null,
@@ -363,8 +371,8 @@ window.TripleTrailShapes = (function () {
   const key = (shape, path, setting, lang) => JSON.stringify([shape, path || null, setting, lang || ""]);
   /** The settings given per language: the language chosen above the table. */
   const BY_LANGUAGE = new Set(["name", "description"]);
-  function value(row, setting, path) {
-    const k = key(state.selected, path, setting, BY_LANGUAGE.has(setting) ? lang() : "");
+  function value(row, setting, path, shape = state.selected) {
+    const k = key(shape, path, setting, BY_LANGUAGE.has(setting) ? lang() : "");
     if (state.changes.has(k)) return state.changes.get(k).value;
     if (BY_LANGUAGE.has(setting)) {
       const by = row[setting + "ByLanguage"];
@@ -373,10 +381,10 @@ window.TripleTrailShapes = (function () {
     return row[setting];
   }
   const lang = () => state.lang ?? "";
-  function set(path, setting, v) {
+  function set(path, setting, v, shape = state.selected) {
     remember();
     const l = BY_LANGUAGE.has(setting) ? lang() : "";
-    state.changes.set(key(state.selected, path, setting, l), { shape: state.selected, path: path || null, setting, value: v, lang: l || null });
+    state.changes.set(key(shape, path, setting, l), { shape, path: path || null, setting, value: v, lang: l || null });
     changed();
   }
   /** The buttons that act on the changes, once there is one. */
@@ -395,12 +403,12 @@ window.TripleTrailShapes = (function () {
     const again = page().querySelector("#shapes-redo");
     if (again) again.disabled = !state.redo.length;
   }
-  function input(row, path, setting, kind) {
+  function input(row, path, setting, kind, shape = state.selected) {
     const editable = state.outline.editable || state.outline.bound;
-    const v = value(row, setting, path);
+    const v = value(row, setting, path, shape);
     const common = { disabled: !editable, "aria-label": `${setting} of ${path ? short(path) : "the node shape"}` };
     if (kind === "flag") {
-      return el("input", { ...common, type: "checkbox", checked: v === true, onchange: (e) => set(path, setting, e.target.checked) });
+      return el("input", { ...common, type: "checkbox", checked: v === true, onchange: (e) => set(path, setting, e.target.checked, shape) });
     }
     if (kind === "readers" || kind === "profiles") {
       const chosen = new Set(Array.isArray(v) ? v : []);
@@ -415,12 +423,12 @@ window.TripleTrailShapes = (function () {
             if (e.target.checked) chosen.add(r); else chosen.delete(r);
             const list = options.filter((x) => chosen.has(x));
             summary.replaceChildren(text(list));
-            set(path, setting, list);
+            set(path, setting, list, shape);
           } }), " ", label(r))),
         kind === "profiles" && editable ? newProfileForm() : null);
     }
     return el("input", { ...common, type: kind === "number" ? "number" : "text", step: kind === "number" ? "any" : null, size: kind === "number" ? 4 : 14,
-      value: v == null ? "" : v, onchange: (e) => set(path, setting, kind === "number" && e.target.value !== "" ? Number(e.target.value) : e.target.value) });
+      value: v == null ? "" : v, onchange: (e) => set(path, setting, kind === "number" && e.target.value !== "" ? Number(e.target.value) : e.target.value, shape) });
   }
 
   // ---------- the diagram: the shape, the shapes it links to, and those linking to it ----------
@@ -1062,13 +1070,231 @@ window.TripleTrailShapes = (function () {
     return [...found];
   }
 
+  // ---------- Table: every node shape in one table, a view per reader (#1227) ----------
+  /** Browse or Table: the two ways through the shapes. */
+  function modeSwitch() {
+    const pick = (m) => { state.mode = m; state.focus = "shapes-mode-" + m; draw(); };
+    return el("div", { class: "shapes-mode", role: "group", "aria-label": "Show the shapes as" },
+      [["browse", "Browse"], ["table", "Table"]].map(([m, label]) => el("button", { type: "button", class: "btn small keep-on", id: "shapes-mode-" + m,
+        "aria-pressed": String(state.mode === m), onclick: () => pick(m) }, label)));
+  }
+  /** A node shape's setting in the table, with the draft's change if any. */
+  const cell = (sh, setting) => value(sh, setting, null, sh.iri);
+  /** What a column holds for a shape: what it sorts on. */
+  function cellValue(sh, k) {
+    if (k === "shape") return title(sh);
+    if (k === "layer") return sh.layer;
+    if (k === "instances") return sh.instances;
+    if (k === "properties") return sh.properties.length;
+    if (k === "reads") return readersOf(sh).includes(state.tview);
+    if (k === "profiles") return (cell(sh, "profiles") || []).map(profileName);
+    return cell(sh, k);
+  }
+  const cellText = (sh, k) => Table.text(cellValue(sh, k));
+  /** Whether the draft changes this cell. */
+  function cellChanged(sh, c) {
+    const has = (setting) => state.changes.has(key(sh.iri, null, setting, BY_LANGUAGE.has(setting) ? lang() : ""));
+    return c.kind === "reads" ? has("hiddenFrom") || has("onlyFor") : !!c.setting && has(c.setting);
+  }
+  /** A changed cell says so in words too, not only by its colour. */
+  function markChanged(td, on) {
+    td.toggleAttribute("data-changed", on);
+    td.querySelector(".cell-changed")?.remove();
+    if (on) td.prepend(el("span", { class: "cell-changed", title: "Changed in the draft, not saved" }, "●", el("span", { class: "visually-hidden" }, "changed: ")));
+  }
+  /** The editor in a cell; its change goes into the draft. */
+  function cellEditor(sh, c, td) {
+    const editable = !!(state.outline.editable || state.outline.bound);
+    const label = `${c.label} of ${title(sh)}`;
+    const put = (setting, v) => set(null, setting, v, sh.iri);
+    const v = cellValue(sh, c.key);
+    switch (c.kind) {
+      case "shape":
+        return el("button", { type: "button", class: "link keep-on", title: sh.iri, tabindex: "-1",
+          onclick: () => { state.mode = "browse"; state.selected = sh.iri; state.formFor = null; draw(); } }, title(sh));
+      case "layer": return el("span", { class: "shapes-layer " + sh.layer, title: layerText(sh) }, sh.layer);
+      case "count": return v == null ? "" : ui.fmtNum(v);
+      case "reads": {
+        const off = value(sh, "deactivated", null, sh.iri) === true;
+        return el("input", { type: "checkbox", tabindex: "-1", checked: !!v, disabled: !editable || off, "aria-label": label,
+          title: off ? "Deactivated: no reader reads it" : null,
+          onchange: (e) => {
+            // Both lists in one step for Undo (set() remembers once a task).
+            const to = Table.toggleReader(cell(sh, "hiddenFrom"), cell(sh, "onlyFor"), state.tview, e.target.checked);
+            put("hiddenFrom", to.hiddenFrom);
+            if (JSON.stringify(to.onlyFor) !== JSON.stringify(cell(sh, "onlyFor") || [])) put("onlyFor", to.onlyFor);
+          } });
+      }
+      case "flag":
+        return el("input", { type: "checkbox", tabindex: "-1", checked: v === true, disabled: !editable, "aria-label": label, onchange: (e) => put(c.setting, e.target.checked) });
+      case "boolean":
+        return el("select", { tabindex: "-1", disabled: !editable, "aria-label": label, onchange: (e) => put(c.setting, e.target.value === "" ? null : e.target.value === "yes") },
+          [["", "default"], ["yes", "yes"], ["no", "no"]].map(([k, t]) => el("option", { value: k, selected: Table.text(v) === k }, t)));
+      case "readers": case "profiles": {
+        const box = input(sh, null, c.setting, c.kind, sh.iri);
+        box.querySelector("summary").tabIndex = -1;
+        return box;
+      }
+      default: {
+        const number = c.kind === "number";
+        const color = c.kind === "color";
+        const box = el("input", { type: number ? "number" : "text", step: number ? "any" : null, tabindex: "-1", disabled: !editable,
+          "aria-label": label, value: v == null ? "" : v, size: number ? 4 : color ? 8 : 14, placeholder: color ? "#rrggbb" : null,
+          onchange: (e) => put(c.setting, e.target.value === "" ? null : number ? Number(e.target.value) : e.target.value) });
+        return color ? el("span", { class: "shapes-swatch-row" }, el("span", { class: "shapes-swatch", style: v ? "background:" + v : null }), box) : box;
+      }
+    }
+  }
+  /**
+   * The table: a row per node shape (of the profile chosen), the columns of the view's reader,
+   * a sort button and a filter on every column. Keys as in the Records grid: the arrows move
+   * between cells, Enter (or F2) edits the cell, Enter again or leaving it keeps the value, Esc
+   * puts it back.
+   */
+  function tableView() {
+    const cols = Table.columns(state.tview);
+    if (state.tsort && !cols.some((c) => c.key === state.tsort)) state.tsort = null;
+    for (const k of Object.keys(state.tfilters)) if (!cols.some((c) => c.key === k)) delete state.tfilters[k];
+    const all = state.outline.shapes.filter(inProfile);
+    const rows = Table.sort(Table.filter(all, state.tfilters, cellText), state.tsort, state.tdir, cellValue);
+    const view = el("select", { id: "shapes-table-view", class: "keep-on", "aria-label": "View for",
+      onchange: (e) => { state.tview = e.target.value; state.focus = "shapes-table-view"; draw(); } },
+    Table.VIEWS.map(([k, label]) => el("option", { value: k, selected: k === state.tview }, label)));
+    const profilePicker = profiles().length ? el("select", { class: "keep-on", "aria-label": "Profile", onchange: (e) => { state.profile = e.target.value; draw(); } },
+      el("option", { value: "", selected: !state.profile }, "All profiles"),
+      profiles().map((p) => el("option", { value: p.iri, selected: p.iri === state.profile, title: p.iri }, profileName(p.iri)))) : null;
+    const filtered = Object.values(state.tfilters).some((q) => q && q.trim());
+    const sortButton = (c) => {
+      const on = state.tsort === c.key;
+      return el("button", { type: "button", class: "th-sort keep-on", id: "shapes-sort-" + c.key,
+        "aria-label": `Sort on ${c.label}` + (on ? (state.tdir === "asc" ? ", now up" : ", now down") : ""),
+        onclick: () => {
+          state.tdir = on && state.tdir === "asc" ? "desc" : "asc";
+          state.tsort = c.key;
+          state.focus = "shapes-sort-" + c.key;
+          draw();
+        } }, c.label, el("span", { "aria-hidden": "true" }, on ? (state.tdir === "asc" ? " ▲" : " ▼") : ""));
+    };
+    const filterBox = (c) => el("input", { type: "search", class: "shapes-filter keep-on", id: "shapes-filter-" + c.key,
+      "aria-label": "Filter " + c.label, placeholder: "Filter", value: state.tfilters[c.key] || "", size: 6,
+      oninput: (e) => {
+        state.tfilters[c.key] = e.target.value;
+        const pos = e.target.selectionStart;
+        state.focus = null;
+        draw();
+        const again = document.getElementById("shapes-filter-" + c.key);
+        again?.focus();
+        again?.setSelectionRange(pos, pos);
+      } });
+    const head = el("thead", {},
+      el("tr", {}, cols.map((c) => el("th", { scope: "col", "aria-sort": state.tsort === c.key ? (state.tdir === "asc" ? "ascending" : "descending") : null }, sortButton(c)))),
+      el("tr", { class: "shapes-filters" }, cols.map((c) => el("td", {}, filterBox(c)))));
+    const body = el("tbody", {}, rows.map((sh, r) => el("tr", { "data-shape": sh.iri }, cols.map((c, i) => {
+      const td = el(i === 0 ? "th" : "td", { role: i === 0 ? "rowheader" : "gridcell", scope: i === 0 ? "row" : null, tabindex: "-1",
+        id: "shapes-cell-" + r + "-" + i, "data-col": c.key, class: "shapes-cell kind-" + c.kind });
+      const editor = cellEditor(sh, c, td);
+      if (editor != null) td.append(editor);
+      // After the editor's own change handler: the cell says whether the draft changes it, and
+      // the value kept is what Esc puts back next time (the cell is not drawn again).
+      td.addEventListener("change", (e) => {
+        const box = e.target;
+        if (box.tagName === "INPUT" && box.type !== "checkbox") box.defaultValue = box.value;
+        if (box.tagName === "SELECT") for (const o of box.options) o.defaultSelected = o.selected;
+        // Deactivated changes whether any reader reads it: the row is drawn again.
+        if (c.setting === "deactivated") { state.focus = td.id; draw(); return; }
+        markChanged(td, cellChanged(sh, c));
+      });
+      if (cellChanged(sh, c)) markChanged(td, true);
+      return td;
+    }))));
+    const grid = el("table", { role: "grid", class: "grid shapes-grid", id: "shapes-table", "aria-label": "Node shapes", "aria-rowcount": String(rows.length + 2) }, head, body);
+    const first = body.querySelector(".shapes-cell");
+    if (first) first.tabIndex = 0;
+    gridKeys(grid);
+    return el("section", { class: "shapes-main shapes-table-mode" },
+      el("div", { class: "shapes-table-tools" },
+        el("label", { class: "small" }, "View for ", view), profilePicker,
+        el("span", { class: "muted small", role: "status" }, `${rows.length} of ${state.outline.shapes.length} node shapes`),
+        filtered ? el("button", { type: "button", class: "btn small keep-on", onclick: () => { state.tfilters = {}; draw(); } }, "Clear the filters") : null,
+        state.lang ? el("span", { class: "muted small" }, "Names in " + state.lang) : null),
+      el("div", { class: "table-wrap" }, rows.length || !all.length ? grid : el("p", { class: "muted", id: "shapes-table-nomatch" }, "No node shape matches the filters.")),
+      all.length ? null : el("p", { class: "muted" }, "This dataset has no node shapes."),
+      actions());
+  }
+  /** The grid's keys: arrows, Home/End, Ctrl+Home/End move; Enter or F2 edits; Esc puts back. */
+  function gridKeys(grid) {
+    const cellAt = (r, c) => grid.querySelector(`#shapes-cell-${r}-${c}`);
+    const moveTo = (to) => {
+      if (!to) return;
+      for (const n of grid.querySelectorAll('.shapes-cell[tabindex="0"]')) n.tabIndex = -1;
+      to.tabIndex = 0;
+      to.focus();
+    };
+    const control = (td) => td.querySelector("input, select, button, summary");
+    grid.addEventListener("focusin", (e) => {
+      const td = e.target.closest(".shapes-cell");
+      if (td && td.tabIndex !== 0) { for (const n of grid.querySelectorAll('.shapes-cell[tabindex="0"]')) n.tabIndex = -1; td.tabIndex = 0; }
+    });
+    grid.addEventListener("keydown", (e) => {
+      const td = e.target.closest(".shapes-cell");
+      if (!td) return;
+      const [r, c] = td.id.replace("shapes-cell-", "").split("-").map(Number);
+      if (e.target !== td) {
+        // In an editor: Esc puts the value back, Enter keeps it; both go back to the cell.
+        const box = e.target;
+        if (e.key === "Escape") {
+          if ("defaultValue" in box && box.type !== "checkbox") box.value = box.defaultValue;
+          if (box.tagName === "SELECT") for (const o of box.options) o.selected = o.defaultSelected;
+          e.preventDefault(); e.stopPropagation();
+          td.closest("details")?.removeAttribute("open");
+          td.querySelector("details")?.removeAttribute("open");
+          td.focus();
+        } else if (e.key === "Enter" && box.tagName === "INPUT" && box.type !== "checkbox") {
+          e.preventDefault();
+          td.focus();
+          moveTo(cellAt(r + 1, c) || td);
+        }
+        return;
+      }
+      const last = td.parentElement.children.length - 1;
+      const rowsN = grid.tBodies[0].rows.length;
+      let to;
+      switch (e.key) {
+        case "ArrowDown": to = cellAt(r + 1, c); break;
+        case "ArrowUp": to = cellAt(r - 1, c); break;
+        case "ArrowRight": to = cellAt(r, c + 1); break;
+        case "ArrowLeft": to = cellAt(r, c - 1); break;
+        case "Home": to = e.ctrlKey ? cellAt(0, 0) : cellAt(r, 0); break;
+        case "End": to = e.ctrlKey ? cellAt(rowsN - 1, last) : cellAt(r, last); break;
+        case "Enter": case "F2": {
+          const box = control(td);
+          if (!box) return;
+          e.preventDefault();
+          if (box.tagName === "BUTTON") { box.click(); return; }
+          if (box.tagName === "SUMMARY") { box.parentElement.setAttribute("open", ""); box.parentElement.querySelector("input")?.focus(); return; }
+          box.focus();
+          if (box.select && box.type !== "checkbox") box.select();
+          return;
+        }
+        case " ": {
+          const box = control(td);
+          if (box && box.type === "checkbox" && !box.disabled) { e.preventDefault(); box.click(); }
+          return;
+        }
+        default: return;
+      }
+      e.preventDefault();
+      moveTo(to);
+    });
+  }
+
   // ---------- the shape's page: its tabs (#1225) ----------
   const TABS = [["overview", "Overview"], ["properties", "Properties"], ["diagram", "Diagram"], ["turtle", "Turtle"], ["usedby", "Used by"]];
   /** The readers that read a node shape: all but those it is hidden from, or only those it is for. */
   function readersOf(s) {
-    if (value(s, "deactivated") === true) return [];
-    const only = value(s, "onlyFor");
-    const hidden = new Set(value(s, "hiddenFrom") || []);
+    if (value(s, "deactivated", null, s.iri) === true) return [];
+    const only = value(s, "onlyFor", null, s.iri);
+    const hidden = new Set(value(s, "hiddenFrom", null, s.iri) || []);
     return READERS.filter((r) => !hidden.has(r) && (!Array.isArray(only) || !only.length || only.includes(r)));
   }
   const dl = (rows) => el("dl", { class: "shapes-facts" }, rows.filter((r) => r && r[1] != null && r[1] !== "").flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));
@@ -1134,7 +1360,10 @@ window.TripleTrailShapes = (function () {
     (async () => {
       try {
         if (drafted) {
-          const r = await ui.api("POST", base(state.ds) + "/edit", { params: { dry: "true" }, body: editBody(), type: "application/json" });
+          // The dry run is asked again only when the draft changed, not on every draw.
+          const body = editBody();
+          if (!state.dry || state.dry.body !== body) state.dry = { body, answer: ui.api("POST", base(state.ds) + "/edit", { params: { dry: "true" }, body, type: "application/json" }) };
+          const r = await state.dry.answer.catch((e) => { state.dry = null; throw e; });
           fill(out, el("p", { class: "muted small" }, "The files a save of the draft writes:"),
             Object.entries(r.files).map(([name, text]) => el("details", { open: true, class: "shapes-file" },
               el("summary", {}, name), el("pre", { class: "small" }, text))));
@@ -1172,7 +1401,6 @@ window.TripleTrailShapes = (function () {
     if (!s) return el("section", { class: "shapes-main" }, el("div", { class: "shapes-empty" },
       el("h3", {}, "No shapes yet"),
       el("p", { class: "muted" }, "This dataset has no node shapes. Load data and its shapes are generated from it, or install a shape pack.")));
-    const canSave = state.outline.editable;
     // Named calls, not a lookup by `?tab=` from the link: that never reaches an inherited method.
     const panel = (shape) => {
       switch (state.tab) {
@@ -1190,7 +1418,12 @@ window.TripleTrailShapes = (function () {
         ...s.classes.flatMap((c, i) => [i ? ", " : null, el("code", { title: c }, short(c))])),
       tabs(),
       el("div", { role: "tabpanel", id: "shapes-panel", class: "shapes-panel", "aria-labelledby": "shapes-tab-" + state.tab, tabindex: "0" }, panel(s)),
-      el("div", { class: "shapes-actions", "data-pending": pending() ? "" : null, role: "toolbar", "aria-label": "Unsaved changes" },
+      actions());
+  }
+  /** The one bar of the unsaved changes (Undo, Save, the previews, Discard), under Browse and Table. */
+  function actions() {
+    const canSave = state.outline.editable;
+    return [el("div", { class: "shapes-actions", "data-pending": pending() ? "" : null, role: "toolbar", "aria-label": "Unsaved changes" },
         el("button", { type: "button", class: "btn", id: "shapes-undo", disabled: !state.undo.length, onclick: undo,
           "aria-label": "Undo the last unsaved change", title: "Undo the last unsaved change (Ctrl+Z)" }, "Undo"),
         el("button", { type: "button", class: "btn", id: "shapes-redo", disabled: !state.redo.length, onclick: redo,
@@ -1204,11 +1437,11 @@ window.TripleTrailShapes = (function () {
         el("button", { type: "button", class: "btn", id: "shapes-api", disabled: !pending(), onclick: previewApi }, "Preview the REST API"),
         el("button", { type: "button", class: "btn", id: "shapes-validate", disabled: !pending(), onclick: () => validate(false),
           title: "Validate the data with the shapes as they are and as the unsaved changes would make them, saving nothing" }, "Preview validation"),
-        el("button", { type: "button", class: "btn", id: "shapes-validate-shape", onclick: () => validate(true),
-          title: "Validate the data with this node shape only (with the unsaved changes, if any), saving nothing" }, "Validate this shape"),
+        current() && state.mode !== "table" ? el("button", { type: "button", class: "btn", id: "shapes-validate-shape", onclick: () => validate(true),
+          title: "Validate the data with this node shape only (with the unsaved changes, if any), saving nothing" }, "Validate this shape") : null,
         el("button", { type: "button", class: "btn", id: "shapes-discard", disabled: !pending(), onclick: discard }, "Discard")),
       dataChoice(),
-      el("div", { id: "shapes-out" }));
+      el("div", { id: "shapes-out" })];
   }
   // ---------- Properties (#1225) with the reader lens (#1226): "Seen by" ----------
   const Lens = window.TripleTrailShapesLens;
@@ -1936,11 +2169,11 @@ window.TripleTrailShapes = (function () {
   function draw() {
     if (state.view === "saved" && !pending()) state.view = "draft";
     const saved = state.view === "saved";
-    const layout = saved ? savedView(() => el("div", { class: "shapes-layout" }, tree(), details()))
-      : el("div", { class: "shapes-layout" }, tree(), details());
+    const build = () => state.mode === "table" && Table ? tableView() : el("div", { class: "shapes-layout" }, tree(), details());
+    const layout = saved ? savedView(build) : build();
     if (saved) {
       layout.querySelector(".shapes-actions")?.remove();
-      for (const c of layout.querySelectorAll(".shapes-main input, .shapes-main select, .shapes-main textarea, .shapes-main button:not([aria-expanded]):not([aria-pressed]):not(.copy-btn):not([role=tab]):not([role=radio]):not(.link)")) c.disabled = true;
+      for (const c of layout.querySelectorAll(".shapes-main input, .shapes-main select, .shapes-main textarea, .shapes-main button:not([aria-expanded]):not([aria-pressed]):not(.copy-btn):not([role=tab]):not([role=radio]):not(.link), .shapes-main .keep-on")) c.disabled = !c.classList.contains("keep-on");
     }
     fill(page(), header(), showing(), layout);
     persist();
@@ -1951,9 +2184,15 @@ window.TripleTrailShapes = (function () {
     }
     // The shape shown is in the page's link, so the link can be shared.
     const q = new URLSearchParams();
-    if (state.selected) q.set("shape", state.selected);
-    if (state.tab !== "overview") q.set("tab", state.tab);
-    if (state.tab === "properties" && state.lens !== "all") q.set("lens", state.lens);
+    if (state.mode === "table") {
+      q.set("mode", "table");
+      if (state.tview !== "all") q.set("reader", state.tview);
+      if (state.tsort) { q.set("sort", state.tsort); q.set("dir", state.tdir); }
+    } else {
+      if (state.selected) q.set("shape", state.selected);
+      if (state.tab !== "overview") q.set("tab", state.tab);
+      if (state.tab === "properties" && state.lens !== "all") q.set("lens", state.lens);
+    }
     const url = "/$/ui/shapes/" + encodeURIComponent(state.ds) + (q.toString() ? "?" + q : "");
     if (document.body.dataset.page === "shapes" && url !== location.pathname + location.search) history.replaceState(null, "", url + location.hash);
   }
