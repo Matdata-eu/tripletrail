@@ -651,7 +651,7 @@ window.TripleTrailAccess = (function () {
   function off() {
     return [
       el("h2", {}, "Access"),
-      el("div", { class: "card access-off", id: "access-off" },
+      el("div", { class: "card empty-state access-off", id: "access-off" },
         el("h3", {}, "Access control is off"),
         el("p", { class: "muted" }, "This server was started without an access configuration, so there is nothing to show here. With one, callers get API keys " +
           "or a sign-in, in groups, and policies say per dataset and per graph who may read and who may write: these pages show and change them."),
