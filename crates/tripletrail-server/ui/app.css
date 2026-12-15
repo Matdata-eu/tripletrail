@@ -140,6 +140,11 @@ main { padding: 16px; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
 .table-wrap { overflow-x: auto; }
 .empty { padding: 16px; margin: 0; }
+/* An empty state with a heading and paragraphs (access control off, #1221): the same inset as
+   `.empty`, its text clear of the card's border. */
+.empty-state { padding: 16px; }
+.empty-state > :first-child { margin-top: 0; }
+.empty-state > :last-child { margin-bottom: 0; }
 
 /* stats cards (rinf-atlas ds-stats) */
 .ds-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 0; }

@@ -346,9 +346,9 @@ the middle shows its records in a grid, a column per property:
 Click a record and the right shows it as a form, drawn from the shapes: their groups in their
 order, each property with its viewer (`dash:viewer`), and the resources that link to it under
 **Referenced by**. **Describe**, **Map**, **Explore** and **Open as SPARQL** open the record in
-the other tools. The link holds the class and the record, so it can be shared. **Edit form**
-over the grid opens the class's shape on the [Shapes page](#the-shapes-page), where
-the form is made (its names, order, groups and what each reader shows). A property
+the other tools. The link holds the class and the record, so it can be shared. The form is
+made on the [Shapes page](#the-shapes-page) (its names, order, groups and what each reader
+shows). A property
 kept from the forms with `tts:hiddenFrom tts:Reader-Forms` (see
 [below](#keep-a-property-from-the-record-forms)) does not show in the form.
 
