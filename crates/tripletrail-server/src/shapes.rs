@@ -9,6 +9,7 @@ pub(crate) mod constraints;
 pub(crate) mod diagram;
 pub(crate) mod edit;
 pub(crate) mod preview;
+pub(crate) mod structure;
 
 use crate::View;
 use crate::admin::Entry;

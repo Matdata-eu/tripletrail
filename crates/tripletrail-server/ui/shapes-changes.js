@@ -48,6 +48,21 @@
   function summarize(draft, shapes, { label = (k, n) => n, title = (s) => tail(s.iri), groupName = tail, newGroups = [] } = {}) {
     const rows = [];
     const kindOf = (before, after) => (!given(before) ? "Added" : !given(after) ? "Removed" : "Changed");
+    // Node shapes and property shapes made or deleted (#1229); a delete names what it deleted.
+    const nameOf = (iri, fallback) => { const s = shapes.find((x) => x.iri === iri); return s ? title(s) : fallback || tail(iri); };
+    for (const x of draft.shapes || []) {
+      rows.push(x.delete
+        ? { kind: "Removed", shape: x.iri, path: null, item: x.name || tail(x.iri), what: "Node shape", before: x.name || tail(x.iri), after: "" }
+        : { kind: "Added", shape: x.iri, path: null, item: nameOf(x.iri, x.name), what: "Node shape", before: "none",
+          after: x.targetClass ? "for " + tail(x.targetClass) : "no target class" });
+    }
+    for (const x of draft.properties || []) {
+      const item = nameOf(x.shape) + " › " + (x.name || tail(x.path));
+      const kind = x.datatype ? tail(x.datatype) : x.class ? "a " + tail(x.class) : x.node ? "→ " + nameOf(x.node) : "any value";
+      rows.push(x.delete
+        ? { kind: "Removed", shape: x.shape, path: x.path, item, what: "Property shape", before: tail(x.path), after: "" }
+        : { kind: "Added", shape: x.shape, path: x.path, item, what: "Property shape", before: "none", after: kind });
+    }
     for (const [, c] of draft.changes || []) {
       const shape = shapes.find((s) => s.iri === c.shape);
       const prop = shape && c.path ? (shape.properties || []).find((p) => p.path === c.path) : null;
