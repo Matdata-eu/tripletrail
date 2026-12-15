@@ -60,3 +60,18 @@ test("values as words", () => {
   assert.equal(Changes.words(false), "no");
   assert.equal(Changes.words(""), "none");
 });
+
+test("node shapes and property shapes made or deleted are rows of their own (#1229)", () => {
+  const draft = { changes: [], groups: [], set: {},
+    shapes: [{ iri: "urn:new", targetClass: "https://x#Signal", name: "Signal" }, { iri: "urn:old", delete: true, name: "Old" }],
+    properties: [{ shape: "urn:new", path: "https://x#on", node: S }, { shape: S, path: "https://x#maxSpeed", delete: true }] };
+  const all = [...shapes, { iri: "urn:new", name: "Signal", properties: [] }];
+  const rows = Changes.summarize(draft, all, { title: (s) => s.name });
+  assert.deepStrictEqual(rows.map((r) => [r.kind, r.item, r.what, r.before, r.after]), [
+    ["Added", "Signal", "Node shape", "none", "for Signal"],
+    ["Removed", "Old", "Node shape", "Old", ""],
+    ["Added", "Signal › on", "Property shape", "none", "→ Section"],
+    ["Removed", "Section › maxSpeed", "Property shape", "maxSpeed", ""],
+  ]);
+  assert.strictEqual(Changes.shapesTouched(rows), 3);
+});

@@ -56,3 +56,39 @@ test("storage that refuses writes keeps nothing and says so", () => {
   const s = { getItem: () => null, setItem: () => { throw new Error("full"); }, removeItem: () => {} };
   assert.strictEqual(Draft.keep(s, "rail", "", { ...Draft.empty(), changes: [change("urn:a", "name", "A")] }, 1), false);
 });
+
+test("node shapes and property shapes made or deleted: counted, in the body, and on the outline (#1229)", () => {
+  const outline = { version: 2, shapes: [
+    { iri: "urn:a", name: "A", classes: ["https://x#A"], layer: "own", properties: [{ path: "https://x#p", name: "p", constraints: {} }] },
+    { iri: "urn:b", name: "B", classes: ["https://x#B"], layer: "generated", properties: [] },
+  ] };
+  const d = { ...Draft.empty(),
+    shapes: [{ iri: "urn:c", targetClass: "https://x#C", name: "C" }, { iri: "urn:a", delete: true, name: "A" }],
+    properties: [{ shape: "urn:b", path: "https://x#to", node: "urn:c" }, { shape: "urn:c", path: "https://x#n", datatype: "http://www.w3.org/2001/XMLSchema#integer" }] };
+  assert.strictEqual(Draft.count(d), 4);
+  const body = Draft.body(d);
+  assert.deepStrictEqual(body.shapes, d.shapes);
+  assert.deepStrictEqual(body.properties, d.properties);
+  assert.strictEqual("shapes" in Draft.body(Draft.empty()), false);
+  const o = Draft.apply(outline, d);
+  assert.deepStrictEqual(o.shapes.map((s) => s.iri), ["urn:b", "urn:c"]);
+  const c = o.shapes[1];
+  assert.deepStrictEqual([c.name, c.classes, c.layer, c.drafted], ["C", ["https://x#C"], "own", true]);
+  assert.deepStrictEqual(c.properties.map((p) => [p.name, p.constraints]), [["n", { datatype: "http://www.w3.org/2001/XMLSchema#integer" }]]);
+  assert.deepStrictEqual(o.shapes[0].properties.map((p) => p.constraints), [{ node: "urn:c" }]);
+  // The outline given is left as it is, and a draft without them gives it back.
+  assert.strictEqual(outline.shapes.length, 2);
+  assert.strictEqual(outline.shapes[1].properties.length, 0);
+  assert.strictEqual(Draft.apply(outline, Draft.empty()), outline);
+  // A property deleted goes from its shape.
+  const gone = Draft.apply(outline, { ...Draft.empty(), properties: [{ shape: "urn:a", path: "https://x#p", delete: true }] });
+  assert.strictEqual(gone.shapes[0].properties.length, 0);
+});
+
+test("a draft kept before shapes could be made reads with none (#1229)", () => {
+  const s = memory();
+  const old = { changes: [change("urn:a", "name", "A")], groups: [], set: {}, added: [], newGroups: [], newProfiles: [] };
+  s.setItem(Draft.storageKey("rail", ""), JSON.stringify(old));
+  const back = Draft.read(s, "rail", "");
+  assert.deepStrictEqual([back.shapes, back.properties], [[], []]);
+});

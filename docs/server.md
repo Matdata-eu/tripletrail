@@ -1046,6 +1046,19 @@ two requests:
   - on a node shape (without `path`): `closed` (`true`) and `ignoredProperties` (a list of
     IRIs).
 
+  The body can also make and delete shapes (#1229), before its `changes`, which can then set
+  what they hold: `"shapes": [{"iri", "targetClass"?, "name"?, "lang"?}]` makes a node shape
+  (`a sh:NodeShape`, its `sh:targetClass` and `sh:name`) in a new file named after it, and
+  `{"iri", "delete": true}` deletes a node shape of the own set with its property shapes (a file
+  left empty goes, and the answer names it in `removed`). `"properties": [{"shape", "path",
+  "datatype" | "class" | "node", "name"?, "lang"?}]` adds a property shape (`sh:path`, at most
+  one of `sh:datatype`, `sh:class` or `sh:node`, and `sh:name`) to a node shape, a generated or
+  pack shape getting a refining shape first, and `{"shape", "path", "delete": true}` deletes one
+  of the own set. A shape or property that exists already answers `409`, and so does deleting
+  one that comes from the generated shapes or the pack, also when the own set refines it (hide it
+  from the readers instead); a `lang` that is no language tag answers `400`, and one
+  that is nowhere answers `404`.
+
   Lists are written as RDF lists, and a removed list goes with its cells. A value of the wrong
   form, or a constraint on the wrong kind of shape, answers `400` naming the constraint. The body
   can also hold `"profiles": [{"iri", "label"}]`, profiles to declare (`a tts:Profile ;

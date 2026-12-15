@@ -1261,3 +1261,17 @@ path.ex-edge { fill: none; }
 .map-menu-item:hover, .map-menu-item:focus { background: var(--surface-2); outline: none; }
 .map-menu-item:focus-visible { outline: 2px solid var(--signal); outline-offset: -2px; }
 .map-menu-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+/* Modelling in the diagram (#1229) */
+.shapes-dgm-palette { display: inline-flex; gap: 4px; align-items: center; margin-right: 8px; }
+.shapes-dgm-chip { cursor: grab; }
+.shapes-dgm-picked.wide { max-width: 380px; flex-basis: 340px; }
+.shapes-dgm-field { display: flex; flex-direction: column; gap: 2px; align-self: stretch; }
+.shapes-dgm-field input, .shapes-dgm-field select { width: 100%; }
+.shapes-dgm-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.shapes-dgm-props li { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+.shapes-dgm-props li.on { font-weight: 600; }
+.shapes-dgm-del { padding: 0 6px; }
+.shapes-dgm-picked .shapes-inspector { align-self: stretch; }
+.sdg-port { fill: var(--brand); stroke: #fff; stroke-width: 2; cursor: crosshair; opacity: 0.55; }
+.sdg-box:hover .sdg-port, .sdg-box:focus .sdg-port, .sdg-box.picked .sdg-port { opacity: 1; }
+.sdg-connecting { stroke: var(--brand); stroke-width: 2; stroke-dasharray: 5 4; pointer-events: none; }

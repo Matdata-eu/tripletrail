@@ -109,7 +109,8 @@ test("the Diagram: boxes, links, filters, the draft, Mermaid, SVG, PNG and movin
   // A box picked with the keys, moved with the arrows, and kept there.
   await section.focus();
   await page.keyboard.press("Enter");
-  await page.locator(".shapes-dgm-picked h4", { hasText: "Track section" }).waitFor();
+  // The panel of the box picked, with its name to change (#1229).
+  assert.equal(await page.locator(".shapes-dgm-picked #shapes-dgm-name").inputValue(), "Track section");
   const before = await page.getByRole("button", { name: /^Track section, generated/ }).getAttribute("transform");
   await page.getByRole("button", { name: /^Track section, generated/ }).press("ArrowRight");
   const after = await page.getByRole("button", { name: /^Track section, generated/ }).getAttribute("transform");
