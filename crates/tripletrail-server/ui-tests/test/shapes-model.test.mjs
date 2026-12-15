@@ -196,7 +196,9 @@ test("positions are kept per user, and nothing can be added on the saved version
   await station.waitFor();
   await station.focus();
   await page.keyboard.press("Enter");
+  await page.locator(".shapes-dgm-picked").waitFor();
   await page.getByRole("button", { name: /^Station, generated/ }).press("ArrowDown");
+  await page.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith("tripletrail-shapes-diagram:")));
   const keys = await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("tripletrail-shapes-diagram:")));
   assert.deepEqual(keys, ["tripletrail-shapes-diagram::ds"]);
   // A click on the palette's Property with no box picked says what to do.
