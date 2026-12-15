@@ -37,9 +37,11 @@ window.TripleTrailShapes = (function () {
       return;
     }
     // The link's shape (`?shape=IRI`), else the one picked before on this dataset.
-    const linked = new URLSearchParams(location.search).get("shape");
+    const link = new URLSearchParams(location.search);
+    const linked = link.get("shape");
+    const tab = TABS.some(([k]) => k === link.get("tab")) ? link.get("tab") : state && state.ds === ds ? state.tab : "overview";
     const who = ui.who ? await ui.who().catch(() => "") : "";
-    state = { ds, names, who, view: "draft", outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), setChanges: {}, newGroups: [], added: new Set(), undo: [], redo: [], error: null, search: "", profile: "", newProfiles: [], formFor: null, form: state ? state.form : null };
+    state = { ds, names, who, view: "draft", tab, open: new Set(), outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), setChanges: {}, newGroups: [], added: new Set(), undo: [], redo: [], error: null, search: "", profile: "", newProfiles: [], formFor: null, form: state ? state.form : null };
     await load();
   }
 
@@ -215,29 +217,139 @@ window.TripleTrailShapes = (function () {
     ];
   }
 
-  function sidebar() {
-    const q = state.search.toLowerCase();
-    const shapes = state.outline.shapes.filter((s) => inProfile(s) && (!q || [title(s), s.iri, ...(s.classes || [])].some((t) => (t || "").toLowerCase().includes(q))));
-    const items = shapes.map((s) => el("li", {},
-      el("button", {
-        type: "button", class: "shapes-item" + (s.iri === state.selected ? " active" : ""), "aria-current": s.iri === state.selected ? "true" : null,
-        onclick: () => { state.selected = s.iri; state.formFor = null; draw(); },
-      },
-      el("span", { class: "shapes-item-title" }, title(s)),
-      el("span", { class: "shapes-badges" },
-        el("span", { class: "shapes-layer " + s.layer, title: layerText(s) }, s.layer),
-        s.overrides ? (s.refines
-          ? el("span", { class: "shapes-layer overrides", title: "Changes the shape of a lower layer; the rest still comes from it" }, "refines")
-          : el("span", { class: "shapes-layer overrides", title: "Replaces the shape of a lower layer" }, "overrides")) : null,
-        s.instances != null ? el("span", { class: "muted small" }, ui.fmtNum(s.instances)) : null))));
-    const search = el("input", { type: "search", placeholder: "Find a shape or class", "aria-label": "Find a shape or class", value: state.search,
-      oninput: (e) => { state.search = e.target.value; const pos = e.target.selectionStart; draw(); const box = page().querySelector(".shapes-side input"); box.focus(); box.setSelectionRange(pos, pos); } });
+  // ---------- Browse: the tree of areas and shapes (#1225) ----------
+  /** The area a node shape is in: its group, else its file in the own set, the own set, the pack, or the data. */
+  function areaOf(s) {
+    if (s.group) {
+      const g = (state.outline.groups || []).find((x) => x.iri === s.group);
+      return { key: "g:" + s.group, label: g ? groupLabel(g) : short(s.group), rank: 0 };
+    }
+    // A file of the own set is an area when it holds several shapes; one shape a file (as
+    // customising writes them) would make an area of each shape.
+    if (s.layer === "own" && s.file && state.outline.shapes.filter((x) => x.file === s.file && x.layer === "own").length > 1)
+      return { key: "f:" + s.file, label: s.file.replace(/\.ttl$/, ""), rank: 1 };
+    if (s.layer === "own") return { key: "own", label: "The own set", rank: 1 };
+    if (s.layer === "pack") return { key: "pack", label: "From the pack", rank: 2 };
+    return { key: "generated", label: "Generated from the data", rank: 3 };
+  }
+  /** The shapes shown, by area: the profile and the search applied. */
+  function areas() {
+    const q = state.search.trim().toLowerCase();
+    const match = (s) => !q || [title(s), s.iri, ...(s.classes || []), ...s.properties.map((p) => p.name || short(p.path))]
+      .some((t) => (t || "").toLowerCase().includes(q));
+    const byKey = new Map();
+    for (const sh of state.outline.shapes.filter((x) => inProfile(x) && match(x))) {
+      const a = areaOf(sh);
+      if (!byKey.has(a.key)) byKey.set(a.key, { ...a, shapes: [] });
+      byKey.get(a.key).shapes.push(sh);
+    }
+    return [...byKey.values()].sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label));
+  }
+  const treeId = (kind, key) => "shapes-t-" + kind + "-" + slug(key);
+  /**
+   * The tree (role tree): areas, their node shapes, and a shape's property shapes once it is
+   * open. Arrow keys move, Right and Left open and close, Enter or a click opens the shape; the
+   * tab shown stays, so shapes are looked at one after another.
+   */
+  function tree() {
+    const list = areas();
+    const searching = !!state.search.trim();
+    const sel = current();
+    if (sel && !searching) state.open.add(areaOf(sel).key);
+    const pickShape = (sh, path) => {
+      state.selected = sh.iri;
+      state.formFor = path ?? null;
+      if (path) state.tab = "properties";
+      state.focus = treeId(path ? "p" : "s", path ? sh.iri + " " + path : sh.iri);
+      draw();
+    };
+    const item = (attrs, label, ...rest) => el("li", { role: "treeitem", tabindex: "-1", ...attrs }, label, ...rest);
+    const rows = list.map((a) => {
+      const open = searching || state.open.has(a.key);
+      return item({ id: treeId("a", a.key), class: "shapes-area", "aria-expanded": String(open), "data-area": a.key },
+        el("span", { class: "shapes-area-label" }, el("span", { class: "shapes-twisty", "aria-hidden": "true" }, open ? "▾" : "▸"), a.label,
+          el("span", { class: "muted small" }, " " + a.shapes.length)),
+        open ? el("ul", { role: "group" }, a.shapes.map((sh) => {
+          const active = sel && sh.iri === sel.iri;
+          const shOpen = state.open.has(sh.iri);
+          return item({ id: treeId("s", sh.iri), class: "shapes-item" + (active ? " active" : ""), "aria-selected": String(!!active),
+            "aria-expanded": sh.properties.length ? String(shOpen) : null, "data-shape": sh.iri },
+          el("span", { class: "shapes-item-row" },
+            el("span", { class: "shapes-twisty", "aria-hidden": "true" }, sh.properties.length ? (shOpen ? "▾" : "▸") : ""),
+            el("span", { class: "shapes-item-title" }, title(sh)),
+            el("span", { class: "shapes-badges" },
+              sh.layer !== "generated" && a.rank < 2 ? el("span", { class: "shapes-layer " + sh.layer, title: layerText(sh) }, sh.layer) : null,
+              sh.overrides ? el("span", { class: "shapes-layer overrides", title: sh.refines ? "Changes the shape of a lower layer; the rest still comes from it" : "Replaces the shape of a lower layer" }, sh.refines ? "refines" : "overrides") : null,
+              sh.instances != null ? el("span", { class: "muted small", title: ui.fmtNum(sh.instances) + " instances" }, ui.fmtNum(sh.instances)) : null)),
+          shOpen ? el("ul", { role: "group" }, sh.properties.map((p) => item({ id: treeId("p", sh.iri + " " + p.path), class: "shapes-prop" + (active && state.formFor === p.path ? " active" : ""),
+            "aria-selected": String(!!(active && state.formFor === p.path)), "data-shape": sh.iri, "data-path": p.path, title: p.path },
+          el("span", { class: "shapes-item-row" }, p.name || short(p.path))))) : null);
+        })) : null);
+    });
+    const ul = el("ul", { role: "tree", class: "shapes-tree", "aria-label": "Shapes by area" }, rows);
+    // One stop in the tab order: the shape shown, else the first item.
+    const stop = ul.querySelector('[aria-selected="true"]') || ul.querySelector("[role=treeitem]");
+    if (stop) stop.tabIndex = 0;
+    const visible = () => [...ul.querySelectorAll("[role=treeitem]")].filter((n) => !n.closest('[aria-expanded="false"] > ul'));
+    const toggle = (n, open) => {
+      const k = n.dataset.area || (n.dataset.path ? null : n.dataset.shape);
+      if (!k || n.getAttribute("aria-expanded") == null) return false;
+      if (open === (n.getAttribute("aria-expanded") === "true")) return false;
+      if (open) state.open.add(k); else state.open.delete(k);
+      state.focus = n.id;
+      draw();
+      return true;
+    };
+    const activate = (n) => {
+      if (n.dataset.area) { toggle(n, n.getAttribute("aria-expanded") !== "true"); return; }
+      const sh = state.outline.shapes.find((x) => x.iri === n.dataset.shape);
+      if (sh) pickShape(sh, n.dataset.path || null);
+    };
+    ul.addEventListener("click", (e) => {
+      const n = e.target.closest("[role=treeitem]");
+      if (!n) return;
+      e.stopPropagation();
+      if (e.target.closest(".shapes-twisty") && !n.dataset.area) { toggle(n, n.getAttribute("aria-expanded") !== "true"); return; }
+      activate(n);
+    });
+    ul.addEventListener("keydown", (e) => {
+      const n = e.target.closest("[role=treeitem]");
+      if (!n) return;
+      const all = visible();
+      const i = all.indexOf(n);
+      const go = (m) => { if (!m) return; for (const x of all) x.tabIndex = -1; m.tabIndex = 0; m.focus(); };
+      const parent = n.parentElement.closest("[role=treeitem]");
+      switch (e.key) {
+        case "ArrowDown": go(all[i + 1]); break;
+        case "ArrowUp": go(all[i - 1]); break;
+        case "Home": go(all[0]); break;
+        case "End": go(all[all.length - 1]); break;
+        case "ArrowRight":
+          if (n.getAttribute("aria-expanded") === "false") toggle(n, true);
+          else if (n.getAttribute("aria-expanded") === "true") go(n.querySelector("[role=treeitem]"));
+          break;
+        case "ArrowLeft":
+          if (n.getAttribute("aria-expanded") === "true" && !searching) toggle(n, false);
+          else go(parent);
+          break;
+        case "Enter": case " ": activate(n); break;
+        default: return;
+      }
+      e.preventDefault();
+    });
+    const search = el("input", { type: "search", placeholder: "Find a shape, class or property", "aria-label": "Find a shape, class or property", value: state.search, id: "shapes-find",
+      oninput: (e) => { state.search = e.target.value; const pos = e.target.selectionStart; draw(); const box = page().querySelector("#shapes-find"); box.focus(); box.setSelectionRange(pos, pos); } });
     const profilePicker = profiles().length ? el("select", { "aria-label": "Profile", onchange: (e) => { state.profile = e.target.value; draw(); } },
       el("option", { value: "", selected: !state.profile }, "All profiles"),
       profiles().map((p) => el("option", { value: p.iri, selected: p.iri === state.profile, title: p.iri }, profileName(p.iri)))) : null;
+    const shown = list.reduce((n, a) => n + a.shapes.length, 0);
+    // On a phone the tree is a picker.
+    const picker = el("select", { class: "shapes-picker", "aria-label": "Shape", onchange: (e) => { const sh = state.outline.shapes.find((x) => x.iri === e.target.value); if (sh) pickShape(sh); } },
+      list.map((a) => el("optgroup", { label: a.label }, a.shapes.map((sh) => el("option", { value: sh.iri, selected: sel && sh.iri === sel.iri }, title(sh))))));
     return el("aside", { class: "shapes-side" }, search, profilePicker,
-      el("p", { class: "muted small" }, `${shapes.length} of ${state.outline.shapes.length} node shapes`),
-      el("ul", { class: "shapes-list" }, items));
+      el("p", { class: "muted small", role: "status" }, `${shown} of ${state.outline.shapes.length} node shapes`),
+      picker,
+      list.length ? ul : el("p", { class: "muted small" }, state.outline.shapes.length ? "No shape matches." : "No node shapes yet."));
   }
 
   function layerText(s) {
@@ -943,9 +1055,156 @@ window.TripleTrailShapes = (function () {
     return [...found];
   }
 
+  // ---------- the shape's page: its tabs (#1225) ----------
+  const TABS = [["overview", "Overview"], ["properties", "Properties"], ["diagram", "Diagram"], ["turtle", "Turtle"], ["usedby", "Used by"]];
+  /** The readers that read a node shape: all but those it is hidden from, or only those it is for. */
+  function readersOf(s) {
+    if (value(s, "deactivated") === true) return [];
+    const only = value(s, "onlyFor");
+    const hidden = new Set(value(s, "hiddenFrom") || []);
+    return READERS.filter((r) => !hidden.has(r) && (!Array.isArray(only) || !only.length || only.includes(r)));
+  }
+  const dl = (rows) => el("dl", { class: "shapes-facts" }, rows.filter((r) => r && r[1] != null && r[1] !== "").flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]));
+  const recordsLink = (cls) => "/$/ui/records/" + encodeURIComponent(state.ds) + "?class=" + encodeURIComponent(cls);
+  function overview(s) {
+    const desc = value(s, "description");
+    const readers = readersOf(s);
+    const profs = value(s, "profiles") || [];
+    const groups = new Set(s.properties.map((p) => value(p, "group", p.path)).filter(Boolean));
+    return el("div", { class: "shapes-overview" },
+      desc ? el("p", { class: "shapes-desc" }, desc) : el("p", { class: "muted" }, "No description."),
+      el("div", { class: "shapes-cards" },
+        el("section", { class: "card shapes-card" }, el("h4", {}, "Shape"), dl([
+          ["Targets", s.classes.length ? el("span", {}, ...s.classes.flatMap((c, i) => [i ? ", " : null, el("a", { href: recordsLink(c), "data-route": "", title: c }, short(c))])) : el("span", { class: "muted" }, "no target class")],
+          ["Instances", s.instances != null ? ui.fmtNum(s.instances) : null],
+          ["Property shapes", ui.fmtNum(s.properties.length) + (groups.size ? ` in ${groups.size} group${groups.size > 1 ? "s" : ""}` : "")],
+          ["Key", value(s, "key") ? el("code", {}, value(s, "key")) : null],
+          ["From", layerText(s) + (s.overrides ? (s.refines ? ", refining a lower layer" : ", replacing a lower layer") : "")],
+        ])),
+        el("section", { class: "card shapes-card" }, el("h4", {}, "Readers"), dl([
+          ["Read by", readers.length ? readers.join(", ") : el("span", { class: "muted" }, "none: deactivated or hidden from all")],
+          ["Not read by", READERS.filter((r) => !readers.includes(r)).join(", ") || null],
+          ["Profiles", profs.length ? profs.map(profileName).join(", ") : "all"],
+          ["Map colour", value(s, "color") ? el("span", { class: "shapes-swatch-row" }, el("span", { class: "shapes-swatch", style: "background:" + value(s, "color") }), value(s, "color")) : null],
+        ]))));
+  }
+  /** Who uses the shape: the readers, the layers, the other shapes that point at it, and the pages. */
+  function usedBy(s) {
+    const readers = readersOf(s);
+    const pointing = state.outline.shapes.filter((o) => o.iri !== s.iri && o.properties.some((p) =>
+      s.classes.includes(p.class) || s.classes.includes((p.constraints || {}).class) || (p.constraints || {}).node === s.iri));
+    const inProfiles = profiles().filter((p) => (value(s, "profiles") || []).includes(p.iri));
+    const pick = (o) => { state.selected = o.iri; state.formFor = null; draw(); };
+    const enc = encodeURIComponent;
+    const pageLinks = [
+      ...s.classes.map((c) => ["Records of " + short(c), recordsLink(c)]),
+      readers.includes("map") ? ["The Map", "/$/ui/map/" + enc(state.ds)] : null,
+      readers.includes("search") ? ["Search", "/$/ui/search/" + enc(state.ds)] : null,
+      ["Explore", "/$/ui/explore/" + enc(state.ds)],
+    ].filter(Boolean);
+    return el("div", { class: "shapes-usedby" },
+      el("section", {}, el("h4", {}, "Readers"),
+        el("ul", { class: "shapes-readers-list" }, READERS.map((r) => el("li", { class: readers.includes(r) ? "" : "muted" },
+          readers.includes(r) ? "✓ " : "✗ ", r, readers.includes(r) ? "" : " (not read)")))),
+      el("section", {}, el("h4", {}, "Layers and profiles"),
+        el("p", {}, layerText(s), s.overrides ? (s.refines ? "; it refines the shape of a lower layer." : "; it replaces the shape of a lower layer.") : "."),
+        el("p", {}, inProfiles.length ? "In the profiles " + inProfiles.map((p) => profileName(p.iri)).join(", ") + "." : "In every profile.")),
+      el("section", {}, el("h4", {}, "Other shapes"),
+        pointing.length ? el("ul", {}, pointing.map((o) => el("li", {},
+          el("button", { type: "button", class: "link", onclick: () => pick(o) }, title(o)), " ",
+          el("span", { class: "muted small" }, "links here through ", o.properties.filter((p) => s.classes.includes(p.class) || s.classes.includes((p.constraints || {}).class) || (p.constraints || {}).node === s.iri).map((p) => p.name || short(p.path)).join(", ")))))
+          : el("p", { class: "muted" }, "No other shape links to this one.")),
+      el("section", {}, el("h4", {}, "Pages"),
+        el("ul", {}, pageLinks.map(([label, href]) => el("li", {}, el("a", { href, "data-route": "" }, label))))));
+  }
+  /**
+   * The shape's Turtle: as the draft would save it (the files a save writes), or as saved
+   * (`GET …/shapes?shape=IRI`). An own file's Turtle can be edited below it, as before.
+   */
+  function turtleTab(s) {
+    const out = el("div", { class: "shapes-turtle-out", "aria-live": "polite" }, el("p", { class: "muted" }, "Loading…"));
+    const drafted = state.view === "draft" && pending();
+    (async () => {
+      try {
+        if (drafted) {
+          const r = await ui.api("POST", base(state.ds) + "/edit", { params: { dry: "true" }, body: editBody(), type: "application/json" });
+          fill(out, el("p", { class: "muted small" }, "The files a save of the draft writes:"),
+            Object.entries(r.files).map(([name, text]) => el("details", { open: true, class: "shapes-file" },
+              el("summary", {}, name), el("pre", { class: "small" }, text))));
+        } else {
+          // Through ui.api, so that it carries the token on a server that asks for one.
+          const text = await ui.api("GET", base(state.ds), { params: { shape: s.iri, format: "text/turtle" } });
+          fill(out, el("pre", { class: "small", "aria-label": "Turtle of " + title(s) }, text));
+        }
+      } catch (e) { fill(out, el("p", { class: "error" }, e.message)); }
+    })();
+    return el("div", {},
+      el("p", { class: "muted small" }, drafted ? "With the draft's changes. " : "As saved. ",
+        el("a", { href: base(state.ds) + "?format=text/turtle", target: "_blank", rel: "noopener" }, "All shapes as Turtle")),
+      out,
+      s.layer === "own" && s.file ? turtle(s.file) : null);
+  }
+  function tabs() {
+    const bar = el("div", { role: "tablist", class: "shapes-tabs", "aria-label": "About the shape" },
+      TABS.map(([k, label]) => el("button", { type: "button", role: "tab", id: "shapes-tab-" + k, "aria-controls": "shapes-panel",
+        "aria-selected": String(state.tab === k), tabindex: state.tab === k ? "0" : "-1",
+        onclick: () => { state.tab = k; state.focus = "shapes-tab-" + k; draw(); } }, label)));
+    bar.addEventListener("keydown", (e) => {
+      const i = TABS.findIndex(([k]) => k === state.tab);
+      const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: TABS.length - 1 }[e.key];
+      if (to == null) return;
+      e.preventDefault();
+      state.tab = TABS[(to + TABS.length) % TABS.length][0];
+      state.focus = "shapes-tab-" + state.tab;
+      draw();
+    });
+    return bar;
+  }
   function details() {
     const s = current();
-    if (!s) return el("section", { class: "shapes-main" }, el("p", { class: "muted" }, "This dataset has no node shapes."));
+    if (!s) return el("section", { class: "shapes-main" }, el("div", { class: "shapes-empty" },
+      el("h3", {}, "No shapes yet"),
+      el("p", { class: "muted" }, "This dataset has no node shapes. Load data and its shapes are generated from it, or install a shape pack.")));
+    const canSave = state.outline.editable;
+    // Named calls, not a lookup by `?tab=` from the link: that never reaches an inherited method.
+    const panel = (shape) => {
+      switch (state.tab) {
+        case "properties": return propertiesTab(shape);
+        case "diagram": return diagram(shape);
+        case "turtle": return turtleTab(shape);
+        case "usedby": return usedBy(shape);
+        default: return overview(shape);
+      }
+    };
+    return el("section", { class: "shapes-main" },
+      el("h3", {}, title(s), " ", el("span", { class: "shapes-layer " + s.layer }, s.layer)),
+      el("p", { class: "muted small" }, el("code", {}, s.iri), ui.copyButton(s.iri), " · ", layerText(s),
+        s.classes.length ? " · targets " : null,
+        ...s.classes.flatMap((c, i) => [i ? ", " : null, el("code", { title: c }, short(c))])),
+      tabs(),
+      el("div", { role: "tabpanel", id: "shapes-panel", class: "shapes-panel", "aria-labelledby": "shapes-tab-" + state.tab, tabindex: "0" }, panel(s)),
+      el("div", { class: "shapes-actions", "data-pending": pending() ? "" : null, role: "toolbar", "aria-label": "Unsaved changes" },
+        el("button", { type: "button", class: "btn", id: "shapes-undo", disabled: !state.undo.length, onclick: undo,
+          "aria-label": "Undo the last unsaved change", title: "Undo the last unsaved change (Ctrl+Z)" }, "Undo"),
+        el("button", { type: "button", class: "btn", id: "shapes-redo", disabled: !state.redo.length, onclick: redo,
+          "aria-label": "Redo the change undone last", title: "Redo the change undone last (Ctrl+Shift+Z)" }, "Redo"),
+        canSave ? el("button", { type: "button", class: "btn primary", id: "shapes-save", disabled: !pending(), onclick: save }, pending() ? `Save ${pending()} change${pending() > 1 ? "s" : ""}` : "Save changes") : null,
+        proposing() ? el("button", { type: "button", class: "btn primary", id: "shapes-propose", disabled: !pending(), onclick: proposeForm }, "Propose…") : null,
+        el("button", { type: "button", class: "btn", id: "shapes-preview", disabled: !pending(), onclick: preview }, state.outline.bound ? "Export changes" : "Preview the Turtle"),
+        el("button", { type: "button", class: "btn", id: "shapes-map", disabled: !pending(), onclick: previewOnMap }, "Preview on map"),
+        el("button", { type: "button", class: "btn", id: "shapes-describe", disabled: !pending(), onclick: previewDescribe }, "Preview a describe page"),
+        el("button", { type: "button", class: "btn", id: "shapes-search", disabled: !pending(), onclick: previewSearch }, "Preview search"),
+        el("button", { type: "button", class: "btn", id: "shapes-api", disabled: !pending(), onclick: previewApi }, "Preview the REST API"),
+        el("button", { type: "button", class: "btn", id: "shapes-validate", disabled: !pending(), onclick: () => validate(false),
+          title: "Validate the data with the shapes as they are and as the unsaved changes would make them, saving nothing" }, "Preview validation"),
+        el("button", { type: "button", class: "btn", id: "shapes-validate-shape", onclick: () => validate(true),
+          title: "Validate the data with this node shape only (with the unsaved changes, if any), saving nothing" }, "Validate this shape"),
+        el("button", { type: "button", class: "btn", id: "shapes-discard", disabled: !pending(), onclick: discard }, "Discard")),
+      dataChoice(),
+      el("div", { id: "shapes-out" }));
+  }
+  /** Properties (#1225, the reader lens follows in #1226): the settings of the shape and its property shapes. */
+  function propertiesTab(s) {
     if (!languages(s).includes(lang())) state.lang = "";
     const langs = el("select", { "aria-label": "Language of the names", onchange: (e) => {
       let l = e.target.value;
@@ -973,14 +1232,7 @@ window.TripleTrailShapes = (function () {
         el("td", {}, input(p, p.path, "viewer", "iri")),
       ]));
     const canSave = state.outline.editable;
-    return el("section", { class: "shapes-main" },
-      el("h3", {}, title(s), " ", el("span", { class: "shapes-layer " + s.layer }, s.layer), " ",
-        el("button", { type: "button", class: "btn small", "aria-pressed": state.diagram ? "true" : "false",
-          onclick: () => { state.diagram = !state.diagram; draw(); } }, state.diagram ? "Hide diagram" : "Diagram")),
-      state.diagram ? diagram(s) : null,
-      el("p", { class: "muted small" }, el("code", {}, s.iri), ui.copyButton(s.iri), " · ", layerText(s),
-        s.classes.length ? " · targets " : null,
-        ...s.classes.flatMap((c, i) => [i ? ", " : null, el("code", { title: c }, short(c))])),
+    return el("div", { class: "shapes-properties" },
       s.layer !== "own" && canSave ? el("p", { class: "muted small" }, "Saving a change writes the changes to the dataset's own set; the rest of the shape still comes from the ", s.layer, " one.") : null,
       el("div", { class: "shapes-node" },
         el("label", {}, "Name ", input(s, null, "name", "text")),
@@ -999,27 +1251,7 @@ window.TripleTrailShapes = (function () {
         el("tbody", {}, rows))),
       state.formFor ? (() => { const p = s.properties.find((q) => q.path === state.formFor); return p ? form(p, p.path) : null; })() : null,
       groupsPanel(),
-      setPanel(),
-      el("div", { class: "shapes-actions", "data-pending": pending() ? "" : null, role: "toolbar", "aria-label": "Unsaved changes" },
-        el("button", { type: "button", class: "btn", id: "shapes-undo", disabled: !state.undo.length, onclick: undo,
-          "aria-label": "Undo the last unsaved change", title: "Undo the last unsaved change (Ctrl+Z)" }, "Undo"),
-        el("button", { type: "button", class: "btn", id: "shapes-redo", disabled: !state.redo.length, onclick: redo,
-          "aria-label": "Redo the change undone last", title: "Redo the change undone last (Ctrl+Shift+Z)" }, "Redo"),
-        canSave ? el("button", { type: "button", class: "btn primary", id: "shapes-save", disabled: !pending(), onclick: save }, pending() ? `Save ${pending()} change${pending() > 1 ? "s" : ""}` : "Save changes") : null,
-        proposing() ? el("button", { type: "button", class: "btn primary", id: "shapes-propose", disabled: !pending(), onclick: proposeForm }, "Propose…") : null,
-        el("button", { type: "button", class: "btn", id: "shapes-preview", disabled: !pending(), onclick: preview }, state.outline.bound ? "Export changes" : "Preview the Turtle"),
-        el("button", { type: "button", class: "btn", id: "shapes-map", disabled: !pending(), onclick: previewOnMap }, "Preview on map"),
-        el("button", { type: "button", class: "btn", id: "shapes-describe", disabled: !pending(), onclick: previewDescribe }, "Preview a describe page"),
-        el("button", { type: "button", class: "btn", id: "shapes-search", disabled: !pending(), onclick: previewSearch }, "Preview search"),
-        el("button", { type: "button", class: "btn", id: "shapes-api", disabled: !pending(), onclick: previewApi }, "Preview the REST API"),
-        el("button", { type: "button", class: "btn", id: "shapes-validate", disabled: !pending(), onclick: () => validate(false),
-          title: "Validate the data with the shapes as they are and as the unsaved changes would make them, saving nothing" }, "Preview validation"),
-        el("button", { type: "button", class: "btn", id: "shapes-validate-shape", onclick: () => validate(true),
-          title: "Validate the data with this node shape only (with the unsaved changes, if any), saving nothing" }, "Validate this shape"),
-        el("button", { type: "button", class: "btn", id: "shapes-discard", disabled: !pending(), onclick: discard }, "Discard")),
-      dataChoice(),
-      el("div", { id: "shapes-out" }),
-      s.layer === "own" && s.file ? turtle(s.file) : null);
+      setPanel());
   }
 
   // A tab closed or reloaded with a draft asks first (#1224); the draft is kept either way.
@@ -1468,11 +1700,11 @@ window.TripleTrailShapes = (function () {
   function draw() {
     if (state.view === "saved" && !pending()) state.view = "draft";
     const saved = state.view === "saved";
-    const layout = saved ? savedView(() => el("div", { class: "shapes-layout" }, sidebar(), details()))
-      : el("div", { class: "shapes-layout" }, sidebar(), details());
+    const layout = saved ? savedView(() => el("div", { class: "shapes-layout" }, tree(), details()))
+      : el("div", { class: "shapes-layout" }, tree(), details());
     if (saved) {
       layout.querySelector(".shapes-actions")?.remove();
-      for (const c of layout.querySelectorAll(".shapes-main input, .shapes-main select, .shapes-main textarea, .shapes-main button:not([aria-expanded]):not([aria-pressed]):not(.copy-btn)")) c.disabled = true;
+      for (const c of layout.querySelectorAll(".shapes-main input, .shapes-main select, .shapes-main textarea, .shapes-main button:not([aria-expanded]):not([aria-pressed]):not(.copy-btn):not([role=tab]):not(.link)")) c.disabled = true;
     }
     fill(page(), header(), showing(), layout);
     persist();
@@ -1482,7 +1714,10 @@ window.TripleTrailShapes = (function () {
       if (to) to.focus();
     }
     // The shape shown is in the page's link, so the link can be shared.
-    const url = "/$/ui/shapes/" + encodeURIComponent(state.ds) + (state.selected ? "?shape=" + encodeURIComponent(state.selected) : "");
+    const q = new URLSearchParams();
+    if (state.selected) q.set("shape", state.selected);
+    if (state.tab !== "overview") q.set("tab", state.tab);
+    const url = "/$/ui/shapes/" + encodeURIComponent(state.ds) + (q.toString() ? "?" + q : "");
     if (document.body.dataset.page === "shapes" && url !== location.pathname + location.search) history.replaceState(null, "", url + location.hash);
   }
 

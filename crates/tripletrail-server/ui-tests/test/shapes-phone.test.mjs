@@ -79,7 +79,7 @@ const SECTION = "urn:tripletrail:shape:" + encodeURIComponent(EX + "Section");
 for (const width of [390, 1440]) {
   test(`at ${width} px the page fits the window and Save stays in reach (#1188)`, async (t) => {
     const base = await serve();
-    const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(SECTION), width);
+    const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(SECTION) + "&tab=properties", width);
     t.after(async () => {
       await context.close();
       assert.deepEqual(errors, [], "errors on the page");

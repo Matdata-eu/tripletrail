@@ -88,7 +88,7 @@ const focused = (page) => page.evaluate(() => document.activeElement && document
 test("constraints are added, changed and removed, and groups made and ordered, by keyboard", async (t) => {
   const base = await serve();
   assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
-  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION) + "&tab=properties");
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
@@ -209,7 +209,7 @@ ex:OperatorShape a sh:NodeShape ; sh:targetClass ex:Operator ;
   const put = await fetch(base + "/$/datasets/ds/shapes/files/operator.ttl",
     { method: "PUT", headers: { "Content-Type": "text/turtle" }, body: shape });
   assert.ok(put.ok, `the shape file: ${put.status}`);
-  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(EX + "OperatorShape"));
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(EX + "OperatorShape") + "&tab=properties");
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
@@ -227,7 +227,7 @@ ex:OperatorShape a sh:NodeShape ; sh:targetClass ex:Operator ;
 
 test("a generated property's value list and counts are marked as not checked, and a change leaves them out (#1186)", async (t) => {
   const base = await serve();
-  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(SECTION));
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(SECTION) + "&tab=properties");
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");

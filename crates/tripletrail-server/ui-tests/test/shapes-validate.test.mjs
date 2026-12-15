@@ -83,7 +83,7 @@ test("unsaved changes and one shape are validated, results link to describe page
   assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
   const version = async () => (await (await fetch(base + "/$/datasets/ds/shapes/outline")).json()).version;
   const saved = await version();
-  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION) + "&tab=properties");
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
@@ -140,7 +140,7 @@ test("unsaved changes and one shape are validated, results link to describe page
 
 test("current results too many to list are shown as counts by shape (#1166)", async (t) => {
   const base = await serve();
-  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION) + "&tab=properties");
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
@@ -164,7 +164,7 @@ test("results are in the page's own words: shape and property names, constraint 
   const base = await serve();
   const SECTION = "urn:tripletrail:shape:" + encodeURIComponent(EX + "Section");
   const speed = EX + "maxSpeed";
-  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(SECTION));
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(SECTION) + "&tab=properties");
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");

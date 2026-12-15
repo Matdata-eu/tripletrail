@@ -79,7 +79,7 @@ test("the draft survives a reload, shows next to the saved version, and is disca
   const base = await serve();
   assert.equal((await fetch(base + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
   const before = (await (await fetch(base + "/$/datasets/ds/shapes/outline")).json()).shapes.find((x) => x.iri === STATION);
-  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION));
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(STATION) + "&tab=properties");
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");

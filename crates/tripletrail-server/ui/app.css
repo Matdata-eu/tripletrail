@@ -777,10 +777,41 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .shapes-layout { display: grid; grid-template-columns: minmax(200px, 280px) 1fr; gap: 16px; align-items: start; }
 @media (max-width: 760px) { .shapes-layout { grid-template-columns: 1fr; } }
 .shapes-side input[type=search] { width: 100%; box-sizing: border-box; }
-.shapes-list { list-style: none; margin: 0; padding: 0; max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); }
-.shapes-item { display: flex; justify-content: space-between; gap: 6px; width: 100%; text-align: left; padding: 6px 8px; border: 0; border-bottom: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; font: inherit; }
-.shapes-item:hover { background: var(--surface-2); }
-.shapes-item.active { background: var(--brand-soft); }
+/* Browse (#1225): the tree of areas and shapes, and the shape's tabs. */
+.shapes-tree, .shapes-tree ul { list-style: none; margin: 0; padding: 0; }
+.shapes-tree { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.shapes-tree ul ul .shapes-item-row { padding-left: 34px; }
+.shapes-tree [role=treeitem] { cursor: pointer; }
+.shapes-tree [role=treeitem]:focus { outline: none; }
+.shapes-tree [role=treeitem]:focus-visible > span { outline: 2px solid var(--brand); outline-offset: -2px; }
+.shapes-area-label { display: flex; align-items: center; gap: 4px; padding: 6px 8px; font-weight: 600; border-bottom: 1px solid var(--border); background: var(--surface-2); }
+.shapes-area-label .muted { margin-left: auto; font-weight: normal; }
+.shapes-item-row { display: flex; align-items: center; gap: 4px; padding: 5px 8px 5px 18px; border-bottom: 1px solid var(--border); }
+.shapes-item-row:hover { background: var(--surface-2); }
+.shapes-item.active > .shapes-item-row, .shapes-prop.active > .shapes-item-row { background: var(--brand-soft); }
+.shapes-prop .shapes-item-row { font-size: 13px; color: var(--text-2); }
+.shapes-twisty { display: inline-block; width: 12px; flex: none; color: var(--muted); font-size: 11px; }
+.shapes-item-row .shapes-badges { margin-left: auto; }
+.shapes-picker { display: none; width: 100%; margin: 4px 0; }
+@media (max-width: 760px) { .shapes-tree { display: none; } .shapes-picker { display: block; } }
+.shapes-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin: 8px 0 12px; overflow-x: auto; }
+.shapes-tabs [role=tab] { border: 0; border-bottom: 2px solid transparent; background: none; color: var(--text-2); padding: 6px 12px; font: inherit; cursor: pointer; white-space: nowrap; }
+.shapes-tabs [role=tab][aria-selected=true] { color: var(--text); border-bottom-color: var(--brand); font-weight: 600; }
+.shapes-tabs [role=tab]:disabled { opacity: 1; }
+.shapes-panel:focus-visible { outline: 2px solid var(--brand); outline-offset: 4px; }
+.shapes-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.shapes-card { padding: 10px 12px; }
+.shapes-card h4, .shapes-usedby h4 { margin: 0 0 6px; }
+.shapes-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; }
+.shapes-facts dt { color: var(--muted); }
+.shapes-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.shapes-swatch-row { display: inline-flex; align-items: center; gap: 6px; }
+.shapes-swatch { width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--border); }
+.shapes-usedby { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 24px; }
+.shapes-usedby ul { margin: 0; padding-left: 18px; }
+.shapes-readers-list { list-style: none; padding-left: 0 !important; }
+.shapes-turtle-out pre, .shapes-file pre { max-height: 60vh; overflow: auto; }
+.shapes-empty { padding: 24px; border: 1px dashed var(--border); border-radius: var(--radius); }
 .shapes-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .shapes-badges { display: flex; gap: 4px; align-items: center; flex-shrink: 0; }
 .shapes-layer { display: inline-block; padding: 0 6px; border-radius: 10px; font-size: 12px; font-weight: normal; background: var(--surface-2); color: var(--text-2); }
