@@ -234,6 +234,9 @@
   // A browser signs in with the organisation's identity provider; the session is an
   // HttpOnly cookie the page never sees. Without browser sign-in /$/sso lists no choices.
   let sso = null;
+  let ssoLoaded = null;
+  /** Who is signed in with single sign-on, once that is known; "" for nobody. */
+  const who = async () => { await ssoLoaded; return (sso && sso.signedIn && sso.signedIn.agent) || ""; };
   async function loadSso() {
     try {
       const r = await fetch("/$/sso", { headers: { Accept: "application/json" } });
@@ -987,7 +990,7 @@
   const docs = (path) => DOCS + "/" + String(path || "").replace(/^\/+/, "");
   for (const a of document.querySelectorAll("a[data-docs]")) a.href = docs(a.dataset.docs);
   const preferred = (names) => (DEFAULT_DATASET && names.includes(DEFAULT_DATASET) ? DEFAULT_DATASET : names[0]);
-  const shared = { preferred, docs, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q) };
+  const shared = { preferred, docs, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
   window.addEventListener("popstate", route);
   // Tabs that do not fit the top bar go into a More menu at the end of the row (#549), last tab
   // first, so none runs under the search box. On narrow screens (the CSS puts the tabs on a row of
@@ -1066,7 +1069,7 @@
 
   applyTheme();
   tokenState();
-  loadSso();
+  ssoLoaded = loadSso().catch(() => null);
   pollReady();
   setInterval(pollReady, 5000);
   route();

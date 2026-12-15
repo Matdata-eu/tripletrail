@@ -773,6 +773,10 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .shapes-form input[type="checkbox"] { justify-self: start; margin-top: 0.4rem; }
 @media (max-width: 640px) { .shapes-form { grid-template-columns: minmax(0, 1fr); } .shapes-field > .muted { grid-column: 1; } }
 .shapes-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.shapes-showing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0 12px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.shapes-showing.saved { border-style: dashed; }
+.shapes-showing-switch { display: inline-flex; gap: 4px; margin-left: auto; }
+.shapes-showing-switch .btn[aria-pressed="true"] { font-weight: 600; border-color: currentColor; }
 /* With unsaved changes the bar stays at the foot of the window, so Save is in reach from the
    top of a long page (#1188). */
 .shapes-actions[data-pending] { position: sticky; bottom: 0; z-index: 5; background: var(--bg); border-top: 1px solid var(--border); padding: 8px 0; margin: 12px 0 0; }

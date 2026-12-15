@@ -3823,6 +3823,18 @@ location / {
 
 With Traefik, the `Host` header is passed through and `X-Forwarded-Proto` is set by default.
 
+When TLS ends in front of that proxy (a tunnel or load balancer that passes the request on as
+plain HTTP), the proxy sees `http` and must still say `https`, for example in Caddy:
+
+```text
+reverse_proxy tripletrail:7878 {
+    header_up X-Forwarded-Proto https
+}
+```
+
+Otherwise the IRIs and absolute links the server builds start with `http://`. The Map page
+asks the tiles of its own host by its own scheme either way (#1213).
+
 ## Describe pages
 
 Every resource has a readable page: its HTML answer at `/{ds}/describe?iri=<iri>` and, under a

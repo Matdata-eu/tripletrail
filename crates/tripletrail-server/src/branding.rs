@@ -537,7 +537,6 @@ fn one_line(option: &str, text: &str, max: usize) -> Result<String, String> {
     Ok(text.to_owned())
 }
 
-/// An `http(s)` URL that can go in an HTML attribute as it is.
 /// `--docs-url`: an http(s) URL, or a path on this server (`/docs`) for documentation served
 /// next to it; a final `/` is dropped, as the pages add the chapter's path.
 fn docs_url(value: &str) -> Result<String, String> {
@@ -557,6 +556,7 @@ fn docs_url(value: &str) -> Result<String, String> {
         .map_err(|_| format!("--docs-url takes an http(s) URL or a path, not {value}"))
 }
 
+/// An `http(s)` URL that can go in an HTML attribute as it is.
 fn checked_url(option: &str, value: &str) -> Result<String, String> {
     let value = value.trim();
     let lower = value.to_ascii_lowercase();
