@@ -562,7 +562,26 @@
       refresh();
     }
 
-    return { control: { onAdd: () => wrap, onRemove: detach }, attach, click, busy: () => !!mode, useFeature, refresh };
+    /** For the context menu (map-context.js, #1216): a length measured from `p` on, as if its
+     *  first point were clicked. */
+    function measureFrom(p) {
+      show(true);
+      start("distance");
+      mode.pts.push(p);
+      draw();
+      live();
+    }
+    /** For the context menu: the layers filtered to what lies within the panel's distance of `p`. */
+    function nearHere(p) {
+      areaLabel = null;
+      ctx.setArea({ area: geometry.toWkt({ type: "Point", coordinates: p }), rel: "dwithin", dist: pref.dist });
+      show(true);
+      refresh();
+    }
+
+    return { control: { onAdd: () => wrap, onRemove: detach }, attach, click, busy: () => !!mode, useFeature, refresh,
+      measureFrom, near: nearHere, nearDistance: () => pref.dist, project,
+      epsg: () => (ctx.sparql && geometry.epsgIri(epsg) ? epsg.replace(/^EPSG:/i, "") : "") };
   }
 
   /** The number a generalised low-zoom tile gives a feature in place of its IRI (#261): the

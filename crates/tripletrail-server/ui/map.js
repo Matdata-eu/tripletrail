@@ -341,6 +341,10 @@ window.TripleTrailMap = (function () {
       map.getCanvas().style.cursor = hits.length ? "pointer" : "";
     });
     map.on("click", (e) => { if (!(tools && tools.click(e))) pick(name, e, collections, pickable()); });
+    // Right-click or long press: a menu for that place (map-context.js, #1216).
+    if (window.TripleTrailMapContext) window.TripleTrailMapContext.attach({ map, ui, tools, busy: () => !!(tools && tools.busy()),
+      hasFeatures: (point) => map.queryRenderedFeatures(box(point, 4), { layers: pickable() }).length > 0,
+      whatsHere: (point, p) => pick(name, { point, lngLat: { lng: p[0], lat: p[1] } }, collections, pickable()) });
     searchBox(name, find, found, collections);
     if (!positioned) fit(name);
     // The link's open feature (`feature=IRI`), beside the map again.

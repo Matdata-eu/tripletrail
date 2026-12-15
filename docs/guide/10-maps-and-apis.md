@@ -59,6 +59,13 @@ geometry says so in its Layers panel and links to the datasets that have layers.
   whether you may edit each layer from there (see
   [Edit a layer in QGIS](#edit-a-layer-in-qgis)). The addresses come from the server, so they
   are right behind a reverse proxy with `--base-path` too.
+- **Right-click** the map (a long press on a touch screen) for a menu about that place: copy
+  its coordinates (latitude, longitude), as WKT, or in the EPSG code the Tools panel shows;
+  **What's here?** lists the features under it, each opening its describe page; **Measure from
+  here** starts a length there; **Show only what lies near here** filters every layer to what
+  lies within the Tools panel's distance of it; centre or zoom in there; or open the place in
+  OpenStreetMap. Esc or a click elsewhere closes it, and Shift+right-click gives the browser's
+  own menu.
 - The feature open beside the map is outlined in navy.
 - The page's link keeps the view, the filters, hidden layers, the base map, the area and the
   feature open beside the map (`feature=IRI`), so it can be shared: **Share** in the top bar
