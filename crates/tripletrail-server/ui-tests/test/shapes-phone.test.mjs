@@ -89,10 +89,10 @@ for (const width of [390, 1440]) {
     assert.equal(await wide(), 0, "the page scrolls sideways");
     // Nothing to discard yet.
     assert.equal(await page.locator("#shapes-discard").isDisabled(), true);
-    // A property's settings opened, and a name changed at the top of the page.
+    // A property's settings opened in the inspector (#1226), and its name changed.
     await page.getByTitle("All settings of " + EX + "maxSpeed").click();
     assert.equal(await wide(), 0, "the page scrolls sideways with a property's settings open");
-    const name = page.locator(".shapes-table input[type=text]").first();
+    const name = page.locator(".shapes-inspector input[type=text]").first();
     await name.fill("Speed limit");
     await name.press("Tab");
     // Save, in the window without scrolling the page, and Discard enabled.

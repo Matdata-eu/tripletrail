@@ -28,6 +28,7 @@ const SEARCH_JS: &str = include_str!("../ui/search.js");
 const SHAPES_JS: &str = include_str!("../ui/shapes.js");
 const DATASETS_TABLE_JS: &str = include_str!("../ui/datasets-table.js");
 const SHAPES_DRAFT_JS: &str = include_str!("../ui/shapes-draft.js");
+const SHAPES_LENS_JS: &str = include_str!("../ui/shapes-lens.js");
 const EXPLORE_JS: &str = include_str!("../ui/explore.js");
 const AI_JS: &str = include_str!("../ui/ai.js");
 const BUILDER_JS: &str = include_str!("../ui/builder.js");
@@ -414,6 +415,7 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
         ["shapes.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_JS)),
         ["datasets-table.js"] => Ok(page("text/javascript; charset=utf-8", DATASETS_TABLE_JS)),
         ["shapes-draft.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_DRAFT_JS)),
+        ["shapes-lens.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_LENS_JS)),
         ["explore.js"] => Ok(page("text/javascript; charset=utf-8", EXPLORE_JS)),
         ["ai.js"] => Ok(page("text/javascript; charset=utf-8", AI_JS)),
         // The `tts:` vocabulary, which the AI assistant (#146) gives its model.
@@ -522,6 +524,7 @@ mod tests {
             ("shapes.js", super::SHAPES_JS),
             ("datasets-table.js", super::DATASETS_TABLE_JS),
             ("shapes-draft.js", super::SHAPES_DRAFT_JS),
+            ("shapes-lens.js", super::SHAPES_LENS_JS),
             ("explore.js", super::EXPLORE_JS),
             ("ai.js", super::AI_JS),
             ("builder.js", super::BUILDER_JS),
