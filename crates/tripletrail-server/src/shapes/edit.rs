@@ -927,6 +927,14 @@ fn layered(a: &Active) -> Graph {
     all
 }
 
+/// The layers under the own set: generated < pack.
+fn below_own(a: &Active) -> Graph {
+    match &a.pack {
+        Some(pack) => shapes::keep_profile(&shapes::overlay(&a.generated, pack), &a.generated),
+        None => a.generated.clone(),
+    }
+}
+
 fn has(graph: Option<&Graph>, node: &NamedOrBlankNode) -> bool {
     graph.is_some_and(|g| g.triples_for_subject(node).next().is_some())
 }
@@ -1561,6 +1569,9 @@ pub(crate) fn edit(
         .collect::<Result<_, _>>()?;
     let mut changed = vec![false; files.len()];
     let mut lower: Option<Graph> = None;
+    // The layers under the own set alone (generated < pack), for what the own set only
+    // refines (#1229): a shape the own set made itself is not among them.
+    let mut under_own: Option<Graph> = None;
     // Profiles declared, with their labels, in the file that declares profiles (or a new
     // `profiles.ttl`).
     for p in declared {
@@ -1733,8 +1744,8 @@ pub(crate) fn edit(
         &mut files,
         &mut graphs,
         &mut changed,
-        &mut lower,
-        &|| active(state, entry, params, &View::default(), None).map(|a| layered(&a)),
+        &mut under_own,
+        &|| active(state, entry, params, &View::default(), None).map(|a| below_own(&a)),
     )?;
     // The layers as they are, read once for the changes that copy a generated property.
     let mut layers: Option<Active> = None;

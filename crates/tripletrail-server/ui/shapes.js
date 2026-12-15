@@ -1655,7 +1655,8 @@ window.TripleTrailShapes = (function () {
       if (!d) return;
       e.preventDefault();
       const p = state.dpos[iri];
-      state.dkept.pos[iri] = { x: p.x + d[0], y: p.y + d[1] };
+      if (!p) return;
+      keptPositions()[iri] = { x: p.x + d[0], y: p.y + d[1] };
       keepPositions();
       state.focus = g.id;
       draw();
