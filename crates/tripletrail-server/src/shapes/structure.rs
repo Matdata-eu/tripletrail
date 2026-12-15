@@ -36,18 +36,17 @@ fn iri(v: &Value, key: &str, what: &str) -> Result<Option<NamedNode>, HttpError>
     }
 }
 
-fn name_of(v: &Value) -> Option<Literal> {
-    let text = v["name"]
-        .as_str()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())?;
-    Some(
-        match v["lang"].as_str().filter(|l| !l.is_empty()) {
-            Some(lang) => Literal::new_language_tagged_literal(text, lang).ok(),
-            None => None,
-        }
-        .unwrap_or_else(|| Literal::new_simple_literal(text)),
-    )
+/// The `name`, in its `lang` when it has one; a `lang` that is no language tag answers 400.
+fn name_of(v: &Value) -> Result<Option<Literal>, HttpError> {
+    let Some(text) = v["name"].as_str().map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    match v["lang"].as_str().filter(|l| !l.is_empty()) {
+        Some(lang) => Literal::new_language_tagged_literal(text, lang)
+            .map(Some)
+            .map_err(|e| bad(format!("lang {lang}: {e}"))),
+        None => Ok(Some(Literal::new_simple_literal(text))),
+    }
 }
 
 /// The property shape of `shape` in `g` whose `sh:path` is `path`.
@@ -107,12 +106,12 @@ pub(crate) fn apply(
             .next()
             .is_some();
         if v["delete"] == Value::Bool(true) {
-            let Some(at) = at else {
+            let (Some(at), false) = (at, lower_has) else {
                 return Err(if lower_has {
                     HttpError(
                         409,
                         format!(
-                            "{s} comes from the generated shapes or the pack, not the own set: hide it from the readers instead"
+                            "{s} comes from the generated shapes or the pack (the own set only refines it): hide it from the readers instead"
                         ),
                     )
                 } else {
@@ -132,7 +131,7 @@ pub(crate) fn apply(
         if let Some(class) = iri(v, "targetClass", "shapes")? {
             g.insert(&Triple::new(shape.clone(), sh("targetClass"), class));
         }
-        if let Some(name) = name_of(v) {
+        if let Some(name) = name_of(v)? {
             g.insert(&Triple::new(shape.clone(), sh("name"), name));
         }
         let tail = shape
@@ -150,6 +149,7 @@ pub(crate) fn apply(
                     '_'
                 }
             })
+            .take(80)
             .collect();
         files.push(SetFile {
             name: free_name(files, &format!("{stem}.ttl")),
@@ -172,12 +172,12 @@ pub(crate) fn apply(
         let from = lower_of(lower, load)?;
         let lower_has = property(from, &node, &path).is_some();
         if v["delete"] == Value::Bool(true) {
-            let Some((at, p)) = here else {
+            let (Some((at, p)), false) = (here, lower_has) else {
                 return Err(if lower_has {
                     HttpError(
                         409,
                         format!(
-                            "{s} › {p} comes from the generated shapes or the pack, not the own set: hide it from the readers instead"
+                            "{s} › {p} comes from the generated shapes or the pack (the own set only refines it): hide it from the readers instead"
                         ),
                     )
                 } else {
@@ -224,7 +224,7 @@ pub(crate) fn apply(
         for (k, n) in kinds {
             g.insert(&Triple::new(p.clone(), sh(k), n));
         }
-        if let Some(name) = name_of(v) {
+        if let Some(name) = name_of(v)? {
             g.insert(&Triple::new(p.clone(), sh("name"), name));
         }
         changed[at] = true;
@@ -360,6 +360,35 @@ mod tests {
                 &NamedNode::new_unchecked("https://x#owner")
             )
             .is_none()
+        );
+        // A shape the own set refines comes from below: deleting it is refused too.
+        let refined = json!({"shapes": [{"iri": "urn:low", "delete": true}]});
+        assert_eq!(
+            apply(
+                &refined,
+                &mut files,
+                &mut graphs,
+                &mut changed,
+                &mut lower,
+                &below
+            )
+            .unwrap_err()
+            .0,
+            409
+        );
+        let bad_lang = json!({"shapes": [{"iri": "urn:x", "name": "X", "lang": "not a tag"}]});
+        assert_eq!(
+            apply(
+                &bad_lang,
+                &mut files,
+                &mut graphs,
+                &mut changed,
+                &mut lower,
+                &below
+            )
+            .unwrap_err()
+            .0,
+            400
         );
         let missing = json!({"shapes": [{"iri": "urn:none", "delete": true}]});
         assert_eq!(
