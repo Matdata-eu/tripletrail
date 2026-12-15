@@ -120,6 +120,26 @@ test("Map: the style loads and a layer draws features", async (t) => {
   assert.ok(await page.locator("#map-canvas canvas").count(), "the map draws on a canvas");
 });
 
+test("Map: tiles named by the other scheme of the page's own host are asked as the page was (#1213)", async (t) => {
+  const page = await open(t);
+  // A proxy that ends TLS and passes requests on as plain HTTP makes the server name its tiles
+  // http:// under an https:// page, which a browser does not fetch. Here the page is http://,
+  // so the style is given the other scheme, https://, for the same host.
+  const other = base.replace(/^http:/, "https:");
+  await page.route(base + "/ds/tiles/style.json", async (route) => {
+    const r = await route.fetch();
+    const style = await r.json();
+    assert.ok(style.sources.tripletrail.tiles[0].startsWith(base + "/"), style.sources.tripletrail.tiles[0]);
+    style.sources.tripletrail.tiles = style.sources.tripletrail.tiles.map((u) => other + u.slice(base.length));
+    await route.fulfill({ response: r, json: style });
+  });
+  const tile = page.waitForResponse(async (r) =>
+    r.url().startsWith(base + "/ds/tiles/") && /\.mvt(\?|$)/.test(r.url()) && r.status() === 200 &&
+    (await r.body().catch(() => Buffer.alloc(0))).length > 0, { timeout: 15000 });
+  await page.goto(base + "/$/ui/map/ds");
+  await tile;
+});
+
 test("Map: its tiles name the data they show, and move to the new data after a write", async (t) => {
   const page = await open(t);
   const versioned = (r) => {

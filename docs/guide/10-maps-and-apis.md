@@ -1982,7 +1982,15 @@ discard. On a narrow screen the property table scrolls sideways in its own box.
 **Undo** and **Redo** (or Ctrl+Z and Ctrl+Shift+Z, ⌘ on a Mac) step back and forth through the
 changes not saved yet: settings, constraints, groups and new profiles, in the order you made them.
 While you type in a text box, Ctrl+Z undoes your typing there, as usual. Saving, discarding or
-picking another shape starts a new history.
+reloading the page starts a new history.
+
+Your unsaved changes are one **draft** for the whole dataset: they stay when you pick another
+shape, and the browser keeps them, per dataset and per signed-in user, when you reload the page
+or come back later. A reload or a closed tab with a draft asks first. The bar above the shapes
+says **Showing: draft** and how many changes are unsaved; **Saved version** shows the shapes as
+saved, read-only, with the draft kept aside, and **Draft** brings it back. When the shapes
+were saved again since the draft was started, the bar says so. **Save** and **Discard** empty
+the draft. It lives in this browser only: another browser or another person doesn't see it.
 
 **Preview the Turtle** shows the files a save would write, **Preview on map** opens the
 Map page in a new tab drawn with the unsaved changes (for an hour, saving nothing), **Preview
