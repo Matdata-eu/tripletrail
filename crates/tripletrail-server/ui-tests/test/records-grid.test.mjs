@@ -237,10 +237,13 @@ test("each filter box of the grid has a name and says what it takes (#1189)", as
   const boxes = await page.evaluate(() => [...document.querySelectorAll(".tabulator-header-filter :is(input, select)")]
     .map((b) => [b.getAttribute("aria-label"), b.getAttribute("placeholder")]));
   assert.deepEqual(boxes, [
+    ["Filter Label", "contains…"],
     ["Filter electrified", "yes / no"],
+    ["Filter from", "label or IRI contains…"],
     ["Filter lengthKm", ">5, 5..10"],
     ["Filter line", "contains…"],
     ["Filter maxSpeed", ">5, 5..10"],
+    ["Filter to", "label or IRI contains…"],
   ]);
   // Found by its name, and it filters.
   await page.getByRole("searchbox", { name: "Filter maxSpeed" }).fill(">200");

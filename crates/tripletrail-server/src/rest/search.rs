@@ -587,6 +587,23 @@ fn condition<'a>(
         return Err(bad(format!("Give a value for {}", w.key)));
     }
     let lower = || literal(&value.to_lowercase());
+    // A reference or an IRI contains a text in its label or its IRI (#1217): what the grid's
+    // filter box of that column finds.
+    if w.op == "contains" && matches!(kind, "reference" | "iri") {
+        let text = match reference(sets, f).and_then(|t| t.label.clone()) {
+            Some(label) => {
+                return Ok((
+                    format!(
+                        "?s {path} {v} . OPTIONAL {{ {v} {label} ?cl{i} }} FILTER(CONTAINS(LCASE(STR({v})), {x}) || CONTAINS(LCASE(STR(COALESCE(?cl{i}, \"\"))), {x}))",
+                        x = lower()
+                    ),
+                    Some(f),
+                ));
+            }
+            None => format!("CONTAINS(LCASE(STR({v})), {})", lower()),
+        };
+        return Ok((format!("?s {path} {v} . FILTER({text})"), Some(f)));
+    }
     let filter = match w.op.as_str() {
         "exists" => {
             return Ok((format!("FILTER EXISTS {{ ?s {path} ?any{i} }}"), None));

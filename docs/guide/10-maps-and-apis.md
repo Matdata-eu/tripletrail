@@ -339,12 +339,21 @@ an application would.
 lists its tables. On the left are the classes with how many records each has. Pick one, and
 the middle shows its records in a grid, a column per property:
 
-- Click a column's header to sort by it. Each header has a filter box, named after its column
+- Click a column's header to sort by it. Every column has a filter box, named after its column
   and with a hint of what it takes: text that a value contains, a number with `>`, `<=` or a
-  range such as `20..60`, yes or no for a boolean.
-- **Label contains…** keeps the records whose label holds the text.
-- The grid pages through the records 50 at a time, and the server does the sorting, the
-  filtering and the paging, so a class of a million records stays quick.
+  range such as `20..60`, yes or no for a boolean. Label's keeps the records whose label holds
+  the text, and a reference's (*from*, *to*) the records that link to a resource whose label or
+  IRI holds it. Press Enter to filter at once.
+- The grid pages through the records 50 at a time; the box at its foot shows 25, 100 or 500
+  instead, and the browser keeps your choice. The server does the sorting, the filtering and
+  the paging, so a class of a million records stays quick.
+- Right-click a column's header for **Fit columns to the page** and **Fit to content**; the
+  **Columns** menu above the grid has the same two, for the keyboard.
+- A resource in a cell links to its describe page. Ctrl+click it (⌘+click on a Mac) to show it
+  in the record panel beside the grid, and Ctrl+Shift+click to open its describe page in a new
+  tab, as on the Query page's table; Ctrl+click on a label does the same for the record. With
+  the keys: Ctrl+Enter and Ctrl+Shift+Enter on a link, or, while editing cells, on the cell
+  picked.
 - **CSV** downloads the filtered records (up to 10,000, read with your token like the grid), and **Open as SPARQL** puts the
   grid's query on the Query page.
 
@@ -373,6 +382,21 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 "iri":"https://example.org/rail#S11"
 "iri":"https://example.org/rail#S12"
 "iri":"https://example.org/rail#S08"
+```
+
+A reference's filter box adds a `contains` condition, which looks in the linked resource's
+label and IRI:
+
+<!-- test: run -->
+```sh
+curl -s -G http://localhost:7878/ds/search/results \
+  --data-urlencode 'm={"class": "Section", "where": [{"key": "from", "op": "contains", "value": "south"}]}' \
+  | grep -o '"count":[0-9]*'
+```
+
+<!-- test: output -->
+```text
+"count":3
 ```
 
 `f=csv` gives the same rows as CSV, the IRI and the label first (with Windows line ends,
