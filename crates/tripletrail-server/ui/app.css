@@ -888,6 +888,44 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .shapes-table td, .shapes-table th { vertical-align: top; }
 .shapes-table td.center { text-align: center; }
 .shapes-readers summary { cursor: pointer; white-space: nowrap; }
+/* The reader lens (#1226): "Seen by", the matrix, one reader's table, the inspector and the preview. */
+.shapes-lens-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 12px 0 4px; }
+.shapes-lens-switch { display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 8px; background: var(--surface-2); }
+.shapes-lens-switch button { border: 0; background: none; font: inherit; font-size: 13px; padding: 5px 10px; border-radius: 6px; color: var(--text-2); cursor: pointer; }
+.shapes-lens-switch button[aria-checked=true] { background: var(--surface); color: var(--brand); font-weight: 600; box-shadow: 0 1px 2px rgba(16,24,40,.08); }
+.shapes-lens-switch button.off { text-decoration: line-through; text-decoration-color: var(--muted); }
+.shapes-lens { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.shapes-lens-main { flex: 999 1 460px; min-width: 0; }
+.shapes-lens-side { flex: 1 1 280px; max-width: 400px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.shapes-main .shapes-matrix-wrap { overflow: auto; max-height: 65vh; border: 1px solid var(--border); border-radius: 8px; }
+.shapes-matrix-wrap table { margin: 0; }
+.shapes-matrix-wrap thead th { position: sticky; top: 0; z-index: 2; background: var(--surface-2); }
+.shapes-matrix-wrap tbody th { position: sticky; left: 0; z-index: 1; background: var(--surface); }
+.shapes-matrix-wrap thead th:first-child { left: 0; z-index: 3; }
+.shapes-matrix td, .shapes-matrix th, .shapes-lens-table td, .shapes-lens-table th { white-space: nowrap; }
+.shapes-matrix .shapes-cell { color: inherit; text-decoration: none; }
+.shapes-matrix .shapes-cell:hover, .shapes-matrix .shapes-cell:focus-visible { text-decoration: underline; }
+.shapes-matrix tr.chosen > *, .shapes-lens-table tr.chosen > * { background: var(--brand-soft); }
+.shapes-lens-table tr.off > td:not(.center) { color: var(--muted); }
+.shapes-lens-note { padding: 6px 10px; border-radius: 6px; background: color-mix(in srgb, var(--warn) 15%, var(--surface)); }
+.shapes-lens-node { margin: 8px 0; }
+.shapes-inspector, .shapes-lens-preview { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--surface); }
+.shapes-insp-head { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+.shapes-insp-head h4 { margin: 2px 0; }
+.shapes-insp-head code { word-break: break-all; }
+.shapes-insp-part { border-top: 1px solid var(--border); padding: 8px 0 4px; margin-top: 8px; }
+.shapes-insp-part h5 { margin: 0 0 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-2); }
+.shapes-insp-part summary { cursor: pointer; }
+.shapes-insp-read { display: block; margin: 6px 0 2px; }
+.shapes-inspector .shapes-form { border: 0; padding: 0; margin: 6px 0; grid-template-columns: minmax(0, 1fr); gap: 0.2rem; }
+.shapes-inspector .shapes-form * { grid-column: 1 !important; }
+.shapes-inspector .shapes-field > .muted { margin: 0 0 0.3rem; }
+.shapes-inspector .shapes-field > label, .shapes-inspector .shapes-constraint-label { padding-top: 0.4rem; font-weight: 500; }
+.shapes-inspector input[type=text], .shapes-inspector select, .shapes-inspector textarea { max-width: 100%; }
+.shapes-lens-preview-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.shapes-lens-preview pre { max-height: 320px; overflow: auto; }
+.shapes-lens-preview h6 { margin: 8px 0 2px; font-size: 12px; text-transform: uppercase; color: var(--text-2); }
+.shapes-popup { border: 1px solid var(--border); border-radius: 6px; padding: 8px; box-shadow: 0 2px 6px rgba(16,24,40,.12); }
 .shapes-readers label { display: block; }
 .shapes-diagram-wrap { margin: 8px 0 12px; overflow-x: auto; }
 .shapes-diagram { width: 100%; min-width: 560px; height: auto; font-size: 12px; }

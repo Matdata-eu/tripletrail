@@ -1901,7 +1901,8 @@ A shape opens on tabs:
 - **Overview**: its description, the classes it targets (each a link to their records), how
   many instances there are, its key, where it comes from, the readers that read it, its
   profiles and its map colour.
-- **Properties**: its settings and its property shapes in a table, described below.
+- **Properties**: its settings and its property shapes, seen by all readers or by one, described
+  below.
 - **Diagram**: the shape with its properties and the shapes it links to.
 - **Turtle**: the shape as saved, or, while there are unsaved changes, the files a save would
   write.
@@ -1923,10 +1924,33 @@ the Records grid: the arrows move between cells, Enter or F2 edits a cell, Enter
 value and Esc puts the old one back. A changed cell is marked with a dot and tinted; every change
 goes into the same draft, and the one bar under the table saves them all.
 
-Picking a property shape in the tree opens **Properties** at its settings. On that tab you change
-what the readers read:
+Picking a property shape in the tree opens **Properties** at its settings. One shape is read by
+many readers (validation, the map, describe pages, search, the OGC API, the REST API, GraphQL,
+the AI assistant and the record forms), so the tab has a **Seen by** switch:
 
-- **Name** (per language, chosen above the table), **Order**, **Group** and **Key**.
+- **All readers**, where it opens: a table with a row per property shape and a column per
+  reader. Each cell says how that reader uses the property (a facet on the map, the group on
+  describe pages, the field name in the APIs, the severity in validation) or "–" when it leaves
+  it out. The table scrolls in its own box, keeps its headers in sight and is worked with the
+  arrow keys. Pick a cell to open the property in the inspector with that reader's part open,
+  or a reader's name to see that reader alone.
+- **One reader**: its settings of the node shape (the map's colour and zoom, search's
+  Searchable, the APIs' key), a table of that reader's settings per property with a **Read** box
+  (untick it to hide the property from that reader) and **Also read by**, the property's other
+  readers, and a preview of one record as that reader shows it with the unsaved changes: the
+  map popup, the describe page, a search hit, the record form, what validation checks or what the
+  assistant reads. For the REST API, OGC API and GraphQL it is a sketch: the fields that API
+  gives and the record's values as text, not the API's exact answer (its types, lists and ids
+  differ); open the API to see that. **Open ↗** opens the real page
+  with the draft where there is one. The link keeps the reader (`?lens=map`).
+
+The inspector beside the table keeps **the data**, read by every reader (name, description,
+order, key, Deactivated and the constraints) apart from a part per reader with its own
+settings and its **Read by** box; it says which readers a change to the data part reaches.
+Every change goes into the draft. The settings:
+
+- **Name** (per language, chosen above the table), **Order**, **Group** and **Key**; on the
+  map, **Facet**, **Colour by order**, **Colour classes** and **Time**.
 - **Hidden** (describe pages leave the row out), **Hidden from** (the readers that leave the
   property out: map, describe, search, the REST API…) and **Deactivated**. A subclass's shape
   inherits the property for the readers it is not hidden from.

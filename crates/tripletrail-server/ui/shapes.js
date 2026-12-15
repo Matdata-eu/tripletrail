@@ -42,13 +42,14 @@ window.TripleTrailShapes = (function () {
     const linked = link.get("shape");
     const tab = TABS.some(([k]) => k === link.get("tab")) ? link.get("tab") : state && state.ds === ds ? state.tab : "overview";
     const who = ui.who ? await ui.who().catch(() => "") : "";
+    const lens = link.get("lens") || (state && state.ds === ds ? state.lens : "all");
     // The Table (#1227): `?mode=table`, its reader's view (`?reader=`) and sort (`?sort=`, `?dir=`).
     const same = state && state.ds === ds;
     const mode = link.get("mode") === "table" ? "table" : link.has("shape") || !same ? "browse" : state.mode;
     const tview = Table && Table.isView(link.get("reader")) ? link.get("reader") : same ? state.tview : "all";
     const tsort = link.get("sort") || (same ? state.tsort : null);
     const tdir = link.get("dir") === "desc" ? "desc" : link.get("sort") ? "asc" : same ? state.tdir : "asc";
-    state = { ds, names, who, view: "draft", tab, mode, tview, tsort, tdir, tfilters: same ? state.tfilters : {}, open: new Set(), outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), setChanges: {}, newGroups: [], added: new Set(), undo: [], redo: [], error: null, search: "", profile: "", newProfiles: [], formFor: null, form: state ? state.form : null };
+    state = { ds, names, who, view: "draft", tab, lens, sample: null, mode, tview, tsort, tdir, tfilters: same ? state.tfilters : {}, open: new Set(), outline: null, selected: linked || (state && state.ds === ds ? state.selected : null), changes: new Map(), groupChanges: new Map(), setChanges: {}, newGroups: [], added: new Set(), undo: [], redo: [], error: null, search: "", profile: "", newProfiles: [], formFor: null, form: state ? state.form : null };
     await load();
   }
 
@@ -74,6 +75,7 @@ window.TripleTrailShapes = (function () {
       if (pick) state.selected = pick.iri;
     }
     if (!shapes.some((s) => s.iri === state.selected)) state.selected = shapes.length ? shapes[0].iri : null;
+    state.sample = null;
     clearChanges();
     fromDraft();
     if (state.profile && !profiles().some((p) => p.iri === state.profile)) state.profile = "";
@@ -395,6 +397,7 @@ window.TripleTrailShapes = (function () {
     page().querySelector(".shapes-actions")?.setAttribute("data-pending", "");
     persist();
     showingBar();
+    relens();
     const back = page().querySelector("#shapes-undo");
     if (back) back.disabled = !state.undo.length;
     const again = page().querySelector("#shapes-redo");
@@ -527,10 +530,8 @@ window.TripleTrailShapes = (function () {
   // ---------- forms from the editor shapes (GET …/shapes/form) ----------
   /** The key of a setting's error, as `state.error` holds it. */
   const sKey = (path, setting) => "s:" + (path || "") + ":" + setting;
-  /** The form of the node shape (`path` null) or of its property shape of `path`. */
-  function form(row, path) {
-    const spec = state.form && state.form[path ? "property" : "node"];
-    if (!spec) return el("p", { class: "muted small" }, "Loading the form…");
+  /** The fields of `spec`'s settings of `row` (the node shape when `path` is null); ids start with `prefix`. */
+  function fieldsOf(row, path, spec, prefix = "shapes-f-") {
     const editable = state.outline.editable || state.outline.bound;
     const Forms = window.TripleTrailForms;
     // The settings that only this page knows how to pick; the rest come from the shared editors.
@@ -539,14 +540,14 @@ window.TripleTrailShapes = (function () {
       if (f.class === "http://www.w3.org/ns/shacl#PropertyGroup") return groupPicker(row);
       if (f.in && f.multiple) return input(row, path, f.setting, "readers");
       if (!path && f.setting === "labelPath" && !state.changes.has(key(state.selected, null, "labelPath", "")) && inTurtle(row, null, "labelPath")) return settingInTurtle("A path, set");
-      if (!path && f.setting === "labelPath") return pathPicker(row, f, "shapes-f-n-labelPath", value(row, "labelPath", null), (v) => set(null, "labelPath", v));
+      if (!path && f.setting === "labelPath") return pathPicker(row, f, prefix + "n-labelPath", value(row, "labelPath", null), (v) => set(null, "labelPath", v));
       if (!path && f.setting === "validity") return validityPicker(row, f);
       if (path && f.setting === "colorClasses" && inTurtle(row, path, "colorClasses")) return settingInTurtle("Classes set");
       if (path && f.setting === "colorClasses") return classesEditor(row, path, f);
       return null;
     };
-    const fields = spec.map((f) => {
-      const id = "shapes-f-" + (path ? "p-" : "n-") + f.setting;
+    return spec.map((f) => {
+      const id = prefix + (path ? "p-" : "n-") + f.setting;
       const lang = BY_LANGUAGE.has(f.setting) && state.lang ? el("span", { class: "muted small" }, " (" + state.lang + ")") : null;
       const field = Forms.field(f, { el, id, value: value(row, f.setting, path), editable, custom,
         name: `${f.setting} of ${path ? short(path) : "the node shape"}`,
@@ -572,6 +573,12 @@ window.TripleTrailShapes = (function () {
       }
       return field;
     });
+  }
+  /** The form of the node shape (`path` null) or of its property shape of `path`. */
+  function form(row, path) {
+    const spec = state.form && state.form[path ? "property" : "node"];
+    if (!spec) return el("p", { class: "muted small" }, "Loading the form…");
+    const fields = fieldsOf(row, path, spec);
     return el("div", {},
       el("fieldset", { class: "shapes-form" },
         el("legend", {}, path ? "Settings of " + short(path) : "Settings of " + title(row)),
@@ -1436,9 +1443,248 @@ window.TripleTrailShapes = (function () {
       dataChoice(),
       el("div", { id: "shapes-out" })];
   }
-  /** Properties (#1225, the reader lens follows in #1226): the settings of the shape and its property shapes. */
+  // ---------- Properties (#1225) with the reader lens (#1226): "Seen by" ----------
+  const Lens = window.TripleTrailShapesLens;
+  const LENSES = [["all", "All readers"], ...Lens.READERS];
+  const C_WORDS = ["in", "datatype", "class", "node", "nodeKind", "minCount", "maxCount", "severity"];
+  /** A property's constraints as the draft makes them. */
+  const cDraft = (p) => Object.fromEntries(C_WORDS.map((n) => [n, cValue(p, p.path, { constraint: n })]).filter(([, v]) => given(v)));
+  /** `get(setting)` for the lens: the settings and, as words, the constraints, as the draft makes them. */
+  const getter = (p) => (setting) => setting === "values" ? Lens.values(cDraft(p)) : setting === "count" ? Lens.count(cDraft(p))
+    : setting === "severity" ? cValue(p, p.path, { constraint: "severity" }) : value(p, setting, p.path);
+  const groupName = (iri) => { const g = groupList().find((x) => x.iri === iri); return g ? groupLabel(g) : short(iri); };
+  const propName = (p) => value(p, "name", p.path) || short(p.path);
+  /** The property's button: it opens the property in the inspector, every reader's part open. */
+  const propButton = (p) => el("button", { type: "button", class: "link", "aria-expanded": state.formFor === p.path ? "true" : "false",
+    title: "All settings of " + p.path, onclick: () => inspect(state.formFor === p.path && !state.inspect ? null : p.path, null) }, short(p.path));
+  function inspect(path, reader) {
+    state.formFor = path;
+    state.inspect = reader;
+    draw();
+  }
+  function pickLens(k) {
+    state.lens = k;
+    state.inspect = null;
+    state.focus = "shapes-lens-" + k;
+    draw();
+  }
+  /** "Seen by": All readers, or one reader. */
+  function lensSwitch(s) {
+    const nodeReaders = readersOf(s);
+    const bar = el("div", { role: "radiogroup", "aria-label": "Seen by", class: "shapes-lens-switch" },
+      LENSES.map(([k, label]) => el("button", { type: "button", role: "radio", id: "shapes-lens-" + k, "aria-checked": String(state.lens === k),
+        tabindex: state.lens === k ? "0" : "-1", class: k === "all" || nodeReaders.includes(k) ? null : "off",
+        title: k === "all" || nodeReaders.includes(k) ? null : title(s) + " is not read by " + label, onclick: () => pickLens(k) }, label)));
+    bar.addEventListener("keydown", (e) => {
+      const i = LENSES.findIndex(([k]) => k === state.lens);
+      const to = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: LENSES.length - 1 }[e.key];
+      if (to == null) return;
+      e.preventDefault();
+      pickLens(LENSES[(to + LENSES.length) % LENSES.length][0]);
+    });
+    return el("div", { class: "shapes-lens-bar" }, el("span", { class: "muted", "aria-hidden": "true" }, "Seen by"), bar,
+      el("span", { class: "muted small" }, state.lens === "all" ? "Every reader in one table: the shape is shared by all of them."
+        : Lens.label(state.lens) + "'s settings for this shape, with a preview."));
+  }
+  /** Arrow keys, Home and End move between the grid's buttons; one of them is in the Tab order. */
+  function gridNav(table) {
+    const cells = () => [...table.rows].map((r) => [...r.querySelectorAll("button, input")]).filter((r) => r.length);
+    const all = cells().flat();
+    if (all.length) (all.find((b) => b.closest("tbody")) || all[0]).tabIndex = 0;
+    table.addEventListener("keydown", (e) => {
+      const grid = cells();
+      const y = grid.findIndex((r) => r.includes(e.target));
+      if (y < 0) return;
+      const x = grid[y].indexOf(e.target);
+      const [ny, nx] = { ArrowDown: [y + 1, x], ArrowUp: [y - 1, x], ArrowRight: [y, x + 1], ArrowLeft: [y, x - 1],
+        Home: [y, 0], End: [y, grid[y].length - 1] }[e.key] || [];
+      if (ny == null || !grid[ny]) return;
+      const to = grid[ny][Math.max(0, Math.min(nx, grid[ny].length - 1))];
+      if (!to) return;
+      e.preventDefault();
+      for (const b of grid.flat()) b.tabIndex = -1;
+      to.tabIndex = 0;
+      to.focus();
+    });
+    return table;
+  }
+  /** All readers: property × reader, each cell how that reader uses the property. */
+  function matrix(s) {
+    const nodeReaders = readersOf(s);
+    const rows = s.properties.map((p) => {
+      const get = getter(p);
+      return el("tr", { class: state.formFor === p.path ? "chosen" : null },
+        el("th", { scope: "row", title: p.path }, propButton(p)),
+        el("td", {}, get("values")), el("td", { class: "nowrap" }, get("count")),
+        Lens.READERS.map(([r, label]) => {
+          const text = Lens.cell(r, get, nodeReaders, groupName);
+          return el("td", { class: text === "–" ? "muted" : null }, el("button", { type: "button", class: "link shapes-cell", tabindex: "-1",
+            "aria-label": `${label} of ${short(p.path)}: ${text === "–" ? "left out" : text}`, onclick: () => inspect(p.path, r) }, text));
+        }));
+    });
+    return el("div", { class: "table-wrap shapes-matrix-wrap", id: "shapes-lens-view" }, gridNav(el("table", { class: "grid shapes-table shapes-matrix" },
+      el("caption", { class: "visually-hidden" }, "How each reader uses the property shapes of " + title(s)),
+      el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Property"), el("th", { scope: "col" }, "Values"), el("th", { scope: "col" }, "Count"),
+        Lens.READERS.map(([r, label]) => el("th", { scope: "col", class: nodeReaders.includes(r) ? null : "muted" },
+          el("button", { type: "button", class: "link", tabindex: "-1", title: "Open the " + label + " lens", onclick: () => pickLens(r) }, label))))),
+      el("tbody", {}, rows))));
+  }
+  /** Whether `reader` reads the property, as a checkbox: unticked puts it in Hidden from. */
+  function readBox(p, r, nodeReaders, id) {
+    const editable = state.outline.editable || state.outline.bound;
+    const hidden = value(p, "hiddenFrom", p.path);
+    return el("input", { type: "checkbox", id, checked: Lens.reads(r, getter(p), nodeReaders),
+      disabled: !editable || !nodeReaders.includes(r) || value(p, "deactivated", p.path) === true,
+      // In the table it says which property; in the inspector its label does.
+      "aria-label": id.startsWith("shapes-reads-") ? `${Lens.label(r)} reads ${short(p.path)}` : null, onchange: (e) => {
+        const now = new Set(Array.isArray(hidden) ? hidden : []);
+        if (e.target.checked) now.delete(r); else now.add(r);
+        state.focus = id;
+        set(p.path, "hiddenFrom", Lens.READERS.map(([k]) => k).filter((k) => now.has(k)));
+        draw();
+      } });
+  }
+  /** One reader: its node settings, its columns, "Also read by". */
+  function readerView(s, r) {
+    const nodeReaders = readersOf(s);
+    const label = Lens.label(r);
+    const words = (get, k) => {
+      const v = k === "group" ? (get("group") ? groupName(get("group")) : "") : k === "values" || k === "count" ? get(k) : Lens.words(get(k));
+      return v === "" ? el("span", { class: "muted" }, "–") : v;
+    };
+    const rows = s.properties.map((p, i) => {
+      const get = getter(p);
+      const on = Lens.reads(r, get, nodeReaders);
+      return el("tr", { class: [on ? null : "off", state.formFor === p.path ? "chosen" : null].filter(Boolean).join(" ") || null },
+        el("th", { scope: "row", title: p.path }, propButton(p)),
+        el("td", { class: "center" }, readBox(p, r, nodeReaders, "shapes-reads-" + i)),
+        Lens.COLUMNS[r].map(([, k]) => el("td", {}, words(get, k))),
+        el("td", { class: "muted small" }, Lens.alsoReadBy(r, Lens.readersOf(get, nodeReaders))));
+    });
+    return el("div", { class: "table-wrap shapes-matrix-wrap", id: "shapes-lens-view" }, gridNav(el("table", { class: "grid shapes-table shapes-lens-table" },
+      el("caption", { class: "visually-hidden" }, label + "'s settings of the property shapes of " + title(s)),
+      el("thead", {}, el("tr", {}, ["Property", "Read", ...Lens.COLUMNS[r].map(([h]) => h), "Also read by"].map((h) => el("th", { scope: "col" }, h)))),
+      el("tbody", {}, rows))));
+  }
+  /** The node shape's settings of one reader, above its table. */
+  function readerNode(s, r) {
+    const nodeReaders = readersOf(s);
+    const spec = ((state.form && state.form.node) || []).filter((f) => (Lens.NODE_SETTINGS[r] || []).includes(f.setting));
+    return el("div", {},
+      nodeReaders.includes(r) ? null : el("p", { class: "shapes-lens-note" }, title(s), " is not read by ", Lens.label(r),
+        ": its Hidden from or Only for leaves it out, so no property is either."),
+      spec.length ? el("fieldset", { class: "shapes-form shapes-lens-node" }, el("legend", {}, Lens.label(r) + " settings of " + title(s)),
+        fieldsOf(s, null, spec, "shapes-l-")) : null);
+  }
+  /** The property in the inspector: the data, read by every reader, apart from each reader's part. */
+  function inspector(s, p) {
+    const nodeReaders = readersOf(s);
+    const get = getter(p);
+    const readers = Lens.readersOf(get, nodeReaders);
+    const spec = ((state.form && state.form.property) || []).filter((f) => f.setting !== "hiddenFrom");
+    const mine = (r) => spec.filter((f) => Lens.owner(f.setting) === r);
+    const open = state.inspect || (state.lens !== "all" ? state.lens : null);
+    return el("section", { class: "shapes-inspector", "aria-label": "Property shape " + short(p.path) },
+      el("div", { class: "shapes-insp-head" },
+        el("div", {}, el("div", { class: "muted small" }, "Property shape"), el("h4", {}, propName(p)), el("code", { class: "small" }, p.path)),
+        el("button", { type: "button", class: "btn small", "aria-label": "Close the property shape", onclick: () => inspect(null, null) }, "✕")),
+      el("section", { class: "shapes-insp-part" },
+        el("h5", {}, "The data · every reader"),
+        el("p", { class: "small" }, get("values"), " · ", get("count")),
+        state.form ? el("div", { class: "shapes-form" }, fieldsOf(p, p.path, mine(""))) : el("p", { class: "muted small" }, "Loading the form…"),
+        constraintBlock(p, p.path),
+        el("p", { class: "shapes-lens-note small" }, readers.length ? "A change to the data part reaches every reader of the property: " +
+          readers.map(Lens.label).join(", ") + "." : "No reader reads the property now.")),
+      Lens.READERS.map(([r, label]) => {
+        const own = mine(r);
+        return el("details", { class: "shapes-insp-part", "data-reader": r, open: open === r || (open == null && own.length > 0) ? "" : null },
+          el("summary", {}, el("b", {}, label), " ", el("span", { class: "muted small" }, "· " + Lens.cell(r, get, nodeReaders, groupName).replace("–", "left out"))),
+          el("label", { class: "small shapes-insp-read" }, readBox(p, r, nodeReaders, "shapes-read-" + r), " Read by " + label),
+          nodeReaders.includes(r) ? null : el("p", { class: "muted small" }, title(s) + " is not read by " + label + "."),
+          Lens.NOTES[r] ? el("p", { class: "muted small" }, Lens.NOTES[r]) : null,
+          own.length ? el("div", { class: "shapes-form" }, fieldsOf(p, p.path, own)) : null);
+      }));
+  }
+  // ---------- the preview of one reader (#1226): one record as the reader shows it, with the draft ----------
+  /** One record of the shape's class: its values by predicate, fetched once per shape. */
+  function sample(s, then) {
+    if (state.sample && state.sample.iri === s.iri) return state.sample;
+    const cls = s.classes[0];
+    state.sample = { iri: s.iri, values: null, subject: null };
+    if (!cls) { state.sample.values = new Map(); return state.sample; }
+    const q = "SELECT ?s ?p ?o WHERE { { SELECT ?s WHERE { ?s a <" + cls + "> FILTER(isIRI(?s)) } LIMIT 1 } ?s ?p ?o } LIMIT 500";
+    const mine = state.sample;
+    ui.api("GET", "/" + encodeURIComponent(state.ds) + "/query", { params: { query: q, format: "json" } }).then((r) => {
+      const values = new Map();
+      for (const b of r.results.bindings) {
+        mine.subject = b.s.value;
+        const v = b.o.type === "uri" ? short(b.o.value) : b.o.value;
+        values.set(b.p.value, [...(values.get(b.p.value) || []), v]);
+      }
+      mine.values = values;
+    }).catch(() => { mine.values = new Map(); }).then(then);
+    return state.sample;
+  }
+  function lensPreview(s, r) {
+    const box = el("section", { class: "shapes-lens-preview", id: "shapes-lens-preview", "aria-label": "Preview" });
+    const data = sample(s, () => { if (box.isConnected) box.replaceWith(lensPreview(s, r)); });
+    const label = Lens.label(r);
+    const open = { map: previewOnMap, describe: previewDescribe, search: previewSearch, "rest-api": previewApi }[r];
+    const head = el("div", { class: "shapes-lens-preview-head" }, el("b", {}, label + ", with the draft"),
+      open ? el("button", { type: "button", class: "btn small", onclick: open }, "Open ↗") : null);
+    if (!data.values) return fill(box, head, el("p", { class: "muted small" }, "Loading a record…")), box;
+    const nodeReaders = readersOf(s);
+    const rows = Lens.ordered(s.properties.filter((p) => Lens.reads(r, getter(p), nodeReaders))
+      .map((p) => ({ p, name: propName(p), order: value(p, "order", p.path), get: getter(p) })));
+    const val = (row) => (data.values.get(row.p.path) || []).slice(0, 3).join(", ");
+    const labelPath = value(s, "labelPath");
+    const name = (labelPath && (data.values.get(labelPath) || [])[0]) || (data.values.get("http://www.w3.org/2000/01/rdf-schema#label") || [])[0]
+      || (data.subject ? short(data.subject) : title(s));
+    const dl = (list) => el("dl", { class: "shapes-facts" }, list.flatMap((x) => [el("dt", {}, x.name), el("dd", {}, val(x) || el("span", { class: "muted" }, "—"))]));
+    const shown = rows.filter((x) => x.get("hidden") !== true);
+    const grouped = () => {
+      const by = new Map();
+      for (const x of shown) { const g = x.get("group") || ""; by.set(g, [...(by.get(g) || []), x]); }
+      const order = [...groupList().map((g) => g.iri), ""];
+      return [...by].sort(([a], [b]) => order.indexOf(a) - order.indexOf(b));
+    };
+    const facets = rows.filter((x) => x.get("facet"));
+    const api = r === "ogc-features" || r === "rest-api" || r === "graphql";
+    let body;
+    switch (r) {
+      case "map": body = [el("div", { class: "shapes-popup" }, el("b", {}, name), dl(rows)),
+        facets.length ? el("p", { class: "small" }, "Filters and Colour by: ", facets.map((x) => x.name + " (" + Lens.words(x.get("facet")) + ")").join(", ")) : null]; break;
+      case "describe": body = grouped().map(([g, list]) => el("div", {}, el("h6", {}, g ? groupName(g) : "Other"), dl(list))); break;
+      case "forms": body = grouped().map(([g, list]) => el("fieldset", { class: "shapes-form", disabled: "" }, el("legend", {}, g ? groupName(g) : "Other"),
+        list.map((x) => el("label", { class: "small" }, x.name, " ", el("input", { type: "text", value: val(x), readonly: "" }))))); break;
+      case "search": body = [el("div", { class: "shapes-popup" }, el("b", {}, name), el("p", { class: "small muted" }, rows.slice(0, 3).map((x) => x.name + ": " + (val(x) || "—")).join(" · "))),
+        facets.length ? el("p", { class: "small" }, "Filters: ", facets.map((x) => x.name).join(", ")) : null]; break;
+      // The fields the API gives and the record's values as text: a sketch, not the API's answer.
+      case "ogc-features": case "graphql": case "rest-api": body = el("table", { class: "grid small shapes-lens-fields" },
+        el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Field"), el("th", { scope: "col" }, "Value, as text"))),
+        el("tbody", {}, rows.map((x) => el("tr", {}, el("th", { scope: "row" }, x.get("key") || short(x.p.path)),
+          el("td", {}, val(x) || el("span", { class: "muted" }, "—")))))); break;
+      case "validation": body = el("ul", { class: "small" }, rows.map((x) => el("li", {}, x.name, ": ", x.get("values"), ", ", x.get("count"),
+        x.get("severity") ? ", " + Lens.words(x.get("severity")) : ""))); break;
+      default: body = el("dl", { class: "shapes-facts" }, rows.flatMap((x) => [el("dt", {}, x.name),
+        el("dd", {}, x.get("description") || el("span", { class: "muted" }, "no description"))])); break;
+    }
+    const about = !rows.length ? label + " reads no property of this shape."
+      : api ? "The fields " + label + " gives, with the unsaved changes, and " + (data.subject ? "one record's values (" + short(data.subject) + ")" : "no record's values") +
+        " as text: a sketch, not the API's exact answer, whose types, lists and ids differ. Open the API for that."
+      : data.subject ? "One record, " + short(data.subject) + ", as " + label + " shows it with the unsaved changes." : "No record of the class: the fields as " + label + " shows them.";
+    return fill(box, head, el("p", { class: "muted small shapes-lens-about" }, about), body), box;
+  }
+  /** The lens's table and preview again, as an edit changes them (the inspector keeps its focus). */
+  function relens() {
+    const s = current();
+    if (!s || state.tab !== "properties") return;
+    page().querySelector("#shapes-lens-view")?.replaceWith(state.lens === "all" ? matrix(s) : readerView(s, state.lens));
+    page().querySelector("#shapes-lens-preview")?.replaceWith(lensPreview(s, state.lens));
+  }
   function propertiesTab(s) {
     if (!languages(s).includes(lang())) state.lang = "";
+    if (state.lens !== "all" && !Lens.isReader(state.lens)) state.lens = "all";
     const langs = el("select", { "aria-label": "Language of the names", onchange: (e) => {
       let l = e.target.value;
       if (l === "+") {
@@ -1450,21 +1696,9 @@ window.TripleTrailShapes = (function () {
       state.lang = l;
       draw();
     } }, [...languages(s), "+"].map((l) => el("option", { value: l, selected: l === lang() }, l === "" ? "no language" : l === "+" ? "another language…" : l)));
-    const rows = s.properties.map((p) => el("tr", {},
-      el("th", { scope: "row", class: "small", title: p.path },
-        el("button", { type: "button", class: "link", "aria-expanded": state.formFor === p.path ? "true" : "false",
-          title: "All settings of " + p.path, onclick: () => { state.formFor = state.formFor === p.path ? null : p.path; draw(); } }, short(p.path))),
-      p.path && p.path.startsWith("(") ? el("td", { colspan: 8, class: "muted small" }, "A complex path: edit it in Turtle") : [
-        el("td", {}, input(p, p.path, "name", "text")),
-        el("td", {}, input(p, p.path, "order", "number")),
-        el("td", {}, groupPicker(p)),
-        el("td", {}, input(p, p.path, "key", "text")),
-        el("td", { class: "center" }, input(p, p.path, "hidden", "flag")),
-        el("td", {}, input(p, p.path, "hiddenFrom", "readers")),
-        el("td", { class: "center" }, input(p, p.path, "deactivated", "flag")),
-        el("td", {}, input(p, p.path, "viewer", "iri")),
-      ]));
     const canSave = state.outline.editable;
+    const chosen = s.properties.find((q) => q.path === state.formFor);
+    const one = state.lens !== "all";
     return el("div", { class: "shapes-properties" },
       s.layer !== "own" && canSave ? el("p", { class: "muted small" }, "Saving a change writes the changes to the dataset's own set; the rest of the shape still comes from the ", s.layer, " one.") : null,
       el("div", { class: "shapes-node" },
@@ -1477,12 +1711,14 @@ window.TripleTrailShapes = (function () {
         el("button", { type: "button", class: "btn small", "aria-expanded": state.formFor === "" ? "true" : "false",
           onclick: () => { state.formFor = state.formFor === "" ? null : ""; draw(); } }, "All settings…")),
       state.formFor === "" ? form(s, null) : null,
+      lensSwitch(s),
+      one ? readerNode(s, state.lens) : null,
       el("div", { class: "shapes-tablebar" }, el("label", { class: "small" }, "Names in ", langs)),
-      el("div", { class: "table-wrap" }, el("table", { class: "grid shapes-table" },
-        el("caption", { class: "visually-hidden" }, "Property shapes of " + title(s)),
-        el("thead", {}, el("tr", {}, ["Property", "Name", "Order", "Group", "Key", "Hidden", "Hidden from", "Deactivated", "Viewer"].map((h) => el("th", { scope: "col" }, h)))),
-        el("tbody", {}, rows))),
-      state.formFor ? (() => { const p = s.properties.find((q) => q.path === state.formFor); return p ? form(p, p.path) : null; })() : null,
+      el("div", { class: "shapes-lens" },
+        el("div", { class: "shapes-lens-main" }, one ? readerView(s, state.lens) : matrix(s),
+          el("p", { class: "muted small" }, one ? "Untick Read to hide a property from " + Lens.label(state.lens) + ". \"Also read by\" keeps the other readers in sight."
+            : "Each cell says how that reader uses the property; \"–\" means it leaves it out. Pick a cell to change it, a column's name to see that reader alone.")),
+        one || chosen ? el("div", { class: "shapes-lens-side" }, one ? lensPreview(s, state.lens) : null, chosen ? inspector(s, chosen) : null) : null),
       groupsPanel(),
       setPanel());
   }
@@ -1937,7 +2173,7 @@ window.TripleTrailShapes = (function () {
     const layout = saved ? savedView(build) : build();
     if (saved) {
       layout.querySelector(".shapes-actions")?.remove();
-      for (const c of layout.querySelectorAll(".shapes-main input, .shapes-main select, .shapes-main textarea, .shapes-main button:not([aria-expanded]):not([aria-pressed]):not(.copy-btn):not([role=tab]):not(.link), .shapes-main .keep-on")) c.disabled = !c.classList.contains("keep-on");
+      for (const c of layout.querySelectorAll(".shapes-main input, .shapes-main select, .shapes-main textarea, .shapes-main button:not([aria-expanded]):not([aria-pressed]):not(.copy-btn):not([role=tab]):not([role=radio]):not(.link), .shapes-main .keep-on")) c.disabled = !c.classList.contains("keep-on");
     }
     fill(page(), header(), showing(), layout);
     persist();
@@ -1955,6 +2191,7 @@ window.TripleTrailShapes = (function () {
     } else {
       if (state.selected) q.set("shape", state.selected);
       if (state.tab !== "overview") q.set("tab", state.tab);
+      if (state.tab === "properties" && state.lens !== "all") q.set("lens", state.lens);
     }
     const url = "/$/ui/shapes/" + encodeURIComponent(state.ds) + (q.toString() ? "?" + q : "");
     if (document.body.dataset.page === "shapes" && url !== location.pathname + location.search) history.replaceState(null, "", url + location.hash);
