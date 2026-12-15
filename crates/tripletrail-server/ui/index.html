@@ -38,6 +38,7 @@
 <script src="/$/ui/records-import.js" defer></script>
 <script src="/$/ui/explore.js" defer></script>
 <script src="/$/ui/builder.js" defer></script>
+<script src="/$/ui/datasets-table.js" defer></script>
 <script src="/$/ui/app.js" defer data-matgui="{{MATGUI}}"></script>
 <script src="/$/ui/guide.js" defer data-matgui="{{MATGUI}}" data-version="{{VERSION}}"></script>
 </head>
@@ -99,11 +100,16 @@
       <button class="btn" id="refresh-btn" type="button">Refresh</button>
       <button class="btn primary" id="new-btn" type="button">New dataset</button>
     </div>
-    <div class="card table-wrap">
-      <table class="grid" id="datasets-table">
-        <thead><tr><th>Name</th><th>Mode</th><th class="num">Triples</th><th class="num">Size on disk</th><th class="num">Requests</th><th>Location / target</th><th></th></tr></thead>
-        <tbody></tbody>
-      </table>
+    <div class="card ds-card">
+      <div class="ds-tools" id="datasets-tools"></div>
+      <div class="table-wrap">
+        <table class="grid ds-table" id="datasets-table">
+          <caption class="visually-hidden">Datasets</caption>
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="empty muted" id="datasets-nomatch" role="status" hidden></p>
       <p class="empty muted" id="datasets-empty" hidden>No datasets yet. Create one, or attach a dataset directory.</p>
     </div>
   </section>

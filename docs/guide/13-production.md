@@ -1157,7 +1157,8 @@ two `X-Forwarded-` headers are what a reverse proxy sends: the IRIs are then the
 ones, here `https://data.example.org/`. Each caller sees only the datasets it may list.
 
 The same titles and descriptions tell visitors what each dataset holds on the web UI's
-Datasets page: the description shows under the dataset's name, and in its dialog. The admin
+Datasets page: the title and the description have columns of their own in the table, and show in
+the dataset's dialog. The admin
 API's `/$/datasets` gives them as `title` and `description`, for the alias `rail` too:
 
 <!-- test: run -->

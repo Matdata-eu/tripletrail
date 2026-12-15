@@ -26,6 +26,7 @@ const MAP_TOOLS_JS: &str = include_str!("../ui/map-tools.js");
 const MAP_SHARE_JS: &str = include_str!("../ui/map-share.js");
 const SEARCH_JS: &str = include_str!("../ui/search.js");
 const SHAPES_JS: &str = include_str!("../ui/shapes.js");
+const DATASETS_TABLE_JS: &str = include_str!("../ui/datasets-table.js");
 const SHAPES_DRAFT_JS: &str = include_str!("../ui/shapes-draft.js");
 const EXPLORE_JS: &str = include_str!("../ui/explore.js");
 const AI_JS: &str = include_str!("../ui/ai.js");
@@ -410,6 +411,7 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
         ["map-share.js"] => Ok(page("text/javascript; charset=utf-8", MAP_SHARE_JS)),
         ["search.js"] => Ok(page("text/javascript; charset=utf-8", SEARCH_JS)),
         ["shapes.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_JS)),
+        ["datasets-table.js"] => Ok(page("text/javascript; charset=utf-8", DATASETS_TABLE_JS)),
         ["shapes-draft.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_DRAFT_JS)),
         ["explore.js"] => Ok(page("text/javascript; charset=utf-8", EXPLORE_JS)),
         ["ai.js"] => Ok(page("text/javascript; charset=utf-8", AI_JS)),
@@ -517,6 +519,7 @@ mod tests {
             ("map-share.js", super::MAP_SHARE_JS),
             ("search.js", super::SEARCH_JS),
             ("shapes.js", super::SHAPES_JS),
+            ("datasets-table.js", super::DATASETS_TABLE_JS),
             ("shapes-draft.js", super::SHAPES_DRAFT_JS),
             ("explore.js", super::EXPLORE_JS),
             ("ai.js", super::AI_JS),
