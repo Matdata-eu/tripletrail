@@ -1,5 +1,5 @@
 // What a dataset holds, on the Datasets page (#1083), in Chromium: the title and description
-// the `--catalog` file gives the dataset show under its name and in its dialog.
+// the `--catalog` file gives the dataset show in its columns (#1210) and in its dialog.
 // `TRIPLETRAIL_BIN` names the `tripletrail` binary (`target/debug/tripletrail` by default).
 
 import { test, before, after } from "node:test";
@@ -63,9 +63,11 @@ test("the Datasets page shows what each dataset holds", async (t) => {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(base + "/$/ui/datasets");
-  const about = page.locator("#datasets-table .ds-about");
-  await about.waitFor();
-  assert.equal(await about.innerText(), "Sample network · Stations and sections of a small rail network.");
+  // The title and the description have columns of their own (#1210).
+  const title = page.locator("#datasets-table td.ds-title");
+  await title.waitFor();
+  assert.equal(await title.innerText(), "Sample network");
+  assert.equal(await page.locator("#datasets-table td.ds-desc").innerText(), "Stations and sections of a small rail network.");
   await page.locator("#datasets-table tbody tr").first().click();
   const dialog = page.locator("#ds-about");
   await dialog.waitFor();
