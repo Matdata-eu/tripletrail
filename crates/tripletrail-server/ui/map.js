@@ -147,6 +147,12 @@ window.TripleTrailMap = (function () {
 
   // ---------- which datasets have something to map (#1115) ----------
   /** Per dataset, whether its map has a layer: asked once, and set again each time its map opens. */
+  /** `url` on this page's own host, by this page's own scheme and port (#1213). */
+  function ownOrigin(url) {
+    const m = /^https?:\/\/([^/]+)(\/.*)?$/.exec(url);
+    return m && m[1] === location.host ? location.origin + (m[2] || "/") : url;
+  }
+
   const layered = new Map();
   let datasetNames = [];
   function hasLayers(ds) {
@@ -223,6 +229,12 @@ window.TripleTrailMap = (function () {
       return;
     }
     if (shown !== name) return;
+    // The style names the tiles by the server's address as the server saw the request. Behind
+    // a proxy that ends TLS and passes the request on as plain HTTP, that is http:// while
+    // this page is https://, and a browser fetches no http:// tiles for an https:// page: the
+    // layers listed their counts but drew nothing (#1213). Tiles of this page's own host are
+    // asked as the page itself was.
+    style.sources.tripletrail.tiles = style.sources.tripletrail.tiles.map(ownOrigin);
     const collections = (style.metadata && style.metadata["tripletrail:collections"]) || [];
     if (!preview) layered.set(name, Promise.resolve(collections.length > 0));
     tileVersion = (style.metadata && style.metadata["tripletrail:tileVersion"]) || null;
