@@ -126,3 +126,18 @@ test("the web UI's tabs and its scripts' requests stay under the base path", asy
   }
   await page.waitForLoadState("networkidle");
 });
+
+test("the Map page's OGC API panel shows URLs under the base path", async (t) => {
+  const page = await open(t);
+  await page.goto(`${origin}/tt/$/ui/map/net`, { waitUntil: "networkidle" });
+  await page.click("#map-ogc-btn");
+  await page.waitForSelector("#map-ogc-url");
+  assert.equal((await page.textContent("#map-ogc-url")).trim(), `${origin}/tt/net/ogc`);
+  await page.waitForSelector(".map-ogc-layer code.map-ogc-url");
+  for (const url of await page.locator(".map-ogc-layer code.map-ogc-url").allTextContents()) {
+    assert.ok(url.startsWith(`${origin}/tt/net/ogc/collections/`), url);
+  }
+  assert.match(await page.getAttribute("#map-ogc-browse", "href"), /^http:\/\/127\.0\.0\.1:\d+\/tt\/net\/ogc\/collections/);
+  await page.waitForSelector(".map-ogc-edit:not(:empty)");
+  await page.waitForLoadState("networkidle");
+});
