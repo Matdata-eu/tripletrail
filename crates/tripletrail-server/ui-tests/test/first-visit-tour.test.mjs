@@ -88,7 +88,7 @@ const CSV = "id,name\nBE1,Brussels\nBE2,Leuven\n";
 for (const width of [390, 1440]) {
   test(`a first visit at ${width} px: the drop, Add and Add to the graph show no tour`, async (t) => {
     const page = await fresh(t, width);
-    await page.goto(base + "/$/ui/datasets/ds");
+    await page.goto(base + "/$/ui/datasets/ds?section=add");
     await page.locator("#ds-upload").waitFor();
     await page.setInputFiles("#upload-file", [{ name: "stations.csv", mimeType: "text/csv", buffer: Buffer.from(CSV) }]);
     await page.locator("#upload-files select").first().waitFor();

@@ -79,7 +79,7 @@ const CSV = "id,name,km\nBE1,Brussels,0.0\nBE2,Leuven,30\n";
 for (const width of [320, 390, 1440]) {
   test(`the Import page fits ${width} px with a file dropped`, async (t) => {
     const page = await open(t, width);
-    await page.goto(base + "/$/ui/datasets/ds");
+    await page.goto(base + "/$/ui/datasets/ds?section=add");
     await page.locator("#ds-upload").waitFor();
     await page.setInputFiles("#upload-file", [{ name: "stations.csv", mimeType: "text/csv", buffer: Buffer.from(CSV) }]);
     await page.locator("#upload-files select").first().waitFor();

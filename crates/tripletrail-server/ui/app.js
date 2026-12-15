@@ -440,57 +440,115 @@
   }
   $("#refresh-btn").addEventListener("click", renderDatasets);
 
-  // ---------- one dataset ----------
+  // ---------- one dataset (#1211): a header, an "Open in" row, and sections by task ----------
   let current = null;
+  /** The dialog's sections: a dataset's, and an alias's. */
+  const DS_SECTIONS = [["overview", "Overview"], ["connect", "Connect"], ["add", "Add data"], ["limits", "Limits"], ["maint", "Maintenance"]];
+  const ALIAS_SECTIONS = [["overview", "Overview"], ["connect", "Connect"], ["swap", "Swap target"], ["maint", "Remove alias"]];
+  let dsSection = "overview";
+  /** Shows one section of the dialog, and keeps it in the page's link (`?section=`). */
+  function showSection(ds, sec) {
+    const list = ds.alias ? ALIAS_SECTIONS : DS_SECTIONS;
+    if (!list.some(([k]) => k === sec)) sec = "overview";
+    dsSection = sec;
+    for (const b of $$("#ds-nav button")) {
+      if (b.dataset.section === sec) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
+    }
+    const writable = !ds.alias && ds.mode === "read-write";
+    for (const box of $$("#ds-dialog .ds-sec")) {
+      let on = box.dataset.section === sec;
+      if (box.id === "ds-upload") on = on && writable;
+      if (box.id === "ds-readonly") on = on && !writable;
+      box.hidden = !on;
+    }
+    const path = window.ttPath?.() ?? location.pathname;
+    if (/\/datasets\/./.test(path)) history.replaceState(null, "", path + (sec === "overview" ? "" : "?section=" + sec) + location.hash);
+  }
+  /** The endpoints of a dataset, each with the clients that use it. */
+  function endpoints(ds) {
+    const base = location.origin + "/" + encodeURIComponent(ds.name);
+    const writes = ds.mode === "read-write";
+    return [
+      ["SPARQL query", base + "/sparql", "Any SPARQL 1.1 client: MatGUI, rdflib, Jena, YASGUI."],
+      ["SPARQL update", base + "/update", writes ? "SPARQL 1.1 Update; needs a write token when the server asks for one." : "Read-only: updates are refused."],
+      ["Graph Store", base + "/data", "GET, PUT and POST whole graphs, with ?graph=IRI or ?default."],
+      ["OGC API Features", base + "/ogc", "In QGIS: Layer › Add Layer › Add WFS / OGC API Features Layer, and paste this URL."],
+      ["Vector tiles", base + "/tiles/{collection}/{z}/{x}/{y}.mvt", "MapLibre, OpenLayers, Leaflet and QGIS vector tiles; the collection all gives every layer."],
+      ["GraphQL", base + "/graphql", "A schema from the shapes; try it on the GraphQL page."],
+      ["REST API (JSON-LD)", base + "/api", "A resource per shape; the API docs page has its OpenAPI."],
+      ["VoID", base + "/void", "The dataset's description, for catalogues."],
+    ];
+  }
   async function openDataset(name) {
     const d = $("#ds-dialog");
     try { await loadDatasets(); } catch (e) { fail(e); return; }
     const ds = byName(name);
     if (!ds) { toast("No dataset " + name, "bad"); go("datasets", true); return; }
     current = ds;
-    $("#ds-title").replaceChildren(readyDot(ds), ds.name, modeChip(ds));
-    $("#ds-about").replaceChildren(...(ds.title ? [el("strong", {}, ds.title), " "] : []), ds.description || "");
+    $("#ds-title").replaceChildren(readyDot(ds), el("span", { class: "mono" }, ds.name),
+      ds.alias ? el("span", { class: "chip alias" }, "alias → " + ds.target) : modeChip(ds),
+      ...(ds.aliases || []).map((a) => el("span", { class: "chip alias", title: "alias" }, a)));
+    $("#ds-about").replaceChildren(...(ds.title ? [el("div", { class: "ds-about-title" }, ds.title)] : []),
+      ...(ds.description ? [el("p", { class: "muted" }, ds.description)] : []));
     $("#ds-about").hidden = !ds.title && !ds.description;
-    const actions = [];
+    // Open in: the tools, then the endpoint to copy.
+    const enc = encodeURIComponent(ds.name);
+    const open = (label, to, cls = "") => el("button", { class: "btn " + cls, type: "button", onclick: () => go(to + "/" + enc) }, label);
+    const endpoint = location.origin + "/" + enc + "/sparql";
+    $("#ds-open").replaceChildren(
+      el("span", { class: "muted small", id: "ds-open-label" }, "Open in"),
+      el("div", { class: "ds-open-tools", role: "group", "aria-labelledby": "ds-open-label" },
+        open("Query", "query", "primary"), open("Map", "map"), open("Search", "search"), open("Records", "records"), open("Explore", "explore"), open("Shapes", "shapes")),
+      el("button", { class: "btn ds-copy-endpoint", type: "button", title: endpoint, onclick: () => copyText(endpoint, "SPARQL endpoint") }, "Copy SPARQL endpoint"));
+    // The sections.
+    const list = ds.alias ? ALIAS_SECTIONS : DS_SECTIONS;
+    $("#ds-nav").replaceChildren(...list.map(([k, label]) => el("button", { type: "button", class: "ds-nav-btn", id: "ds-nav-" + k, "data-section": k,
+      onclick: () => showSection(ds, k) }, label)));
     const btn = (label, fn, cls = "") => el("button", { class: "btn " + cls, type: "button", onclick: fn }, label);
-    actions.push(btn("Query", () => go("query/" + encodeURIComponent(ds.name)), "primary"));
-    actions.push(btn("Map", () => go("map/" + encodeURIComponent(ds.name))));
+    const card = (h, p, button, danger) => el("div", { class: "ds-card" + (danger ? " danger" : "") },
+      el("div", { class: "grow" }, el("h4", {}, h), el("p", { class: "muted small" }, p)), button);
+    const group = (h, items) => { const dl = el("dl", { class: "kv" }); kv(dl, items); return el("div", { class: "ds-group" }, el("h4", {}, h), dl); };
     if (ds.alias) {
       const s = allStats["/" + ds.target] || {};
       stats($("#ds-stats"), [["Points at", ds.target], ["Triples", fmtNum(s.triples)], ["Previous", ds.previous || "–"]]);
-      kv($("#ds-kv"), [["Since", fmtTime(ds.since)], ["Mode", ds.mode], ["Endpoint", withCopy(location.origin + "/" + ds.name + "/sparql", "Endpoint")]]);
+      $("#ds-kv").replaceChildren(group("Alias", [["Target", ds.target], ["Since", fmtTime(ds.since)], ["Previous target", ds.previous || "–"], ["Mode", ds.mode]]));
       $("#swap-to").replaceChildren(...realDatasets().map((r) => el("option", { value: r.name, selected: r.name === ds.target }, r.name)));
       $("#rollback-btn").disabled = !ds.previous || !byName(ds.previous);
+      $("#rollback-btn").textContent = ds.previous ? "Roll back to " + ds.previous : "Roll back";
       $("#rollback-btn").title = ds.previous ? "Swap back to " + ds.previous : "Nothing to roll back to";
-      actions.push(btn("Remove alias", () => detach(ds), "danger"));
+      $("#ds-actions").replaceChildren(card("Remove alias", `Requests to /${ds.name} will answer 404. ${ds.target} stays attached.`, btn("Remove alias…", () => detach(ds), "danger"), true));
     } else {
       const s = await api("GET", "/$/stats/" + encodeURIComponent(ds.name)).then((j) => j.datasets["/" + ds.name]).catch(() => ({}));
+      if (!current || current.name !== ds.name) return;
       stats($("#ds-stats"), [
-        ["Triples", fmtNum(s.triples), s.graphs ? `${fmtNum(s.graphs)} graphs` : null],
+        ["Triples", fmtNum(s.triples)],
+        ["Graphs", fmtNum(s.graphs)],
         ["On disk", fmtBytes(s.sizeOnDisk)],
-        ["Mapped", fmtBytes(s.mappedBytes)],
         ["Queries", fmtNum(s.queries)],
         ["Updates", fmtNum(s.updates)],
         ["Failed", fmtNum(s.RequestsBad)],
       ]);
-      kv($("#ds-kv"), [
-        ["Store", s.store], ["Location", s.location], ["Attached", fmtTime(s.attached)],
-        ["Last write", s.lastWrite ? fmtTime(s.lastWrite) : null], ["Last swap", s.lastSwap ? fmtTime(s.lastSwap) : null],
-        ["Aliases", (s.aliases || []).join(", ")], ["Spatial index", s.spatialIndexReady ? "ready" : "building"],
-        ["Endpoint", withCopy(location.origin + "/" + ds.name + "/sparql", "Endpoint")],
-      ]);
-      actions.push(btn("Back up", () => backup(ds)));
-      if (ds.store === "tripletrail" || ds.mode === "read-write") actions.push(btn("Snapshot…", () => snapshot(ds)));
-      actions.push(btn("Detach…", () => detach(ds), "danger"));
+      $("#ds-kv").replaceChildren(
+        group("Storage", [["Store", s.store], ["Location", s.location], ["Attached", fmtTime(s.attached)],
+          ["Last write", s.lastWrite ? fmtTime(s.lastWrite) : null], ["Last swap", s.lastSwap ? fmtTime(s.lastSwap) : null], ["Memory-mapped", fmtBytes(s.mappedBytes)]]),
+        group("Features", [["Spatial index", s.spatialIndexReady ? "ready" : "building"], ["Mode", ds.mode], ["Aliases", (s.aliases || []).join(", ") || "–"]]));
+      const cards = [card("Back up", "Writes an N-Quads backup to the server's backup folder; Tasks & backups shows its progress.", btn("Back up now", () => backup(ds)))];
+      if (ds.store === "tripletrail" || ds.mode === "read-write") cards.push(card("Snapshot", "A consistent copy of the store in a new folder, to attach read-only or keep as a restore point.", btn("Snapshot…", () => snapshot(ds))));
+      cards.push(card("Detach", "Stops serving the dataset once its running requests finish. You can also delete its files.", btn("Detach…", () => detach(ds), "danger"), true));
+      $("#ds-actions").replaceChildren(...cards);
     }
-    $("#ds-actions").replaceChildren(...actions);
-    $("#ds-limits").hidden = true;
+    $("#ds-connect-note").replaceChildren("Every way in to ", el("span", { class: "mono" }, ds.name), ", with the clients that use it.");
+    $("#ds-connect").replaceChildren(...endpoints(ds).map(([label, url, hint]) => el("li", {},
+      el("div", { class: "ds-connect-label" }, label),
+      el("div", { class: "grow" }, el("div", { class: "mono small ds-connect-url" }, url), el("div", { class: "muted small" }, hint)),
+      copyButton(url, label + " URL"))));
     if (!ds.alias) showLimits(ds);
-    $("#ds-swap").hidden = !ds.alias;
-    $("#ds-upload").hidden = ds.alias || ds.mode !== "read-write";
     $("#upload-msg").textContent = "";
     $("#upload-progress").hidden = true;
     if (!d.open) { adding = []; $("#upload-files").replaceChildren(); $("#upload-file").value = ""; }
+    // The section in the link; else, while the dialog is open (after a swap or a load), the one shown.
+    const asked = new URLSearchParams(location.search).get("section");
+    showSection(ds, asked || (d.open ? dsSection : "overview"));
     if (!d.open) d.showModal();
   }
   $("#ds-dialog").addEventListener("close", () => {
@@ -503,17 +561,18 @@
   const LIMIT_KEYS = ["maxConcurrent", "maxQueued", "queueTimeout", "timeout", "maxTimeout", "maxRows", "maxUpload", "queryMemory", "maxDisk", "maxMemory"];
   let limitsWritten = null;
   async function showLimits(ds) {
-    const box = $("#ds-limits"), form = $("#limits-form"), note = $("#limits-note");
+    const form = $("#limits-form"), note = $("#limits-note");
     let mine;
     try {
       mine = await api("GET", "/$/limits/" + encodeURIComponent(ds.name));
     } catch (e) {
+      // The section always shows now (#1211): never leave another dataset's limits in the form.
+      if (current && current.name === ds.name) { form.hidden = true; note.textContent = "The limits could not be read: " + e.message; }
       return;
     }
     if (!current || current.name !== ds.name) return;
     // Without a limits file the limits are read-only here (#805).
     if (mine.editable === false) {
-      box.hidden = false;
       form.hidden = true;
       note.textContent = "Start the server with --limits FILE to set this dataset's limits here.";
       return;
@@ -533,7 +592,6 @@
     note.textContent = "Empty fields take the server's default (shown greyed). Sizes take units, such as 512MiB or 10GB. Changes apply at once and are written to the limits file."
       + (used.length ? " Now: " + used.join(", ") + "." : "");
     form.hidden = false;
-    box.hidden = false;
   }
   $("#limits-form").addEventListener("submit", async (e) => {
     e.preventDefault();

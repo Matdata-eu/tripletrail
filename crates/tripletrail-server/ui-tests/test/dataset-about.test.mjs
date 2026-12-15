@@ -71,6 +71,7 @@ test("the Datasets page shows what each dataset holds", async (t) => {
   await page.locator("#datasets-table tbody tr").first().click();
   const dialog = page.locator("#ds-about");
   await dialog.waitFor();
-  assert.equal(await dialog.innerText(), "Sample network Stations and sections of a small rail network.");
+  assert.equal(await dialog.locator(".ds-about-title").innerText(), "Sample network");
+  assert.equal(await dialog.locator("p").innerText(), "Stations and sections of a small rail network.");
   assert.deepEqual(errors, [], "errors on the page");
 });
