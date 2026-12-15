@@ -1,5 +1,6 @@
 // The Shapes pages' draft (#1224): every unsaved change to a dataset's shapes (settings,
-// constraints, groups, the set's settings, new groups and profiles) in one object that every
+// constraints, groups, the set's settings, new groups and profiles, node shapes and property
+// shapes made or deleted) in one object that every
 // Shapes sub-page reads, kept in the browser's local storage per dataset and user so that it
 // survives a reload, and cleared on Save or Discard. Its `body` is what `POST …/shapes/edit`
 // takes. Plain JavaScript, loaded before shapes.js; `node --test` reads it as a module.
@@ -15,10 +16,14 @@
   const storageKey = (ds, who) => PREFIX + encodeURIComponent(who || "") + ":" + encodeURIComponent(ds);
 
   /** A draft with no changes. */
-  const empty = () => ({ changes: [], groups: [], set: {}, added: [], newGroups: [], newProfiles: [] });
+  const empty = () => ({ changes: [], groups: [], set: {}, added: [], newGroups: [], newProfiles: [], shapes: [], properties: [] });
 
-  /** How many changes are not saved yet: settings and constraints, groups, and set settings. */
-  const count = (d) => (d ? d.changes.length + d.groups.length + Object.keys(d.set || {}).length : 0);
+  /**
+   * How many changes are not saved yet: settings and constraints, groups, set settings, and
+   * node shapes and property shapes made or deleted (#1229).
+   */
+  const count = (d) => (d ? d.changes.length + d.groups.length + Object.keys(d.set || {}).length
+    + (d.shapes || []).length + (d.properties || []).length : 0);
 
   /** The body of `POST …/shapes/edit` for the draft. */
   function body(d) {
@@ -27,7 +32,36 @@
       profiles: d.newProfiles,
       groups: d.groups.map(([, g]) => g),
       ...(Object.keys(d.set || {}).length ? { set: d.set } : {}),
+      ...((d.shapes || []).length ? { shapes: d.shapes } : {}),
+      ...((d.properties || []).length ? { properties: d.properties } : {}),
     };
+  }
+
+  const tail = (iri) => String(iri || "").replace(/^.*[/#:]/, "");
+  /**
+   * The outline as the draft makes it (#1229): the node shapes and property shapes it makes,
+   * marked `drafted`, and without those it deletes. The outline given is left as it is.
+   */
+  function apply(outline, d) {
+    if (!outline || !d || (!(d.shapes || []).length && !(d.properties || []).length)) return outline;
+    let shapes = outline.shapes.map((s) => ({ ...s, properties: [...(s.properties || [])] }));
+    for (const x of d.shapes || []) {
+      if (x.delete) { shapes = shapes.filter((s) => s.iri !== x.iri); continue; }
+      if (shapes.some((s) => s.iri === x.iri)) continue;
+      shapes.push({ iri: x.iri, key: tail(x.iri), name: x.name || tail(x.iri), classes: x.targetClass ? [x.targetClass] : [],
+        layer: "own", constraints: {}, properties: [], instances: 0, refines: false, overrides: false, drafted: true });
+    }
+    for (const x of d.properties || []) {
+      const s = shapes.find((n) => n.iri === x.shape);
+      if (!s) continue;
+      if (x.delete) { s.properties = s.properties.filter((p) => p.path !== x.path); continue; }
+      if (s.properties.some((p) => p.path === x.path)) continue;
+      const constraints = {};
+      for (const k of ["datatype", "class", "node"]) if (x[k]) constraints[k] = x[k];
+      s.properties.push({ iri: x.shape + " " + x.path, key: tail(x.path), name: x.name || tail(x.path), path: x.path,
+        constraints, order: s.properties.length, drafted: true });
+    }
+    return { ...outline, shapes };
   }
 
   /** Whether a stored value is a draft this page can use: anything else is dropped. */
@@ -35,7 +69,8 @@
     const pairs = (a) => Array.isArray(a) && a.every((p) => Array.isArray(p) && p.length === 2 && typeof p[0] === "string" && p[1] && typeof p[1] === "object");
     return !!d && typeof d === "object" && pairs(d.changes) && pairs(d.groups)
       && d.set && typeof d.set === "object" && !Array.isArray(d.set)
-      && Array.isArray(d.added) && Array.isArray(d.newGroups) && Array.isArray(d.newProfiles);
+      && Array.isArray(d.added) && Array.isArray(d.newGroups) && Array.isArray(d.newProfiles)
+      && (d.shapes == null || Array.isArray(d.shapes)) && (d.properties == null || Array.isArray(d.properties));
   }
 
   /**
@@ -48,7 +83,7 @@
     if (!raw) return null;
     try {
       const d = JSON.parse(raw);
-      if (valid(d)) return d;
+      if (valid(d)) return { ...d, shapes: d.shapes || [], properties: d.properties || [] };
     } catch (e) { /* dropped below */ }
     try { storage.removeItem(storageKey(ds, who)); } catch (e) { /* storage off */ }
     return null;
@@ -72,5 +107,5 @@
     try { storage.removeItem(storageKey(ds, who)); } catch (e) { /* storage off */ }
   }
 
-  return { storageKey, empty, count, body, read, keep, drop };
+  return { storageKey, empty, count, body, apply, read, keep, drop };
 });

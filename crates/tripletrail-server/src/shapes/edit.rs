@@ -22,10 +22,10 @@ use tripletrail::shapes;
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
 
-fn sh(local: &str) -> NamedNode {
+pub(super) fn sh(local: &str) -> NamedNode {
     NamedNode::new_unchecked(format!("{SH}{local}"))
 }
-fn tts(local: &str) -> NamedNode {
+pub(super) fn tts(local: &str) -> NamedNode {
     NamedNode::new_unchecked(format!("{}{local}", shapes::TTS))
 }
 
@@ -1444,8 +1444,62 @@ fn below<'a>(
     }
 }
 
+/// A shape of the layers below made the own set's: a file of its own, named as `files_of`
+/// names the whole shape, holding a shape that refines it (`tts:refines`): what is changed, so
+/// that the rest, and properties added to the data later, still come from below. Its index in
+/// `graphs`.
+pub(super) fn refine_from(
+    below: &Graph,
+    shape: &NamedNode,
+    files: &mut Vec<SetFile>,
+    graphs: &mut Vec<Graph>,
+    changed: &mut Vec<bool>,
+) -> Result<usize, HttpError> {
+    let node: NamedOrBlankNode = shape.clone().into();
+    if below.triples_for_subject(&node).next().is_none() {
+        return Err(HttpError(404, format!("No node shape {shape}")));
+    }
+    let mut whole = Graph::new();
+    copy_shape(below, &mut whole, node.as_ref());
+    let mut part = Graph::new();
+    for t in below.triples_for_subject(&node) {
+        if [rdf::TYPE, sh("targetClass").as_ref()].contains(&t.predicate) {
+            part.insert(t);
+        }
+    }
+    part.insert(&Triple::new(
+        shape.clone(),
+        tts("refines"),
+        Literal::new_typed_literal("true", xsd::BOOLEAN),
+    ));
+    let name = shapes::files_of(&whole)
+        .into_iter()
+        .next()
+        .map_or_else(|| "shape.ttl".to_owned(), |f| f.name);
+    files.push(SetFile {
+        name: free_name(files, &name),
+        text: String::new(),
+    });
+    graphs.push(part);
+    changed.push(true);
+    Ok(graphs.len() - 1)
+}
+
+/// `name`, or `{stem}_2.ttl`, `_3`… when a file of the set has that name already (any case).
+pub(super) fn free_name(files: &[SetFile], name: &str) -> String {
+    let taken: Vec<String> = files.iter().map(|f| f.name.to_lowercase()).collect();
+    let stem = name.trim_end_matches(".ttl");
+    let mut out = name.to_owned();
+    let mut n = 2;
+    while taken.contains(&out.to_lowercase()) {
+        out = format!("{stem}_{n}.ttl");
+        n += 1;
+    }
+    out
+}
+
 /// Copies `node` and what it reaches through blank nodes and `sh:property` into `out`.
-fn copy_shape(from: &Graph, out: &mut Graph, node: NamedOrBlankNodeRef<'_>) {
+pub(super) fn copy_shape(from: &Graph, out: &mut Graph, node: NamedOrBlankNodeRef<'_>) {
     let mut todo = vec![node.into_owned()];
     let mut seen = std::collections::HashSet::new();
     while let Some(s) = todo.pop() {
@@ -1482,11 +1536,15 @@ pub(crate) fn edit(
         .as_array()
         .or(Some(&empty))
         .filter(|c| {
-            !c.is_empty() || !declared.is_empty() || !groups.is_empty() || body["set"].is_object()
+            !c.is_empty()
+                || !declared.is_empty()
+                || !groups.is_empty()
+                || body["set"].is_object()
+                || super::structure::any(body)
         })
         .ok_or_else(|| {
             HttpError::bad_request(
-                "edit takes {\"changes\": [{shape, path?, setting or constraint, value, lang?}], \"profiles\"?: [{iri, label}], \"groups\"?: [{iri, label?, lang?, order?}], \"set\"?: {labelStrip?, mostSpecificOnly?, hidesGenerated?, qualityReport?}}",
+                "edit takes {\"changes\": [{shape, path?, setting or constraint, value, lang?}], \"shapes\"?: [{iri, targetClass?, name?, lang?, delete?}], \"properties\"?: [{shape, path, datatype? or class? or node?, name?, delete?}], \"profiles\"?: [{iri, label}], \"groups\"?: [{iri, label?, lang?, order?}], \"set\"?: {labelStrip?, mostSpecificOnly?, hidesGenerated?, qualityReport?}}",
             )
         })?
         .iter()
@@ -1668,6 +1726,16 @@ pub(crate) fn edit(
         }
         changed[at] = true;
     }
+    // Node shapes and property shapes made or deleted (#1229), before the changes that set
+    // what they hold.
+    super::structure::apply(
+        body,
+        &mut files,
+        &mut graphs,
+        &mut changed,
+        &mut lower,
+        &|| active(state, entry, params, &View::default(), None).map(|a| layered(&a)),
+    )?;
     // The layers as they are, read once for the changes that copy a generated property.
     let mut layers: Option<Active> = None;
     for c in &changes {
@@ -1678,45 +1746,8 @@ pub(crate) fn edit(
         {
             Some(i) => i,
             None => {
-                // From the layers below: a file of its own, named as `files_of` names the
-                // whole shape, holding a shape that refines it (`tts:refines`): what is
-                // changed, so that the rest, and properties added to the data later, still
-                // come from below.
                 let below = below(&mut lower, state, entry, params)?;
-                if below.triples_for_subject(&node).next().is_none() {
-                    return Err(HttpError(404, format!("No node shape {}", c.shape)));
-                }
-                let mut whole = Graph::new();
-                copy_shape(below, &mut whole, node.as_ref());
-                let mut part = Graph::new();
-                for t in below.triples_for_subject(&node) {
-                    if [rdf::TYPE, sh("targetClass").as_ref()].contains(&t.predicate) {
-                        part.insert(t);
-                    }
-                }
-                part.insert(&Triple::new(
-                    c.shape.clone(),
-                    tts("refines"),
-                    Literal::new_typed_literal("true", xsd::BOOLEAN),
-                ));
-                let taken: Vec<String> = files.iter().map(|f| f.name.to_lowercase()).collect();
-                let mut name = shapes::files_of(&whole)
-                    .into_iter()
-                    .next()
-                    .map_or_else(|| "shape.ttl".to_owned(), |f| f.name);
-                let stem = name.trim_end_matches(".ttl").to_owned();
-                let mut n = 2;
-                while taken.contains(&name.to_lowercase()) {
-                    name = format!("{stem}_{n}.ttl");
-                    n += 1;
-                }
-                files.push(SetFile {
-                    name,
-                    text: String::new(),
-                });
-                graphs.push(part);
-                changed.push(true);
-                graphs.len() - 1
+                refine_from(below, &c.shape, &mut files, &mut graphs, &mut changed)?
             }
         };
         // A refining shape takes what it changes from below: a property shape whole (it
@@ -1889,6 +1920,14 @@ pub(crate) fn edit(
             f.text = shapes::to_turtle(&graphs[i]);
         }
     }
+    // A file a deletion left empty goes (#1229).
+    let removed: Vec<String> = files
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| changed[*i] && graphs[*i].is_empty())
+        .map(|(_, f)| f.name.clone())
+        .collect();
+    files.retain(|f| !removed.contains(&f.name));
     files.sort_by(|a, b| a.name.cmp(&b.name));
     shapes::load(&files).map_err(|e| invalid(&e))?;
     let names: Vec<&str> = files
@@ -1910,8 +1949,16 @@ pub(crate) fn edit(
             .filter(|f| all || names.contains(&f.name.as_str()))
             .map(|f| (f.name.clone(), json!(f.text)))
             .collect();
-        return Ok(json!({ "changed": names, "files": texts }));
+        let mut answer = json!({ "changed": names, "files": texts });
+        if !removed.is_empty() {
+            answer["removed"] = json!(removed);
+        }
+        return Ok(answer);
     }
     let version = write_version(folder, &files, None)?;
-    Ok(json!({ "version": version, "changed": names }))
+    let mut answer = json!({ "version": version, "changed": names });
+    if !removed.is_empty() {
+        answer["removed"] = json!(removed);
+    }
+    Ok(answer)
 }

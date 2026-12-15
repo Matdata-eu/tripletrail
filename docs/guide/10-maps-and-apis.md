@@ -2062,6 +2062,20 @@ dataset, and **Auto layout** forgets them. A picked box lists its links in and o
 **Open the shape's page**. **Fit**, **+** and **−** zoom; **SVG** and **PNG** download the
 drawing, and **Mermaid** shows it as a Mermaid class diagram to paste in a README or a wiki.
 
+The diagram also changes the shapes, in the draft like every other page. Drag **+ Node shape**
+from the toolbar onto the diagram (or click it) and give the class it describes: the node shape
+is named after the class with *Shape* added, unless you give its IRI. Drag **+ Property** onto a
+box (or pick the box and click **Add a property**) and give the property's IRI and its values: a
+kind of value (text, a whole number, a date…) or a link to another node shape. To link two
+shapes, drag from the dot on a box's right edge to the other box, or pick the box and click
+**Link to…**. The box picked shows its name, which you can change, and its properties: click one
+to edit it in the same panel as on the Properties tab (how many values, the readers…), or
+**✕** to delete it. **Delete** deletes the node shape; shapes generated from the data, from the
+pack, or refining one of those can't be deleted (hide them from the readers on their page
+instead). Each change shows on Changes as **Added** or **Removed**, with **Undo**, **Save** and
+the rest under the diagram. Box positions are kept in this browser, per dataset and per
+signed-in user.
+
 The server gives the same diagram, of the saved shapes, as Mermaid text (or as JSON with
 `format=json`, the default; `layer=` keeps some layers, as a comma list):
 
@@ -2090,7 +2104,7 @@ works, and one that reaches the query time limit, or more data than the memory l
 server copy, says so. The results take the focus, so screen readers read them out.
 
 While there are unsaved changes, the bar with **Undo**, **Redo**, **Save**, **Review the
-changes** (it opens Changes) and **Discard** stays at the foot of Browse and Table, so you can save from anywhere on a long page
+changes** (it opens Changes) and **Discard** stays at the foot of Browse, Table and Diagram, so you can save from anywhere on a long page
 (on a phone it is one row that scrolls sideways). **Discard** is off when there is nothing to
 discard. On a narrow screen the property table scrolls sideways in its own box.
 
@@ -2131,6 +2145,30 @@ open, merged or closed (asked of the repository when the list opens), and how it
 Proposing is for the dataset's admins and for the people or groups named in its
 `shapeEditors` in the access configuration, so modellers can propose without being able to
 change the server, and the pull request's reviewers approve.
+
+The Diagram's node shapes and property shapes are made the same way, with `shapes` and
+`properties` beside `changes` (here with `dry=true`, which saves nothing and answers the files
+that would change):
+
+<!-- test: file model.json -->
+```json
+{"shapes": [{"iri": "https://example.org/rail#SignalShape",
+             "targetClass": "https://example.org/rail#Signal", "name": "Signal"}],
+ "properties": [{"shape": "https://example.org/rail#SignalShape",
+                 "path": "https://example.org/rail#aspect",
+                 "datatype": "http://www.w3.org/2001/XMLSchema#string"}]}
+```
+
+<!-- test: run -->
+```sh
+curl -s -X POST 'http://localhost:7878/$/datasets/ds/shapes/edit?dry=true' \
+  -H 'Content-Type: application/json' --data @model.json | jq -c '.changed'
+```
+
+<!-- test: output -->
+```text
+["SignalShape.ttl"]
+```
 
 The page saves through the shapes API, which a script can call too. This renames the pack's
 stations in English:

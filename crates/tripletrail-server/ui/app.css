@@ -1210,3 +1210,17 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .map-ogc-layers { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .map-ogc-layer .with-copy { display: flex; margin-top: 2px; }
 .map-ogc-edit.ok { color: color-mix(in srgb, var(--ok) 60%, var(--text)); }
+/* Modelling in the diagram (#1229) */
+.shapes-dgm-palette { display: inline-flex; gap: 4px; align-items: center; margin-right: 8px; }
+.shapes-dgm-chip { cursor: grab; }
+.shapes-dgm-picked.wide { max-width: 380px; flex-basis: 340px; }
+.shapes-dgm-field { display: flex; flex-direction: column; gap: 2px; align-self: stretch; }
+.shapes-dgm-field input, .shapes-dgm-field select { width: 100%; }
+.shapes-dgm-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.shapes-dgm-props li { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+.shapes-dgm-props li.on { font-weight: 600; }
+.shapes-dgm-del { padding: 0 6px; }
+.shapes-dgm-picked .shapes-inspector { align-self: stretch; }
+.sdg-port { fill: var(--brand); stroke: #fff; stroke-width: 2; cursor: crosshair; opacity: 0.55; }
+.sdg-box:hover .sdg-port, .sdg-box:focus .sdg-port, .sdg-box.picked .sdg-port { opacity: 1; }
+.sdg-connecting { stroke: var(--brand); stroke-width: 2; stroke-dasharray: 5 4; pointer-events: none; }
