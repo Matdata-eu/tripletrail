@@ -304,7 +304,7 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
   cannot say, such as the name search, is named beside the link. In the table, **Open in** has
   a **Map** link that opens each result on the Map page.
 - The results come 50 at a time, "1–50 of 120", and **Show 50 more** adds the next ones below.
-  The search pages up to its millionth result; narrow it, or ask the server, past that.
+  The search pages up to its millionth result; narrow it to see past that.
 
 - **Search this area**, in a layer's **Filter** panel on the Map page, opens the Search page
   on that class within the area the map shows, as an "In the map area" chip. Its × searches
@@ -433,8 +433,11 @@ an application would.
 ## The Records page
 
 <http://localhost:7878/$/ui/records/ds> browses the dataset's records like a database tool
-lists its tables. On the left are the classes with how many records each has. Pick one, and
-the middle shows its records in a grid, a column per property:
+lists its tables. On the left is a narrow rail of the classes with how many records each has;
+**⟨** collapses it to icons (the browser keeps that) and **⟩** shows the names again. On a wide
+window the dataset is the one picked in the top bar's search box, and on a narrower one the
+rail has its own picker. Pick a class, and the rest of the page shows its records in a grid, a
+column per property:
 
 - Click a column's header to sort by it. Every column has a filter box, named after its column
   and with a hint of what it takes: text that a value contains, a number with `>`, `<=` or a
@@ -447,19 +450,32 @@ the middle shows its records in a grid, a column per property:
 - Right-click a column's header for **Fit columns to the page** and **Fit to content**; the
   **Columns** menu above the grid has the same two, for the keyboard.
 - A resource in a cell links to its describe page; a plain click on it opens the row's record, as a
-  click on the row does. Ctrl+click it (⌘+click on a Mac) to describe it in the record panel
-  beside the grid, and Ctrl+Shift+click to show first the resources that link to it, as the
+  click on the row does. Ctrl+click it (⌘+click on a Mac) to describe it in the record drawer,
+  and Ctrl+Shift+click to open the drawer at the resources that link to it, as the
   Query page's table does; Ctrl+click on a label does the same for the record. With the keys:
   Ctrl+Enter and Ctrl+Shift+Enter on a link, or, while editing cells, on the cell picked.
 - **CSV** downloads the filtered records (up to 10,000, read with your token like the grid), and **Open as SPARQL** puts the
   grid's query on the Query page.
 
-Click a record and the right shows it as a form, drawn from the shapes: their groups in their
-order, each property with its viewer (`dash:viewer`), and the resources that link to it under
-**Referenced by**. **Describe**, **Map**, **Explore** and **Open as SPARQL** open the record in
-the other tools. The link holds the class and the record, so it can be shared. The form is
-made on the [Shapes page](#the-shapes-page) (its names, order, groups and what each reader
-shows). A property
+Click a record and it opens in a drawer that slides over the grid's right side; the grid keeps
+its columns as they were, and the record's row is marked. At the drawer's top, **↑** and **↓**
+step to the previous and next record of the grid as it is filtered and sorted, over its pages
+too, and say where you are (*3 of 11*); **×** or Esc closes the drawer and puts the focus back
+on the row. Under them are the record's name, its class and its IRI with a button that copies
+it, then **Edit** (for a class that can be written), **Map** (for a record with a geometry) and
+**Open in**, with **Describe**, **Explore** and **Open as SPARQL**, which open the record in the
+other tools. Three tabs follow:
+
+- **Details** shows a small map of the record's geometry, with its WKT one click away under
+  it, and the record as a form drawn from the shapes: their groups in their order, as headed
+  sections, each property with its viewer (`dash:viewer`).
+- **Linked from** lists the resources that link to the record, with how many on the tab.
+- **Triples** lists the record's own triples, as **Open as SPARQL** would find them.
+
+**Edit** opens the edit form in the same drawer, wider for the geometry's map. On a phone the
+drawer covers the page. The link holds the class and the record (`?iri=`), so it can be shared
+and opens the drawer. The form is made on the [Shapes page](#the-shapes-page) (its names,
+order, groups and what each reader shows). A property
 kept from the forms with `tts:hiddenFrom tts:Reader-Forms` (see
 [below](#keep-a-property-from-the-record-forms)) does not show in the form.
 

@@ -3483,6 +3483,20 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   `color.{collection}={key}`. A range facet's numbers show with their unit (`qudt:hasUnit`).
   The search box finds the map's features by the words of their labels; a result goes on the
   map (its layer shown) and opens its page beside it.
+- **Records** (`/$/ui/records/{ds}?class=…&iri=…`): a class's records in a grid over the full
+  width, beside a rail of the classes (`/{ds}/search/classes`) that collapses to icons (kept in
+  `localStorage` as `tripletrail-records-rail`); the grid pages, sorts and filters on the server
+  (`/{ds}/search/results`, see [The search builder](#the-search-builder)). On a window wider
+  than 1,400 px the top bar's dataset picker picks the dataset; on a narrower one the rail has
+  its own. A record opens in a
+  drawer over the grid's right side (#1260), a dialog labelled by its name, which leaves the
+  grid's columns as they are: ↑/↓ to the previous and next record of the grid as filtered and
+  sorted (across pages), its name, class and IRI, **Edit**, **Map** and **Open in** (Describe,
+  Explore, Open as SPARQL), and the tabs **Details** (a small map of its WKT geometries and the
+  form from `/{ds}/describe?format=view&reader=forms`), **Linked from** (that view's `incoming`)
+  and **Triples** (`SELECT ?property ?value WHERE { <iri> ?property ?value }` through
+  `/{ds}/query`, at most 1,000). Esc or × closes it, and on 760 px and less it covers the page.
+  `field=` with `iri=` opens the record's edit form at that key (#1157).
 - **Explore** (`/$/ui/explore/{ds}?iri=…`): the graph around a resource, drawn as nodes and
   links. Without `iri=` (`/$/ui/explore/{ds}`) it starts from a search box with type-ahead
   (`/{ds}/search/labels`, results grouped by class; a full IRI is offered as itself) and a chip

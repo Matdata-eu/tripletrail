@@ -581,7 +581,7 @@ window.TripleTrailSearch = (function () {
       el("span", { class: "muted small" }, `1–${ui.fmtNum(shownTo)} of ${ui.fmtNum(r.count)}`),
       found.more && shownTo < MAX_OFFSET
         ? el("button", { type: "button", class: "btn small", id: "sb-more", onclick: () => run(true) }, `Show ${Math.min(PAGE, r.count - shownTo)} more`)
-        : found.more ? el("span", { class: "muted small" }, "The search pages no further: narrow it to see the rest, or download it.") : null) : null;
+        : found.more ? el("span", { class: "muted small" }, "The search pages no further: narrow it to see the rest.") : null) : null;
     box.replaceChildren(tools, body, ...(foot ? [foot] : []));
     if (sortFocus) {
       [...box.querySelectorAll("thead th")].find((th) => th.dataset.key === sortFocus)?.querySelector(".sb-sort")?.focus();
