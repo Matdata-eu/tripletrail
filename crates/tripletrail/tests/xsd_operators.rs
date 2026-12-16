@@ -76,6 +76,14 @@ fn an_ill_typed_derived_integer_is_an_error() {
         column(&e, "SELECT ((?v + 0) AS ?r) { ex:a ex:byte ?v }"),
         [typed("12", INTEGER), "-".to_owned()]
     );
+    // The statistical aggregates read it as no number either.
+    assert_eq!(
+        column(
+            &e,
+            "SELECT (<http://w3id.org/tripletrail/fn#median>(?v) AS ?r) { ex:a ex:byte ?v }"
+        ),
+        ["-"]
+    );
 }
 
 #[test]
