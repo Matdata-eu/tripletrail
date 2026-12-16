@@ -17,6 +17,7 @@ updates:
     ignore:
       - dependency-name: "oxigraph*"
       - dependency-name: "oxrdfxml"
+      - dependency-name: "oxttl"
       - dependency-name: "sparesults"
       - dependency-name: "spareval"
       - dependency-name: "spargebra"
