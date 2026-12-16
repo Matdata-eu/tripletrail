@@ -370,23 +370,37 @@ window the dataset is the one picked in the top bar's search box, and on a narro
 rail has its own picker. Pick a class, and the rest of the page shows its records in a grid, a
 column per property:
 
-- Click a column's header to sort by it. Every column has a filter box, named after its column
-  and with a hint of what it takes: text that a value contains, a number with `>`, `<=` or a
-  range such as `20..60`, yes or no for a boolean. Label's keeps the records whose label holds
-  the text, and a reference's (*from*, *to*) the records that link to a resource whose label or
-  IRI holds it. Press Enter to filter at once.
+Above the grid are the class's name and count, **Edit cells**, the **⋯** menu and **+ New**
+(for a class that can be written). Under them is the filter bar:
+
+- The search box keeps the records whose name holds the text (their IRI, for a record without
+  one), case aside. It searches as you stop typing; Enter searches at once.
+- **+ Filter** adds a filter as a chip: pick a column, an operator and a value. A number takes
+  `=`, `≠`, `>`, `≥`, `<`, `≤` or *between* (`20..60`), a yes-or-no column *is yes* or *is no*,
+  a date *on*, and text or a reference (*from*, *to*) *contains*, which for a reference looks in
+  the linked resource's label and IRI. A value that does not fit the column is refused with a
+  note. Each chip reads like `maxSpeed ≥ 120` and its **×** takes it off. While the search or a
+  filter is on, the count says how many of the class's records are left (*6 of 12 records*).
+- The **⋯** menu has **Download CSV** (the filtered records, up to 10,000, read with your token
+  like the grid), **Import CSV…** (for a class that can be written, see
+  [below](#edit-a-record)), **Open as SPARQL** (the grid's query on the Query page), **Fit
+  columns to the page**, **Fit to content**, and **Columns shown**, a box per column to hide or
+  show it. Esc closes it.
+
+The link keeps the search and the filters (`q=` and an `f=` per chip, such as
+`f=maxSpeed+ge+120`), so a filtered grid can be shared or bookmarked.
+
+- Click a column's header to sort by it.
 - The grid pages through the records 50 at a time; the box at its foot shows 25, 100 or 500
   instead, and the browser keeps your choice. The server does the sorting, the filtering and
   the paging, so a class of a million records stays quick.
-- Right-click a column's header for **Fit columns to the page** and **Fit to content**; the
-  **Columns** menu above the grid has the same two, for the keyboard.
+- Right-click a column's header for **Fit columns to the page** and **Fit to content**, as in
+  the **⋯** menu.
 - A resource in a cell links to its describe page; a plain click on it opens the row's record, as a
   click on the row does. Ctrl+click it (⌘+click on a Mac) to describe it in the record drawer,
   and Ctrl+Shift+click to open the drawer at the resources that link to it, as the
   Query page's table does; Ctrl+click on a label does the same for the record. With the keys:
   Ctrl+Enter and Ctrl+Shift+Enter on a link, or, while editing cells, on the cell picked.
-- **CSV** downloads the filtered records (up to 10,000, read with your token like the grid), and **Open as SPARQL** puts the
-  grid's query on the Query page.
 
 Click a record and it opens in a drawer that slides over the grid's right side; the grid keeps
 its columns as they were, and the record's row is marked. At the drawer's top, **↑** and **↓**
@@ -428,7 +442,7 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 "iri":"https://example.org/rail#S08"
 ```
 
-A reference's filter box adds a `contains` condition, which looks in the linked resource's
+A reference's *contains* filter adds a `contains` condition, which looks in the linked resource's
 label and IRI:
 
 <!-- test: run -->
@@ -500,7 +514,7 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   takes the geometry away. What you draw is written into the box. Several parts of one type are a
   MULTI geometry. The geometry keeps the CRS it is stored in: one in Belgian Lambert 72 is shown in
   WGS 84 and written back in Lambert 72.
-- **Import CSV** on the grid creates or changes records of the class from a CSV file (`,` or
+- **Import CSV…** in the grid's **⋯** menu creates or changes records of the class from a CSV file (`,` or
   `;` between cells, up to 1,000 rows). Map each column to a key, to `id` or to nothing: a
   column named as a key (case aside) is mapped to it at first. **Check** then says for each row
   what it would do (create a record, change one, or why it cannot be written) and what would
