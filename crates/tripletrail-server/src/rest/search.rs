@@ -188,6 +188,9 @@ pub(crate) fn classes(
                     if let Some(d) = f.schema.get("description") {
                         p["description"] = d.clone();
                     }
+                    if let Some(u) = f.schema.get("x-ogc-unit") {
+                        p["unit"] = u.clone();
+                    }
                     p
                 })
                 .collect();
