@@ -1403,6 +1403,12 @@ fn tiles_follow_the_shapes() {
     // A range facet's unit and colour classes.
     let speed = get(&format!("{base}/kg/tiles/facets/lines")).2["facets"][0].clone();
     assert_eq!(speed["unit"], "km/h", "{speed}");
+    // The same unit in the queryables, as Part 5's `x-ogc-unit` (#1262).
+    let queryables = get(&format!("{base}/kg/ogc/collections/lines/queryables")).2;
+    assert_eq!(
+        queryables["properties"]["speed"]["x-ogc-unit"], "km/h",
+        "{queryables}"
+    );
     assert_eq!(
         speed["classes"],
         json!([{ "upTo": 100.0, "label": "slow", "count": 0 }, { "upTo": null, "label": "fast", "count": 1 }])
