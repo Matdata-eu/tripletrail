@@ -111,7 +111,12 @@ version the rest of the workspace uses).
 16. **`NOW()` is read on its first call** (#971, `src/eval.rs`, `SimpleEvaluator::now`): the
    local time (whose time zone costs a file read) was read for every query; it is now read when
    a query first calls `NOW()`, and every call of that query still gets the same value.
-17. **Casts, comparisons and derived integers follow XSD as Jena and Oxigraph 0.5.14 do** (#1272):
+17. **`COUNT(expr)` skips the rows its expression fails on** (#1271, `src/eval.rs`,
+   `AccumulatorWrapper::CountExpression` and `CountDistinctExpression`): an error in one row made
+   the whole count an error (unbound); now that row is not counted and the others are, as in
+   Jena and Oxigraph, with or without `DISTINCT`. The internal-term path (`CountInternal`) already
+   did this.
+18. **Casts, comparisons and derived integers follow XSD as Jena and Oxigraph 0.5.14 do** (#1272):
    - a cast from a string reads it after whitespace collapse (`src/expression.rs`, `xsd_trim`):
      `xsd:integer(" 12 ")` is 12;
    - a cast to `xsd:double` or `xsd:float` takes only XSD's lexical forms (`is_double_lexical`):

@@ -3483,6 +3483,20 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   `color.{collection}={key}`. A range facet's numbers show with their unit (`qudt:hasUnit`).
   The search box finds the map's features by the words of their labels; a result goes on the
   map (its layer shown) and opens its page beside it.
+- **Records** (`/$/ui/records/{ds}?class=…&iri=…`): a class's records in a grid over the full
+  width, beside a rail of the classes (`/{ds}/search/classes`) that collapses to icons (kept in
+  `localStorage` as `tripletrail-records-rail`); the grid pages, sorts and filters on the server
+  (`/{ds}/search/results`, see [The search builder](#the-search-builder)). On a window wider
+  than 1,400 px the top bar's dataset picker picks the dataset; on a narrower one the rail has
+  its own. A record opens in a
+  drawer over the grid's right side (#1260), a dialog labelled by its name, which leaves the
+  grid's columns as they are: ↑/↓ to the previous and next record of the grid as filtered and
+  sorted (across pages), its name, class and IRI, **Edit**, **Map** and **Open in** (Describe,
+  Explore, Open as SPARQL), and the tabs **Details** (a small map of its WKT geometries and the
+  form from `/{ds}/describe?format=view&reader=forms`), **Linked from** (that view's `incoming`)
+  and **Triples** (`SELECT ?property ?value WHERE { <iri> ?property ?value }` through
+  `/{ds}/query`, at most 1,000). Esc or × closes it, and on 760 px and less it covers the page.
+  `field=` with `iri=` opens the record's edit form at that key (#1157).
 - **Explore** (`/$/ui/explore/{ds}?iri=…`): the graph around a resource, drawn as nodes and
   links. Without `iri=` (`/$/ui/explore/{ds}`) it starts from a search box with type-ahead
   (`/{ds}/search/labels`, results grouped by class; a full IRI is offered as itself) and a chip
@@ -3656,7 +3670,7 @@ workspace:
   [`/{ds}/tiles/preview`](#previews-of-proposed-shapes) and opens the Map page on the preview
   (`/$/ui/map/{ds}?preview=ID`), under a banner that says it is not saved.
 
-  `/$/ui/workbench?configure={name}` (the **Configure with AI** link of the Map and Search pages)
+  `/$/ui/workbench?configure={name}` (the **Configure with AI** link of the Map page)
   makes a workspace "Configure {name}" holding a copy of the dataset's own shape files
   (`GET …/shapes/files`, none when it has no `--location`), and opens it on the AI tab with that
   dataset picked (`?ai={name}` on a workspace link does the same). Promote replaces the whole set,
@@ -4127,10 +4141,14 @@ in the browser's `localStorage` (`tripletrail-ui_embedding-models`).
 
 ### The search builder
 
-The web UI's **Search** page (`/$/ui/search/{ds}`) builds a search from a class and conditions
-on its properties ("Find Section where maxSpeed > 120 and from is Brussels-South"), shows the
-results with a link to each describe page, keeps the search in its link, and opens its SPARQL
-on the Query page. Three endpoints serve it, and programs; they read the same `search`
+The web UI's **Search** page (`/$/ui/search/{ds}`, the top bar's dataset when the path names
+none) opens on the largest class's results (#1265). Its classes are tabs with their `count`
+(four, the rest under **More (n)**), a search box sets the search's `q`, and conditions on the
+class's properties ("Section where maxSpeed > 120 and from is Brussels-South") are added under
+**Conditions and columns**. The results follow each change (after 250 ms; an older answer is
+dropped), the text and each complete condition show as chips to remove, and the search stays in
+the link (`?m=`, the JSON below), so links made before keep working. Each result links to its
+describe page, and **Open in Query** opens the search's SPARQL on the Query page. Three endpoints serve it, and programs; they read the same `search`
 reader's shapes, and a limited caller sees only what it can read.
 
 - `GET /{ds}/search/classes` lists the classes to search: `id` (the REST API's dataset id),

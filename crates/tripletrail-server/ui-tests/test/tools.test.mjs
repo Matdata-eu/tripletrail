@@ -80,7 +80,7 @@ async function open(t) {
   return page;
 }
 
-test("Search: a name finds its resource, and the builder runs a query", async (t) => {
+test("Search: a name finds its resource, and the page shows its first class", async (t) => {
   const page = await open(t);
   await page.goto(base + "/$/ui/search/ds");
   // The top bar's box: a name gives the resource, linking to its describe page.
@@ -92,9 +92,8 @@ test("Search: a name finds its resource, and the builder runs a query", async (t
     await hit.getAttribute("href"),
     base + "/ds/describe?iri=" + encodeURIComponent(EX + "MEC"),
   );
-  // The builder: its first class, the 12 sections, as a table.
-  await page.click("#sb-run");
-  await page.locator("#sb-count", { hasText: "12 results" }).waitFor();
+  // The page: its largest class, the 12 sections, as a table, without a click.
+  await page.locator("#sb-count", { hasText: "12 of 12 Section" }).waitFor();
   assert.equal(await page.locator("#sb-results tbody tr").count(), 12);
   assert.match(await page.textContent("#sb-sparql"), /SELECT/);
 });
@@ -279,6 +278,7 @@ test("Records: a class's records sort, filter and open as a form", async (t) => 
   assert.match(page.url(), /iri=https%3A%2F%2Fexample\.org%2Frail%23S07/);
   await page.locator("#records-record a", { hasText: "Leuven" }).click();
   await page.locator(".records-record-head h2", { hasText: "Leuven" }).waitFor();
+  await page.getByRole("tab", { name: /Linked from/ }).click();
   assert.match(await page.locator("#records-incoming").innerText(), /S06/);
 });
 

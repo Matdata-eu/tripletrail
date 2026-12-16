@@ -47,3 +47,20 @@ test("parts, joined again, and the bounding box", () => {
   assert.deepStrictEqual(g.bbox(m), [4, 50, 7, 52]);
   assert.strictEqual(g.bbox(null), null);
 });
+
+test("the drawer's small map draws the geometries in their box, north up (#1260)", () => {
+  // A line from south-west to north-east fills the picture's height, centred across.
+  const [line] = g.outline([g.parseWkt("LINESTRING (4 50, 4.1 50.1)")], 400, 140, 10);
+  assert.strictEqual(line.kind, "line");
+  const pts = line.d.match(/-?[\d.]+ -?[\d.]+/g).map((p) => p.split(" ").map(Number));
+  assert.strictEqual(pts[0][1], 130); // the south end at the bottom
+  assert.strictEqual(pts[1][1], 10); // the north end at the top
+  assert.ok(pts[0][0] < pts[1][0]);
+  assert.ok(Math.abs((pts[0][0] + pts[1][0]) / 2 - 200) < 0.2, "centred across");
+  // A point alone is in the middle; a polygon is a closed area; nothing is nothing.
+  assert.deepStrictEqual(g.outline([g.parseWkt("POINT (4 50)")], 400, 140, 10), [{ kind: "point", x: 200, y: 70 }]);
+  const parts = g.outline([g.parseWkt("POLYGON ((4 50, 5 50, 5 51, 4 50))"), g.parseWkt("POINT (4.5 50.5)")], 400, 140, 10);
+  assert.deepStrictEqual(parts.map((p) => p.kind), ["area", "point"]);
+  assert.match(parts[0].d, /^M.* Z$/);
+  assert.deepStrictEqual(g.outline([], 400, 140, 10), []);
+});
