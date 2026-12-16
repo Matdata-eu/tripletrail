@@ -4142,7 +4142,12 @@ the link (`?m=`, the JSON below), so links made before keep working. The results
 as a **Table** or as **Cards** (the link's `view`, which the page keeps and does not send);
 **Columns (n)** sets `show`, a click on a header of the name or of a `single` property sets
 `sort`, and they come 50 at a time (`limit=50`, **Show 50 more** asks the next `offset`, up to
-1,000,000). Each result links to its describe page and to Explore, and **Open in Query** opens the search's SPARQL on the Query page. Three endpoints serve it, and programs; they read the same `search`
+1,000,000). Each result links to its describe page and to Explore. The results' toolbar (#1268) has
+**Save search** (a name for the search's model, kept per dataset in the browser's local storage
+under `tripletrail-saved-searches`, listed under **Saved (n)** to open, rename or remove; the
+server keeps nothing), **Copy link**, **Download ▾ CSV** (`results?f=csv` of the same model)
+and **SPARQL ▾** (the search's SPARQL with a copy button, and **Open in Query**, which opens it
+on the Query page). Three endpoints serve it, and programs; they read the same `search`
 reader's shapes, and a limited caller sees only what it can read.
 
 - `GET /{ds}/search/classes` lists the classes to search: `id` (the REST API's dataset id),

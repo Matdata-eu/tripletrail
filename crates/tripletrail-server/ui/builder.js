@@ -103,6 +103,7 @@ window.TripleTrailSearch = (function () {
     root.replaceChildren(
       el("div", { class: "sb-head" },
         el("div", { class: "sb-tabs", id: "sb-tabs", role: "tablist", "aria-label": "What to find" }),
+        el("div", { class: "sb-saved", id: "sb-saved" }),
         el("span", { class: "grow" }),
         previewId() ? el("span", { class: "map-preview", role: "status" }, "Preview of proposed shapes, not saved. ",
           el("a", { href: "/$/ui/search/" + encodeURIComponent(ds), "data-route": "" }, "The dataset's own search")) : null,
@@ -126,15 +127,11 @@ window.TripleTrailSearch = (function () {
             el("div", { class: "sb-chips", id: "sb-chips" }),
             el("span", { class: "grow" }),
             el("span", { class: "sb-count", id: "sb-count", "aria-live": "polite" })),
-          el("div", { class: "card sb-results", id: "sb-results" }),
-          el("div", { class: "sb-actions" },
-            el("button", { class: "btn small", type: "button", onclick: copyLink }, "Copy link"),
-            el("button", { class: "btn small", type: "button", onclick: openInQuery, title: "Open the SPARQL on the Query page" }, "Open in Query")),
-          el("details", { class: "sb-sparql" }, el("summary", { class: "small muted" }, "The SPARQL of the last search"), el("pre", { id: "sb-sparql" })))),
+          el("div", { class: "card sb-results", id: "sb-results" }))),
       el("div", { class: "card sb-card sb-similar", id: "sb-similar", hidden: true }));
     similar(ds);
     if (!classes.length) {
-      for (const x of root.querySelectorAll(".sb-facets, .sb-searchbox, .sb-chips-row, .sb-actions, .sb-sparql")) x.hidden = true;
+      for (const x of root.querySelectorAll(".sb-facets, .sb-searchbox, .sb-chips-row")) x.hidden = true;
       document.getElementById("sb-results").replaceChildren(el("p", { class: "muted sb-none" }, "This dataset has no classes to search yet. ",
         el("a", { href: "/$/ui/datasets/" + encodeURIComponent(ds), "data-route": "" }, "Add data on the Datasets page"), "."));
       return;
@@ -148,6 +145,7 @@ window.TripleTrailSearch = (function () {
   /** Redraws what follows the model: tabs, the box's placeholder, chips and conditions. */
   function draw() {
     tabs();
+    savedMenu();
     const c = classOf(model.class);
     const q = document.getElementById("sb-q");
     q.placeholder = "Search " + c.title + " by name";
@@ -540,7 +538,6 @@ window.TripleTrailSearch = (function () {
       count.className = "sb-count";
       const total = c.count != null ? c.count : r.count;
       count.replaceChildren(el("b", {}, ui.fmtNum(r.count)), el("span", { class: "muted" }, ` of ${ui.fmtNum(total)} ${c.title}`));
-      document.getElementById("sb-sparql").textContent = r.sparql;
       found = more && found ? { ...found, rows: [...found.rows, ...r.rows], more: r.more } : { r, rows: r.rows, more: r.more, c, sent };
       results();
       if (more) box.querySelectorAll(".sb-row-first")[offset]?.focus();
@@ -567,7 +564,23 @@ window.TripleTrailSearch = (function () {
         VIEWS.map(([v, title]) => el("button", { type: "button", role: "radio", class: "sb-view", "aria-checked": String(v === view),
           onclick: () => { model.view = v === "table" ? undefined : v; writeModel(); results(); box.querySelector(".sb-view[aria-checked=true]")?.focus(); } }, title))),
       columnsMenu(c),
-      el("span", { class: "grow" }));
+      el("span", { class: "grow" }),
+      el("button", { class: "btn small", type: "button", id: "sb-save", "aria-expanded": "false", "aria-controls": "sb-save-form",
+        onclick: (e) => toggleSaveForm(e.currentTarget) }, "Save search"),
+      el("button", { class: "btn small", type: "button", onclick: copyLink }, "Copy link"),
+      menu("sb-download", "Download",
+        el("button", { type: "button", role: "menuitem", onclick: downloadCsv,
+          title: `The matching ${c.title} with the shown columns, up to the server's limit for a download` }, "CSV")),
+      menu("sb-sparql-menu", "SPARQL",
+        el("button", { type: "button", role: "menuitem", onclick: openInQuery, title: "Open the SPARQL on the Query page" }, "Open in Query"),
+        el("div", { class: "sb-sparql" },
+          el("div", { class: "sb-sparql-head" }, el("span", { class: "small muted" }, "The SPARQL of this search"), ui.copyButton(r.sparql || "", "SPARQL")),
+          el("pre", { id: "sb-sparql" }, r.sparql || ""))));
+    const saveForm = el("form", { class: "sb-save-form", id: "sb-save-form", hidden: true, onsubmit: (e) => { e.preventDefault(); saveSearch(e.currentTarget); } },
+      el("label", {}, "Name ", el("input", { type: "text", name: "name", required: true, maxlength: 120, autocomplete: "off",
+        onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); toggleSaveForm(document.getElementById("sb-save"), false); } } })),
+      el("button", { class: "btn small primary", type: "submit" }, "Save"),
+      el("button", { class: "btn small", type: "button", onclick: () => toggleSaveForm(document.getElementById("sb-save"), false) }, "Cancel"));
     const none = el("p", { class: "muted sb-none" }, sent.where.length || sent.q || sent.area
       ? `No ${c.title} matches. Remove a condition above to see more.`
       : `There is no ${c.title} to show.`);
@@ -578,7 +591,7 @@ window.TripleTrailSearch = (function () {
       found.more && shownTo < MAX_OFFSET
         ? el("button", { type: "button", class: "btn small", id: "sb-more", onclick: () => run(true) }, `Show ${Math.min(PAGE, r.count - shownTo)} more`)
         : found.more ? el("span", { class: "muted small" }, "The search pages no further: narrow it to see the rest, or download it.") : null) : null;
-    box.replaceChildren(tools, body, ...(foot ? [foot] : []));
+    box.replaceChildren(tools, saveForm, body, ...(foot ? [foot] : []));
     if (sortFocus) {
       [...box.querySelectorAll("thead th")].find((th) => th.dataset.key === sortFocus)?.querySelector(".sb-sort")?.focus();
       sortFocus = null;
@@ -766,6 +779,137 @@ window.TripleTrailSearch = (function () {
         })))
       : el("p", { class: "muted sb-none" }, "Nothing found."));
     box.hidden = false;
+  }
+
+  /** A small menu: a button that opens a list of actions below it, closed by Escape or a
+   *  click elsewhere. */
+  function menu(id, title, ...items) {
+    const d = el("details", { class: "sb-menu", id },
+      el("summary", { class: "btn small", "aria-haspopup": "true" }, title, " ▾"),
+      el("div", { class: "sb-menu-list", role: "menu", "aria-label": title }, ...items));
+    d.addEventListener("keydown", (e) => { if (e.key === "Escape" && d.open) { d.open = false; d.querySelector("summary").focus(); } });
+    d.addEventListener("focusout", (e) => { if (d.open && !d.contains(e.relatedTarget)) d.open = false; });
+    return d;
+  }
+
+  // ---------- saved searches: a name for the link, per dataset, in this browser ----------
+  const SAVED_KEY = "tripletrail-saved-searches";
+  /** { dataset: [{ name, m }] } from local storage; a broken entry reads as none. */
+  function savedAll() {
+    try {
+      const all = JSON.parse(localStorage.getItem(SAVED_KEY) || "{}");
+      return all && typeof all === "object" && !Array.isArray(all) ? all : {};
+    } catch (e) { return {}; }
+  }
+  const savedOf = (ds) => (Array.isArray(savedAll()[ds]) ? savedAll()[ds] : [])
+    .filter((x) => x && typeof x.name === "string" && x.m && typeof x.m.class === "string");
+  function setSaved(ds, list) {
+    const all = savedAll();
+    if (list.length) all[ds] = list; else delete all[ds];
+    try { localStorage.setItem(SAVED_KEY, JSON.stringify(all)); return true; }
+    catch (e) { ui.toast("The browser did not keep it: its storage is full or turned off.", "bad"); return false; }
+  }
+  /** The name a new saved search is offered: the class, and the words searched for. */
+  function suggestedName() {
+    const c = classOf(model.class);
+    const n = sentModel().where.length;
+    return [c.title, model.q ? `"${model.q.trim()}"` : null, n ? `${n} condition${n > 1 ? "s" : ""}` : null].filter(Boolean).join(", ");
+  }
+  function toggleSaveForm(button, open) {
+    const form = document.getElementById("sb-save-form");
+    if (!form || !button) return;
+    const show = open ?? form.hidden;
+    form.hidden = !show;
+    button.setAttribute("aria-expanded", String(show));
+    if (show) { const input = form.elements.name; input.value = suggestedName(); input.select(); input.focus(); }
+    else button.focus();
+  }
+  function saveSearch(form) {
+    const name = form.elements.name.value.trim();
+    if (!name) return;
+    const { view, ...m } = model;
+    const kept = { name, m: JSON.parse(JSON.stringify({ ...m, view })) };
+    const list = savedOf(shown.ds).filter((x) => x.name !== name);
+    if (!setSaved(shown.ds, [...list, kept])) return;
+    toggleSaveForm(document.getElementById("sb-save"), false);
+    savedMenu();
+    ui.toast(`Saved "${name}"`);
+  }
+  /** Opens a saved search: its link, as if it had been followed. */
+  function openSaved(x) {
+    const c = classOf(x.m.class);
+    if (!c) { ui.toast(`"${x.name}" searches ${x.m.class}, which this dataset has no more.`, "bad"); return; }
+    model = { class: c.id, where: Array.isArray(x.m.where) ? x.m.where : [], show: Array.isArray(x.m.show) ? x.m.show : [],
+      area: x.m.area, q: x.m.q, sort: x.m.sort, view: x.m.view };
+    openFacets = null;
+    document.getElementById("sb-q").value = model.q || "";
+    writeModel();
+    draw();
+    clearTimeout(timer);
+    run();
+    refreshFacets();
+  }
+  /** Saved (n): each saved search of the dataset to open, rename or remove. */
+  function savedMenu() {
+    const box = document.getElementById("sb-saved");
+    if (!box) return;
+    const list = savedOf(shown.ds);
+    if (!list.length) { box.replaceChildren(); return; }
+    const wasOpen = box.querySelector("details")?.open;
+    const item = (x, i) => {
+      const li = el("li", { class: "sb-saved-item" });
+      const show = () => li.replaceChildren(
+        el("button", { type: "button", class: "sb-saved-open", role: "menuitem", onclick: () => { box.querySelector("details").open = false; openSaved(x); } }, x.name),
+        el("button", { type: "button", class: "btn small", "aria-label": `Rename ${x.name}`, onclick: rename }, "Rename"),
+        el("button", { type: "button", class: "btn small", "aria-label": `Remove ${x.name}`, onclick: () => {
+          setSaved(shown.ds, savedOf(shown.ds).filter((_, j) => j !== i));
+          savedMenu();
+          ui.toast(`Removed "${x.name}"`);
+          document.querySelector("#sb-saved summary")?.focus();
+        } }, "Remove"));
+      function rename() {
+        const input = el("input", { type: "text", value: x.name, maxlength: 120, "aria-label": `New name for ${x.name}`, autocomplete: "off" });
+        const done = (keep) => {
+          const name = input.value.trim();
+          if (keep && name && name !== x.name) {
+            const now = savedOf(shown.ds);
+            now[i] = { ...now[i], name };
+            setSaved(shown.ds, now.filter((y, j) => j === i || y.name !== name));
+            savedMenu();
+            document.querySelector("#sb-saved .sb-saved-open")?.focus();
+          } else { show(); li.querySelector(".sb-saved-open").focus(); }
+        };
+        input.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") { e.preventDefault(); done(true); }
+          if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(false); }
+        });
+        li.replaceChildren(input,
+          el("button", { type: "button", class: "btn small primary", onclick: () => done(true) }, "Keep"),
+          el("button", { type: "button", class: "btn small", onclick: () => done(false) }, "Cancel"));
+        input.select();
+        input.focus();
+      }
+      show();
+      return li;
+    };
+    const d = el("details", { class: "sb-menu" },
+      el("summary", { class: "sb-tab", "aria-haspopup": "true" }, `Saved (${list.length})`, " ▾"),
+      el("ul", { class: "sb-menu-list sb-saved-list", role: "menu", "aria-label": "Saved searches" }, list.map(item)));
+    d.open = !!wasOpen;
+    d.addEventListener("keydown", (e) => { if (e.key === "Escape" && d.open) { d.open = false; d.querySelector("summary").focus(); } });
+    box.replaceChildren(d);
+  }
+
+  /** The search as CSV: the matching rows with the shown columns (`f=csv`). */
+  async function downloadCsv() {
+    let text;
+    try { text = await ui.api("GET", searchUrl("results", "&f=csv")); } catch (e) { ui.toast(e.message, "bad"); return; }
+    const c = classOf(model.class);
+    const a = el("a", { href: URL.createObjectURL(new Blob([typeof text === "string" ? text : JSON.stringify(text)], { type: "text/csv" })),
+      download: (c.title || "search").replace(/[^\w.-]+/g, "-") + ".csv" });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    document.getElementById("sb-download").open = false;
   }
 
   async function copyLink() {
