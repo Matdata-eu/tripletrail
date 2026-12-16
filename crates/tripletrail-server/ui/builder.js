@@ -188,7 +188,7 @@ window.TripleTrailSearch = (function () {
         e.preventDefault();
         tabsNow[(to + tabsNow.length) % tabsNow.length].click();
       } },
-      c.title, c.count != null ? el("span", { class: "sb-tab-count" }, ui.fmtNum(c.count)) : null);
+      c.title, c.count != null ? " " : null, c.count != null ? el("span", { class: "sb-tab-count" }, ui.fmtNum(c.count)) : null);
     const more = rest.length ? el("div", { class: "sb-more" },
       el("button", { type: "button", class: "sb-tab sb-more-btn", "aria-haspopup": "true", "aria-expanded": "false",
         onclick: (e) => {
@@ -200,7 +200,7 @@ window.TripleTrailSearch = (function () {
       el("div", { class: "sb-more-list", role: "menu", hidden: true,
         onkeydown: (e) => { if (e.key === "Escape") { e.currentTarget.hidden = true; e.currentTarget.previousElementSibling.focus(); } } },
         rest.map((c) => el("button", { type: "button", role: "menuitem", onclick: () => pick(c) },
-          c.title, c.count != null ? el("span", { class: "sb-tab-count" }, ui.fmtNum(c.count)) : null)))) : null;
+          c.title, c.count != null ? " " : null, c.count != null ? el("span", { class: "sb-tab-count" }, ui.fmtNum(c.count)) : null)))) : null;
     bar.replaceChildren(...visible.map(tab), ...(more ? [more] : []));
   }
 

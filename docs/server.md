@@ -3656,7 +3656,7 @@ workspace:
   [`/{ds}/tiles/preview`](#previews-of-proposed-shapes) and opens the Map page on the preview
   (`/$/ui/map/{ds}?preview=ID`), under a banner that says it is not saved.
 
-  `/$/ui/workbench?configure={name}` (the **Configure with AI** link of the Map and Search pages)
+  `/$/ui/workbench?configure={name}` (the **Configure with AI** link of the Map page)
   makes a workspace "Configure {name}" holding a copy of the dataset's own shape files
   (`GET …/shapes/files`, none when it has no `--location`), and opens it on the AI tab with that
   dataset picked (`?ai={name}` on a workspace link does the same). Promote replaces the whole set,
@@ -4127,10 +4127,14 @@ in the browser's `localStorage` (`tripletrail-ui_embedding-models`).
 
 ### The search builder
 
-The web UI's **Search** page (`/$/ui/search/{ds}`) builds a search from a class and conditions
-on its properties ("Find Section where maxSpeed > 120 and from is Brussels-South"), shows the
-results with a link to each describe page, keeps the search in its link, and opens its SPARQL
-on the Query page. Three endpoints serve it, and programs; they read the same `search`
+The web UI's **Search** page (`/$/ui/search/{ds}`, the top bar's dataset when the path names
+none) opens on the largest class's results (#1265). Its classes are tabs with their `count`
+(four, the rest under **More (n)**), a search box sets the search's `q`, and conditions on the
+class's properties ("Section where maxSpeed > 120 and from is Brussels-South") are added under
+**Conditions and columns**. The results follow each change (after 250 ms; an older answer is
+dropped), the text and each complete condition show as chips to remove, and the search stays in
+the link (`?m=`, the JSON below), so links made before keep working. Each result links to its
+describe page, and **Open in Query** opens the search's SPARQL on the Query page. Three endpoints serve it, and programs; they read the same `search`
 reader's shapes, and a limited caller sees only what it can read.
 
 - `GET /{ds}/search/classes` lists the classes to search: `id` (the REST API's dataset id),

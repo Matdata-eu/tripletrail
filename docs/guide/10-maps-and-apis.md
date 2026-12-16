@@ -259,25 +259,38 @@ curl -s 'http://localhost:7878/ds/search/labels?q=leu' | grep -o '"iri":"[^"]*"'
 
 ## The Search page
 
-<http://localhost:7878/$/ui/search/ds> builds a question from the dataset's classes and
-properties, without SPARQL: **Find** a class, then add conditions such as "where maxSpeed >
+<http://localhost:7878/$/ui/search/ds> finds resources without SPARQL. It searches the dataset
+picked in the top bar's search box and opens on the dataset's largest class, with its results
+already shown:
+
+- **Class tabs** at the top hold the classes with how many resources each has, largest first;
+  the fifth and later are under **More (n)**. The arrow keys move between the tabs.
+- The **search box** ("Search Section by name") keeps the resources whose label holds the
+  words you type.
+- The results follow every change, and the count reads "3 of 10 Station". Each result links
+  to its describe page and to **explore**.
+- **Chips** above the results show what narrows them: the text, each condition and a map
+  area. × on a chip removes it, and **Clear all** removes them all.
+
+**Conditions and columns**, under the search box, adds conditions such as "where maxSpeed >
 120 and from is Brussels-South". Each property offers the operators that fit it: comparisons
 and ranges for numbers and dates, contains and starts with for text, yes or no for booleans,
 and a list to pick from for links to other resources. A value box suggests the values the
 property takes among the resources the other conditions find, each with how many have it.
 **or** next to a condition adds an alternative: "where from is Brussels-South *or* maxSpeed =
 300". **+ Column** shows more properties in the results, each with all its values, such as every
-station a line runs through, and every result links to its describe page.
+station a line runs through.
 
 - **Search this area**, in a layer's **Filter** panel on the Map page, opens the Search page
-  on that class within the area the map shows: "Find Station in the map area …". The × next
-  to the area searches everywhere again.
-- **Copy link** gives a link that opens the same search.
+  on that class within the area the map shows, as an "In the map area" chip. Its × searches
+  everywhere again.
+- **Copy link** gives a link that opens the same search, the class, text, conditions and
+  columns included.
 - **Open in Query** puts the SPARQL of the search in a new tab of the Query page, to refine
   it there.
 
 Programs can run the same search. It is JSON in the `m` parameter: the class, the conditions
-(`where`) and extra columns (`show`). This finds the fast sections leaving Brussels-South:
+(`where`), extra columns (`show`) and the search box's text (`q`). This finds the fast sections leaving Brussels-South:
 
 <!-- test: run -->
 ```sh

@@ -708,7 +708,8 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-more-list button { border: 0; background: none; color: var(--text); font: inherit; text-align: left; padding: 6px 10px; border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between; gap: 12px; }
 .sb-more-list button:hover, .sb-more-list button:focus { background: var(--surface-2); }
 .sb-searchbox { display: flex; align-items: center; margin-top: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 4px 12px; }
-.sb-searchbox:focus-within { border-color: var(--focus); }
+.sb-searchbox:focus-within { border-color: var(--focus); outline: 2px solid var(--focus); outline-offset: -1px; }
+.sb-searchbox .sb-q, .sb-searchbox .sb-q:focus, .sb-searchbox .sb-q:focus-visible { border: 0; outline: none; box-shadow: none; height: auto; }
 .sb-q { flex: 1; border: 0; outline: 0; background: none; color: var(--text); font: inherit; font-size: 15px; padding: 6px 0; min-width: 0; }
 .sb-chips-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; min-height: 28px; }
 .sb-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }

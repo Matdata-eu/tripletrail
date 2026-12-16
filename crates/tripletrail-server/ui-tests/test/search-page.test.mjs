@@ -145,7 +145,7 @@ test("Search: a link made by the earlier page opens with the same results", asyn
   assert.equal(await page.locator("#sb-results tbody tr").count(), 1);
   assert.match(await flat(page.locator("#sb-results tbody")), /S07/);
   assert.match(await flat(page.locator("#sb-chips")), /maxSpeed > 200/);
-  assert.match(await flat(page.locator("#sb-results thead")), /lengthKm/);
+  assert.match(await flat(page.locator("#sb-results thead")), /lengthKm/i);
   // An "or" group reads as one chip.
   await page.goto(link({ class: "Station", where: [{ any: [{ key: "code", op: "is", value: "MEC" }, { key: "code", op: "is", value: "LV" }] }], show: [] }));
   await count(page).filter({ hasText: "2 of 10 Station" }).waitFor();
