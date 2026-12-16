@@ -70,9 +70,10 @@ async function serve() {
   return base;
 }
 
-async function open(base, path) {
+async function open(base, path, before) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
+  if (before) await context.addInitScript(before);
   await context.route("**/*", (route) =>
     route.request().url().startsWith(base) ? route.continue() : route.abort());
   const page = await context.newPage();
@@ -97,8 +98,8 @@ const cell = (page, id, key) =>
   page.locator(".tabulator-row", { has: page.locator(`a[title="${EX + id}"]`) }).locator(`.tabulator-cell[tabulator-field="${key}"]`);
 
 /** Opens the grid of sections in edit mode. */
-async function editing(base) {
-  const opened = await open(base, grid);
+async function editing(base, before) {
+  const opened = await open(base, grid, before);
   await opened.page.locator(".tabulator-row a[title$='#S01']").waitFor();
   await opened.page.click("#records-edit-cells");
   await opened.page.locator("#records-edit-cells[aria-pressed=true]").waitFor();
@@ -117,7 +118,8 @@ async function more(base) {
 test("Set value reaches every filtered record, past the page shown, and is saved and undone", async (t) => {
   const base = await serve();
   await more(base);
-  const { context, page, errors } = await editing(base);
+  // Pages (#1263): the grid shows 50 of the 80 records it sets.
+  const { context, page, errors } = await editing(base, () => localStorage.setItem("tripletrail-records-paging", "pages"));
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
