@@ -1300,6 +1300,18 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .records-add-filter-form .error:empty { display: none; }
 .records-table a.records-iri { color: var(--brand); text-decoration: none; }
 .records-table a.records-iri:hover { text-decoration: underline; }
+/* Readable values (#1262): local names in monospace, references as chips, Yes/No, units. */
+.records-table a.records-name { text-decoration: none; }
+.records-table a.records-name:hover { text-decoration: underline; }
+.records-table a.records-short { font-family: var(--mono); font-size: 0.92em; }
+.records-table a.records-ref, .records-drawer a.records-ref { display: inline-block; margin: 1px 4px 1px 0; padding: 0 8px; border-radius: 999px;
+  background: var(--brand-soft); color: var(--brand); font-size: 0.92em; line-height: 1.6; text-decoration: none; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+.records-table a.records-ref:hover, .records-drawer a.records-ref:hover { text-decoration: none; background: var(--surface-3); }
+.records-yes > span { color: var(--ok); font-weight: 600; }
+.records-no { color: var(--muted); }
+.records-num { font-variant-numeric: tabular-nums; }
+.records-unit { color: var(--muted); }
 
 /* map overview (#1214): what the layers shown hold in view; a bottom sheet on a phone */
 .map-overview { width: 300px; max-width: calc(100vw - 24px); color: var(--text); font: 13px var(--font); text-align: left; box-shadow: var(--shadow); padding: 0; }

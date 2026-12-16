@@ -944,6 +944,26 @@ pub(crate) fn property_schema(shapes: &Graph, p: NamedOrBlankNodeRef<'_>, key: &
     if let Some(format) = format {
         out.insert("format".into(), format.into());
     }
+    // Its unit (#1262), as OGC API Features Part 5's `x-ogc-unit`: `rd:unit` as written, else
+    // `qudt:hasUnit` as a symbol (`km/h`).
+    let unit = match shapes.object_for_subject_predicate(
+        p,
+        &NamedNode::new_unchecked("https://rinf-describe.matdata.eu/ns#unit"),
+    ) {
+        Some(TermRef::Literal(l)) if !l.value().trim().is_empty() => {
+            Some(l.value().trim().to_owned())
+        }
+        _ => match shapes.object_for_subject_predicate(
+            p,
+            &NamedNode::new_unchecked("http://qudt.org/schema/qudt/hasUnit"),
+        ) {
+            Some(TermRef::NamedNode(u)) => Some(unit_symbol(u.as_str())),
+            _ => None,
+        },
+    };
+    if let Some(unit) = unit {
+        out.insert("x-ogc-unit".into(), unit.into());
+    }
     Value::Object(out)
 }
 
