@@ -48,7 +48,7 @@ window.TripleTrailSearch = (function () {
         const area = Array.isArray(m.area) && m.area.length === 4 && m.area.every(Number.isFinite) ? m.area : undefined;
         return { class: m.class, where: Array.isArray(m.where) ? m.where : [], show: Array.isArray(m.show) ? m.show : [], area,
           q: typeof m.q === "string" && m.q ? m.q : undefined, sort: m.sort && typeof m.sort.key === "string" ? m.sort : undefined,
-          view: typeof m.view === "string" ? m.view : undefined };
+          view: typeof m.view === "string" ? m.view : undefined, mode: m.mode === "meaning" ? "meaning" : undefined };
       }
     } catch (e) { /* a broken link starts afresh */ }
     return null;
@@ -98,6 +98,7 @@ window.TripleTrailSearch = (function () {
     // The largest classes first: the first tab is the one most likely asked for.
     classes = classes.map((c, i) => [c, i]).sort(([a, i], [b, j]) => (b.count ?? -1) - (a.count ?? -1) || i - j).map(([c]) => c);
     shown = { ds, classes, total: null };
+    meaning = null;
     const linked = readModel();
     model = linked && classOf(linked.class) ? { ...linked, class: classOf(linked.class).id } : { class: (classes[0] || {}).id, where: [], show: [] };
     root.replaceChildren(
@@ -109,6 +110,7 @@ window.TripleTrailSearch = (function () {
         el("span", { class: "muted small sb-ds" }, "in ", el("b", {}, ds), " (the top bar's dataset)")),
       el("div", { class: "sb-body" },
         el("aside", { class: "card sb-facets", id: "sb-facets", "aria-label": "Filters" },
+          el("p", { class: "muted small sb-facets-note", id: "sb-facets-note", hidden: true }, "Meaning searches the whole dataset: these filters don't narrow it. Pick Words to use them again."),
           el("label", { class: "sb-facet-find" }, "Filter properties",
             el("input", { type: "search", id: "sb-facet-find", placeholder: "Find a property", autocomplete: "off",
               oninput: (e) => { facetFind = e.target.value.trim().toLowerCase(); facets(); } })),
@@ -119,7 +121,18 @@ window.TripleTrailSearch = (function () {
         el("div", { class: "sb-main" },
           el("div", { class: "sb-searchbox" },
             el("input", { type: "search", id: "sb-q", class: "sb-q", autocomplete: "off", spellcheck: "false", value: model.q || "",
-              oninput: (e) => { model.q = e.target.value.trim() ? e.target.value : undefined; changed(); } })),
+              oninput: (e) => {
+                model.q = e.target.value.trim() ? e.target.value : undefined;
+                // By meaning, each search asks the AI service: only on Enter.
+                if (inMeaning()) { writeModel(); chips(); } else changed();
+              },
+              onkeydown: (e) => { if (e.key === "Enter" && inMeaning()) { e.preventDefault(); run(); } } }),
+            el("div", { class: "sb-mode", id: "sb-mode", role: "radiogroup", "aria-label": "Search by", hidden: true },
+              [["words", "Words"], ["meaning", "Meaning"]].map(([m, title]) => el("button", { type: "button", role: "radio", "data-mode": m, "aria-checked": String(m === "words"),
+                onclick: () => setMode(m) }, title))),
+            el("details", { class: "sb-meaning-set", id: "sb-meaning-set", hidden: true },
+              el("summary", { title: "Meaning settings", "aria-label": "Meaning settings" }, "⚙"),
+              el("div", { class: "sb-meaning-body" }))),
           el("div", { class: "sb-chips-row" },
             el("button", { type: "button", class: "btn small sb-filters-btn", id: "sb-filters-btn", "aria-controls": "sb-facets", "aria-expanded": "false",
               onclick: (e) => { const open = document.getElementById("sb-facets").classList.toggle("open"); e.currentTarget.setAttribute("aria-expanded", String(open)); } }, "Filters"),
@@ -130,8 +143,7 @@ window.TripleTrailSearch = (function () {
           el("div", { class: "sb-actions" },
             el("button", { class: "btn small", type: "button", onclick: copyLink }, "Copy link"),
             el("button", { class: "btn small", type: "button", onclick: openInQuery, title: "Open the SPARQL on the Query page" }, "Open in Query")),
-          el("details", { class: "sb-sparql" }, el("summary", { class: "small muted" }, "The SPARQL of the last search"), el("pre", { id: "sb-sparql" })))),
-      el("div", { class: "card sb-card sb-similar", id: "sb-similar", hidden: true }));
+          el("details", { class: "sb-sparql" }, el("summary", { class: "small muted" }, "The SPARQL of the last search"), el("pre", { id: "sb-sparql" })))));
     similar(ds);
     if (!classes.length) {
       for (const x of root.querySelectorAll(".sb-facets, .sb-searchbox, .sb-chips-row, .sb-actions, .sb-sparql")) x.hidden = true;
@@ -152,6 +164,7 @@ window.TripleTrailSearch = (function () {
     const q = document.getElementById("sb-q");
     q.placeholder = "Search " + c.title + " by name";
     q.setAttribute("aria-label", "Search " + c.title + " by name");
+    if (meaning) mode();
     chips();
     facets();
     builder();
@@ -224,7 +237,7 @@ window.TripleTrailSearch = (function () {
   /** The model as the server is asked it: conditions still being typed are left out. */
   function sentModel() {
     const where = model.where.map((w) => Array.isArray(w.any) ? { any: w.any.filter(complete) } : w).filter(complete);
-    const { view, ...rest } = model;
+    const { view, mode, ...rest } = model;
     return { ...rest, where };
   }
 
@@ -525,6 +538,8 @@ window.TripleTrailSearch = (function () {
 
   async function run(more) {
     clearTimeout(timer);
+    if (inMeaning()) return runMeaning();
+    if (model.mode === "meaning" && meaning === null) return; // run again once the vectors are known
     const count = document.getElementById("sb-count");
     const box = document.getElementById("sb-results");
     if (!count || !box) return;
@@ -725,7 +740,12 @@ window.TripleTrailSearch = (function () {
   const saveModel = (id, model) => { try { localStorage.setItem(MODELS_KEY, JSON.stringify({ ...savedModels(), [id]: model })); } catch (e) { /* asked again next time */ } };
   let similarAsked = 0;
 
-  /** The card, shown when the dataset has a property with `tt:vector` values. */
+  /** The vector properties of the dataset (from its profile), `null` until they are known. */
+  let meaning = null;
+  const inMeaning = () => model.mode === "meaning" && !!(meaning && meaning.props.length);
+
+  /** The Words · Meaning switch and its settings, shown when the dataset has a property with
+   *  `tt:vector` values (#1269). */
   async function similar(ds) {
     let props = [];
     try {
@@ -736,66 +756,119 @@ window.TripleTrailSearch = (function () {
         if (n) seen.set(p.property, { iri: p.property, label: p.label || short(p.property), count: (seen.get(p.property) || { count: 0 }).count + n });
       }
       props = [...seen.values()].sort((a, b) => b.count - a.count);
-    } catch (e) { return; } // no profile to read: no card
-    const box = document.getElementById("sb-similar");
-    if (!box || !shown || shown.ds !== ds || !props.length) return;
+    } catch (e) { /* no profile to read: no Meaning */ }
+    if (!shown || shown.ds !== ds) return;
     const AI = window.TripleTrailAI;
-    const services = AI ? AI.connections() : [];
-    const property = el("select", { "aria-label": "Vector property" }, props.map((p) => el("option", { value: p.iri, title: p.iri }, p.label)));
-    const text = el("input", { class: "sb-value sb-similar-text", type: "search", placeholder: "Text, or a resource's IRI", "aria-label": "Text or IRI to find similar resources to" });
-    const service = el("select", { "aria-label": "AI service for the text's vector" },
+    const services = AI && props.length ? AI.connections() : [];
+    const property = el("select", { id: "sb-meaning-property", "aria-label": "Vector property" }, props.map((p) => el("option", { value: p.iri, title: p.iri }, p.label)));
+    const service = el("select", { id: "sb-meaning-service", "aria-label": "AI service for the text's vector" },
       services.length ? services.map((c) => el("option", { value: c.id }, c.label)) : el("option", { value: "" }, "No AI service set up"));
     const current = services.length ? AI.connection() : null;
     if (current) service.value = current.id;
-    const model = el("input", { class: "sb-value sb-similar-model", "aria-label": "Embedding model", placeholder: "Embedding model" });
+    const embModel = el("input", { class: "sb-value", id: "sb-meaning-model", "aria-label": "Embedding model", placeholder: "Embedding model" });
     const fillModel = () => {
       const c = services.find((x) => x.id === service.value);
-      model.value = c ? savedModels()[c.id] || AI.embeddingModel(c) : "";
-      model.disabled = !c;
+      embModel.value = c ? savedModels()[c.id] || AI.embeddingModel(c) : "";
+      embModel.disabled = !c;
     };
     service.addEventListener("change", fillModel);
     fillModel();
-    const status = el("span", { class: "muted small", role: "status" });
-    const results = el("div", { class: "sb-results sb-similar-results", hidden: true });
-    const find = async () => {
-      const q = text.value.trim();
-      if (!q) { text.focus(); return; }
-      const mine = ++similarAsked;
-      status.className = "muted small";
-      const params = { property: property.value, k: 10 };
-      try {
-        if (iriOk(q)) params.iri = q;
-        else {
-          const c = services.find((x) => x.id === service.value);
-          if (!c) throw new Error("Set up an AI service (Workbench, AI tab, “Key and model…”) to search by text, or give a resource's IRI.");
-          if (!model.value.trim()) { model.focus(); throw new Error("Name the service's embedding model, the one that made the dataset's vectors."); }
-          saveModel(c.id, model.value.trim());
-          status.textContent = "Asking " + c.label + " for the text's vector…";
-          params.vector = JSON.stringify(await AI.embed(c, model.value.trim(), q));
-        }
-        status.textContent = "Searching…";
-        // A form: a vector of hundreds of numbers is too long for a URL behind most proxies.
-        const r = await ui.api("POST", "/" + encodeURIComponent(ds) + "/search/similar", { form: params });
-        if (mine !== similarAsked) return;
-        status.textContent = r.results.length ? "" : "Nothing found: is the property's vector as long as the model's?";
-        resultsTable(ds, results, r.results);
-      } catch (e) {
-        if (mine !== similarAsked) return;
-        status.textContent = e.message;
-        status.className = "error small";
-        results.hidden = true;
+    meaning = { props, property, service, embModel, services, AI };
+    const sw = document.getElementById("sb-mode");
+    const settings = document.getElementById("sb-meaning-set");
+    if (!props.length) {
+      // A link by meaning, to a dataset without vectors: by words.
+      if (model.mode) { model.mode = undefined; writeModel(); run(); }
+      return;
+    }
+    settings.querySelector(".sb-meaning-body").replaceChildren(
+      el("p", { class: "muted small" }, "Meaning finds the resources whose vector is nearest your text or a resource's IRI. A text becomes a vector in this browser, by your AI service with your key; the server is given only the numbers."),
+      el("label", {}, "Vectors in ", property),
+      el("label", {}, "AI service ", service),
+      el("label", {}, "Embedding model ", embModel),
+      services.length ? null : el("a", { class: "small", href: "/$/ui/workbench", "data-route": "" }, "Set up an AI service"));
+    sw.hidden = false;
+    settings.hidden = false;
+    mode();
+    if (model.mode === "meaning") run();
+  }
+
+  /** Shows the mode: the switch, the box's words, and the filters, which Meaning leaves aside. */
+  function mode() {
+    const on = inMeaning();
+    for (const b of document.querySelectorAll("#sb-mode [role=radio]")) b.setAttribute("aria-checked", String((b.dataset.mode === "meaning") === on));
+    const q = document.getElementById("sb-q");
+    const c = classOf(model.class);
+    const words = on ? "Describe what you look for, or give an IRI, then press Enter" : "Search " + c.title + " by name";
+    q.placeholder = words;
+    q.setAttribute("aria-label", on ? "Search by meaning: a text or an IRI" : words);
+    const facetsBox = document.getElementById("sb-facets");
+    facetsBox.classList.toggle("sb-off", on);
+    facetsBox.inert = on;
+    document.getElementById("sb-facets-note").hidden = !on;
+    document.getElementById("sb-tabs").classList.toggle("sb-off", on);
+  }
+  function setMode(m) {
+    model.mode = m === "meaning" ? "meaning" : undefined;
+    writeModel();
+    mode();
+    clearTimeout(timer);
+    run();
+    if (!inMeaning()) refreshFacets();
+  }
+
+  /** The nearest resources by meaning, in the results card. */
+  async function runMeaning() {
+    const count = document.getElementById("sb-count");
+    const box = document.getElementById("sb-results");
+    const q = (model.q || "").trim();
+    found = null;
+    const mine = ++asked;
+    if (!q) {
+      count.textContent = "";
+      box.removeAttribute("aria-busy");
+      box.replaceChildren(el("p", { class: "muted sb-none" }, "Type what you are looking for, or paste a resource's IRI, and press Enter."));
+      return;
+    }
+    const { property, service, embModel, services, AI } = meaning;
+    const ds = shown.ds;
+    box.setAttribute("aria-busy", "true");
+    count.className = "sb-count muted small";
+    const params = { property: property.value, k: 20 };
+    try {
+      if (iriOk(q)) params.iri = q;
+      else {
+        const c = services.find((x) => x.id === service.value);
+        if (!c) throw new Error("Set up an AI service (Workbench, AI tab, “Key and model…”) to search by meaning, or give a resource's IRI.");
+        if (!embModel.value.trim()) throw new Error("Name the service's embedding model, the one that made the dataset's vectors, under the settings next to Meaning.");
+        saveModel(c.id, embModel.value.trim());
+        count.textContent = "Asking " + c.label + " for the text's vector…";
+        params.vector = JSON.stringify(await AI.embed(c, embModel.value.trim(), q));
+        if (mine !== asked) return;
       }
-    };
-    text.addEventListener("keydown", (e) => { if (e.key === "Enter") find(); });
-    box.replaceChildren(
-      el("h3", { class: "sb-similar-title" }, "Find similar"),
-      el("p", { class: "muted small" }, "The resources whose vector is nearest a text or a resource. A text is turned into a vector in this browser by your AI service, with your key; the server is given only the numbers."),
-      el("div", { class: "sb-line" }, el("span", { class: "sb-word" }, "near"), text, el("span", { class: "sb-word" }, "by"), property),
-      el("div", { class: "sb-line" }, el("span", { class: "sb-word" }, "with"), service, model,
-        services.length ? null : el("a", { class: "small", href: "/$/ui/workbench", "data-route": "" }, "Set up an AI service")),
-      el("div", { class: "sb-actions" }, el("button", { class: "btn primary", type: "button", onclick: find }, "Find similar"), status),
-      results);
-    box.hidden = false;
+      count.textContent = "Searching…";
+      // A form: a vector of hundreds of numbers is too long for a URL behind most proxies.
+      const r = await ui.api("POST", "/" + encodeURIComponent(ds) + "/search/similar", { form: params });
+      if (mine !== asked) return;
+      box.removeAttribute("aria-busy");
+      count.className = "sb-count";
+      count.replaceChildren(el("b", {}, ui.fmtNum(r.results.length)), el("span", { class: "muted" }, " nearest by meaning"));
+      box.replaceChildren(r.results.length ? el("div", { class: "sb-table" }, el("table", { class: "grid" },
+        el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Resource"), el("th", { scope: "col", class: "num" }, "Similarity"), el("th", { scope: "col" }, "Open in"))),
+        el("tbody", {}, r.results.map((x) => {
+          const row = { iri: x.iri, label: labelOf(x.iri, x.description) || short(x.iri), describe: "/" + encodeURIComponent(ds) + "/describe?iri=" + encodeURIComponent(x.iri) };
+          return el("tr", {},
+            el("th", { scope: "row", class: "name" }, nameLink(row, "sb-row-first"), ui.copyButton(x.iri)),
+            el("td", { class: "num" }, x.score.toFixed(3)),
+            el("td", { class: "sb-open" }, exploreLink(row)));
+        }))))
+        : el("p", { class: "muted sb-none" }, "Nothing found: is the property's vector as long as the model's?"));
+    } catch (e) {
+      if (mine !== asked) return;
+      box.removeAttribute("aria-busy");
+      count.textContent = "";
+      box.replaceChildren(el("p", { class: "error sb-none", role: "alert" }, e.message));
+    }
   }
 
   /** The label of `iri` in its JSON-LD description, if it has one. */
@@ -810,21 +883,6 @@ window.TripleTrailSearch = (function () {
       if (typeof s === "string" && s) return s;
     }
     return null;
-  }
-
-  function resultsTable(ds, box, rows) {
-    box.replaceChildren(rows.length
-      ? el("table", { class: "grid" },
-        el("thead", {}, el("tr", {}, el("th", {}, "Resource"), el("th", { class: "num" }, "Similarity"))),
-        el("tbody", {}, rows.map((r) => {
-          const label = labelOf(r.iri, r.description) || short(r.iri);
-          return el("tr", {},
-            el("td", { class: "name" }, el("a", { href: "/" + encodeURIComponent(ds) + "/describe?iri=" + encodeURIComponent(r.iri), title: r.iri }, label), " ",
-              el("a", { class: "muted small", href: "/$/ui/explore/" + encodeURIComponent(ds) + "?iri=" + encodeURIComponent(r.iri), "data-route": true, title: "Walk the graph from " + label }, "explore")),
-            el("td", { class: "num" }, r.score.toFixed(3)));
-        })))
-      : el("p", { class: "muted sb-none" }, "Nothing found."));
-    box.hidden = false;
   }
 
   async function copyLink() {

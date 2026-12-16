@@ -582,7 +582,7 @@ curl -s http://localhost:7878/rail/search/similar \
 "iri":"https://example.org/rail#BRG"
 ```
  The web UI's Search page asks the same with a text, turned into a vector in
-your browser by your own AI service: see [Find similar](10-maps-and-apis.md#find-similar).
+your browser by your own AI service: see [Search by meaning](10-maps-and-apis.md#search-by-meaning).
 
 See [vector search](../vector-search.md) for the details.
 

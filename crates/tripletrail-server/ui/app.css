@@ -799,11 +799,21 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-cardx dt { color: var(--muted); }
 .sb-cardx dd { margin: 0; overflow-wrap: anywhere; }
 .sb-sparql { margin-top: 12px; }
-.sb-similar-title { margin: 0 0 4px; font-size: 15px; }
-.sb-similar .sb-line { margin-top: 8px; }
-.sb-similar-text { width: 360px; }
-.sb-similar-model { width: 200px; }
-.sb-similar-results { margin-top: 12px; }
+.sb-mode { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; margin-left: 8px; flex: none; }
+.sb-mode [role=radio] { border: 0; background: none; padding: 3px 10px; font: inherit; font-size: 13px; cursor: pointer; color: inherit; }
+.sb-mode [role=radio] + [role=radio] { border-left: 1px solid var(--border); }
+.sb-mode [aria-checked=true] { background: var(--brand); color: #fff; }
+.sb-meaning-set { position: relative; margin-left: 6px; flex: none; }
+.sb-meaning-set > summary { list-style: none; cursor: pointer; padding: 2px 6px; border-radius: 6px; color: var(--muted); }
+.sb-meaning-set > summary::-webkit-details-marker { display: none; }
+.sb-meaning-set > summary:hover { background: var(--surface-2); }
+.sb-meaning-body { position: absolute; z-index: 6; right: 0; top: calc(100% + 6px); width: 340px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; padding: 10px 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12); display: grid; gap: 8px; }
+.sb-meaning-body p { margin: 0; }
+.sb-meaning-body label { display: grid; gap: 2px; font-size: 13px; }
+.sb-meaning-body select, .sb-meaning-body input { height: 30px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); padding: 0 6px; }
+.sb-tabs.sb-off, .sb-facets.sb-off > :not(.sb-facets-note) { opacity: .5; }
+.sb-facets-note { margin: 0 0 8px; }
 .sb-sparql pre { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; padding: 8px 12px; background: var(--surface-2); border-radius: 6px; }
 @media (max-width: 600px) { .sb-value { width: 100%; } .sb-word { min-width: 0; } }
 
