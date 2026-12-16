@@ -17,6 +17,8 @@ mod update;
 pub use crate::dataset::ExpressionTriple;
 pub use crate::dataset::{ExpressionTerm, InternalQuad, QueryableDataset};
 pub use crate::dataset::{decimal_divide, decimal_lexical, decimal_literal, decimal_multiply};
+// tripletrail: the range check of the derived integer types, for the id executor (#1272).
+pub use crate::dataset::in_derived_integer_range;
 pub use crate::error::QueryEvaluationError;
 pub use crate::eval::{
     CancellationToken, cmp_terms, cmp_values_as_jena, custom_function_call_cancelled,

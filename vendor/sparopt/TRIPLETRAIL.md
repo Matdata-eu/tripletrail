@@ -188,3 +188,6 @@ again, and check the tests.
     a UNION branch after `?op :netReference ?ref`, start from every `:hasTopoCoordinate` of the
     store, once for each `?ref`. On the public RINF data (1.07 million quads of those
     predicates, 103 graphs): over 120 s, stopped → 0.38 s.
+26. **`IN ()` is false** (#1272, in `src/algebra.rs`): an empty list is false without evaluating
+    the left side, as Jena and Oxigraph 0.5.14 have it; upstream gave an error when the left
+    side was one.

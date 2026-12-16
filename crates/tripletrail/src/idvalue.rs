@@ -573,10 +573,11 @@ pub(crate) fn of_stored(snapshot: &Snapshot, id: TermId) -> Option<Value> {
         // The evaluator's integers: these datatypes, as `xsd:integer` (#11).
         "integer" | "byte" | "short" | "int" | "long" | "unsignedByte" | "unsignedShort"
         | "unsignedInt" | "unsignedLong" | "positiveInteger" | "negativeInteger"
-        | "nonPositiveInteger" | "nonNegativeInteger" => value
-            .parse::<oxsdatatypes::Integer>()
-            .ok()
-            .map(|i| Value::Integer(i64::from(i))),
+        | "nonPositiveInteger" | "nonNegativeInteger" => {
+            let i = i64::from(value.parse::<oxsdatatypes::Integer>().ok()?);
+            // Outside its type's range (`"300"^^xsd:byte`) it is ill-typed, as in the evaluator.
+            spareval::in_derived_integer_range(datatype, i).then_some(Value::Integer(i))
+        }
         // More than 18 fraction digits are rounded by the evaluator: left to it.
         "decimal" => {
             let v: oxsdatatypes::Decimal = value.parse().ok()?;

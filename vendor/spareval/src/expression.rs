@@ -1481,7 +1481,8 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                             |t: ExpressionTerm| Some(ExpressionTerm::DateLiteral(match t {
                                 ExpressionTerm::DateLiteral(value) => value,
                                 ExpressionTerm::DateTimeLiteral(value) => value.try_into().ok()?,
-                                ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                                ExpressionTerm::StringLiteral(value) =>
+                                    xsd_trim(&value).parse().ok()?,
                                 _ => return None,
                             }))
                         )
@@ -1492,7 +1493,8 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                             |t: ExpressionTerm| Some(ExpressionTerm::TimeLiteral(match t {
                                 ExpressionTerm::TimeLiteral(value) => value,
                                 ExpressionTerm::DateTimeLiteral(value) => value.into(),
-                                ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                                ExpressionTerm::StringLiteral(value) =>
+                                    xsd_trim(&value).parse().ok()?,
                                 _ => return None,
                             }))
                         )
@@ -1504,7 +1506,8 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                                 ExpressionTerm::DurationLiteral(value) => value,
                                 ExpressionTerm::YearMonthDurationLiteral(value) => value.into(),
                                 ExpressionTerm::DayTimeDurationLiteral(value) => value.into(),
-                                ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                                ExpressionTerm::StringLiteral(value) =>
+                                    xsd_trim(&value).parse().ok()?,
                                 _ => return None,
                             }
                         )))
@@ -1515,7 +1518,8 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                             ExpressionTerm::YearMonthDurationLiteral(match t {
                                 ExpressionTerm::DurationLiteral(value) => value.try_into().ok()?,
                                 ExpressionTerm::YearMonthDurationLiteral(value) => value,
-                                ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                                ExpressionTerm::StringLiteral(value) =>
+                                    xsd_trim(&value).parse().ok()?,
                                 _ => return None,
                             })
                         ))
@@ -1528,7 +1532,8 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                                     ExpressionTerm::DurationLiteral(value) =>
                                         value.try_into().ok()?,
                                     ExpressionTerm::DayTimeDurationLiteral(value) => value,
-                                    ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                                    ExpressionTerm::StringLiteral(value) =>
+                                        xsd_trim(&value).parse().ok()?,
                                     _ => return None,
                                 }
                             ))
@@ -1544,7 +1549,8 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                                 }
                                 ExpressionTerm::DateLiteral(value) => value.try_into().ok()?,
                                 ExpressionTerm::DateTimeLiteral(value) => value.try_into().ok()?,
-                                ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                                ExpressionTerm::StringLiteral(value) =>
+                                    xsd_trim(&value).parse().ok()?,
                                 _ => return None,
                             }))
                         )
@@ -1556,7 +1562,8 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                                 ExpressionTerm::GYearMonthLiteral(value) => value,
                                 ExpressionTerm::DateLiteral(value) => value.into(),
                                 ExpressionTerm::DateTimeLiteral(value) => value.try_into().ok()?,
-                                ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                                ExpressionTerm::StringLiteral(value) =>
+                                    xsd_trim(&value).parse().ok()?,
                                 _ => return None,
                             }
                         )))
@@ -1570,7 +1577,8 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                                 ExpressionTerm::GMonthDayLiteral(value) => value.into(),
                                 ExpressionTerm::DateLiteral(value) => value.into(),
                                 ExpressionTerm::DateTimeLiteral(value) => value.into(),
-                                ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                                ExpressionTerm::StringLiteral(value) =>
+                                    xsd_trim(&value).parse().ok()?,
                                 _ => return None,
                             }))
                         )
@@ -1582,7 +1590,12 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                                 ExpressionTerm::GMonthDayLiteral(value) => value,
                                 ExpressionTerm::DateLiteral(value) => value.into(),
                                 ExpressionTerm::DateTimeLiteral(value) => value.into(),
-                                ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                                ExpressionTerm::StringLiteral(value) => {
+                                    match xsd_trim(&value).parse() {
+                                        Ok(value) => value,
+                                        Err(_) => return february_29(xsd_trim(&value)),
+                                    }
+                                }
                                 _ => return None,
                             }
                         )))
@@ -1595,7 +1608,8 @@ pub fn build_expression_evaluator<'a, C: ExpressionEvaluatorContext<'a>>(
                                 ExpressionTerm::GMonthDayLiteral(value) => value.into(),
                                 ExpressionTerm::DateLiteral(value) => value.into(),
                                 ExpressionTerm::DateTimeLiteral(value) => value.into(),
-                                ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+                                ExpressionTerm::StringLiteral(value) =>
+                                    xsd_trim(&value).parse().ok()?,
                                 _ => return None,
                             }))
                         )
@@ -2280,6 +2294,12 @@ pub fn partial_cmp_literals(a: &ExpressionTerm, b: &ExpressionTerm) -> Option<Or
                 None
             }
         }
+        // tripletrail: op:boolean-less-than and op:boolean-greater-than are in the SPARQL operator
+        // table, false before true (#1272).
+        ExpressionTerm::BooleanLiteral(a) => match b {
+            ExpressionTerm::BooleanLiteral(b) => a.partial_cmp(b),
+            _ => None,
+        },
         ExpressionTerm::FloatLiteral(a) => match b {
             ExpressionTerm::FloatLiteral(b) => a.partial_cmp(b),
             ExpressionTerm::DoubleLiteral(b) => Double::from(*a).partial_cmp(b),
@@ -2781,11 +2801,13 @@ fn double_text(t: &ExpressionTerm) -> Option<String> {
             if (datatype.as_str() == "http://www.w3.org/2001/XMLSchema#integer"
                 || datatype.as_str() == "http://www.w3.org/2001/XMLSchema#decimal"
                 || datatype.as_str() == "http://www.w3.org/2001/XMLSchema#double")
-                && value.parse::<Double>().is_ok() =>
+                && is_double_lexical(value) =>
         {
             Some(value.clone())
         }
-        ExpressionTerm::StringLiteral(v) if v.parse::<Double>().is_ok() => Some(v.clone()),
+        ExpressionTerm::StringLiteral(v) if is_double_lexical(xsd_trim(v)) => {
+            Some(xsd_trim(v).to_owned())
+        }
         _ => None,
     }
 }
@@ -2801,6 +2823,62 @@ pub fn cast(name: NamedNodeRef<'_>, t: ExpressionTerm) -> Option<ExpressionTerm>
     } else {
         cast_value(name, t.value())
     }
+}
+
+/// tripletrail: a cast from a string reads it after XSD's whitespace collapse (#1272), as Jena
+/// and Oxigraph do: `xsd:integer(" 12 ")` is 12. Only the ends matter here, as whitespace
+/// inside is not valid in any of the types cast to.
+fn xsd_trim(value: &str) -> &str {
+    value.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+}
+
+/// tripletrail: whether a text is in the lexical space of `xsd:double` and `xsd:float` (XSD 1.1
+/// `doubleRep`, #1272). Rust's float parser also takes "inf", "infinity" and "nan" in any case,
+/// which are not doubles: only `INF`, `+INF`, `-INF` and `NaN` are.
+fn is_double_lexical(text: &str) -> bool {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned == "INF" {
+        return true;
+    }
+    if text == "NaN" {
+        return true;
+    }
+    let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+        Some(i) => (&unsigned[..i], Some(&unsigned[i + 1..])),
+        None => (unsigned, None),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() && fraction.is_empty() || !digits(whole) || !digits(fraction) {
+        return false;
+    }
+    match exponent {
+        None => true,
+        Some(e) => {
+            let e = e.strip_prefix(['+', '-']).unwrap_or(e);
+            !e.is_empty() && digits(e)
+        }
+    }
+}
+
+/// tripletrail: `--02-29` (with a timezone or not) as an `xsd:gMonthDay` kept as written
+/// (#1272). XSD allows February 29 in a gMonthDay, as it has no year, but oxsdatatypes 0.2.4
+/// refuses it (0.2.5 fixes this; oxigraph 0.5.13 pins 0.2.4). `None` for any other text.
+#[cfg(feature = "calendar-ext")]
+fn february_29(text: &str) -> Option<ExpressionTerm> {
+    let timezone = text.strip_prefix("--02-29")?;
+    // The timezone is valid when it is valid on another day.
+    if !timezone.is_empty()
+        && format!("--02-28{timezone}")
+            .parse::<oxsdatatypes::GMonthDay>()
+            .is_err()
+    {
+        return None;
+    }
+    Some(ExpressionTerm::OtherTypedLiteral {
+        value: text.to_owned(),
+        datatype: xsd::G_MONTH_DAY.into(),
+    })
 }
 
 /// [`cast`] to `xsd:double`.
@@ -2824,7 +2902,13 @@ fn cast_double(t: ExpressionTerm) -> Option<ExpressionTerm> {
         ExpressionTerm::IntegerLiteral(value) => value.into(),
         ExpressionTerm::DecimalLiteral(value) => value.into(),
         ExpressionTerm::BooleanLiteral(value) => value.into(),
-        ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+        ExpressionTerm::StringLiteral(value) => {
+            let text = xsd_trim(&value);
+            if !is_double_lexical(text) {
+                return None;
+            }
+            text.parse().ok()?
+        }
         _ => return None,
     }))
 }
@@ -2850,7 +2934,7 @@ fn cast_value(name: NamedNodeRef<'_>, t: ExpressionTerm) -> Option<ExpressionTer
             ExpressionTerm::DoubleLiteral(value) => value.into(),
             ExpressionTerm::IntegerLiteral(value) => value.into(),
             ExpressionTerm::DecimalLiteral(value) => value.into(),
-            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+            ExpressionTerm::StringLiteral(value) => xsd_trim(&value).parse().ok()?,
             _ => return None,
         }),
         xsd::FLOAT => ExpressionTerm::FloatLiteral(match t {
@@ -2859,7 +2943,13 @@ fn cast_value(name: NamedNodeRef<'_>, t: ExpressionTerm) -> Option<ExpressionTer
             ExpressionTerm::IntegerLiteral(value) => value.into(),
             ExpressionTerm::DecimalLiteral(value) => value.into(),
             ExpressionTerm::BooleanLiteral(value) => value.into(),
-            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+            ExpressionTerm::StringLiteral(value) => {
+                let text = xsd_trim(&value);
+                if !is_double_lexical(text) {
+                    return None;
+                }
+                text.parse().ok()?
+            }
             _ => return None,
         }),
         xsd::INTEGER => ExpressionTerm::IntegerLiteral(match t {
@@ -2868,7 +2958,7 @@ fn cast_value(name: NamedNodeRef<'_>, t: ExpressionTerm) -> Option<ExpressionTer
             ExpressionTerm::IntegerLiteral(value) => value,
             ExpressionTerm::DecimalLiteral(value) => value.try_into().ok()?,
             ExpressionTerm::BooleanLiteral(value) => value.into(),
-            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+            ExpressionTerm::StringLiteral(value) => xsd_trim(&value).parse().ok()?,
             _ => return None,
         }),
         xsd::DECIMAL => ExpressionTerm::DecimalLiteral(match t {
@@ -2877,28 +2967,28 @@ fn cast_value(name: NamedNodeRef<'_>, t: ExpressionTerm) -> Option<ExpressionTer
             ExpressionTerm::IntegerLiteral(value) => value.into(),
             ExpressionTerm::DecimalLiteral(value) => value,
             ExpressionTerm::BooleanLiteral(value) => value.into(),
-            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+            ExpressionTerm::StringLiteral(value) => xsd_trim(&value).parse().ok()?,
             _ => return None,
         }),
         xsd::DATE_TIME => ExpressionTerm::DateTimeLiteral(match t {
             ExpressionTerm::DateTimeLiteral(value) => value,
             #[cfg(feature = "sep-0002")]
             ExpressionTerm::DateLiteral(value) => value.try_into().ok()?,
-            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+            ExpressionTerm::StringLiteral(value) => xsd_trim(&value).parse().ok()?,
             _ => return None,
         }),
         #[cfg(feature = "sep-0002")]
         xsd::DATE => ExpressionTerm::DateLiteral(match t {
             ExpressionTerm::DateLiteral(value) => value,
             ExpressionTerm::DateTimeLiteral(value) => value.try_into().ok()?,
-            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+            ExpressionTerm::StringLiteral(value) => xsd_trim(&value).parse().ok()?,
             _ => return None,
         }),
         #[cfg(feature = "sep-0002")]
         xsd::TIME => ExpressionTerm::TimeLiteral(match t {
             ExpressionTerm::TimeLiteral(value) => value,
             ExpressionTerm::DateTimeLiteral(value) => value.into(),
-            ExpressionTerm::StringLiteral(value) => value.parse().ok()?,
+            ExpressionTerm::StringLiteral(value) => xsd_trim(&value).parse().ok()?,
             _ => return None,
         }),
         _ => return None,
