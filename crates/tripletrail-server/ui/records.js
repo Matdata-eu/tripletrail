@@ -40,6 +40,15 @@ window.TripleTrailRecords = (function () {
   function keepPageSize(n) {
     try { localStorage.setItem(SIZE_KEY, String(n)); } catch (e) { /* storage off */ }
   }
+  /** The grid loads more records as it scrolls, BLOCK at a time, up to CAP; "Pages" in the
+   *  ⋯ menu pages it instead, kept in the browser (#1263). */
+  const BLOCK = 100;
+  const CAP = 20000;
+  const PAGING_KEY = "tripletrail-records-paging";
+  const paged = () => { try { return localStorage.getItem(PAGING_KEY) === "pages"; } catch (e) { return false; } };
+  function keepPaged(on) {
+    try { if (on) localStorage.setItem(PAGING_KEY, "pages"); else localStorage.removeItem(PAGING_KEY); } catch (e) { /* storage off */ }
+  }
   /** Whether the class rail is collapsed to icons, kept in the browser (#1260). */
   const RAIL_KEY = "tripletrail-records-rail";
   const railCollapsed = () => { try { return localStorage.getItem(RAIL_KEY) === "collapsed"; } catch (e) { return false; } };
@@ -294,6 +303,13 @@ window.TripleTrailRecords = (function () {
         el("hr"),
         item("records-fit-page", "Fit columns to the page", "Each column in proportion, to fill the grid", () => fit("page")),
         item("records-fit-content", "Fit to content", "Each column as wide as its values", () => fit("content")),
+        // Pages in place of scrolling (#1263), kept in the browser.
+        el("label", { class: "small records-paging", title: "Page through the records instead of loading more as you scroll" },
+          el("input", { type: "checkbox", id: "records-paging", checked: paged(), onchange: (e) => {
+            if (state.gridEdit && state.gridEdit.hasChanges()) { e.target.checked = !e.target.checked; ui.toast("Save or discard the changes first.", "bad"); return; }
+            keepPaged(e.target.checked);
+            grid();
+          } }), " Pages instead of scrolling"),
         shown));
     more.addEventListener("keydown", (e) => { if (e.key === "Escape" && more.open) { e.preventDefault(); e.stopPropagation(); close(); } });
     // Editing in the grid (#1153, records-grid.js): a writable class's cells, saved together.
@@ -359,23 +375,28 @@ window.TripleTrailRecords = (function () {
       { label: "Fit to content", action: () => fit("content") },
     ];
     const size = pageSize();
+    const pages = paged();
+    // Scrolling: a light footer says which records are loaded (#1263).
+    const loaded = el("span", { class: "records-loaded", id: "records-loaded" });
     const table = new window.Tabulator(holder, {
       layout: "fitDataStretch",
       height: "100%",
       placeholder: "No records",
       index: "iri",
-      pagination: true,
-      paginationMode: "remote",
-      paginationSize: size,
-      paginationSizeSelector: SIZES,
+      ...(pages
+        ? { pagination: true, paginationMode: "remote", paginationSize: size, paginationSizeSelector: SIZES }
+        : { progressiveLoad: "scroll", paginationSize: BLOCK, footerElement: loaded }),
       sortMode: "remote",
       filterMode: "remote",
       headerFilterLiveFilterDelay: 500,
       ajaxURL: base() + "/search/results",
       ajaxRequestFunc: async (url, config, params) => {
         const m = searchModel(params.sort);
-        const rows = SIZES.includes(params.size) ? params.size : size;
-        keepPageSize(rows);
+        const rows = pages ? (SIZES.includes(params.size) ? params.size : size) : BLOCK;
+        // Scrolling: a new sort or filter starts again from the top, so the grid does not
+        // load the next blocks at once (#1263).
+        if (!pages && (params.page || 1) === 1) { const h = holder.querySelector(".tabulator-tableholder"); if (h) h.scrollTop = 0; }
+        if (pages) keepPageSize(rows);
         const offset = ((params.page || 1) - 1) * rows;
         const out = await ui.api("GET", url, { params: { m: JSON.stringify(m), limit: String(rows), offset: String(offset) } });
         last = m;
@@ -387,7 +408,9 @@ window.TripleTrailRecords = (function () {
           : ui.fmtNum(out.count) + (out.count === 1 ? " record" : " records");
         // A record without a label goes by its IRI's local name (#1262).
         const data = out.rows.map((r) => ({ iri: r.iri, _label: r.label || shortName(r.iri), _short: !r.label, ...r.values }));
-        return { last_page: Math.max(1, Math.ceil(out.count / rows)), data: cells ? cells.loaded(data) : data };
+        // Scrolling stops at CAP records, so the page's memory stays bounded.
+        const reach = pages ? out.count : Math.min(out.count, CAP);
+        return { last_page: Math.max(1, Math.ceil(reach / rows)), data: cells ? cells.loaded(data) : data };
       },
       // In edit mode a cell is chosen with a click or the arrow keys, and edited with a
       // double-click or Enter (below); Esc cancels an edit.
@@ -455,8 +478,18 @@ window.TripleTrailRecords = (function () {
       });
     }
     // A new page, sort or filter: the drawer's place in the grid is read again.
-    table.on("dataProcessed", () => position());
+    table.on("dataProcessed", () => { position(); if (!pages) sayLoaded(table, loaded); });
     state.table = table;
+  }
+
+  /** The scrolling grid's footer: "1–200 of 12,345", and a note at the cap (#1263). */
+  function sayLoaded(t, box) {
+    let n = 0;
+    try { n = t.getDataCount(); } catch (e) { /* not built yet */ }
+    const total = state.total == null ? n : state.total;
+    if (!total) { box.textContent = ""; return; }
+    box.textContent = (n ? "1–" + ui.fmtNum(n) : "0") + " of " + ui.fmtNum(total)
+      + (n >= CAP && total > n ? ": the grid stops here; narrow the search, or switch to pages in the ⋯ menu" : "");
   }
 
   // ---------- the search box and the chips (#1261) ----------
@@ -466,7 +499,7 @@ window.TripleTrailRecords = (function () {
     drawChips();
     const t = state.table;
     if (!t) return;
-    if (Number(t.getPage()) > 1) t.setPage(1);
+    if (paged() && Number(t.getPage()) > 1) t.setPage(1);
     else t.setData();
   }
   function searchFor(text) {
@@ -551,9 +584,16 @@ window.TripleTrailRecords = (function () {
       rows.forEach(selectRow);
       const i = state.iri ? rows.findIndex((r) => r.getData().iri === state.iri) : -1;
       if (i >= 0) {
-        const page = Number(t.getPage()) || 1;
-        const size = Number(t.getPageSize()) || rows.length;
-        at = { i, rows, page, n: (page - 1) * size + i + 1, total: state.total == null ? rows.length : state.total, last: Number(t.getPageMax()) || 1 };
+        const total = state.total == null ? rows.length : state.total;
+        if (paged()) {
+          const page = Number(t.getPage()) || 1;
+          const size = Number(t.getPageSize()) || rows.length;
+          at = { i, rows, page, n: (page - 1) * size + i + 1, total, last: Number(t.getPageMax()) || 1 };
+        } else {
+          // Scrolling: every loaded record is a row; past the last, the next block loads.
+          const more = (Number(t.getPage()) || 1) < (Number(t.getPageMax()) || 1);
+          at = { i, rows, page: 1, n: i + 1, total, last: more ? 2 : 1, scroll: true };
+        }
       }
     }
     const said = document.getElementById("records-position");
@@ -571,7 +611,11 @@ window.TripleTrailRecords = (function () {
     if (!t || !at) return;
     let rows = at.rows;
     let j = at.i + d;
-    if (j < 0 || j >= rows.length) {
+    if (at.scroll && j >= rows.length) {
+      if (at.last < 2) return;
+      try { await t.nextPage(); } catch (e) { return; }
+      rows = t.getRows("active");
+    } else if (j < 0 || j >= rows.length) {
       const page = at.page + d;
       if (page < 1 || page > at.last) return;
       await t.setPage(page);
