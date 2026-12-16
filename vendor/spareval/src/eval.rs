@@ -2272,18 +2272,20 @@ impl<'a, D: QueryableDataset<'a>> SimpleEvaluator<'a, D> {
                             })
                         });
                     }
+                    // tripletrail (#1271): a row whose expression is an error is not counted,
+                    // as in Jena and Oxigraph; the others still are.
                     let evaluator =
                         self.expression_evaluator(expr, encoded_variables, stat_children)?;
                     if *distinct {
-                        Box::new(move || AccumulatorWrapper::DistinctExpression {
+                        Box::new(move || AccumulatorWrapper::CountDistinctExpression {
                             evaluator: Rc::clone(&evaluator),
                             seen: FxHashSet::default(),
-                            accumulator: Some(Box::new(CountAccumulator::default())),
+                            count: 0,
                         })
                     } else {
-                        Box::new(move || AccumulatorWrapper::Expression {
+                        Box::new(move || AccumulatorWrapper::CountExpression {
                             evaluator: Rc::clone(&evaluator),
-                            accumulator: Some(Box::new(CountAccumulator::default())),
+                            count: 0,
                         })
                     }
                 }
@@ -2828,6 +2830,15 @@ enum AccumulatorWrapper<'a, T> {
         evaluator: Rc<dyn Fn(&InternalTuple<T>) -> Option<T> + 'a>,
         count: u64,
     },
+    CountExpression {
+        evaluator: Rc<dyn Fn(&InternalTuple<T>) -> Option<ExpressionTerm> + 'a>,
+        count: u64,
+    },
+    CountDistinctExpression {
+        seen: FxHashSet<ExpressionTerm>,
+        evaluator: Rc<dyn Fn(&InternalTuple<T>) -> Option<ExpressionTerm> + 'a>,
+        count: u64,
+    },
     Sample {
         // TODO: add internal variant
         evaluator: Rc<dyn Fn(&InternalTuple<T>) -> Option<ExpressionTerm> + 'a>,
@@ -2877,6 +2888,27 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
                 if seen.insert(value) {
                     *count += 1;
                     return 2 * size_of::<T>() + 8;
+                }
+                0
+            }
+            Self::CountExpression { evaluator, count } => {
+                if evaluator(tuple).is_some() {
+                    *count += 1;
+                }
+                0
+            }
+            Self::CountDistinctExpression {
+                seen,
+                evaluator,
+                count,
+            } => {
+                let Some(value) = evaluator(tuple) else {
+                    return 0;
+                };
+                let bytes = expression_term_bytes(&value) + 8;
+                if seen.insert(value) {
+                    *count += 1;
+                    return bytes;
                 }
                 0
             }
@@ -2932,7 +2964,9 @@ impl<T: Clone + Eq + Hash> AccumulatorWrapper<'_, T> {
             Self::CountTuple { count, .. }
             | Self::CountDistinctTuple { count, .. }
             | Self::CountInternal { count, .. }
-            | Self::CountDistinctInternal { count, .. } => Some(ExpressionTerm::IntegerLiteral(
+            | Self::CountDistinctInternal { count, .. }
+            | Self::CountExpression { count, .. }
+            | Self::CountDistinctExpression { count, .. } => Some(ExpressionTerm::IntegerLiteral(
                 i64::try_from(count).ok()?.into(),
             )),
             Self::Sample { value, .. } => value,
@@ -2948,22 +2982,6 @@ trait Accumulator {
     fn accumulate(&mut self, element: ExpressionTerm) -> usize;
 
     fn finish(&mut self) -> Option<ExpressionTerm>;
-}
-
-#[derive(Default, Debug)]
-struct CountAccumulator {
-    count: i64,
-}
-
-impl Accumulator for CountAccumulator {
-    fn accumulate(&mut self, _element: ExpressionTerm) -> usize {
-        self.count += 1;
-        0
-    }
-
-    fn finish(&mut self) -> Option<ExpressionTerm> {
-        Some(ExpressionTerm::IntegerLiteral(self.count.into()))
-    }
 }
 
 struct SumAccumulator {

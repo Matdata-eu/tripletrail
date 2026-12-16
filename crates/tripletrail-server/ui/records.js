@@ -1,16 +1,21 @@
-// The Records page (#81): browse a dataset's records read-only, in three panes. Plain
+// The Records page (#81): browse a dataset's records, a class's grid over the full width beside
+// a narrow class rail, and a record in a drawer over the grid's right side (#1260). Plain
 // JavaScript like app.js, which calls TripleTrailRecords.render(ui, args).
 //
 // /$/ui/records/{dataset}?class=ID&iri=IRI&field=KEY
 //
-// - The navigator lists the classes with their number of records (`/search/classes`).
+// - The rail lists the classes with their number of records (`/search/classes`); it collapses
+//   to icons, and the browser keeps that. The dataset is the top bar's where that shows one.
 // - The grid shows a class's records, a column per key, paged, sorted and filtered on the
 //   server (`/search/results` with `offset`, `sort`, `q` and `where`), and downloads the
 //   filtered rows as CSV (`f=csv`).
-// - The record pane shows one record as a form: the shapes' groups in their order, each row
+// - The drawer shows one record: ↑/↓ step through the grid as it is filtered and sorted (over
+//   its pages), the name, class and IRI, Edit, Map and an Open in menu, then three tabs. Details
+//   is a small map of its geometry and the form: the shapes' groups in their order, each row
 //   drawn by its `dash:viewer` (forms.js), `sh:node` values as tables, inherited rows of
-//   superclass shapes (the describe view, read for the forms reader: `reader=forms`), and the
-//   resources that link to it.
+//   superclass shapes (the describe view, read for the forms reader: `reader=forms`). Linked
+//   from lists the resources that link to it, Triples its own triples. The grid keeps its
+//   columns as they are; Esc or × closes the drawer, and the edit form opens in it.
 //
 // - `field` (#1157), with `iri`: the record opens in its edit form at that key (or path), from
 //   a finding such as the Quality page's; after a save the page offers to check the record
@@ -32,9 +37,17 @@ window.TripleTrailRecords = (function () {
   function keepPageSize(n) {
     try { localStorage.setItem(SIZE_KEY, String(n)); } catch (e) { /* storage off */ }
   }
+  /** Whether the class rail is collapsed to icons, kept in the browser (#1260). */
+  const RAIL_KEY = "tripletrail-records-rail";
+  const railCollapsed = () => { try { return localStorage.getItem(RAIL_KEY) === "collapsed"; } catch (e) { return false; } };
+  function keepRail(collapsed) {
+    try { if (collapsed) localStorage.setItem(RAIL_KEY, "collapsed"); else localStorage.removeItem(RAIL_KEY); } catch (e) { /* storage off */ }
+  }
   /** Columns a grid shows at most (a search shows 20 keys). */
   const MAX_COLUMNS = 20;
   let ui = null;
+  /** Undoes what render() hooked on the page outside its own elements (the top bar, keys). */
+  const listeners = [];
   let state = null; // { ds, classes, cls, iri, q, table }
   const page = () => document.getElementById("page-records");
   const el = (...a) => ui.el(...a);
@@ -88,18 +101,64 @@ window.TripleTrailRecords = (function () {
     const params = new URLSearchParams(location.search);
     const asked = params.get("class");
     const cls = classes.find((c) => c.id === asked) || classes.find((c) => c.class === asked) || classes.find((c) => c.count) || classes[0] || null;
-    state = { ds, classes, cls, iri: params.get("iri") || null, field: params.get("field") || null, q: "", table: null, filter: "" };
+    leave();
+    state = { ds, classes, cls, iri: params.get("iri") || null, field: params.get("field") || null, q: "", table: null, filter: "", total: null };
+    // The dataset: the top bar's picker where it shows (wide windows), else this one (#1260).
     const select = el("select", { id: "records-ds", "aria-label": "Dataset", onchange: (e) => ui.go("records/" + enc(e.target.value)) },
       datasets.map((d) => el("option", { value: d, selected: d === ds }, d)));
+    const top = document.querySelector("#top-search select");
+    if (top) {
+      if ([...top.options].some((o) => o.value === ds)) top.value = ds;
+      const follow = () => { if (top.value && top.value !== state.ds) ui.go("records/" + enc(top.value)); };
+      top.addEventListener("change", follow);
+      listeners.push(() => top.removeEventListener("change", follow));
+    }
     const find = el("input", { type: "search", id: "records-classes-filter", placeholder: "Filter classes", "aria-label": "Filter classes",
       oninput: (e) => { state.filter = e.target.value.trim().toLowerCase(); navigator(); } });
+    const collapsed = railCollapsed();
+    const fold = el("button", { type: "button", class: "btn small records-rail-toggle", id: "records-rail-toggle",
+      "aria-expanded": String(!collapsed), "aria-controls": "records-classes",
+      "aria-label": collapsed ? "Show the class names" : "Collapse the classes to icons",
+      title: collapsed ? "Show the class names" : "Collapse the classes to icons",
+      onclick: () => {
+        const now = !railCollapsed();
+        keepRail(now);
+        document.querySelector(".records")?.classList.toggle("records-rail-collapsed", now);
+        fold.setAttribute("aria-expanded", String(!now));
+        const say = now ? "Show the class names" : "Collapse the classes to icons";
+        fold.setAttribute("aria-label", say);
+        fold.title = say;
+        fold.textContent = now ? "⟩" : "⟨";
+      } }, collapsed ? "⟩" : "⟨");
     root.replaceChildren(
-      el("div", { class: "records" },
+      el("div", { class: "records" + (collapsed ? " records-rail-collapsed" : "") },
         el("aside", { class: "records-nav card", "aria-label": "Classes" },
-          el("label", { class: "small" }, "Dataset ", select), find,
+          el("div", { class: "records-nav-head" }, el("span", { class: "records-nav-title small" }, "Classes"), fold),
+          el("label", { class: "small records-ds-pick" }, "Dataset ", select), find,
           el("nav", { id: "records-classes" })),
-        el("section", { class: "records-grid card", id: "records-grid", "aria-label": "Records" }),
-        el("section", { class: "records-record card", id: "records-record", "aria-label": "Record", hidden: true })));
+        el("div", { class: "records-main" },
+          el("section", { class: "records-grid card", id: "records-grid", "aria-label": "Records" }),
+          el("section", { class: "records-record records-drawer", id: "records-record", role: "dialog", "aria-label": "Record", hidden: true }))));
+    // Esc closes the record (not while a cell, a dialog or the edit form takes it).
+    const esc = (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const box = document.getElementById("records-record");
+      if (!box || box.hidden || box.classList.contains("records-editing") || document.querySelector("dialog[open]")) return;
+      // An open menu of the drawer closes first.
+      const menu = box.querySelector("details[open]");
+      if (menu) { e.preventDefault(); menu.open = false; menu.querySelector("summary").focus(); return; }
+      if (e.target.closest && e.target.closest(".tabulator-editing, .records-cell-editor, .tabulator-header-filter, details[open]")) return;
+      e.preventDefault();
+      shut();
+    };
+    document.addEventListener("keydown", esc);
+    // A click outside the drawer's Open in menu closes it.
+    const outside = (e) => {
+      for (const d of document.querySelectorAll("#records-record details.records-open-in[open]")) if (!d.contains(e.target)) d.open = false;
+    };
+    document.addEventListener("click", outside);
+    listeners.push(() => document.removeEventListener("click", outside));
+    listeners.push(() => document.removeEventListener("keydown", esc));
     navigator();
     if (state.cls) await grid();
     // A link to a field (#1157): the record's form at that field, or its row where it cannot be written.
@@ -121,13 +180,14 @@ window.TripleTrailRecords = (function () {
     const shown = state.classes.filter((c) => !state.filter || (c.title || c.id).toLowerCase().includes(state.filter));
     nav.replaceChildren(shown.length
       ? el("ul", { class: "records-class-list" }, shown.map((c) => el("li", {},
-        el("button", { type: "button", class: "records-class" + (state.cls && c.id === state.cls.id ? " active" : ""), title: c.class,
+        el("button", { type: "button", class: "records-class" + (state.cls && c.id === state.cls.id ? " active" : ""), title: (c.title || c.id) + " (" + c.class + ")",
           "aria-current": state.cls && c.id === state.cls.id ? "true" : null,
           onclick: () => {
             if (state.gridEdit && state.gridEdit.hasChanges()) { ui.toast("Save or discard the changes in the grid first.", "bad"); return; }
             state.cls = c; state.iri = null; navigator(); grid(); closeRecord(); writeLink();
           } },
-        el("span", {}, c.title || c.id), el("span", { class: "muted small" }, c.count == null ? "" : ui.fmtNum(c.count))))))
+        el("span", { class: "records-class-icon", "aria-hidden": "true" }, (c.title || c.id || "?").slice(0, 2)),
+        el("span", { class: "records-class-name" }, c.title || c.id), el("span", { class: "muted small records-class-count" }, c.count == null ? "" : ui.fmtNum(c.count))))))
       : el("p", { class: "muted small" }, state.classes.length ? "No class matches." : "No class with records yet."));
   }
 
@@ -282,6 +342,7 @@ window.TripleTrailRecords = (function () {
         const offset = ((params.page || 1) - 1) * rows;
         const out = await ui.api("GET", url, { params: { m: JSON.stringify(m), limit: String(rows), offset: String(offset) } });
         last = m;
+        state.total = out.count;
         count.textContent = ui.fmtNum(out.count) + (out.count === 1 ? " record" : " records");
         const data = out.rows.map((r) => ({ iri: r.iri, _label: r.label || r.iri, ...r.values }));
         return { last_page: Math.max(1, Math.ceil(out.count / rows)), data: cells ? cells.loaded(data) : data };
@@ -290,6 +351,8 @@ window.TripleTrailRecords = (function () {
       // double-click or Enter (below); Esc cancels an edit.
       ...(editing ? { selectableRange: 1, selectableRangeColumns: false, selectableRangeRows: false, editTriggerEvent: "dblclick" } : {}),
       initialHeaderFilter: state.q ? [{ field: "_label", value: state.q }] : [],
+      // The record open in the drawer is marked in the grid (#1260).
+      rowFormatter: (row) => selectRow(row),
       columnDefaults: { headerContextMenu: menu },
       columns: [
         { title: "Label", field: "_label", frozen: !editing, headerFilter: "input", headerFilterPlaceholder: "contains…", formatter: (cell) => {
@@ -355,7 +418,62 @@ window.TripleTrailRecords = (function () {
         if ((!a || a.classList.contains("records-iri")) && !e.ctrlKey && !e.metaKey) record(row.getData().iri);
       });
     }
+    // A new page, sort or filter: the drawer's place in the grid is read again.
+    table.on("dataProcessed", () => position());
     state.table = table;
+  }
+
+  // ---------- the drawer's place in the grid (#1260) ----------
+  function selectRow(row) {
+    const on = !!state.iri && row.getData().iri === state.iri;
+    const node = row.getElement();
+    node.classList.toggle("records-row-selected", on);
+    node.setAttribute("aria-selected", String(on));
+  }
+  /** Marks the record's row, and shows where it is in the grid: "3 of 11" and ↑/↓ that can go.
+   *  The drawer starts at the table's top, so the grid's buttons stay in reach. */
+  function position() {
+    const box = document.getElementById("records-record");
+    const holder = document.getElementById("records-table");
+    if (box && holder && !window.matchMedia("(max-width: 760px)").matches) box.style.top = holder.offsetTop + "px";
+    else if (box) box.style.top = "";
+    const t = state && state.table;
+    let at = null;
+    if (t) {
+      let rows = [];
+      try { rows = t.getRows("active"); } catch (e) { /* not built yet */ }
+      rows.forEach(selectRow);
+      const i = state.iri ? rows.findIndex((r) => r.getData().iri === state.iri) : -1;
+      if (i >= 0) {
+        const page = Number(t.getPage()) || 1;
+        const size = Number(t.getPageSize()) || rows.length;
+        at = { i, rows, page, n: (page - 1) * size + i + 1, total: state.total == null ? rows.length : state.total, last: Number(t.getPageMax()) || 1 };
+      }
+    }
+    const said = document.getElementById("records-position");
+    const prev = document.getElementById("records-prev");
+    const next = document.getElementById("records-next");
+    if (said) said.textContent = at ? ui.fmtNum(at.n) + " of " + ui.fmtNum(at.total) : "";
+    if (prev) prev.disabled = !at || (at.i === 0 && at.page <= 1);
+    if (next) next.disabled = !at || (at.i === at.rows.length - 1 && at.page >= at.last);
+    return at;
+  }
+  /** Opens the previous (-1) or next (+1) record of the grid, over its pages. */
+  async function step(d) {
+    const t = state.table;
+    const at = position();
+    if (!t || !at) return;
+    let rows = at.rows;
+    let j = at.i + d;
+    if (j < 0 || j >= rows.length) {
+      const page = at.page + d;
+      if (page < 1 || page > at.last) return;
+      await t.setPage(page);
+      rows = t.getRows("active");
+      j = d < 0 ? rows.length - 1 : 0;
+    }
+    const r = rows[j];
+    if (r) await record(r.getData().iri, { focus: d < 0 ? "records-prev" : "records-next" });
   }
 
   // ---------- the grid's columns and IRIs (#1217) ----------
@@ -407,67 +525,134 @@ window.TripleTrailRecords = (function () {
     for (const c of columns) c.setWidth(Math.max(40, Math.floor(c.getWidth() * room / total)));
   }
 
-  // ---------- the record ----------
-  function closeRecord() {
+  // ---------- the record, in the drawer (#1260) ----------
+  /** Closes the drawer; with `back`, focus goes back to the record's row in the grid. */
+  function closeRecord(back) {
     const box = document.getElementById("records-record");
-    if (box) { box.hidden = true; box.replaceChildren(); }
+    const iri = state && state.iri;
+    if (box) {
+      const had = !box.hidden;
+      box.hidden = true;
+      box.classList.remove("records-editing", "records-drawer-wide");
+      box.replaceChildren();
+      if (had && back && iri && state.table) {
+        const link = [...document.querySelectorAll("#records-table .tabulator-row a[data-iri]")].find((a) => a.dataset.iri === iri);
+        if (link) link.focus();
+      }
+    }
+  }
+  /** Closes the record: the drawer, the link's `iri` and the row's mark. */
+  function shut() {
+    closeRecord(true);
+    state.iri = null;
+    writeLink();
+    position();
   }
 
   /** A value of the describe view as the form module takes it: an IRI with its label, or a literal's text. */
   const valueOf = (v) => (v.type === "uri" ? { value: v.value, label: v.label || null } : v.type === "bnode" ? "…" : v.value);
 
-  /** On the one-column layout the record is under the grid: brings its card into view (#803),
-   *  once as it opens and again when it is drawn, as the page may only then be long enough. */
+  /** Where the rail is above the grid, the drawer may be below the window's top: brings it into
+   *  view (#803), once as it opens and again when it is drawn. A phone's drawer covers the page. */
   function reveal(box) {
-    if (!window.matchMedia("(max-width: 1000px)").matches) return;
+    if (!window.matchMedia("(max-width: 1000px) and (min-width: 761px)").matches) return;
     const top = box.getBoundingClientRect().top;
     if (top < 0 || top > window.innerHeight * 0.5) box.scrollIntoView({ block: "start" });
   }
 
-  /** The record `iri` in the panel; with `incoming`, the resources that link to it first (#1217). */
-  async function record(iri, { incoming = false } = {}) {
+  /** The drawer's first lines: ↑/↓ through the grid, where the record is in it, and ×. */
+  function drawerNav() {
+    return el("div", { class: "records-drawer-nav" },
+      el("button", { type: "button", class: "btn small ghost", id: "records-prev", "aria-label": "Previous record", title: "Previous record", onclick: () => step(-1) }, "↑"),
+      el("button", { type: "button", class: "btn small ghost", id: "records-next", "aria-label": "Next record", title: "Next record", onclick: () => step(1) }, "↓"),
+      el("span", { class: "muted small", id: "records-position", role: "status" }),
+      el("span", { class: "grow" }),
+      el("button", { type: "button", class: "btn small ghost", id: "records-close", "aria-label": "Close the record", title: "Close (Esc)", onclick: () => shut() }, "×"));
+  }
+
+  /** The record `iri` in the drawer; with `incoming`, its Linked from tab (#1217); `focus` names
+   *  the element that takes the focus once it is drawn (the heading by default). */
+  async function record(iri, { incoming = false, focus = null } = {}) {
     state.iri = iri;
     writeLink();
     const box = document.getElementById("records-record");
     if (!box) return;
+    const opening = box.hidden;
     box.hidden = false;
+    box.classList.remove("records-editing", "records-drawer-wide");
+    box.removeAttribute("aria-label");
+    box.setAttribute("aria-labelledby", "records-record-title");
+    position();
     reveal(box);
-    box.replaceChildren(el("p", { class: "muted small" }, "Reading the record…"));
+    // While it is read, the drawer keeps its place and says so (its ↑/↓ stay where they were).
+    const keep = !opening && focus && box.querySelector(".records-drawer-nav");
+    if (keep) box.querySelector(".records-drawer-body")?.replaceChildren(el("p", { class: "muted small" }, "Reading the record…"));
+    else box.replaceChildren(drawerNav(), el("h2", { id: "records-record-title", class: "visually-hidden" }, "Record"), el("p", { class: "muted small records-drawer-body" }, "Reading the record…"));
+    position();
+    if (focus) document.getElementById(focus)?.focus();
     // Whether the saved record breaks the shapes (#1054), asked while the record is read.
     const Edit = window.TripleTrailRecordEdit;
     const cls = state.cls;
     const flagging = cls && cls.writable && Edit ? Edit.violations(ui, { ds: state.ds, cls, iri }) : Promise.resolve(null);
     let view;
     try { view = await ui.api("GET", base() + "/describe", { params: { iri, format: "view", reader: "forms" } }); }
-    catch (e) { box.replaceChildren(el("p", { class: "error" }, e.message)); return; }
+    catch (e) {
+      if (state.iri !== iri) return;
+      // A record that is not (or no longer) there: said in the drawer; the grid stays as it is.
+      box.replaceChildren(drawerNav(), el("h2", { id: "records-record-title", tabindex: "-1" }, shortName(iri)),
+        el("p", { class: "muted small mono records-record-iri" }, iri),
+        e.status === 404
+          ? el("p", { class: "records-gone", role: "status" }, "This record is not in the dataset: it may have been deleted, or you may not read it.")
+          : el("p", { class: "error" }, e.message));
+      position();
+      if (!focus) box.querySelector("h2").focus({ preventScroll: true });
+      return;
+    }
     if (state.iri !== iri) return;
     const Forms = window.TripleTrailForms;
-    const title = view.label || iri;
+    const title = view.label || shortName(iri);
+    const classes = (view.classes || []).map((k) => k.label || k.iri.replace(/^.*[#/]/, "")).join(", ");
+    const gone = !(view.classes || []).length && !(view.groups || []).some((g) => g.rows && g.rows.length) && !(view.incoming || []).length;
+    const geometries = (view.geometries || []);
+    const sparql = el("button", { type: "button", class: "btn small", title: "Open the record's triples on the Query page", onclick: () => {
+      // The IRI comes from the link: one that would break out of <…> is refused.
+      if (!sparqlSafe(iri)) { ui.toast("This IRI cannot be written in SPARQL as it is.", "bad"); return; }
+      try { sessionStorage.setItem("tripletrail-open-query", triplesQuery(iri)); } catch (e) { /* the query page opens empty */ }
+      ui.go("query/" + enc(state.ds));
+    } }, "Open as SPARQL");
+    const openIn = el("details", { class: "records-open-in" },
+      el("summary", { class: "btn small" }, "Open in ▾"),
+      el("div", { class: "records-open-in-menu", role: "group", "aria-label": "Open the record in" },
+        el("a", { class: "btn small", href: base() + "/describe?iri=" + enc(iri), target: "_blank", rel: "noopener" }, "Describe"),
+        el("a", { class: "btn small", href: "/$/ui/explore/" + enc(state.ds) + "?iri=" + enc(iri) }, "Explore"),
+        sparql));
     const actions = el("div", { class: "records-actions" },
-      el("a", { class: "btn small", href: base() + "/describe?iri=" + enc(iri), target: "_blank", rel: "noopener" }, "Describe"),
-      view.geometries && view.geometries.length ? el("a", { class: "btn small", href: "/$/ui/map/" + enc(state.ds) + "?feature=" + enc(iri) }, "Map") : null,
-      el("a", { class: "btn small", href: "/$/ui/explore/" + enc(state.ds) + "?iri=" + enc(iri) }, "Explore"),
-      el("button", { type: "button", class: "btn small", title: "Open the record's triples on the Query page", onclick: () => {
-        // The IRI comes from the link: one that would break out of <…> is refused.
-        if (/[\s<>"{}|^`\\]/.test(iri)) { ui.toast("This IRI cannot be written in SPARQL as it is.", "bad"); return; }
-        const text = "SELECT ?property ?value WHERE {\n  <" + iri + "> ?property ?value .\n}";
-        try { sessionStorage.setItem("tripletrail-open-query", text); } catch (e) { /* the query page opens empty */ }
-        ui.go("query/" + enc(state.ds));
-      } }, "Open as SPARQL"),
-      state.cls && state.cls.writable ? el("button", { type: "button", class: "btn small primary", id: "records-edit", onclick: () => edit(iri, view.label) }, "Edit") : null,
-      el("button", { type: "button", class: "btn small", "aria-label": "Close the record", title: "Close", onclick: () => { state.iri = null; closeRecord(); writeLink(); } }, "×"));
+      !gone && state.cls && state.cls.writable ? el("button", { type: "button", class: "btn small primary", id: "records-edit", onclick: () => edit(iri, view.label) }, "Edit") : null,
+      geometries.length ? el("a", { class: "btn small", href: "/$/ui/map/" + enc(state.ds) + "?feature=" + enc(iri) }, "Map") : null,
+      openIn);
+    const head = el("div", { class: "records-record-head" },
+      el("h2", { id: "records-record-title", tabindex: "-1" }, title),
+      classes ? el("span", { class: "muted small records-record-class" }, classes) : null);
+    const said = el("p", { class: "muted small mono records-record-iri" }, iri, " ", ui.copyButton(iri));
+    if (gone) {
+      box.replaceChildren(drawerNav(), head, said, el("p", { class: "records-gone", role: "status" },
+        "This record is not in the dataset: it may have been deleted, or you may not read it."), actions);
+      position();
+      if (!focus) head.querySelector("h2").focus({ preventScroll: true });
+      return;
+    }
     const drawn = []; // each row with its element, for the shapes' marks
-    const groups = (view.groups || []).filter((g) => g.rows && g.rows.length).map((g) =>
-      el("fieldset", { class: "records-group" }, el("legend", {}, g.label || "Properties"),
+    // The small map stands in for the geometry's WKT row (its WKT is one click away under it).
+    const map = sketch(geometries);
+    const shown = (r) => !(map && map.querySelector("svg") && /[#/](hasGeometry|hasDefaultGeometry)$/.test(r.property || ""));
+    const groups = (view.groups || []).map((g) => ({ ...g, rows: (g.rows || []).filter(shown) })).filter((g) => g.rows.length).map((g) =>
+      el("section", { class: "records-group records-section" }, el("h3", {}, g.label || "Properties"),
         g.rows.map((r, i) => {
           const node = row(r, Forms, "records-f-" + i + "-" + (r.key || ""));
           drawn.push({ r, node });
           return node;
         })));
     const note = el("p", { class: "records-flags", role: "status", hidden: true });
-    const head = el("div", { class: "records-record-head" },
-      el("div", {}, el("h2", {}, title), el("p", { class: "muted small mono" }, iri, " ", ui.copyButton(iri))),
-      actions);
     // The marks go in before the record is drawn when the check is back in time, so that
     // they do not move it; a late answer adds them where the record still shows.
     // It started with the record's read: a little more wait, never long.
@@ -477,24 +662,114 @@ window.TripleTrailRecords = (function () {
     else flagging.then((flags) => { if (state.iri === iri && box.contains(head)) mark(flags, drawn, note, cls); });
     // A link's field on a record that cannot be edited: its row marked (#1157).
     const linked = state.field && keyOf(cls, state.field);
+    let hit = null;
     if (linked) {
       state.field = null;
       const path = cls.properties.find((p) => p.key === linked).path;
-      const hit = drawn.find(({ r }) => r.key === linked || r.key === path || "<" + r.property + ">" === path);
-      if (hit) {
-        hit.node.classList.add("records-field-linked");
-        queueMicrotask(() => hit.node.scrollIntoView({ block: "center" }));
-      }
+      hit = drawn.find(({ r }) => r.key === linked || r.key === path || "<" + r.property + ">" === path);
+      if (hit) hit.node.classList.add("records-field-linked");
     }
-    const refs = el("details", { class: "records-group records-incoming", id: "records-incoming", open: true }, el("summary", {}, "Referenced by"), referencedBy(view));
-    const body = groups.length ? groups : [el("p", { class: "muted" }, "Nothing to show for this record.")];
-    box.replaceChildren(
-      head,
-      note,
-      el("p", { class: "muted small" }, (view.classes || []).map((k) => k.label || k.iri.replace(/^.*[#/]/, "")).join(", ")),
-      ...(incoming ? [refs, ...body] : [...body, refs]));
+    const links = (view.incoming || []).reduce((n, i) => n + (i.count || i.subjects.length), 0);
+    const panes = {
+      details: el("div", { class: "records-pane", id: "records-details", role: "tabpanel", "aria-labelledby": "records-tab-details", tabindex: "-1" },
+        map,
+        ...(groups.length ? groups : [el("p", { class: "muted" }, "Nothing to show for this record.")])),
+      incoming: el("div", { class: "records-pane records-incoming", id: "records-incoming", role: "tabpanel", "aria-labelledby": "records-tab-incoming", tabindex: "-1", hidden: true },
+        referencedBy(view)),
+      triples: el("div", { class: "records-pane records-triples", id: "records-triples", role: "tabpanel", "aria-labelledby": "records-tab-triples", tabindex: "-1", hidden: true }),
+    };
+    const names = { details: "Details", incoming: "Linked from (" + ui.fmtNum(links) + (view.incomingTruncated ? "+" : "") + ")", triples: "Triples" };
+    const tabs = {};
+    const pick = (which, focusPane) => {
+      for (const [k, t] of Object.entries(tabs)) {
+        t.setAttribute("aria-selected", String(k === which));
+        t.tabIndex = k === which ? 0 : -1;
+        panes[k].hidden = k !== which;
+      }
+      if (which === "triples" && !panes.triples.dataset.read) { panes.triples.dataset.read = "1"; triples(iri, panes.triples); }
+      if (focusPane) panes[which].focus({ preventScroll: true });
+    };
+    const order = Object.keys(panes);
+    for (const k of order) {
+      tabs[k] = el("button", { type: "button", role: "tab", class: "records-tab", id: "records-tab-" + k, "aria-controls": panes[k].id,
+        onclick: () => pick(k),
+        onkeydown: (e) => {
+          const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+          if (!d) return;
+          e.preventDefault();
+          const next = order[(order.indexOf(k) + d + order.length) % order.length];
+          pick(next);
+          tabs[next].focus();
+        } }, names[k]);
+    }
+    const tablist = el("div", { class: "records-tabs", role: "tablist", "aria-label": "Record" }, order.map((k) => tabs[k]));
+    box.replaceChildren(drawerNav(), head, said, actions, note,
+      el("div", { class: "records-drawer-body" }, tablist, panes.details, panes.incoming, panes.triples));
+    pick(incoming ? "incoming" : "details", incoming);
+    position();
     reveal(box);
-    if (incoming) { refs.querySelector("summary").focus({ preventScroll: true }); refs.scrollIntoView({ block: "nearest" }); }
+    if (hit) queueMicrotask(() => hit.node.scrollIntoView({ block: "center" }));
+    if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
+    else if (!incoming) head.querySelector("h2").focus({ preventScroll: true });
+  }
+
+  /** An IRI's last part, its name where it has no label (the IRI shows under it). */
+  const shortName = (iri) => { const n = iri.replace(/^.*[#/]/, ""); try { return decodeURIComponent(n) || iri; } catch (e) { return n || iri; } };
+  /** Whether an IRI can be written in SPARQL between <…> as it is. */
+  const sparqlSafe = (iri) => !/[\s<>"{}|^`\\]/.test(iri);
+  const triplesQuery = (iri) => "SELECT ?property ?value WHERE {\n  <" + iri + "> ?property ?value .\n}";
+
+  /** The Triples tab: the record's own triples, read with the caller's token as Open as SPARQL
+   *  would (at most 1,000). */
+  async function triples(iri, box) {
+    if (!sparqlSafe(iri)) { box.replaceChildren(el("p", { class: "muted small" }, "This IRI cannot be written in SPARQL as it is.")); return; }
+    box.replaceChildren(el("p", { class: "muted small" }, "Reading the triples…"));
+    let out;
+    try { out = await ui.api("GET", base() + "/query", { params: { query: triplesQuery(iri) + " LIMIT 1001", format: "json" } }); }
+    catch (e) { box.replaceChildren(el("p", { class: "error" }, e.message)); return; }
+    const all = (out.results && out.results.bindings) || [];
+    if (!all.length) { box.replaceChildren(el("p", { class: "muted small" }, "No triples with this record as their subject.")); return; }
+    const term = (t) => (!t ? "" : t.type === "uri" ? t.value : t.type === "bnode" ? "_:" + t.value
+      : JSON.stringify(t.value) + (t["xml:lang"] ? "@" + t["xml:lang"] : t.datatype && !/#string$/.test(t.datatype) ? "^^" + t.datatype.replace(/^.*[#/]/, "") : ""));
+    box.replaceChildren(
+      el("table", { class: "records-subtable records-triples-table" },
+        el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Property"), el("th", { scope: "col" }, "Value"))),
+        el("tbody", {}, all.slice(0, 1000).map((b) => el("tr", {},
+          el("td", { title: b.property.value }, b.property.value.replace(/^.*[#/]/, "")),
+          el("td", { class: "mono" }, b.value.type === "uri"
+            ? el("a", { href: recordHref(b.value.value), title: b.value.value, onclick: (e) => { e.preventDefault(); record(b.value.value); } }, b.value.value)
+            : term(b.value)))))),
+      all.length > 1000 ? el("p", { class: "muted small" }, "The first 1,000; Open as SPARQL reads them all.") : null);
+  }
+
+  /** A small static map of the record's geometries (#1260), drawn from their WKT in WGS 84, with
+   *  the WKT one click away. Nothing for a record without one. */
+  function sketch(geometries) {
+    if (!geometries.length) return null;
+    const G = window.TripleTrailGeometry;
+    const shapes = [];
+    for (const g of geometries) {
+      let shape = null;
+      try { shape = G ? G.parseWkt(g.value) : null; } catch (e) { shape = null; }
+      if (shape && !(shape instanceof Error)) shapes.push(shape);
+    }
+    const drawn = G && G.outline ? G.outline(shapes, 400, 140, 12) : null;
+    const wkt = el("details", { class: "records-sketch-wkt small" }, el("summary", {}, "WKT"),
+      geometries.map((g) => el("pre", { class: "mono" }, g.value)));
+    if (!drawn || !drawn.length) return el("div", { class: "records-sketch" }, wkt);
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 400 140");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "Map of the record's geometry");
+    for (const d of drawn) {
+      const node = document.createElementNS(ns, d.kind === "point" ? "circle" : "path");
+      if (d.kind === "point") { node.setAttribute("cx", d.x); node.setAttribute("cy", d.y); node.setAttribute("r", "5"); }
+      else node.setAttribute("d", d.d);
+      node.setAttribute("class", "records-sketch-" + d.kind);
+      svg.append(node);
+    }
+    return el("div", { class: "records-sketch" }, svg, wkt);
   }
 
   /** The record `iri` (null for a new one) in the edit form of records-edit.js (#82). */
@@ -502,6 +777,10 @@ window.TripleTrailRecords = (function () {
     const box = document.getElementById("records-record");
     if (!box || !state.cls || !window.TripleTrailRecordEdit) return;
     box.hidden = false;
+    // The form fills the drawer, widened for a geometry's map; Esc no longer closes it.
+    box.classList.add("records-editing", "records-drawer-wide");
+    box.removeAttribute("aria-labelledby");
+    box.setAttribute("aria-label", iri ? "Edit " + (label || iri) : "New record");
     const cls = state.cls;
     const refresh = () => { if (state.table && state.cls === cls) state.table.setData(); };
     // Opened from a finding (#1157): the form at that key, and an offer to check again after.
@@ -511,8 +790,8 @@ window.TripleTrailRecords = (function () {
     Promise.resolve(window.TripleTrailRecordEdit.open(ui, {
       box, ds: state.ds, cls, iri, label: label || null, field: focus,
       saved: (id) => { refresh(); record(id).then(() => { if (focus) recheck(id, cls); }); },
-      closed: () => (iri ? record(iri) : (state.iri = null, closeRecord(), writeLink())),
-      deleted: () => { state.iri = null; closeRecord(); writeLink(); refresh(); },
+      closed: () => (iri ? record(iri) : shut()),
+      deleted: () => { shut(); refresh(); },
     })).then(() => reveal(box));
   }
 
@@ -615,6 +894,7 @@ window.TripleTrailRecords = (function () {
   }
 
   function leave() {
+    while (listeners.length) listeners.pop()();
     if (state && state.table) { try { state.table.destroy(); } catch (e) { /* gone */ } state.table = null; }
     if (state) state.gridEdit = null;
   }
