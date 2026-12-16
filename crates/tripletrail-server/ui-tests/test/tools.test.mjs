@@ -80,7 +80,7 @@ async function open(t) {
   return page;
 }
 
-test("Search: a name finds its resource, and the builder runs a query", async (t) => {
+test("Search: a name finds its resource, and the page shows its first class", async (t) => {
   const page = await open(t);
   await page.goto(base + "/$/ui/search/ds");
   // The top bar's box: a name gives the resource, linking to its describe page.
@@ -92,9 +92,8 @@ test("Search: a name finds its resource, and the builder runs a query", async (t
     await hit.getAttribute("href"),
     base + "/ds/describe?iri=" + encodeURIComponent(EX + "MEC"),
   );
-  // The builder: its first class, the 12 sections, as a table.
-  await page.click("#sb-run");
-  await page.locator("#sb-count", { hasText: "12 results" }).waitFor();
+  // The page: its largest class, the 12 sections, as a table, without a click.
+  await page.locator("#sb-count", { hasText: "12 of 12 Section" }).waitFor();
   assert.equal(await page.locator("#sb-results tbody tr").count(), 12);
   assert.match(await page.textContent("#sb-sparql"), /SELECT/);
 });
