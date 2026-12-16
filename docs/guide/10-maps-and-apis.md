@@ -268,7 +268,7 @@ already shown:
 - The **search box** ("Search Section by name") keeps the resources whose label holds the
   words you type.
 - The results follow every change, and the count reads "3 of 10 Station". Each result links
-  to its describe page and to **explore**.
+  to its describe page, and its **Open in** column to **Explore**.
 - **Chips** above the results show what narrows them: the text, each condition and a map
   area. × on a chip removes it, and **Clear all** removes them all.
 
@@ -287,15 +287,24 @@ The **filter panel** left of the results has a facet for each property of the cl
 "line contains 2" or "from is Brussels-South *or* maxSpeed = 300". **+ Condition** adds one:
 each property offers the operators that fit it (comparisons and ranges for numbers and dates,
 contains and starts with for text, yes or no for booleans, and a list to pick from for links to
-other resources), and a value box suggests the values the property takes. **+ Column**, under
-the results, shows more properties, each with all its values, such as every station a line runs
-through.
+other resources), and a value box suggests the values the property takes.
+
+Above the results, **Table** and **Cards** switch how they show:
+
+- **Columns (n)** picks the properties shown beside each result, each with all its values, such
+  as every station a line runs through.
+- In the table, click a column's header to sort by it, and again for the other way. The name and
+  the properties with one value per result sort; the arrow shows which.
+- **Cards** show each result's name, its class and the shown properties, for a few results with
+  long values.
+- The results come 50 at a time, "1–50 of 120", and **Show 50 more** adds the next ones below.
+  The search pages up to its millionth result; narrow it, or ask the server, past that.
 
 - **Search this area**, in a layer's **Filter** panel on the Map page, opens the Search page
   on that class within the area the map shows, as an "In the map area" chip. Its × searches
   everywhere again.
-- **Copy link** gives a link that opens the same search, the class, text, conditions and
-  columns included.
+- **Copy link** gives a link that opens the same search, the class, text, conditions,
+  columns, sort and view included.
 - **Open in Query** puts the SPARQL of the search in a new tab of the Query page, to refine
   it there.
 

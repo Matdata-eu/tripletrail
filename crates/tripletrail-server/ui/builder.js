@@ -13,8 +13,6 @@
 "use strict";
 
 window.TripleTrailSearch = (function () {
-  /** Rows a search shows; one more is asked for to know there are more. */
-  const LIMIT = 100;
   /** The operators per kind of property, with how each reads. */
   const OPS = {
     text: [["contains", "contains"], ["is", "is"], ["starts", "starts with"], ["exists", "has a value"], ["missing", "has no value"]],
@@ -49,7 +47,8 @@ window.TripleTrailSearch = (function () {
       if (m && typeof m.class === "string") {
         const area = Array.isArray(m.area) && m.area.length === 4 && m.area.every(Number.isFinite) ? m.area : undefined;
         return { class: m.class, where: Array.isArray(m.where) ? m.where : [], show: Array.isArray(m.show) ? m.show : [], area,
-          q: typeof m.q === "string" && m.q ? m.q : undefined, sort: m.sort && typeof m.sort.key === "string" ? m.sort : undefined };
+          q: typeof m.q === "string" && m.q ? m.q : undefined, sort: m.sort && typeof m.sort.key === "string" ? m.sort : undefined,
+          view: typeof m.view === "string" ? m.view : undefined };
       }
     } catch (e) { /* a broken link starts afresh */ }
     return null;
@@ -130,9 +129,7 @@ window.TripleTrailSearch = (function () {
           el("div", { class: "card sb-results", id: "sb-results" }),
           el("div", { class: "sb-actions" },
             el("button", { class: "btn small", type: "button", onclick: copyLink }, "Copy link"),
-            el("button", { class: "btn small", type: "button", onclick: openInQuery, title: "Open the SPARQL on the Query page" }, "Open in Query"),
-            el("span", { class: "grow" }),
-            el("span", { class: "sb-line", id: "sb-columns" })),
+            el("button", { class: "btn small", type: "button", onclick: openInQuery, title: "Open the SPARQL on the Query page" }, "Open in Query")),
           el("details", { class: "sb-sparql" }, el("summary", { class: "small muted" }, "The SPARQL of the last search"), el("pre", { id: "sb-sparql" })))),
       el("div", { class: "card sb-card sb-similar", id: "sb-similar", hidden: true }));
     similar(ds);
@@ -227,7 +224,8 @@ window.TripleTrailSearch = (function () {
   /** The model as the server is asked it: conditions still being typed are left out. */
   function sentModel() {
     const where = model.where.map((w) => Array.isArray(w.any) ? { any: w.any.filter(complete) } : w).filter(complete);
-    return { ...model, where };
+    const { view, ...rest } = model;
+    return { ...rest, where };
   }
 
   /** The active conditions as chips, each with ×, and Clear all. */
@@ -276,15 +274,6 @@ window.TripleTrailSearch = (function () {
       if (last.length) last[last.length - 1].focus();
     } }, "+ Condition");
     box.replaceChildren(...rows, add);
-    const shows = el("span", { class: "sb-show" }, (model.show || []).map((key) => {
-      const p = propOf(c, key);
-      return p ? el("span", { class: "chip" }, p.title, el("button", { class: "sb-x", type: "button", "aria-label": "Don't show " + p.title,
-        onclick: () => { model.show = model.show.filter((k) => k !== key); builder(); changed(); } }, "×")) : null;
-    }));
-    const addShow = el("select", { class: "sb-add-show", "aria-label": "Show a property as a column", onchange: (e) => {
-      if (e.target.value) { model.show = [...(model.show || []), e.target.value]; builder(); changed(); }
-    } }, el("option", { value: "" }, "+ Column"), c.properties.filter((p) => !(model.show || []).includes(p.key)).map((p) => el("option", { value: p.key }, p.title)));
-    document.getElementById("sb-columns").replaceChildren(shows, addShow);
   }
 
   // ---------- the facets (#1266) ----------
@@ -524,58 +513,146 @@ window.TripleTrailSearch = (function () {
     return wrap;
   }
 
-  async function run() {
+  // ---------- the results (#1267): Table or Cards, sorted, a page of 50 at a time ----------
+  /** Rows asked at a time; Show more asks the next ones (`offset`). */
+  const PAGE = 50;
+  /** The furthest the server pages (MAX_OFFSET in search.rs). */
+  const MAX_OFFSET = 1000000;
+  const VIEWS = [["table", "Table"], ["cards", "Cards"]];
+  let found = null; // { r: the first answer, rows: all rows shown, more, c, sent }
+  let sortFocus = null; // the key of the header clicked to sort, which keeps the focus
+
+  async function run(more) {
     clearTimeout(timer);
     const count = document.getElementById("sb-count");
     const box = document.getElementById("sb-results");
     if (!count || !box) return;
     const c = classOf(model.class);
     const mine = ++asked;
+    const offset = more && found ? found.rows.length : 0;
     box.setAttribute("aria-busy", "true");
-    count.className = "sb-count muted small";
-    count.textContent = "Searching…";
+    if (!more) { count.className = "sb-count muted small"; count.textContent = "Searching…"; }
     const sent = sentModel();
     try {
-      const r = await ui.api("GET", searchUrl("results", "&limit=" + LIMIT));
+      const r = await ui.api("GET", searchUrl("results", "&limit=" + PAGE + (offset ? "&offset=" + offset : "")));
       if (mine !== asked) return; // a newer search is on its way
       box.removeAttribute("aria-busy");
       count.className = "sb-count";
       const total = c.count != null ? c.count : r.count;
-      count.replaceChildren(el("b", {}, ui.fmtNum(r.count)), el("span", { class: "muted" }, ` of ${ui.fmtNum(total)} ${c.title}` + (r.more ? `, the first ${r.rows.length} shown` : "")));
+      count.replaceChildren(el("b", {}, ui.fmtNum(r.count)), el("span", { class: "muted" }, ` of ${ui.fmtNum(total)} ${c.title}`));
       document.getElementById("sb-sparql").textContent = r.sparql;
-      table(box, r, c, sent);
+      found = more && found ? { ...found, rows: [...found.rows, ...r.rows], more: r.more } : { r, rows: r.rows, more: r.more, c, sent };
+      results();
+      if (more) box.querySelectorAll(".sb-row-first")[offset]?.focus();
     } catch (e) {
       if (mine !== asked) return;
       box.removeAttribute("aria-busy");
+      if (more) { ui.toast(e.message, "bad"); return; }
       count.textContent = "";
+      found = null;
       box.replaceChildren(el("p", { class: "error sb-none", role: "alert" }, e.message, " ",
-        el("button", { class: "btn small", type: "button", onclick: run }, "Retry")));
+        el("button", { class: "btn small", type: "button", onclick: () => run() }, "Retry")));
     }
   }
 
-  function table(box, r, c, sent) {
-    // A property with several values shows them all (the first 10, then how many more).
-    const cell = (v, col, more) => {
-      const vals = v == null ? [] : Array.isArray(v) ? v : [v];
-      if (!vals.length) return el("td", { class: "muted" }, "–");
-      const one = (x) => x && typeof x === "object"
-        ? el("a", { href: x.describe, title: x.iri }, x.label || short(x.iri))
-        : typeof x === "boolean" ? (x ? "yes" : "no") : String(x);
-      const parts = vals.flatMap((x, i) => (i ? [", ", one(x)] : [one(x)]));
-      if (more) parts.push(el("span", { class: "muted small" }, ` and ${ui.fmtNum(more)} more`));
-      return el("td", { class: col.kind === "number" && vals.length === 1 ? "num" : null }, parts);
+  /** The results card: the view switch and Columns (n), the rows in the chosen view, and the
+   *  paging line. */
+  function results() {
+    const box = document.getElementById("sb-results");
+    if (!box || !found) return;
+    const { r, rows, c, sent } = found;
+    const view = VIEWS.some(([v]) => v === model.view) ? model.view : "table";
+    const tools = el("div", { class: "sb-toolbar" },
+      el("div", { class: "sb-views", role: "radiogroup", "aria-label": "Show the results as" },
+        VIEWS.map(([v, title]) => el("button", { type: "button", role: "radio", class: "sb-view", "aria-checked": String(v === view),
+          onclick: () => { model.view = v === "table" ? undefined : v; writeModel(); results(); box.querySelector(".sb-view[aria-checked=true]")?.focus(); } }, title))),
+      columnsMenu(c),
+      el("span", { class: "grow" }));
+    const none = el("p", { class: "muted sb-none" }, sent.where.length || sent.q || sent.area
+      ? `No ${c.title} matches. Remove a condition above to see more.`
+      : `There is no ${c.title} to show.`);
+    const body = !rows.length ? none : view === "cards" ? cards(r, rows) : table(r, rows, c);
+    const shownTo = rows.length;
+    const foot = rows.length ? el("div", { class: "sb-foot" },
+      el("span", { class: "muted small" }, `1–${ui.fmtNum(shownTo)} of ${ui.fmtNum(r.count)}`),
+      found.more && shownTo < MAX_OFFSET
+        ? el("button", { type: "button", class: "btn small", id: "sb-more", onclick: () => run(true) }, `Show ${Math.min(PAGE, r.count - shownTo)} more`)
+        : found.more ? el("span", { class: "muted small" }, "The search pages no further: narrow it to see the rest, or download it.") : null) : null;
+    box.replaceChildren(tools, body, ...(foot ? [foot] : []));
+    if (sortFocus) {
+      [...box.querySelectorAll("thead th")].find((th) => th.dataset.key === sortFocus)?.querySelector(".sb-sort")?.focus();
+      sortFocus = null;
+    }
+  }
+
+  /** Columns (n): the properties shown beside each result (the model's `show`). */
+  function columnsMenu(c) {
+    const props = c.properties.filter((p) => p.kind !== "geometry" && p.kind !== "object");
+    const show = model.show || [];
+    return el("details", { class: "sb-columns" },
+      el("summary", { class: "btn small" }, `Columns (${show.length})`),
+      el("div", { class: "sb-columns-list", role: "group", "aria-label": "Columns" },
+        props.length ? props.map((p) => el("label", { class: "sb-fv" },
+          el("input", { type: "checkbox", checked: show.includes(p.key), onchange: (e) => {
+            model.show = e.target.checked ? [...show.filter((k) => k !== p.key), p.key] : show.filter((k) => k !== p.key);
+            changed();
+          } }), el("span", {}, p.title))) : el("p", { class: "muted small" }, "No properties to show.")));
+  }
+
+  /** A value of a result: a resource links to its describe page; several are listed, the first
+   *  10 and how many more. */
+  function values(v, more) {
+    const vals = v == null ? [] : Array.isArray(v) ? v : [v];
+    if (!vals.length) return null;
+    const one = (x) => x && typeof x === "object"
+      ? el("a", { href: x.describe, title: x.iri }, x.label || short(x.iri))
+      : typeof x === "boolean" ? (x ? "yes" : "no") : String(x);
+    const parts = vals.flatMap((x, i) => (i ? [", ", one(x)] : [one(x)]));
+    if (more) parts.push(el("span", { class: "muted small" }, ` and ${ui.fmtNum(more)} more`));
+    return parts;
+  }
+  const exploreLink = (row) => el("a", { href: "/$/ui/explore/" + encodeURIComponent(shown.ds) + "?iri=" + encodeURIComponent(row.iri), "data-route": true,
+    title: "Walk the graph from " + (row.label || row.iri) }, "Explore");
+  const nameLink = (row, cls) => el("a", { class: cls, href: row.describe, title: row.iri }, row.label || short(row.iri));
+
+  /** The table: a click on a header sorts by it (the model's `sort`), again the other way. Only
+   *  the name and properties with one value a result (sh:maxCount 1) sort. */
+  function table(r, rows, c) {
+    const sort = model.sort || { key: "label", desc: false };
+    const header = (key, title, num) => {
+      const on = sort.key === key;
+      const p = key === "label" ? null : propOf(c, key);
+      if (key !== "label" && !(p && p.single)) return el("th", { scope: "col", class: num ? "num" : null }, title);
+      return el("th", { scope: "col", class: num ? "num" : null, "data-key": key, "aria-sort": on ? (sort.desc ? "descending" : "ascending") : "none" },
+        el("button", { type: "button", class: "sb-sort", title: "Sort by " + title,
+          onclick: () => {
+            model.sort = on && !sort.desc ? { key, desc: true } : key === "label" && on ? undefined : { key, desc: false };
+            sortFocus = key; writeModel(); clearTimeout(timer); run();
+          } }, title, el("span", { class: "sb-sort-mark", "aria-hidden": "true" }, on ? (sort.desc ? " ▼" : " ▲") : "")));
     };
-    box.replaceChildren(r.rows.length
-      ? el("table", { class: "grid" },
-        el("thead", {}, el("tr", {}, el("th", {}, r.title), r.columns.map((c) => el("th", {}, c.title)))),
-        el("tbody", {}, r.rows.map((row) => el("tr", {},
-          el("td", { class: "name" }, el("a", { href: row.describe, title: row.iri }, row.label || short(row.iri)), ui.copyButton(row.iri),
-            el("a", { class: "muted small", href: "/$/ui/explore/" + encodeURIComponent(shown.ds) + "?iri=" + encodeURIComponent(row.iri), "data-route": true,
-              title: "Walk the graph from " + (row.label || row.iri) }, "explore")),
-          r.columns.map((c) => cell(row.values[c.key], c, row.moreValues && row.moreValues[c.key]))))))
-      : el("p", { class: "muted sb-none" }, sent.where.length || sent.q || sent.area
-        ? `No ${c.title} matches. Remove a condition above to see more.`
-        : `There is no ${c.title} to show.`));
+    return el("div", { class: "sb-table" }, el("table", { class: "grid" },
+      el("thead", {}, el("tr", {}, header("label", r.title), r.columns.map((col) => header(col.key, col.title, col.kind === "number")),
+        el("th", { scope: "col" }, "Open in"))),
+      el("tbody", {}, rows.map((row) => el("tr", {},
+        el("th", { scope: "row", class: "name" }, nameLink(row, "sb-row-first"), ui.copyButton(row.iri)),
+        r.columns.map((col) => {
+          const v = values(row.values[col.key], row.moreValues && row.moreValues[col.key]);
+          const single = !Array.isArray(row.values[col.key]);
+          return v ? el("td", { class: col.kind === "number" && single ? "num" : null }, v) : el("td", { class: "muted" }, "–");
+        }),
+        el("td", { class: "sb-open" }, exploreLink(row)))))));
+  }
+
+  /** Cards: the label, the class and the shown values of each result. */
+  function cards(r, rows) {
+    return el("ul", { class: "sb-cards" }, rows.map((row) => el("li", { class: "sb-cardx" },
+      el("h3", {}, nameLink(row, "sb-row-first")),
+      el("p", { class: "muted small" }, r.title),
+      r.columns.length ? el("dl", {}, r.columns.flatMap((col) => {
+        const v = values(row.values[col.key], row.moreValues && row.moreValues[col.key]);
+        return v ? [el("dt", {}, col.title), el("dd", {}, v)] : [];
+      })) : null,
+      el("p", { class: "small" }, exploreLink(row)))));
   }
   const short = (iri) => iri.replace(/^.*[/#](?=[^/#]+$)/, "");
 
