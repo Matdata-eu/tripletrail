@@ -80,8 +80,13 @@ const measure = (page) => page.evaluate(() => {
 });
 
 /** The card starts in the upper half of the window, or it ends in the window with the page
- *  scrolled as far as it goes. */
+ *  scrolled as far as it goes; on a phone it covers the window. */
 function inView(m, what) {
+  // On a phone (760 px and less) the record's drawer covers the window (#1260).
+  if (m.innerWidth <= 760) {
+    assert.ok(m.top === 0 && Math.abs(m.bottom - m.innerHeight) <= 1, `${what} is at ${m.top}..${m.bottom} px of ${m.innerHeight}`);
+    return;
+  }
   const whole = m.top >= m.bar && m.bottom <= m.innerHeight + 1 && m.atEnd;
   assert.ok((m.top >= m.bar && m.top < m.innerHeight / 2) || whole,
     `${what} starts at ${m.top} px (top bar to ${m.bar}) and ends at ${m.bottom} px of ${m.innerHeight}`);

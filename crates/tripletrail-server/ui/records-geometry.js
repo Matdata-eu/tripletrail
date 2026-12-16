@@ -160,6 +160,33 @@
     return box[0] === Infinity ? null : box;
   }
 
+  /**
+   * Geometries drawn in a `w` × `h` picture with `pad` pixels round them, for the record
+   * drawer's small map (#1260): longitudes scaled by the cosine of the middle latitude, north
+   * up. Each part is `{kind: "point", x, y}` or `{kind: "line" | "area", d}` (an SVG path).
+   * An empty list for no geometry.
+   */
+  function outline(shapes, w, h, pad) {
+    const all = (shapes || []).flatMap(parts);
+    const box = bbox({ type: "GeometryCollection", geometries: all });
+    if (!box) return [];
+    const k = Math.cos(((box[1] + box[3]) / 2) * Math.PI / 180) || 1;
+    const dx = (box[2] - box[0]) * k;
+    const dy = box[3] - box[1];
+    // A point alone (or parts all in one place) sits in the middle.
+    const scale = dx || dy ? Math.min((w - 2 * pad) / (dx || Infinity), (h - 2 * pad) / (dy || Infinity)) : 0;
+    const ox = (w - dx * scale) / 2;
+    const oy = (h - dy * scale) / 2;
+    const r = (n) => Math.round(n * 10) / 10;
+    const at = (c) => [r(ox + (c[0] - box[0]) * k * scale), r(oy + (box[3] - c[1]) * scale)];
+    const ring = (list, close) => list.map((c, i) => (i ? "L" : "M") + at(c).join(" ")).join(" ") + (close ? " Z" : "");
+    return all.map((p) => {
+      if (p.type === "Point") { const [x, y] = at(p.coordinates); return { kind: "point", x, y }; }
+      if (p.type === "LineString") return { kind: "line", d: ring(p.coordinates, false) };
+      return { kind: "area", d: p.coordinates.map((c) => ring(c, true)).join(" ") };
+    });
+  }
+
   /** Whether two geometries are the same to the centimetre (their WKT as written here). */
   const same = (a, b) => toWkt(a) === toWkt(b);
 
@@ -355,7 +382,7 @@
     return root;
   }
 
-  const api = { parseWkt, toWkt, parts, joined, bbox, same, field };
+  const api = { parseWkt, toWkt, parts, joined, bbox, same, field, outline };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TripleTrailGeometry = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -149,12 +149,13 @@ test("Ctrl+click describes an IRI in place, Ctrl+Shift+click shows what links to
   await page.waitForFunction(() => new URL(location.href).searchParams.get("iri") === "https://example.org/rail#BXS");
   assert.equal(new URL(page.url()).searchParams.get("class"), "Section");
   assert.notEqual(await page.locator(".records-record-head h2").first().textContent(), "");
-  // Ctrl+Shift+click: what links to it, first and focused, as on the Query page.
+  // Ctrl+Shift+click: what links to it, its Linked from tab picked and focused (#1260), as on
+  // the Query page.
   await station.click({ modifiers: ["Control", "Shift"] });
   await page.waitForFunction(() => document.activeElement && document.activeElement.closest("#records-incoming"));
-  const order = await page.evaluate(() => [...document.querySelector("#records-record").children].map((c) => c.id || c.className));
-  assert.ok(order.indexOf("records-incoming") < order.findIndex((c) => /records-group/.test(c) && c !== "records-incoming"), order.join(" "));
-  assert.match(await page.locator("#records-incoming").textContent(), /from|to/);
+  assert.equal(await page.locator("#records-tab-incoming").getAttribute("aria-selected"), "true");
+  assert.equal(await page.locator("#records-details").isVisible(), false);
+  assert.match(await page.locator("#records-incoming").innerText(), /from|to/);
   // With the keys: Ctrl+Enter on a link describes it here.
   const other = page.locator("#records-table a.records-iri", { hasText: "Mechelen" }).first();
   await other.focus();
@@ -181,8 +182,9 @@ test("in edit mode, Ctrl+click and Ctrl+Enter on the cell picked describe its IR
   await cell(0, "from").click({ modifiers: ["Control"] });
   await page.waitForFunction(() => /rail#[A-Z]{3}$/.test(new URL(location.href).searchParams.get("iri") || ""));
   const first = iri();
-  // Ctrl+Enter on the cell picked (by a click, then the arrow keys): the next row's.
-  await cell(1, "to").click();
+  // Ctrl+Enter on the cell picked (by a click, then the arrow keys): the next row's (left of
+  // the drawer, which covers the grid's right side).
+  await cell(1, "from").click();
   await page.keyboard.press("Control+Enter");
   await page.waitForFunction((was) => { const i = new URL(location.href).searchParams.get("iri"); return i && i !== was; }, first);
   assert.match(iri(), /rail#[A-Z]{3}$/);
