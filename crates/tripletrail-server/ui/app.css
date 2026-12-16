@@ -781,6 +781,15 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-results tbody th.name { font-size: inherit; font-weight: 500; color: var(--text); text-transform: none; letter-spacing: normal; white-space: normal; }
 .sb-results th.name a, .sb-cardx a { color: var(--brand); text-decoration: none; }
 .sb-open a { color: var(--brand); }
+.sb-map-to { display: inline-flex; align-items: center; gap: 8px; }
+.sb-mapview { display: grid; grid-template-columns: minmax(180px, 260px) 1fr; gap: 12px; }
+.sb-maplist { margin: 0; padding: 0 0 0 28px; max-height: 480px; overflow-y: auto; }
+.sb-maplist li { padding: 3px 4px; border-radius: 4px; }
+.sb-maplist li.sb-lit, .sb-maplist li:hover { background: var(--surface-2); }
+.sb-maplist a { color: var(--brand); text-decoration: none; }
+.sb-map { height: 480px; border: 1px solid var(--border); border-radius: 6px; }
+.sb-map-status { margin: 4px 0 0; }
+@media (max-width: 860px) { .sb-mapview { grid-template-columns: 1fr; } .sb-maplist { max-height: 200px; } .sb-map { height: 360px; } }
 .sb-foot { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 0 0; }
 .sb-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
 .sb-cardx { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }

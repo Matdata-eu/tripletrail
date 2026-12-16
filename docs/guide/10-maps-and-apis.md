@@ -268,7 +268,7 @@ already shown:
 - The **search box** ("Search Section by name") keeps the resources whose label holds the
   words you type.
 - The results follow every change, and the count reads "3 of 10 Station". Each result links
-  to its describe page, and its **Open in** column to **Explore**.
+  to its describe page, and its **Open in** column to **Map** and **Explore**.
 - **Chips** above the results show what narrows them: the text, each condition and a map
   area. × on a chip removes it, and **Clear all** removes them all.
 
@@ -289,7 +289,7 @@ each property offers the operators that fit it (comparisons and ranges for numbe
 contains and starts with for text, yes or no for booleans, and a list to pick from for links to
 other resources), and a value box suggests the values the property takes.
 
-Above the results, **Table** and **Cards** switch how they show:
+Above the results, **Table**, **Cards** and **Map** switch how they show:
 
 - **Columns (n)** picks the properties shown beside each result, each with all its values, such
   as every station a line runs through.
@@ -297,6 +297,12 @@ Above the results, **Table** and **Cards** switch how they show:
   the properties with one value per result sort; the arrow shows which.
 - **Cards** show each result's name, its class and the shown properties, for a few results with
   long values.
+- **Map**, for a class with geometry, lists the results beside a map of them: pointing at one
+  in the list lights it up on the map, and the other way round, and a click on the map opens its
+  describe page. **Open on the Map page** opens the class's layer alone there with the filters
+  that page can say (ticked values, number ranges, words in a text, the map area); what it
+  cannot say, such as the name search, is named beside the link. In the table, **Open in** has
+  a **Map** link that opens each result on the Map page.
 - The results come 50 at a time, "1–50 of 120", and **Show 50 more** adds the next ones below.
   The search pages up to its millionth result; narrow it, or ask the server, past that.
 
