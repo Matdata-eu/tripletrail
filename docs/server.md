@@ -3488,7 +3488,12 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   `localStorage` as `tripletrail-records-rail`); the grid pages, sorts and filters on the server
   (`/{ds}/search/results`, see [The search builder](#the-search-builder)). On a window wider
   than 1,400 px the top bar's dataset picker picks the dataset; on a narrower one the rail has
-  its own. A record opens in a
+  its own. Above the grid: the class and its count, **Edit cells**, a **⋯** menu (Download
+  CSV through `f=csv`, Import CSV, Open as SPARQL, Fit columns to the page, Fit to content and
+  the columns shown) and **+ New**; under it a search box (the model's `q`) and filters as chips
+  (#1261), each a `where` condition (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `between`, `true`,
+  `false`, `on`, `contains`). The link keeps them as `q=` and one `f=key op value` per chip; a
+  chip that does not fit its column is dropped. A record opens in a
   drawer over the grid's right side (#1260), a dialog labelled by its name, which leaves the
   grid's columns as they are: ↑/↓ to the previous and next record of the grid as filtered and
   sorted (across pages), its name, class and IRI, **Edit**, **Map** and **Open in** (Describe,
