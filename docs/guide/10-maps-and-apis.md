@@ -390,6 +390,12 @@ Above the grid are the class's name and count, **Edit cells**, the **⋯** menu 
 The link keeps the search and the filters (`q=` and an `f=` per chip, such as
 `f=maxSpeed+ge+120`), so a filtered grid can be shared or bookmarked.
 
+- The values read as text. The first column, headed by the class's name, gives each record's
+  name, or for a record without one the end of its IRI (`S03`), with the whole IRI as its
+  tooltip. A link to another record is a small chip with that record's name, a yes-or-no
+  value says *Yes* with a check or *No*, and a number stands right-aligned with its unit when
+  the shapes give one (`rd:unit`, or `qudt:hasUnit` such as `unit:KiloM-PER-HR`, which shows
+  as *km/h*). Columns are headed by the shape's `sh:name`. The CSV keeps the raw values.
 - Click a column's header to sort by it.
 - The grid pages through the records 50 at a time; the box at its foot shows 25, 100 or 500
   instead, and the browser keeps your choice. The server does the sorting, the filtering and
