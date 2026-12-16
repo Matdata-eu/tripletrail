@@ -66,6 +66,7 @@ spargebra = { path = "vendor/spargebra" }
 sparopt = { path = "vendor/sparopt" }
 spareval = { path = "vendor/spareval" }
 oxrdfxml = { path = "vendor/oxrdfxml" }
+oxttl = { path = "vendor/oxttl" }
 sparesults = { path = "vendor/sparesults" }
 # tiny_http 0.12, closing the connection after a body that failed half way (#549, see
 # vendor/tiny_http/TRIPLETRAIL.md).

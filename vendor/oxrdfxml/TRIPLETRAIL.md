@@ -18,6 +18,9 @@ advisories, RUSTSEC-2026-0194 (quadratic duplicate-attribute check) and RUSTSEC-
 3. **DOCTYPE entities are capped at 1 MiB** (`MAX_ENTITY_SIZE`): an entity declared from
    others grew with each level, so a few lines of DOCTYPE could take all the memory.
 
+4. **Triple terms nest at most 128 levels deep** (`src/parser.rs`, `rdf:parseType="Triple"`):
+   a deeper one is a syntax error, as in Oxigraph PR 2019 (see `vendor/oxttl/TRIPLETRAIL.md`).
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer oxrdfxml: if its release is on quick-xml 0.38 or later, drop this copy and
