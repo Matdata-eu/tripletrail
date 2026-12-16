@@ -4129,9 +4129,14 @@ in the browser's `localStorage` (`tripletrail-ui_embedding-models`).
 
 The web UI's **Search** page (`/$/ui/search/{ds}`, the top bar's dataset when the path names
 none) opens on the largest class's results (#1265). Its classes are tabs with their `count`
-(four, the rest under **More (n)**), a search box sets the search's `q`, and conditions on the
-class's properties ("Section where maxSpeed > 120 and from is Brussels-South") are added under
-**Conditions and columns**. The results follow each change (after 250 ms; an older answer is
+(four, the rest under **More (n)**), and a search box sets the search's `q`. A filter panel
+(#1266) has a facet per property: values with their counts (`/search/values` with the facet's
+own condition left out by `at`, and the number without a value from a `missing` search with
+`limit=1`) whose ticks make an `is` condition or an `any` group of them (`true`/`false` for
+booleans, `missing` for no value), and from/to pairs that make `between`, `ge` or `le` for numbers
+and `after` and `before` for dates. Four facets are open at first; a folded one asks nothing
+until it is opened. Other conditions ("Section where line contains 2") are edited under
+**Other conditions**. The results follow each change (after 250 ms; an older answer is
 dropped), the text and each complete condition show as chips to remove, and the search stays in
 the link (`?m=`, the JSON below), so links made before keep working. Each result links to its
 describe page, and **Open in Query** opens the search's SPARQL on the Query page. Three endpoints serve it, and programs; they read the same `search`

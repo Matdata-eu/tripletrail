@@ -1,0 +1,198 @@
+// The Search page's facets (#1266): values with counts, ranges, other conditions and the
+// narrow-screen Filters button, in Chromium, on the guide's sample network. `TRIPLETRAIL_BIN` names
+// the `tripletrail` binary (`target/debug/tripletrail` of the workspace by default).
+
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+// require() also finds a Playwright installed globally (NODE_PATH), which import does not.
+const { chromium } = createRequire(import.meta.url)("playwright");
+
+const here = dirname(fileURLToPath(import.meta.url));
+const workspace = join(here, "..", "..", "..", "..");
+const bin =
+  process.env.TRIPLETRAIL_BIN ??
+  join(resolve(workspace, process.env.CARGO_TARGET_DIR ?? "target"), "debug", "tripletrail");
+const network = join(workspace, "docs", "guide", "data", "network.ttl");
+const EX = "https://example.org/rail#";
+
+let server;
+let browser;
+let base;
+
+/** Starts `tripletrail serve` with the sample network on a free port, and waits until it is ready. */
+async function start() {
+  const child = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", network], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const address = await new Promise((resolve, reject) => {
+    let seen = "";
+    const look = (chunk) => {
+      seen += chunk;
+      const m = seen.match(/listening on (https?:\/\/[^/\s]+)\//);
+      if (m) resolve(m[1]);
+    };
+    child.stdout.on("data", look);
+    child.stderr.on("data", look);
+    child.on("exit", (code) => reject(new Error(`tripletrail exited (${code}): ${seen}`)));
+  });
+  for (let i = 0; i < 200; i++) {
+    const r = await fetch(address + "/$/ready").catch(() => null);
+    if (r && r.ok && (await r.json()).ready) break;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  return { child, address };
+}
+
+before(async () => {
+  assert.ok(existsSync(bin), `no tripletrail binary at ${bin}: cargo build -p tripletrail-server`);
+  ({ child: server, address: base } = await start());
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  await browser?.close();
+  server?.kill();
+});
+
+/**
+ * A page of a fresh browser context: wide enough for the top bar's search box, without the
+ * first-visit tour, and reaching only the test's server (the map's base tiles are refused, so
+ * the tests need no network). Errors thrown on the page fail the test.
+ */
+async function open(t) {
+  const context = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
+  await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
+  await context.route("**/*", (route) =>
+    route.request().url().startsWith(base) ? route.continue() : route.abort());
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  return page;
+}
+
+const count = (page) => page.locator("#sb-count");
+const flat = async (loc) => (await loc.innerText()).replace(/\s+/g, " ").trim();
+const link = (m) => base + "/$/ui/search/ds?m=" + encodeURIComponent(JSON.stringify(m));
+const facet = (page, key) => page.locator(`.sb-facet[data-key="${key}"]`);
+/** A facet's value row: its checkbox and its count. */
+const value = (page, key, text) => facet(page, key).locator(".sb-fv", { hasText: text });
+const n = async (row) => Number((await row.locator(".sb-fv-n").innerText()).replace(/\D/g, ""));
+/** The model in the page's link. */
+const model = (page) => JSON.parse(new URL(page.url()).searchParams.get("m"));
+
+test("Facets: a tick narrows the results to its count, and the other facets' counts follow", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/search/ds");
+  await count(page).filter({ hasText: "12 of 12 Section" }).waitFor();
+  const bxs = value(page, "from", "Brussels-South");
+  await bxs.waitFor();
+  const first = await n(bxs);
+  assert.equal(first, 3);
+  await bxs.locator("input").check();
+  await count(page).filter({ hasText: `${first} of 12 Section` }).waitFor();
+  // A second value of the same facet: either of them, and its count was what it adds.
+  const mec = value(page, "from", "Mechelen");
+  const second = await n(mec);
+  await mec.locator("input").check();
+  await count(page).filter({ hasText: `${first + second} of 12 Section` }).waitFor();
+  assert.deepEqual(model(page).where, [{ any: [
+    { key: "from", op: "is", value: "https://example.org/rail#BXS", label: "Brussels-South" },
+    { key: "from", op: "is", value: "https://example.org/rail#MEC", label: "Mechelen" }] }]);
+  // The from facet keeps every value (its own condition is left out of its counts); the line
+  // facet counts only the five sections found.
+  await page.waitForFunction(() => {
+    const rows = [...document.querySelectorAll('.sb-facet[data-key="line"] .sb-fv-n')];
+    return rows.length && rows.reduce((a, r) => a + Number(r.textContent || 0), 0) === 5;
+  });
+  assert.ok(await value(page, "from", "Namur").count(), "the from facet still lists the others");
+  assert.match(await flat(page.locator("#sb-chips")), /from is Brussels-South or from is Mechelen/);
+  // Unticking both gives every section again.
+  await bxs.locator("input").uncheck();
+  await mec.locator("input").uncheck();
+  await count(page).filter({ hasText: "12 of 12 Section" }).waitFor();
+  assert.deepEqual(model(page).where, []);
+});
+
+test("Facets: a number range, yes or no, and the keyboard", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/search/ds");
+  await count(page).filter({ hasText: "12 of 12 Section" }).waitFor();
+  // The fifth facet is folded at first.
+  await facet(page, "maxSpeed").locator("summary").click();
+  await page.fill('[aria-label="maxSpeed from"]', "200");
+  await page.locator('[aria-label="maxSpeed from"]').press("Enter");
+  await count(page).filter({ hasText: "1 of 12 Section" }).waitFor();
+  assert.deepEqual(model(page).where, [{ key: "maxSpeed", op: "ge", value: "200" }]);
+  await page.fill('[aria-label="maxSpeed from"]', "100");
+  await page.fill('[aria-label="maxSpeed to"]', "130");
+  await page.locator('[aria-label="maxSpeed to"]').press("Tab");
+  await count(page).filter({ hasText: "3 of 12 Section" }).waitFor();
+  assert.deepEqual(model(page).where, [{ key: "maxSpeed", op: "between", value: "100..130" }]);
+  // Yes or no, ticked with the keyboard; the count is read with the value.
+  const no = facet(page, "electrified").getByRole("checkbox", { name: /^no, 1 results$/ });
+  await no.focus();
+  await page.keyboard.press("Space");
+  await count(page).filter({ hasText: "1 of 12 Section" }).waitFor();
+  assert.deepEqual(model(page).where[1], { key: "electrified", op: "false" });
+});
+
+test("Facets: an old link round-trips; what no facet shows stays an editable condition", async (t) => {
+  const page = await open(t);
+  const where = [
+    { key: "line", op: "contains", value: "2" },
+    { any: [{ key: "from", op: "is", value: "https://example.org/rail#BXN" }, { key: "maxSpeed", op: "eq", value: "300" }] },
+    { key: "maxSpeed", op: "between", value: "100..200" },
+  ];
+  await page.goto(link({ class: "Section", where, show: ["lengthKm"] }));
+  await count(page).filter({ hasText: "1 of 12 Section" }).waitFor();
+  assert.deepEqual(model(page).where, where);
+  // The range is in its facet; the other two are rows under Other conditions.
+  assert.equal(await page.inputValue('[aria-label="maxSpeed from"]'), "100");
+  assert.equal(await page.inputValue('[aria-label="maxSpeed to"]'), "200");
+  assert.equal(await page.locator("#sb-builder .sb-row").count(), 3);
+  // Editing one of them still works.
+  await page.locator("#sb-builder .sb-row input.sb-value").first().fill("x");
+  await count(page).filter({ hasText: "0 of 12 Section" }).waitFor();
+  assert.equal(model(page).where[0].value, "x");
+  // The column a link shows is kept by the results.
+  assert.match(await flat(page.locator("#sb-columns")), /lengthKm/);
+});
+
+test("Facets: Filter properties finds a facet, and a folded facet asks nothing until it opens", async (t) => {
+  const page = await open(t);
+  const asked = [];
+  page.on("request", (r) => { if (r.url().includes("/search/values")) asked.push(new URL(r.url()).searchParams.get("key")); });
+  await page.goto(base + "/$/ui/search/ds");
+  await count(page).filter({ hasText: "12 of 12 Section" }).waitFor();
+  await value(page, "from", "Brussels-South").waitFor();
+  assert.equal(await facet(page, "to").getAttribute("open"), null);
+  assert.ok(!asked.includes("to"), "the folded facet was not asked");
+  await page.fill("#sb-facet-find", "to");
+  assert.deepEqual(await page.locator("#sb-facet-list .sb-facet").evaluateAll((x) => x.map((d) => d.dataset.key)), ["to"]);
+  await facet(page, "to").locator("summary").click();
+  await value(page, "to", "Antwerp-Central").waitFor();
+  assert.ok(asked.includes("to"));
+});
+
+test("Facets: on a narrow screen they fold into a Filters (n) button", async (t) => {
+  const page = await open(t);
+  await page.setViewportSize({ width: 600, height: 900 });
+  await page.goto(link({ class: "Section", where: [{ key: "maxSpeed", op: "ge", value: "200" }], show: [] }));
+  await count(page).filter({ hasText: "1 of 12 Section" }).waitFor();
+  const btn = page.locator("#sb-filters-btn");
+  assert.equal(await btn.innerText(), "Filters (1)");
+  assert.equal(await page.locator("#sb-facets").isVisible(), false);
+  await btn.click();
+  assert.equal(await page.locator("#sb-facets").isVisible(), true);
+  assert.equal(await btn.getAttribute("aria-expanded"), "true");
+});
