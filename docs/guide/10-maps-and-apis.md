@@ -298,7 +298,7 @@ Above the results, **Table** and **Cards** switch how they show:
 - **Cards** show each result's name, its class and the shown properties, for a few results with
   long values.
 - The results come 50 at a time, "1–50 of 120", and **Show 50 more** adds the next ones below.
-  The search pages up to its millionth result; narrow it, or ask the server, past that.
+  The search pages up to its millionth result; narrow it to see past that.
 
 - **Search this area**, in a layer's **Filter** panel on the Map page, opens the Search page
   on that class within the area the map shows, as an "In the map area" chip. Its × searches
