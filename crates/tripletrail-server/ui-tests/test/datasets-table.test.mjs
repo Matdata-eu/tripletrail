@@ -91,6 +91,20 @@ test("sort, search, columns and the Query and Map buttons", async (t) => {
   const first = page.locator("#datasets-table tbody tr").first().locator("td").first();
   assert.deepEqual(await first.locator("button").allInnerTexts(), ["Query", "Map"]);
   assert.equal(await fits(page), true, "the default columns fit 1280 px");
+  // The layout holds (#1257): the dataset dialog's rules for its "Open in" row and its cards
+  // once matched this table's first cell and card, which made the cell a narrow flex box and
+  // the tools wrap. Query and Map sit side by side, one size and one look, on one line per row.
+  assert.equal(await first.evaluate((td) => getComputedStyle(td).display), "table-cell");
+  assert.equal(await page.locator(".ds-card").evaluate((c) => getComputedStyle(c).display), "block");
+  const look = await first.locator("button").evaluateAll((bs) => bs.map((b) => {
+    const r = b.getBoundingClientRect();
+    const s = getComputedStyle(b);
+    return { top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height), bg: s.backgroundColor, color: s.color };
+  }));
+  assert.deepEqual(look[0], look[1], "Query and Map look the same and sit on one line");
+  const heights = await page.locator("#datasets-tools").locator("input, button").evaluateAll((xs) =>
+    [...new Set(xs.filter((x) => x.offsetParent).map((x) => Math.round(x.getBoundingClientRect().height)))]);
+  assert.deepEqual(heights, [32], "the search, the mode buttons and Columns are one height");
 
   // Sort: the header is a button; aria-sort says the order; a second click reverses it.
   const triples = page.locator('#datasets-table [data-sort="triples"]');
