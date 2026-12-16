@@ -111,6 +111,11 @@ version the rest of the workspace uses).
 16. **`NOW()` is read on its first call** (#971, `src/eval.rs`, `SimpleEvaluator::now`): the
    local time (whose time zone costs a file read) was read for every query; it is now read when
    a query first calls `NOW()`, and every call of that query still gets the same value.
+17. **`COUNT(expr)` skips the rows its expression fails on** (#1271, `src/eval.rs`,
+   `AccumulatorWrapper::CountExpression` and `CountDistinctExpression`): an error in one row made
+   the whole count an error (unbound); now that row is not counted and the others are, as in
+   Jena and Oxigraph, with or without `DISTINCT`. The internal-term path (`CountInternal`) already
+   did this.
 
 To move to a newer spareval: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test derived_datatypes`.
