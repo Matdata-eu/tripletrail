@@ -158,4 +158,46 @@ test("a long press on touch opens the menu", async (t) => {
   }, [x, y]);
   await page.locator("#map-menu").waitFor();
   assert.equal((await labels(page))[0], "copy");
+  // The finger lifts: a phone may then send a tap's touch and mouse events, which leave it open.
+  await page.evaluate(([x, y]) => {
+    const target = document.querySelector("#map-canvas .maplibregl-canvas-container");
+    const touch = new Touch({ identifier: 1, target, clientX: x, clientY: y + 120 });
+    target.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [touch], bubbles: true }));
+    target.dispatchEvent(new TouchEvent("touchstart", { touches: [touch], changedTouches: [touch], bubbles: true }));
+    target.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [touch], bubbles: true }));
+    target.dispatchEvent(new MouseEvent("mousedown", { clientX: x, clientY: y + 120, bubbles: true }));
+  }, [x, y]);
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator("#map-menu").count(), 1, "the release of the long press closed the menu");
+  // A later tap elsewhere closes it.
+  await page.waitForTimeout(700);
+  await page.mouse.click(x - 150, y - 100);
+  await page.locator("#map-menu").waitFor({ state: "detached" });
+});
+
+test("building the map again leaves no extra key listener on window", async (t) => {
+  const { page } = await openMap(t);
+  const cdp = await page.context().newCDPSession(page);
+  const keyListeners = async () => {
+    const { result } = await cdp.send("Runtime.evaluate", { expression: "window" });
+    const { listeners } = await cdp.send("DOMDebugger.getEventListeners", { objectId: result.objectId });
+    return listeners.filter((l) => l.type === "keydown").length;
+  };
+  const before = await keyListeners();
+  for (let i = 0; i < 3; i++) {
+    // To another page and back: the map is torn down and built again.
+    const tile = page.waitForResponse((r) => /\/ds\/tiles\//.test(r.url()) && r.status() === 200);
+    await page.evaluate(() => { history.pushState(null, "", location.pathname.replace(/map\/.*/, "query")); dispatchEvent(new PopStateEvent("popstate")); });
+    await page.waitForFunction(() => document.body.dataset.page !== "map");
+    await page.goBack();
+    await page.waitForFunction(() => document.body.dataset.page === "map");
+    await tile;
+  }
+  assert.equal(await keyListeners(), before);
+  // Esc still closes the menu.
+  const box = await page.locator("#map-canvas canvas").first().boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: "right" });
+  await page.locator("#map-menu").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("#map-menu").waitFor({ state: "detached" });
 });

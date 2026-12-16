@@ -12,6 +12,8 @@
   /** How long a touch must rest, in ms, and how far it may wander, in px, to open the menu. */
   const LONG_PRESS = 550;
   const SLOP = 10;
+  // After the release of a long press, how long (ms) a tap's events cannot close the menu.
+  const QUIET = 600;
 
   /** A coordinate to 5 decimals (about a metre), as text. */
   const fix = (x) => (Math.round(x * 1e5) / 1e5).toFixed(5);
@@ -69,7 +71,15 @@
       document.removeEventListener("touchstart", outside, true);
       if (back && back.isConnected) back.focus({ preventScroll: true });
     }
-    function outside(e) { if (menu && !menu.contains(e.target)) close(); }
+    // After a long press the finger is still down, and on its release a phone may send the
+    // touch and mouse events of a tap: none of them closes the menu that press opened.
+    let pressing = false;
+    let quietUntil = 0;
+    function outside(e) {
+      if (!menu || menu.contains(e.target)) return;
+      if (pressing || performance.now() < quietUntil) return;
+      close();
+    }
 
     function open(point, lngLat) {
       close();
@@ -134,6 +144,7 @@
       timer = setTimeout(() => {
         timer = null;
         if (ctx.busy && ctx.busy()) return;
+        pressing = true;
         open(start, map.unproject([start.x, start.y]));
       }, LONG_PRESS);
     }, { passive: true });
@@ -143,11 +154,16 @@
       const r = canvas.getBoundingClientRect();
       if (Math.hypot(t.clientX - r.left - start.x, t.clientY - r.top - start.y) > SLOP) cancel();
     }, { passive: true });
-    canvas.addEventListener("touchend", cancel, { passive: true });
-    canvas.addEventListener("touchcancel", cancel, { passive: true });
+    const release = () => {
+      cancel();
+      if (pressing) { pressing = false; quietUntil = performance.now() + QUIET; }
+    };
+    canvas.addEventListener("touchend", release, { passive: true });
+    canvas.addEventListener("touchcancel", release, { passive: true });
 
     map.on("movestart", close);
-    window.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+    // Esc on the map closes the menu; the listener goes with the map's container.
+    container.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
 
     return { open, close };
   }
