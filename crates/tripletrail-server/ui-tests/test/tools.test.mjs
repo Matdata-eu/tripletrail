@@ -279,6 +279,7 @@ test("Records: a class's records sort, filter and open as a form", async (t) => 
   assert.match(page.url(), /iri=https%3A%2F%2Fexample\.org%2Frail%23S07/);
   await page.locator("#records-record a", { hasText: "Leuven" }).click();
   await page.locator(".records-record-head h2", { hasText: "Leuven" }).waitFor();
+  await page.getByRole("tab", { name: /Linked from/ }).click();
   assert.match(await page.locator("#records-incoming").innerText(), /S06/);
 });
 

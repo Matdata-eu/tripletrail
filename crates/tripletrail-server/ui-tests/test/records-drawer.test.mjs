@@ -119,12 +119,16 @@ test("a record opens in a drawer over the grid, which keeps its column widths", 
   await drawer(page).locator(".records-open-in summary").click();
   for (const name of ["Describe", "Explore"]) assert.equal(await drawer(page).getByRole("link", { name }).count(), 1, name);
   assert.equal(await drawer(page).getByRole("button", { name: "Open as SPARQL" }).count(), 1);
+  // Esc closes the menu first, and leaves the drawer open.
+  await page.keyboard.press("Escape");
+  assert.equal(await drawer(page).locator(".records-open-in[open]").count(), 0);
+  assert.equal(await drawer(page).isVisible(), true);
   // The tabs: Details (with a small map of the geometry), Linked from (n) and Triples.
   const tabs = drawer(page).getByRole("tab");
   assert.deepEqual(await tabs.allInnerTexts(), ["Details", "Linked from (0)", "Triples"]);
   assert.equal(await drawer(page).locator(".records-sketch svg path").count() > 0, true, "a map of the geometry");
   await drawer(page).getByRole("tab", { name: "Triples" }).click();
-  await drawer(page).locator(".records-triples td", { hasText: "Brussels-North" }).first().waitFor();
+  await drawer(page).locator(".records-triples td", { hasText: EX + "BXN" }).first().waitFor();
   // Esc closes it; the grid is as it was and the row has focus again.
   await page.keyboard.press("Escape");
   await drawer(page).waitFor({ state: "hidden" });
@@ -151,30 +155,22 @@ test("previous and next follow the grid's filter and sort, across its pages", as
   // Filter: the sections from 120 km/h, sorted by length, longest first.
   await page.getByLabel("Filter maxSpeed").fill(">=120");
   await page.getByLabel("Filter maxSpeed").press("Enter");
-  await page.waitForFunction(() => /^\d+ records$/.test(document.querySelector("#records-count").textContent));
-  const total = Number((await page.locator("#records-count").textContent()).split(" ")[0]);
-  assert.ok(total > 25, `${total} sections`);
+  // The grid's order, as the server gives it for the same search.
+  const m = { class: "Section", where: [{ key: "maxSpeed", op: "ge", value: "120" }], sort: { key: "lengthKm", desc: true }, show: ["lengthKm", "maxSpeed"] };
+  const answer = await (await fetch(base + "/ds/search/results?limit=100&m=" + encodeURIComponent(JSON.stringify(m)))).json();
+  const order = answer.rows.map((r) => r.iri);
+  assert.ok(order.length > 25, `${order.length} sections`);
+  await page.waitForFunction((n) => document.querySelector("#records-count").textContent === n + " records", order.length);
   const length = page.locator('.tabulator-col[tabulator-field="lengthKm"] .tabulator-col-title');
   await length.click();
   await length.click();
   await page.waitForFunction(() => document.querySelector('.tabulator-col[tabulator-field="lengthKm"]').getAttribute("aria-sort") === "descending");
-  // What the grid shows, page after page, in order.
-  const order = [];
-  for (;;) {
-    await rows(page).first().waitFor();
-    order.push(...await rows(page).evaluateAll((r) => r.map((x) => x.querySelector("a[data-iri]").dataset.iri)));
-    const next = page.locator(".tabulator-page[data-page=next]");
-    if (await next.isDisabled()) break;
-    await next.click();
-    await page.waitForFunction((n) => document.querySelector("#records-table .tabulator-row a[data-iri]")?.dataset.iri !== n, order.at(-1));
-  }
-  assert.equal(order.length, total);
-  await page.locator(".tabulator-page[data-page=first]").click();
   await page.waitForFunction((n) => document.querySelector("#records-table .tabulator-row a[data-iri]")?.dataset.iri === n, order[0]);
   // Open the 24th, then step down over the page's end and back up again.
-  await rows(page).nth(23).locator("a[data-iri]").click();
+  await rows(page).nth(23).locator("a[data-iri]").first().click();
   const at = (i) => page.waitForFunction(([iri, n]) => new URL(location.href).searchParams.get("iri") === iri
-    && document.querySelector("#records-position")?.textContent === n, [order[i], `${i + 1} of ${order.length}`]);
+    && document.querySelector("#records-position")?.textContent === n
+    && document.querySelector("#records-record .records-tabs") != null, [order[i], `${i + 1} of ${order.length}`]);
   await at(23);
   const next = drawer(page).getByRole("button", { name: "Next record" });
   const prev = drawer(page).getByRole("button", { name: "Previous record" });
