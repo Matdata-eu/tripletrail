@@ -2,6 +2,8 @@
 
 use crate::lexer::{N3Lexer, N3LexerMode, N3LexerOptions, N3Token, resolve_local_name};
 use crate::toolkit::{Lexer, Parser, RuleRecognizer, RuleRecognizerError, TokenOrLineJump};
+#[cfg(feature = "rdf-12")]
+use crate::MAX_NUMBER_OF_NESTED_TRIPLES;
 use crate::{MAX_BUFFER_SIZE, MIN_BUFFER_SIZE};
 use oxiri::Iri;
 #[cfg(feature = "rdf-12")]
@@ -1162,13 +1164,21 @@ impl RuleRecognizer for TriGRecognizer {
                         self
                     }
                     N3Token::Punctuation("<<(") => {
-                        self.stack.push(TriGState::TripleTermEnd { emit: false });
-                        self.stack
-                            .push(TriGState::ReifiedTripleObject { is_reified: false });
-                        self.stack.push(TriGState::Verb);
-                        self.stack
-                            .push(TriGState::ReifiedTripleSubject { is_reified: false });
-                        self
+                        // tripletrail: cap the nesting of triple terms (Oxigraph PR 2019).
+                        if self.too_many_nested_triple_terms() {
+                            self.error(
+                                errors,
+                                "Too many nested triple terms. The parser fails here to avoid a stack overflow.",
+                            )
+                        } else {
+                            self.stack.push(TriGState::TripleTermEnd { emit: false });
+                            self.stack
+                                .push(TriGState::ReifiedTripleObject { is_reified: false });
+                            self.stack.push(TriGState::Verb);
+                            self.stack
+                                .push(TriGState::ReifiedTripleSubject { is_reified: false });
+                            self
+                        }
                     }
                     N3Token::Punctuation("<<") if is_reified => {
                         self.stack
@@ -1271,6 +1281,18 @@ impl TriGRecognizer {
                 lexer_options: N3LexerOptions { base_iri },
             },
         )
+    }
+
+    /// A triple term only nests in the object of another one, so the open ones are on top of the stack.
+    // tripletrail: the nesting cap of Oxigraph PR 2019.
+    #[cfg(feature = "rdf-12")]
+    fn too_many_nested_triple_terms(&self) -> bool {
+        self.stack
+            .iter()
+            .rev()
+            .take_while(|s| matches!(s, TriGState::TripleTermEnd { .. }))
+            .count()
+            >= MAX_NUMBER_OF_NESTED_TRIPLES
     }
 
     #[must_use]

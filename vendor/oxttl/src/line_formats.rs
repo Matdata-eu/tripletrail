@@ -2,6 +2,8 @@
 
 use crate::lexer::{N3Lexer, N3LexerMode, N3LexerOptions, N3Token};
 use crate::toolkit::{Lexer, Parser, RuleRecognizer, RuleRecognizerError, TokenOrLineJump};
+#[cfg(feature = "rdf-12")]
+use crate::MAX_NUMBER_OF_NESTED_TRIPLES;
 use crate::{MAX_BUFFER_SIZE, MIN_BUFFER_SIZE};
 #[cfg(feature = "rdf-12")]
 use oxrdf::Triple;
@@ -150,9 +152,26 @@ impl RuleRecognizer for NQuadsRecognizer {
                     }
                     #[cfg(feature = "rdf-12")]
                     N3Token::Punctuation("<<(") => {
-                        self.stack.push(NQuadsState::AfterQuotedTriple);
-                        self.stack.push(NQuadsState::ExpectSubject);
-                        self
+                        // tripletrail: cap the nesting of triple terms (Oxigraph PR 2019).
+                        if self
+                            .stack
+                            .iter()
+                            .filter(|s| matches!(s, NQuadsState::AfterQuotedTriple))
+                            .count()
+                            >= MAX_NUMBER_OF_NESTED_TRIPLES
+                        {
+                            self.error(
+                                context,
+                                results,
+                                errors,
+                                TokenOrLineJump::Token(token),
+                                "Too many nested triple terms. The parser fails here to avoid a stack overflow.",
+                            )
+                        } else {
+                            self.stack.push(NQuadsState::AfterQuotedTriple);
+                            self.stack.push(NQuadsState::ExpectSubject);
+                            self
+                        }
                     }
                     _ => self.error(
                         context,
