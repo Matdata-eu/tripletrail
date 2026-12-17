@@ -75,7 +75,7 @@ for every row (Oxigraph's optimizer does not reorder inside `EXISTS`).
 A numeric range `FILTER(?km >= a && ?km <= b)` on a variable bound by `?x ex:km ?km` is answered
 from a value-ordered index of `ex:km`'s numeric objects, built on first use (from the store's
 count of quads per object, #1327: 50 ms for 4 million offers) or ahead by
-`Engine::warm_range_columns(max_values)`, and patched by writes to `ex:km`: the literals in the range become a `VALUES` block the pattern starts from,
+`Engine::warm_range_columns(max_values, max_bytes)`, and patched by writes to `ex:km`: the literals in the range become a `VALUES` block the pattern starts from,
 when the range is small next to the rest of the pattern (`explain` lists the decision). On 313 k
 line references, "between km 100 and 100.2 on any line" takes 1.6 ms instead of 556 ms, and
 "km above 199.9" 0.6 ms instead of 86 ms; with a selective line constant the pattern keeps
@@ -86,7 +86,10 @@ The same index answers `ORDER BY ?v LIMIT k` when `?v` is the object of one trip
 with a constant predicate whose objects are all numbers (`?t a ex:Track ; ex:speed ?v ;
 rdfs:label ?l`): the pattern is joined from the best values only, enough of them for a few
 times `k` triples, and from more when too few rows come out; past a share of the predicate's
-triples it is joined whole, as before. The pattern may be that one triple pattern alone
+triples it is joined whole, as before. When another triple pattern with a constant subject or
+object matches fewer than eight times `k` triples (`?o ex:product ex:p1 ; ex:price ?v`), the
+pattern is joined whole from it and sorted instead, as the best values would seldom be its rows
+(#1338). The pattern may be that one triple pattern alone
 (`?t ex:speed ?v`), and the top-k may be a sub-select, also one that is only counted
 (`SELECT (COUNT(*) AS ?n) { { SELECT … ORDER BY DESC(?v) LIMIT 20 } }`). This is for the
 default graph, or one named graph when the pattern is inside `GRAPH <g>`, and the ids executor;

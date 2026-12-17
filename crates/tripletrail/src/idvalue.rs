@@ -31,6 +31,9 @@ pub(crate) enum Value {
     Decimal(i128),
     /// An `xsd:double`, always finite: an inline one, or computed from one (#11).
     Double(f64),
+    /// An `xsd:float`, always finite: made by an `xsd:float` cast, or computed from one
+    /// (#1326).
+    Float(f32),
     DateTime {
         /// `xsd:date`, else `xsd:dateTime`.
         date: bool,
@@ -47,6 +50,7 @@ pub(crate) fn distinct_key(v: Value) -> Option<(u8, i128)> {
         Value::Integer(i) => (0, i128::from(i)),
         Value::Decimal(d) => (1, d),
         Value::Double(d) => (2, i128::from(d.to_bits())),
+        Value::Float(f) => (3, i128::from(f.to_bits())),
         Value::DateTime { .. } => return None,
     })
 }
@@ -163,6 +167,7 @@ pub(crate) fn literal(v: Value, form: Form) -> Option<Literal> {
         Value::Integer(i) => Literal::from(i),
         Value::Decimal(d) => Literal::new_typed_literal(decimal_lexical(d, form), xsd::DECIMAL),
         Value::Double(d) => Literal::from(oxsdatatypes::Double::from(d)),
+        Value::Float(f) => Literal::from(oxsdatatypes::Float::from(f)),
         Value::DateTime { .. } => return None,
     })
 }
@@ -270,7 +275,7 @@ pub(crate) fn compile<'k>(
                 // A decimal or integer divided by zero: an error, as the evaluator's.
                 if matches!(op, Op::Divide)
                     && matches!(y, Value::Integer(0) | Value::Decimal(0))
-                    && !matches!(x, Value::Double(_))
+                    && !matches!(x, Value::Double(_) | Value::Float(_))
                 {
                     return Some(Err(()));
                 }
@@ -284,6 +289,7 @@ pub(crate) fn compile<'k>(
                     Ok(Value::Integer(i)) => Value::Integer(i.checked_neg()?),
                     Ok(Value::Decimal(d)) => Value::Decimal(d.checked_neg()?),
                     Ok(Value::Double(d)) => Value::Double(-d),
+                    Ok(Value::Float(f)) => Value::Float(-f),
                     Ok(_) => return None,
                     Err(()) => return Some(Err(())),
                 }))
@@ -330,6 +336,16 @@ pub(crate) fn compile<'k>(
                     None => string_of(snapshot, id, |s| test.matches(s))?,
                 };
                 Some(Ok(Value::Integer(i64::from(is))))
+            })
+        }
+        // `xsd:float` of a number (#1326), as the evaluator casts: by value, to the nearest
+        // float (BSBM BI Q3's `xsd:float(?count) / ?other`).
+        E::FunctionCall(Function::Custom(f), args) if f.as_ref() == xsd::FLOAT => {
+            let [a] = args.as_slice() else { return None };
+            let a = cast_argument(a, t, snapshot, ahead)?;
+            Box::new(move |row| match a(row)? {
+                Ok(x) => to_float(x).map(|f| Ok(Value::Float(f))),
+                Err(()) => Some(Err(())),
             })
         }
         // `xsd:integer` and `xsd:decimal` of a number (#11), as the evaluator casts. A cast to
@@ -693,6 +709,18 @@ fn arithmetic(op: Op, x: Value, y: Value) -> Option<Value> {
             };
             r.is_finite().then_some(Value::Double(r))
         }
+        // A float with a float, a decimal or an integer: a float, computed in single
+        // precision as the evaluator's `oxsdatatypes::Float` (#1326).
+        (Value::Float(_), _) | (_, Value::Float(_)) => {
+            let (a, b) = (to_float(x)?, to_float(y)?);
+            let r = match op {
+                Op::Add => a + b,
+                Op::Subtract => a - b,
+                Op::Multiply => a * b,
+                Op::Divide => a / b,
+            };
+            r.is_finite().then_some(Value::Float(r))
+        }
         // A quotient of integers or decimals is a decimal, the evaluator's
         // (`spareval::decimal_divide`, as Jena: exact, else 24 fraction digits, which the
         // evaluator writes as a literal of its own and the kernels give up on). By zero is an
@@ -778,8 +806,23 @@ fn double(v: Value) -> Option<f64> {
             oxsdatatypes::Decimal::from_be_bytes(d.to_be_bytes()),
         )),
         Value::Double(d) => d,
+        Value::Float(f) => f64::from(f),
         Value::DateTime { .. } => return None,
     })
+}
+
+/// A number as a float, converted as the evaluator converts it (`oxsdatatypes`): `None` for
+/// a double (the pair is computed as doubles), a date, or a value out of the float's range.
+fn to_float(v: Value) -> Option<f32> {
+    let f = f32::from(match v {
+        Value::Integer(i) => oxsdatatypes::Float::from(oxsdatatypes::Integer::from(i)),
+        Value::Decimal(d) => {
+            oxsdatatypes::Float::from(oxsdatatypes::Decimal::from_be_bytes(d.to_be_bytes()))
+        }
+        Value::Float(f) => return Some(f),
+        Value::Double(_) | Value::DateTime { .. } => return None,
+    });
+    f.is_finite().then_some(f)
 }
 
 fn decimal(v: Value) -> Option<i128> {
@@ -862,7 +905,8 @@ fn cast(to_integer: bool, x: Value) -> Option<Value> {
             let d: oxsdatatypes::Decimal = format!("{d}").parse().ok()?;
             i128::from_be_bytes(d.to_be_bytes())
         }
-        Value::DateTime { .. } => return None,
+        // The evaluator casts a float through its own decimal form: left to it.
+        Value::Float(_) | Value::DateTime { .. } => return None,
     };
     Some(if to_integer {
         Value::Integer(i64::try_from(decimal / ONE).ok()?)
@@ -893,6 +937,11 @@ pub(crate) fn compare(x: Value, y: Value) -> Option<Option<Ordering>> {
         (Value::Double(_), Value::Integer(_) | Value::Decimal(_) | Value::Double(_))
         | (Value::Integer(_) | Value::Decimal(_), Value::Double(_)) => {
             Some(double(x)?.partial_cmp(&double(y)?))
+        }
+        // A float with a float, a decimal or an integer: as floats, as the evaluator.
+        (Value::Float(_), Value::Integer(_) | Value::Decimal(_) | Value::Float(_))
+        | (Value::Integer(_) | Value::Decimal(_), Value::Float(_)) => {
+            Some(to_float(x)?.partial_cmp(&to_float(y)?))
         }
         (Value::Integer(a), Value::Integer(b)) => Some(Some(a.cmp(&b))),
         (Value::Integer(_) | Value::Decimal(_), Value::Integer(_) | Value::Decimal(_)) => {
