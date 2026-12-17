@@ -2173,12 +2173,17 @@ fn path_sizes(path: &PropertyPathExpression) -> [usize; 4] {
         }
         PropertyPathExpression::Sequence(a, b) => {
             let (a, b) = (path_sizes(a), path_sizes(b));
-            // We do a for loop join in the best direction
+            // tripletrail: in the direction the evaluator walks it (#1319): from the end when
+            // only the end is bound, else from the start. Sized in the cheaper direction, a
+            // sequence with both ends free whose last step is rare (`ex:tent/ex:corridor`, 5
+            // triples) looked 5 rows, but is read from every `ex:tent` triple: a UNION branch
+            // looked up for each section of a page started from it, not from the section.
             each(&|start_bound, end_bound| {
-                min(
-                    a[bounds(start_bound, false)].saturating_mul(b[bounds(true, end_bound)]),
-                    a[bounds(start_bound, true)].saturating_mul(b[bounds(false, end_bound)]),
-                )
+                if end_bound && !start_bound {
+                    a[bounds(false, true)].saturating_mul(b[bounds(false, true)])
+                } else {
+                    a[bounds(start_bound, false)].saturating_mul(b[bounds(true, end_bound)])
+                }
             })
         }
         PropertyPathExpression::Alternative(a, b) => {
