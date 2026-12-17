@@ -908,7 +908,9 @@ only: a `POST` needs no admin rights.
 
 Every write of a dataset's shapes records what changed (#1347), in the shapes folder's
 `history/`, one Turtle file per write, kept with the store (copies and snapshots carry it) and
-never pruned. `…/shapes/sparql` reads it as the named graph `urn:tripletrail:shapes:history`.
+never pruned. `…/shapes/sparql` reads it as the named graph `urn:tripletrail:shapes:history`,
+for a query that names that graph or reads graphs by a variable (`GRAPH ?g`, `FROM NAMED`);
+the records are read once and kept, so a later query reads only those written since.
 A write is a `prov:Activity` (`urn:tripletrail:shapes:change:N`) with:
 
 - `prov:endedAtTime`, `tts:sequence` (N), `tts:changeKind`: `files` (`PUT …/shapes/files`),

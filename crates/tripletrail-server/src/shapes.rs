@@ -1139,9 +1139,10 @@ fn sparql(
     };
     let active = active(state, entry, params, &View::default(), None)?;
     // The history of the shapes' writes (#1347), next to the layers.
-    let history = folder(state, entry)
-        .map(|f| history::graph(&f))
-        .unwrap_or_default();
+    // Read (only the records written since the last query) when the query can reach it.
+    let folder = folder(state, entry)
+        .ok()
+        .filter(|_| history::reaches(&query));
     let mut quads = Vec::new();
     {
         use tripletrail::oxigraph::io::RdfSerializer;
@@ -1157,12 +1158,18 @@ fn sparql(
             (graph(shapes::GENERATED_SET), Some(&active.generated)),
             (graph(PACK_SET), active.pack.as_ref()),
             (graph(LOCAL_SET), active.own.as_ref()),
-            (graph(history::GRAPH), Some(&history)),
         ];
         for (name, layer) in layers {
             for t in layer.into_iter().flat_map(Graph::iter) {
                 writer.serialize_quad(t.in_graph(name.as_ref()))?;
             }
+        }
+        if let Some(folder) = &folder {
+            let name = graph(history::GRAPH);
+            history::with_graph(folder, |g| {
+                g.iter()
+                    .try_for_each(|t| writer.serialize_quad(t.in_graph(name.as_ref())))
+            })?;
         }
         writer.finish()?;
     }

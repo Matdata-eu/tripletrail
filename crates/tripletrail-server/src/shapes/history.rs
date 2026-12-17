@@ -97,7 +97,9 @@ fn sh(local: &str) -> NamedNode {
 
 /// Records the write that changed the layer from `before` to `after` in `folder`'s history.
 /// Called under the shapes' write lock, after the write is in place: a failure here leaves
-/// the write as it is, and the next write's changes still hold this one's.
+/// the write as it is, and the next write's changes still hold this one's. The next number is
+/// taken from the folder under that lock, which is one process's: two servers writing one
+/// shapes folder are not covered (as for the versions, which have the same limit).
 pub(crate) fn record(folder: &Path, change: Change<'_>, before: &Graph, after: &Graph, made: Made) {
     if let Err(e) = write(folder, change, before, after, made) {
         eprintln!(
@@ -250,15 +252,66 @@ fn sequence(dir: &Path) -> Vec<u64> {
     seqs
 }
 
-/// The history of `folder`'s shapes as one graph (empty without one). A file that cannot be
-/// read is left out.
-pub(crate) fn graph(folder: &Path) -> Graph {
+/// The history read so far, by shapes folder: the last record read, and the records as one
+/// graph. A query reads only the records written since (#1347 review).
+struct Read {
+    last: u64,
+    graph: Graph,
+}
+
+static READ: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, Read>>> =
+    std::sync::Mutex::new(None);
+
+/// Whether a query on the shapes can read the history: it names its graph, or reads graphs
+/// by a variable or with `FROM NAMED`. Others leave the history out (and do not read it).
+pub(crate) fn reaches(query: &str) -> bool {
+    if query.contains(GRAPH)
+        || (query.contains("urn:tripletrail:shapes:") && query.contains("history"))
+    {
+        return true;
+    }
+    let upper = query.to_ascii_uppercase();
+    if upper.contains("FROM NAMED") {
+        return true;
+    }
+    // `GRAPH ?g` or `GRAPH $g`.
+    upper
+        .match_indices("GRAPH")
+        .any(|(at, _)| upper[at + 5..].trim_start().starts_with(['?', '$']))
+}
+
+/// Calls `f` with the history of `folder`'s shapes as one graph (empty without one), reading
+/// only the records written since the last call. A record that cannot be read is left out.
+pub(crate) fn with_graph<R>(folder: &Path, f: impl FnOnce(&Graph) -> R) -> R {
+    let mut read = READ
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let read = read.get_or_insert_with(Default::default);
+    let entry = read.entry(folder.to_path_buf()).or_insert_with(|| Read {
+        last: 0,
+        graph: Graph::new(),
+    });
+    refresh(folder, entry);
+    f(&entry.graph)
+}
+
+/// Reads the records after `read.last` into `read.graph`, or all of them again when the folder
+/// holds fewer than were read (it was replaced). Answers how many files it read.
+fn refresh(folder: &Path, read: &mut Read) -> usize {
     let dir = folder.join(FOLDER);
-    let mut g = Graph::new();
-    for seq in sequence(&dir) {
+    let seqs = sequence(&dir);
+    if seqs.last().copied().unwrap_or(0) < read.last {
+        read.last = 0;
+        read.graph = Graph::new();
+    }
+    let mut files = 0;
+    let after = read.last;
+    for seq in seqs.into_iter().filter(|s| *s > after) {
+        read.last = seq;
         let Ok(text) = fs::read(dir.join(format!("{seq}.ttl"))) else {
             continue;
         };
+        files += 1;
         let parsed: Result<Vec<Triple>, _> = RdfParser::from_format(RdfFormat::Turtle)
             .for_slice(&text)
             .map(|q| q.map(Triple::from))
@@ -274,13 +327,25 @@ pub(crate) fn graph(folder: &Path) -> Graph {
                         ),
                         s => s,
                     };
-                    g.insert(&Triple::new(subject, t.predicate, t.object));
+                    read.graph
+                        .insert(&Triple::new(subject, t.predicate, t.object));
                 }
             }
             Err(e) => eprintln!("shapes history {seq}.ttl: {e}"),
         }
     }
-    g
+    files
+}
+
+/// The history of `folder`'s shapes as one graph, read whole (for tests and copies).
+#[cfg(test)]
+fn graph(folder: &Path) -> Graph {
+    let mut read = Read {
+        last: 0,
+        graph: Graph::new(),
+    };
+    refresh(folder, &mut read);
+    read.graph
 }
 
 /// What a shape is known by.
@@ -513,10 +578,10 @@ fn diff(before: &Graph, after: &Graph) -> (Vec<ShapeChange>, bool) {
     let old = shapes_of(before);
     let new = shapes_of(after);
     let mut out = Vec::new();
-    let full = |out: &Vec<ShapeChange>| out.len() >= CAP;
+    let full = |out: &Vec<ShapeChange>| out.len() > CAP;
     for (id, key) in &old {
         if full(&out) {
-            return (out, true);
+            break;
         }
         if !new.contains_key(id) {
             out.push(ShapeChange {
@@ -530,7 +595,7 @@ fn diff(before: &Graph, after: &Graph) -> (Vec<ShapeChange>, bool) {
     }
     for (id, key) in &new {
         if full(&out) {
-            return (out, true);
+            break;
         }
         let Some(was) = old.get(id) else {
             out.push(ShapeChange {
@@ -705,5 +770,67 @@ mod tests {
         assert_eq!(history.len(), graph(&folder).len());
         assert_eq!(history.len(), 12);
         assert!(history.iter().any(|t| t.object.to_string() == "\"files\""));
+    }
+
+    #[test]
+    fn a_query_reads_the_history_only_when_it_can_reach_it() {
+        assert!(!reaches("SELECT * { ?s ?p ?o }"));
+        assert!(!reaches(
+            "SELECT * { GRAPH <urn:tripletrail:shapes:local> { ?s ?p ?o } }"
+        ));
+        assert!(reaches(
+            "SELECT * { GRAPH <urn:tripletrail:shapes:history> { ?s ?p ?o } }"
+        ));
+        assert!(reaches(
+            "PREFIX s: <urn:tripletrail:shapes:> SELECT * { GRAPH s:history { ?s ?p ?o } }"
+        ));
+        assert!(reaches("select * { graph ?g { ?s ?p ?o } }"));
+        assert!(reaches(
+            "SELECT * FROM NAMED <urn:x> { GRAPH $g { ?s ?p ?o } }"
+        ));
+    }
+
+    #[test]
+    fn only_new_records_are_read_again() {
+        let dir = tripletrail_testdir::tempdir("shapes-history-read");
+        let folder = dir.join("shapes");
+        let write = |n: u64| {
+            record(
+                &folder,
+                Change::new("files", None),
+                &Graph::new(),
+                &g(&format!("{P}ex:S{n} a sh:NodeShape .")),
+                Made::Version {
+                    made: n,
+                    from: None,
+                },
+            )
+        };
+        let mut read = Read {
+            last: 0,
+            graph: Graph::new(),
+        };
+        for n in 1..=3 {
+            write(n);
+        }
+        assert_eq!(refresh(&folder, &mut read), 3);
+        assert_eq!(refresh(&folder, &mut read), 0);
+        write(4);
+        assert_eq!(refresh(&folder, &mut read), 1);
+        assert_eq!(read.graph.len(), graph(&folder).len());
+    }
+
+    #[test]
+    fn exactly_cap_changes_are_not_truncated() {
+        let shapes: String = (0..CAP)
+            .map(|i| format!("ex:S{i} a sh:NodeShape . "))
+            .collect();
+        let (changes, truncated) = diff(&Graph::new(), &g(&format!("{P}{shapes}")));
+        assert_eq!((changes.len(), truncated), (CAP, false));
+        let (changes, truncated) = diff(
+            &Graph::new(),
+            &g(&format!("{P}{shapes} ex:More a sh:NodeShape .")),
+        );
+        assert_eq!((changes.len(), truncated), (CAP, true));
     }
 }
