@@ -8,15 +8,20 @@
 (function (root) {
   const enc = encodeURIComponent;
   /** A context: `base` the base path, `ui` the path of the pages, `server` of the server's own
-   *  resources (`datasets`). */
-  function create({ base = "", ui = "/$/ui/", server = "/$/" } = {}) {
+   *  resources (`datasets`), `matgui` where MatGUI's files are, and `queryStore` the name
+   *  MatGUI keeps the Query page's tabs under (the admin UI's and the tools app's apart). */
+  function create({ base = "", ui = "/$/ui/", server = "/$/", matgui = "/$/ui/vendor/matgui/", queryStore = "tripletrail-ui" } = {}) {
     const query = (q) => (q ? "?" + q : "");
     return Object.freeze({
       base,
+      matgui,
+      queryStore,
       /** The datasets the viewer may see (`GET`). */
       datasets: server + "datasets",
       /** A dataset's own resource of the server (`profile`), or the dataset itself. */
       dataset: (ds, rest = "") => server + "datasets/" + enc(ds) + (rest ? "/" + rest : ""),
+      /** A service of a Workbench workspace (`sparql`, `examples`). */
+      workspace: (id, service) => server + "workspaces/" + enc(id) + "/" + service,
       /** A file the UI serves from its vendor folder (`maplibre/`), with the base path. */
       vendor: (path = "") => base + ui + "vendor/" + path,
       /** A page of the UI: a tool (`query`, `search`, `map`, `explore`) or another page
