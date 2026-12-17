@@ -178,6 +178,29 @@ test("the overview downloads what it lists as GeoJSON and CSV", async (t) => {
   assert.ok(lines.some((l) => l.startsWith("Station,") && /POINT\(4\.3357 50\.8355\)/.test(l)), "Brussels-South with its WKT");
 });
 
+test("a layer that fails is left out of the download and named", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/map/ds" + BRUSSELS);
+  await page.evaluate(() => localStorage.setItem("tripletrail-map-overview", "open"));
+  await page.reload();
+  await countIs(page, "Station", "3");
+  const stations = Number(await count(page, "Station"));
+  // The sections answer as a layer too heavy for the query memory did (#1282).
+  await page.route(/\/ogc\/collections\/Section\/items/, (route) => route.fulfill({
+    status: 503,
+    contentType: "application/problem+json",
+    body: JSON.stringify({ title: "Service Unavailable", detail: "The SPARQL query needs more memory than its limit" }),
+  }));
+  const [geo] = await Promise.all([page.waitForEvent("download"), page.locator("#map-ov-geojson").click()]);
+  const fc = JSON.parse(readFileSync(await geo.path(), "utf8"));
+  assert.equal(fc.features.length, stations);
+  assert.ok(fc.features.every((f) => f.properties.layer === "Station"));
+  await page.locator("#map-overview .map-ov-note")
+    .filter({ hasText: `${stations} features in ds-map.geojson. Left out Section` })
+    .filter({ hasText: "more memory than its limit" })
+    .waitFor();
+});
+
 test("on a phone the overview opens as a bottom sheet", async (t) => {
   const page = await open(t, { viewport: { width: 390, height: 800 }, isMobile: true, hasTouch: true });
   await page.goto(base + "/$/ui/map/ds#5/50.75/4.5");
