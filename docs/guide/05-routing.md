@@ -638,6 +638,40 @@ Each step is in the direction walked: the section `S03` runs from Brussels-North
 step follows `ex:from` backwards. The Explore page draws its paths this way. See
 [paths over any predicates](../routing.md#paths-over-any-predicates).
 
+When you don't know the target, give a condition instead and ask for the nearest ends that
+meet it. The target is a variable bound by a sub-select, here every station, and `path:nearest 2`
+keeps the two nearest: from the section `S05`, the stations at its ends. The search stops as soon as it has them, so the rest of a large network
+is never read:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX path: <http://w3id.org/tripletrail/path#>
+PREFIX rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?station ?hops WHERE {
+  SERVICE <http://w3id.org/tripletrail/path> {
+    [] path:source ex:S05 ; path:target ?end ; path:direction "both" ;
+       path:exceptPredicate rdf:type ; path:nearest 2 ; path:length ?hops .
+    { SELECT ?end WHERE { ?end a ex:Station } }
+  }
+  ?end rdfs:label ?station .
+}
+ORDER BY ?hops ?station
+```
+
+<!-- test: output -->
+```text
+station,hops
+Brussels-North,1
+Leuven,1
+```
+
+Any pattern over the variable works as the condition: a class, a predicate it must have
+(`?end ex:operatedBy []`), a full-text match (`(?end ?score) text:query (rdfs:label
+"brussel*")`). `path:predicate` keeps the walk to some links. When several ends tie at the last
+distance kept, which of them come is not specified; sort the rows to make it stable.
+
 ## Faster on big networks
 
 The network is built from the edge query on the first call and kept in memory until the data
