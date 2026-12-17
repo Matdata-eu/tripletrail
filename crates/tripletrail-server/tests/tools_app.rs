@@ -451,3 +451,58 @@ fn the_config_says_whether_a_key_was_accepted() {
     // The shell itself loads without credentials, and asks for a key there.
     assert!(get(&base, "/~/").2.contains("tools-sign-in"));
 }
+
+#[test]
+fn other_sites_named_by_frame_ancestors_may_frame_the_app_and_the_describe_pages() {
+    let base = start(
+        false,
+        true,
+        Options {
+            frame_ancestors: vec![
+                tripletrail_server::frame_ancestor("https://intranet.example.org/").unwrap(),
+                tripletrail_server::frame_ancestor("http://*.example.net:8080").unwrap(),
+            ],
+            ..Options::default()
+        },
+    );
+    for path in [
+        "/~/",
+        "/~/kg/map",
+        "/kg/describe?iri=https%3A%2F%2Fdata.example.org%2Fop%2FX",
+    ] {
+        let (_, headers, _) = head(&base, path, &[("Accept", "text/html")]);
+        let csp = header(&headers, "content-security-policy").unwrap();
+        assert!(
+            csp.contains(
+                "frame-ancestors 'self' https://intranet.example.org http://*.example.net:8080;"
+            ),
+            "{path}: {csp}"
+        );
+    }
+}
+
+#[test]
+fn frame_ancestors_takes_origins_only() {
+    use tripletrail_server::frame_ancestor;
+    assert_eq!(
+        frame_ancestor("HTTPS://Intranet.Example.org").unwrap(),
+        "https://intranet.example.org"
+    );
+    assert_eq!(
+        frame_ancestor("http://localhost:3000/").unwrap(),
+        "http://localhost:3000"
+    );
+    for bad in [
+        "intranet.example.org",
+        "ftp://example.org",
+        "https://example.org/page",
+        "https://example.org; script-src *",
+        "https://example.org 'unsafe-inline'",
+        "https://",
+        "https://example.org:port",
+        "*",
+        "'none'",
+    ] {
+        assert!(frame_ancestor(bad).is_err(), "{bad}");
+    }
+}

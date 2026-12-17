@@ -8,8 +8,15 @@
 const KEY = "tripletrail-tools-key";
 const CLIENT = "tools";
 
+let off = false;
+/** Turns sign-in off for this page (an embedded view, #47): no key is read or sent, and no
+ *  dialog opens. */
+function disable() {
+  off = true;
+}
 /** The key signed in with, or null. */
 function key() {
+  if (off) return null;
   try { return sessionStorage.getItem(KEY) || null; } catch (e) { return null; }
 }
 function keep(k) {
@@ -35,6 +42,7 @@ let open = null;
  * with the key.
  */
 function dialog({ el, check, message }) {
+  if (off) return null;
   if (open) {
     if (message) open.querySelector(".sign-in-why").textContent = message;
     return open;
@@ -84,4 +92,4 @@ function signOut() {
   location.reload();
 }
 
-export { key, headers, ours, dialog, signOut, KEY };
+export { key, headers, ours, dialog, signOut, disable, KEY };

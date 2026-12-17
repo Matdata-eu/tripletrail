@@ -777,7 +777,8 @@ fn tools_csp(options: &crate::Options) -> String {
         "default-src 'self'; script-src 'self'{matgui}; style-src 'self' 'unsafe-inline'{matgui}; \
          font-src 'self' data:{matgui}; img-src 'self' data: blob:{tiles}{images}; \
          connect-src 'self'{tiles}; worker-src 'self' blob:; frame-src 'self'; \
-         object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+         object-src 'none'; {ancestors}; base-uri 'self'; form-action 'self'",
+        ancestors = crate::frame_ancestors(options)
     )
 }
 

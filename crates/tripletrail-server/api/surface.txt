@@ -267,6 +267,7 @@ cli serve --failover-name [env: TRIPLETRAIL_FAILOVER_NAME] [default: tripletrail
 cli serve --follow [env: TRIPLETRAIL_FOLLOW]
 cli serve --follow-token [env: TRIPLETRAIL_FOLLOW_TOKEN]
 cli serve --follow-wait [env: TRIPLETRAIL_FOLLOW_WAIT] [default: 10]
+cli serve --frame-ancestors [env: TRIPLETRAIL_FRAME_ANCESTORS]
 cli serve --functions [env: TRIPLETRAIL_FUNCTIONS]
 cli serve --fx-cache-seconds [default: 0]
 cli serve --fx-connection

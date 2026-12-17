@@ -1462,6 +1462,16 @@ struct ServeUiArgs {
     /// into the binary.
     #[arg(long, env = "TRIPLETRAIL_MATGUI_URL")]
     matgui_url: Option<String>,
+    /// Other sites that may show the tools app and the describe pages in a frame (#47), as
+    /// origins (https://intranet.example.org); repeat or separate with commas. Their pages
+    /// embed a view with `?embed=1`, which hides the header. Default: this server only.
+    #[arg(
+        long,
+        env = "TRIPLETRAIL_FRAME_ANCESTORS",
+        value_delimiter = ',',
+        value_name = "ORIGIN"
+    )]
+    frame_ancestors: Vec<String>,
     /// The raster tiles under the maps (describe pages, the Map page), as an XYZ URL template.
     /// OpenStreetMap's by default: each viewer's browser fetches them, so check the
     /// provider's usage policy, and prefer your own tile server for private data. `none`
@@ -2933,6 +2943,7 @@ fn serve(args: ServeArgs) -> Result<()> {
                 no_ui,
                 mcp,
                 matgui_url,
+                frame_ancestors,
                 map_tiles,
                 map_attribution,
                 map_basemaps,
@@ -3496,6 +3507,11 @@ fn serve(args: ServeArgs) -> Result<()> {
             tools: web_ui.tools && !no_ui,
             mcp,
             matgui_url,
+            frame_ancestors: frame_ancestors
+                .iter()
+                .filter(|o| !o.trim().is_empty())
+                .map(|o| tripletrail_server::frame_ancestor(o))
+                .collect::<std::result::Result<Vec<_>, String>>()?,
             map_attribution: map_attribution
                 .or_else(|| (map_tiles == OSM_TILES).then(|| OSM_ATTRIBUTION.to_owned())),
             map_tiles: Some(map_tiles)

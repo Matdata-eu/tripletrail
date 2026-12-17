@@ -277,6 +277,9 @@ pub struct Options {
     /// Load MatGUI from this URL prefix (e.g. a CDN) instead of the copy built into the
     /// binary; the prefix must hold `yasgui.min.js` and `yasgui.min.css`.
     pub matgui_url: Option<String>,
+    /// Origins of other sites that may frame the tools app and the describe pages (#47,
+    /// `frame-ancestors`), each checked by [`frame_ancestor`]; empty for this server only.
+    pub frame_ancestors: Vec<String>,
     /// The XYZ raster tile URL template under the describe pages' interactive map, and its
     /// attribution; without it the map has no base map and fetches nothing from elsewhere.
     pub map_tiles: Option<String>,
@@ -454,6 +457,7 @@ impl Default for Options {
             tools: false,
             mcp: false,
             matgui_url: None,
+            frame_ancestors: Vec::new(),
             map_tiles: None,
             map_attribution: None,
             map_basemaps: Vec::new(),
@@ -2218,6 +2222,50 @@ const SERVER: &str = concat!("TripleTrail/", env!("CARGO_PKG_VERSION"));
 /// inline (the pages' own `<style>` and drawn bars); images from anywhere (pictures the data
 /// links to); the describe map's tiles from the `--map-tiles` host; MapLibre's workers from
 /// `blob:`.
+/// An origin for `--frame-ancestors` (#47), as a CSP source: `http(s)://host[:port]`, nothing
+/// after it but an optional `/`. The host may start with `*.` for its subdomains.
+pub fn frame_ancestor(origin: &str) -> Result<String, String> {
+    let o = origin.trim().trim_end_matches('/');
+    let bad = || {
+        format!(
+            "--frame-ancestors takes origins such as https://intranet.example.org, not {origin:?}"
+        )
+    };
+    let (scheme, host) = o.split_once("://").ok_or_else(bad)?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return Err(bad());
+    }
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    let (name, port) = match name.rsplit_once(':') {
+        Some((n, p)) if !n.contains('[') || n.ends_with(']') => (n, Some(p)),
+        _ => (name, None),
+    };
+    let name_ok = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'))
+        && !name.starts_with('.')
+        && !name.ends_with('.');
+    let port_ok =
+        port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.chars().all(|c| c.is_ascii_digit()));
+    if !name_ok || !port_ok {
+        return Err(bad());
+    }
+    Ok(format!("{scheme}://{}", host.to_ascii_lowercase()))
+}
+
+/// `frame-ancestors` of the pages other sites may frame (#47): this server, and the origins of
+/// `--frame-ancestors`.
+pub(crate) fn frame_ancestors(options: &Options) -> String {
+    let mut s = "frame-ancestors 'self'".to_owned();
+    for o in &options.frame_ancestors {
+        s.push(' ');
+        s.push_str(o);
+    }
+    s
+}
+
 pub(crate) fn data_page_csp(options: &Options) -> String {
     let tiles = options
         .map_tiles
@@ -2228,7 +2276,8 @@ pub(crate) fn data_page_csp(options: &Options) -> String {
     format!(
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
          img-src * data: blob:; connect-src 'self'{tiles}; worker-src 'self' blob:; \
-         object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+         object-src 'none'; {ancestors}; base-uri 'self'; form-action 'self'",
+        ancestors = frame_ancestors(options)
     )
 }
 

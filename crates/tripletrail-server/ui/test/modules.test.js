@@ -109,6 +109,15 @@ test("the tools app's context (#1334): a tool at /~/{ds}/{tool}, admin pages onl
   assert.deepStrictEqual(Context.TOOLS, ["search", "map", "explore", "describe", "query"]);
 });
 
+test("an embedded tools app (#47) keeps embed=1 on its own pages only", () => {
+  const c = Context.create({ app: "tools", ui: "/~/", admin: "/$/ui/", embed: true });
+  assert.strictEqual(c.link("search", "kg"), "/~/kg/search?embed=1");
+  assert.strictEqual(c.link("explore", "kg", new URLSearchParams("iri=x")), "/~/kg/explore?iri=x&embed=1");
+  assert.strictEqual(c.link("map", "kg", "embed=1&x=1"), "/~/kg/map?embed=1&x=1");
+  assert.strictEqual(c.link("map"), "/~/?embed=1");
+  assert.strictEqual(c.link("workbench", null, "configure=kg"), "/$/ui/workbench?configure=kg");
+});
+
 test("the text table has every key the tools ask for, and no other", () => {
   const { EN, t } = require("../core/text.js");
   const asked = new Set();
