@@ -1,171 +1,168 @@
 // The Query page (#41): MatGUI on a dataset's SPARQL endpoint, with the dataset's example
 // queries and default query text, a Workbench workspace too ("workspace:<id>"). A tool: it
 // takes the server's paths, MatGUI's address and where MatGUI keeps its tabs from the context
-// (`ui.ctx`), the datasets and the request headers from the page that shows it. Plain
-// JavaScript: the shell calls `TripleTrailQuery.render(ui, name)`.
-"use strict";
+// (`ui.ctx`), the datasets and the request headers from the page that shows it. An ES
+// module: the shell calls its `render(ui, name)`.
+import { t } from "../core/text.js";
 
-window.TripleTrailQuery = (() => {
-  const $ = (sel, root = document) => root.querySelector(sel);
-  const SEEDED_KEY = "tripletrail-query-seeded"; // the Query page's first visit is over
-  let ui = null;
-  let datasets = [];
-  let yasgui = null;
-  const byName = (n) => datasets.find((d) => d.name === n);
 
-  let matguiLoading = null;
-  function loadMatgui() {
-    if (window.Yasgui) return Promise.resolve();
-    if (!matguiLoading) {
-      matguiLoading = new Promise((resolve, reject) => {
-        const s = ui.el("script", { src: ui.ctx.matgui + "yasgui.min.js" });
-        s.onload = resolve;
-        s.onerror = () => reject(new Error("MatGUI could not be loaded from " + ui.ctx.matgui));
-        document.head.append(s);
-      });
-    }
-    return matguiLoading;
+const $ = (sel, root = document) => root.querySelector(sel);
+const SEEDED_KEY = "tripletrail-query-seeded"; // the Query page's first visit is over
+let ui = null;
+let datasets = [];
+let yasgui = null;
+const byName = (n) => datasets.find((d) => d.name === n);
+
+let matguiLoading = null;
+function loadMatgui() {
+  if (window.Yasgui) return Promise.resolve();
+  if (!matguiLoading) {
+    matguiLoading = new Promise((resolve, reject) => {
+      const s = ui.el("script", { src: ui.ctx.matgui + "yasgui.min.js" });
+      s.onload = resolve;
+      s.onerror = () => reject(new Error(t("query.matguiFailed", { url: ui.ctx.matgui })));
+      document.head.append(s);
+    });
   }
+  return matguiLoading;
+}
 
-  // A SPARQL update's answer is the server's HTML page (as Fuseki's, for other clients): no
-  // result view draws it, so MatGUI would show its "Could not render results with the Table
-  // plugin" banner over the raw HTML. This view draws that answer as one line instead (#995).
-  // An update that fails is an error answer, which MatGUI's own error view keeps.
-  function registerUpdateResult() {
-    const Yasr = window.Yasgui && window.Yasgui.Yasr;
-    if (!Yasr || Yasr.plugins.updateResult) return;
-    class UpdateResult {
-      constructor(yasr) { this.yasr = yasr; this.priority = 15; this.hideFromSelection = true; }
-      canHandleResults() {
-        const r = this.yasr.results;
-        if (!r || r.hasError()) return false;
-        if (!/text\/html/.test(r.getContentType() || "")) return false;
-        return /Update succeeded/.test(r.getOriginalResponseAsString() || "");
-      }
-      draw() {
-        this.yasr.resultsEl.append(ui.el("p", { class: "update-result", role: "status" }, "Update succeeded."));
-      }
-      getIcon() { return ui.el("span"); }
+// A SPARQL update's answer is the server's HTML page (as Fuseki's, for other clients): no
+// result view draws it, so MatGUI would show its "Could not render results with the Table
+// plugin" banner over the raw HTML. This view draws that answer as one line instead (#995).
+// An update that fails is an error answer, which MatGUI's own error view keeps.
+function registerUpdateResult() {
+  const Yasr = window.Yasgui && window.Yasgui.Yasr;
+  if (!Yasr || Yasr.plugins.updateResult) return;
+  class UpdateResult {
+    constructor(yasr) { this.yasr = yasr; this.priority = 15; this.hideFromSelection = true; }
+    canHandleResults() {
+      const r = this.yasr.results;
+      if (!r || r.hasError()) return false;
+      if (!/text\/html/.test(r.getContentType() || "")) return false;
+      return /Update succeeded/.test(r.getOriginalResponseAsString() || "");
     }
-    Yasr.registerPlugin("updateResult", UpdateResult);
+    draw() {
+      this.yasr.resultsEl.append(ui.el("p", { class: "update-result", role: "status" }, t("query.updateSucceeded")));
+    }
+    getIcon() { return ui.el("span"); }
   }
+  Yasr.registerPlugin("updateResult", UpdateResult);
+}
 
-  // A Workbench workspace is queried as "workspace:<id>" (from the Workbench's Open in MatGUI).
-  const WS = "workspace:";
-  const serviceOf = (name, service) => name.startsWith(WS)
-    ? ui.ctx.workspace(name.slice(WS.length), service)
-    : "/" + encodeURIComponent(name) + "/" + service;
-  const endpointOf = (name) => location.origin + serviceOf(name, "sparql");
-  let workspaceOpen = null; // the workspace last opened in the Query page
-  async function render(shared, name) {
-    ui = shared;
-    try { datasets = await ui.listDatasets(); } catch (e) { ui.fail(e); }
-    const sel = $("#query-ds");
-    if (name && name.startsWith(WS)) workspaceOpen = name;
-    const known = (n) => byName(n) || (n && n === workspaceOpen);
-    if (!name || !known(name)) name = (known(sel.value) && sel.value) || ui.preferred(datasets.map((d) => d.name));
-    sel.replaceChildren(...datasets.map((d) => ui.el("option", { value: d.name, selected: d.name === name }, d.alias ? `${d.name} → ${d.target}` : d.name)),
-      workspaceOpen ? ui.el("option", { value: workspaceOpen, selected: workspaceOpen === name }, "Workbench workspace " + workspaceOpen.slice(WS.length, WS.length + 8)) : null);
-    const ds = byName(name);
-    $("#query-mode").textContent = ds ? (ds.alias ? "alias, " : "") + (ds.mode || "") : name && name.startsWith(WS) ? "workspace, read-only" : "";
-    $("#query-mode").className = "chip" + ((ds && ds.mode === "read-only") || (name && name.startsWith(WS)) ? " ro" : "");
-    if (!ds && !(name && name.startsWith(WS))) { $("#yasgui").replaceChildren(ui.el("p", { class: "muted loading" }, "No dataset to query yet.")); return; }
-    try { await loadMatgui(); } catch (e) { $("#yasgui").replaceChildren(ui.el("p", { class: "error loading" }, e.message)); return; }
-    if (!yasgui) {
-      $("#yasgui").replaceChildren();
-      registerUpdateResult();
-      yasgui = new window.Yasgui($("#yasgui"), {
-        requestConfig: { endpoint: endpointOf(name), method: "POST", headers: () => ui.requestHeaders() },
-        copyEndpointOnNewTab: true,
-        // The admin UI's tabs, or the tools app's own (#41): the context says which.
-        persistenceId: ui.ctx.queryStore,
-        // One introduction to the web UI (#899): the server's tour covers this page, so
-        // MatGUI's own does not open over Run on a first visit. Its help menu still has it.
-        quickStartOnFirstVisit: false,
-        endpointCatalogueOptions: { getData: () => datasets.map((d) => ({ endpoint: endpointOf(d.name) })) },
-      });
-      ui.applyTheme();
-      yasgui.on("tabSelect", () => setTimeout(syncSelectFromTab));
-      // A shared link's query is in a tab now: the link loses it, so a reload adds no other.
-      if (new URLSearchParams(location.search).has("query")) history.replaceState(null, "", location.pathname + location.hash);
-    }
-    // A query another page opened here (the Search page's "Open in Query"), in a new tab.
-    let pending = null;
-    try { pending = sessionStorage.getItem("tripletrail-open-query"); sessionStorage.removeItem("tripletrail-open-query"); } catch (e) { /* none */ }
-    if (pending) {
-      yasgui.addTab(true);
-      const t = yasgui.getTab();
-      if (t) t.setQuery(pending);
-    }
-    const tab = yasgui.getTab();
-    if (tab && tab.getEndpoint() !== endpointOf(name)) tab.setEndpoint(endpointOf(name));
-    showExamples(name);
+// A Workbench workspace is queried as "workspace:<id>" (from the Workbench's Open in MatGUI).
+const WS = "workspace:";
+const serviceOf = (name, service) => name.startsWith(WS)
+  ? ui.ctx.workspace(name.slice(WS.length), service)
+  : "/" + encodeURIComponent(name) + "/" + service;
+const endpointOf = (name) => location.origin + serviceOf(name, "sparql");
+let workspaceOpen = null; // the workspace last opened in the Query page
+async function render(shared, name) {
+  ui = shared;
+  try { datasets = await ui.listDatasets(); } catch (e) { ui.fail(e); }
+  const sel = $("#query-ds");
+  if (name && name.startsWith(WS)) workspaceOpen = name;
+  const known = (n) => byName(n) || (n && n === workspaceOpen);
+  if (!name || !known(name)) name = (known(sel.value) && sel.value) || ui.preferred(datasets.map((d) => d.name));
+  sel.replaceChildren(...datasets.map((d) => ui.el("option", { value: d.name, selected: d.name === name }, d.alias ? `${d.name} → ${d.target}` : d.name)),
+    workspaceOpen ? ui.el("option", { value: workspaceOpen, selected: workspaceOpen === name }, t("query.workspace", { id: workspaceOpen.slice(WS.length, WS.length + 8) })) : null);
+  const ds = byName(name);
+  $("#query-mode").textContent = ds ? (ds.alias ? t("query.alias") : "") + (ds.mode || "") : name && name.startsWith(WS) ? t("query.workspaceMode") : "";
+  $("#query-mode").className = "chip" + ((ds && ds.mode === "read-only") || (name && name.startsWith(WS)) ? " ro" : "");
+  if (!ds && !(name && name.startsWith(WS))) { $("#yasgui").replaceChildren(ui.el("p", { class: "muted loading" }, t("query.noDataset"))); return; }
+  try { await loadMatgui(); } catch (e) { $("#yasgui").replaceChildren(ui.el("p", { class: "error loading" }, e.message)); return; }
+  if (!yasgui) {
+    $("#yasgui").replaceChildren();
+    registerUpdateResult();
+    yasgui = new window.Yasgui($("#yasgui"), {
+      requestConfig: { endpoint: endpointOf(name), method: "POST", headers: () => ui.requestHeaders() },
+      copyEndpointOnNewTab: true,
+      // The admin UI's tabs, or the tools app's own (#41): the context says which.
+      persistenceId: ui.ctx.queryStore,
+      // One introduction to the web UI (#899): the server's tour covers this page, so
+      // MatGUI's own does not open over Run on a first visit. Its help menu still has it.
+      quickStartOnFirstVisit: false,
+      endpointCatalogueOptions: { getData: () => datasets.map((d) => ({ endpoint: endpointOf(d.name) })) },
+    });
+    ui.applyTheme();
+    yasgui.on("tabSelect", () => setTimeout(syncSelectFromTab));
+    // A shared link's query is in a tab now: the link loses it, so a reload adds no other.
+    if (new URLSearchParams(location.search).has("query")) history.replaceState(null, "", location.pathname + location.hash);
   }
-
-  // ---------- the dataset's example queries and default query text (--examples, --default-query) ----------
-  const examplesOf = new Map(); // dataset → its answer, once
-  let matguiDefault = null; // MatGUI's own text of a new tab
-  async function fetchExamples(name) {
-    if (name.startsWith(WS)) return { examples: [], defaultQuery: null };
-    if (!examplesOf.has(name)) {
-      examplesOf.set(name, (async () => {
-        const headers = { "X-TripleTrail-Client": "ui", ...ui.requestHeaders() };
-        try {
-          const r = await fetch(serviceOf(name, "examples"), { headers });
-          if (r.ok) return await r.json();
-        } catch (e) { /* none */ }
-        return { examples: [], defaultQuery: null };
-      })());
-    }
-    return examplesOf.get(name);
-  }
-  function openExample(name, example) {
-    yasgui.addTab(true, { name: example.title });
+  // A query another page opened here (the Search page's "Open in Query"), in a new tab.
+  let pending = null;
+  try { pending = sessionStorage.getItem("tripletrail-open-query"); sessionStorage.removeItem("tripletrail-open-query"); } catch (e) { /* none */ }
+  if (pending) {
+    yasgui.addTab(true);
     const t = yasgui.getTab();
-    if (!t) return;
-    t.setEndpoint(endpointOf(name));
-    t.setQuery(example.query);
+    if (t) t.setQuery(pending);
   }
-  async function showExamples(name) {
-    const { examples = [], defaultQuery = null } = await fetchExamples(name);
-    if ($("#query-ds").value !== name && !(name.startsWith(WS) && name === workspaceOpen)) return;
-    // A new tab starts with the dataset's default query text, or MatGUI's.
-    if (matguiDefault === null) matguiDefault = yasgui.config.yasqe.value ?? "";
-    yasgui.config.yasqe.value = defaultQuery ?? matguiDefault;
-    const sel = $("#query-examples");
-    sel.replaceChildren(ui.el("option", { value: "" }, "Examples…"),
-      ...examples.map((e, i) => ui.el("option", { value: String(i) }, e.title)));
-    sel.hidden = examples.length === 0;
-    sel.onchange = () => {
-      const e = examples[Number(sel.value)];
-      sel.value = "";
-      if (e) openExample(name, e);
-    };
-    // A viewer's first visit: the default query in the first tab, and the examples as tabs.
-    // Only once something was seeded, so a dataset given examples later still seeds them.
-    if (ui.store.get(SEEDED_KEY) || (defaultQuery == null && !examples.length)) return;
-    ui.store.set(SEEDED_KEY, "1");
-    const first = yasgui.getTab();
-    if (defaultQuery != null && first && first.getQuery() === matguiDefault) first.setQuery(defaultQuery);
-    for (const e of examples.slice(0, 5)) openExample(name, e);
-    if (first && examples.length) yasgui.selectTabId(first.getId());
-  }
-  function syncSelectFromTab() {
-    const tab = yasgui && yasgui.getTab();
-    if (!tab) return;
-    const m = tab.getEndpoint().match(/\/([^/]+)\/sparql$/);
-    if (m && byName(decodeURIComponent(m[1])) && $("#query-ds").value !== decodeURIComponent(m[1])) {
-      history.replaceState(null, "", ui.ctx.link("query", decodeURIComponent(m[1])) + location.hash);
-      render(ui, decodeURIComponent(m[1]));
-    }
-  }
+  const tab = yasgui.getTab();
+  if (tab && tab.getEndpoint() !== endpointOf(name)) tab.setEndpoint(endpointOf(name));
+  showExamples(name);
+}
 
-  return {
-    render,
-    /** MatGUI, once the page has made it (the theme and the share link read its tabs). */
-    matgui: () => yasgui,
-    /** The dataset or workspace the page queries. */
-    current: () => $("#query-ds").value,
-    WS,
+// ---------- the dataset's example queries and default query text (--examples, --default-query) ----------
+const examplesOf = new Map(); // dataset → its answer, once
+let matguiDefault = null; // MatGUI's own text of a new tab
+async function fetchExamples(name) {
+  if (name.startsWith(WS)) return { examples: [], defaultQuery: null };
+  if (!examplesOf.has(name)) {
+    examplesOf.set(name, (async () => {
+      const headers = { "X-TripleTrail-Client": "ui", ...ui.requestHeaders() };
+      try {
+        const r = await fetch(serviceOf(name, "examples"), { headers });
+        if (r.ok) return await r.json();
+      } catch (e) { /* none */ }
+      return { examples: [], defaultQuery: null };
+    })());
+  }
+  return examplesOf.get(name);
+}
+function openExample(name, example) {
+  yasgui.addTab(true, { name: example.title });
+  const t = yasgui.getTab();
+  if (!t) return;
+  t.setEndpoint(endpointOf(name));
+  t.setQuery(example.query);
+}
+async function showExamples(name) {
+  const { examples = [], defaultQuery = null } = await fetchExamples(name);
+  if ($("#query-ds").value !== name && !(name.startsWith(WS) && name === workspaceOpen)) return;
+  // A new tab starts with the dataset's default query text, or MatGUI's.
+  if (matguiDefault === null) matguiDefault = yasgui.config.yasqe.value ?? "";
+  yasgui.config.yasqe.value = defaultQuery ?? matguiDefault;
+  const sel = $("#query-examples");
+  sel.replaceChildren(ui.el("option", { value: "" }, t("query.examples")),
+    ...examples.map((e, i) => ui.el("option", { value: String(i) }, e.title)));
+  sel.hidden = examples.length === 0;
+  sel.onchange = () => {
+    const e = examples[Number(sel.value)];
+    sel.value = "";
+    if (e) openExample(name, e);
   };
-})();
+  // A viewer's first visit: the default query in the first tab, and the examples as tabs.
+  // Only once something was seeded, so a dataset given examples later still seeds them.
+  if (ui.store.get(SEEDED_KEY) || (defaultQuery == null && !examples.length)) return;
+  ui.store.set(SEEDED_KEY, "1");
+  const first = yasgui.getTab();
+  if (defaultQuery != null && first && first.getQuery() === matguiDefault) first.setQuery(defaultQuery);
+  for (const e of examples.slice(0, 5)) openExample(name, e);
+  if (first && examples.length) yasgui.selectTabId(first.getId());
+}
+function syncSelectFromTab() {
+  const tab = yasgui && yasgui.getTab();
+  if (!tab) return;
+  const m = tab.getEndpoint().match(/\/([^/]+)\/sparql$/);
+  if (m && byName(decodeURIComponent(m[1])) && $("#query-ds").value !== decodeURIComponent(m[1])) {
+    history.replaceState(null, "", ui.ctx.link("query", decodeURIComponent(m[1])) + location.hash);
+    render(ui, decodeURIComponent(m[1]));
+  }
+}
+
+/** MatGUI, once the page has made it (the theme and the share link read its tabs). */
+const matgui = () => yasgui;
+/** The dataset or workspace the page queries. */
+const current = () => $("#query-ds").value;
+
+export { render, matgui, current, WS };

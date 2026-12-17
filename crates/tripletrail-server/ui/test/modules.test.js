@@ -52,6 +52,21 @@ test("no tool names a /$/ path: they come from the context", () => {
   }
 });
 
+// The page scripts that are no modules: base.js runs first on every page, and the API docs,
+// GraphQL and describe pages load their own.
+const CLASSIC = ["core/base.js", "tools/api-docs.js", "tools/graphql.js", "tools/describe.js", "tools/describe-map.js"];
+
+test("the core and the tools are ES modules: they export, and put nothing on window", () => {
+  for (const dir of ["core", "tools"]) {
+    for (const f of files(dir).filter((f) => f.name.endsWith(".js") && !CLASSIC.includes(f.name))) {
+      const c = code(f.text);
+      assert.match(c, /^export \{/m, `${f.name} exports nothing`);
+      assert.doesNotMatch(c, /\b(window|root)\.\w+\s*=[^=]/, `${f.name} puts something on window`);
+      assert.doesNotMatch(c, /module\.exports/, `${f.name} is CommonJS`);
+    }
+  }
+});
+
 test("the context gives the admin UI's paths by default", () => {
   const c = Context.create();
   assert.strictEqual(c.base, "");
@@ -77,4 +92,21 @@ test("a context under another path: the tools app, behind a base path", () => {
   // Links and fetches get the base path from base.js.
   assert.strictEqual(c.link("search", "kg"), "/~/search/kg");
   assert.strictEqual(c.datasets, "/$/datasets");
+});
+
+test("the text table has every key the tools ask for, and no other", () => {
+  const { EN, t } = require("../core/text.js");
+  const asked = new Set();
+  for (const dir of ["core", "tools"]) {
+    for (const f of files(dir)) {
+      for (const m of code(f.text).matchAll(/\bt\("([^"]+)"/g)) {
+        asked.add(m[1]);
+        assert.ok(Object.hasOwn(EN, m[1]), `${f.name} asks for "${m[1]}", which the table lacks`);
+      }
+    }
+  }
+  for (const key of Object.keys(EN)) assert.ok(asked.has(key), `"${key}" is asked for by no tool`);
+  assert.strictEqual(t("query.workspace", { id: "ab12" }), "Workbench workspace ab12");
+  assert.strictEqual(t("no.such.key"), "no.such.key");
+  assert.strictEqual(t("query.matguiFailed"), "MatGUI could not be loaded from {url}");
 });
