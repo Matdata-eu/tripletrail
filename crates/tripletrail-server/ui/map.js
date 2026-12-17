@@ -1068,10 +1068,12 @@ window.TripleTrailMap = (function () {
 
   // The start view the server gives (--map-view [DATASET=]ZOOM/LAT/LON), for data without a
   // known extent or spread over half the world or more: the dataset's own, else every one's.
-  const VIEWS = (() => {
+  // Read when needed: the web UI asks for them again with the caller's token.
+  const views = () => {
     try { return JSON.parse(document.documentElement.dataset.mapViews || "{}") || {}; } catch (e) { return {}; }
-  })();
+  };
   function startOf(ds) {
+    const VIEWS = views();
     const view = (Object.prototype.hasOwnProperty.call(VIEWS, ds) && VIEWS[ds]) || document.documentElement.dataset.mapView || "";
     const [zoom, lat, lon] = String(view).split("/").map(Number);
     return [zoom, lat, lon].every(Number.isFinite) ? { zoom, center: [lon, lat] } : null;
