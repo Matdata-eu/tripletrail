@@ -385,7 +385,8 @@ window.TripleTrailRecords = (function () {
         count.textContent = all != null && all !== out.count
           ? ui.fmtNum(out.count) + " of " + ui.fmtNum(all) + (all === 1 ? " record" : " records")
           : ui.fmtNum(out.count) + (out.count === 1 ? " record" : " records");
-        const data = out.rows.map((r) => ({ iri: r.iri, _label: r.label || r.iri, ...r.values }));
+        // A record without a label goes by its IRI's local name (#1262).
+        const data = out.rows.map((r) => ({ iri: r.iri, _label: r.label || shortName(r.iri), _short: !r.label, ...r.values }));
         return { last_page: Math.max(1, Math.ceil(out.count / rows)), data: cells ? cells.loaded(data) : data };
       },
       // In edit mode a cell is chosen with a click or the arrow keys, and edited with a
@@ -395,9 +396,10 @@ window.TripleTrailRecords = (function () {
       rowFormatter: (row) => selectRow(row),
       columnDefaults: { headerContextMenu: menu },
       columns: [
-        { title: "Label", field: "_label", frozen: !editing, formatter: (cell) => {
+        // The first column is headed by the class's name (#1262).
+        { title: "Label", titleFormatter: () => document.createTextNode(c.title || c.id), field: "_label", frozen: !editing, formatter: (cell) => {
           const r = cell.getRow().getData();
-          return el("a", { href: "/$/ui/records/" + enc(state.ds) + "?class=" + enc(c.id) + "&iri=" + enc(r.iri), title: r.iri, "data-iri": r.iri,
+          return el("a", { class: "records-name" + (r._short ? " records-short" : ""), href: "/$/ui/records/" + enc(state.ds) + "?class=" + enc(c.id) + "&iri=" + enc(r.iri), title: r.iri, "data-iri": r.iri,
             onclick: (e) => { e.preventDefault(); if (!e.ctrlKey && !e.metaKey) record(r.iri); } }, r._label);
         }, ...(cells ? cells.label() : {}) },
         // Titles and cells come from the shapes and the data: Tabulator takes a string as HTML,
@@ -405,7 +407,7 @@ window.TripleTrailRecords = (function () {
         ...keys.map((p) => ({ title: p.key, titleFormatter: () => document.createTextNode(p.title || p.key),
           field: p.key, headerSort: p.single,
           hozAlign: p.kind === "number" ? "right" : "left",
-          formatter: (cell) => (p.kind === "reference" || p.kind === "iri" ? iriLinks(cell.getValue()) : document.createTextNode(cellText(cell.getValue()))),
+          formatter: (cell) => readable(p, cell.getValue()),
           ...(cells ? cells.column(p) : {}) })),
       ],
     });
@@ -606,16 +608,33 @@ window.TripleTrailRecords = (function () {
   function describeIri(iri, incoming) {
     record(iri, { incoming });
   }
-  /** A reference or IRI cell: each value a link to its describe page (Ctrl+click describes it). */
+  /**
+   * A cell as people read it (#1262): a reference as chips, a boolean as Yes or No, a number
+   * with its shape's unit; other values as text. The CSV keeps the raw values.
+   */
+  function readable(p, v) {
+    if (p.kind === "reference" || p.kind === "iri") return iriLinks(v);
+    const list = Array.isArray(v) ? v : v == null || v === "" ? [] : [v];
+    const out = document.createDocumentFragment();
+    list.forEach((x, i) => {
+      if (i) out.append(", ");
+      if (x === true || x === "true") out.append(el("span", { class: "records-yes" }, el("span", { "aria-hidden": "true" }, "✓ "), "Yes"));
+      else if (x === false || x === "false") out.append(el("span", { class: "records-no" }, "No"));
+      else if (p.kind === "number" && typeof x !== "object") {
+        out.append(el("span", { class: "records-num" }, String(x), p.unit ? el("span", { class: "records-unit" }, " " + p.unit) : null));
+      } else out.append(cellText(x));
+    });
+    return out;
+  }
+  /** A reference or IRI cell: each value a chip that links to its describe page (Ctrl+click describes it). */
   function iriLinks(v) {
     const list = (Array.isArray(v) ? v : v == null || v === "" ? [] : [v]);
     const out = document.createDocumentFragment();
     list.forEach((x, i) => {
-      if (i) out.append(", ");
       const iri = firstIri(x);
-      const text = cellText(x);
-      if (!iri) { out.append(text); return; }
-      out.append(el("a", { class: "records-iri", href: base() + "/describe?iri=" + enc(iri), "data-iri": iri, title: iri + " (Ctrl+click: describe it; Ctrl+Shift+click: what links to it)",
+      const text = x && typeof x === "object" && x.label ? x.label : iri ? shortName(iri) : cellText(x);
+      if (!iri) { if (i) out.append(", "); out.append(text); return; }
+      out.append(el("a", { class: "records-iri records-ref", href: base() + "/describe?iri=" + enc(iri), "data-iri": iri, title: iri + " (Ctrl+click: describe it; Ctrl+Shift+click: what links to it)",
         onclick: (e) => { if (!e.ctrlKey && !e.metaKey) e.preventDefault(); } }, text));
     });
     return out;
@@ -964,9 +983,15 @@ window.TripleTrailRecords = (function () {
       const own = r.viewer && r.viewer !== "DetailsViewer" && r.viewer !== "ValueTableViewer" && r.viewer !== "LabelViewer" && r.viewer !== "URIViewer";
       if (!own && all.length && all.every((v) => v.type === "uri" || v.type === "bnode")) {
         // Resources open as records here; a blank node (such as a geometry) shows its values.
-        control = el("span", { class: "form-values" }, all.map((v, i) => el("span", {}, i ? ", " : null, v.type === "uri"
-          ? el("a", { href: recordHref(v.value), title: v.value, onclick: (e) => { e.preventDefault(); record(v.value); } }, cellLabel(v))
+        control = el("span", { class: "form-values" }, all.map((v, i) => el("span", {}, i && v.type !== "uri" ? ", " : null, v.type === "uri"
+          ? el("a", { class: "records-ref", href: recordHref(v.value), title: v.value, onclick: (e) => { e.preventDefault(); record(v.value); } }, cellLabel(v))
           : el("span", { class: "muted small", title: blankText(v) }, short(blankText(v))))));
+      } else if ((!own || r.viewer === "LiteralViewer") && all.length && all.every((v) => v.type === "literal" && v.datatype === XSD_BOOLEAN)) {
+        // Yes or No, as in the grid (#1262).
+        control = el("span", { class: "form-values" }, all.map((v, i) => el("span", {}, i ? ", " : null,
+          v.value === "true" || v.value === "1"
+            ? el("span", { class: "records-yes" }, el("span", { "aria-hidden": "true" }, "✓ "), "Yes")
+            : el("span", { class: "records-no" }, "No"))));
       } else {
         control = Forms.viewer({ viewer: own ? r.viewer : "LiteralViewer", label }, { el, value: all.map(valueOf) });
       }
@@ -975,6 +1000,7 @@ window.TripleTrailRecords = (function () {
     const unit = r.unit ? el("span", { class: "muted small" }, " " + r.unit) : null;
     return el("div", { class: "shapes-field records-field", id }, el("span", { class: "records-label", title: r.property || null }, label), el("span", {}, control, unit, more));
   }
+  const XSD_BOOLEAN = "http://www.w3.org/2001/XMLSchema#boolean";
   const cellLabel = (v) => (v.type === "uri" ? v.label || v.value.replace(/^.*[#/]/, "") : v.value);
   /** A blank node's values as text: `property value; …`. */
   const blankText = (v) => (v.rows || []).map((r) => (r.property.label || r.property.iri.replace(/^.*[#/]/, "")) + " " + (r.value.type === "bnode" ? "…" : r.value.value)).join("; ");

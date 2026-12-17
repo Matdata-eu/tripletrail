@@ -355,6 +355,19 @@ impl Ctx<'_> {
         )
     }
 
+    /// A property shape's unit: `rd:unit` as written, else `qudt:hasUnit` as a symbol (#1262).
+    fn shape_unit(&self, s: NamedOrBlankNodeRef<'_>) -> Option<String> {
+        self.shape_text(s, &rd("unit")).or_else(|| {
+            match self.shapes.object_for_subject_predicate(
+                s,
+                &NamedNode::new_unchecked("http://qudt.org/schema/qudt/hasUnit"),
+            )? {
+                TermRef::NamedNode(u) => Some(crate::ogc::unit_symbol(u.as_str())),
+                _ => None,
+            }
+        })
+    }
+
     fn shape_number(&self, s: NamedOrBlankNodeRef<'_>, p: &NamedNode) -> Option<f64> {
         match self.shapes.object_for_subject_predicate(s, p)? {
             TermRef::Literal(l) => l.value().parse().ok(),
@@ -687,7 +700,7 @@ fn table(ctx: &Ctx<'_>, node: TermRef<'_>, values: &[Term]) -> Option<Table> {
         columns.push(Column {
             key,
             label,
-            unit: ctx.shape_text(p, &rd("unit")),
+            unit: ctx.shape_unit(p),
             hidden,
         });
         if hidden {
@@ -1914,7 +1927,7 @@ pub(crate) fn build(
                     viewer: "WidgetViewer",
                     values,
                     more: 0,
-                    unit: ctx.shape_text(p, &rd("unit")),
+                    unit: ctx.shape_unit(p),
                     aggregate: None,
                     key_info: false,
                     truncated: table.as_ref().is_some_and(|t| t.truncated),
@@ -2017,7 +2030,7 @@ pub(crate) fn build(
                     .next()
                     .is_some()
             };
-            let unit = ctx.shape_text(p, &rd("unit"));
+            let unit = ctx.shape_unit(p);
             let mut aggregate = None;
             let mut truncated = false;
             let (terms, total): (Vec<Term>, usize) = if let Some(over) = &over {

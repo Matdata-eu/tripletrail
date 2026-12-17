@@ -3502,7 +3502,11 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   the columns shown) and **+ New**; under it a search box (the model's `q`) and filters as chips
   (#1261), each a `where` condition (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `between`, `true`,
   `false`, `on`, `contains`). The link keeps them as `q=` and one `f=key op value` per chip; a
-  chip that does not fit its column is dropped. A record opens in a
+  chip that does not fit its column is dropped. The grid reads values as text (#1262): the
+  first column, headed by the class's name, gives a record without a label by its IRI's
+  local name (monospace, the IRI as tooltip); references show as chips with the linked
+  record's label, booleans as *Yes* or *No*, and numbers right-aligned with their `unit`; the
+  drawer's form does the same, and the CSV keeps the raw values. A record opens in a
   drawer over the grid's right side (#1260), a dialog labelled by its name, which leaves the
   grid's columns as they are: ↑/↓ to the previous and next record of the grid as filtered and
   sorted (across pages), its name, class and IRI, **Edit**, **Map** and **Open in** (Describe,
@@ -3953,7 +3957,7 @@ the dataset's DASH shapes when it has them (#140).
 - **Key figures, units, tabs, summaries.** A row with `dash:propertyRole dash:KeyInfoRole` is
   also a badge under the title (only a badge without a `sh:group`); `dash:LabelRole` gives the
   title. The rinf-describe terms load as they are: `rd:key` (as `tts:key`), `rd:unit` (written
-  after the values), `rd:tab` on a group (the overview first, then each tab as a heading over
+  after the values; without it, `qudt:hasUnit` as a symbol such as `km/h`), `rd:tab` on a group (the overview first, then each tab as a heading over
   its groups; with shapes of the dataset's own, the generic *Attributes* and *Links* groups go
   to an *Other properties* tab), `rd:class` (only the values of that class), `rd:hidden`, and
   `rd:over` with `rd:aggregate` (`count`, `distinct-count`, `range` or `sum` of the path's
@@ -4146,9 +4150,10 @@ magnifier icon that opens it.
 nearest a vector, with their scores and descriptions in JSON-LD, for retrieval (GraphRAG): see
 [vector search](vector-search.md#retrieval-for-graphrag).
 
-The Search page's **Find similar** card asks it with a text or an IRI. It lists the
-properties with `tt:vector` values from the dataset's profile, and shows only when there are
-some. A text is turned into a vector in the browser by the user's AI service (the one set up
+The Search page's **Meaning** mode (#1269, the search box's Words · Meaning switch, `"mode":
+"meaning"` in the page's link, not sent to the server) asks it with the box's text or an IRI,
+`k=20`, on Enter. It lists the properties with `tt:vector` values from the dataset's profile,
+and the switch shows only when there are some; the filters do not apply to it. A text is turned into a vector in the browser by the user's AI service (the one set up
 for the Workbench's AI tab), whose OpenAI-compatible `POST {base URL}/embeddings` gets the text,
 the embedding model and the key; the server gets only the vector. The model is kept per service
 in the browser's `localStorage` (`tripletrail-ui_embedding-models`).
@@ -4187,7 +4192,9 @@ reader's shapes, and a limited caller sees only what it can read.
   `reference` (with the `target` class's id), `iri`, `object` or `geometry`, and `required`
   (`sh:minCount` 1 or more in a shape that is not generated, #576: the dataset's own shapes or
   its pack's, which a write is checked against and flagged by; a generated shape's
-  `sh:minCount` asks nothing of a write, so it makes no key required). When the caller may write the dataset (#82), a class also has
+  `sh:minCount` asks nothing of a write, so it makes no key required), and `unit` when the
+  property shape gives one (#1262: `rd:unit` as written, else `qudt:hasUnit` as a symbol such
+  as `km/h`). When the caller may write the dataset (#82), a class also has
   `writable` and `rest`, the REST API's dataset its records are written to, and each property
   `writable` (its path is one predicate or the inverse of one there); `iriTemplate` is the
   class's `tts:iriTemplate`. `collection` (#1156) is the OGC API collection of the same class
@@ -4368,7 +4375,8 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
   give the property another `tts:key`.
 - **CQL2** (Part 3). `filter` takes a CQL2 expression over the collection's queryables,
   `…/collections/{id}/queryables` (a JSON Schema): every property of the collection, typed
-  from its `sh:datatype`, and `geometry`. `filter-lang` is `cql2-text` (the default) or
+  from its `sh:datatype`, with its unit as `x-ogc-unit` (Part 5) when the shape gives one
+  (`rd:unit`, else `qudt:hasUnit`), and `geometry`. `filter-lang` is `cql2-text` (the default) or
   `cql2-json`, and `filter-crs` the CRS of the filter's geometries (as `bbox-crs`).
 
   ```text
