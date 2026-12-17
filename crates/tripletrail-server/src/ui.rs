@@ -266,13 +266,71 @@ fn page(content_type: &str, body: &str) -> Reply {
     reply
 }
 
-pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<Reply, HttpError> {
+/// Whether the web UI may name dataset or alias `name` to `caller`: always without
+/// authentication, else when the caller may list it (read it, or some of its graphs).
+fn may_list(state: &State, caller: Option<&crate::auth::Caller>, name: &str) -> bool {
+    if state.auth.is_none() {
+        return true;
+    }
+    let Some(caller) = caller else {
+        return false;
+    };
+    let registry = state.registry.read_unpoisoned();
+    let target = registry.resolve(name).map(|e| e.name.clone());
+    drop(registry);
+    let mut names = vec![name];
+    if let Some(t) = &target {
+        names.push(t);
+    }
+    crate::may_list(state, Some(caller), &names).is_some()
+}
+
+pub(crate) fn serve(
+    state: &State,
+    request: &Request,
+    path: &[&str],
+    caller: Option<&crate::auth::Caller>,
+) -> Result<Reply, HttpError> {
     let brand = &state.options.branding;
     // The brand's images and settings are public, for the other HTML pages too (#262).
     match path {
         ["config.json"] => {
-            let mut reply = crate::json_reply(200, &brand.config_json());
-            reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+            let mut config = brand.config_json();
+            // It answers without credentials (#262): with authentication, the default dataset
+            // and the map views name only datasets the caller may list, so it tells no one
+            // the name of a dataset they may not see.
+            let private = state.auth.is_some();
+            if let Some(auth) = &state.auth {
+                let header = |name: &str| {
+                    request
+                        .headers()
+                        .iter()
+                        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+                        .map(|h| h.value.as_str().to_owned())
+                };
+                let remote = crate::remote_addr(state, request).map(|a| a.ip());
+                let caller = auth.identify(&header, remote).ok();
+                let defaults = &mut config["site"]["defaults"];
+                if defaults["dataset"]
+                    .as_str()
+                    .is_some_and(|d| !may_list(state, caller.as_ref(), d))
+                {
+                    defaults["dataset"] = serde_json::Value::Null;
+                }
+                if let Some(views) = defaults["mapViews"].as_object_mut() {
+                    views.retain(|name, _| may_list(state, caller.as_ref(), name));
+                }
+            }
+            let mut reply = crate::json_reply(200, &config);
+            reply.headers.push((
+                "Cache-Control",
+                if private {
+                    "private, no-cache"
+                } else {
+                    "no-cache"
+                }
+                .to_owned(),
+            ));
             return Ok(reply);
         }
         ["brand", "custom.css"] => {
@@ -365,6 +423,17 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
                 Some(name) => format!("<b>{}</b>", html_attribute(name)),
                 None => "<b>TripleTrail</b> server".to_owned(),
             };
+            // Only the datasets the caller may list (as in config.json).
+            let default_dataset = brand
+                .defaults
+                .dataset
+                .as_deref()
+                .filter(|d| may_list(state, caller, d))
+                .unwrap_or_default();
+            let mut map_views = brand.map_views_json();
+            if let Some(views) = map_views.as_object_mut() {
+                views.retain(|name, _| may_list(state, caller, name));
+            }
             // The operator's text goes in last, so that it is never read as a placeholder.
             let html = INDEX
                 .replace("{{MATGUI}}", &html_attribute(&base))
@@ -385,20 +454,14 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
                 )
                 .replace("{{DOCS}}", &html_attribute(brand.docs()))
                 .replace("{{CUSTOM_CSS}}", brand.css_link())
-                .replace(
-                    "{{MAP_VIEWS}}",
-                    &html_attribute(&brand.map_views_json().to_string()),
-                )
+                .replace("{{MAP_VIEWS}}", &html_attribute(&map_views.to_string()))
                 .replace("{{UI_HOME}}", brand.defaults.home.unwrap_or("datasets"))
                 .replace("{{UI_THEME}}", brand.defaults.theme.unwrap_or("auto"))
                 .replace(
                     "{{MAP_VIEW}}",
                     brand.defaults.map_view.as_deref().unwrap_or_default(),
                 )
-                .replace(
-                    "{{DEFAULT_DATASET}}",
-                    &html_attribute(brand.defaults.dataset.as_deref().unwrap_or_default()),
-                )
+                .replace("{{DEFAULT_DATASET}}", &html_attribute(default_dataset))
                 .replace("{{SITE_NAME}}", &html_attribute(brand.name()));
             let mut reply = page("text/html; charset=utf-8", &html);
             reply.headers.push((

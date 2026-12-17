@@ -98,3 +98,77 @@ fn load_refuses_deeply_nested_triple_terms() {
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("nested triple terms"), "{stderr}");
 }
+
+/// Every way `serve` and `load` name a dataset or alias goes through the admin API's name check
+/// (#1333): a name such as `$`, `~` or `a/b` stops them with a message naming where it came
+/// from, rather than serving a dataset no URL reaches.
+#[test]
+fn a_bad_dataset_name_stops_serve_and_load() {
+    let dir = tripletrail_testdir::tempdir("cli-errors-names");
+    std::fs::create_dir(dir.join("snap")).unwrap();
+    let serve = |args: &[&str]| {
+        let mut all = vec!["serve", "--bind", "127.0.0.1:0"];
+        all.extend_from_slice(args);
+        tripletrail(&dir, &all)
+    };
+    for (args, says) in [
+        (
+            &["--dataset", "$"][..],
+            r#"Error: --dataset: invalid dataset name "$""#,
+        ),
+        (
+            &["--dataset", "~"],
+            r#"Error: --dataset: invalid dataset name "~""#,
+        ),
+        (
+            &["--dataset", ".hidden"],
+            r#"Error: --dataset: invalid dataset name ".hidden""#,
+        ),
+        (
+            &["--attach", "a/b=snap"],
+            r#"Error: --attach: invalid dataset name "a/b""#,
+        ),
+        (
+            &["--dataset", "ds", "--alias", "$=ds"],
+            r#"Error: --alias: invalid dataset name "$""#,
+        ),
+        (
+            &["--pack", "~=snap"],
+            r#"Error: --pack: invalid dataset name "~""#,
+        ),
+    ] {
+        let stderr = serve(args);
+        assert!(stderr.contains(says), "{args:?}: {stderr}");
+        assert!(stderr.contains("use up to 200 letters, digits"), "{stderr}");
+    }
+    // From the configuration file: the file is named.
+    std::fs::write(
+        dir.join("tripletrail.yaml"),
+        "datasets:\n  - name: ok\n    aliases: [\"~\"]\n",
+    )
+    .unwrap();
+    let stderr = serve(&["--config", "tripletrail.yaml"]);
+    assert!(
+        stderr.contains(
+            r#"Error: --alias (from tripletrail.yaml or the environment): invalid dataset name "~""#
+        ),
+        "{stderr}"
+    );
+    std::fs::write(dir.join("tripletrail.yaml"), "datasets:\n  - name: \"$\"\n").unwrap();
+    let stderr = serve(&["--config", "tripletrail.yaml"]);
+    assert!(
+        stderr.contains(r#"Error: --dataset (from tripletrail.yaml or the environment): invalid dataset name "$""#),
+        "{stderr}"
+    );
+    // `load` would make a directory outside the location.
+    std::fs::write(dir.join("x.ttl"), "").unwrap();
+    let stderr = tripletrail(
+        &dir,
+        &["load", "--location", "db", "--dataset", "../out", "x.ttl"],
+    );
+    assert!(
+        stderr.contains(r#"Error: --dataset: invalid dataset name "../out""#),
+        "{stderr}"
+    );
+    assert!(!dir.join("out").exists() && !dir.join("db").exists());
+}
