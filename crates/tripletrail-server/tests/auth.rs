@@ -3000,7 +3000,6 @@ fn oidc_tokens_sign_callers_in() {
         server.spawn();
         base
     };
-    let serve = |license: bool| serve_with(license, false);
     let base = serve(true);
     let bearer = |r: ureq::Request, t: &str| r.set("Authorization", &format!("Bearer {t}"));
     let good = token(claims(&issuer, "tripletrail", now + 600));
@@ -3251,6 +3250,7 @@ fn browsers_sign_in_with_the_identity_provider() {
         server.spawn();
         base
     };
+    let serve = |license: bool| serve_with(license, false);
     let base = serve(true);
     let agent = ureq::AgentBuilder::new().redirects(0).build();
     // Any answer, with its status and headers.
@@ -3505,7 +3505,7 @@ fn browsers_sign_in_with_the_identity_provider() {
     assert_eq!(r.status(), 302);
     assert_eq!(
         r.header("Location"),
-        Some("/$/sso/login?return=%2F~%2Fkg%2Fsearch%3Fq%3Dx")
+        Some("/$/sso/login?return=%2F%7E%2Fkg%2Fsearch%3Fq%3Dx")
     );
     // Its files and its config answer without credentials, as before.
     let config = |cookie: Option<&str>| -> serde_json::Value {

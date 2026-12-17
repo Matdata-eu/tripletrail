@@ -2423,7 +2423,18 @@ A token or key sent in `Authorization` wins over the cookie.
 
 These answer without credentials. Signing in needs a licence that covers `sso` (`403`
 otherwise), and so does using a session. In the web UI, the key button shows who is signed
-in, with **Sign out**, or the buttons to sign in.
+in, with **Sign out**, or the buttons to sign in. A sign-in that names no `return` (or one that
+is not a path on this server) comes back to the web UI the server has: `/$/ui/`, or with
+`--ui tools` the tools app at `/~/` (the server's root sends the browser on to it).
+
+The tools app at `/~/` signs in the same way: a browser that opens one of its pages without
+credentials (and without `anonymous`) is sent to sign in and comes back to that page. Its
+`/~/config.json` names the sign-ins (`signIn`: `name`, `login`), where to sign out (`signOut`)
+and whether the browser is signed in with a session (`session`); the app's **Sign in** offers
+them beside a key, goes through the provider at once when there is one and no key is in use,
+and **Sign out** ends the session. When a session ends while a page is open, the next data
+call that answers 401 sends the browser through the sign-in again, back to the same page. One
+public origin serves both: the session cookie is the server's (`SameSite=Lax`, path `/`).
 
 #### Setting up Keycloak
 
@@ -3002,7 +3013,8 @@ version.
   401, 403 and 429, `failed`), `agent`, `groups` and `auth` (`apiKey`, `password`,
   `trustedHeaders`, `oidc`, `session`, `anonymous`; no `auth` and a null agent when the
   caller was not identified), `client` (the address, behind a trusted proxy the forwarded
-  one), `bytes` (the request body), `textHash` (of an update's text, as in the request
+  one), `app` (the client program as its `X-TripleTrail-Client` header names it, such as
+  `tools` from the tools app: a hint, not proof; left out without one), `bytes` (the request body), `textHash` (of an update's text, as in the request
   log: the text itself is not kept), `ms`, and `hash`. A write that changed quads has
   `graphs`, what it did to each graph (`{"graph": IRI or null for the default graph,
   "added": N, "removed": N}`, net: a quad removed and inserted again is neither; at most 100,
@@ -3776,7 +3788,7 @@ The app asks for nothing under `/$/` but the sign-in (`/$/sso/`, #1335):
 | `/~/assets/{version}-{digest}/…` | The app's files of this build: `core/` and `tools/` (ES modules), `app.css`, `icon.svg`, the describe pages' `describe.js` and `describe-map.js`, and `vendor/` (MapLibre, MatGUI). `{digest}` is the start of the files' SHA-256, so a build that changed them has new paths, also under the same version; `/~/config.json` names the path (`assets`). Another build's path answers 404. | `public, max-age=31536000, immutable` |
 | `/~/base.js` | The base path's script (`--base-path`), which the app's page loads first. | `no-cache` |
 | `/~/brand/{favicon,logo,logo-dark,custom.css}` | The brand's files, as under `/$/ui/brand/`. | `no-cache` |
-| `/~/config.json` | The datasets the app lists that the caller may read (`name`, `alias`, `target`, `mode`, `tools`), the one it opens on (`default`), the site's `title`, `footer` and `links` (`site`), the map's `basemaps` when `--tools-config` names them, the version, the config's own version (`api`, 1), the files' path (`assets`) and whether the admin UI is served (`admin`). | `private, no-cache` |
+| `/~/config.json` | The datasets the app lists that the caller may read (`name`, `alias`, `target`, `mode`, `tools`), the one it opens on (`default`), the site's `title`, `footer` and `links` (`site`), the map's `basemaps` when `--tools-config` names them, the version, the config's own version (`api`, 1), the files' path (`assets`) and whether the admin UI is served (`admin`). With browser sign-in (Enterprise), also `signIn`, `signOut` and `session` (see [signing in with a browser](#signing-in-with-a-browser)). | `private, no-cache` |
 | The pages | As above, with an `ETag`: a request with `If-None-Match` gets 304. | `no-cache` |
 
 With the tools app on, the describe pages load their scripts and the brand's files from these
