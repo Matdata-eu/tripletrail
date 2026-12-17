@@ -463,13 +463,18 @@ fn property_shape_of(
     if literals == 0 && property.classes.len() == 1 && property.classes[0].1 >= looked_up {
         add(graph, sh("class"), property.classes[0].0.clone().into());
     }
-    if let Some(sampled) = whole {
-        if property.instances == sampled && sampled > 0 {
-            add(graph, sh("minCount"), integer(1).into());
-        }
-        if property.max_count < MAX_LINKS_PER_NODE as u64 {
-            add(graph, sh("maxCount"), integer(property.max_count).into());
-        }
+    if let Some(sampled) = whole
+        && property.instances == sampled
+        && sampled > 0
+    {
+        add(graph, sh("minCount"), integer(1).into());
+    }
+    // `sh:maxCount` when every instance was read for it: the whole class sampled, or a key
+    // with one value on each instance of a larger class (#1293).
+    if let Some(max) = property.max_count_all
+        && max < MAX_LINKS_PER_NODE as u64
+    {
+        add(graph, sh("maxCount"), integer(max).into());
     }
     let facet = if let Some(values) = &property.distinct_values {
         let head = list(graph, values.iter().cloned());
