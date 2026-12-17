@@ -533,6 +533,12 @@ pub(crate) fn verify_files(
     let mut buf = vec![0u8; 8 << 20];
     for (path, mut file, sum) in files.0 {
         let (mut len, mut crc) = (0u64, crc32fast::Hasher::new());
+        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        // The pages in memory before the check (#1058), told once for the whole file: told
+        // before each read, the pages the kernel read ahead for the previous one would count.
+        let before = usize::try_from(size)
+            .ok()
+            .and_then(|size| resident(&file, 0, size));
         loop {
             while busy() {
                 if stop.load(Relaxed) {
@@ -549,7 +555,15 @@ pub(crate) fn verify_files(
                 break;
             }
             crc.update(&buf[..n]);
-            drop_cached(&file, len, n);
+            // A store just loaded or copied is all in the page cache, and its lookups need
+            // those pages: only the pages this read brought in are dropped.
+            let first = usize::try_from(len).unwrap_or(usize::MAX) / page_size();
+            drop_cached(
+                &file,
+                len,
+                n,
+                before.as_deref().map(|b| b.get(first..).unwrap_or(&[])),
+            );
             len += n as u64;
             std::thread::sleep(started.elapsed().min(std::time::Duration::from_millis(200)));
         }
@@ -561,23 +575,110 @@ pub(crate) fn verify_files(
 }
 
 /// Tells the kernel that the `n` bytes of `file` at `offset`, just read, are not needed again
-/// (Linux). Pages a mapping of the store uses stay: the kernel keeps mapped pages.
-fn drop_cached(file: &File, offset: u64, n: usize) {
+/// (Linux): those of its pages that were not in memory before the read (`before`, one flag a
+/// page from `offset`), or all of them when that is not known. Pages a mapping of the store
+/// uses stay: the kernel keeps mapped pages. Dropping the pages that were already in memory
+/// made a store just loaded cold within seconds of opening (#1058): BSBM's explore queries at
+/// 100M triples then read its indexes from disk, 15 to 35 ms on average against 2 ms.
+fn drop_cached(file: &File, offset: u64, n: usize, before: Option<&[bool]>) {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
-        // SAFETY: a plain system call on an open file; it only advises the kernel.
-        unsafe {
-            libc::posix_fadvise(
-                file.as_raw_fd(),
-                offset as libc::off_t,
-                n as libc::off_t,
-                libc::POSIX_FADV_DONTNEED,
-            );
+        let drop = |from: u64, len: u64| {
+            // SAFETY: a plain system call on an open file; it only advises the kernel.
+            unsafe {
+                libc::posix_fadvise(
+                    file.as_raw_fd(),
+                    from as libc::off_t,
+                    len as libc::off_t,
+                    libc::POSIX_FADV_DONTNEED,
+                );
+            }
+        };
+        let Some(before) = before else {
+            drop(offset, n as u64);
+            return;
+        };
+        let page = page_size() as u64;
+        let end = offset + n as u64;
+        // Each run of pages that were not in memory, dropped at once.
+        let mut run: Option<u64> = None;
+        for (i, was) in before.iter().enumerate() {
+            let at = offset + i as u64 * page;
+            if at >= end {
+                break;
+            }
+            match (was, run) {
+                (false, None) => run = Some(at),
+                (true, Some(from)) => {
+                    drop(from, at - from);
+                    run = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(from) = run {
+            drop(from, end - from);
         }
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = (file, offset, n);
+    let _ = (file, offset, n, before);
+}
+
+/// The memory page size (4096 where it cannot be told).
+fn page_size() -> usize {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: a plain system call with no arguments to check.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        usize::try_from(page)
+            .ok()
+            .filter(|p| *p > 0)
+            .unwrap_or(4096)
+    }
+    #[cfg(not(target_os = "linux"))]
+    4096
+}
+
+/// Whether each page of the `n` bytes of `file` at `offset` (a multiple of the page size) is
+/// in the page cache, one flag a page (Linux; `None` elsewhere or when it cannot be told).
+fn resident(file: &File, offset: u64, n: usize) -> Option<Vec<bool>> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let page = page_size();
+        if n == 0 || !offset.is_multiple_of(page as u64) {
+            return None;
+        }
+        let pages = n.div_ceil(page);
+        let mut flags = vec![0u8; pages];
+        // SAFETY: a read-only shared mapping of the file's existing bytes, never read through:
+        // `mincore` only reports which of its pages are in memory, and it is unmapped at once.
+        unsafe {
+            let at = libc::mmap(
+                std::ptr::null_mut(),
+                n,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                offset as libc::off_t,
+            );
+            if at == libc::MAP_FAILED {
+                return None;
+            }
+            let ok = libc::mincore(at, n, flags.as_mut_ptr()) == 0;
+            libc::munmap(at, n);
+            if !ok {
+                return None;
+            }
+        }
+        Some(flags.into_iter().map(|f| f & 1 == 1).collect())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (file, offset, n);
+        None
+    }
 }
 
 /// Whether a mapped checkpoint file matches its sum (when there is one).
@@ -4378,6 +4479,50 @@ mod tests {
             (sum.0, sum.1 ^ 1),
         )]);
         assert!(verify_files(wrong, &stop, &|| false).is_err());
+    }
+
+    /// The check in the background leaves in memory the pages that were there before it read
+    /// them (#1058), and drops those it brought in itself (#437).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_check_in_the_background_keeps_the_pages_already_in_memory() {
+        use std::os::fd::AsRawFd;
+        let dir = tripletrail_testdir::tempdir("verify-cached");
+        let bytes: Vec<u8> = (0..(12u32 << 20)).map(|i| (i % 251) as u8).collect();
+        let sum = (bytes.len() as u64, crc32fast::hash(&bytes));
+        let in_memory = |path: &Path| {
+            let flags = resident(&File::open(path).unwrap(), 0, bytes.len()).unwrap();
+            flags.iter().filter(|f| **f).count() as f64 / flags.len() as f64
+        };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let check = |path: &Path| {
+            let files = FilesToCheck(vec![(path.to_owned(), File::open(path).unwrap(), sum)]);
+            assert!(verify_files(files, &stop, &|| false).unwrap());
+        };
+        // Just written and read: in memory, and it stays there.
+        let cached = dir.join("cached");
+        std::fs::write(&cached, &bytes).unwrap();
+        // Written back, so that the kernel can drop its pages (it keeps dirty ones).
+        File::open(&cached).unwrap().sync_all().unwrap();
+        std::fs::read(&cached).unwrap();
+        let had = in_memory(&cached);
+        check(&cached);
+        assert!(
+            in_memory(&cached) >= had.min(0.9),
+            "{had} then {}",
+            in_memory(&cached)
+        );
+        // Out of memory before the check: it is dropped again after.
+        let cold = dir.join("cold");
+        std::fs::write(&cold, &bytes).unwrap();
+        let file = File::open(&cold).unwrap();
+        file.sync_all().unwrap();
+        // SAFETY: a plain system call on an open file.
+        unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        if in_memory(&cold) < 0.1 {
+            check(&cold);
+            assert!(in_memory(&cold) < 0.1, "{}", in_memory(&cold));
+        }
     }
 
     #[test]
