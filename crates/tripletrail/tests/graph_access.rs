@@ -890,3 +890,33 @@ fn updates_call_the_scoped_services_on_the_readable_graphs() {
         assert!(err.to_string().contains("SERVICE"), "{err}");
     }
 }
+
+/// `path:nearest` (#1345): the target condition runs under the caller's view, so an end
+/// marked only in a graph the caller may not read is neither returned nor counted.
+#[test]
+fn path_nearest_ends_keep_to_the_readable_graphs() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::TriG,
+            "<urn:a> <urn:p> <urn:b> . <urn:b> <urn:p> <urn:c> . <urn:c> <urn:p> <urn:d> .
+             <urn:g1> { <urn:d> <urn:mark> true }
+             <urn:g2> { <urn:b> <urn:mark> true }"
+                .as_bytes(),
+        )
+        .unwrap();
+    let q = "PREFIX path: <http://w3id.org/tripletrail/path#>
+             SELECT ?t ?len { SERVICE <http://w3id.org/tripletrail/path> {
+               [] path:source <urn:a> ; path:target ?t ; path:predicate <urn:p> ;
+                  path:nearest 1 ; path:length ?len .
+               { SELECT ?t WHERE { GRAPH ?g { ?t <urn:mark> true } } } } }";
+    assert_eq!(
+        rows(&engine, q, only(&["urn:g1", "urn:g2"], true)),
+        ["?t=<urn:b> ?len=\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>"]
+    );
+    assert_eq!(
+        rows(&engine, q, only(&["urn:g1"], true)),
+        ["?t=<urn:d> ?len=\"3\"^^<http://www.w3.org/2001/XMLSchema#integer>"]
+    );
+    assert_eq!(rows(&engine, q, only(&[], true)), Vec::<String>::new());
+}
