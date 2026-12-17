@@ -1,6 +1,7 @@
 //! The dataset profile (#137): classes, their properties and their paths to a geometry.
 
 use oxigraph::io::RdfFormat;
+use oxigraph::model::{NamedNode, NamedNodeRef};
 use tripletrail::{Engine, ProfileOptions};
 
 const EX: &str = "http://example.org/";
@@ -168,4 +169,155 @@ fn a_hub_is_read_up_to_the_cap_and_a_cancelled_profile_stops() {
     );
     // Nothing half-made was kept.
     assert!(fresh.dataset_profile(ProfileOptions::default()).is_ok());
+}
+
+/// A class larger than the sample (#1293): a property with one value on every instance is
+/// known to have at most one (`max_count_all`), and the generated shape says `sh:maxCount 1`;
+/// one with two values on an instance past the sample is not; a triple in two graphs is one
+/// value.
+#[test]
+fn one_value_per_instance_is_known_past_the_sample() {
+    let mut nq = String::new();
+    for i in 0..300 {
+        let s = format!("<{EX}item{i}>");
+        nq.push_str(&format!(
+            "{s} <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <{EX}Item> .\n"
+        ));
+        nq.push_str(&format!(
+            "{s} <{EX}number> \"{i}\"^^<http://www.w3.org/2001/XMLSchema#integer> .\n"
+        ));
+        nq.push_str(&format!("{s} <{EX}code> \"c{i}\" .\n"));
+        if i == 250 {
+            // Past the sample of 200: a second code.
+            nq.push_str(&format!("{s} <{EX}code> \"d{i}\" .\n"));
+        }
+        if i == 260 {
+            // The same number again, in another graph: still one value.
+            nq.push_str(&format!(
+                "{s} <{EX}number> \"{i}\"^^<http://www.w3.org/2001/XMLSchema#integer> <{EX}g2> .\n"
+            ));
+        }
+    }
+    for (n, engine) in [Engine::new_tripletrail(), Engine::new_oxigraph().unwrap()]
+        .into_iter()
+        .enumerate()
+    {
+        engine.load(RdfFormat::NQuads, nq.as_bytes()).unwrap();
+        let profile = engine.dataset_profile(ProfileOptions::default()).unwrap();
+        let item = &profile.classes[0];
+        assert_eq!((item.instances, item.sampled), (300, 200));
+        let property = |name: &str| {
+            item.properties
+                .iter()
+                .find(|p| p.property.as_str() == format!("{EX}{name}"))
+                .unwrap()
+        };
+        assert_eq!(property("number").max_count, 1);
+        assert_eq!(property("number").max_count_all, Some(1));
+        // The sample is the first 200 in the store's order: on tripletrail's, the first loaded,
+        // so it misses the second code. Either way the code is not known to have one value.
+        if n == 0 {
+            assert_eq!(property("code").max_count, 1, "a sample without item250");
+        }
+        assert_eq!(property("code").max_count_all, None);
+        // The generated shape: sh:maxCount 1 for the number, none for the code.
+        let g = tripletrail::shapes::generate(&profile);
+        let max_count = |name: &str| {
+            let path = NamedNode::new_unchecked(format!("{EX}{name}"));
+            let shape = g
+                .subjects_for_predicate_object(
+                    NamedNodeRef::new_unchecked("http://www.w3.org/ns/shacl#path"),
+                    path.as_ref(),
+                )
+                .next()
+                .unwrap();
+            g.object_for_subject_predicate(
+                shape,
+                NamedNodeRef::new_unchecked("http://www.w3.org/ns/shacl#maxCount"),
+            )
+            .map(|o| o.to_string())
+        };
+        assert_eq!(
+            max_count("number").as_deref(),
+            Some("\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>")
+        );
+        assert_eq!(max_count("code"), None);
+    }
+}
+
+/// A write that gives one instance a second value, after the profile (#1293): the next
+/// profile no longer says one value, also while the write is not yet in the store's indexes.
+#[test]
+fn a_second_value_written_later_is_seen() {
+    let mut nt = String::new();
+    for i in 0..300 {
+        nt.push_str(&format!(
+            "<{EX}item{i:03}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <{EX}Item> ; <{EX}code> \"c{i}\" .\n"
+        ));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, nt.as_bytes()).unwrap();
+    let code = |engine: &Engine| {
+        let profile = engine.dataset_profile(ProfileOptions::default()).unwrap();
+        profile.classes[0]
+            .properties
+            .iter()
+            .find(|p| p.property.as_str() == format!("{EX}code"))
+            .unwrap()
+            .max_count_all
+    };
+    assert_eq!(code(&engine), Some(1));
+    engine
+        .update(&format!(
+            "INSERT DATA {{ <{EX}item299> <{EX}code> \"again\" }}"
+        ))
+        .unwrap();
+    assert_eq!(code(&engine), None);
+    // A second value on a resource of another class does not count.
+    let other = Engine::new_tripletrail();
+    other.load(RdfFormat::Turtle, nt.as_bytes()).unwrap();
+    other
+        .update(&format!(
+            "INSERT DATA {{ <{EX}thing> a <{EX}Thing> ; <{EX}code> \"a\", \"b\" }}"
+        ))
+        .unwrap();
+    assert_eq!(code(&other), Some(1));
+}
+
+/// A property shared with a much larger class (#1293): the small class's instances are
+/// looked up one by one rather than the property read in full, with the same answers.
+#[test]
+fn a_property_shared_with_a_larger_class_is_looked_up_per_instance() {
+    let mut nt = String::new();
+    for i in 0..3000 {
+        nt.push_str(&format!(
+            "<{EX}big{i:04}> a <{EX}Big> ; <{EX}name> \"b{i}\" .\n"
+        ));
+    }
+    for i in 0..250 {
+        nt.push_str(&format!(
+            "<{EX}one{i:03}> a <{EX}One> ; <{EX}name> \"o{i}\" .\n\
+             <{EX}two{i:03}> a <{EX}Two> ; <{EX}name> \"t{i}\" .\n"
+        ));
+    }
+    // A second name on the last of the Twos.
+    nt.push_str(&format!("<{EX}two249> <{EX}name> \"again\" .\n"));
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, nt.as_bytes()).unwrap();
+    let profile = engine.dataset_profile(ProfileOptions::default()).unwrap();
+    let name = |class: &str| {
+        profile
+            .classes
+            .iter()
+            .find(|c| c.class.as_str() == format!("{EX}{class}"))
+            .unwrap()
+            .properties
+            .iter()
+            .find(|p| p.property.as_str() == format!("{EX}name"))
+            .unwrap()
+            .max_count_all
+    };
+    assert_eq!(name("Big"), Some(1));
+    assert_eq!(name("One"), Some(1));
+    assert_eq!(name("Two"), None);
 }

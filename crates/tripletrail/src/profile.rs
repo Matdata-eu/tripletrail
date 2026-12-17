@@ -21,7 +21,7 @@ use oxigraph::model::{
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use tripletrail_store::{Dataset, Snapshot};
+use tripletrail_store::{Dataset, GraphSelector, Snapshot, TermId};
 
 const GEO: &str = "http://www.opengis.net/ont/geosparql#";
 /// Literal datatypes that hold a geometry.
@@ -56,6 +56,12 @@ const PATH_FANOUT: usize = 2;
 /// Links read per node: a hub (a code-list or dataset node with millions of triples) costs no
 /// more than this, and the counts of its properties are a lower bound.
 pub const MAX_LINKS_PER_NODE: usize = 4096;
+/// Instances of a class read one by one to confirm that a property has one value on each
+/// (#1293), on a store without ids to scan (Oxigraph): past this, none is confirmed.
+pub const MAX_COUNT_CHECKS: u64 = 100_000;
+/// A candidate property with more quads than this many per instance of the class is checked
+/// with a lookup per instance rather than a read of all its quads (#1293).
+const SCAN_FACTOR: u64 = 4;
 /// A literal longer than this (in bytes) among the values makes a property no code list.
 const MAX_LISTED_LENGTH: usize = 256;
 
@@ -126,6 +132,10 @@ pub struct PropertyProfile {
     /// Fewest and most values on one sampled instance (0 when some have none).
     pub min_count: u64,
     pub max_count: u64,
+    /// Most values on one instance of the whole class, when known: the sample's when it read
+    /// every instance; else 1 when every instance was read for a property with at most one
+    /// value in the sample and none had two (#1293). `None` when not known.
+    pub max_count_all: Option<u64>,
     pub iris: u64,
     pub blank_nodes: u64,
     pub literals: u64,
@@ -626,6 +636,7 @@ impl Profiler<'_> {
                     c.min.unwrap_or(0)
                 },
                 max_count: c.max,
+                max_count_all: (sampled == instances).then_some(c.max),
                 iris: c.iris,
                 blank_nodes: c.blank_nodes,
                 literals: c.literals,
@@ -671,6 +682,21 @@ impl Profiler<'_> {
                 Err(e) => Some(Err(e)),
             })
             .collect::<Result<Vec<_>, _>>()?;
+        // A class larger than the sample: whether the properties with one value in the sample
+        // have one on every instance (#1293), so a key of a large class can still be single.
+        if sampled < instances {
+            let candidates: Vec<NamedNode> = properties
+                .iter()
+                .filter(|p| p.max_count == 1 && p.property != rdf::TYPE)
+                .map(|p| p.property.clone())
+                .collect();
+            let single = self.single_valued(class, instances, candidates)?;
+            for p in &mut properties {
+                if single.contains(&p.property) {
+                    p.max_count_all = Some(1);
+                }
+            }
+        }
         let umbrella = self.umbrella(class, instances, &properties)?;
         Ok(ClassProfile {
             umbrella,
@@ -683,6 +709,151 @@ impl Profiler<'_> {
             label_properties,
             geometries,
         })
+    }
+
+    /// Of `candidates`, the properties with at most one value (a triple in several graphs
+    /// counted once) on every instance of `class` (#1293).
+    ///
+    /// On the tripletrail store each candidate's quads are read as ids, sorted by subject: a
+    /// subject with a second, different object is looked up for the class, so the read costs
+    /// one pass over the property's quads, not a lookup per instance. A property with more
+    /// than [`SCAN_FACTOR`] quads per instance (one shared with larger classes) is looked up
+    /// per instance instead, so the cost stays within a few reads per instance. Every graph is
+    /// read, so it errs towards "more than one". Elsewhere each instance's links are read, for
+    /// classes of at most [`MAX_COUNT_CHECKS`] instances.
+    fn single_valued(
+        &self,
+        class: &NamedNode,
+        instances: u64,
+        mut candidates: Vec<NamedNode>,
+    ) -> Result<HashSet<NamedNode>, Error> {
+        if candidates.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let snapshot;
+        let ids = match (self.view, self.store) {
+            (Some(view), _) => Some(view),
+            (None, Dataset::TripleTrail(store)) => {
+                snapshot = store.snapshot();
+                Some(&snapshot)
+            }
+            (None, _) => None,
+        };
+        if let Some(ids) = ids {
+            let (Some(kind), Some(class)) = (
+                ids.term_id(rdf::TYPE.into()),
+                ids.term_id(class.as_ref().into()),
+            ) else {
+                return Ok(HashSet::new());
+            };
+            let mut read = 0u64;
+            let mut single = HashSet::new();
+            // A property with far more quads than the class has instances (a label shared by
+            // many classes) is asked per instance instead, so a small class never pays for a
+            // read of a large property.
+            let mut per_instance: Vec<(NamedNode, TermId)> = Vec::new();
+            for p in candidates {
+                let Some(id) = ids.term_id(p.as_ref().into()) else {
+                    continue;
+                };
+                let quads = ids.estimate_ids(None, Some(id), None, GraphSelector::All) as u64;
+                if quads > instances.saturating_mul(SCAN_FACTOR) {
+                    per_instance.push((p, id));
+                    continue;
+                }
+                let mut last: Option<(TermId, TermId)> = None;
+                let mut one = true;
+                for [s, _, o, _] in ids.quad_ids_sorted(None, Some(id), None, GraphSelector::All, 0)
+                {
+                    read += 1;
+                    if read.is_multiple_of(65_536) {
+                        self.check()?;
+                    }
+                    if let Some((ls, lo)) = last
+                        && ls == s
+                        && lo != o
+                        && ids
+                            .quad_ids_for_pattern(
+                                Some(s),
+                                Some(kind),
+                                Some(class),
+                                GraphSelector::All,
+                            )
+                            .next()
+                            .is_some()
+                    {
+                        one = false;
+                        break;
+                    }
+                    last = Some((s, o));
+                }
+                if one {
+                    single.insert(p);
+                }
+            }
+            if !per_instance.is_empty() {
+                for [s, _, _, _] in
+                    ids.quad_ids_for_pattern(None, Some(kind), Some(class), GraphSelector::All)
+                {
+                    read += 1;
+                    if read.is_multiple_of(4096) {
+                        self.check()?;
+                    }
+                    per_instance.retain(|(_, id)| {
+                        let mut objects =
+                            ids.quad_ids_for_pattern(Some(s), Some(*id), None, GraphSelector::All);
+                        let Some(first) = objects.next() else {
+                            return true;
+                        };
+                        objects.all(|q| q[2] == first[2])
+                    });
+                    if per_instance.is_empty() {
+                        break;
+                    }
+                }
+                single.extend(per_instance.into_iter().map(|(p, _)| p));
+            }
+            return Ok(single);
+        }
+        if instances > MAX_COUNT_CHECKS {
+            return Ok(HashSet::new());
+        }
+        let mut read = 0u64;
+        for q in self.quads(None, Some(rdf::TYPE), Some(TermRef::from(class.as_ref()))) {
+            let subject = q?.subject;
+            read += 1;
+            if read.is_multiple_of(4096) {
+                self.check()?;
+            }
+            // One read of the instance's links answers every candidate left.
+            let mut first: HashMap<&NamedNode, Term> = HashMap::new();
+            let mut two: Vec<NamedNode> = Vec::new();
+            for v in self.quads(Some(subject.as_ref()), None, None) {
+                let v = v?;
+                let Some(p) = candidates.iter().find(|c| **c == v.predicate) else {
+                    continue;
+                };
+                match first.get(p) {
+                    None => {
+                        first.insert(p, v.object);
+                    }
+                    Some(f) if *f != v.object => {
+                        if !two.contains(p) {
+                            two.push(p.clone());
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+            drop(first);
+            if !two.is_empty() {
+                candidates.retain(|c| !two.contains(c));
+                if candidates.is_empty() {
+                    break;
+                }
+            }
+        }
+        Ok(candidates.into_iter().collect())
     }
 
     /// Whether `class` is an umbrella ([`ClassProfile::umbrella`]). The sample tells first, as

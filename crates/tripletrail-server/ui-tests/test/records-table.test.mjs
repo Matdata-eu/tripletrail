@@ -21,6 +21,15 @@ const bin =
   join(resolve(workspace, process.env.CARGO_TARGET_DIR ?? "target"), "debug", "tripletrail");
 const network = join(workspace, "docs", "guide", "data", "network.ttl");
 
+/** Adds a filter chip with + Filter (#1261): a column, an operator as the menu shows it, a value. */
+async function addFilter(page, column, op, value) {
+  await page.click("#records-add-filter-btn");
+  await page.selectOption("#records-filter-key", { label: column });
+  await page.selectOption("#records-filter-op", { label: op });
+  if (value != null) await page.fill("#records-filter-value", value);
+  await page.click("#records-filter-add");
+}
+
 const cleanup = [];
 let browser;
 after(async () => {
@@ -75,7 +84,7 @@ async function open(base, path) {
 const EX = "https://example.org/rail#";
 const rows = (page) => page.locator("#records-table .tabulator-row");
 
-test("page size, a filter on every column, fitting the columns (#1217)", async (t) => {
+test("page size, the search box and reference filters, fitting the columns (#1217, #1261)", async (t) => {
   const base = await serve();
   const { context, page, errors } = await open(base, "/$/ui/records/ds?class=Section");
   t.after(async () => {
@@ -89,43 +98,39 @@ test("page size, a filter on every column, fitting the columns (#1217)", async (
   assert.deepEqual(await sizes.locator("option").allTextContents(), ["25", "50", "100", "500"]);
   await sizes.selectOption("25");
   await page.waitForFunction(() => localStorage.getItem("tripletrail-records-page-size") === "25");
-  // Every column has a filter, Label and the references too.
-  for (const name of ["Label", "from", "to", "maxSpeed"]) assert.equal(await page.getByLabel("Filter " + name).count(), 1, name);
-  assert.equal(await page.getByLabel("Filter from").getAttribute("placeholder"), "label or IRI contains…");
-  // Label's filter is the label search, and emptied it searches nothing again.
-  await page.getByLabel("Filter Label").fill("S0");
-  await page.getByLabel("Filter Label").press("Enter");
-  await page.waitForFunction(() => document.querySelector("#records-count").textContent === "9 records");
-  await page.getByLabel("Filter Label").fill("");
-  await page.getByLabel("Filter Label").press("Enter");
-  await page.waitForFunction(() => document.querySelector("#records-count").textContent === "12 records");
+  // The search box is the label search, and emptied it searches nothing again (#1261).
+  const count = (n) => page.waitForFunction((n) => document.querySelector("#records-count").textContent === n, n);
+  await page.getByLabel("Search sections by name or IRI").fill("S0");
+  await page.getByLabel("Search sections by name or IRI").press("Enter");
+  await count("9 of 12 records");
+  await page.getByLabel("Search sections by name or IRI").fill("");
+  await page.getByLabel("Search sections by name or IRI").press("Enter");
+  await count("12 records");
   assert.equal(await rows(page).count(), 12);
   // A reference by its label…
-  await page.getByLabel("Filter from").fill("south");
-  await page.getByLabel("Filter from").press("Enter");
-  await page.waitForFunction(() => document.querySelector("#records-count").textContent === "3 records");
+  await addFilter(page, "from", "contains", "south");
+  await count("3 of 12 records");
   assert.equal(await rows(page).count(), 3);
   // …or by its IRI.
-  await page.getByLabel("Filter from").fill("rail#bx");
-  await page.getByLabel("Filter from").press("Enter");
-  await page.waitForFunction(() => document.querySelector("#records-count").textContent === "6 records");
-  await page.getByLabel("Filter from").fill("");
-  await page.getByLabel("Filter from").press("Enter");
-  await page.waitForFunction(() => document.querySelector("#records-count").textContent === "12 records");
+  await page.getByRole("button", { name: "Remove the filter from contains south" }).click();
+  await addFilter(page, "from", "contains", "rail#bx");
+  await count("6 of 12 records");
+  await page.getByRole("button", { name: "Remove the filter from contains rail#bx" }).click();
+  await count("12 records");
   const width = async (field) => (await page.locator(`#records-table .tabulator-col[tabulator-field="${field}"]`).boundingBox()).width;
   const widths = () => page.evaluate(() => {
     const cols = [...document.querySelectorAll("#records-table .tabulator-headers .tabulator-col")];
     return { sum: cols.reduce((n, c) => n + c.getBoundingClientRect().width, 0), room: document.querySelector("#records-table").clientWidth };
   });
-  // The grid starts filling the page. Fit to content, from the Columns menu with the keys: the
-  // last column, stretched until now, shrinks to its values.
+  // The grid starts filling the page. Fit to content, from the ⋯ menu with the keys (#1261):
+  // the last column, stretched until now, shrinks to its values.
   const before = await width("to");
-  await page.locator(".records-columns summary").focus();
+  await page.locator(".records-more summary").focus();
   await page.keyboard.press("Enter");
   await page.locator("#records-fit-content").focus();
   await page.keyboard.press("Enter");
   assert.ok((await width("to")) < before, "to is narrower");
-  assert.equal(await page.locator(".records-columns").getAttribute("open"), null);
+  assert.equal(await page.locator(".records-more").getAttribute("open"), null);
   const content = await widths();
   assert.ok(content.sum < content.room - 50, JSON.stringify(content));
   // Fit to the page from the header's right-click menu: the columns fill the grid again.
@@ -149,12 +154,13 @@ test("Ctrl+click describes an IRI in place, Ctrl+Shift+click shows what links to
   await page.waitForFunction(() => new URL(location.href).searchParams.get("iri") === "https://example.org/rail#BXS");
   assert.equal(new URL(page.url()).searchParams.get("class"), "Section");
   assert.notEqual(await page.locator(".records-record-head h2").first().textContent(), "");
-  // Ctrl+Shift+click: what links to it, first and focused, as on the Query page.
+  // Ctrl+Shift+click: what links to it, its Linked from tab picked and focused (#1260), as on
+  // the Query page.
   await station.click({ modifiers: ["Control", "Shift"] });
   await page.waitForFunction(() => document.activeElement && document.activeElement.closest("#records-incoming"));
-  const order = await page.evaluate(() => [...document.querySelector("#records-record").children].map((c) => c.id || c.className));
-  assert.ok(order.indexOf("records-incoming") < order.findIndex((c) => /records-group/.test(c) && c !== "records-incoming"), order.join(" "));
-  assert.match(await page.locator("#records-incoming").textContent(), /from|to/);
+  assert.equal(await page.locator("#records-tab-incoming").getAttribute("aria-selected"), "true");
+  assert.equal(await page.locator("#records-details").isVisible(), false);
+  assert.match(await page.locator("#records-incoming").innerText(), /from|to/);
   // With the keys: Ctrl+Enter on a link describes it here.
   const other = page.locator("#records-table a.records-iri", { hasText: "Mechelen" }).first();
   await other.focus();
@@ -181,8 +187,9 @@ test("in edit mode, Ctrl+click and Ctrl+Enter on the cell picked describe its IR
   await cell(0, "from").click({ modifiers: ["Control"] });
   await page.waitForFunction(() => /rail#[A-Z]{3}$/.test(new URL(location.href).searchParams.get("iri") || ""));
   const first = iri();
-  // Ctrl+Enter on the cell picked (by a click, then the arrow keys): the next row's.
-  await cell(1, "to").click();
+  // Ctrl+Enter on the cell picked (by a click, then the arrow keys): the next row's (left of
+  // the drawer, which covers the grid's right side).
+  await cell(1, "from").click();
   await page.keyboard.press("Control+Enter");
   await page.waitForFunction((was) => { const i = new URL(location.href).searchParams.get("iri"); return i && i !== was; }, first);
   assert.match(iri(), /rail#[A-Z]{3}$/);

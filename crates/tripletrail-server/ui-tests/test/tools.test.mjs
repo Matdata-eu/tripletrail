@@ -65,6 +65,15 @@ after(async () => {
  * first-visit tour, and reaching only the test's server (the map's base tiles are refused, so
  * the tests need no network). Errors thrown on the page fail the test.
  */
+/** Adds a filter chip with + Filter (#1261): a column, an operator as the menu shows it, a value. */
+async function addFilter(page, column, op, value) {
+  await page.click("#records-add-filter-btn");
+  await page.selectOption("#records-filter-key", { label: column });
+  await page.selectOption("#records-filter-op", { label: op });
+  if (value != null) await page.fill("#records-filter-value", value);
+  await page.click("#records-filter-add");
+}
+
 async function open(t) {
   const context = await browser.newContext({ viewport: { width: 1500, height: 1000 } });
   await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
@@ -264,9 +273,10 @@ test("Records: a class's records sort, filter and open as a form", async (t) => 
   await answer;
   await page.waitForFunction(() => /S07/.test(document.querySelector("#records-table .tabulator-row")?.innerText || ""));
   // A header filter: the sections faster than 200 km/h.
-  await page.locator('.tabulator-col[tabulator-field="maxSpeed"] input').pressSequentially(">200");
-  await count.filter({ hasText: /^1 record$/ }).waitFor();
+  await addFilter(page, "maxSpeed", ">", "200");
+  await count.filter({ hasText: /^1 of 12 records$/ }).waitFor();
   // CSV: read with the page's token and saved as a file.
+  await page.click(".records-more summary");
   const [download] = await Promise.all([page.waitForEvent("download"), page.click("#records-csv")]);
   assert.equal(download.suggestedFilename(), "Section.csv");
   // The record: a form of its values, its links open records here.
@@ -278,6 +288,7 @@ test("Records: a class's records sort, filter and open as a form", async (t) => 
   assert.match(page.url(), /iri=https%3A%2F%2Fexample\.org%2Frail%23S07/);
   await page.locator("#records-record a", { hasText: "Leuven" }).click();
   await page.locator(".records-record-head h2", { hasText: "Leuven" }).waitFor();
+  await page.getByRole("tab", { name: /Linked from/ }).click();
   assert.match(await page.locator("#records-incoming").innerText(), /S06/);
 });
 

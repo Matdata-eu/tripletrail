@@ -76,7 +76,8 @@ for Fuseki or oxigraph-server work unchanged:
   the binary formats are read with a scale of at most 1,000 digits. `GET`, `PUT` (replace), `POST` (append; bulk load, the
   fastest way to write millions of triples), `DELETE`. `/{ds}/get` is read only. An upload is
   parsed in full before anything is written, so a body with a syntax error is answered with
-  400 and changes nothing (`PUT` does not empty the graph). `--max-upload` (bytes) caps its size.
+  400 and changes nothing (`PUT` does not empty the graph). A triple term nested more than 128
+  levels deep is such an error, in every format (in Thrift and Protobuf, more than 64). `--max-upload` (bytes) caps its size.
   An upload of up to 100,000 quads is one transaction: a `PUT` replaces the graph at once
   (readers never see it empty), and the spatial index and cached counts are updated rather
   than rebuilt. So is a `PUT` of up to 1,000,000 quads that replaces a graph holding quads on
@@ -729,7 +730,8 @@ instances first:
 - `label`, `superclasses` (`rdfs:subClassOf`) and `labelProperties`, the label properties its
   instances use (`skos:prefLabel`, `rdfs:label`, `schema:name`, `dct:title`…);
 - `properties`, most used first: on how many sampled instances (`instances`), how many values,
-  `minCount` and `maxCount` per instance (`minCount` 0 when some have none), how many IRIs,
+  `minCount` and `maxCount` per instance (`minCount` 0 when some have none), `maxCountAll`
+  (the most on any instance of the whole class, when known; see below), how many IRIs,
   blank nodes and literals, the `datatypes`, `languages` and target `classes` of the values,
   and `distinctValues` for a code list (at most 20 values, each used twice on average);
 - `geometries`: the property paths by which instances reach a geometry literal (direct
@@ -766,7 +768,14 @@ percent-encoded, so a customised set can override it by IRI) with:
 - per property a property shape: `sh:path`, `sh:name` (the property's label, else its local
   name), `sh:nodeKind`, `sh:datatype` or `sh:class` when the values agree, `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
-  says nothing about the others);
+  says nothing about the others). In a class larger than the sample, a property with one value
+  on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
+  is single in the APIs and sortable on the Records page: on the tripletrail store this is one
+  read of the property's quads as ids, sorted by subject (a class of a million records with
+  five such keys costs about 70 ms more), or, for a property with more than four quads per
+  instance (a label shared with larger classes), a lookup per instance; it counts every graph
+  (under row rules, what the caller may read); on Oxigraph each instance is read, for classes
+  of up to 100,000;
 - reader annotations in the `tts:` vocabulary (`http://w3id.org/tripletrail/shapes#`,
   [`crates/tripletrail/src/shapes/tts.ttl`](../crates/tripletrail/src/shapes/tts.ttl)): `tts:key` (a short name
   for APIs), `tts:labelPath`, `tts:labelStrip` (never generated: a regular expression, Rust
@@ -3483,6 +3492,25 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   `color.{collection}={key}`. A range facet's numbers show with their unit (`qudt:hasUnit`).
   The search box finds the map's features by the words of their labels; a result goes on the
   map (its layer shown) and opens its page beside it.
+- **Records** (`/$/ui/records/{ds}?class=…&iri=…`): a class's records in a grid over the full
+  width, beside a rail of the classes (`/{ds}/search/classes`) that collapses to icons (kept in
+  `localStorage` as `tripletrail-records-rail`); the grid pages, sorts and filters on the server
+  (`/{ds}/search/results`, see [The search builder](#the-search-builder)). On a window wider
+  than 1,400 px the top bar's dataset picker picks the dataset; on a narrower one the rail has
+  its own. Above the grid: the class and its count, **Edit cells**, a **⋯** menu (Download
+  CSV through `f=csv`, Import CSV, Open as SPARQL, Fit columns to the page, Fit to content and
+  the columns shown) and **+ New**; under it a search box (the model's `q`) and filters as chips
+  (#1261), each a `where` condition (`eq`, `ne`, `gt`, `ge`, `lt`, `le`, `between`, `true`,
+  `false`, `on`, `contains`). The link keeps them as `q=` and one `f=key op value` per chip; a
+  chip that does not fit its column is dropped. A record opens in a
+  drawer over the grid's right side (#1260), a dialog labelled by its name, which leaves the
+  grid's columns as they are: ↑/↓ to the previous and next record of the grid as filtered and
+  sorted (across pages), its name, class and IRI, **Edit**, **Map** and **Open in** (Describe,
+  Explore, Open as SPARQL), and the tabs **Details** (a small map of its WKT geometries and the
+  form from `/{ds}/describe?format=view&reader=forms`), **Linked from** (that view's `incoming`)
+  and **Triples** (`SELECT ?property ?value WHERE { <iri> ?property ?value }` through
+  `/{ds}/query`, at most 1,000). Esc or × closes it, and on 760 px and less it covers the page.
+  `field=` with `iri=` opens the record's edit form at that key (#1157).
 - **Explore** (`/$/ui/explore/{ds}?iri=…`): the graph around a resource, drawn as nodes and
   links. Without `iri=` (`/$/ui/explore/{ds}`) it starts from a search box with type-ahead
   (`/{ds}/search/labels`, results grouped by class; a full IRI is offered as itself) and a chip
@@ -4139,7 +4167,10 @@ until it is opened. Other conditions ("Section where line contains 2") are edite
 **Other conditions**. The results follow each change (after 250 ms; an older answer is
 dropped), the text and each complete condition show as chips to remove, and the search stays in
 the link (`?m=`, the JSON below), so links made before keep working. The results (#1267) show
-as a **Table** or as **Cards** (the link's `view`, which the page keeps and does not send);
+as a **Table**, as **Cards** or, for a class with `geometry`, on a **Map** (#1288: each row's
+geometry from the OGC API's item of the class's `collection`; **Open on the Map page** turns
+`is`, `true`/`false`, number ranges and `contains` into the Map page's link filters and `area`
+into a polygon, and names the rest) (the link's `view`, which the page keeps and does not send);
 **Columns (n)** sets `show`, a click on a header of the name or of a `single` property sets
 `sort`, and they come 50 at a time (`limit=50`, **Show 50 more** asks the next `offset`, up to
 1,000,000). Each result links to its describe page and to Explore. The results' toolbar (#1268) has

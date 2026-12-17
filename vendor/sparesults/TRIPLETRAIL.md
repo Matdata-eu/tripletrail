@@ -27,6 +27,11 @@ remote endpoints in `SERVICE`.
    `write_tsv_quoted_str`, #722): the runs between the characters escaped are copied whole
    rather than a character at a time. The output is the same.
 
+5. **Triple terms nest at most 128 levels deep** (`src/json.rs`, `src/xml.rs`, Oxigraph PR
+   2019, see `vendor/oxttl/TRIPLETRAIL.md`): a deeper one in a JSON or XML answer is a syntax
+   error. An XML `<triple>` must also have exactly one `<subject>`, `<predicate>` and
+   `<object>`.
+
 `Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
 
 To move to a newer sparesults: as for oxrdfxml, and run the SPARQL query suites

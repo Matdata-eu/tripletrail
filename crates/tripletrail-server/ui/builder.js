@@ -519,6 +519,7 @@ window.TripleTrailSearch = (function () {
   const VIEWS = [["table", "Table"], ["cards", "Cards"]];
   let found = null; // { r: the first answer, rows: all rows shown, more, c, sent }
   let sortFocus = null; // the key of the header clicked to sort, which keeps the focus
+  let mapNow = null; // the Map view's map, while it is shown
 
   async function run(more) {
     clearTimeout(timer);
@@ -558,13 +559,16 @@ window.TripleTrailSearch = (function () {
     const box = document.getElementById("sb-results");
     if (!box || !found) return;
     const { r, rows, c, sent } = found;
-    const view = VIEWS.some(([v]) => v === model.view) ? model.view : "table";
+    const views = c.geometry && c.collection ? [...VIEWS, ["map", "Map"]] : VIEWS;
+    const view = views.some(([v]) => v === model.view) ? model.view : "table";
+    if (mapNow) { mapNow.map.remove(); mapNow = null; }
     const tools = el("div", { class: "sb-toolbar" },
       el("div", { class: "sb-views", role: "radiogroup", "aria-label": "Show the results as" },
-        VIEWS.map(([v, title]) => el("button", { type: "button", role: "radio", class: "sb-view", "aria-checked": String(v === view),
+        views.map(([v, title]) => el("button", { type: "button", role: "radio", class: "sb-view", "aria-checked": String(v === view),
           onclick: () => { model.view = v === "table" ? undefined : v; writeModel(); results(); box.querySelector(".sb-view[aria-checked=true]")?.focus(); } }, title))),
       columnsMenu(c),
       el("span", { class: "grow" }),
+      c.geometry && c.collection ? mapPageLink(c) : null,
       el("button", { class: "btn small", type: "button", id: "sb-save", "aria-expanded": "false", "aria-controls": "sb-save-form",
         onclick: (e) => toggleSaveForm(e.currentTarget) }, "Save search"),
       el("button", { class: "btn small", type: "button", onclick: copyLink }, "Copy link"),
@@ -584,7 +588,7 @@ window.TripleTrailSearch = (function () {
     const none = el("p", { class: "muted sb-none" }, sent.where.length || sent.q || sent.area
       ? `No ${c.title} matches. Remove a condition above to see more.`
       : `There is no ${c.title} to show.`);
-    const body = !rows.length ? none : view === "cards" ? cards(r, rows) : table(r, rows, c);
+    const body = !rows.length ? none : view === "cards" ? cards(r, rows) : view === "map" ? mapView(rows, c) : table(r, rows, c);
     const shownTo = rows.length;
     const foot = rows.length ? el("div", { class: "sb-foot" },
       el("span", { class: "muted small" }, `1–${ui.fmtNum(shownTo)} of ${ui.fmtNum(r.count)}`),
@@ -628,6 +632,61 @@ window.TripleTrailSearch = (function () {
     title: "Walk the graph from " + (row.label || row.iri) }, "Explore");
   const nameLink = (row, cls) => el("a", { class: cls, href: row.describe, title: row.iri }, row.label || short(row.iri));
 
+  // ---------- the Map view (#1288) ----------
+  const SearchMap = window.TripleTrailSearchMap;
+  const base = () => window.TT_BASE || "";
+  const mapLink = (row) => el("a", { href: "/$/ui/map/" + encodeURIComponent(shown.ds) + "?feature=" + encodeURIComponent(row.iri), "data-route": true,
+    title: "Show " + (row.label || row.iri) + " on the Map page" }, "Map");
+  /** The facets and the collections of the Map page, once per dataset and collection. */
+  const mapFacts = new Map();
+  function facts(ds, collection) {
+    const key = ds + "\u0000" + collection;
+    if (!mapFacts.has(key)) {
+      const get = (path) => fetch(base() + "/" + encodeURIComponent(ds) + path).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      mapFacts.set(key, Promise.all([get("/tiles/facets/" + encodeURIComponent(collection)), get("/ogc/collections")])
+        .then(([f, o]) => ({ facets: (f && f.facets) || [], others: ((o && o.collections) || []).map((x) => x.id) })));
+    }
+    return mapFacts.get(key);
+  }
+
+  /** Open on the Map page: the class's layer alone, with the conditions the Map page's filters
+   *  can say; the others are named beside it. */
+  function mapPageLink(c) {
+    const ds = shown.ds;
+    const sent = sentModel();
+    const a = el("a", { class: "btn small", id: "sb-map-page", href: "/$/ui/map/" + encodeURIComponent(ds), "data-route": true }, "Open on the Map page");
+    const note = el("span", { class: "muted small sb-map-left" });
+    facts(ds, c.collection).then(({ facets, others }) => {
+      const { query, left } = SearchMap.mapQuery(sent, c.collection, facets, others);
+      a.href = "/$/ui/map/" + encodeURIComponent(ds) + (query ? "?" + query : "");
+      if (left.length) {
+        note.textContent = "Without " + left.join(", ");
+        a.title = "The Map page's filters cannot say " + left.join(", ") + ", so it shows more";
+      }
+    });
+    return el("span", { class: "sb-map-to" }, note, a);
+  }
+
+  /** The Map view: the results listed beside a map of them; hovering one lights up the other. */
+  function mapView(rows, c) {
+    const list = el("ol", { class: "sb-maplist", "aria-label": c.title + " on the map" }, rows.map((row, i) =>
+      el("li", { "data-i": i, onmouseenter: () => mapNow && mapNow.highlight(i), onmouseleave: () => mapNow && mapNow.highlight(-1),
+        onfocusin: () => mapNow && mapNow.highlight(i), onfocusout: () => mapNow && mapNow.highlight(-1) }, nameLink(row, "sb-row-first"))));
+    const canvas = el("div", { class: "sb-map", role: "region", "aria-label": "Map of the results" });
+    const status = el("p", { class: "muted small sb-map-status", "aria-live": "polite" }, "Drawing the results…");
+    const lit = (i) => { for (const li of list.children) li.classList.toggle("sb-lit", Number(li.dataset.i) === i); };
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--brand").trim();
+    SearchMap.show(canvas, { base: base(), ds: shown.ds, collection: c.collection, rows, accent, hover: lit,
+      open: (i) => { location.href = rows[i].describe; } }).then((m) => {
+      if (!canvas.isConnected) { m && m.map.remove(); return; }
+      if (!m) { status.textContent = "The map cannot be drawn in this browser."; return; }
+      mapNow = m;
+      canvas.dataset.drawn = String(m.drawn);
+      status.textContent = m.missing ? `${ui.fmtNum(m.missing)} of these have no geometry to draw.` : "";
+    });
+    return el("div", { class: "sb-mapview" }, list, el("div", { class: "sb-mapside" }, canvas, status));
+  }
+
   /** The table: a click on a header sorts by it (the model's `sort`), again the other way. Only
    *  the name and properties with one value a result (sh:maxCount 1) sort. */
   function table(r, rows, c) {
@@ -653,7 +712,7 @@ window.TripleTrailSearch = (function () {
           const single = !Array.isArray(row.values[col.key]);
           return v ? el("td", { class: col.kind === "number" && single ? "num" : null }, v) : el("td", { class: "muted" }, "–");
         }),
-        el("td", { class: "sb-open" }, exploreLink(row)))))));
+        el("td", { class: "sb-open" }, c.geometry ? [mapLink(row), " · "] : null, exploreLink(row)))))));
   }
 
   /** Cards: the label, the class and the shown values of each result. */

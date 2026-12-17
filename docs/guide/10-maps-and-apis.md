@@ -268,7 +268,7 @@ already shown:
 - The **search box** ("Search Section by name") keeps the resources whose label holds the
   words you type.
 - The results follow every change, and the count reads "3 of 10 Station". Each result links
-  to its describe page, and its **Open in** column to **Explore**.
+  to its describe page, and its **Open in** column to **Map** and **Explore**.
 - **Chips** above the results show what narrows them: the text, each condition and a map
   area. × on a chip removes it, and **Clear all** removes them all.
 
@@ -289,7 +289,7 @@ each property offers the operators that fit it (comparisons and ranges for numbe
 contains and starts with for text, yes or no for booleans, and a list to pick from for links to
 other resources), and a value box suggests the values the property takes.
 
-Above the results, **Table** and **Cards** switch how they show:
+Above the results, **Table**, **Cards** and **Map** switch how they show:
 
 - **Columns (n)** picks the properties shown beside each result, each with all its values, such
   as every station a line runs through.
@@ -297,8 +297,14 @@ Above the results, **Table** and **Cards** switch how they show:
   the properties with one value per result sort; the arrow shows which.
 - **Cards** show each result's name, its class and the shown properties, for a few results with
   long values.
+- **Map**, for a class with geometry, lists the results beside a map of them: pointing at one
+  in the list lights it up on the map, and the other way round, and a click on the map opens its
+  describe page. **Open on the Map page** opens the class's layer alone there with the filters
+  that page can say (ticked values, number ranges, words in a text, the map area); what it
+  cannot say, such as the name search, is named beside the link. In the table, **Open in** has
+  a **Map** link that opens each result on the Map page.
 - The results come 50 at a time, "1–50 of 120", and **Show 50 more** adds the next ones below.
-  The search pages up to its millionth result; narrow it, or ask the server, past that.
+  The search pages up to its millionth result; narrow it to see past that.
 
 - **Search this area**, in a layer's **Filter** panel on the Map page, opens the Search page
   on that class within the area the map shows, as an "In the map area" chip. Its × searches
@@ -433,33 +439,63 @@ an application would.
 ## The Records page
 
 <http://localhost:7878/$/ui/records/ds> browses the dataset's records like a database tool
-lists its tables. On the left are the classes with how many records each has. Pick one, and
-the middle shows its records in a grid, a column per property:
+lists its tables. On the left is a narrow rail of the classes with how many records each has;
+**⟨** collapses it to icons (the browser keeps that) and **⟩** shows the names again. On a wide
+window the dataset is the one picked in the top bar's search box, and on a narrower one the
+rail has its own picker. Pick a class, and the rest of the page shows its records in a grid, a
+column per property:
 
-- Click a column's header to sort by it. Every column has a filter box, named after its column
-  and with a hint of what it takes: text that a value contains, a number with `>`, `<=` or a
-  range such as `20..60`, yes or no for a boolean. Label's keeps the records whose label holds
-  the text, and a reference's (*from*, *to*) the records that link to a resource whose label or
-  IRI holds it. Press Enter to filter at once.
+Above the grid are the class's name and count, **Edit cells**, the **⋯** menu and **+ New**
+(for a class that can be written). Under them is the filter bar:
+
+- The search box keeps the records whose name holds the text (their IRI, for a record without
+  one), case aside. It searches as you stop typing; Enter searches at once.
+- **+ Filter** adds a filter as a chip: pick a column, an operator and a value. A number takes
+  `=`, `≠`, `>`, `≥`, `<`, `≤` or *between* (`20..60`), a yes-or-no column *is yes* or *is no*,
+  a date *on*, and text or a reference (*from*, *to*) *contains*, which for a reference looks in
+  the linked resource's label and IRI. A value that does not fit the column is refused with a
+  note. Each chip reads like `maxSpeed ≥ 120` and its **×** takes it off. While the search or a
+  filter is on, the count says how many of the class's records are left (*6 of 12 records*).
+- The **⋯** menu has **Download CSV** (the filtered records, up to 10,000, read with your token
+  like the grid), **Import CSV…** (for a class that can be written, see
+  [below](#edit-a-record)), **Open as SPARQL** (the grid's query on the Query page), **Fit
+  columns to the page**, **Fit to content**, and **Columns shown**, a box per column to hide or
+  show it. Esc closes it.
+
+The link keeps the search and the filters (`q=` and an `f=` per chip, such as
+`f=maxSpeed+ge+120`), so a filtered grid can be shared or bookmarked.
+
+- Click a column's header to sort by it.
 - The grid pages through the records 50 at a time; the box at its foot shows 25, 100 or 500
   instead, and the browser keeps your choice. The server does the sorting, the filtering and
   the paging, so a class of a million records stays quick.
-- Right-click a column's header for **Fit columns to the page** and **Fit to content**; the
-  **Columns** menu above the grid has the same two, for the keyboard.
+- Right-click a column's header for **Fit columns to the page** and **Fit to content**, as in
+  the **⋯** menu.
 - A resource in a cell links to its describe page; a plain click on it opens the row's record, as a
-  click on the row does. Ctrl+click it (⌘+click on a Mac) to describe it in the record panel
-  beside the grid, and Ctrl+Shift+click to show first the resources that link to it, as the
+  click on the row does. Ctrl+click it (⌘+click on a Mac) to describe it in the record drawer,
+  and Ctrl+Shift+click to open the drawer at the resources that link to it, as the
   Query page's table does; Ctrl+click on a label does the same for the record. With the keys:
   Ctrl+Enter and Ctrl+Shift+Enter on a link, or, while editing cells, on the cell picked.
-- **CSV** downloads the filtered records (up to 10,000, read with your token like the grid), and **Open as SPARQL** puts the
-  grid's query on the Query page.
 
-Click a record and the right shows it as a form, drawn from the shapes: their groups in their
-order, each property with its viewer (`dash:viewer`), and the resources that link to it under
-**Referenced by**. **Describe**, **Map**, **Explore** and **Open as SPARQL** open the record in
-the other tools. The link holds the class and the record, so it can be shared. The form is
-made on the [Shapes page](#the-shapes-page) (its names, order, groups and what each reader
-shows). A property
+Click a record and it opens in a drawer that slides over the grid's right side; the grid keeps
+its columns as they were, and the record's row is marked. At the drawer's top, **↑** and **↓**
+step to the previous and next record of the grid as it is filtered and sorted, over its pages
+too, and say where you are (*3 of 11*); **×** or Esc closes the drawer and puts the focus back
+on the row. Under them are the record's name, its class and its IRI with a button that copies
+it, then **Edit** (for a class that can be written), **Map** (for a record with a geometry) and
+**Open in**, with **Describe**, **Explore** and **Open as SPARQL**, which open the record in the
+other tools. Three tabs follow:
+
+- **Details** shows a small map of the record's geometry, with its WKT one click away under
+  it, and the record as a form drawn from the shapes: their groups in their order, as headed
+  sections, each property with its viewer (`dash:viewer`).
+- **Linked from** lists the resources that link to the record, with how many on the tab.
+- **Triples** lists the record's own triples, as **Open as SPARQL** would find them.
+
+**Edit** opens the edit form in the same drawer, wider for the geometry's map. On a phone the
+drawer covers the page. The link holds the class and the record (`?iri=`), so it can be shared
+and opens the drawer. The form is made on the [Shapes page](#the-shapes-page) (its names,
+order, groups and what each reader shows). A property
 kept from the forms with `tts:hiddenFrom tts:Reader-Forms` (see
 [below](#keep-a-property-from-the-record-forms)) does not show in the form.
 
@@ -481,7 +517,7 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 "iri":"https://example.org/rail#S08"
 ```
 
-A reference's filter box adds a `contains` condition, which looks in the linked resource's
+A reference's *contains* filter adds a `contains` condition, which looks in the linked resource's
 label and IRI:
 
 <!-- test: run -->
@@ -553,7 +589,7 @@ a key now does not stop you from removing it (see [The REST API](#the-rest-api) 
   takes the geometry away. What you draw is written into the box. Several parts of one type are a
   MULTI geometry. The geometry keeps the CRS it is stored in: one in Belgian Lambert 72 is shown in
   WGS 84 and written back in Lambert 72.
-- **Import CSV** on the grid creates or changes records of the class from a CSV file (`,` or
+- **Import CSV…** in the grid's **⋯** menu creates or changes records of the class from a CSV file (`,` or
   `;` between cells, up to 1,000 rows). Map each column to a key, to `id` or to nothing: a
   column named as a key (case aside) is mapped to it at first. **Check** then says for each row
   what it would do (create a record, change one, or why it cannot be written) and what would
