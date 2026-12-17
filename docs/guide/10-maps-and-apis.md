@@ -2754,6 +2754,23 @@ the platform one: two changes. Each change is a `tts:ShapeChange` with `tts:chan
 `removed` or `changed`), `tts:shape` (or, for a property shape without an IRI, `tts:of` its node
 shape and `tts:path`), and, for a field, `tts:field` with `tts:oldValue` and `tts:newValue`.
 
+The same records come as JSON from `…/shapes/history`, newest first: `shape=` keeps those that
+changed one shape (or its property shapes), `limit=` (50 unless given, at most 500) and
+`before=` page through them. The last change of the rail-pack's platform shape:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/$/datasets/ds/shapes/history?limit=1&shape=https%3A%2F%2Fexample.org%2Fpack%2Frail%23Platform' \
+  | grep -o '"kind":"[a-z]*"\|"pack":"[^"]*"\|"change":"[a-z]*"'
+```
+
+<!-- test: output -->
+```text
+"kind":"pack"
+"pack":"rail-pack@v4.0"
+"change":"added"
+```
+
 ### Draw a line between two features
 
 Some features have no geometry of their own, only links to features that have one: a section
