@@ -3950,6 +3950,10 @@ the dataset's DASH shapes when it has them (#140).
   `Accept-Language`), its group (`sh:group`, with the group's `rdfs:label` and `sh:order`), its
   order (`sh:order`) and its viewer (`dash:viewer`: `LabelViewer`, `LiteralViewer`,
   `URIViewer`, `DetailsViewer`, `ValueTableViewer`, `ImageViewer`, `HTMLViewer`, ...).
+  A value that starts an `rdf:List` (each cell a blank node with one `rdf:first` and one
+  `rdf:rest`, ending in `rdf:nil`, at most 1,000 members) shows as its members in order; in the
+  view's JSON it is a `bnode` with a `list` of the members. A chain that loops or breaks shows
+  as its blank nodes.
   A property shape of the dataset's own for a property, without `sh:group` (one that only adds
   a constraint), keeps the group, key and order of the generated row of that property.
   `dash:hidden true` and `sh:deactivated true` hide a row. A path is any SHACL path: a
