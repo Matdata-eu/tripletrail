@@ -108,35 +108,43 @@ window.TripleTrailSearch = (function () {
         previewId() ? el("span", { class: "map-preview", role: "status" }, "Preview of proposed shapes, not saved. ",
           el("a", { href: "/$/ui/search/" + encodeURIComponent(ds), "data-route": "" }, "The dataset's own search")) : null,
         el("span", { class: "muted small sb-ds" }, "in ", el("b", {}, ds), " (the top bar's dataset)")),
-      el("div", { class: "sb-searchbox" },
-        el("input", { type: "search", id: "sb-q", class: "sb-q", autocomplete: "off", spellcheck: "false", value: model.q || "",
-          oninput: (e) => { model.q = e.target.value.trim() ? e.target.value : undefined; changed(); } })),
-      el("div", { class: "sb-chips-row" },
-        el("div", { class: "sb-chips", id: "sb-chips" }),
-        el("span", { class: "grow" }),
-        el("span", { class: "sb-count", id: "sb-count", "aria-live": "polite" })),
-      el("details", { class: "card sb-card sb-conditions", id: "sb-conditions" },
-        el("summary", {}, "Conditions and columns"),
-        el("div", { class: "sb-builder", id: "sb-builder" })),
-      el("div", { class: "card sb-results", id: "sb-results" }),
-      el("div", { class: "sb-actions" },
-        el("button", { class: "btn small", type: "button", onclick: copyLink }, "Copy link"),
-        el("button", { class: "btn small", type: "button", onclick: openInQuery, title: "Open the SPARQL on the Query page" }, "Open in Query")),
-      el("details", { class: "sb-sparql" }, el("summary", { class: "small muted" }, "The SPARQL of the last search"), el("pre", { id: "sb-sparql" })),
+      el("div", { class: "sb-body" },
+        el("aside", { class: "card sb-facets", id: "sb-facets", "aria-label": "Filters" },
+          el("label", { class: "sb-facet-find" }, "Filter properties",
+            el("input", { type: "search", id: "sb-facet-find", placeholder: "Find a property", autocomplete: "off",
+              oninput: (e) => { facetFind = e.target.value.trim().toLowerCase(); facets(); } })),
+          el("div", { class: "sb-facet-list", id: "sb-facet-list" }),
+          el("div", { class: "sb-other" },
+            el("p", { class: "sb-facet-head" }, "Other conditions"),
+            el("div", { class: "sb-builder", id: "sb-builder" }))),
+        el("div", { class: "sb-main" },
+          el("div", { class: "sb-searchbox" },
+            el("input", { type: "search", id: "sb-q", class: "sb-q", autocomplete: "off", spellcheck: "false", value: model.q || "",
+              oninput: (e) => { model.q = e.target.value.trim() ? e.target.value : undefined; changed(); } })),
+          el("div", { class: "sb-chips-row" },
+            el("button", { type: "button", class: "btn small sb-filters-btn", id: "sb-filters-btn", "aria-controls": "sb-facets", "aria-expanded": "false",
+              onclick: (e) => { const open = document.getElementById("sb-facets").classList.toggle("open"); e.currentTarget.setAttribute("aria-expanded", String(open)); } }, "Filters"),
+            el("div", { class: "sb-chips", id: "sb-chips" }),
+            el("span", { class: "grow" }),
+            el("span", { class: "sb-count", id: "sb-count", "aria-live": "polite" })),
+          el("div", { class: "card sb-results", id: "sb-results" }),
+          el("div", { class: "sb-actions" },
+            el("button", { class: "btn small", type: "button", onclick: copyLink }, "Copy link"),
+            el("button", { class: "btn small", type: "button", onclick: openInQuery, title: "Open the SPARQL on the Query page" }, "Open in Query"),
+            el("span", { class: "grow" }),
+            el("span", { class: "sb-line", id: "sb-columns" })),
+          el("details", { class: "sb-sparql" }, el("summary", { class: "small muted" }, "The SPARQL of the last search"), el("pre", { id: "sb-sparql" })))),
       el("div", { class: "card sb-card sb-similar", id: "sb-similar", hidden: true }));
     similar(ds);
     if (!classes.length) {
-      root.querySelector(".sb-searchbox").hidden = true;
-      root.querySelector(".sb-chips-row").hidden = true;
-      root.querySelector("#sb-conditions").hidden = true;
-      root.querySelector(".sb-actions").hidden = true;
+      for (const x of root.querySelectorAll(".sb-facets, .sb-searchbox, .sb-chips-row, .sb-actions, .sb-sparql")) x.hidden = true;
       document.getElementById("sb-results").replaceChildren(el("p", { class: "muted sb-none" }, "This dataset has no classes to search yet. ",
         el("a", { href: "/$/ui/datasets/" + encodeURIComponent(ds), "data-route": "" }, "Add data on the Datasets page"), "."));
       return;
     }
-    if (model.where.length || (model.show || []).length) document.getElementById("sb-conditions").open = true;
     draw();
     run();
+    refreshFacets();
     document.getElementById("sb-q").focus();
   }
 
@@ -148,16 +156,18 @@ window.TripleTrailSearch = (function () {
     q.placeholder = "Search " + c.title + " by name";
     q.setAttribute("aria-label", "Search " + c.title + " by name");
     chips();
+    facets();
     builder();
   }
 
-  /** Runs the search shortly after the last change; the older answer is dropped. */
+  /** Runs the search shortly after the last change; the older answer is dropped. The open
+   *  facets' counts follow the same change. */
   let timer = null;
   function changed() {
     writeModel();
     chips();
     clearTimeout(timer);
-    timer = setTimeout(run, 250);
+    timer = setTimeout(() => { run(); refreshFacets(); }, 250);
   }
 
   /** The class tabs: the first four by count, the rest under More (n). */
@@ -172,10 +182,12 @@ window.TripleTrailSearch = (function () {
     const pick = (c) => {
       if (c.id === model.class) return;
       model = { class: c.id, where: [], show: [], q: model.q, area: c.geometry ? model.area : undefined };
+      openFacets = null;
       draw();
       changed();
       clearTimeout(timer);
       run();
+      refreshFacets();
       bar.querySelector("[aria-selected=true]")?.focus();
     };
     const tab = (c) => el("button", { type: "button", role: "tab", class: "sb-tab", "aria-selected": String(c.id === model.class),
@@ -239,12 +251,14 @@ window.TripleTrailSearch = (function () {
     box.replaceChildren(...list);
   }
 
-  /** The conditions: [property] [operator] [value]… and the extra columns to show. */
+  /** The conditions no facet shows (contains, starts with, a mixed "or" group…), each as
+   *  [property] [operator] [value], and + Condition; the extra columns go by the results. */
   function builder() {
     const box = document.getElementById("sb-builder");
     const c = classOf(model.class);
     const rows = model.where.flatMap((w, i) => {
-      const first = i === 0 ? "where" : "and";
+      if (complete(w) && Facets.shownByFacet(model, c, i)) return [];
+      const first = "where";
       if (!Array.isArray(w.any)) {
         return [condition(c, w, first, i, (x) => { model.where[i] = x; }, () => model.where.splice(i, 1),
           () => { model.where[i] = { any: [w, blank(c, w.key)] }; }, changed)];
@@ -255,12 +269,13 @@ window.TripleTrailSearch = (function () {
         if (w.any.length === 1) model.where[i] = w.any[0];
       }, () => { w.any.splice(j + 1, 0, blank(c, a.key)); }, changed, j > 0));
     });
-    const add = el("button", { class: "btn sb-add", type: "button", disabled: !c.properties.length, onclick: () => {
+    const add = el("button", { class: "btn small sb-add", type: "button", disabled: !c.properties.length, onclick: () => {
       model.where.push(blank(c));
       builder(); writeModel();
       const last = box.querySelectorAll(".sb-row select.sb-prop");
       if (last.length) last[last.length - 1].focus();
     } }, "+ Condition");
+    box.replaceChildren(...rows, add);
     const shows = el("span", { class: "sb-show" }, (model.show || []).map((key) => {
       const p = propOf(c, key);
       return p ? el("span", { class: "chip" }, p.title, el("button", { class: "sb-x", type: "button", "aria-label": "Don't show " + p.title,
@@ -269,8 +284,152 @@ window.TripleTrailSearch = (function () {
     const addShow = el("select", { class: "sb-add-show", "aria-label": "Show a property as a column", onchange: (e) => {
       if (e.target.value) { model.show = [...(model.show || []), e.target.value]; builder(); changed(); }
     } }, el("option", { value: "" }, "+ Column"), c.properties.filter((p) => !(model.show || []).includes(p.key)).map((p) => el("option", { value: p.key }, p.title)));
-    box.replaceChildren(...rows,
-      el("div", { class: "sb-line" }, add, el("span", { class: "sb-word muted" }, "show"), shows, addShow));
+    document.getElementById("sb-columns").replaceChildren(shows, addShow);
+  }
+
+  // ---------- the facets (#1266) ----------
+  const Facets = window.TripleTrailSearchFacets;
+  /** How many facets are open when a class is first shown. */
+  const OPEN_FACETS = 4;
+  /** Values a facet lists before Show all. */
+  const FACET_VALUES = 8;
+  let facetFind = "";
+  let openFacets = null; // keys of the open facets, for the class shown
+  const facetAsked = new Map(); // key -> the number of its last request
+
+  /** The facets of the class: one per property that can be filtered by its values or a range. */
+  function facets() {
+    const list = document.getElementById("sb-facet-list");
+    if (!list) return;
+    const c = classOf(model.class);
+    const props = c.properties.filter((p) => Facets.facetKind(p));
+    if (!openFacets) {
+      openFacets = new Set(props.slice(0, OPEN_FACETS).map((p) => p.key));
+      for (const p of props) if (Facets.owned(model, p).length) openFacets.add(p.key);
+    }
+    const found = props.filter((p) => !facetFind || p.title.toLowerCase().includes(facetFind) || p.key.toLowerCase().includes(facetFind));
+    const area = model.area ? el("div", { class: "sb-facet sb-facet-area" },
+      el("p", { class: "sb-facet-head" }, "Area"),
+      el("span", { class: "chip sb-chip", title: "West, south, east, north (longitude and latitude)" }, model.area.map((x) => x.toFixed(3)).join(", "),
+        el("button", { class: "sb-x", type: "button", "aria-label": "Search everywhere", onclick: () => { model.area = undefined; draw(); changed(); } }, "×"))) : null;
+    list.replaceChildren(...found.map(facet), ...(area ? [area] : []),
+      ...(found.length ? [] : [el("p", { class: "muted small" }, props.length ? "No property matches." : "This class has no properties to filter by.")]));
+    facetsCount();
+  }
+
+  function facet(p) {
+    const kind = Facets.facetKind(p);
+    const id = "sb-facet-" + p.key.replace(/[^\w-]/g, "_");
+    const body = el("div", { class: "sb-facet-body", id: id + "-body" });
+    const d = el("details", { class: "sb-facet", "data-key": p.key, open: openFacets.has(p.key) || null,
+      ontoggle: (e) => {
+        if (e.target.open) { openFacets.add(p.key); loadFacet(p); } else openFacets.delete(p.key);
+      } },
+      el("summary", { class: "sb-facet-head", title: p.description || null }, p.title,
+        Facets.owned(model, p).length ? el("span", { class: "sb-facet-on", "aria-label": "filtered" }, " •") : null),
+      body);
+    if (kind === "range") body.append(rangeInputs(p));
+    else {
+      if (p.kind !== "boolean") {
+        // A name box for references; for text, once there are more values than shown.
+        body.append(el("input", { type: "search", class: "sb-facet-q", hidden: p.kind === "text" ? true : null, placeholder: p.kind === "reference" || p.kind === "iri" ? "Type a name" : "Type to find a value",
+          "aria-label": "Find a value of " + p.title, autocomplete: "off",
+          oninput: (e) => { d.dataset.q = e.target.value; clearTimeout(d._t); d._t = setTimeout(() => loadFacet(p), 200); } }));
+      }
+      body.append(el("div", { class: "sb-facet-values", role: "group", "aria-label": p.title }));
+    }
+    return d;
+  }
+
+  /** A from/to pair: numbers between (ends included), dates after and before. */
+  function rangeInputs(p) {
+    const r = Facets.range(model, p);
+    const type = p.kind === "date" ? "date" : "text";
+    // The facets are not drawn again, so the focus stays where Tab took it.
+    const set = () => {
+      Facets.setRange(model, p, from.value, to.value);
+      markFacet(p);
+      builder(); changed();
+    };
+    const from = el("input", { type, class: "sb-range", value: r.from, inputmode: p.kind === "number" ? "decimal" : null,
+      "aria-label": p.title + (p.kind === "date" ? " after" : " from"), placeholder: p.kind === "date" ? null : "from", onchange: set });
+    const to = el("input", { type, class: "sb-range", value: r.to, inputmode: p.kind === "number" ? "decimal" : null,
+      "aria-label": p.title + (p.kind === "date" ? " before" : " to"), placeholder: p.kind === "date" ? null : "to", onchange: set });
+    return el("div", { class: "sb-range-pair" }, from, el("span", { class: "muted small" }, p.kind === "date" ? "to" : "–"), to);
+  }
+
+  /** Loads the values of every open facet again (after a change elsewhere). */
+  function refreshFacets() {
+    const c = classOf(model.class);
+    for (const p of c.properties) if (openFacets && openFacets.has(p.key) && Facets.facetKind(p) === "values") loadFacet(p);
+  }
+
+  /** The values of a facet with how many results each leaves: the other conditions hold, this
+   *  facet's own is left out (`at`), so its counts are what each tick alone would give. */
+  async function loadFacet(p, all) {
+    const d = [...document.querySelectorAll("#sb-facet-list .sb-facet")].find((x) => x.dataset.key === p.key);
+    const box = d && d.querySelector(".sb-facet-values");
+    if (!box) return;
+    const mine = (facetAsked.get(p.key) || 0) + 1;
+    facetAsked.set(p.key, mine);
+    const sent = sentModel();
+    const own = Facets.owned(sent, p);
+    const at = own.length ? own[0] : null;
+    const withMissing = { ...sent, where: [...sent.where.filter((_, i) => i !== at), { key: p.key, op: "missing" }] };
+    const base = "/" + encodeURIComponent(shown.ds) + "/search/";
+    box.setAttribute("aria-busy", "true");
+    try {
+      const [r, none] = await Promise.all([
+        ui.api("GET", base + "values?m=" + encodeURIComponent(JSON.stringify(sent)) + withPreview(),
+          { params: { key: p.key, at, q: d.dataset.q || "", limit: all ? 100 : FACET_VALUES } }),
+        ui.api("GET", base + "results?m=" + encodeURIComponent(JSON.stringify(withMissing)) + withPreview() + "&limit=1").catch(() => null),
+      ]);
+      if (facetAsked.get(p.key) !== mine) return;
+      box.removeAttribute("aria-busy");
+      const find = d.querySelector(".sb-facet-q");
+      if (find && (r.more || d.dataset.q)) find.hidden = false;
+      const ticks = Facets.ticked(model, p);
+      const listed = new Map(r.values.map((x) => [String(x.value), x]));
+      // A ticked value the list leaves out (past the first few, or narrowed away) stays shown.
+      const rows = [...r.values.map((x) => [String(x.value), x.label || null, x.count]),
+        ...[...ticks].filter(([v]) => v !== Facets.MISSING && !listed.has(v)).map(([v, label]) => [v, label, null])];
+      if (none && none.count) rows.push([Facets.MISSING, null, none.count]);
+      const word = (v, label) => v === Facets.MISSING ? "no value" : p.kind === "boolean" ? (v === "true" ? "yes" : "no") : label || (iriOk(v) ? short(v) : v);
+      box.replaceChildren(...rows.map(([v, label, n]) => {
+        const text = word(v, label);
+        return el("label", { class: "sb-fv" + (v === Facets.MISSING ? " muted" : "") },
+          el("input", { type: "checkbox", checked: ticks.has(v), "aria-label": n == null ? text : `${text}, ${ui.fmtNum(n)} results`,
+            onchange: (e) => {
+              const now = Facets.ticked(model, p);
+              if (e.target.checked) now.set(v, label); else now.delete(v);
+              Facets.setTicked(model, p, now);
+              markFacet(p);
+              builder(); changed();
+            } }),
+          el("span", { class: "sb-fv-text", title: iriOk(v) ? v : null }, text),
+          el("span", { class: "sb-fv-n", "aria-hidden": "true" }, n == null ? "" : ui.fmtNum(n)));
+      }),
+      ...(rows.length ? [] : [el("p", { class: "muted small" }, "No values here.")]),
+      ...(r.more && !all ? [el("button", { type: "button", class: "btn-link small", onclick: () => loadFacet(p, true) }, "Show more")] : []));
+    } catch (e) {
+      if (facetAsked.get(p.key) !== mine) return;
+      box.removeAttribute("aria-busy");
+      box.replaceChildren(el("p", { class: "error small" }, e.message));
+    }
+  }
+  /** Marks a facet as filtering, or not, and counts the filters, without drawing it again. */
+  function markFacet(p) {
+    const d = [...document.querySelectorAll("#sb-facet-list .sb-facet")].find((x) => x.dataset.key === p.key);
+    if (d) d.querySelector(".sb-facet-head").replaceChildren(p.title,
+      Facets.owned(model, p).length ? el("span", { class: "sb-facet-on", "aria-label": "filtered" }, " •") : "");
+    facetsCount();
+  }
+  /** Keeps the Filters (n) button in step without redrawing the facets. */
+  function facetsCount() {
+    const c = classOf(model.class);
+    const active = c.properties.filter((p) => Facets.facetKind(p) && Facets.owned(model, p).length).length + (model.area ? 1 : 0);
+    const btn = document.getElementById("sb-filters-btn");
+    if (btn) btn.textContent = active ? `Filters (${active})` : "Filters";
   }
 
   /** A new condition on property `key` (else the first one). */

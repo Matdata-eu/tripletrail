@@ -115,12 +115,8 @@ test("Search: typing narrows the results, and chips remove conditions", async (t
   await count(page).filter({ hasText: "3 of 10 Station" }).waitFor();
   assert.equal(await flat(page.locator("#sb-chips")), "Name: “brussels” ×");
   assert.match(decodeURIComponent(page.url()), /"q":"brussels"/);
-  // A condition from the conditions panel shows as a chip too, with Clear all.
-  await page.click("#sb-conditions summary");
-  await page.click("#sb-builder .sb-add");
-  await page.selectOption("#sb-builder select.sb-prop", { label: "code" });
-  await page.selectOption("#sb-builder .sb-row select:nth-of-type(2)", "is");
-  await page.fill("#sb-builder .sb-row input.sb-value", "BXN");
+  // A ticked value of a facet shows as a chip too, with Clear all.
+  await page.locator('.sb-facet[data-key="code"] .sb-fv', { hasText: "BXN" }).locator("input").check();
   await count(page).filter({ hasText: "1 of 10 Station" }).waitFor();
   await page.getByRole("button", { name: "Remove code is BXN" }).waitFor();
   // × on the text's chip: the box empties, the condition stays.

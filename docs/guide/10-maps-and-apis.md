@@ -272,14 +272,24 @@ already shown:
 - **Chips** above the results show what narrows them: the text, each condition and a map
   area. × on a chip removes it, and **Clear all** removes them all.
 
-**Conditions and columns**, under the search box, adds conditions such as "where maxSpeed >
-120 and from is Brussels-South". Each property offers the operators that fit it: comparisons
-and ranges for numbers and dates, contains and starts with for text, yes or no for booleans,
-and a list to pick from for links to other resources. A value box suggests the values the
-property takes among the resources the other conditions find, each with how many have it.
-**or** next to a condition adds an alternative: "where from is Brussels-South *or* maxSpeed =
-300". **+ Column** shows more properties in the results, each with all its values, such as every
-station a line runs through.
+The **filter panel** left of the results has a facet for each property of the class:
+
+- A property with text, links to other resources, or yes and no lists its values, each with how
+  many results it would leave given the other filters. Ticking values keeps the results with any
+  of them, and **no value** keeps those without one. A link's facet has a box to find a value by
+  name, and **Show more** lists more values.
+- A number has a from and to pair (both ends included), and a date an after and before pair.
+- **Filter properties** finds a facet by its name. The first four facets are open; the others
+  open with a click, and only then ask the server for their values.
+- On a narrow screen the panel folds into a **Filters (n)** button above the results.
+
+**Other conditions**, at the bottom of the panel, holds the conditions no facet shows, such as
+"line contains 2" or "from is Brussels-South *or* maxSpeed = 300". **+ Condition** adds one:
+each property offers the operators that fit it (comparisons and ranges for numbers and dates,
+contains and starts with for text, yes or no for booleans, and a list to pick from for links to
+other resources), and a value box suggests the values the property takes. **+ Column**, under
+the results, shows more properties, each with all its values, such as every station a line runs
+through.
 
 - **Search this area**, in a layer's **Filter** panel on the Map page, opens the Search page
   on that class within the area the map shows, as an "In the map area" chip. Its × searches
@@ -307,6 +317,27 @@ curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
 "iri":"https://example.org/rail#S09"
 ```
 
+The page's link holds the same JSON. Ticking two values of a facet makes an `any` group, and a
+number range is `between`. These are the sections leaving Brussels-South or Mechelen at 100 to
+200 km/h:
+
+<!-- test: run -->
+```sh
+curl -s -G http://localhost:7878/ds/search/results --data-urlencode 'm={
+  "class": "Section",
+  "where": [{"any": [{"key": "from", "op": "is", "value": "https://example.org/rail#BXS"},
+                     {"key": "from", "op": "is", "value": "https://example.org/rail#MEC"}]},
+            {"key": "maxSpeed", "op": "between", "value": "100..200"}]}' | grep -o '"iri":"[^"]*#S[0-9]*"'
+```
+
+<!-- test: output -->
+```text
+"iri":"https://example.org/rail#S04"
+"iri":"https://example.org/rail#S06"
+"iri":"https://example.org/rail#S08"
+"iri":"https://example.org/rail#S09"
+```
+
 An `area`, west, south, east and north in longitude and latitude, keeps the resources whose
 geometry meets it. These are the stations in central Brussels:
 
@@ -323,8 +354,31 @@ curl -s -G http://localhost:7878/ds/search/results \
 "label":"Brussels-South"
 ```
 
-The suggestions come from `/ds/search/values`: here the stations sections leave from, among
-those whose name holds "brus", most used first:
+The facets' values and the suggestions come from `/ds/search/values`. `at` names the condition
+to leave out, the facet's own, so each count is what that value alone would give with the other
+filters. Here a facet of the stations sections leave from, with Brussels-South ticked and the
+speed between 100 and 200:
+
+<!-- test: run -->
+```sh
+curl -s -G http://localhost:7878/ds/search/values --data-urlencode 'm={"class": "Section", "where": [
+  {"key": "from", "op": "is", "value": "https://example.org/rail#BXS"},
+  {"key": "maxSpeed", "op": "between", "value": "100..200"}]}' \
+  --data-urlencode key=from --data-urlencode at=0 | grep -o '"count":[0-9]*,[^}]*"label":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"count":2,"iri":true,"label":"Brussels-North"
+"count":2,"iri":true,"label":"Brussels-South"
+"count":2,"iri":true,"label":"Mechelen"
+"count":1,"iri":true,"label":"Ghent-Sint-Pieters"
+"count":1,"iri":true,"label":"Namur"
+"count":1,"iri":true,"label":"Ottignies"
+```
+
+`q` narrows the values to those whose name holds a text: here the stations sections leave from,
+among those whose name holds "brus", most used first:
 
 <!-- test: run -->
 ```sh
