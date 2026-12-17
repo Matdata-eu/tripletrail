@@ -222,6 +222,7 @@ impl Edges<'_> {
         if self.complete {
             return Ok(Arc::from([]));
         }
+        NODES_READ.with(|n| n.set(n.get() + 1));
         // The graphs to read: under a caller's dataset, its default graphs (or the named
         // graph asked for, if it is one of its own); else as the store reads.
         let scoped: Option<Vec<GraphName>> =
@@ -334,7 +335,25 @@ struct Search {
     min: usize,
     max: Option<usize>,
     max_paths: Option<usize>,
+    /// `path:nearest k` (#1345): at most k ends per source, the nearest, found breadth first
+    /// from the source alone, which stops once it has them.
+    nearest: Option<usize>,
 }
+
+thread_local! {
+    /// The nodes whose edges the path search read from the store on this thread.
+    static NODES_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The nodes whose edges the path search has read from the store on this thread so far: for
+/// tests that a search stops early (#1345).
+#[doc(hidden)]
+pub fn path_nodes_read() -> u64 {
+    NODES_READ.with(std::cell::Cell::get)
+}
+
+/// The largest `path:nearest`.
+const MAX_NEAREST: usize = 10_000;
 
 impl ServiceHandler for PathService {
     type Error = PathError;
@@ -479,6 +498,7 @@ impl PathService {
             min: 0,
             max: None,
             max_paths: None,
+            nearest: None,
         };
         let mut outputs: Vec<(Output, Variable)> = Vec::new();
         let mut unbound: Vec<(String, Variable)> = Vec::new();
@@ -586,6 +606,14 @@ impl PathService {
                 "minLength" => search.min = count()?,
                 "maxLength" => search.max = Some(count()?),
                 "maxPaths" => search.max_paths = Some(count()?),
+                "nearest" => {
+                    let k = count().ok().filter(|k| (1..=MAX_NEAREST).contains(k));
+                    search.nearest = Some(k.ok_or_else(|| {
+                        bad(format!(
+                            "path:nearest takes a whole number from 1 to {MAX_NEAREST}"
+                        ))
+                    })?);
+                }
                 _ => {
                     let output = match name.as_str() {
                         "path" => Output::Path,
@@ -634,6 +662,26 @@ impl PathService {
             return Err(bad(
                 "path:mode \"all\" walks cycles for ever: give a path:maxLength",
             ));
+        }
+        if search.nearest.is_some() {
+            // The k nearest ends of each source (#1345): from a source, towards target
+            // conditions, by the shortest paths.
+            if search.mode != Mode::Shortest {
+                return Err(bad(
+                    "path:nearest is for path:mode \"shortest\", the default",
+                ));
+            }
+            if sources.is_empty() {
+                return Err(bad(
+                    "path:nearest needs a path:source: it finds the nearest ends from it",
+                ));
+            }
+            if targets.is_empty() {
+                return Err(bad(
+                    "path:nearest needs a path:target: the ends to find the nearest of, such as \
+                     a variable bound by a sub-select { SELECT ?t WHERE { ?t a ex:Station } }",
+                ));
+            }
         }
         if search.max.is_some_and(|max| max < search.min) {
             return Err(bad("path:maxLength is less than path:minLength"));
@@ -685,6 +733,7 @@ impl PathService {
         let mut found = Found::default();
         // One target, the shortest path over every predicate: from both ends.
         let both_ends = search.mode == Mode::Shortest
+            && search.nearest.is_none()
             && ends.len() == 1
             && edges.predicates.is_empty()
             && !edges.complete;
@@ -804,8 +853,12 @@ impl PathService {
         found: &mut Found,
     ) -> Result<(), PathError> {
         let wanted = |t: &Term| ends.is_empty() || ends.contains(t);
+        // The ends found at path:minLength or more, towards path:nearest.
+        let mut hits = 0usize;
+        let enough = |hits: usize| search.nearest.is_some_and(|k| hits >= k);
         if search.min == 0 && wanted(start) {
             found.empty.push(start.clone());
+            hits += 1;
         }
         let max = search.max.unwrap_or(usize::MAX);
         let mut work = 0usize;
@@ -825,8 +878,8 @@ impl PathService {
                 let mut depth = 0;
                 let mut reached = usize::from(!ends.is_empty() && ends.contains(start));
                 let mut order: VecDeque<(Term, usize)> = VecDeque::new();
-                while !level.is_empty() && depth < max {
-                    if !ends.is_empty() && reached == ends.len() {
+                'levels: while !level.is_empty() && depth < max {
+                    if !ends.is_empty() && reached == ends.len() || enough(hits) {
                         break;
                     }
                     depth += 1;
@@ -840,8 +893,17 @@ impl PathService {
                             parent.insert(to.clone(), Some((node.clone(), label.clone())));
                             if ends.contains(to) {
                                 reached += 1;
+                                if depth >= search.min {
+                                    hits += 1;
+                                }
                             }
                             order.push_back((to.clone(), depth));
+                            // With the k nearest found, the rest of this level is not read
+                            // (#1345): which of the ends tied at the k-th distance come is
+                            // not specified.
+                            if enough(hits) {
+                                break 'levels;
+                            }
                             next_level.push(to.clone());
                         }
                     }
