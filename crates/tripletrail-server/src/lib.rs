@@ -138,6 +138,27 @@ use tripletrail::oxigraph::sparql::results::{QueryResultsFormat, QueryResultsSer
 use tripletrail::spatial::IndexedPredicates;
 use tripletrail::{Engine, ReadableGraphs};
 
+/// Checks the name of a dataset or alias (#1333), whichever way it comes: the admin API,
+/// `serve`'s `--dataset`, `--attach`, `--alias` and `--pack`, or its configuration file. A
+/// name is up to 200 letters, digits, `_`, `-` and `.`, not starting with `.`: one path segment
+/// that no reserved path (`/$/`, `/~/`) takes, so that the dataset can be reached.
+pub fn check_dataset_name(name: &str) -> Result<(), String> {
+    let ok = !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid dataset name {name:?}: use up to 200 letters, digits, '_', '-' and '.', \
+             not starting with '.'"
+        ))
+    }
+}
+
 /// Checks a `--catalog` file (see [`Options::catalog`]): an error says where its Turtle is
 /// wrong.
 pub fn check_catalog(text: &str) -> Result<(), String> {
@@ -5898,6 +5919,28 @@ pub(crate) fn io_message(e: &std::io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::check_dataset_name;
+
+    #[test]
+    fn dataset_names_are_one_reachable_path_segment() {
+        for ok in ["ds", "rail_v1", "a-b.c", "X9", &"a".repeat(200)] {
+            assert!(check_dataset_name(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "$",
+            "~",
+            ".x",
+            "a/b",
+            "a b",
+            "é",
+            "a%2F",
+            &"a".repeat(201),
+        ] {
+            assert!(check_dataset_name(bad).is_err(), "{bad}");
+        }
+    }
+
     /// Only the requests that take a dataset's writer lock go to the write threads (#1036).
     #[test]
     fn only_writes_go_to_the_write_threads() {
