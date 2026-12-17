@@ -411,23 +411,27 @@ curl -s -G http://localhost:7878/ds/search/values --data-urlencode 'm={"class": 
 `/ds/search/classes` lists the classes and their properties with the kind of each, and
 `/ds/search/sparql` gives the SPARQL of a search. See [search](../server.md#search-by-name).
 
-### Find similar
+### Search by meaning
 
 When the dataset has embeddings (`tt:vector` values, see [vectors](03-data.md)), the Search
-page also has a **Find similar** card: type a text, or paste a resource's IRI, pick the
-property holding the vectors, and get the ten nearest resources with how similar each is,
-each linking to its describe page and to **explore**.
+page's search box has a **Words · Meaning** switch. **Meaning** finds the resources whose
+vector is nearest what you type, or nearest a resource whose IRI you paste, and lists the twenty
+nearest with how similar each is, each linking to its describe page and to **Explore**. It
+searches when you press Enter, not as you type. Meaning searches the whole dataset, of any
+class, so the filters step aside (greyed out) until you pick **Words** again; the link keeps
+the mode. The **⚙** next to the switch picks the property holding the vectors, the AI service
+and its embedding model.
 
 A text has to become a vector first, with the same embedding model that made the dataset's
 vectors. Your browser does that, with the AI service you set up for the Workbench's AI tab
 (**Key and model…**): it sends the text to that service's `/embeddings`, with your key, and
 gives TripleTrail only the numbers it gets back. The key never reaches the server. Name the
-embedding model next to the service (`text-embedding-3-small` for OpenAI, `mistral-embed` for
+embedding model under **⚙** (`text-embedding-3-small` for OpenAI, `mistral-embed` for
 Mistral, `nomic-embed-text` for Ollama are filled in); the browser remembers it per service.
 Anthropic has no embeddings, so pick another service for this. An IRI needs no AI service:
 the resource's own vector is used.
 
-The card asks [`/{dataset}/search/similar`](../vector-search.md#retrieval-for-graphrag), as
+Meaning asks [`/{dataset}/search/similar`](../vector-search.md#retrieval-for-graphrag), as
 an application would.
 
 ## The Records page

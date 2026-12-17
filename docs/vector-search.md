@@ -194,8 +194,8 @@ limited to some graphs or rows finds and sees only what it may read. A missing `
 400; a resource without a vector finds nothing.
 
 The text of a search is the caller's to turn into a vector: TripleTrail keeps no model and no
-key. The web UI's Search page does it in the browser with the user's own AI service (see
-[Find similar](guide/10-maps-and-apis.md#find-similar)).
+key. The web UI's Search page, by **Meaning** in its search box, does it in the browser with
+the user's own AI service (see [Search by meaning](guide/10-maps-and-apis.md#search-by-meaning)).
 
 ```sh
 curl -s -G http://localhost:7878/rail/search/similar \

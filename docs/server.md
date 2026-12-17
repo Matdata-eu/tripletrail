@@ -4150,9 +4150,10 @@ magnifier icon that opens it.
 nearest a vector, with their scores and descriptions in JSON-LD, for retrieval (GraphRAG): see
 [vector search](vector-search.md#retrieval-for-graphrag).
 
-The Search page's **Find similar** card asks it with a text or an IRI. It lists the
-properties with `tt:vector` values from the dataset's profile, and shows only when there are
-some. A text is turned into a vector in the browser by the user's AI service (the one set up
+The Search page's **Meaning** mode (#1269, the search box's Words · Meaning switch, `"mode":
+"meaning"` in the page's link, not sent to the server) asks it with the box's text or an IRI,
+`k=20`, on Enter. It lists the properties with `tt:vector` values from the dataset's profile,
+and the switch shows only when there are some; the filters do not apply to it. A text is turned into a vector in the browser by the user's AI service (the one set up
 for the Workbench's AI tab), whose OpenAI-compatible `POST {base URL}/embeddings` gets the text,
 the embedding model and the key; the server gets only the vector. The model is kept per service
 in the browser's `localStorage` (`tripletrail-ui_embedding-models`).
