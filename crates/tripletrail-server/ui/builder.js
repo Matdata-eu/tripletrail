@@ -738,7 +738,6 @@ window.TripleTrailSearch = (function () {
   const MODELS_KEY = "tripletrail-ui_embedding-models";
   const savedModels = () => { try { return JSON.parse(localStorage.getItem(MODELS_KEY) || "{}") || {}; } catch (e) { return {}; } };
   const saveModel = (id, model) => { try { localStorage.setItem(MODELS_KEY, JSON.stringify({ ...savedModels(), [id]: model })); } catch (e) { /* asked again next time */ } };
-  let similarAsked = 0;
 
   /** The vector properties of the dataset (from its profile), `null` until they are known. */
   let meaning = null;
