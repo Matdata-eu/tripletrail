@@ -97,11 +97,12 @@ async function shapes() {
   shaped = true;
   assert.equal((await fetch(url + "/$/datasets/ds/shapes/customise", { method: "POST" })).status, 200);
   const file = url + "/$/datasets/ds/shapes/files/Section.ttl";
-  const ttl = await (await fetch(file)).text();
+  // The generated shape names maxSpeed "maxSpeed": replace that name, so there is one.
+  const ttl = (await (await fetch(file)).text()).replace('sh:name "maxSpeed"', 'sh:name "Maximum speed"');
+  assert.ok(ttl.includes('sh:name "Maximum speed"'), "the generated name of maxSpeed");
   const more = `
 <${SHAPE}${encodeURIComponent(EX + "lengthKm")}> <http://qudt.org/schema/qudt/hasUnit> <http://qudt.org/vocab/unit/KiloM> .
-<${SHAPE}${encodeURIComponent(EX + "maxSpeed")}> <http://qudt.org/schema/qudt/hasUnit> <http://qudt.org/vocab/unit/KiloM-PER-HR> ;
-  <http://www.w3.org/ns/shacl#name> "Maximum speed" .
+<${SHAPE}${encodeURIComponent(EX + "maxSpeed")}> <http://qudt.org/schema/qudt/hasUnit> <http://qudt.org/vocab/unit/KiloM-PER-HR> .
 `;
   const put = await fetch(file, { method: "PUT", headers: { "Content-Type": "text/turtle" }, body: ttl + more });
   assert.ok(put.ok, `the shape file: ${put.status}`);
