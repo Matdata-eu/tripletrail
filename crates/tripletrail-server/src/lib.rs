@@ -3001,11 +3001,14 @@ fn route(
             }
             // The tools app's pages, files and public config hold no data (#1335): without
             // credentials, or with ones that are not accepted, they answer as to a caller who
-            // may read nothing.
-            Err(_)
+            // may read nothing. The config still says so when the server is refusing keys
+            // for a while (429, too many unknown ones), so the sign-in dialog can tell a
+            // throttled key from a refused one (#44).
+            Err(e)
                 if state.options.tools
                     && matches!(segments.as_slice(), ["~", ..])
-                    && matches!(method, Method::Get | Method::Head) =>
+                    && matches!(method, Method::Get | Method::Head)
+                    && !(e.0 == 429 && segments.as_slice() == ["~", "config.json"]) =>
             {
                 return ui::tools(state, request, &segments[1..], &method, None, false);
             }
