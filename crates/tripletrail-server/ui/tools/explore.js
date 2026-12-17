@@ -1108,6 +1108,8 @@ function startForm(ds) {
     picker.replaceChildren(...names.map((n) => el("option", { value: n, selected: n === chosen }, n)));
     return names;
   });
+  // Where the list is awaited, a refusal shows; here it is no unhandled error (a 401 asks for a key, #44).
+  datasets.catch(() => {});
   return { form, box, picker, datasets };
 }
 

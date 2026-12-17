@@ -58,6 +58,7 @@ const MODULES_JS: &str = include_str!("../ui/admin/modules.js");
 const TEXT_JS: &str = include_str!("../ui/core/text.js");
 const TOOLS_HTML: &str = include_str!("../ui/tools/index.html");
 const SHELL_JS: &str = include_str!("../ui/tools/shell.js");
+const SIGN_IN_JS: &str = include_str!("../ui/tools/sign-in.js");
 
 /// The ES modules of the web UI (#41), served under their folders (`/$/ui/tools/map.js`) so
 /// that their imports (`../core/map-share.js`) resolve as the files lie.
@@ -79,6 +80,7 @@ const MODULES: &[(&str, &str, &str)] = &[
     ("tools", "search-map.js", SEARCH_MAP_JS),
     ("tools", "explore.js", EXPLORE_JS),
     ("tools", "shell.js", SHELL_JS),
+    ("tools", "sign-in.js", SIGN_IN_JS),
     ("admin", "modules.js", MODULES_JS),
 ];
 
@@ -319,12 +321,7 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
     }
     // With the tools app only (`--ui tools`, #1334), the admin pages answer 404 and the files
     // the tools app and the describe pages load stay: the core, the tools, the vendor files.
-    let tools_file = matches!(
-        path,
-        ["core" | "tools" | "vendor", ..]
-            | ["app.css" | "base.js" | "describe.js" | "describe-map.js" | "icon.svg"]
-    );
-    if !state.options.ui && !(state.options.tools && tools_file) {
+    if !state.options.ui && !(state.options.tools && tools_file(path)) {
         return Err(HttpError(
             404,
             "The admin UI is turned off (--ui)".to_owned(),
@@ -541,6 +538,17 @@ pub(crate) fn home(options: &crate::Options) -> &'static str {
     if options.ui { "/$/ui/" } else { "/~/" }
 }
 
+/// Whether `path` (under `/$/ui/`) is a file the tools app and the describe pages load: the
+/// core, the tools, the vendor files (#1334). The same for every caller and holding no data, they
+/// need no credentials, so that a browser without a key can load the tools app and sign in (#44).
+pub(crate) fn tools_file(path: &[&str]) -> bool {
+    matches!(
+        path,
+        ["core" | "tools" | "vendor", ..]
+            | ["app.css" | "base.js" | "describe.js" | "describe-map.js" | "icon.svg"]
+    )
+}
+
 /// The tools' pages at `/~/{ds}/{tool}` (#1334).
 const TOOLS: [&str; 5] = ["search", "map", "explore", "describe", "query"];
 
@@ -553,6 +561,7 @@ pub(crate) fn tools(
     path: &[&str],
     method: &tiny_http::Method,
     caller: Option<&crate::auth::Caller>,
+    signed_out: bool,
 ) -> Result<Reply, HttpError> {
     if !state.options.tools {
         return Err(HttpError(
@@ -574,6 +583,16 @@ pub(crate) fn tools(
         let mut reply = Reply::empty(302);
         reply.headers.push(("Location", "/~/".to_owned()));
         return Ok(reply);
+    }
+    // A browser without credentials, where they are needed (#44): the page of every dataset
+    // and tool is the same shell, which asks for a key. A page load never carries the key (it
+    // is sent with the app's own requests), so the app checks the datasets itself.
+    if signed_out {
+        return Ok(match path {
+            [] | ["index.html"] | [_] => tools_page(state, 200, false),
+            [_, tool] if TOOLS.contains(tool) => tools_page(state, 200, false),
+            _ => tools_page(state, 404, true),
+        });
     }
     let readable = |ds: &str| {
         let registry = state.registry.read_unpoisoned();
@@ -729,6 +748,7 @@ mod tests {
             ("text.js", super::TEXT_JS),
             ("tools/index.html", super::TOOLS_HTML),
             ("shell.js", super::SHELL_JS),
+            ("sign-in.js", super::SIGN_IN_JS),
             ("whats-new.json", super::WHATS_NEW),
         ] {
             for marker in ["<<<<<<< ", "=======\n", ">>>>>>> "] {

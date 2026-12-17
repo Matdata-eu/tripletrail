@@ -56,6 +56,17 @@ const serviceOf = (name, service) => name.startsWith(WS)
   ? ui.ctx.workspace(name.slice(WS.length), service)
   : "/" + encodeURIComponent(name) + "/" + service;
 const endpointOf = (name) => location.origin + serviceOf(name, "sparql");
+/** The endpoint MatGUI is about to query: it asks for the headers with itself (its current
+ *  tab runs the query) or with the editor of the tab that runs it. */
+function endpointOfEditor(asker) {
+  try {
+    let tab = asker && typeof asker.getTab === "function" ? asker.getTab() : yasgui && yasgui.getTab();
+    if (tab && asker && typeof asker.getTab !== "function" && tab.getYasqe() !== asker) {
+      tab = Object.values(yasgui._tabs || {}).find((t) => t && t.getYasqe() === asker) || null;
+    }
+    return tab ? tab.getEndpoint() : undefined;
+  } catch (err) { return undefined; }
+}
 let workspaceOpen = null; // the workspace last opened in the Query page
 async function render(shared, name) {
   ui = shared;
@@ -75,7 +86,9 @@ async function render(shared, name) {
     $("#yasgui").replaceChildren();
     registerUpdateResult();
     yasgui = new window.Yasgui($("#yasgui"), {
-      requestConfig: { endpoint: endpointOf(name), method: "POST", headers: () => ui.requestHeaders() },
+      // The caller's headers go with a query to this server only, not to an endpoint typed in a
+      // tab (#44): MatGUI asks with the editor of the tab that runs it.
+      requestConfig: { endpoint: endpointOf(name), method: "POST", headers: (asker) => ui.requestHeaders(endpointOfEditor(asker)) },
       copyEndpointOnNewTab: true,
       // The admin UI's tabs, or the tools app's own (#41): the context says which.
       persistenceId: ui.ctx.queryStore,
@@ -109,7 +122,7 @@ async function fetchExamples(name) {
   if (name.startsWith(WS)) return { examples: [], defaultQuery: null };
   if (!examplesOf.has(name)) {
     examplesOf.set(name, (async () => {
-      const headers = { "X-TripleTrail-Client": "ui", ...ui.requestHeaders() };
+      const headers = { "X-TripleTrail-Client": "ui", ...ui.requestHeaders(serviceOf(name, "examples")) };
       try {
         const r = await fetch(serviceOf(name, "examples"), { headers });
         if (r.ok) return await r.json();

@@ -2918,6 +2918,10 @@ fn route(
                 | ["$", "ui", "config.json"]
                 | ["$", "ui", "brand", _]
         )
+        // The files the tools app loads, the same for everyone (#44).
+        && !(state.options.tools
+            && matches!(method, Method::Get | Method::Head)
+            && matches!(segments.as_slice(), ["$", "ui", rest @ ..] if ui::tools_file(rest)))
     {
         let remote = remote_addr(state, request).map(|a| a.ip());
         let header = |name: &str| {
@@ -2945,6 +2949,15 @@ fn route(
                     .headers
                     .push(("Location", format!("/$/sso/login?return={back}")));
                 return Ok(reply);
+            }
+            // A browser opening the tools app without credentials gets the app, which asks
+            // for a key (#44); its pages say nothing of the datasets.
+            Err(HttpError(401, _))
+                if state.options.tools
+                    && matches!(method, Method::Get | Method::Head)
+                    && matches!(segments.as_slice(), ["~", ..]) =>
+            {
+                return ui::tools(state, request, &segments[1..], &method, None, true);
             }
             Err(e) => return Err(e),
         };
@@ -3028,7 +3041,14 @@ fn route(
             // `--base-iri` that covers `/~/` loses these paths (the server warns at start).
             ["~", rest @ ..] if state.options.tools => {
                 drop(registry);
-                return ui::tools(state, request, rest, &method, context.caller.as_ref());
+                return ui::tools(
+                    state,
+                    request,
+                    rest,
+                    &method,
+                    context.caller.as_ref(),
+                    false,
+                );
             }
             [".well-known", "void"] => {
                 // A dataset of which the caller reads only some graphs is described from

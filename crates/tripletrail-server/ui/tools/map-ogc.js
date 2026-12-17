@@ -37,7 +37,7 @@ async function open({ ui, ds, shown }) {
   const enc = encodeURIComponent;
   const headers = () => {
     const h = { Accept: "application/json", ...ui.viewAs.headers() };
-    const token = ui.store.get(ui.TOKEN_KEY);
+    const token = ui.TOKEN_KEY && ui.store.get(ui.TOKEN_KEY);
     if (token) h.Authorization = "Bearer " + token;
     return h;
   };

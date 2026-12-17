@@ -56,6 +56,16 @@ With `--ui tools`, `/` opens the tools app and the admin UI is not served at all
 for a public server. The describe pages' **Open in map** and **Explore** buttons open the tools
 app whenever it is served.
 
+The tools read what an anonymous caller may read. To read more, or on a server that reads
+nothing anonymously (an `--auth-config` with `"anonymous": false`, see
+[authentication](../server.md#authentication)), click **Sign in** in the header and paste an API key. The
+app asks for it by itself when the server refuses a request for want of one, and again when a
+key stops working, and you stay on the page you were on. The key is kept in that browser tab
+only, until you click **Sign out** or close the tab, and sent only to this server: a query
+that MatGUI sends to another endpoint goes without it. While you are signed in, MatGUI keeps no
+tabs or query history. The tools app has no admin token and no "view as": those are the admin
+UI's.
+
 ## The Map page
 
 <http://localhost:7878/$/ui/map/ds> draws the dataset on OpenStreetMap, a layer per class with

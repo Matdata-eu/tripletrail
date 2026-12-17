@@ -3769,8 +3769,21 @@ UI's pages.
 With `--ui tools`, the admin pages and scripts under `/$/ui/` answer 404, and the files the
 tools app and the describe pages load stay there: `/$/ui/core/`, `/$/ui/tools/`,
 `/$/ui/vendor/`, `app.css`, `base.js`, `describe.js`, `describe-map.js` and `icon.svg` (they
-move under `/~/` with #1335). The app asks for credentials as the API does; a sign-in page of
-its own is #44.
+move under `/~/` with #1335).
+
+**Sign-in (#44).** The tools read anonymously where the auth configuration allows it. Where a
+request needs credentials, the page and the files above answer without them (they are the
+same for every caller): a page load without credentials gets the app's page for every dataset
+and tool alike (200, or the 404 page for a path that is no tool), so it tells nothing of the
+datasets, and every request for data still needs credentials. The app's **Sign in** (and any
+401 on a data call) opens "Sign in with a key": the key is checked against `/$/datasets`, kept
+in `sessionStorage` (`tripletrail-tools-key`, never the admin UI's token key), and sent as
+`Authorization: Bearer` only with requests to this server's origin; MatGUI sends no credentials
+to an endpoint of another origin. Signed in, the page loads again at the same address, MatGUI
+keeps no tabs or history, and the describe tool asks for the description with the key and shows
+it from that answer. **Sign out** forgets the key. Every request of the app carries
+`X-TripleTrail-Client: tools`, a hint for logs and not proof of anything. The app has no admin
+token prompt and no "view as". Single sign-on for the tools app is in the enterprise edition.
 
 ### Importing files
 

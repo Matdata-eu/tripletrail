@@ -217,3 +217,62 @@ fn a_dataset_the_caller_may_not_read_answers_as_one_that_does_not_exist() {
         Some("/~/kg/search")
     );
 }
+
+#[test]
+fn without_credentials_the_tools_app_loads_and_asks_for_a_key() {
+    // #44: a browser opening the tools app on a server that reads nothing anonymously gets the
+    // app (and the files it loads), which asks for a key; every dataset's page is the same, so
+    // it tells nothing of them. The data and the admin UI still need credentials.
+    let hash = |key: &str| to_hex(&sha256(key.as_bytes()));
+    let dir = tripletrail_testdir::tempdir("tools-app-sign-in");
+    let path = dir.into_path_of("guard.json");
+    std::fs::write(
+        &path,
+        format!(
+            r#"{{"auth": {{"apiKeys": [{{"sha256": "{}", "agent": "https://example.org/people/reader"}}], "anonymous": false}}}}"#,
+            hash("reader-key"),
+        ),
+    )
+    .unwrap();
+    let base = start(
+        true,
+        true,
+        Options {
+            auth_config: Some(path.to_path_buf()),
+            ..Options::default()
+        },
+    );
+    let page = get(&base, "/~/");
+    assert_eq!(page.0, 200, "{}", page.2);
+    assert!(page.2.contains("tools-sign-in"), "{}", page.2);
+    let kg = get(&base, "/~/kg/map");
+    assert_eq!(kg.0, 200);
+    assert_eq!(
+        kg,
+        get(&base, "/~/nope/map"),
+        "the pages tell the datasets apart"
+    );
+    assert_eq!(get(&base, "/~/kg"), get(&base, "/~/nope"));
+    assert_eq!(get(&base, "/~/kg/nope").0, 404);
+    for file in [
+        "/$/ui/tools/shell.js",
+        "/$/ui/tools/sign-in.js",
+        "/$/ui/core/kit.js",
+        "/$/ui/app.css",
+        "/$/ui/base.js",
+    ] {
+        assert_eq!(get(&base, file).0, 200, "{file}");
+    }
+    // What holds data, or belongs to the admin UI, does not open.
+    for refused in [
+        "/$/datasets",
+        "/kg/sparql?query=ASK%7B%7D",
+        "/$/ui/",
+        "/$/ui/datasets",
+    ] {
+        assert_eq!(get(&base, refused).0, 401, "{refused}");
+    }
+    let agent = ureq::AgentBuilder::new().redirects(0).build();
+    let post = ask(agent.post(&format!("{base}/~/")).set("Accept", "text/html"));
+    assert_eq!(post.0, 401, "only pages are read without credentials");
+}

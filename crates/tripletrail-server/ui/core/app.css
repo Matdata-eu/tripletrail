@@ -1510,4 +1510,7 @@ path.ex-edge { fill: none; }
 .page-describe { display: flex; flex-direction: column; gap: 8px; }
 .describe-frame { width: 100%; height: calc(100dvh - var(--top-h) - var(--banner-h, 0px) - var(--footer-h, 0px) - 150px); min-height: 420px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg, #fff); }
 .tools-missing { max-width: 640px; margin: 40px auto; }
-.tools-app #tools-admin { color: inherit; background: transparent; border-color: rgba(255, 255, 255, 0.35); }
+.tools-app :is(#tools-admin, #tools-sign-in) { color: inherit; background: transparent; border-color: rgba(255, 255, 255, 0.35); }
+.sign-in .dlg-body { display: flex; flex-direction: column; gap: 8px; min-width: min(420px, 80vw); }
+.sign-in .dlg-body p { margin: 0; }
+.sign-in-status.error { color: var(--danger); }
