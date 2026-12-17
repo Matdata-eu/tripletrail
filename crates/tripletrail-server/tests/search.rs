@@ -1010,3 +1010,59 @@ fn find_and_replace_counts_its_records_among_thousands() {
         assert!(body.contains(says), "{body}");
     }
 }
+
+/// A class larger than the profile's sample (#1293): a key with one value on every record is
+/// single, so the Records page sorts it; one with two values on a record past the sample is a
+/// list.
+#[test]
+fn keys_of_a_class_larger_than_the_sample_are_single() {
+    let base = network();
+    let mut data = String::from("PREFIX ex: <https://example.org/rail#>\nINSERT DATA {\n");
+    for i in 1000..1250 {
+        data.push_str(&format!(
+            "ex:S{i} a ex:Section ; ex:line \"X\" ; ex:lengthKm {} ; ex:maxSpeed 80 .\n",
+            i - 990
+        ));
+    }
+    // A second line on one section.
+    data.push_str("ex:S1249 ex:line \"Y\" .\n}");
+    ureq::post(&format!("{base}/net/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(&data)
+        .unwrap();
+    let answer: Value = serde_json::from_str(
+        &ureq::get(&format!("{base}/net/search/classes"))
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    )
+    .unwrap();
+    let section = answer["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "Section")
+        .unwrap();
+    assert_eq!(section["count"], 262);
+    let single = |key: &str| {
+        section["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["key"] == key)
+            .unwrap_or_else(|| panic!("{key} in {section}"))["single"]
+            .clone()
+    };
+    assert_eq!(single("lengthKm"), true);
+    assert_eq!(single("maxSpeed"), true);
+    assert_eq!(single("line"), false);
+    // And a sort on it works.
+    let (status, sorted, body) = find(
+        &base,
+        &json!({"class": "Section", "show": ["lengthKm"], "sort": {"key": "lengthKm", "desc": true}}),
+        Some("2"),
+    );
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(ids(&sorted), ["S1249", "S1248"]);
+}

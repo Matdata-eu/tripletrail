@@ -102,6 +102,7 @@ pub(crate) fn to_json(name: &str, profile: &DatasetProfile) -> Value {
                         "values": p.values,
                         "minCount": p.min_count,
                         "maxCount": p.max_count,
+                        "maxCountAll": p.max_count_all,
                         "iris": p.iris,
                         "blankNodes": p.blank_nodes,
                         "literals": p.literals,

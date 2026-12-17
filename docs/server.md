@@ -730,7 +730,8 @@ instances first:
 - `label`, `superclasses` (`rdfs:subClassOf`) and `labelProperties`, the label properties its
   instances use (`skos:prefLabel`, `rdfs:label`, `schema:name`, `dct:title`…);
 - `properties`, most used first: on how many sampled instances (`instances`), how many values,
-  `minCount` and `maxCount` per instance (`minCount` 0 when some have none), how many IRIs,
+  `minCount` and `maxCount` per instance (`minCount` 0 when some have none), `maxCountAll`
+  (the most on any instance of the whole class, when known; see below), how many IRIs,
   blank nodes and literals, the `datatypes`, `languages` and target `classes` of the values,
   and `distinctValues` for a code list (at most 20 values, each used twice on average);
 - `geometries`: the property paths by which instances reach a geometry literal (direct
@@ -767,7 +768,14 @@ percent-encoded, so a customised set can override it by IRI) with:
 - per property a property shape: `sh:path`, `sh:name` (the property's label, else its local
   name), `sh:nodeKind`, `sh:datatype` or `sh:class` when the values agree, `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
-  says nothing about the others);
+  says nothing about the others). In a class larger than the sample, a property with one value
+  on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
+  is single in the APIs and sortable on the Records page: on the tripletrail store this is one
+  read of the property's quads as ids, sorted by subject (a class of a million records with
+  five such keys costs about 70 ms more), or, for a property with more than four quads per
+  instance (a label shared with larger classes), a lookup per instance; it counts every graph
+  (under row rules, what the caller may read); on Oxigraph each instance is read, for classes
+  of up to 100,000;
 - reader annotations in the `tts:` vocabulary (`http://w3id.org/tripletrail/shapes#`,
   [`crates/tripletrail/src/shapes/tts.ttl`](../crates/tripletrail/src/shapes/tts.ttl)): `tts:key` (a short name
   for APIs), `tts:labelPath`, `tts:labelStrip` (never generated: a regular expression, Rust
