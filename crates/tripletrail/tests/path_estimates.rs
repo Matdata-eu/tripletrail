@@ -153,3 +153,51 @@ fn a_union_joined_with_a_small_values_block_starts_from_it() {
         assert_eq!(rows(&q), rows(&off), "{q}");
     }
 }
+
+/// A path with both ends free is evaluated from its start, so it is sized from its start
+/// (#1319). Sized as if read from its rarer end, `?t (ex:tent/ex:corridor | ex:corridor) ?v`
+/// (a corridor of 5 triples, as RINF's) looked a smaller start than the parts of a bound
+/// section, and a `UNION` branch looked up for each section of a page read every track's TEN-T
+/// entry first: 2.7 s for 50 of RINF's sections of line.
+#[test]
+fn a_union_branch_starts_from_the_bound_subject_not_a_rare_end() {
+    let mut data = String::from("@prefix ex: <http://example.org/> .\nex:g {\n");
+    for s in 0..2000 {
+        for k in 0..8 {
+            let (a, b) = (s * 16 + k, s * 16 + 8 + k);
+            data.push_str(&format!(
+                "ex:s{s} ex:hasPart ex:t{a} . ex:t{b} ex:isPartOf ex:s{s} .\n\
+                 ex:t{a} ex:tent ex:e{a} . ex:t{b} ex:tent ex:e{b} .\n\
+                 ex:e{a} ex:level \"core\" . ex:e{b} ex:level \"core\" .\n"
+            ));
+        }
+    }
+    // 200 tracks in the TEN-T entries of 5 corridors.
+    for t in 0..200 {
+        data.push_str(&format!("ex:t{t} ex:tent ex:c{} .\n", t % 5));
+    }
+    for c in 0..5 {
+        data.push_str(&format!("ex:c{c} ex:corridor ex:north-sea .\n"));
+    }
+    data.push_str("}\n");
+    let e = Engine::new_tripletrail();
+    e.load(RdfFormat::TriG, data.as_bytes()).unwrap();
+    e.set_union_default_graph(true);
+    let page: Vec<String> = (0..50).map(|s| format!("ex:s{s}")).collect();
+    let q = format!(
+        "PREFIX ex: <http://example.org/>
+        SELECT ?f ?k ?v WHERE {{ VALUES ?f {{ {} }}
+          {{ ?f (ex:hasPart|^ex:isPartOf)/(ex:tent/ex:level|ex:level) ?v . BIND(1 AS ?k) }}
+          UNION {{ ?f (ex:hasPart|^ex:isPartOf)/(ex:tent/ex:corridor|ex:corridor) ?v . BIND(2 AS ?k) }} }}",
+        page.join(" ")
+    );
+    let explained = e.explain(&q).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&explained).unwrap();
+    // A level for each of the 16 tracks of the 50 sections, and a corridor for each of the 200
+    // tracks in one (of the first 13 sections).
+    assert_eq!(json["rows"], 50 * 16 + 200, "{explained}");
+    // From the sections: 800 tracks, and their entries. From the corridors: their 200 tracks
+    // for each of the 50 sections, 10,000 rows.
+    let widest = widest_step(json.pointer("/plan/plan").unwrap());
+    assert!(widest <= 1_000, "a step gave {widest} rows: {explained}");
+}
