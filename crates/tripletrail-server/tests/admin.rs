@@ -5295,3 +5295,109 @@ fn the_shapes_editor_sets_colour_classes() {
         "{text}"
     );
 }
+
+/// A range bound is a value of the property's datatype (#1304): one that is none ("abc" on
+/// an `xsd:integer`) answers 400 naming the constraint, dry or not, and nothing is saved; a
+/// good one is written typed as the property's values, the generated shape's datatype when
+/// the own set gives none.
+#[test]
+fn the_shapes_editor_checks_and_types_range_bounds() {
+    let dir = temp_dir("shapes-editor-1304");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            "@prefix ex: <http://example.com/> .\n\
+             @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
+             ex:t1 a ex:Track ; ex:speed 40 ; ex:opened \"1901-05-01\"^^xsd:date ; ex:kind \"main\" .\n\
+             ex:t2 a ex:Track ; ex:speed 160 ; ex:opened \"1952-10-04\"^^xsd:date ; ex:kind \"branch\" .\n"
+                .as_bytes(),
+        )
+        .unwrap();
+    let s = start(&dir, vec![("kg".to_owned(), engine)]);
+    let url = |path: &str| format!("{}/$/datasets/kg/shapes{path}", s.base);
+    let w = |m: &str, path: &str| s.admin(m, &format!("/$/datasets/kg/shapes{path}"));
+    let json =
+        |r: ureq::Response| -> Value { serde_json::from_str(&r.into_string().unwrap()).unwrap() };
+    let shape = json(ureq::get(&url("/outline")).call().unwrap())["shapes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["classes"][0] == "http://example.com/Track")
+        .unwrap()["iri"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let edit = |path: &str, constraint: &str, value: Value, dry: bool| {
+        let body = serde_json::json!({ "changes": [{
+            "shape": shape, "path": format!("http://example.com/{path}"),
+            "constraint": constraint, "value": value,
+        }] });
+        match w("POST", if dry { "/edit?dry=true" } else { "/edit" })
+            .set("Content-Type", "application/json")
+            .send_string(&body.to_string())
+        {
+            Ok(r) => Ok(json(r)),
+            Err(ureq::Error::Status(code, r)) => Err((code, r.into_string().unwrap())),
+            Err(e) => panic!("{e}"),
+        }
+    };
+    for (path, constraint, value, says) in [
+        (
+            "speed",
+            "maxInclusive",
+            serde_json::json!("abc"),
+            "maxInclusive is a value of the property's datatype (xsd:integer), not \"abc\"",
+        ),
+        (
+            "speed",
+            "minExclusive",
+            serde_json::json!("12x"),
+            "minExclusive",
+        ),
+        (
+            "speed",
+            "minInclusive",
+            serde_json::json!(12.5),
+            "minInclusive",
+        ),
+        (
+            "speed",
+            "maxExclusive",
+            serde_json::json!({ "iri": "http://example.com/x" }),
+            "maxExclusive",
+        ),
+        (
+            "opened",
+            "minInclusive",
+            serde_json::json!("last year"),
+            "(xsd:date)",
+        ),
+    ] {
+        for dry in [true, false] {
+            let (code, body) = edit(path, constraint, value.clone(), dry).unwrap_err();
+            assert_eq!(code, 400, "{body}");
+            assert!(body.contains(says), "{says} in {body}");
+        }
+    }
+    // Nothing was saved.
+    let files = json(ureq::get(&url("/files")).call().unwrap());
+    assert!(!files.to_string().contains(".ttl"), "{files}");
+    // Good bounds are written in the property's datatype, a number given as text too.
+    let saved = edit("speed", "maxInclusive", serde_json::json!("200"), false).unwrap();
+    edit(
+        "opened",
+        "minInclusive",
+        serde_json::json!("1900-01-01"),
+        false,
+    )
+    .unwrap();
+    let file = saved["changed"][0].as_str().unwrap().to_owned();
+    let text = ureq::get(&url(&format!("/files/{file}")))
+        .call()
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(text.contains("sh:maxInclusive 200"), "{text}");
+    assert!(text.contains("\"1900-01-01\"^^xsd:date"), "{text}");
+}

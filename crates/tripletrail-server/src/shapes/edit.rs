@@ -1883,6 +1883,25 @@ pub(crate) fn edit(
                 }
             }
         }
+        // A range bound takes the property's datatype (#1304): its own shape's, else the one
+        // below (the generated shape's, from the data).
+        let range = c
+            .constraint
+            .is_some_and(|(n, _)| constraints::RANGE.contains(&n));
+        let typed = |g: &Graph| {
+            subject(g, c).and_then(
+                |s| match g.object_for_subject_predicate(&s, &sh("datatype")) {
+                    Some(TermRef::NamedNode(d)) => Some(d.into_owned()),
+                    _ => None,
+                },
+            )
+        };
+        let datatype = if range {
+            typed(&graphs[at])
+                .or_else(|| below(&mut lower, state, entry, params).ok().and_then(typed))
+        } else {
+            None
+        };
         let g = &mut graphs[at];
         let subject = subject(g, c).ok_or_else(|| {
             HttpError(
@@ -1905,7 +1924,19 @@ pub(crate) fn edit(
             .map(|t| t.into_owned())
             .collect();
         let (new, cells) = match c.constraint {
-            Some((name, form)) => constraints::objects(name, form, &c.value, c.lang.as_deref())?,
+            Some((name, form)) => {
+                let (mut new, cells) =
+                    constraints::objects(name, form, &c.value, c.lang.as_deref())?;
+                if range && let Some(t) = new.pop() {
+                    new.push(constraints::bound(
+                        name,
+                        t,
+                        datatype.as_ref().map(|d| d.as_ref()),
+                        &c.value,
+                    )?);
+                }
+                (new, cells)
+            }
             None if c.kind == Kind::Validity => validity(&c.value, g, &old)?,
             None if c.kind == Kind::Classes => color_classes(&c.value)?,
             None => (objects(c)?, Vec::new()),

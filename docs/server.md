@@ -1050,6 +1050,12 @@ two requests:
     and `xone` a list of shape IRIs; `minInclusive`, `minExclusive`, `maxInclusive`,
     `maxExclusive` and `hasValue` a value, and `in` a list of values. A value is a number, a
     boolean or a text (a literal of that type), `{"iri"}`, or `{"value", "datatype"?, "lang"?}`.
+    A range bound (#1304) is written in the property's `sh:datatype` (its own shape's, else
+    the one below, such as the generated shape's) and must be a value of it (XSD's numbers,
+    dates, times, `gYear`, `duration` and `boolean` are checked); without one it must be a
+    number or a date, typed as one. Anything else answers `400` naming the constraint, with
+    or without `dry=true`. The Shapes page checks a bound with a dry edit before it goes in
+    the draft, and shows the `400` under its box.
   - on a node shape or a property shape: `severity` (`Violation`, `Warning`, `Info`, `Debug`
     or `Trace`) and `message` (a text, replacing those of its `lang` only);
   - on a node shape (without `path`): `closed` (`true`) and `ignoredProperties` (a list of
