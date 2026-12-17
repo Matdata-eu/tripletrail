@@ -1,5 +1,6 @@
 //! The tools app at `/~/` and `--ui` (#1334): which UIs each choice serves, where `/` goes, the
-//! tools' pages, and that a dataset the caller may not read answers as one that does not exist.
+//! tools' pages, and that a dataset the caller may not read answers as one that does not exist;
+//! its own versioned files, public config and headers (#1335).
 
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
@@ -99,29 +100,20 @@ fn admin_and_tools_serve_both_with_the_tools_at_the_tilde() {
 #[test]
 fn tools_only_sends_the_root_to_the_tools_and_hides_the_admin_ui() {
     let base = start(false, true, Options::default());
+    let assets = assets(&base);
     assert_eq!(get(&base, "/").1.as_deref(), Some("/~/"));
     // A browser opening a dataset's endpoint goes there too.
     assert_eq!(get(&base, "/kg/sparql").1.as_deref(), Some("/~/"));
-    // The admin pages and their scripts answer 404.
+    // Nothing of the admin UI answers: the tools app has its own files (#1335).
     for path in [
         "/$/ui/",
         "/$/ui/datasets",
         "/$/ui/app.js",
         "/$/ui/admin/modules.js",
+        "/$/ui/tools/shell.js",
+        "/$/ui/describe.js",
     ] {
         assert_eq!(get(&base, path).0, 404, "{path}");
-    }
-    // What the tools app and the describe pages load stays.
-    for path in [
-        "/$/ui/tools/shell.js",
-        "/$/ui/tools/map.js",
-        "/$/ui/core/kit.js",
-        "/$/ui/app.css",
-        "/$/ui/base.js",
-        "/$/ui/describe.js",
-        "/$/ui/vendor/matgui/yasgui.min.css",
-    ] {
-        assert_eq!(get(&base, path).0, 200, "{path}");
     }
     let (status, _, page) = get(&base, "/~/kg/map");
     assert_eq!(status, 200);
@@ -139,6 +131,145 @@ fn tools_only_sends_the_root_to_the_tools_and_hides_the_admin_ui() {
         "{describe}"
     );
     assert!(!describe.contains("/$/ui/explore/"), "{describe}");
+    // Its scripts and the brand's files come from the tools app too (#1335).
+    assert!(
+        describe.contains(&format!(r#"src="{assets}describe.js""#)),
+        "{describe}"
+    );
+    assert!(!describe.contains("/$/"), "{describe}");
+}
+
+/// Where the server keeps the tools app's files, from its public config:
+/// `/~/assets/{version}-{digest}/`.
+fn assets(base: &str) -> String {
+    let config: serde_json::Value = serde_json::from_str(&get(base, "/~/config.json").2).unwrap();
+    let assets = config["assets"].as_str().unwrap().to_owned();
+    let prefix = concat!("/~/assets/", env!("CARGO_PKG_VERSION"), "-");
+    assert!(
+        assets.starts_with(prefix) && assets.ends_with('/'),
+        "{assets}"
+    );
+    assets
+}
+
+/// The status, headers and body of a GET, without following redirects.
+fn head(base: &str, path: &str, extra: &[(&str, &str)]) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    let agent = ureq::AgentBuilder::new().redirects(0).build();
+    let mut request = agent.get(&format!("{base}{path}"));
+    for (k, v) in extra {
+        request = request.set(k, v);
+    }
+    let r = match request.call() {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => panic!("{e}"),
+    };
+    let headers = r
+        .headers_names()
+        .into_iter()
+        .map(|n| {
+            (
+                n.to_ascii_lowercase(),
+                r.header(&n).unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    let status = r.status();
+    let mut body = Vec::new();
+    std::io::Read::read_to_end(&mut r.into_reader(), &mut body).unwrap();
+    (status, headers, body)
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.as_str())
+}
+
+#[test]
+fn the_tools_files_are_versioned_and_kept_a_year() {
+    let base = start(false, true, Options::default());
+    let assets = assets(&base);
+    for (path, kind) in [
+        ("tools/shell.js", "text/javascript"),
+        ("tools/theme.js", "text/javascript"),
+        ("tools/map.js", "text/javascript"),
+        ("core/kit.js", "text/javascript"),
+        ("app.css", "text/css"),
+        ("icon.svg", "image/svg+xml"),
+        ("describe.js", "text/javascript"),
+        ("describe-map.js", "text/javascript"),
+        ("vendor/maplibre/maplibre-gl.mjs", "text/javascript"),
+        ("vendor/matgui/yasgui.min.js", "text/javascript"),
+    ] {
+        let (status, headers, _) = head(&base, &format!("{assets}{path}"), &[]);
+        assert_eq!(status, 200, "{path}");
+        assert_eq!(
+            header(&headers, "cache-control"),
+            Some("public, max-age=31536000, immutable"),
+            "{path}"
+        );
+        assert!(
+            header(&headers, "content-type").unwrap().starts_with(kind),
+            "{path}"
+        );
+        assert_eq!(header(&headers, "x-content-type-options"), Some("nosniff"));
+    }
+    // Another version's files are not this binary's; the admin UI's are not the app's.
+    assert_eq!(head(&base, "/~/assets/0.0.1/tools/shell.js", &[]).0, 404);
+    assert_eq!(
+        head(&base, &format!("{assets}admin/modules.js"), &[]).0,
+        404
+    );
+    assert_eq!(head(&base, &format!("{assets}tools/nope.js"), &[]).0, 404);
+    // base.js holds the base path, which a restart may change: asked again each time.
+    let (status, headers, _) = head(&base, "/~/base.js", &[]);
+    assert_eq!(status, 200);
+    assert_eq!(header(&headers, "cache-control"), Some("no-cache"));
+}
+
+#[test]
+fn every_page_of_the_app_sends_its_policy_and_an_etag() {
+    let base = start(
+        false,
+        true,
+        Options {
+            map_tiles: Some("https://{s}.tile.example.org/{z}/{x}/{y}.png".to_owned()),
+            ..Options::default()
+        },
+    );
+    for path in ["/~/", "/~/kg/map", "/~/nope/map"] {
+        let (status, headers, body) = head(&base, path, &[]);
+        let csp = header(&headers, "content-security-policy").unwrap();
+        assert!(
+            csp.starts_with("default-src 'self'; script-src 'self';"),
+            "{csp}"
+        );
+        assert!(
+            csp.contains("connect-src 'self' https://*.tile.example.org"),
+            "{csp}"
+        );
+        assert!(csp.contains("frame-ancestors 'self'"), "{csp}");
+        assert_eq!(header(&headers, "x-content-type-options"), Some("nosniff"));
+        assert_eq!(header(&headers, "referrer-policy"), Some("same-origin"));
+        assert_eq!(header(&headers, "cache-control"), Some("no-cache"));
+        // No inline script runs under that policy: the page has none, and it names nothing
+        // under /$/.
+        let page = String::from_utf8(body).unwrap();
+        assert!(!page.contains("<script>"), "{path}");
+        assert!(!page.contains("/$/"), "{path}: {page}");
+        // Asked again with its ETag: 304, without the page.
+        let etag = header(&headers, "etag").unwrap().to_owned();
+        let (again, _, body) = head(&base, path, &[("If-None-Match", &etag)]);
+        assert_eq!(again, 304, "{path}");
+        assert!(body.is_empty());
+        assert_ne!(status, 304);
+    }
+    // The 404 page has an ETag of its own.
+    assert_ne!(
+        header(&head(&base, "/~/", &[]).1, "etag"),
+        header(&head(&base, "/~/nope/map", &[]).1, "etag")
+    );
 }
 
 #[test]
@@ -197,6 +328,7 @@ fn a_dataset_the_caller_may_not_read_answers_as_one_that_does_not_exist() {
             ..Options::default()
         },
     );
+    let assets = assets(&base);
     let agent = ureq::AgentBuilder::new().redirects(0).build();
     let with = |key: &str, path: &str| {
         ask(agent
@@ -216,4 +348,65 @@ fn a_dataset_the_caller_may_not_read_answers_as_one_that_does_not_exist() {
         with("reader-key", "/~/kg").1.as_deref(),
         Some("/~/kg/search")
     );
+
+    // The public config lists what the caller may read (#1335).
+    let names = |key: Option<&str>| {
+        let mut request = agent.get(&format!("{base}/~/config.json"));
+        if let Some(key) = key {
+            request = request.set("Authorization", &format!("Bearer {key}"));
+        }
+        let config: serde_json::Value =
+            serde_json::from_str(&request.call().unwrap().into_string().unwrap()).unwrap();
+        config["datasets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(Some("reader-key")), ["kg", "rinf"]);
+    assert_eq!(names(Some("rinf-key")), ["rinf"]);
+    // Without credentials, or with a key that is not accepted, the shell, the files and the
+    // config answer (they hold no data), as to a caller who may read nothing: never a 401.
+    assert_eq!(names(None), Vec::<String>::new());
+    assert_eq!(names(Some("wrong-key")), Vec::<String>::new());
+    let plain = |path: &str| {
+        ask(agent
+            .get(&format!("{base}{path}"))
+            .set("Accept", "text/html"))
+    };
+    assert_eq!(plain("/~/").0, 200);
+    assert_eq!(plain(&format!("{assets}tools/shell.js")).0, 200);
+    assert_eq!(plain("/~/base.js").0, 200);
+    assert_eq!(plain("/~/kg/map"), with("rinf-key", "/~/nope/map"));
+    // The data itself still asks for credentials.
+    assert_eq!(plain("/kg/query?query=ASK%7B%7D").0, 401);
+}
+
+/// Behind a proxy under a path (`--base-path`, #588), the app's links and files carry the path,
+/// and its page loads its own `base.js` rather than the admin UI's.
+#[test]
+fn under_a_base_path_the_app_loads_its_own_base_script() {
+    let base = start(
+        false,
+        true,
+        Options {
+            base_path: "/tt".to_owned(),
+            ..Options::default()
+        },
+    );
+    let assets = assets(&base);
+    let (status, _, page) = get(&base, "/~/kg/map");
+    assert_eq!(status, 200);
+    assert!(
+        page.contains(r#"<script src="/tt/~/base.js"></script>"#),
+        "{page}"
+    );
+    assert!(
+        page.contains(&format!(r#"src="/tt{assets}tools/shell.js""#)),
+        "{page}"
+    );
+    assert!(!page.contains("/$/"), "{page}");
+    let (_, _, script) = get(&base, "/~/base.js");
+    assert!(script.contains(r#"const BASE = "/tt";"#), "{script}");
 }

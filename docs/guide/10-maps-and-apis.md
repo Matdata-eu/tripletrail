@@ -56,6 +56,22 @@ With `--ui tools`, `/` opens the tools app and the admin UI is not served at all
 for a public server. The describe pages' **Open in map** and **Explore** buttons open the tools
 app whenever it is served.
 
+The app's pages and files hold no data, so they open without credentials; the data they show
+is asked for as the caller. The datasets it lists come from its public config:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/~/config.json | grep -o '"datasets":\[{"alias":false,"mode":"[a-z-]*","name":"ds"}\]'
+```
+
+<!-- test: output -->
+```text
+"datasets":[{"alias":false,"mode":"read-write","name":"ds"}]
+```
+
+Its files are at `/~/assets/` under the server's version and their digest, so a browser keeps
+them for a year and fetches new ones after an upgrade.
+
 ## The Map page
 
 <http://localhost:7878/$/ui/map/ds> draws the dataset on OpenStreetMap, a layer per class with

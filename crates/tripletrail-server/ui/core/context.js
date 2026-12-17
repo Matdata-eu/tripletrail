@@ -15,8 +15,11 @@ const TOOLS = ["search", "map", "explore", "describe", "query"];
  *  `app` is "admin" (pages at `{ui}{page}/{ds}`) or "tools" (the tools app, #1334: a tool at
  *  `{ui}{ds}/{tool}`, its start page at `{ui}`, and the admin pages at `admin`, when the
  *  server has the admin UI; else they have no link). `assets` is where the UI's files are
- *  (the vendor folder), the pages' path unless told otherwise. */
-function create({ base = "", ui = "/$/ui/", server = "/$/", matgui = "/$/ui/vendor/matgui/", queryStore = "tripletrail-ui", app = "admin", admin = "", assets = ui } = {}) {
+ *  (the vendor folder), the pages' path unless told otherwise. `datasets` is where the list
+ *  of datasets is: the server's (`{server}datasets`) unless told otherwise; the tools app's is
+ *  its public config (#1335). With `server` "", the server's own resources are not asked for
+ *  (the tools app, which asks for nothing under `/$/`): `dataset` and `workspace` are null. */
+function create({ base = "", ui = "/$/ui/", server = "/$/", matgui = "/$/ui/vendor/matgui/", queryStore = "tripletrail-ui", app = "admin", admin = "", assets = ui, datasets = server + "datasets" } = {}) {
   const query = (q) => (q ? "?" + q : "");
   const named = (ds) => ds != null && ds !== "";
   const adminLink = (page, ds, q) => ui + page + (named(ds) ? "/" + enc(ds) : "") + query(q);
@@ -29,11 +32,11 @@ function create({ base = "", ui = "/$/ui/", server = "/$/", matgui = "/$/ui/vend
     matgui,
     queryStore,
     /** The datasets the viewer may see (`GET`). */
-    datasets: server + "datasets",
+    datasets,
     /** A dataset's own resource of the server (`profile`), or the dataset itself. */
-    dataset: (ds, rest = "") => server + "datasets/" + enc(ds) + (rest ? "/" + rest : ""),
+    dataset: (ds, rest = "") => (server ? server + "datasets/" + enc(ds) + (rest ? "/" + rest : "") : null),
     /** A service of a Workbench workspace (`sparql`, `examples`). */
-    workspace: (id, service) => server + "workspaces/" + enc(id) + "/" + service,
+    workspace: (id, service) => (server ? server + "workspaces/" + enc(id) + "/" + service : null),
     /** A file the UI serves from its vendor folder (`maplibre/`), with the base path.
      *  `assets` is where the UI's files are, the pages' path unless told otherwise. */
     vendor: (path = "") => base + assets + "vendor/" + path,

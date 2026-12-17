@@ -2367,6 +2367,10 @@ fn under_base_path_html(base: &str, html: &str) -> String {
         rest = after;
     }
     out.push_str(rest);
+    // The tools app loads its own (`/~/base.js`, #1335): it asks for nothing under `/$/`.
+    if out.contains(&format!("\"{base}/~/base.js\"")) {
+        return out;
+    }
     let script = format!("<script src=\"{base}/$/ui/base.js\"></script>");
     match head_end(&out) {
         Some(at) => out.insert_str(at, &script),
@@ -2946,6 +2950,16 @@ fn route(
                     .push(("Location", format!("/$/sso/login?return={back}")));
                 return Ok(reply);
             }
+            // The tools app's pages, files and public config hold no data (#1335): without
+            // credentials, or with ones that are not accepted, they answer as to a caller who
+            // may read nothing.
+            Err(_)
+                if state.options.tools
+                    && matches!(segments.as_slice(), ["~", ..])
+                    && matches!(method, Method::Get | Method::Head) =>
+            {
+                return ui::tools(state, request, &segments[1..], &method, None, false);
+            }
             Err(e) => return Err(e),
         };
         let real = header(auth::VIEW_AS).map(|_| caller.clone());
@@ -3028,7 +3042,7 @@ fn route(
             // `--base-iri` that covers `/~/` loses these paths (the server warns at start).
             ["~", rest @ ..] if state.options.tools => {
                 drop(registry);
-                return ui::tools(state, request, rest, &method, context.caller.as_ref());
+                return ui::tools(state, request, rest, &method, context.caller.as_ref(), true);
             }
             [".well-known", "void"] => {
                 // A dataset of which the caller reads only some graphs is described from

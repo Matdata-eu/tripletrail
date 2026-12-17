@@ -1,6 +1,6 @@
-// The tools app at /~/ (#1334) as a reader sees it, on a server with the tools only
+// The tools app at /~/ (#1334, #1335) as a reader sees it, on a server with the tools only
 // (`--ui tools`): the start page finds a resource, and each tool opens from it, with the header's
-// cross-links, on the guide's sample network. `TRIPLETRAIL_BIN` names the `tripletrail` binary
+// cross-links, on the guide's sample network, and nothing asked under /$/. `TRIPLETRAIL_BIN` names the `tripletrail` binary
 // (`target/debug/tripletrail` of the workspace by default).
 
 import { test, before, after } from "node:test";
@@ -67,6 +67,11 @@ async function open(t, { allow = [] } = {}) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource|AJAXError/.test(m.text())) errors.push(m.text()); });
+  // The app asks for nothing under /$/ but the sign-in (#1335), the describe page's frame too.
+  page.on("request", (r) => {
+    const u = new URL(r.url());
+    if (r.url().startsWith(base) && u.pathname.startsWith("/$/") && !u.pathname.startsWith("/$/sso/")) errors.push(`asked ${u.pathname}`);
+  });
   page.on("response", (r) => {
     const p = new URL(r.url()).pathname;
     if (r.status() >= 400 && r.url().startsWith(base) && !allow.includes(p)) errors.push(`${r.status()} ${p}`);
@@ -78,14 +83,19 @@ async function open(t, { allow = [] } = {}) {
   return page;
 }
 
-test("with the tools only, / opens the tools app and the admin UI answers 404", async () => {
+test("with the tools only, / opens the tools app, the admin UI answers 404 and the app's files are its own", async () => {
   const root = await fetch(base + "/", { redirect: "manual" });
   assert.equal(root.status, 302);
   assert.equal(root.headers.get("location"), "/~/");
   assert.equal((await fetch(base + "/$/ui/")).status, 404);
   assert.equal((await fetch(base + "/$/ui/datasets")).status, 404);
-  // What the tools load stays.
-  assert.equal((await fetch(base + "/$/ui/tools/shell.js")).status, 200);
+  // The tools' files are the app's own, versioned and kept a year (#1335).
+  assert.equal((await fetch(base + "/$/ui/tools/shell.js")).status, 404);
+  const config = await (await fetch(base + "/~/config.json")).json();
+  assert.deepEqual(config.datasets.map((d) => d.name), ["ds"]);
+  const shell = await fetch(base + config.assets + "tools/shell.js");
+  assert.equal(shell.status, 200);
+  assert.equal(shell.headers.get("cache-control"), "public, max-age=31536000, immutable");
 });
 
 test("the start page: focus in the search box, a native dataset picker, a name finds its resource", async (t) => {

@@ -3,7 +3,9 @@
 // names them. It gives the tools what the admin UI gives them (`ui`), with a context of its
 // own: links between the tools stay under /~/, MatGUI keeps the tools' query tabs apart, and
 // the admin pages are linked only when the server has the admin UI. Requests carry no admin
-// token: the app shows what the caller may read. An ES module, which the page loads.
+// token: the app shows what the caller may read. It asks for nothing under /$/ (#1335): its
+// files are at /~/assets/{version}/ and its datasets in /~/config.json. An ES module, which
+// the page loads.
 import * as Context from "../core/context.js";
 import * as Kit from "../core/kit.js";
 import * as Query from "./query.js";
@@ -30,6 +32,9 @@ const ctx = Context.create({
   assets: root.dataset.assets || undefined,
   matgui: root.dataset.matgui || undefined,
   queryStore: "tripletrail-tools",
+  // Nothing under /$/ (#1335): the datasets come from the app's public config.
+  server: "",
+  datasets: UI + "config.json",
 });
 const api = Kit.client();
 const fail = (e) => toast(e.message || String(e), "bad");
