@@ -747,7 +747,7 @@ window.TripleTrailExplore = (function () {
     if (state.hiddenClasses.size) q.set("hideClasses", [...state.hiddenClasses].join(" "));
     if (state.showMap) q.set("map", "1");
     if (state.paths.length) q.set("paths", state.paths.map(([a, b]) => a + "|" + b).join(" "));
-    const url = "/$/ui/explore/" + encodeURIComponent(state.ds) + "?" + q;
+    const url = ui.ctx.link("explore", state.ds, q);
     if (url !== location.pathname + location.search) history.replaceState(null, "", url);
   }
   const words = (q, k) => (q.get(k) || "").split(" ").filter(Boolean);
@@ -805,7 +805,7 @@ window.TripleTrailExplore = (function () {
         : n.list ? el("p", { class: "muted small" }, "A list of " + n.list.length.toLocaleString() + (n.list.length === 1 ? " member" : " members") + ", in order:")
         : el("p", { class: "muted small" }, "A blank node: it can be shown, not expanded."),
       n.list ? el("ol", { class: "ex-list" }, n.list.map((t) => el("li", {}, t.type === "uri"
-        ? el("a", { href: "/$/ui/explore/" + encodeURIComponent(state.ds) + "?iri=" + encodeURIComponent(t.value), title: t.value,
+        ? el("a", { href: ui.ctx.link("explore", state.ds, "iri=" + encodeURIComponent(t.value)), title: t.value,
           onclick: (e) => { e.preventDefault(); ui.go("explore/" + encodeURIComponent(state.ds) + "?iri=" + encodeURIComponent(t.value)); } }, shortName(t.value))
         : t.type === "bnode" ? el("span", { class: "muted" }, "a blank node")
         : el("span", {}, t.value, t["xml:lang"] ? el("span", { class: "muted small" }, " @" + t["xml:lang"]) : null)))) : null,
@@ -1104,7 +1104,7 @@ window.TripleTrailExplore = (function () {
       if (isIri(text)) go(text);
       else box.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
     } }, picker, box.element, el("button", { class: "btn primary", type: "submit" }, "Explore"));
-    const datasets = ui.api("GET", "/$/datasets").then((r) => {
+    const datasets = ui.api("GET", ui.ctx.datasets).then((r) => {
       const names = r.datasets.map((d) => d.name).filter((n) => !n.startsWith("$"));
       const chosen = ds && names.includes(ds) ? ds : ui.preferred(names);
       picker.replaceChildren(...names.map((n) => el("option", { value: n, selected: n === chosen }, n)));
@@ -1260,7 +1260,7 @@ window.TripleTrailExplore = (function () {
     updateMap();
   }
   async function startMap(box) {
-    const VENDOR = (window.TT_BASE || "") + "/$/ui/vendor/maplibre/";
+    const VENDOR = ui.ctx.vendor("maplibre/");
     if (!document.querySelector('link[href="' + VENDOR + 'maplibre-gl.css"]')) {
       document.head.append(Object.assign(document.createElement("link"), { rel: "stylesheet", href: VENDOR + "maplibre-gl.css" }));
     }

@@ -16,7 +16,6 @@
 "use strict";
 
 window.TripleTrailMap = (function () {
-  const VENDOR = (window.TT_BASE || "") + "/$/ui/vendor/maplibre/";
   const LABELS = [
     "http://www.w3.org/2000/01/rdf-schema#label",
     "http://www.w3.org/2004/02/skos/core#prefLabel",
@@ -118,9 +117,9 @@ window.TripleTrailMap = (function () {
     if (lib) return Promise.resolve(lib);
     const css = document.createElement("link");
     css.rel = "stylesheet";
-    css.href = VENDOR + "maplibre-gl.css";
+    css.href = ui.ctx.vendor("maplibre/maplibre-gl.css");
     document.head.append(css);
-    return import(VENDOR + "maplibre-gl.mjs").then((m) => (lib = m.Map ? m : m.default));
+    return import(ui.ctx.vendor("maplibre/maplibre-gl.mjs")).then((m) => (lib = m.Map ? m : m.default));
   }
 
   /** The caller's headers for the dataset's own URLs (the admin token, "view as"). */
@@ -183,7 +182,7 @@ window.TripleTrailMap = (function () {
     const root = page();
     let datasets = [];
     try {
-      datasets = (await ui.api("GET", "/$/datasets")).datasets.map((d) => d.name);
+      datasets = (await ui.api("GET", ui.ctx.datasets)).datasets.map((d) => d.name);
     } catch (e) { ui.fail(e); }
     let name = args[0] ? decodeURIComponent(args[0]) : null;
     datasetNames = datasets;
@@ -217,11 +216,11 @@ window.TripleTrailMap = (function () {
         status,
         el("span", { class: "grow" }),
         preview ? el("span", { class: "map-preview", role: "status" }, "Preview of proposed shapes, not saved. ",
-          el("a", { href: "/$/ui/map/" + encodeURIComponent(name) }, "The dataset's own map")) : null,
+          el("a", { href: ui.ctx.link("map", name) }, "The dataset's own map")) : null,
         // What the OGC API is and how to use it in a GIS (map-ogc.js, #1215).
         el("button", { type: "button", class: "btn", id: "map-ogc-btn", title: "Use this map's layers in QGIS and other GIS tools (OGC API – Features)",
           onclick: () => window.TripleTrailMapOgc && window.TripleTrailMapOgc.open({ ui, ds: name, shown: () => (ogcShown ? ogcShown() : []) }) }, "OGC API"),
-        el("a", { class: "btn", href: "/$/ui/workbench?configure=" + encodeURIComponent(name), "data-route": "", title: "Change what the map shows by asking an AI model, with your own key, in a new workspace" }, "Configure with AI")),
+        el("a", { class: "btn", href: ui.ctx.link("workbench", null, "configure=" + encodeURIComponent(name)), "data-route": "", title: "Change what the map shows by asking an AI model, with your own key, in a new workspace" }, "Configure with AI")),
       el("div", { class: "map-wrap" }, el("aside", { class: "map-side card" }, views, el("h3", {}, "Layers"), layers), canvas,
         el("aside", { class: "map-detail card", id: "map-detail", hidden: true })));
     let style;
@@ -678,7 +677,7 @@ window.TripleTrailMap = (function () {
    *  `endpoint` from the link). */
   function queryLink(ds, query) {
     const q = new URLSearchParams({ query, endpoint: new URL(service(ds, "sparql"), location.href).href });
-    return "/$/ui/query/" + encodeURIComponent(ds) + "?" + q;
+    return ui.ctx.link("query", ds, q);
   }
 
   /** The collection's features in the OGC API, filtered as on the map: `f=html` for a page,
@@ -730,7 +729,7 @@ window.TripleTrailMap = (function () {
         const mapped = others.filter((d, i) => answers[i]);
         if (!mapped.length || shown !== ds || !target.isConnected) return;
         const links = [];
-        mapped.forEach((d, i) => { if (i) links.push(", "); links.push(el("a", { href: "/$/ui/map/" + encodeURIComponent(d), "data-route": "" }, d)); });
+        mapped.forEach((d, i) => { if (i) links.push(", "); links.push(el("a", { href: ui.ctx.link("map", d), "data-route": "" }, d)); });
         target.append(el("p", { class: "small map-elsewhere" }, mapped.length === 1 ? "This dataset has layers: " : "These datasets have layers: ", ...links, "."));
       });
       return;
@@ -1063,7 +1062,7 @@ window.TripleTrailMap = (function () {
     const b = map.getBounds();
     const r = (x, lo, hi) => Math.round(Math.min(hi, Math.max(lo, x)) * 1e5) / 1e5;
     const area = [r(b.getWest(), -180, 180), r(b.getSouth(), -90, 90), r(b.getEast(), -180, 180), r(b.getNorth(), -90, 90)];
-    return "/$/ui/search/" + encodeURIComponent(ds) + "?m=" + encodeURIComponent(JSON.stringify({ class: c.class, where: [], show: [], area }));
+    return ui.ctx.link("search", ds, "m=" + encodeURIComponent(JSON.stringify({ class: c.class, where: [], show: [], area })));
   }
 
   // The start view the server gives (--map-view [DATASET=]ZOOM/LAT/LON), for data without a
@@ -1192,7 +1191,7 @@ window.TripleTrailMap = (function () {
         el("strong", { class: "map-name", title: iri }, title),
         ui.copyButton(iri),
         el("a", { class: "btn small", href: describeUrl(ds, iri), target: "_blank", rel: "noopener" }, "Open page"),
-        el("a", { class: "btn small", href: "/$/ui/explore/" + encodeURIComponent(ds) + "?iri=" + encodeURIComponent(iri), "data-route": true,
+        el("a", { class: "btn small", href: ui.ctx.link("explore", ds, "iri=" + encodeURIComponent(iri)), "data-route": true,
           title: "Walk the graph from this feature" }, "Explore"),
         tools ? el("button", { type: "button", class: "btn small", title: "Filter the map by this feature's geometry (the Tools panel sets how)",
           onclick: (e) => tools.useFeature(iri, e.target.closest(".map-detail-head").querySelector("strong").textContent) }, "Filter by it") : null,

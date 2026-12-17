@@ -27,7 +27,7 @@ const MAP_OGC_JS: &str = include_str!("../ui/tools/map-ogc.js");
 const MAP_CONTEXT_JS: &str = include_str!("../ui/tools/map-context.js");
 const MAP_SHARE_JS: &str = include_str!("../ui/core/map-share.js");
 const MAP_OVERVIEW_JS: &str = include_str!("../ui/tools/map-overview.js");
-const SEARCH_JS: &str = include_str!("../ui/tools/search.js");
+const SEARCH_JS: &str = include_str!("../ui/admin/search.js");
 const SHAPES_JS: &str = include_str!("../ui/admin/shapes.js");
 const DATASETS_TABLE_JS: &str = include_str!("../ui/admin/datasets-table.js");
 const SHAPES_DRAFT_JS: &str = include_str!("../ui/admin/shapes-draft.js");
@@ -50,6 +50,7 @@ const RECORDS_IMPORT_JS: &str = include_str!("../ui/admin/records-import.js");
 const FORMS_JS: &str = include_str!("../ui/core/forms.js");
 const ROW_RULES_JS: &str = include_str!("../ui/admin/row-rules.js");
 const BASE_JS: &str = include_str!("../ui/core/base.js");
+const CONTEXT_JS: &str = include_str!("../ui/core/context.js");
 /// Release notes for the What's new dialog, newest first.
 pub(crate) const WHATS_NEW: &str = include_str!("../ui/whats-new.json");
 const ICON: &str = include_str!("../ui/icon.svg");
@@ -448,6 +449,7 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
         ["records-geometry.js"] => Ok(page("text/javascript; charset=utf-8", RECORDS_GEOMETRY_JS)),
         ["records-import.js"] => Ok(page("text/javascript; charset=utf-8", RECORDS_IMPORT_JS)),
         ["forms.js"] => Ok(page("text/javascript; charset=utf-8", FORMS_JS)),
+        ["context.js"] => Ok(page("text/javascript; charset=utf-8", CONTEXT_JS)),
         ["row-rules.js"] => Ok(page("text/javascript; charset=utf-8", ROW_RULES_JS)),
         ["describe-map.js"] => Ok(page("text/javascript; charset=utf-8", DESCRIBE_MAP_JS)),
         ["describe.js"] => Ok(page("text/javascript; charset=utf-8", DESCRIBE_JS)),
@@ -562,6 +564,7 @@ mod tests {
             ("forms.js", super::FORMS_JS),
             ("row-rules.js", super::ROW_RULES_JS),
             ("base.js", super::BASE_JS),
+            ("context.js", super::CONTEXT_JS),
             ("whats-new.json", super::WHATS_NEW),
         ] {
             for marker in ["<<<<<<< ", "=======\n", ">>>>>>> "] {
