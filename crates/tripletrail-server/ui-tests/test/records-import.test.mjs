@@ -80,6 +80,7 @@ test("a CSV is checked, then imported into the class shown", async (t) => {
   });
   const before = await labels(base);
   await page.goto(base + "/$/ui/records/ds?class=Station");
+  await page.click(".records-more summary");
   await page.click("#records-import");
   // `Label` and `ID` map by name; `Short` is mapped by hand to code.
   const file = join(dir, "stations.csv");
@@ -104,6 +105,7 @@ test("a CSV is checked, then imported into the class shown", async (t) => {
   assert.equal(lv.label, "Leuven", "an empty cell leaves the key as it was");
 
   // A row that cannot be written: rejected with its reason, and Import stays off.
+  await page.click(".records-more summary");
   await page.click("#records-import");
   writeFileSync(file, "id,label\nnot an iri,Mons\n,Aalst\n");
   await page.setInputFiles("#records-import-file", file);
