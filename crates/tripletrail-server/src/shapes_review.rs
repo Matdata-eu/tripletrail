@@ -302,6 +302,7 @@ pub(crate) fn propose(
             ("all".to_owned(), String::new()),
         ]),
         body,
+        None,
     )?;
     let changed: Vec<(String, String, bool)> = edited["changed"]
         .as_array()

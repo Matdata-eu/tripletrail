@@ -911,6 +911,37 @@ holds the generated layer, `urn:tripletrail:shapes:pack` the installed
 vocabulary, for the readers' labels. `TripleTrail-Shapes` names the set in use. A query reads
 only: a `POST` needs no admin rights.
 
+#### The shapes history
+
+Every write of a dataset's shapes records what changed (#1347), in the shapes folder's
+`history/`, one Turtle file per write, kept with the store (copies and snapshots carry it) and
+never pruned. `…/shapes/sparql` reads it as the named graph `urn:tripletrail:shapes:history`,
+for a query that names that graph or reads graphs by a variable (`GRAPH ?g`, `FROM NAMED`);
+the records are read once and kept, so a later query reads only those written since.
+A write is a `prov:Activity` (`urn:tripletrail:shapes:change:N`) with:
+
+- `prov:endedAtTime`, `tts:sequence` (N), `tts:changeKind`: `files` (`PUT …/shapes/files`),
+  `file` (one file put or deleted), `customise`, `edit`, `rollback` (with `tts:restored`, the
+  version it brought back), `git` (a pull) or `pack` (installed, or removed);
+- `prov:wasAssociatedWith`, the agent of the caller (its API key or sign-in), when known;
+- `rdfs:comment`, the note: `note` in the JSON body of `PUT …/shapes/files`, `…/shapes/edit`
+  and `PUT …/shapes/pack`, or `note=` on the other writes;
+- `prov:generated` the version made (`urn:tripletrail:shapes:version:N`, a `prov:Entity` that
+  `prov:wasRevisionOf` the one before, which the activity `prov:used`), or the pack installed
+  (`urn:tripletrail:shapes:pack:NAME@VERSION`); a removed pack is `prov:invalidated`.
+
+Each changed shape is a `tts:ShapeChange` that `prov:wasGeneratedBy` the activity, with
+`tts:change`, and either `tts:shape` (a shape with an IRI) or `tts:of` and `tts:path` (a
+property shape without one: its node shape, and its `sh:path` in SPARQL's syntax). A shape
+`added` or `removed` carries its Turtle in `tts:newValue` or `tts:oldValue`. A changed field
+names the predicate in `tts:field`: a field with one value before and after is `changed` from
+`tts:oldValue` to `tts:newValue` (either may be missing), one with more values has each value
+`added` or `removed`, and a list or a nested node is compared and kept as its Turtle. The own
+set is compared with the version before it, a pack with the one it replaces; the generated
+shapes follow the data and are not recorded. One write keeps at most 10,000 changes, and is
+marked `tts:truncated true` past that. A write that changes nothing is recorded with no
+changes. The history starts with the first write after an upgrade from a release without it.
+
 #### A dataset's own shapes
 
 A dataset can have a shape set of its own: a folder of Turtle files, one per node shape, so
