@@ -694,8 +694,10 @@ impl Handle {
 
     /// Builds the value-ordered columns that range FILTERs on numbers and dates read, for the
     /// dataset `name`'s predicates of such values with at most a million distinct ones, ahead
-    /// of the first query that needs them (#1327; `serve`, unless `--no-warm-up`). Answers what
-    /// was done, `None` when nothing was.
+    /// of the first query that needs them (#1327; `serve`, unless `--no-warm-up`), within half
+    /// of the facet indexes' budget: an eighth of the dataset's `maxMemory` or of
+    /// `--memory-limit`, the lower, or with neither of the machine's memory (#1331). Answers
+    /// what was done, `None` when nothing was.
     pub fn warm_ranges(&self, name: &str) -> Option<String> {
         const MAX_VALUES: usize = 1_000_000;
         let entry = self
@@ -706,11 +708,26 @@ impl Handle {
             .get(name)
             .cloned()?;
         let started = std::time::Instant::now();
-        let columns = entry.engine.warm_range_columns(MAX_VALUES)?;
-        Some(format!(
-            "range indexes: {columns} built in {:.2} s",
+        let max_bytes = facet_index::budget(limits::Limits::of(&self.state, name).max_memory)
+            .map_or(usize::MAX, |b| b / 2);
+        let done = entry.engine.warm_range_columns(MAX_VALUES, max_bytes)?;
+        let mut line = format!(
+            "range indexes: {} built in {:.2} s",
+            done.built,
             started.elapsed().as_secs_f64()
-        ))
+        );
+        if done.left_out > 0 {
+            line += &format!(
+                ", {} left to the first query that needs them (past {} of memory)",
+                done.left_out,
+                if max_bytes < 1_000_000 {
+                    format!("{} kB", max_bytes / 1000)
+                } else {
+                    format!("{} MB", max_bytes / 1_000_000)
+                }
+            );
+        }
+        Some(line)
     }
 
     /// Makes the map of the dataset `name` ahead of its first visitor (#92, `serve`, unless
