@@ -408,7 +408,8 @@ fn try_pull(
             json!({ "pulled": now(), "commit": commit, "version": current, "error": message });
         return (Err(HttpError(422, message)), status);
     }
-    match local::write_version(folder, &files, Some(&source)) {
+    let change = local::history::Change::new("git", None);
+    match local::write_version(folder, &files, Some(&source), change) {
         Ok(version) => (
             Ok(
                 json!({ "commit": commit, "version": version, "changed": true, "files": files.len() }),
