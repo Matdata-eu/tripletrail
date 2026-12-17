@@ -3332,7 +3332,8 @@ front of:
 
 Each HTML page loads `/$/ui/base.js` first (with the path), which puts the path in front of
 the root paths the web UI's scripts ask for: `fetch`, `XMLHttpRequest`, `EventSource`, the
-address bar, `window.open`, and the `href`, `src` and `action` of the elements they add. IRIs
+address bar, `window.open`, and the `href`, `src` and `action` of the elements they add, but
+not in front of `/cdn-cgi/`, which a CDN such as Cloudflare answers at the root of the site. IRIs
 keep to the server's own URL: a base IRI for relative IRIs and Linked Data's `--base-iri` are
 not changed. The path is letters, digits and `-_.~`, in segments; `/tt`, `tt` and `/tt/` are
 the same. Without the option, nothing changes.

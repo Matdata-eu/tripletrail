@@ -3,7 +3,9 @@
 // still ask for root paths (`/$/ui/…`, `/{ds}/sparql`): this file, which every page loads
 // first, puts the path in front of them where they leave the page: fetch, XMLHttpRequest,
 // EventSource, the address bar (history), window.open, and the href, src and action of the
-// elements the scripts add. Without a base path it changes nothing.
+// elements the scripts add. Without a base path it changes nothing. It leaves `/cdn-cgi/`
+// alone: a CDN in front (Cloudflare) answers that path at the root of the site, and its
+// injected analytics beacon posts there (tripletrail-demo#41).
 (() => {
   const BASE = "";
   window.TT_BASE = BASE;
@@ -11,6 +13,7 @@
   const under = (path) => {
     if (!BASE || typeof path !== "string") return path;
     if (path.startsWith("/") && !path.startsWith("//")) {
+      if (path.startsWith("/cdn-cgi/")) return path;
       return path === BASE || path.startsWith(BASE + "/") || path.startsWith(BASE + "?") ? path : BASE + path;
     }
     // A whole URL on this origin that leaves the base path out.
