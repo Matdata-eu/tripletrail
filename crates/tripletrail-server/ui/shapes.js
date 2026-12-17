@@ -17,6 +17,8 @@
 window.TripleTrailShapes = (function () {
   const Table = typeof TripleTrailShapesTable !== "undefined" ? TripleTrailShapesTable : null;
   const READERS = ["validation", "map", "describe", "search", "ogc-features", "rest-api", "graphql", "ai", "forms"];
+  /** A reader's name as Seen by gives it (Map, OGC, REST…), not its key (#1307). */
+  const readerLabel = (r) => (window.TripleTrailShapesLens ? window.TripleTrailShapesLens.label(r) : r);
   let ui = null;
   let state = null;
   const el = (...a) => ui.el(...a);
@@ -1081,7 +1083,7 @@ window.TripleTrailShapes = (function () {
               const now = (setValue("hidesGenerated") || []).filter((x) => x !== r);
               if (e.target.checked) now.push(r);
               changeSet("hidesGenerated", now.length ? READERS.filter((x) => now.includes(x)) : null);
-            } }), " ", r, " ")),
+            } }), " ", readerLabel(r), " ")),
         errorOf("hidesGenerated", "shapes-set-hidesGenerated")),
       list("qualityReport", "shapes-set-qualityReport", "Quality report graphs", "One graph IRI a line: each holds a stored SHACL validation report, shown as a data-quality facet.", "e.g. urn:example:report"));
   }
