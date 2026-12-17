@@ -19,6 +19,13 @@ tripletrail serve --location /data/tripletrail --admin-token "$TOKEN"
 Open <http://localhost:7878/> for the web UI. Without `--dataset` or `--attach` the server
 serves one dataset named `ds`.
 
+A dataset or alias name is up to 200 letters, digits, `_`, `-` and `.`, and does not start
+with `.`, so that it is one path segment that no reserved path (`/$/`, `/~/`) takes. The same
+check applies whichever way the name comes (#1333): the admin API answers 400, and `serve`
+(`--dataset`, `--attach`, `--alias`, `--pack` or the configuration file) and `load --dataset`
+stop with a message naming the option, and the file when the name came from it:
+`Error: --alias (from tripletrail.yaml or the environment): invalid dataset name "~": …`.
+
 The image is published for linux/amd64 and linux/arm64. Each one carries an SBOM and a
 provenance attestation, and is signed with cosign, keyless, by the workflow that built it
 (images published before signing began are not). This checks one and reads its SBOM:
@@ -903,6 +910,37 @@ holds the generated layer, `urn:tripletrail:shapes:pack` the installed
 `tts:version` on `<urn:tripletrail:shapes:local>`), and `http://w3id.org/tripletrail/shapes` the
 vocabulary, for the readers' labels. `TripleTrail-Shapes` names the set in use. A query reads
 only: a `POST` needs no admin rights.
+
+#### The shapes history
+
+Every write of a dataset's shapes records what changed (#1347), in the shapes folder's
+`history/`, one Turtle file per write, kept with the store (copies and snapshots carry it) and
+never pruned. `…/shapes/sparql` reads it as the named graph `urn:tripletrail:shapes:history`,
+for a query that names that graph or reads graphs by a variable (`GRAPH ?g`, `FROM NAMED`);
+the records are read once and kept, so a later query reads only those written since.
+A write is a `prov:Activity` (`urn:tripletrail:shapes:change:N`) with:
+
+- `prov:endedAtTime`, `tts:sequence` (N), `tts:changeKind`: `files` (`PUT …/shapes/files`),
+  `file` (one file put or deleted), `customise`, `edit`, `rollback` (with `tts:restored`, the
+  version it brought back), `git` (a pull) or `pack` (installed, or removed);
+- `prov:wasAssociatedWith`, the agent of the caller (its API key or sign-in), when known;
+- `rdfs:comment`, the note: `note` in the JSON body of `PUT …/shapes/files`, `…/shapes/edit`
+  and `PUT …/shapes/pack`, or `note=` on the other writes;
+- `prov:generated` the version made (`urn:tripletrail:shapes:version:N`, a `prov:Entity` that
+  `prov:wasRevisionOf` the one before, which the activity `prov:used`), or the pack installed
+  (`urn:tripletrail:shapes:pack:NAME@VERSION`); a removed pack is `prov:invalidated`.
+
+Each changed shape is a `tts:ShapeChange` that `prov:wasGeneratedBy` the activity, with
+`tts:change`, and either `tts:shape` (a shape with an IRI) or `tts:of` and `tts:path` (a
+property shape without one: its node shape, and its `sh:path` in SPARQL's syntax). A shape
+`added` or `removed` carries its Turtle in `tts:newValue` or `tts:oldValue`. A changed field
+names the predicate in `tts:field`: a field with one value before and after is `changed` from
+`tts:oldValue` to `tts:newValue` (either may be missing), one with more values has each value
+`added` or `removed`, and a list or a nested node is compared and kept as its Turtle. The own
+set is compared with the version before it, a pack with the one it replaces; the generated
+shapes follow the data and are not recorded. One write keeps at most 10,000 changes, and is
+marked `tts:truncated true` past that. A write that changes nothing is recorded with no
+changes. The history starts with the first write after an upgrade from a release without it.
 
 #### A dataset's own shapes
 
@@ -3551,7 +3589,12 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   *Start here*. *Filter* hides predicates and classes. At most 1,500 nodes are drawn. A blank
   node is named by its label, or else by the link to it with its class or its geometry's WKT
   type (`hasGeometry · Point`). *SVG* saves the picture, and *CONSTRUCT* the query that gives
-  the links shown (`explore.rq`), a blank node's links as a pattern of their own (`?b1`). The link holds the start (`iri`), the opened nodes (`open`), the opened
+  the links shown (`explore.rq`), a blank node's links as a pattern of their own (`?b1`).
+  *To query* (#1110) opens the links shown as a `SELECT DISTINCT … LIMIT 100` in a new tab of
+  the Query page: each node a variable named after its label (ASCII letters, digits and `_`,
+  `_2` and on for a name taken), each link a triple pattern; a node's panel can keep its IRI
+  instead (*Keep this IRI in To query*) or add its classes as `rdf:type` patterns (*Add its
+  class in To query*). It is off while no link is shown. The link holds the start (`iri`), the opened nodes (`open`), the opened
   groups (`groups`, `node|in or out|predicate|pages`) and what is hidden (`hide`,
   `hidePredicates`, `hideClasses`), so it can be shared. The Map page's detail panel and the
   Search page's results link to it. *Path from here*, then another node or an IRI (*Find*), adds
@@ -3865,9 +3908,12 @@ REST API and GraphQL pages add its origin to their `img-src`.
 empty). The banner is `{"text", "level", "link"}`, each link `{"label", "url"}`, and the
 defaults `{"dataset", "home", "theme", "mapView", "mapViews"}` (`home` is `datasets` and
 `theme` `auto` when unset; `mapViews` holds the per-dataset start views by name). It and `/$/ui/brand/…` need no credentials, also
-with [authentication](#authentication) on: they hold no data, but they do name the default
-dataset and the datasets that have their own map view, so a caller without access to those
-datasets can read their names. The About dialog keeps naming
+with [authentication](#authentication) on: they hold no data. With authentication, the
+defaults name only datasets the caller may list: `dataset` is null and `mapViews` leaves out
+the datasets the request's credentials (if any) may not read, and the answer is
+`Cache-Control: private, no-cache`. The web UI's page does the same for the browser that
+loads it, and the web UI then asks for the defaults again with its token, so a token's datasets
+count. The About dialog keeps naming
 TripleTrail, its version and the licences of what it ships, whatever the name.
 
 ## Linked Data

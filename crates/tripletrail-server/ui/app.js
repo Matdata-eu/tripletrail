@@ -238,8 +238,25 @@
   $("#token-form").addEventListener("submit", () => {
     store.set(TOKEN_KEY, $("#token-form").token.value.trim() || null);
     tokenState();
+    loadDefaults();
   });
-  $("#token-clear").addEventListener("click", () => { store.set(TOKEN_KEY, null); tokenState(); $("#token-dialog").close(); });
+  $("#token-clear").addEventListener("click", () => { store.set(TOKEN_KEY, null); tokenState(); $("#token-dialog").close(); loadDefaults(); });
+  // The default dataset and the per-dataset map views (--default-dataset, --map-view): with
+  // authentication, the server names only datasets the caller may list. A page load carries no
+  // token, so they are asked for again with it, and again once it changes.
+  async function loadDefaults() {
+    try {
+      const h = {};
+      const token = store.get(TOKEN_KEY);
+      if (token) h.Authorization = "Bearer " + token;
+      const r = await fetch("/$/ui/config.json", { headers: h });
+      if (!r.ok) return;
+      const d = ((await r.json()).site || {}).defaults || {};
+      const root = document.documentElement;
+      root.dataset.defaultDataset = d.dataset || "";
+      root.dataset.mapViews = JSON.stringify(d.mapViews || {});
+    } catch (e) { /* the page's own attributes stay */ }
+  }
 
   // ---------- single sign-on (#198, TripleTrail Enterprise) ----------
   // A browser signs in with the organisation's identity provider; the session is an
@@ -564,6 +581,8 @@
   let limitsWritten = null;
   async function showLimits(ds) {
     const form = $("#limits-form"), note = $("#limits-note");
+    // Shown once this dataset's values are in it: never another's, nor empty ones.
+    form.hidden = true;
     let mine;
     try {
       mine = await api("GET", "/$/limits/" + encodeURIComponent(ds.name));
@@ -1212,13 +1231,13 @@
   viewAsBanner();
   // The dataset a page opens on when its link names none and the viewer has not picked one:
   // the server's --default-dataset when the viewer may see it, else the first.
-  const DEFAULT_DATASET = document.documentElement.dataset.defaultDataset || "";
+  const defaultDataset = () => document.documentElement.dataset.defaultDataset || "";
   // Where the documentation is (--docs-url, #1222): the one base of every guide link. A link
   // with `data-docs="guide/…"` gets its address from it.
   const DOCS = (document.documentElement.dataset.docsUrl || "https://docs.tripletrail.eu").replace(/\/+$/, "");
   const docs = (path) => DOCS + "/" + String(path || "").replace(/^\/+/, "");
   for (const a of document.querySelectorAll("a[data-docs]")) a.href = docs(a.dataset.docs);
-  const preferred = (names) => (DEFAULT_DATASET && names.includes(DEFAULT_DATASET) ? DEFAULT_DATASET : names[0]);
+  const preferred = (names) => (defaultDataset() && names.includes(defaultDataset()) ? defaultDataset() : names[0]);
   const shared = { preferred, docs, api, el, toast, fail, go, copyText, copyButton, withCopy, store, viewAs, TOKEN_KEY, ApiError, openToken, confirmDialog, fmtNum, fmtBytes, fmtTime, explain: (url, q) => explain(url, q), who };
   window.addEventListener("popstate", route);
   // Tabs that do not fit the top bar go into a More menu at the end of the row (#549), last tab
@@ -1301,5 +1320,5 @@
   ssoLoaded = loadSso().catch(() => null);
   pollReady();
   setInterval(pollReady, 5000);
-  route();
+  loadDefaults().finally(route);
 })();

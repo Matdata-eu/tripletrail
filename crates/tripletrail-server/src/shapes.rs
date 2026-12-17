@@ -8,6 +8,7 @@
 pub(crate) mod constraints;
 pub(crate) mod diagram;
 pub(crate) mod edit;
+pub(crate) mod history;
 pub(crate) mod preview;
 pub(crate) mod structure;
 
@@ -384,13 +385,25 @@ fn sync_dir(dir: &Path) {
     }
 }
 
-/// Writes `files` as the next version and makes it current, keeping the last [`KEEP`].
+/// The shapes of `files`, or none when they cannot be read (for the history).
+fn graph_of(files: &[SetFile]) -> Graph {
+    shapes::load(files).unwrap_or_default()
+}
+
+/// Writes `files` as the next version and makes it current, keeping the last [`KEEP`], and
+/// records the `change` in the history (#1347).
 pub(crate) fn write_version(
     folder: &Path,
     files: &[SetFile],
     source: Option<&Value>,
+    change: history::Change<'_>,
 ) -> Result<u64, HttpError> {
     fs::create_dir_all(folder)?;
+    let from = current(folder);
+    let before = match from {
+        Some(v) => graph_of(&read_version(folder, v).unwrap_or_default()),
+        None => Graph::new(),
+    };
     let version = versions(folder).last().map_or(1, |v| v + 1);
     let tmp = folder.join(format!(".v{version}.writing"));
     let _ = fs::remove_dir_all(&tmp);
@@ -411,6 +424,16 @@ pub(crate) fn write_version(
     fs::rename(&pointer, folder.join(CURRENT))?;
     sync_dir(folder);
     WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    history::record(
+        folder,
+        change,
+        &before,
+        &graph_of(files),
+        history::Made::Version {
+            made: version,
+            from,
+        },
+    );
     for old in versions(folder) {
         if old + KEEP <= version {
             let _ = fs::remove_dir_all(folder.join(format!("v{old}")));
@@ -795,7 +818,7 @@ pub(crate) fn install_folder(state: &State, entry: &Entry, dir: &Path) -> Result
     {
         return Ok(format!("pack {label} is installed"));
     }
-    write_pack(&folder, &info, &files).map_err(|e| e.1)?;
+    write_pack(&folder, &info, &files, history::Change::new("pack", None)).map_err(|e| e.1)?;
     Ok(match installed {
         Some((i, _)) => format!("installed pack {label}, in place of {}", pack_label(&i)),
         None => format!("installed pack {label}"),
@@ -804,9 +827,15 @@ pub(crate) fn install_folder(state: &State, entry: &Entry, dir: &Path) -> Result
 
 /// Installs a pack in place of the one there, in one rename: the new folder is written aside
 /// and swapped in.
-fn write_pack(folder: &Path, info: &Value, files: &[SetFile]) -> Result<(), HttpError> {
+fn write_pack(
+    folder: &Path,
+    info: &Value,
+    files: &[SetFile],
+    change: history::Change<'_>,
+) -> Result<(), HttpError> {
     fs::create_dir_all(folder)?;
     restore_pack(folder);
+    let replaced = pack_files(folder)?;
     let tmp = folder.join(".pack.writing");
     let old = folder.join(PACK_OLD);
     let _ = fs::remove_dir_all(&tmp);
@@ -830,6 +859,18 @@ fn write_pack(folder: &Path, info: &Value, files: &[SetFile]) -> Result<(), Http
     sync_dir(folder);
     WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _ = fs::remove_dir_all(&old);
+    history::record(
+        folder,
+        change,
+        &replaced
+            .as_ref()
+            .map_or_else(Graph::new, |(_, f)| graph_of(f)),
+        &graph_of(files),
+        history::Made::Pack {
+            made: pack_label(info),
+            replaced: replaced.map(|(i, _)| pack_label(&i)),
+        },
+    );
     Ok(())
 }
 
@@ -1097,6 +1138,11 @@ fn sparql(
         }
     };
     let active = active(state, entry, params, &View::default(), None)?;
+    // The history of the shapes' writes (#1347), next to the layers.
+    // Read (only the records written since the last query) when the query can reach it.
+    let folder = folder(state, entry)
+        .ok()
+        .filter(|_| history::reaches(&query));
     let mut quads = Vec::new();
     {
         use tripletrail::oxigraph::io::RdfSerializer;
@@ -1117,6 +1163,13 @@ fn sparql(
             for t in layer.into_iter().flat_map(Graph::iter) {
                 writer.serialize_quad(t.in_graph(name.as_ref()))?;
             }
+        }
+        if let Some(folder) = &folder {
+            let name = graph(history::GRAPH);
+            history::with_graph(folder, |g| {
+                g.iter()
+                    .try_for_each(|t| writer.serialize_quad(t.in_graph(name.as_ref())))
+            })?;
         }
         writer.finish()?;
     }
@@ -1487,7 +1540,12 @@ pub(crate) fn route(
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             shapes::load(&files).map_err(|e| invalid(&e))?;
             let replaced = pack_files(&folder)?.map(|(i, _)| pack_label(&i));
-            write_pack(&folder, &info, &files)?;
+            write_pack(
+                &folder,
+                &info,
+                &files,
+                history::Change::new("pack", by).with_note(value["note"].as_str()),
+            )?;
             ok(json!({
                 "name": name,
                 "version": version,
@@ -1500,7 +1558,7 @@ pub(crate) fn route(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             restore_pack(&folder);
-            let Some((info, _)) = pack_files(&folder)? else {
+            let Some((info, removed)) = pack_files(&folder)? else {
                 return Err(HttpError(
                     404,
                     format!("Dataset {} has no pack installed", entry.name),
@@ -1511,6 +1569,13 @@ pub(crate) fn route(
             WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             // The objects fetched for it, if it came from git.
             let _ = fs::remove_dir_all(folder.join(".pack-git"));
+            history::record(
+                &folder,
+                history::Change::new("pack", by).with_note(params.get("note")),
+                &graph_of(&removed),
+                &Graph::new(),
+                history::Made::PackRemoved(pack_label(&info)),
+            );
             ok(json!({ "removed": pack_label(&info) }))
         }
         (Method::Get | Method::Head | Method::Post, ["sparql"]) => {
@@ -1570,7 +1635,8 @@ pub(crate) fn route(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             shapes::load(&files).map_err(|e| invalid(&e))?;
-            let version = write_version(&folder, &files, source)?;
+            let change = history::Change::new("files", by).with_note(value["note"].as_str());
+            let version = write_version(&folder, &files, source, change)?;
             ok(json!({ "version": version, "files": files.len() }))
         }
         (Method::Put | Method::Delete, ["files", name]) => {
@@ -1593,7 +1659,8 @@ pub(crate) fn route(
             }
             files.sort_by(|a, b| a.name.cmp(&b.name));
             shapes::load(&files).map_err(|e| invalid(&e))?;
-            let version = write_version(&folder, &files, None)?;
+            let change = history::Change::new("file", by).with_note(params.get("note"));
+            let version = write_version(&folder, &files, None, change)?;
             ok(json!({ "version": version }))
         }
         (Method::Post, ["customise"]) => {
@@ -1620,7 +1687,8 @@ pub(crate) fn route(
             }
             let files = shapes::files_of(&customisable(&start, &generated));
             shapes::load(&files).map_err(|e| invalid(&e))?;
-            let version = write_version(&folder, &files, None)?;
+            let change = history::Change::new("customise", by).with_note(params.get("note"));
+            let version = write_version(&folder, &files, None, change)?;
             ok(json!({ "version": version, "files": files.len() }))
         }
         (Method::Post, ["validate"]) => validate(state, Some(&folder), request, params),
@@ -1628,7 +1696,7 @@ pub(crate) fn route(
             let body = crate::read_body(request, state.options.max_body)?;
             let value: Value = serde_json::from_str(&body)
                 .map_err(|e| HttpError::bad_request(format!("Invalid JSON: {e}")))?;
-            ok(edit::edit(state, entry, &folder, params, &value)?)
+            ok(edit::edit(state, entry, &folder, params, &value, by)?)
         }
         (Method::Post, ["rollback"]) => {
             let to: u64 = params
@@ -1645,7 +1713,16 @@ pub(crate) fn route(
                 ));
             }
             let files = read_version(&folder, to)?;
-            let version = write_version(&folder, &files, version_source(&folder, to).as_ref())?;
+            let change = history::Change {
+                restored: Some(to),
+                ..history::Change::new("rollback", by).with_note(params.get("note"))
+            };
+            let version = write_version(
+                &folder,
+                &files,
+                version_source(&folder, to).as_ref(),
+                change,
+            )?;
             ok(json!({ "version": version, "from": to }))
         }
         _ => Err(HttpError(404, "Unknown shapes request".to_owned())),
