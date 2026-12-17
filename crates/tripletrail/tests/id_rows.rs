@@ -601,6 +601,36 @@ const BINDS: &[(&str, bool)] = &[
         "SELECT DISTINCT ?y WHERE { ?s ex:n ?n BIND(xsd:decimal(?n * 0) AS ?y) }",
         true,
     ),
+    // `xsd:float` of a number, and floats in sums, quotients, comparisons and orders
+    // (#1326, BSBM BI Q3's `xsd:float(?count) / ?other`).
+    (
+        "SELECT ?s ?a ?b ?c WHERE { ?s ex:n ?n ; ex:d ?d BIND(xsd:float(?n) AS ?a) BIND(xsd:float(?d) / 3 AS ?b) BIND(xsd:float(?n) / ?d AS ?c) }",
+        true,
+    ),
+    (
+        "SELECT ?s ?a ?b ?c WHERE { ?s ex:n ?n ; ex:f ?x BIND(xsd:float(?n) * 1.1 AS ?a) BIND(xsd:float(?n) + ?x AS ?b) BIND(-xsd:float(?n) - 0.25 AS ?c) }",
+        true,
+    ),
+    (
+        "SELECT ?s ?y WHERE { ?s ex:n ?n BIND(xsd:float(?n) / 0 AS ?y) }",
+        false,
+    ),
+    (
+        "SELECT ?s ?y WHERE { ?s ex:n ?n ; ex:d ?d BIND(IF(xsd:float(?n) > ?d, xsd:float(?n) / 7, 0) AS ?y) }",
+        true,
+    ),
+    (
+        "SELECT ?s ?y WHERE { ?s ex:n ?n BIND(xsd:float(?n) / 7 AS ?y) } ORDER BY DESC(?y) ?s LIMIT 10",
+        true,
+    ),
+    (
+        "SELECT DISTINCT ?y WHERE { ?s ex:n ?n BIND(xsd:float(?n * 0) AS ?y) }",
+        true,
+    ),
+    (
+        "SELECT (SUM(xsd:float(?n) / 3) AS ?t) (AVG(xsd:float(?d)) AS ?a) WHERE { ?s ex:n ?n ; ex:d ?d }",
+        false,
+    ),
     // The cast keeps the text: `7` of an integer, `1500.0` of a double; a whole decimal is
     // the evaluator's.
     (

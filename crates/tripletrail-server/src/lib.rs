@@ -138,6 +138,27 @@ use tripletrail::oxigraph::sparql::results::{QueryResultsFormat, QueryResultsSer
 use tripletrail::spatial::IndexedPredicates;
 use tripletrail::{Engine, ReadableGraphs};
 
+/// Checks the name of a dataset or alias (#1333), whichever way it comes: the admin API,
+/// `serve`'s `--dataset`, `--attach`, `--alias` and `--pack`, or its configuration file. A
+/// name is up to 200 letters, digits, `_`, `-` and `.`, not starting with `.`: one path segment
+/// that no reserved path (`/$/`, `/~/`) takes, so that the dataset can be reached.
+pub fn check_dataset_name(name: &str) -> Result<(), String> {
+    let ok = !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid dataset name {name:?}: use up to 200 letters, digits, '_', '-' and '.', \
+             not starting with '.'"
+        ))
+    }
+}
+
 /// Checks a `--catalog` file (see [`Options::catalog`]): an error says where its Turtle is
 /// wrong.
 pub fn check_catalog(text: &str) -> Result<(), String> {
@@ -702,8 +723,10 @@ impl Handle {
 
     /// Builds the value-ordered columns that range FILTERs on numbers and dates read, for the
     /// dataset `name`'s predicates of such values with at most a million distinct ones, ahead
-    /// of the first query that needs them (#1327; `serve`, unless `--no-warm-up`). Answers what
-    /// was done, `None` when nothing was.
+    /// of the first query that needs them (#1327; `serve`, unless `--no-warm-up`), within half
+    /// of the facet indexes' budget: an eighth of the dataset's `maxMemory` or of
+    /// `--memory-limit`, the lower, or with neither of the machine's memory (#1331). Answers
+    /// what was done, `None` when nothing was.
     pub fn warm_ranges(&self, name: &str) -> Option<String> {
         const MAX_VALUES: usize = 1_000_000;
         let entry = self
@@ -714,11 +737,26 @@ impl Handle {
             .get(name)
             .cloned()?;
         let started = std::time::Instant::now();
-        let columns = entry.engine.warm_range_columns(MAX_VALUES)?;
-        Some(format!(
-            "range indexes: {columns} built in {:.2} s",
+        let max_bytes = facet_index::budget(limits::Limits::of(&self.state, name).max_memory)
+            .map_or(usize::MAX, |b| b / 2);
+        let done = entry.engine.warm_range_columns(MAX_VALUES, max_bytes)?;
+        let mut line = format!(
+            "range indexes: {} built in {:.2} s",
+            done.built,
             started.elapsed().as_secs_f64()
-        ))
+        );
+        if done.left_out > 0 {
+            line += &format!(
+                ", {} left to the first query that needs them (past {} of memory)",
+                done.left_out,
+                if max_bytes < 1_000_000 {
+                    format!("{} kB", max_bytes / 1000)
+                } else {
+                    format!("{} MB", max_bytes / 1_000_000)
+                }
+            );
+        }
+        Some(line)
     }
 
     /// Makes the map of the dataset `name` ahead of its first visitor (#92, `serve`, unless
@@ -5980,6 +6018,28 @@ pub(crate) fn io_message(e: &std::io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::check_dataset_name;
+
+    #[test]
+    fn dataset_names_are_one_reachable_path_segment() {
+        for ok in ["ds", "rail_v1", "a-b.c", "X9", &"a".repeat(200)] {
+            assert!(check_dataset_name(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "$",
+            "~",
+            ".x",
+            "a/b",
+            "a b",
+            "é",
+            "a%2F",
+            &"a".repeat(201),
+        ] {
+            assert!(check_dataset_name(bad).is_err(), "{bad}");
+        }
+    }
+
     /// Only the requests that take a dataset's writer lock go to the write threads (#1036).
     #[test]
     fn only_writes_go_to_the_write_threads() {
