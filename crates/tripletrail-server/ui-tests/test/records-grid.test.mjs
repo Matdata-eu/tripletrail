@@ -135,9 +135,9 @@ test("three cells edited, previewed, saved in one batch, and the save undone", a
   const rows = page.locator(".records-diff-table tbody tr");
   await rows.first().waitFor();
   assert.deepEqual(await rows.evaluateAll((trs) => trs.map((tr) => [...tr.cells].map((c) => c.textContent))), [
-    [EX + "S01", "maxSpeed", "50", "60"],
-    [EX + "S02", "line", "0", "0/1"],
-    [EX + "S03", "line", "25", "26"],
+    ["S01", "maxSpeed", "50", "60"],
+    ["S02", "line", "0", "0/1"],
+    ["S03", "line", "25", "26"],
   ]);
   await page.click("#records-diff-save");
   await page.locator(".records-pending-note", { hasText: "Saved 3 records." }).waitFor();
