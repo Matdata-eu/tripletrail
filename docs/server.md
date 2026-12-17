@@ -205,7 +205,11 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
 - Once the datasets are open, `serve` builds each one's string ranks (the order of its IRIs
   and strings, which `MIN`, `MAX` and `ORDER BY` on the id executor read; 8 bytes a term, for
   dictionaries of up to 16 million terms; logged as `{ds}: string ranks of N terms in S s`,
-  0.14 s for 460,000 terms) and then makes its map in the background, one dataset
+  0.14 s for 460,000 terms), then the range indexes of the default graph's properties whose
+  objects are mostly numbers, dates or date-times, with up to a million distinct values each
+  (#1327; the value-ordered columns that range `FILTER`s and `ORDER BY … LIMIT` read; logged
+  as `{ds}: range indexes: N built in S s`, 0.76 s for 3 columns of 4 million offers, after
+  which the first such query takes 3 ms instead of 50 to 400 ms), and then makes its map in the background, one dataset
   after the other (#92): the map's collections (the profile of the data) and the unfiltered
   facet counts of each, the boxes of the lines a collection draws between two features
   (`tts:lineBetween`, below), then the map search's full-text index (7 s on RINF's eight
@@ -323,7 +327,7 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   half of the features changed. Other filtered counts are always counted on the data
   as it is.
   `--no-warm-up`
-  (`TRIPLETRAIL_NO_WARM_UP`) leaves both to the first query or map request that needs them. A dataset that is not on
+  (`TRIPLETRAIL_NO_WARM_UP`) leaves all of them to the first query or map request that needs them. A dataset that is not on
   TripleTrail's store keeps no such caches and is skipped.
 - `--cors <origin>` (repeatable) allows cross-origin requests from those origins, `--cors`
   alone from every origin. Pages may send `Authorization`, `Content-Type`, `Accept` and `X-API-Key`, and
