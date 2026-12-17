@@ -3529,7 +3529,7 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
 - **Explore** (`/$/ui/explore/{ds}?iri=…`): the graph around a resource, drawn as nodes and
   links. Without `iri=` (`/$/ui/explore/{ds}`) it starts from a search box with type-ahead
   (`/{ds}/search/labels`, results grouped by class; a full IRI is offered as itself) and a chip
-  per class with its count, largest first, from `/{ds}/search/classes` (the shapes' `sh:name`,
+  per class with its count, largest first, from `/{ds}/search/classes` (the shapes' names,
   counts kept per data version, so no live `COUNT` on a large dataset); a chip lists 50 of its
   instances and narrows the search to it (#1108). Under the graph a legend gives each class
   drawn (by a node's first class) its colour and count: a click highlights its nodes, *×* hides
@@ -4202,7 +4202,9 @@ reader's shapes, and a limited caller sees only what it can read.
   set or its pack targets (`shaped`: true) and that have instances, then the others, then
   those of OWL, RDF, RDFS, SKOS and XSD (`meta`: true); within each, the most instances
   first, then by title. Per class: `id` (the REST API's dataset id),
-  `title`, `class` (IRI), `count` of instances, `geometry`, and `properties`, each with `key`,
+  `title` (the node shape's name, the one the Shapes page shows, #1284: its `rdfs:label`, else
+  `sh:name`, else `skos:prefLabel`, a label without a language first, then English; else its
+  `tts:key`), `class` (IRI), `count` of instances, `geometry`, and `properties`, each with `key`,
   `title`, `path` (SPARQL), `single`, and `kind`: `text`, `number`, `boolean`, `date`,
   `reference` (with the `target` class's id), `iri`, `object` or `geometry`, and `required`
   (`sh:minCount` 1 or more in a shape that is not generated, #576: the dataset's own shapes or
@@ -4306,7 +4308,8 @@ curl 'http://localhost:7878/kg/ogc/collections/Station/items?bbox=5.5,58.2,6,58.
 
 - **Collections** are the node shapes the `ogc-features` reader reads
   (`/$/datasets/{ds}/shapes?reader=ogc-features`): each one with an `sh:targetClass` and an
-  `tts:geometry` way. Its id is the shape's `tts:key`, its title `sh:name`. Generated shapes
+  `tts:geometry` way. Its id is the shape's `tts:key`, its title the shape's name (see
+  `/{ds}/search/classes`). Generated shapes
   give one per class with a geometry; a dataset's own shapes choose the classes, their ids and
   properties, and hide one with `tts:hiddenFrom tts:Reader-OgcFeatures`.
 - **Features** are the class's instances. With `tts:mostSpecificOnly true` on the
