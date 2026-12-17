@@ -3798,7 +3798,8 @@ page offers words only, for now.
 **Sign-in (#44).** The tools read anonymously where the auth configuration allows it. The
 app's **Sign in** opens "Sign in with a key", and so does a 401 on a data call, a key the
 config did not accept (`signedIn` false in `/~/config.json`), or a config with nothing to read
-without a key. The key is checked against `/~/config.json` (`signedIn`), kept in
+without a key. While the server refuses keys from the address for a while (too many unknown
+ones), `/~/config.json` answers 429 to a request with a key, and the dialog says to try later. The key is checked against `/~/config.json` (`signedIn`), kept in
 `sessionStorage` (`tripletrail-tools-key`, never the admin UI's token key), and sent as
 `Authorization: Bearer` only with requests to this server's origin; MatGUI sends no credentials
 to an endpoint of another origin. Signed in, the page loads again at the same address (a page

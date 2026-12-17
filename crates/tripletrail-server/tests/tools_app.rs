@@ -450,4 +450,17 @@ fn the_config_says_whether_a_key_was_accepted() {
     assert_eq!(signed["datasets"].as_array().unwrap().len(), 2);
     // The shell itself loads without credentials, and asks for a key there.
     assert!(get(&base, "/~/").2.contains("tools-sign-in"));
+    // Too many unknown keys: the config says 429, so the dialog can say "wait", not "wrong
+    // key", while the pages still load.
+    for _ in 0..12 {
+        let _ =
+            ask(ureq::get(&format!("{base}/~/config.json")).set("Authorization", "Bearer guess"));
+    }
+    let throttled =
+        ask(ureq::get(&format!("{base}/~/config.json")).set("Authorization", "Bearer reader-key"));
+    assert_eq!(throttled.0, 429, "{}", throttled.2);
+    let page = ask(ureq::get(&format!("{base}/~/"))
+        .set("Accept", "text/html")
+        .set("Authorization", "Bearer reader-key"));
+    assert_eq!(page.0, 200);
 }
