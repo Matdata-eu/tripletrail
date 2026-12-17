@@ -72,7 +72,11 @@ before(async () => {
 
 after(async () => {
   await browser?.close();
-  server?.kill();
+  // Wait for the server to exit before removing its store, which it may still be writing (#1303).
+  if (server) {
+    server.kill();
+    await new Promise((r) => (server.exitCode === null && server.signalCode === null ? server.on("exit", r) : r()));
+  }
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 

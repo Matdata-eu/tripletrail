@@ -95,7 +95,7 @@ test("files go from the drop to a named graph, and the lift into a workspace", a
   const { child, address: base } = await start(["--workspace-dir", workspaces]);
   t.after(async () => {
     child.kill();
-    await new Promise((r) => (child.exitCode === null ? child.on("exit", r) : r()));
+    await new Promise((r) => (child.exitCode === null && child.signalCode === null ? child.on("exit", r) : r()));
     rmSync(workspaces, { recursive: true, force: true });
   });
   const page = await open(t, base);
@@ -205,7 +205,7 @@ test("an XML Schema becomes an ontology, shapes and code lists in the dataset", 
   const { child, address: base } = await start(["--schema-tools", "--no-workspaces"], { PATH: tools + ":" + process.env.PATH });
   t.after(async () => {
     child.kill();
-    await new Promise((r) => (child.exitCode === null ? child.on("exit", r) : r()));
+    await new Promise((r) => (child.exitCode === null && child.signalCode === null ? child.on("exit", r) : r()));
     rmSync(tools, { recursive: true, force: true });
   });
   const page = await open(t, base);
