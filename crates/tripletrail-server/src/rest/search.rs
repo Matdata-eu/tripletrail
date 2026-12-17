@@ -8,12 +8,12 @@
 use super::{ApiSet, Field, GEOF, WKT, reference, sets_for};
 use crate::admin::Entry;
 use crate::{HttpError, Params, Reply, State, View};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tripletrail::oxigraph::model::NamedNode;
+use tripletrail::oxigraph::model::{NamedNode, Term};
 use tripletrail::shapes::Reader;
 
 /// Results given by default, and at most.
@@ -144,6 +144,7 @@ pub(crate) fn classes(
     } else {
         Vec::new()
     };
+    let shaped = crate::shapes::shaped_classes(state, entry).unwrap_or_default();
     let out: Vec<_> = sets
         .iter()
         .zip(&counts)
@@ -220,14 +221,68 @@ pub(crate) fn classes(
             if let Some(d) = &s.description {
                 c["description"] = d.as_str().into();
             }
+            // A shape of the dataset's own or of its pack, not only a generated one (#1283).
+            let shaped = shaped.contains(&s.class)
+                || !matches!(&s.node, Term::NamedNode(n) if n.as_str().starts_with(GENERATED));
+            if shaped {
+                c["shaped"] = true.into();
+            }
+            if meta(&s.class) {
+                c["meta"] = true.into();
+            }
             c
         })
         .collect();
+    let mut out = out;
+    out.sort_by(|a, b| {
+        first_rank(a)
+            .cmp(&first_rank(b))
+            .then_with(|| b["count"].as_u64().cmp(&a["count"].as_u64()))
+            .then_with(|| {
+                a["title"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .cmp(&b["title"].as_str().unwrap_or("").to_lowercase())
+            })
+    });
     Ok(Reply::bytes(
         200,
         "application/json",
         json!({ "classes": out }).to_string().into_bytes(),
     ))
+}
+
+/// The IRIs of generated node shapes (`shapes::generated_shape`).
+const GENERATED: &str = "urn:tripletrail:shape:";
+
+/// The vocabularies whose classes describe an ontology or a vocabulary, not the data: OWL,
+/// RDF, RDFS, SKOS and XSD (#1283).
+const META: [&str; 5] = [
+    "http://www.w3.org/2002/07/owl#",
+    "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+    "http://www.w3.org/2000/01/rdf-schema#",
+    "http://www.w3.org/2004/02/skos/core#",
+    "http://www.w3.org/2001/XMLSchema#",
+];
+
+fn meta(class: &NamedNode) -> bool {
+    META.iter().any(|ns| class.as_str().starts_with(ns))
+}
+
+/// Where a class comes in `/search/classes`, which the Records and Search pages open on the
+/// first of (#1283): classes with a shape of their own (a pack's or the dataset's) and
+/// records first, then the others, then the ontology's own classes (OWL, SKOS…); within
+/// each, the most records first, then by title.
+fn first_rank(c: &Value) -> u8 {
+    let has = c["count"].as_u64().unwrap_or(0) > 0;
+    if c["meta"] == true {
+        2
+    } else if c["shaped"] == true && has {
+        0
+    } else {
+        1
+    }
 }
 
 const SH: &str = "http://www.w3.org/ns/shacl#";

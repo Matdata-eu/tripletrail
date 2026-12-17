@@ -3493,7 +3493,8 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   The search box finds the map's features by the words of their labels; a result goes on the
   map (its layer shown) and opens its page beside it.
 - **Records** (`/$/ui/records/{ds}?class=…&iri=…`): a class's records in a grid over the full
-  width, beside a rail of the classes (`/{ds}/search/classes`) that collapses to icons (kept in
+  width, beside a rail of the classes (`/{ds}/search/classes`, in its order; without `class=`
+  the page opens on the first with a count) that collapses to icons (kept in
   `localStorage` as `tripletrail-records-rail`); the grid pages, sorts and filters on the server
   (`/{ds}/search/results`, see [The search builder](#the-search-builder)). On a window wider
   than 1,400 px the top bar's dataset picker picks the dataset; on a narrower one the rail has
@@ -4189,7 +4190,11 @@ and **SPARQL ▾** (the search's SPARQL with a copy button, and **Open in Query*
 on the Query page). Three endpoints serve it, and programs; they read the same `search`
 reader's shapes, and a limited caller sees only what it can read.
 
-- `GET /{ds}/search/classes` lists the classes to search: `id` (the REST API's dataset id),
+- `GET /{ds}/search/classes` lists the classes to search, in the order the **Records** and
+  **Search** pages open on the first of (#1283): the classes a node shape of the dataset's own
+  set or its pack targets (`shaped`: true) and that have instances, then the others, then
+  those of OWL, RDF, RDFS, SKOS and XSD (`meta`: true); within each, the most instances
+  first, then by title. Per class: `id` (the REST API's dataset id),
   `title` (the node shape's name, the one the Shapes page shows, #1284: its `rdfs:label`, else
   `sh:name`, else `skos:prefLabel`, a label without a language first, then English; else its
   `tts:key`), `class` (IRI), `count` of instances, `geometry`, and `properties`, each with `key`,
