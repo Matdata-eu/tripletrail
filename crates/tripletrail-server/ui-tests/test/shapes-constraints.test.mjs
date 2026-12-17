@@ -256,3 +256,35 @@ test("a generated property's value list and counts are marked as not checked, an
   for (const c of ["sh:in", "minCount", "maxCount"]) assert.ok(!text.includes(c), c + " in " + text);
   await page.locator(".shapes-constraint[data-constraint=in][data-profiled]").waitFor();
 });
+
+test("a range bound that is no value of the property's datatype is shown by its box and kept out of the draft (#1304)", async (t) => {
+  const base = await serve();
+  const { context, page, errors } = await open(base, "/$/ui/shapes/ds?shape=" + encodeURIComponent(SECTION) + "&tab=properties");
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  const speed = EX + "maxSpeed";
+  const box = "#shapes-c-p-" + speed.replace(/[^A-Za-z0-9]+/g, "_") + "-maxInclusive";
+  await page.getByTitle("All settings of " + speed).click();
+  await page.locator("fieldset.shapes-constraints", { hasText: "Constraints of maxSpeed" }).waitFor();
+  await page.getByLabel("Add a constraint to maxSpeed").selectOption("maxInclusive");
+  await page.locator(box).fill("12x");
+  await page.locator(box).press("Enter");
+  const error = page.locator(box + "-error");
+  await error.waitFor();
+  assert.match(await error.textContent(), /^maxInclusive is a value of the property's datatype \(xsd:integer\), not/);
+  assert.equal(await page.locator(box).getAttribute("aria-invalid"), "true");
+  assert.equal(await page.locator(box).inputValue(), "12x");
+  assert.equal(await focused(page), box.slice(1));
+  // Nothing in the draft: Save stays off.
+  assert.equal(await page.locator("#shapes-save").isDisabled(), true);
+  // A good value takes the message away and goes in the draft.
+  await page.locator(box).fill("200");
+  await page.locator(box).press("Tab");
+  await page.locator("#shapes-save:not([disabled])").waitFor();
+  assert.equal(await error.count(), 0);
+  await page.locator("#shapes-save").click();
+  await page.getByText(/Saved as version/).waitFor();
+  assert.equal(propOf(await outline(base), SECTION, speed).constraints.maxInclusive, 200);
+});

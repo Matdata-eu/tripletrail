@@ -2439,7 +2439,12 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/outline' | grep -o '"pattern
 
 The outline gives each shape's and property's `constraints` in the same form (here also the
 `minCount`, `maxCount` and `datatype` the generated shape found), and an invalid value (a
-negative count, a pattern that is no regular expression) answers `400` naming the constraint.
+negative count, a pattern that is no regular expression, a minimum or maximum that is no value
+of the property's datatype, such as `"abc"` for a speed in `xsd:integer`) answers `400` naming
+the constraint, and nothing is saved. A good minimum or maximum is written in the property's
+datatype (`"200"` becomes `200`, an `xsd:integer`), so that it compares with the values. On the
+Shapes page, such a value typed in **Minimum**, **Above**, **Maximum** or **Below** shows the
+message under the box and stays out of the unsaved changes.
 As with settings, the own file holds the station shape's changed property only, copied whole
 from below, so the constraints the pack or the generated shape give it stay, and so do the
 other properties'. One exception: the value list and the counts a generated shape found in the

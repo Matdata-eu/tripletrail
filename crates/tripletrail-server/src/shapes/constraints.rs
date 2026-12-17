@@ -13,8 +13,8 @@ use crate::HttpError;
 use serde_json::{Value, json};
 use tripletrail::oxigraph::model::vocab::{rdf, xsd};
 use tripletrail::oxigraph::model::{
-    BlankNode, Graph, Literal, NamedNode, NamedOrBlankNode, NamedOrBlankNodeRef, Term, TermRef,
-    Triple,
+    BlankNode, Graph, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef,
+    Term, TermRef, Triple,
 };
 
 const SH: &str = "http://www.w3.org/ns/shacl#";
@@ -240,6 +240,92 @@ pub(crate) fn objects(
             let (head, triples) = list(members);
             Ok((vec![head], triples))
         }
+    }
+}
+
+/// The range bounds: a value of the property's own datatype, so that values compare (#1304).
+pub(crate) const RANGE: [&str; 4] = [
+    "minInclusive",
+    "minExclusive",
+    "maxInclusive",
+    "maxExclusive",
+];
+
+/// A range bound (`objects`' one term for it) checked and typed (#1304): of `datatype`, the
+/// property's, when it has one (its lexical form must be one of that datatype); else a number
+/// or a date, typed as one. Anything else is `400`, naming the constraint: a bound that can't
+/// be compared with the values would flag every record.
+pub(crate) fn bound(
+    name: &str,
+    given: Term,
+    datatype: Option<NamedNodeRef<'_>>,
+    value: &Value,
+) -> Result<Term, HttpError> {
+    let Term::Literal(l) = given else {
+        return Err(HttpError::bad_request(format!(
+            "edit: {name} is a number or a date, not {value}"
+        )));
+    };
+    let text = l.value().trim();
+    // As given when typed, as the property's datatype says when it has one.
+    let own = (l.datatype() != xsd::STRING).then(|| l.datatype().into_owned());
+    match datatype.map(NamedNodeRef::into_owned).or(own) {
+        Some(dt) => {
+            if fits(text, dt.as_ref()) {
+                Ok(Literal::new_typed_literal(text, dt).into())
+            } else {
+                let short = dt
+                    .as_str()
+                    .strip_prefix(xsd::INTEGER.as_str().trim_end_matches("integer"))
+                    .map_or_else(|| dt.as_str().to_owned(), |l| format!("xsd:{l}"));
+                Err(HttpError::bad_request(format!(
+                    "edit: {name} is a value of the property's datatype ({short}), not {value}"
+                )))
+            }
+        }
+        None => [
+            xsd::INTEGER,
+            xsd::DECIMAL,
+            xsd::DOUBLE,
+            xsd::DATE_TIME,
+            xsd::DATE,
+        ]
+        .into_iter()
+        .find(|dt| fits(text, *dt))
+        .map(|dt| Literal::new_typed_literal(text, dt).into())
+        .ok_or_else(|| {
+            HttpError::bad_request(format!("edit: {name} is a number or a date, not {value}"))
+        }),
+    }
+}
+
+/// Whether `text` is a value of `datatype`: checked for XSD's numbers, dates and times, and
+/// booleans; any text for other datatypes (a text compares as a text).
+fn fits(text: &str, datatype: NamedNodeRef<'_>) -> bool {
+    use oxsdatatypes::{
+        Boolean, Date, DateTime, Decimal, Double, Duration, Float, GYear, Integer, Time,
+    };
+    use std::str::FromStr;
+    let Some(local) = datatype
+        .as_str()
+        .strip_prefix("http://www.w3.org/2001/XMLSchema#")
+    else {
+        return true;
+    };
+    match local {
+        "integer" | "long" | "int" | "short" | "byte" | "nonNegativeInteger"
+        | "nonPositiveInteger" | "positiveInteger" | "negativeInteger" | "unsignedLong"
+        | "unsignedInt" | "unsignedShort" | "unsignedByte" => Integer::from_str(text).is_ok(),
+        "decimal" => Decimal::from_str(text).is_ok(),
+        "double" => Double::from_str(text).is_ok(),
+        "float" => Float::from_str(text).is_ok(),
+        "boolean" => Boolean::from_str(text).is_ok(),
+        "date" => Date::from_str(text).is_ok(),
+        "dateTime" => DateTime::from_str(text).is_ok(),
+        "time" => Time::from_str(text).is_ok(),
+        "gYear" => GYear::from_str(text).is_ok(),
+        "duration" => Duration::from_str(text).is_ok(),
+        _ => true,
     }
 }
 

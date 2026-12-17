@@ -735,6 +735,32 @@ window.TripleTrailShapes = (function () {
     state.lastField = id;
     changed();
   }
+  /** The range bounds: checked by the server (a dry edit) before they go in the draft (#1304). */
+  const RANGE = ["minInclusive", "minExclusive", "maxInclusive", "maxExclusive"];
+  /**
+   * A range bound typed in its box: into the draft when the server takes it, else its 400 shown
+   * by the box, the text kept there and the draft unchanged (#1304).
+   */
+  async function checkBound(path, f, value, id, typed) {
+    const k = cKey(path, f);
+    if (value != null) {
+      const before = state.changes.get(k);
+      state.changes.set(k, { shape: state.selected, path: path || null, constraint: f.constraint, value, lang: null });
+      const body = editBody();
+      if (before) state.changes.set(k, before); else state.changes.delete(k);
+      try {
+        await ui.api("POST", base(state.ds) + "/edit", { params: { dry: "true" }, body, type: "application/json" });
+      } catch (e) {
+        if (e.status === 400 && (e.message || "").startsWith("edit: " + f.constraint + " ")) {
+          state.error = { key: k, message: e.message.replace(/^edit: /, ""), typed };
+          state.focus = id;
+          draw();
+          return;
+        }
+      }
+    }
+    setConstraint(path, f, value, id);
+  }
   /** A value term as typed: <iri>, a number, true or false, text@lang, else text (#1136). */
   const termText = (t) => t == null ? "" : typeof t !== "object" ? String(t)
     : t.iri ? "<" + t.iri + ">" : t.lang ? t.value + "@" + t.lang : t.value;
@@ -793,9 +819,12 @@ window.TripleTrailShapes = (function () {
         return el("input", { ...common, type: "text", size: 40, list, value: v ?? "", placeholder: "IRI",
           onchange: put((t) => t.value.trim() || null) });
       }
-      case "term":
-        return el("input", { ...common, type: "text", size: 24, value: termText(v),
-          onchange: put((t) => (t.value.trim() === "" ? null : termOf(t.value, row.constraints && row.constraints.datatype))) });
+      case "term": {
+        const typed = state.error && state.error.key === cKey(path, f) && state.error.typed != null ? state.error.typed : null;
+        const read = (t) => (t.value.trim() === "" ? null : termOf(t.value, row.constraints && row.constraints.datatype));
+        return el("input", { ...common, type: "text", size: 24, value: typed ?? termText(v),
+          onchange: RANGE.includes(f.constraint) ? (e) => checkBound(path, f, read(e.target), id, e.target.value) : put(read) });
+      }
       case "terms":
         return el("textarea", { ...common, rows: 3, cols: 40, placeholder: "One value per line",
           onchange: put((t) => lines(t.value).map((x) => termOf(x, row.constraints && row.constraints.datatype))) },
