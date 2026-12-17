@@ -76,7 +76,8 @@ for Fuseki or oxigraph-server work unchanged:
   the binary formats are read with a scale of at most 1,000 digits. `GET`, `PUT` (replace), `POST` (append; bulk load, the
   fastest way to write millions of triples), `DELETE`. `/{ds}/get` is read only. An upload is
   parsed in full before anything is written, so a body with a syntax error is answered with
-  400 and changes nothing (`PUT` does not empty the graph). `--max-upload` (bytes) caps its size.
+  400 and changes nothing (`PUT` does not empty the graph). A triple term nested more than 128
+  levels deep is such an error, in every format (in Thrift and Protobuf, more than 64). `--max-upload` (bytes) caps its size.
   An upload of up to 100,000 quads is one transaction: a `PUT` replaces the graph at once
   (readers never see it empty), and the spatial index and cached counts are updated rather
   than rebuilt. So is a `PUT` of up to 1,000,000 quads that replaces a graph holding quads on
