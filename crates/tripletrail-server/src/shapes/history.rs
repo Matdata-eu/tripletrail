@@ -467,9 +467,11 @@ fn entry(g: &Graph, seq: u64, shape: Option<&str>) -> Option<serde_json::Value> 
     one(&tts("changeKind"))?;
     let change_type = tts("ShapeChange");
     let made_by = prov("wasGeneratedBy");
+    // From the activity to its changes: the graph holds every record's, and going through all
+    // of them for each record listed would grow with the square of the history.
     for node in g
-        .subjects_for_predicate_object(rdf::TYPE, &change_type)
-        .filter(|n| g.contains(TripleRef::new(*n, made_by.as_ref(), activity.as_ref())))
+        .subjects_for_predicate_object(&made_by, &activity)
+        .filter(|n| g.contains(TripleRef::new(*n, rdf::TYPE, change_type.as_ref())))
     {
         let get = |p: &str| g.object_for_subject_predicate(node, &tts(p));
         let text = |p: &str| {
