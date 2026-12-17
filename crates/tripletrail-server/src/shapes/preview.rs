@@ -332,7 +332,7 @@ pub(crate) fn edit_and_validate(
         );
         dry.0.push(("dry".to_owned(), "true".to_owned()));
         dry.0.push(("all".to_owned(), "true".to_owned()));
-        let edited = super::edit::edit(state, entry, folder, &dry, &value)?;
+        let edited = super::edit::edit(state, entry, folder, &dry, &value, None)?;
         let files: Vec<SetFile> = edited["files"]
             .as_object()
             .into_iter()
