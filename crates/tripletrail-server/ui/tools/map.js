@@ -1078,12 +1078,13 @@ function searchArea(ds, c) {
 
 // The start view the server gives (--map-view [DATASET=]ZOOM/LAT/LON), for data without a
 // known extent or spread over half the world or more: the dataset's own, else every one's.
-const VIEWS = (() => {
+// Read when needed: the web UI asks for them again with the caller's token.
+const startViews = () => {
   try { return JSON.parse(document.documentElement.dataset.mapViews || "{}") || {}; } catch (e) { return {}; }
-})();
+};
 function startOf(ds) {
   // The tools app's come from its config, of the datasets the caller may read (#45).
-  const views = ui && ui.mapViews ? ui.mapViews : VIEWS;
+  const views = ui && ui.mapViews ? ui.mapViews : startViews();
   const view = (Object.prototype.hasOwnProperty.call(views, ds) && views[ds]) || document.documentElement.dataset.mapView || "";
   const [zoom, lat, lon] = String(view).split("/").map(Number);
   return [zoom, lat, lon].every(Number.isFinite) ? { zoom, center: [lon, lat] } : null;

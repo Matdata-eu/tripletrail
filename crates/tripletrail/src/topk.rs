@@ -121,6 +121,16 @@ fn picked(
     if estimate < keep64.saturating_mul(MIN_TRIPLES) || estimate > MAX_TRIPLES {
         return None;
     }
+    // Another triple pattern with fewer than `MOST` times `k` triples: the best values would
+    // seldom be its rows (at one in `MOST` of the predicate's triples this gives up), so the
+    // rows are its few, joined whole and sorted (#1338).
+    if patterns
+        .iter()
+        .filter_map(|t| matches(t, eval))
+        .any(|n| n < keep64.saturating_mul(MOST))
+    {
+        return None;
+    }
     let column = columns(predicate)?;
     let whole = GraphPattern::Bgp {
         patterns: patterns.clone(),
@@ -215,6 +225,37 @@ fn key_predicate<'p>(
         }
     }
     found
+}
+
+/// About how many triples `t` matches, when it has a constant subject or object (with a term
+/// the store doesn't have: none). `None` for other patterns.
+fn matches(t: &TriplePattern, eval: &Eval) -> Option<u64> {
+    // `None`: not a constant; `Some(None)`: a constant the store doesn't have.
+    let constant = |term: &TermPattern| -> Option<Option<TermId>> {
+        match term {
+            TermPattern::NamedNode(n) => Some(eval.snapshot.term_id(n.as_ref().into())),
+            TermPattern::Literal(l) => Some(eval.snapshot.term_id(l.as_ref().into())),
+            _ => None,
+        }
+    };
+    let (s, o) = (constant(&t.subject), constant(&t.object));
+    if s.is_none() && o.is_none() {
+        return None;
+    }
+    if s == Some(None) || o == Some(None) {
+        return Some(0);
+    }
+    let p = match &t.predicate {
+        NamedNodePattern::NamedNode(p) => match eval.snapshot.term_id(p.as_ref().into()) {
+            Some(p) => Some(p),
+            None => return Some(0),
+        },
+        NamedNodePattern::Variable(_) => None,
+    };
+    Some(
+        eval.snapshot
+            .estimate_ids(s.flatten(), p, o.flatten(), eval.graph) as u64,
+    )
 }
 
 /// Whether `t` has `keep` rows, or `keep` distinct combinations of the `distinct` variables.

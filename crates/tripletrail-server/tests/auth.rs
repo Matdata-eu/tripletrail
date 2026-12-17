@@ -4252,3 +4252,63 @@ fn a_rest_batch_keeps_to_graph_grants() {
     assert_eq!(batch(Some("editor"), draft).0, 200);
     assert!(names().contains("draft 2"), "{}", names());
 }
+
+/// `/$/ui/config.json` answers without credentials: with authentication, its default dataset
+/// and map views name only the datasets the caller may list.
+#[test]
+fn the_web_ui_names_only_datasets_the_caller_may_list() {
+    let path = temp_file("ui-config", &config(false, ""));
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [
+            ("kg".to_owned(), Engine::new_tripletrail()),
+            ("rinf".to_owned(), Engine::new_tripletrail()),
+        ],
+        Options {
+            threads: 2,
+            auth_config: Some(path.to_path_buf()),
+            branding: tripletrail_server::branding::Branding::default()
+                .with_defaults(
+                    Some("kg"),
+                    None,
+                    None,
+                    &["7/50.8/4.4", "kg=12/59.9/10.7", "rinf=9/50.8/4.4"],
+                )
+                .unwrap(),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    let config = |key: Option<&str>| -> serde_json::Value {
+        let r = ureq::get(&format!("{base}/$/ui/config.json"));
+        let r = match key {
+            Some(k) => r.set("X-API-Key", k),
+            None => r,
+        };
+        let r = r.call().unwrap();
+        assert_eq!(r.header("Cache-Control"), Some("private, no-cache"));
+        serde_json::from_str::<serde_json::Value>(&r.into_string().unwrap()).unwrap()["site"]
+            ["defaults"]
+            .clone()
+    };
+    // Someone who may read everything sees it all.
+    let all = config(Some("reader-key"));
+    assert_eq!(all["dataset"], "kg");
+    assert_eq!(
+        all["mapViews"],
+        serde_json::json!({"kg": "12/59.9/10.7", "rinf": "9/50.8/4.4"})
+    );
+    // A key for one dataset, and no credentials at all: only what they may list.
+    let rinf = config(Some("rinf-key"));
+    assert!(rinf["dataset"].is_null(), "{rinf}");
+    assert_eq!(rinf["mapViews"], serde_json::json!({"rinf": "9/50.8/4.4"}));
+    assert_eq!(rinf["mapView"], "7/50.8/4.4");
+    let nobody = config(None);
+    assert!(nobody["dataset"].is_null(), "{nobody}");
+    assert_eq!(nobody["mapViews"], serde_json::json!({}));
+    for bad in ["unknown-key", "old-key"] {
+        assert_eq!(config(Some(bad))["mapViews"], serde_json::json!({}));
+    }
+}
