@@ -800,6 +800,7 @@ SELECT ?step ?from ?edge ?to WHERE {
 | `path:minLength`, `path:maxLength` | In edges; 0 and unlimited by default. |
 | `path:mode` | `"shortest"` (default): one shortest path from each start to each end it reaches, the first found breadth first. `"simple"`: every path that visits no node twice. `"all"`: every walk, nodes repeated, which needs `path:maxLength`. |
 | `path:maxPaths` | At most this many paths from each start to each end (`simple` and `all`). |
+| `path:nearest` | `k`, from 1 to 10,000 (#1345): at most the `k` nearest ends of each source, nearest first. The search runs breadth first from the source alone and stops once it has them. It needs a `path:source`, a `path:target` (the condition: a variable bound by a sub-select, `VALUES` or the pattern before the `SERVICE`) and the `shortest` mode. Ends nearer than `path:minLength` don't count. Which of the ends tied at the `k`-th distance come is not specified: add `ORDER BY ?len ?end` for a stable order. |
 
 Outputs, each bound to a variable: `path:path` (the path's number, from 1), `path:start`,
 `path:end`, `path:length`, and per edge `path:step` (from 1), `path:from`, `path:edge` and
@@ -812,6 +813,24 @@ from both ends at once, a whole level of the smaller side at a time, until the t
 reads the neighbours of the nodes within about half the path's length of each end, not the
 whole dataset (#819). When several shortest paths tie, it may give another of them than the
 search from the source alone would.
+
+The nearest things that meet a condition, when the target is not known: the condition is the
+target's sub-select, any pattern over the variable (a class, a predicate it has; a `text:query`
+match goes in a sub-select before the `SERVICE`, as full-text search is not allowed inside one),
+and `path:nearest` stops the search once it has that many:
+
+```sparql
+# The 3 stations nearest to the signal, along network links only.
+SERVICE <http://w3id.org/tripletrail/path> {
+  [] path:source ex:sig42 ; path:target ?station ; path:predicate ex:next ;
+     path:direction "both" ; path:nearest 3 ; path:length ?hops .
+  { SELECT ?station WHERE { ?station a ex:Station } }
+}
+```
+
+`pgr_dijkstraNear` with `pgr:cap n` answers the same question on a weighted network: the `n`
+nearest by the edges' costs (metres, minutes). Use it for routes, and `path:nearest` to count
+links of any predicates, with no costs.
 
 Hop counts, as Virtuoso's `t_step('step_no')`, are the shortest mode's ends and lengths:
 
