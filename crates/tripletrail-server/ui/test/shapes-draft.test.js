@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const Draft = require("../shapes-draft.js");
+const Draft = require("../admin/shapes-draft.js");
 
 /** A storage like the browser's local storage. */
 function memory() {

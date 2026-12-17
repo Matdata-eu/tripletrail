@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const g = require("../records-geometry.js");
+const g = require("../admin/records-geometry.js");
 
 test("WKT is read as GeoJSON and written back", () => {
   for (const wkt of [

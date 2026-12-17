@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const grid = require("../records-grid.js");
+const grid = require("../admin/records-grid.js");
 
 const cls = {
   writable: true, rest: "Section",

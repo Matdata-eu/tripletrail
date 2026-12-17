@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const T = require("../datasets-table.js");
+const T = require("../admin/datasets-table.js");
 
 const rows = [
   { d: { name: "rail", title: "Rail", description: "Lines and stations", mode: "read-only" }, s: { triples: 900, lastWrite: "2026-12-01T10:00:00Z" } },

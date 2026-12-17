@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const Lens = require("../shapes-lens.js");
+const Lens = require("../admin/shapes-lens.js");
 
 const ALL = Lens.READERS.map(([r]) => r);
 const of = (settings) => (k) => settings[k];

@@ -16,7 +16,7 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const rows = require("../row-rules.js");
+const rows = require("../admin/row-rules.js");
 const { examples } = require("./policy-examples.json");
 const NATIVE = require("../native-terms.json").terms;
 

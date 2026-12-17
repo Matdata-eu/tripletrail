@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const m = require("../map-overview.js");
+const m = require("../tools/map-overview.js");
 
 test("the view is a bbox widened to 5 decimals and clamped, none for the whole world", () => {
   assert.strictEqual(m.bboxOf(4.300001, 50.8, 4.4, 50.880001), "4.3,50.8,4.4,50.88001");

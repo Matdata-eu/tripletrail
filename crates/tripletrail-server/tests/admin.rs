@@ -2412,8 +2412,11 @@ fn the_web_ui_and_its_embedded_matgui() {
     assert_eq!(status(get(&base, "/$/ui/vendor/codemirror/nope.js")), 404);
     // Tabulator inserts a string a formatter returns as HTML: every formatter of the Workbench
     // returns a DOM node for text from the data (textCell, termNode), or fixed or numeric text.
-    let script =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/workbench.js")).unwrap();
+    let script = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/ui/admin/workbench.js"
+    ))
+    .unwrap();
     for (i, line) in script.lines().enumerate() {
         for part in line.split("formatter:").skip(1) {
             let safe = [
