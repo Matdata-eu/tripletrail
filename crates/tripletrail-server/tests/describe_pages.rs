@@ -2215,3 +2215,70 @@ fn a_page_has_tabs_a_graph_its_data_model_and_its_rdf() {
         "{ttl}"
     );
 }
+
+#[test]
+fn a_constraint_without_a_group_leaves_the_row_where_it_was() {
+    let (base, _dir) = serve(
+        "@prefix ex: <http://example.com/> .\n\
+         ex:S1 a ex:Section ; ex:name \"S1\" ; ex:maxSpeed 160 ; ex:next ex:S2 .\n\
+         ex:S2 a ex:Section ; ex:name \"S2\" ; ex:maxSpeed 120 .\n",
+        "constraint",
+    );
+    // The group, tab, key and place of the maxSpeed row.
+    let speed = |v: &Value| {
+        let groups = v["groups"].as_array().unwrap();
+        let (i, g) = groups
+            .iter()
+            .enumerate()
+            .find(|(_, g)| row(g, "http://example.com/maxSpeed").is_some())
+            .unwrap_or_else(|| panic!("no maxSpeed row in {v}"));
+        let rows = g["rows"].as_array().unwrap();
+        let at = rows
+            .iter()
+            .position(|r| r["property"] == "http://example.com/maxSpeed")
+            .unwrap();
+        (
+            i,
+            g["label"].clone(),
+            g["tab"].clone(),
+            rows[at]["key"].clone(),
+            at,
+        )
+    };
+    let before = speed(&view_of(&base, "S1"));
+    assert_eq!(before.1, "Attributes");
+    // A property shape that only adds a constraint changes nothing in the page.
+    put_shapes(
+        &base,
+        "@prefix sh: <http://www.w3.org/ns/shacl#> .\n@prefix ex: <http://example.com/> .\n\
+         ex:SpeedShape a sh:NodeShape ; sh:targetClass ex:Section ;\n\
+           sh:property [ sh:path ex:maxSpeed ; sh:maxInclusive 250 ] .\n",
+    );
+    let v = view_of(&base, "S1");
+    assert_eq!(speed(&v), before, "{v}");
+    assert!(
+        v["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|g| g["label"] == "Attributes" || g["label"] == "Links"),
+        "{v}"
+    );
+    // An explicit sh:group moves it.
+    put_shapes(
+        &base,
+        "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+         @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+         @prefix ex: <http://example.com/> .\n\
+         ex:Limits a sh:PropertyGroup ; rdfs:label \"Limits\" .\n\
+         ex:SpeedShape a sh:NodeShape ; sh:targetClass ex:Section ;\n\
+           sh:property [ sh:path ex:maxSpeed ; sh:maxInclusive 250 ; sh:group ex:Limits ] .\n",
+    );
+    let v = view_of(&base, "S1");
+    assert!(
+        row(group(&v, "Limits"), "http://example.com/maxSpeed").is_some(),
+        "{v}"
+    );
+    assert!(row(group(&v, "Attributes"), "http://example.com/maxSpeed").is_none());
+    assert_eq!(group(&v, "Attributes")["tab"], "Other properties");
+}
