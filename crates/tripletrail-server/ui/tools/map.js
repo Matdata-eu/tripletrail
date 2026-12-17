@@ -1082,7 +1082,9 @@ const VIEWS = (() => {
   try { return JSON.parse(document.documentElement.dataset.mapViews || "{}") || {}; } catch (e) { return {}; }
 })();
 function startOf(ds) {
-  const view = (Object.prototype.hasOwnProperty.call(VIEWS, ds) && VIEWS[ds]) || document.documentElement.dataset.mapView || "";
+  // The tools app's come from its config, of the datasets the caller may read (#45).
+  const views = ui && ui.mapViews ? ui.mapViews : VIEWS;
+  const view = (Object.prototype.hasOwnProperty.call(views, ds) && views[ds]) || document.documentElement.dataset.mapView || "";
   const [zoom, lat, lon] = String(view).split("/").map(Number);
   return [zoom, lat, lon].every(Number.isFinite) ? { zoom, center: [lon, lat] } : null;
 }

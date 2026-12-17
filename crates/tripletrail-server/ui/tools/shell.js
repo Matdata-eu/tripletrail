@@ -88,6 +88,8 @@ async function listDatasets() {
   datasets = (config.datasets || []).filter((d) => !d.name.startsWith("$"));
   // The map's base maps, when the tools configuration names them (#45).
   shared.basemaps = Array.isArray(config.basemaps) ? config.basemaps : null;
+  shared.mapViews = config.mapViews || {};
+  DEFAULT_DATASET = config.default || "";
   return datasets;
 }
 /** Whether dataset `ds` has `tool` in the app (`--tools-config`, #45): every tool unless the
@@ -96,7 +98,8 @@ function has(ds, tool) {
   const d = (datasets || []).find((x) => x.name === ds);
   return !!d && (!Array.isArray(d.tools) || d.tools.includes(tool));
 }
-const DEFAULT_DATASET = root.dataset.defaultDataset || "";
+// The dataset to open on, from the config: only one the caller may read (#45).
+let DEFAULT_DATASET = "";
 /** The dataset a page opens on when its link names none: the last one opened, else the
  *  server's --default-dataset, else the first. */
 function preferred(names) {

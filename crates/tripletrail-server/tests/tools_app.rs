@@ -534,7 +534,9 @@ basemaps:
         page.contains(r#"href="https://example.org/privacy""#),
         "{page}"
     );
-    assert!(page.contains(r#"data-default-dataset="rinf""#), "{page}");
+    // The page, the same for every caller, names no dataset: the config gives the default
+    // to a caller who may read it.
+    assert!(!page.contains("rinf"), "{page}");
     let csp = header(&headers, "content-security-policy").unwrap();
     assert!(csp.contains("https://tiles.example"), "{csp}");
     assert!(csp.contains("https://brand.example"), "{csp}");
@@ -543,4 +545,56 @@ basemaps:
         get(&base, "/~/brand/logo").1.as_deref(),
         Some("https://brand.example/logo.svg")
     );
+}
+
+/// The app's page is the same for every caller, so it names no dataset: the default dataset
+/// and the per-dataset map views come from `/~/config.json`, of the datasets the caller may
+/// read (#45).
+#[test]
+fn the_page_names_no_dataset_the_config_gives_the_readable_default() {
+    let hash = |key: &str| to_hex(&sha256(key.as_bytes()));
+    let dir = tripletrail_testdir::tempdir("tools-app-default");
+    let path = dir.into_path_of("guard.json");
+    std::fs::write(
+        &path,
+        format!(
+            r#"{{"auth": {{"apiKeys": [{{"sha256": "{}", "agent": "https://example.org/people/reader"}}], "anonymous": false}}}}"#,
+            hash("reader-key"),
+        ),
+    )
+    .unwrap();
+    let branding = tripletrail_server::branding::Branding::default()
+        .with_defaults(Some("rinf"), None, None, &["rinf=7/50.8/4.4"])
+        .unwrap();
+    let base = start(
+        false,
+        true,
+        Options {
+            auth_config: Some(path.to_path_buf()),
+            branding,
+            ..Options::default()
+        },
+    );
+    let (status, _, page) = get(&base, "/~/");
+    assert_eq!(status, 200);
+    assert!(!page.contains("rinf"), "{page}");
+    let config: serde_json::Value = serde_json::from_str(
+        &ureq::get(&format!("{base}/~/config.json"))
+            .set("Authorization", "Bearer reader-key")
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(config["default"], "rinf");
+    assert_eq!(
+        config["mapViews"],
+        serde_json::json!({"rinf": "7/50.8/4.4"})
+    );
+    // Without credentials the config names nothing either.
+    let anonymous: serde_json::Value =
+        serde_json::from_str(&get(&base, "/~/config.json").2).unwrap();
+    assert_eq!(anonymous["default"], serde_json::Value::Null);
+    assert_eq!(anonymous["mapViews"], serde_json::json!({}));
 }

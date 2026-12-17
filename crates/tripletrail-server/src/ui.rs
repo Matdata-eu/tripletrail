@@ -636,6 +636,14 @@ pub(crate) fn tools(
                     }).collect::<Vec<_>>(),
                 },
                 "default": default,
+                // `--map-view NAME=…` of the datasets listed here only.
+                "mapViews": brand
+                    .defaults
+                    .map_views
+                    .iter()
+                    .filter(|(n, _)| datasets.iter().any(|x| x["name"] == n.as_str()))
+                    .map(|(n, v)| (n.clone(), serde_json::Value::from(v.clone())))
+                    .collect::<serde_json::Map<_, _>>(),
                 "assets": tools_assets(),
                 "admin": state.options.ui,
                 // Whether the request's credentials named someone (#44): the app's key
@@ -866,26 +874,17 @@ fn tools_page(state: &State, request: &Request, status: u16, missing: bool) -> R
         .replace("{{FOOTER}}", &brand.footer_html())
         .replace("{{DOCS}}", &html_attribute(brand.docs()))
         .replace("{{CUSTOM_CSS}}", brand.css_link())
-        .replace(
-            "{{MAP_VIEWS}}",
-            &html_attribute(&brand.map_views_json().to_string()),
-        )
+        .replace("{{MAP_VIEWS}}", "{}")
         .replace("{{UI_THEME}}", brand.defaults.theme.unwrap_or("auto"))
         .replace(
             "{{MAP_VIEW}}",
             brand.defaults.map_view.as_deref().unwrap_or_default(),
         )
         .replace(
+            // The datasets' names come from the config, filtered to what the caller may
+            // read: the page, the same for everyone, names none (#45).
             "{{DEFAULT_DATASET}}",
-            &html_attribute(
-                state
-                    .options
-                    .tools_config
-                    .default
-                    .as_deref()
-                    .or(brand.defaults.dataset.as_deref())
-                    .unwrap_or_default(),
-            ),
+            "",
         )
         .replace("{{ADMIN}}", if state.options.ui { "/$/ui/" } else { "" })
         .replace("{{ASSETS}}", &assets)
