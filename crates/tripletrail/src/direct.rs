@@ -358,9 +358,10 @@ fn computable(e: &Expression, top: bool) -> bool {
             args.len() == 1
                 && (crate::idtree::text_test(&args[0]).is_some() || computable(&args[0], false))
         }
-        // `xsd:decimal` of a number.
+        // `xsd:decimal` and `xsd:float` (#1326) of a number.
         Expression::FunctionCall(F::Custom(f), args)
-            if f.as_ref() == oxigraph::model::vocab::xsd::DECIMAL =>
+            if f.as_ref() == oxigraph::model::vocab::xsd::DECIMAL
+                || f.as_ref() == oxigraph::model::vocab::xsd::FLOAT =>
         {
             args.len() == 1 && computable(&args[0], false)
         }

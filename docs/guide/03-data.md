@@ -23,6 +23,19 @@ tripletrail serve --location db --dataset rail
 The dataset is now at `/rail/…` instead of `/ds/…`, and lives in `db/rail`. Stop the server
 and start it again: the data is still there.
 
+A dataset's name is part of its URL, so it takes letters, digits, `_`, `-` and `.` only, and
+doesn't start with `.`. Any other name stops the command before it changes anything:
+
+<!-- test: run fails -->
+```sh
+tripletrail load --location db --dataset rail/v1 network.ttl
+```
+
+<!-- test: output contains -->
+```text
+Error: --dataset: invalid dataset name "rail/v1"
+```
+
 <!-- test: query rail -->
 ```sparql
 PREFIX ex: <https://example.org/rail#>

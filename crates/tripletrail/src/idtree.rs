@@ -2621,6 +2621,7 @@ impl Eval<'_> {
                         Ok(Value::Integer(i)) => Some(i != 0),
                         Ok(Value::Decimal(d)) => Some(d != 0),
                         Ok(Value::Double(d)) => Some(d != 0.0 && !d.is_nan()),
+                        Ok(Value::Float(f)) => Some(f != 0.0 && !f.is_nan()),
                         _ => None,
                     })
                 })
@@ -3182,6 +3183,34 @@ fn lang_matches(tag: &str, range: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('-'))
 }
 
+/// Whether `e` casts to `xsd:float` anywhere (#1326): its sum, added in single precision row
+/// after row in the evaluator's order, is left to the evaluator.
+pub(crate) fn casts_to_float(e: &Expression) -> bool {
+    use Expression as E;
+    match e {
+        E::FunctionCall(Function::Custom(f), _)
+            if f.as_ref() == oxigraph::model::vocab::xsd::FLOAT =>
+        {
+            true
+        }
+        E::FunctionCall(_, args) | E::Coalesce(args) => args.iter().any(casts_to_float),
+        E::Add(a, b)
+        | E::Subtract(a, b)
+        | E::Multiply(a, b)
+        | E::Divide(a, b)
+        | E::Equal(a, b)
+        | E::Greater(a, b)
+        | E::GreaterOrEqual(a, b)
+        | E::Less(a, b)
+        | E::LessOrEqual(a, b)
+        | E::And(a, b)
+        | E::Or(a, b) => casts_to_float(a) || casts_to_float(b),
+        E::UnaryMinus(a) | E::UnaryPlus(a) | E::Not(a) => casts_to_float(a),
+        E::If(c, a, b) => casts_to_float(c) || casts_to_float(a) || casts_to_float(b),
+        _ => false,
+    }
+}
+
 /// Whether `e` is made of what [`crate::idvalue::compile`] reads: variables, literals,
 /// `+ - * /` and the number and date functions it knows.
 pub(crate) fn value_expression(e: &Expression) -> bool {
@@ -3220,9 +3249,10 @@ pub(crate) fn value_expression(e: &Expression) -> bool {
         {
             matches!(args.as_slice(), [a] if text_test(a).is_some() || value_expression(a))
         }
-        // `xsd:decimal` of a number (#11).
+        // `xsd:decimal` of a number (#11), `xsd:float` of one (#1326).
         E::FunctionCall(Function::Custom(f), args)
-            if f.as_ref() == oxigraph::model::vocab::xsd::DECIMAL =>
+            if f.as_ref() == oxigraph::model::vocab::xsd::DECIMAL
+                || f.as_ref() == oxigraph::model::vocab::xsd::FLOAT =>
         {
             matches!(args.as_slice(), [a] if value_expression(a))
         }
@@ -5441,6 +5471,7 @@ fn value_key(v: crate::idvalue::Value) -> Option<(u8, i128)> {
         V::Integer(i) => (0, i128::from(i)),
         V::Decimal(d) => (1, d),
         V::Double(d) => (2, i128::from(d.to_bits())),
+        V::Float(f) => (3, i128::from(f.to_bits())),
         V::DateTime { .. } => return None,
     })
 }
