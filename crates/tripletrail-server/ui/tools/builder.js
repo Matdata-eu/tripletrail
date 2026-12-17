@@ -152,7 +152,12 @@ window.TripleTrailSearch = (function () {
     draw();
     run();
     refreshFacets();
-    document.getElementById("sb-q").focus();
+    // Not while the viewer is typing elsewhere: they may already be in the top bar's search
+    // box while the classes load (#1374). A link or button that was clicked to come here
+    // gives the cursor up as before.
+    const had = document.activeElement;
+    const typing = had && (had.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(had.tagName));
+    if (!typing) document.getElementById("sb-q").focus();
   }
 
   /** Redraws what follows the model: tabs, the box's placeholder, chips and conditions. */
