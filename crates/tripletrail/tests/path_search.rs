@@ -404,3 +404,210 @@ fn both_ends_find_the_shortest_paths() {
         }
     }
 }
+
+/// `path:nearest k` (#1345): the k nearest ends of each source, towards target conditions
+/// given as a sub-select (a class, a predicate the end has, any pattern), along the chosen
+/// predicates; the search stops once it has them.
+#[test]
+fn the_nearest_ends_that_meet_a_condition() {
+    // A line s0 - s1 - … - s9 of stations (even) and signals (odd), each with a next link;
+    // s5 and s8 are operated; a side branch s0 -side-> t (a station) by another predicate.
+    let mut ttl = String::from("@prefix ex: <http://example.com/> .\n");
+    for i in 0..10 {
+        let class = if i % 2 == 0 { "Station" } else { "Signal" };
+        ttl += &format!("ex:s{i} a ex:{class} .\n");
+        if i < 9 {
+            ttl += &format!("ex:s{i} ex:next ex:s{} .\n", i + 1);
+        }
+    }
+    ttl += "ex:s5 ex:operatedBy ex:op . ex:s8 ex:operatedBy ex:op .\n";
+    ttl += "ex:s0 ex:side ex:t . ex:t a ex:Station .\n";
+    let e = Engine::new_tripletrail();
+    e.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let near = |extra: &str, condition: &str| {
+        select(
+            &e,
+            "?end ?len",
+            &format!(
+                "[] path:source ex:s3 ; path:target ?end ; path:direction 'both' ; \
+                 path:length ?len {extra} . {{ SELECT ?end WHERE {{ {condition} }} }}"
+            ),
+        )
+    };
+    let stations = "?end a ex:Station";
+    // The 3 nearest stations of s3 along ex:next: s2 and s4 (1), then one of s0 and s6 (3).
+    let three = near("; path:predicate ex:next ; path:nearest 3", stations);
+    assert_eq!(three.len(), 3, "{three:?}");
+    assert_eq!(
+        three[..2]
+            .iter()
+            .map(|r| r.as_str())
+            .collect::<Vec<_>>()
+            .len(),
+        2
+    );
+    let mut first: Vec<&str> = three[..2].iter().map(String::as_str).collect();
+    first.sort_unstable();
+    assert_eq!(first, ["s2 1", "s4 1"]);
+    assert!(["s0 3", "s6 3"].contains(&three[2].as_str()), "{three:?}");
+    // Over every predicate (rdf:type left out), the side branch makes t as near as s0.
+    let any = near(
+        "; path:exceptPredicate <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> ; path:nearest 5",
+        stations,
+    );
+    // Tied at 4: t, and s8 through the operator both share; which comes is not specified.
+    let mut any: Vec<&str> = any.iter().map(String::as_str).collect();
+    let fifth = any.pop().unwrap();
+    assert!(["t 4", "s8 4"].contains(&fifth), "{fifth}");
+    any.sort_unstable();
+    assert_eq!(any, ["s0 3", "s2 1", "s4 1", "s6 3"]);
+    // A predicate the end has, and any pattern.
+    assert_eq!(
+        near(
+            "; path:predicate ex:next ; path:nearest 1",
+            "?end ex:operatedBy []"
+        ),
+        ["s5 2"]
+    );
+    assert_eq!(
+        near(
+            "; path:predicate ex:next ; path:nearest 2",
+            "?end a ex:Signal FILTER(?end != ex:s3)"
+        )
+        .len(),
+        2
+    );
+    // path:predicate limits the walk: t is reached by ex:side only.
+    let along = near("; path:predicate ex:next ; path:nearest 10", stations);
+    assert!(!along.iter().any(|r| r.starts_with("t ")), "{along:?}");
+    assert_eq!(along.len(), 5, "{along:?}");
+    // path:minLength: the ends nearer do not count; the start itself is an end at 0.
+    let far = near(
+        "; path:predicate ex:next ; path:minLength 2 ; path:nearest 1",
+        stations,
+    );
+    assert_eq!(far.len(), 1);
+    assert!(["s0 3", "s6 3"].contains(&far[0].as_str()), "{far:?}");
+    assert_eq!(
+        near(
+            "; path:predicate ex:next ; path:nearest 1",
+            "?end a ex:Signal"
+        ),
+        ["s3 0"]
+    );
+    // The paths come with the ends.
+    assert_eq!(
+        select(
+            &e,
+            "?step ?from ?to",
+            "[] path:source ex:s3 ; path:target ?end ; path:predicate ex:next ; path:nearest 1 ; \
+             path:step ?step ; path:from ?from ; path:to ?to . \
+             { SELECT ?end WHERE { ?end ex:operatedBy [] } }"
+        ),
+        ["1 s3 s4", "2 s4 s5"]
+    );
+    // With several sources, k ends each.
+    let each = select(
+        &e,
+        "?start ?end",
+        "[] path:source ex:s1 , ex:s7 ; path:target ?end ; path:predicate ex:next ; \
+         path:direction 'both' ; path:nearest 1 ; path:start ?start . \
+         { SELECT ?end WHERE { ?end ex:operatedBy [] } }",
+    );
+    let mut each: Vec<&str> = each.iter().map(String::as_str).collect();
+    each.sort_unstable();
+    assert_eq!(each, ["s1 s5", "s7 s8"]);
+}
+
+#[test]
+fn nearest_mistakes_are_explained() {
+    let e = engine();
+    let sub = ". { SELECT ?t WHERE { ?t ex:next [] } }";
+    for (body, says) in [
+        (
+            format!("[] path:source ex:a ; path:target ?t ; path:nearest 0 {sub}"),
+            "path:nearest takes a whole number from 1 to 10000",
+        ),
+        (
+            format!("[] path:source ex:a ; path:target ?t ; path:nearest 10001 {sub}"),
+            "from 1 to 10000",
+        ),
+        (
+            format!("[] path:source ex:a ; path:target ?t ; path:nearest 'x' {sub}"),
+            "from 1 to 10000",
+        ),
+        (
+            format!(
+                "[] path:source ex:a ; path:target ?t ; path:nearest 2 ; \
+                 path:mode 'simple' {sub}"
+            ),
+            "path:nearest is for path:mode \"shortest\"",
+        ),
+        (
+            "[] path:source ex:a ; path:end ?t ; path:nearest 2".to_owned(),
+            "path:nearest needs a path:target",
+        ),
+        (
+            format!("[] path:target ?t ; path:nearest 2 {sub}"),
+            "path:nearest needs a path:source",
+        ),
+    ] {
+        let err = error(&e, &body);
+        assert!(err.contains(says), "{body}: {err}");
+    }
+}
+
+/// `path:nearest` stops reading once it has its ends (#1345), and a search that has not found
+/// them stops at the query's timeout.
+#[test]
+fn nearest_stops_early_and_at_the_timeout() {
+    // src -> a0 (an end) and src -> hub -> b1 … b2999 (ends too).
+    let mut nt = String::from("<urn:src> <urn:p> <urn:a0> .\n<urn:src> <urn:p> <urn:hub> .\n");
+    for i in 1..3000 {
+        nt += &format!("<urn:hub> <urn:p> <urn:b{i}> .\n");
+    }
+    // And a long chain from c0, with no end on it.
+    for i in 0..200_000 {
+        nt += &format!("<urn:c{i}> <urn:p> <urn:c{}> .\n", i + 1);
+    }
+    let e = Engine::new_tripletrail();
+    e.load(RdfFormat::NTriples, nt.as_bytes()).unwrap();
+    let ends = ". { SELECT ?t WHERE { { VALUES ?t { <urn:a0> <urn:none> } } UNION { <urn:hub> <urn:p> ?t } } }";
+    let read = |k: &str| {
+        let before = tripletrail::path::path_nodes_read();
+        let rows = select(
+            &e,
+            "?t",
+            &format!(
+                "[] path:source <urn:src> ; path:target ?t ; path:predicate <urn:p> {k} {ends}"
+            ),
+        );
+        (rows.len(), tripletrail::path::path_nodes_read() - before)
+    };
+    // The nearest end is found at the first level: the hub's 2,999 neighbours are not read.
+    let (rows, nodes) = read("; path:nearest 1");
+    assert_eq!(rows, 1);
+    assert!(nodes <= 3, "{nodes} nodes read");
+    let (rows, nodes) = read("");
+    assert_eq!(rows, 3000);
+    assert!(nodes > 3000, "{nodes} nodes read");
+    let (rows, _) = read("; path:nearest 10");
+    assert_eq!(rows, 10);
+
+    // Along the chain, no end: it is walked to the end unless the query stops first.
+    let token = tripletrail::oxigraph::sparql::CancellationToken::new();
+    let slow = e.with_cancellation_token(token.clone());
+    let cancel = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        token.cancel();
+    });
+    let started = std::time::Instant::now();
+    let err = error(
+        &slow,
+        "[] path:source <urn:c0> ; path:target ?t ; path:predicate <urn:p> ; path:nearest 1 . \
+         { SELECT ?t WHERE { VALUES ?t { <urn:none> } } }",
+    );
+    cancel.join().unwrap();
+    assert!(err.contains("cancel"), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
