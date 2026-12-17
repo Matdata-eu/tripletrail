@@ -82,7 +82,8 @@ that MatGUI sends to another endpoint goes without it. While you are signed in, 
 tabs or query history. The tools app has no admin token and no "view as": those are the admin
 UI's.
 
-The tools app meets WCAG 2.1 AA, in the light and the dark theme. Every control works by
+The tools app is built for WCAG 2.1 AA and checked against it in the light and the dark
+theme: names and labels, contrast, visible focus and the page's language. Every control works by
 keyboard and shows its focus, and the cursor starts in the search box. The map and the
 Explore graph have text beside them for a screen reader and the keyboard. On the Map page,
 **Features in view** under the layers lists what is drawn in view, and each one opens
