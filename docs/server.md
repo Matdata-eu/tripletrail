@@ -19,6 +19,13 @@ tripletrail serve --location /data/tripletrail --admin-token "$TOKEN"
 Open <http://localhost:7878/> for the web UI. Without `--dataset` or `--attach` the server
 serves one dataset named `ds`.
 
+A dataset or alias name is up to 200 letters, digits, `_`, `-` and `.`, and does not start
+with `.`, so that it is one path segment that no reserved path (`/$/`, `/~/`) takes. The same
+check applies whichever way the name comes (#1333): the admin API answers 400, and `serve`
+(`--dataset`, `--attach`, `--alias`, `--pack` or the configuration file) and `load --dataset`
+stop with a message naming the option, and the file when the name came from it:
+`Error: --alias (from tripletrail.yaml or the environment): invalid dataset name "~": …`.
+
 The image is published for linux/amd64 and linux/arm64. Each one carries an SBOM and a
 provenance attestation, and is signed with cosign, keyless, by the workflow that built it
 (images published before signing began are not). This checks one and reads its SBOM:
