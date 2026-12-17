@@ -109,6 +109,7 @@ test("the OGC API panel says when no layer is in view", async (t) => {
   // Hide every layer, then open the panel.
   await page.click("#map-layers .map-all button:has-text('Hide all')");
   await page.click("#map-ogc-btn");
-  await page.locator("#map-ogc").waitFor();
-  assert.match(await page.locator("#map-ogc").textContent(), /No layer is shown on the map right now/);
+  // The panel first says it is reading the OGC API (#1256): wait for its answer, not the panel.
+  await page.locator("#map-ogc").getByText(/No layer is shown on the map right now/).waitFor();
+  assert.doesNotMatch(await page.locator("#map-ogc").textContent(), /Reading the OGC API/);
 });
