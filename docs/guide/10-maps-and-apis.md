@@ -2679,6 +2679,47 @@ curl -s -D - -o /dev/null 'http://localhost:7878/$/datasets/ds/shapes' | grep -i
 TripleTrail-Shapes: pack rail-pack@v4.0; local; version=4
 ```
 
+### See what changed in the shapes
+
+Every change of a dataset's shapes is recorded: a save on the Shapes page, a file or set put
+through the API, a rollback, a pull from git, and a pack installed or removed. Each record is a
+PROV-O activity with who made it (the agent of the API key or sign-in), when, the note given
+with it, the version it made from which, and each shape and field that changed, with the old
+and the new value. The records are kept with the shapes, and `…/shapes/sparql` reads them as
+the graph `urn:tripletrail:shapes:history`. The packs this chapter installed, oldest first:
+
+<!-- test: file history.rq -->
+```sparql
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX tts: <http://w3id.org/tripletrail/shapes#>
+SELECT ?made (COUNT(?change) AS ?changes) WHERE {
+  GRAPH <urn:tripletrail:shapes:history> {
+    ?a tts:changeKind "pack" ; tts:sequence ?n ; prov:generated ?made .
+    OPTIONAL { ?change prov:wasGeneratedBy ?a }
+  }
+} GROUP BY ?made ?n ORDER BY ?n
+```
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/$/datasets/ds/shapes/sparql' -H 'Accept: text/csv' \
+  --data-urlencode query@history.rq
+```
+
+<!-- test: output -->
+```text
+made,changes
+urn:tripletrail:shapes:pack:rail@1.0,1
+urn:tripletrail:shapes:pack:rail@1.1,1
+urn:tripletrail:shapes:pack:rail-pack@v2.0,2
+urn:tripletrail:shapes:pack:rail-pack@v4.0,2
+```
+
+Release 4.0, installed by `--pack` as the server started, removed the station shape and added
+the platform one: two changes. Each change is a `tts:ShapeChange` with `tts:change` (`added`,
+`removed` or `changed`), `tts:shape` (or, for a property shape without an IRI, `tts:of` its node
+shape and `tts:path`), and, for a field, `tts:field` with `tts:oldValue` and `tts:newValue`.
+
 ### Draw a line between two features
 
 Some features have no geometry of their own, only links to features that have one: a section
