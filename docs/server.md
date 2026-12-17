@@ -19,6 +19,13 @@ tripletrail serve --location /data/tripletrail --admin-token "$TOKEN"
 Open <http://localhost:7878/> for the web UI. Without `--dataset` or `--attach` the server
 serves one dataset named `ds`.
 
+A dataset or alias name is up to 200 letters, digits, `_`, `-` and `.`, and does not start
+with `.`, so that it is one path segment that no reserved path (`/$/`, `/~/`) takes. The same
+check applies whichever way the name comes (#1333): the admin API answers 400, and `serve`
+(`--dataset`, `--attach`, `--alias`, `--pack` or the configuration file) and `load --dataset`
+stop with a message naming the option, and the file when the name came from it:
+`Error: --alias (from tripletrail.yaml or the environment): invalid dataset name "~": …`.
+
 The image is published for linux/amd64 and linux/arm64. Each one carries an SBOM and a
 provenance attestation, and is signed with cosign, keyless, by the workflow that built it
 (images published before signing began are not). This checks one and reads its SBOM:
@@ -3595,7 +3602,12 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   *Start here*. *Filter* hides predicates and classes. At most 1,500 nodes are drawn. A blank
   node is named by its label, or else by the link to it with its class or its geometry's WKT
   type (`hasGeometry · Point`). *SVG* saves the picture, and *CONSTRUCT* the query that gives
-  the links shown (`explore.rq`), a blank node's links as a pattern of their own (`?b1`). The link holds the start (`iri`), the opened nodes (`open`), the opened
+  the links shown (`explore.rq`), a blank node's links as a pattern of their own (`?b1`).
+  *To query* (#1110) opens the links shown as a `SELECT DISTINCT … LIMIT 100` in a new tab of
+  the Query page: each node a variable named after its label (ASCII letters, digits and `_`,
+  `_2` and on for a name taken), each link a triple pattern; a node's panel can keep its IRI
+  instead (*Keep this IRI in To query*) or add its classes as `rdf:type` patterns (*Add its
+  class in To query*). It is off while no link is shown. The link holds the start (`iri`), the opened nodes (`open`), the opened
   groups (`groups`, `node|in or out|predicate|pages`) and what is hidden (`hide`,
   `hidePredicates`, `hideClasses`), so it can be shared. The Map page's detail panel and the
   Search page's results link to it. *Path from here*, then another node or an IRI (*Find*), adds
@@ -3901,9 +3913,12 @@ REST API and GraphQL pages add its origin to their `img-src`.
 empty). The banner is `{"text", "level", "link"}`, each link `{"label", "url"}`, and the
 defaults `{"dataset", "home", "theme", "mapView", "mapViews"}` (`home` is `datasets` and
 `theme` `auto` when unset; `mapViews` holds the per-dataset start views by name). It and `/$/ui/brand/…` need no credentials, also
-with [authentication](#authentication) on: they hold no data, but they do name the default
-dataset and the datasets that have their own map view, so a caller without access to those
-datasets can read their names. The About dialog keeps naming
+with [authentication](#authentication) on: they hold no data. With authentication, the
+defaults name only datasets the caller may list: `dataset` is null and `mapViews` leaves out
+the datasets the request's credentials (if any) may not read, and the answer is
+`Cache-Control: private, no-cache`. The web UI's page does the same for the browser that
+loads it, and the web UI then asks for the defaults again with its token, so a token's datasets
+count. The About dialog keeps naming
 TripleTrail, its version and the licences of what it ships, whatever the name.
 
 ## Linked Data
