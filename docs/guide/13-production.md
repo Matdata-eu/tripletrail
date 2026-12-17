@@ -572,6 +572,8 @@ src="/tt/$/ui/describe.js"
 
 Requests go to the server without the path: `/rail/describe`, not `/tt/rail/describe`. The
 web UI's scripts load `/$/ui/base.js` first, which adds the path to the requests they make.
+It leaves `/cdn-cgi/` at the root of the site, where a CDN such as Cloudflare answers it, so
+Cloudflare's Web Analytics beacon keeps reporting from pages under `/tt/`.
 
 ## Behind a proxy for outgoing calls
 
