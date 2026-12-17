@@ -463,8 +463,8 @@ Above the grid are the class's name and count, **Edit cells**, the **⋯** menu 
 - The **⋯** menu has **Download CSV** (the filtered records, up to 10,000, read with your token
   like the grid), **Import CSV…** (for a class that can be written, see
   [below](#edit-a-record)), **Open as SPARQL** (the grid's query on the Query page), **Fit
-  columns to the page**, **Fit to content**, and **Columns shown**, a box per column to hide or
-  show it. Esc closes it.
+  columns to the page**, **Fit to content**, **Pages instead of scrolling** (see below), and
+  **Columns shown**, a box per column to hide or show it. Esc closes it.
 
 The link keeps the search and the filters (`q=` and an `f=` per chip, such as
 `f=maxSpeed+ge+120`), so a filtered grid can be shared or bookmarked.
@@ -476,9 +476,12 @@ The link keeps the search and the filters (`q=` and an `f=` per chip, such as
   the shapes give one (`rd:unit`, or `qudt:hasUnit` such as `unit:KiloM-PER-HR`, which shows
   as *km/h*). Columns are headed by the shape's `sh:name`. The CSV keeps the raw values.
 - Click a column's header to sort by it.
-- The grid pages through the records 50 at a time; the box at its foot shows 25, 100 or 500
-  instead, and the browser keeps your choice. The server does the sorting, the filtering and
-  the paging, so a class of a million records stays quick.
+- The grid loads more records as you scroll near its end, 100 at a time, and its foot says
+  how many are loaded (*1–300 of 12,345*). A new sort, search or filter starts again from the
+  top. It stops at 20,000 records and says so: narrow the search, or page instead. **Pages
+  instead of scrolling** in the **⋯** menu pages through the records 50 at a time, with a box at
+  the foot for 25, 100 or 500; the browser keeps both choices. The server does the sorting, the
+  filtering and the paging, so a class of a million records stays quick.
 - Right-click a column's header for **Fit columns to the page** and **Fit to content**, as in
   the **⋯** menu.
 - A resource in a cell links to its describe page; a plain click on it opens the row's record, as a
@@ -489,8 +492,8 @@ The link keeps the search and the filters (`q=` and an `f=` per chip, such as
 
 Click a record and it opens in a drawer that slides over the grid's right side; the grid keeps
 its columns as they were, and the record's row is marked. At the drawer's top, **↑** and **↓**
-step to the previous and next record of the grid as it is filtered and sorted, over its pages
-too, and say where you are (*3 of 11*); **×** or Esc closes the drawer and puts the focus back
+step to the previous and next record of the grid as it is filtered and sorted, loading the
+next records or turning the page when they need to, and say where you are (*3 of 11*); **×** or Esc closes the drawer and puts the focus back
 on the row. Under them are the record's name, its class and its IRI with a button that copies
 it, then **Edit** (for a class that can be written), **Map** (for a record with a geometry) and
 **Open in**, with **Describe**, **Explore** and **Open as SPARQL**, which open the record in the

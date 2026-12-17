@@ -147,7 +147,7 @@ test("a record opens in a drawer over the grid, which keeps its column widths", 
 });
 
 test("previous and next follow the grid's filter and sort, across its pages", async (t) => {
-  // 30 more sections, so that the filtered grid has two pages of 25.
+  // 30 more sections, so that the filtered grid has two pages of 25 (with Pages on, #1263).
   await serve();
   const extra = Array.from({ length: 30 }, (_, i) => `ex:X${String(i + 1).padStart(2, "0")} a ex:Section ; rdfs:label "X${i + 1}" ;
     ex:from ex:BXS ; ex:to ex:MEC ; ex:lengthKm ${100 + i} ; ex:maxSpeed 200 .`).join("\n");
@@ -155,7 +155,7 @@ test("previous and next follow the grid's filter and sort, across its pages", as
     body: `PREFIX ex: <${EX}> PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { ${extra} }` });
   assert.ok(r.ok, await r.text());
   const { context, page, errors } = await open("/$/ui/records/ds?class=Section", { width: 1440, height: 900 },
-    () => localStorage.setItem("tripletrail-records-page-size", "25"));
+    () => { localStorage.setItem("tripletrail-records-page-size", "25"); localStorage.setItem("tripletrail-records-paging", "pages"); });
   t.after(async () => {
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");

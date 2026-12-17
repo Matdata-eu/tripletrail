@@ -93,6 +93,11 @@ test("page size, the search box and reference filters, fitting the columns (#121
   });
   await rows(page).first().waitFor();
   assert.equal(await rows(page).count(), 12);
+  // Pages instead of scrolling, in the ⋯ menu (#1263), kept in the browser.
+  await page.click(".records-more summary");
+  await page.check("#records-paging");
+  await page.waitForFunction(() => localStorage.getItem("tripletrail-records-paging") === "pages");
+  await rows(page).first().waitFor();
   // Page size: 25 shows the 12 sections on one page, and is kept for the next visit.
   const sizes = page.getByLabel("Records per page");
   assert.deepEqual(await sizes.locator("option").allTextContents(), ["25", "50", "100", "500"]);
