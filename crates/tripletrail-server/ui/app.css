@@ -1029,6 +1029,10 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .shapes-change-kind { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; background: var(--brand-soft); color: var(--brand); }
 .shapes-change-kind.added { background: color-mix(in srgb, var(--ok, #12b76a) 15%, var(--surface)); color: color-mix(in srgb, var(--ok, #12b76a) 70%, var(--text)); }
 .shapes-change-kind.removed { background: color-mix(in srgb, var(--danger) 12%, var(--surface)); color: var(--danger); }
+.shapes-history { margin-bottom: 12px; }
+.shapes-history-table td { vertical-align: top; }
+.shapes-history-note { color: var(--muted); font-style: italic; margin-top: 2px; }
+.shapes-history-turtle pre { max-width: 48ch; white-space: pre-wrap; word-break: break-all; }
 .shapes-preview-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
 .shapes-preview-card { display: flex; flex-direction: column; gap: 4px; text-align: left; font: inherit; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: inherit; cursor: pointer; }
 .shapes-preview-card:hover:not(:disabled) { border-color: var(--brand); }

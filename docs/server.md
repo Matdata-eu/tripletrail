@@ -925,8 +925,11 @@ A write is a `prov:Activity` (`urn:tripletrail:shapes:change:N`) with:
   (`urn:tripletrail:shapes:pack:NAME@VERSION`); a removed pack is `prov:invalidated`.
 
 Each changed shape is a `tts:ShapeChange` that `prov:wasGeneratedBy` the activity, with
-`tts:change`, and either `tts:shape` (a shape with an IRI) or `tts:of` and `tts:path` (a
-property shape without one: its node shape, and its `sh:path` in SPARQL's syntax). A shape
+`tts:change`, `tts:shape` for a shape with an IRI, and `tts:of` and `tts:path` for a property
+shape (its node shape, and its `sh:path` in SPARQL's syntax). A property shape without an IRI
+has only these two; one with an IRI has them when its node shape names it with `sh:property`,
+or when its IRI is a generated one (`urn:tripletrail:shape:CLASS:PROPERTY`, as a refined copy
+of a generated property shape has). A shape
 `added` or `removed` carries its Turtle in `tts:newValue` or `tts:oldValue`. A changed field
 names the predicate in `tts:field`: a field with one value before and after is `changed` from
 `tts:oldValue` to `tts:newValue` (either may be missing), one with more values has each value
@@ -946,7 +949,10 @@ per shape, with `shape` (its IRI) or `of` and `path` (a property shape without a
 each with `field` (the predicate), `change` (`changed`, `added` or `removed`), and `old` and
 `new` (an IRI or a literal's value) where there is one. `shape=` keeps the changes of one shape
 and its property shapes, `limit=` (50, at most 500) caps the answer, and `before=` a `seq` gives
-the changes before it: pass the last `seq` of a page to get the next one.
+the changes before it: pass the last `seq` of a page to get the next one. The answer is read from
+the records parsed once per shapes folder, so asking it per shape stays cheap. The Shapes page
+shows it on a shape's **History** tab and, for the whole set, as **Saved changes** on Changes,
+where **Save** also sends a `note`.
 
 #### A dataset's own shapes
 

@@ -75,3 +75,31 @@ test("node shapes and property shapes made or deleted are rows of their own (#12
   ]);
   assert.strictEqual(Changes.shapesTouched(rows), 3);
 });
+
+test("a saved change's shapes are rows: a row per field, one for a shape added or removed (#1349)", () => {
+  const SH = "http://www.w3.org/ns/shacl#";
+  const entry = { seq: 4, kind: "edit", shapes: [
+    { shape: "urn:s", change: "changed", fields: [
+      { field: SH + "name", change: "changed", old: "Section", new: "Track section" },
+      { field: SH + "targetClass", change: "added", new: "https://x#Line" },
+    ] },
+    { of: "urn:s", path: "<https://x#maxSpeed>", change: "changed", fields: [{ field: SH + "minCount", change: "removed", old: "1" }] },
+    { of: "urn:s", path: "<https://x#gauge>", change: "removed", turtle: "[ sh:path <https://x#gauge> ]" },
+  ] };
+  const rows = Changes.historyRows(entry, { title: (iri) => (iri === "urn:s" ? "Section" : iri), label: (f) => f.replace(/^.*#/, "") });
+  assert.deepEqual(rows.map((r) => [r.kind, r.shape, r.item, r.what, r.before, r.after]), [
+    ["Changed", "urn:s", "Section", "name", "Section", "Track section"],
+    ["Added", "urn:s", "Section", "targetClass", "none", "Line"],
+    ["Removed", "urn:s", "Section › maxSpeed", "minCount", "1", "none"],
+    ["Removed", "urn:s", "Section › gauge", "Property shape", "set", "none"],
+  ]);
+  assert.deepEqual(Changes.historyRows({ shapes: [] }), []);
+});
+
+test("what a saved change was, in words (#1349)", () => {
+  assert.equal(Changes.historyWhat({ kind: "edit" }), "Edited on this page");
+  assert.equal(Changes.historyWhat({ kind: "rollback", restored: 3 }), "Rolled back to version 3");
+  assert.equal(Changes.historyWhat({ kind: "pack", pack: "rail@1.1" }), "Pack rail@1.1 installed");
+  assert.equal(Changes.historyWhat({ kind: "pack", pack: "rail@1.1", removed: true }), "Pack rail@1.1 removed");
+  assert.equal(Changes.historyWhat({ kind: "git" }), "Pulled from git");
+});

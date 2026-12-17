@@ -2267,7 +2267,15 @@ to open the shape at that setting on Browse. Under the list, **Map**, **Describe
 **Search** and **REST API** open those pages in a new tab drawn with the draft. Beside it are
 **Validation** and **Make it live**: **Save**, **Propose as a pull request…** (TripleTrail
 Enterprise, when the shapes come from git), **Export Turtle** and **Discard the draft**. A save
-the server refuses opens Browse at the field it is about, with the reason next to it.
+the server refuses opens Browse at the field it is about, with the reason next to it. A **Note**
+typed above **Save** goes with the change into the [shapes history](#see-what-changed-in-the-shapes).
+
+Under the previews, **Saved changes** lists what was saved before, newest first, twenty at a time
+(**Show older changes** for more): when, who, what (*Edited on this page, version 4*, a file
+saved, a rollback, a pull from git, a pack installed), the note, and each field that changed
+with its old value struck through and the new one. A shape added or removed whole shows its
+Turtle. Pick a shape there to open its **History** tab on Browse (`?tab=history`), which lists
+the saved changes to that shape and its property shapes only.
 
 **Diagram**, the fourth page (`?mode=diagram`), draws every node shape of the dataset as a box,
 like a UML class diagram: its name, its layer, its attributes (`maxSpeed : integer [1]`) and the
@@ -2395,7 +2403,8 @@ stations in English:
 <!-- test: file edit.json -->
 ```json
 {"changes": [{"shape": "https://example.org/pack/rail#Station", "setting": "name",
-              "value": "Railway station", "lang": "en"}]}
+              "value": "Railway station", "lang": "en"}],
+ "note": "The name riders know"}
 ```
 
 <!-- test: run -->
@@ -2735,6 +2744,20 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/history?limit=1&shape=https%
 "kind":"pack"
 "pack":"rail-pack@v4.0"
 "change":"added"
+```
+
+The note given with the first edit of the station shape in [The Shapes page](#the-shapes-page)
+stays with that edit:
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/$/datasets/ds/shapes/history?shape=https%3A%2F%2Fexample.org%2Fpack%2Frail%23Station' \
+  | grep -o '"kind":"[a-z]*","note":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"kind":"edit","note":"The name riders know"
 ```
 
 ### Draw a line between two features
