@@ -711,6 +711,7 @@ admin token is accepted there too. Queries need no token.
 | `GET /$/datasets/{name}/shapes/outline`, `POST …/shapes/edit` | the shapes editor's view of the layers and its changes to reader settings: see [The shapes editor](#the-shapes-editor) |
 | `GET /$/datasets/{name}/shapes/diagram` | every node shape as a class diagram, as JSON or Mermaid: see [The shapes editor](#the-shapes-editor) |
 | `GET`/`POST /$/datasets/{name}/shapes/sparql` | a SPARQL query over the shapes: see [Querying the shapes](#querying-the-shapes) |
+| `GET /$/datasets/{name}/shapes/history` | the record of the shapes' changes, newest first: see [The shapes history](#the-shapes-history) |
 | `POST /$/datasets` | `name` (or Fuseki's `dbName`) and one of: `location` + `mode` (attach a directory), `type=mem` or `type=disk` (new empty dataset; `disk` goes to `<location>/<name>`), `alias-of` (an alias), plus `from=<backup file>` to restore into a new dataset; `unionDefaultGraph=true`; `entailment=rdfs` or `entailment=owl-rl` (with `entailmentGraph=`, default `urn:tripletrail:inferred`) keeps the RDFS or OWL 2 RL entailment up to date with every write, like `--rdfs` and `--owl-rl` |
 | `DELETE /$/datasets/{name}` | detach once its running requests finish; `delete-files=true` also removes its directory (only a dataset directory); refused while an alias points at it unless `force=true` |
 | `POST /$/datasets/{alias}/swap?to=` | point an alias elsewhere; `release=true` detaches the old target when idle |
@@ -932,6 +933,18 @@ set is compared with the version before it, a pack with the one it replaces; the
 shapes follow the data and are not recorded. One write keeps at most 10,000 changes, and is
 marked `tts:truncated true` past that. A write that changes nothing is recorded with no
 changes. The history starts with the first write after an upgrade from a release without it.
+
+`GET /$/datasets/{name}/shapes/history` answers the same records as JSON, newest first, for
+those who may read `…/shapes/files`: `{"changes": [...], "more": true|false}`. Each change has
+`seq`, `at`, `by` and `note` (null when not known), `kind`, `version` and `from` (the own set's
+version made, and the one before), or `pack` (`NAME@VERSION`, with `removed: true` for a
+removal), `restored` for a rollback, `truncated` past 10,000 changes, and `shapes`: one entry
+per shape, with `shape` (its IRI) or `of` and `path` (a property shape without an IRI), and
+`change`. A shape `added` or `removed` has its `turtle`; a `changed` one lists its `fields`,
+each with `field` (the predicate), `change` (`changed`, `added` or `removed`), and `old` and
+`new` (an IRI or a literal's value) where there is one. `shape=` keeps the changes of one shape
+and its property shapes, `limit=` (50, at most 500) caps the answer, and `before=` a `seq` gives
+the changes before it: pass the last `seq` of a page to get the next one.
 
 #### A dataset's own shapes
 

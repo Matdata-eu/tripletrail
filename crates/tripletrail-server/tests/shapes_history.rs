@@ -326,3 +326,124 @@ ex:OperatorShape a sh:NodeShape ; sh:targetClass ex:Operator .
         ["|ex:StationShape|<ex:code>|removed|||"]
     );
 }
+
+#[test]
+fn the_history_is_listed_newest_first_by_shape_and_in_pages() {
+    let dir = tripletrail_testdir::tempdir("shapes-history-get");
+    let base = start(&dir);
+    let history = |query: &str| {
+        let (status, answer) = call(
+            "GET",
+            &format!("{base}/$/datasets/kg/shapes/history{query}"),
+            None,
+        );
+        assert_eq!(status, 200, "{answer}");
+        answer
+    };
+    // No writes yet: no changes.
+    assert_eq!(history(""), json!({ "changes": [], "more": false }));
+    let file = format!("{base}/$/datasets/kg/shapes/files/shapes.ttl");
+    assert_eq!(put_text(&file, SET), 200);
+    let (status, answer) = call(
+        "POST",
+        &format!("{base}/$/datasets/kg/shapes/edit"),
+        Some(&json!({ "note": "Codes are required", "changes": [
+            { "shape": format!("{EX}StationShape"), "path": format!("{EX}code"),
+              "constraint": "minCount", "value": 1 }
+        ] })),
+    );
+    assert_eq!(status, 200, "{answer}");
+    let other = "@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix ex: <http://example.com/> .
+ex:OperatorShape a sh:NodeShape ; sh:targetClass ex:Operator .
+";
+    assert_eq!(
+        put_text(
+            &format!("{base}/$/datasets/kg/shapes/files/operator.ttl"),
+            other
+        ),
+        200
+    );
+
+    let all = history("");
+    assert_eq!(all["more"], false);
+    let changes = all["changes"].as_array().unwrap();
+    let seqs: Vec<u64> = changes.iter().map(|c| c["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, [3, 2, 1]);
+    let edit = &changes[1];
+    assert_eq!(edit["kind"], "edit");
+    assert_eq!(edit["by"], ADMIN);
+    assert_eq!(edit["note"], "Codes are required");
+    assert_eq!(edit["version"], 2);
+    assert_eq!(edit["from"], 1);
+    assert!(edit["at"].as_str().unwrap().ends_with('Z'), "{edit}");
+    assert_eq!(
+        edit["shapes"],
+        json!([{ "of": format!("{EX}StationShape"), "path": format!("<{EX}code>"),
+                 "change": "changed",
+                 "fields": [{ "field": "http://www.w3.org/ns/shacl#minCount",
+                              "change": "changed", "new": "1" }] }])
+    );
+    // A shape added carries its Turtle.
+    let added = &changes[0]["shapes"][0];
+    assert_eq!(added["shape"], format!("{EX}OperatorShape"));
+    assert_eq!(added["change"], "added");
+    assert!(
+        added["turtle"].as_str().unwrap().contains("Operator"),
+        "{added}"
+    );
+
+    // shape=: the changes of one shape (its property shapes included), only those.
+    let station = history(&format!(
+        "?shape={}",
+        urlencode(&format!("{EX}StationShape"))
+    ));
+    let seqs: Vec<u64> = station["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["seq"].as_u64().unwrap())
+        .collect();
+    assert_eq!(seqs, [2, 1]);
+    assert!(
+        station["changes"][1]["shapes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["shape"] == format!("{EX}StationShape")
+                || s["of"] == format!("{EX}StationShape")),
+        "{station}"
+    );
+
+    // Pages: limit=, then before= the last one seen.
+    let first = history("?limit=2");
+    assert_eq!(first["more"], true);
+    assert_eq!(first["changes"].as_array().unwrap().len(), 2);
+    let next = history("?limit=2&before=2");
+    assert_eq!(next["more"], false);
+    assert_eq!(next["changes"][0]["seq"], 1);
+    // limit is at most 500.
+    let (status, _) = call(
+        "GET",
+        &format!("{base}/$/datasets/kg/shapes/history?limit=501"),
+        None,
+    );
+    assert_eq!(status, 400);
+    // Only for those who may read the shapes' files.
+    let anonymous = ureq::get(&format!("{base}/$/datasets/kg/shapes/history")).call();
+    assert!(
+        matches!(anonymous, Err(ureq::Error::Status(401 | 403, _))),
+        "{anonymous:?}"
+    );
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}

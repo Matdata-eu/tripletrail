@@ -283,6 +283,185 @@ pub(crate) fn graph(folder: &Path) -> Graph {
     g
 }
 
+/// Changes listed in one answer at most.
+pub(crate) const MAX_LIMIT: usize = 500;
+
+/// `GET …/shapes/history` (#1348): the writes, newest first, at most `limit` of them before
+/// `before` (a sequence number), only those that changed `shape` (or one of its property
+/// shapes) when given. `more` says whether older ones are left.
+pub(crate) fn listed(
+    folder: &Path,
+    shape: Option<&str>,
+    limit: usize,
+    before: Option<u64>,
+) -> serde_json::Value {
+    use serde_json::json;
+    let dir = folder.join(FOLDER);
+    let mut changes = Vec::new();
+    let mut more = false;
+    for seq in sequence(&dir).into_iter().rev() {
+        if before.is_some_and(|b| seq >= b) {
+            continue;
+        }
+        let Ok(text) = fs::read(dir.join(format!("{seq}.ttl"))) else {
+            continue;
+        };
+        let mut g = Graph::new();
+        for t in RdfParser::from_format(RdfFormat::Turtle)
+            .for_slice(&text)
+            .flatten()
+        {
+            g.insert(&Triple::from(t));
+        }
+        let Some(entry) = entry(&g, seq, shape) else {
+            continue;
+        };
+        if changes.len() == limit {
+            more = true;
+            break;
+        }
+        changes.push(entry);
+    }
+    json!({ "changes": changes, "more": more })
+}
+
+/// A term as JSON: an IRI or a literal's value.
+fn value_of(t: TermRef<'_>) -> serde_json::Value {
+    match t {
+        TermRef::NamedNode(n) => n.as_str().into(),
+        TermRef::Literal(l) => l.value().into(),
+        other => other.to_string().into(),
+    }
+}
+
+/// One write's record as JSON, or none when `shape` is given and it did not change it.
+fn entry(g: &Graph, seq: u64, shape: Option<&str>) -> Option<serde_json::Value> {
+    use serde_json::{Map, Value, json};
+    let activity = NamedNode::new_unchecked(format!("urn:tripletrail:shapes:change:{seq}"));
+    let one = |p: &NamedNode| g.object_for_subject_predicate(&activity, p);
+    let number = |t: Option<TermRef<'_>>, prefix: &str| {
+        t.and_then(|t| match t {
+            TermRef::NamedNode(n) => n.as_str().strip_prefix(prefix)?.parse::<u64>().ok(),
+            _ => None,
+        })
+    };
+    const VERSION: &str = "urn:tripletrail:shapes:version:";
+    const PACK: &str = "urn:tripletrail:shapes:pack:";
+    // The shapes changed, by shape (or node shape and path), in the file's order of keys.
+    let mut shapes: BTreeMap<(String, String, String), Map<String, Value>> = BTreeMap::new();
+    let change_type = tts("ShapeChange");
+    for node in g.subjects_for_predicate_object(rdf::TYPE, &change_type) {
+        let get = |p: &str| g.object_for_subject_predicate(node, &tts(p));
+        let text = |p: &str| {
+            get(p)
+                .map(value_of)
+                .and_then(|v| v.as_str().map(str::to_owned))
+        };
+        let key = (
+            text("shape").unwrap_or_default(),
+            text("of").unwrap_or_default(),
+            text("path").unwrap_or_default(),
+        );
+        let change = text("change").unwrap_or_default();
+        let item = shapes.entry(key.clone()).or_insert_with(|| {
+            let mut m = Map::new();
+            for (name, v) in [("shape", &key.0), ("of", &key.1), ("path", &key.2)] {
+                if !v.is_empty() {
+                    m.insert(name.to_owned(), v.clone().into());
+                }
+            }
+            m.insert("change".to_owned(), "changed".into());
+            m
+        });
+        match get("field") {
+            Some(field) => {
+                let mut f = Map::new();
+                f.insert("field".to_owned(), value_of(field));
+                f.insert("change".to_owned(), change.into());
+                if let Some(old) = get("oldValue") {
+                    f.insert("old".to_owned(), value_of(old));
+                }
+                if let Some(new) = get("newValue") {
+                    f.insert("new".to_owned(), value_of(new));
+                }
+                if let Some(fields) = item
+                    .entry("fields")
+                    .or_insert_with(|| Value::Array(Vec::new()))
+                    .as_array_mut()
+                {
+                    fields.push(Value::Object(f));
+                }
+            }
+            None => {
+                item.insert("change".to_owned(), change.into());
+                if let Some(t) = get("oldValue").or_else(|| get("newValue")) {
+                    item.insert("turtle".to_owned(), value_of(t));
+                }
+            }
+        }
+    }
+    if let Some(shape) = shape
+        && !shapes.keys().any(|(s, of, _)| s == shape || of == shape)
+    {
+        return None;
+    }
+    let mut shapes: Vec<Value> = shapes
+        .into_values()
+        .map(|mut m| {
+            if let Some(Value::Array(fields)) = m.get_mut("fields") {
+                fields.sort_by_key(|f| f["field"].as_str().unwrap_or_default().to_owned());
+            }
+            Value::Object(m)
+        })
+        .collect();
+    // Node shapes before their property shapes, each in IRI order.
+    shapes.sort_by_key(|s| {
+        (
+            s["shape"]
+                .as_str()
+                .or(s["of"].as_str())
+                .unwrap_or_default()
+                .to_owned(),
+            s.get("of").is_some(),
+            s["path"].as_str().unwrap_or_default().to_owned(),
+        )
+    });
+    if let Some(shape) = shape {
+        shapes.retain(|s| s["shape"] == shape || s["of"] == shape);
+    }
+    let mut out = json!({
+        "seq": seq,
+        "at": one(&prov("endedAtTime")).map(value_of),
+        "by": one(&prov("wasAssociatedWith")).map(value_of),
+        "kind": one(&tts("changeKind")).map(value_of),
+        "note": one(&rdfs::COMMENT.into_owned()).map(value_of),
+        "shapes": shapes,
+    });
+    let generated = one(&prov("generated"));
+    if let Some(v) = number(generated, VERSION) {
+        out["version"] = v.into();
+        out["from"] = number(one(&prov("used")), VERSION).into();
+    }
+    if let Some(TermRef::NamedNode(n)) = generated
+        && let Some(label) = n.as_str().strip_prefix(PACK)
+    {
+        out["pack"] = label.into();
+    }
+    if let Some(TermRef::NamedNode(n)) = one(&prov("invalidated"))
+        && let Some(label) = n.as_str().strip_prefix(PACK)
+    {
+        out["pack"] = label.into();
+        out["removed"] = true.into();
+    }
+    if let Some(v) = number(one(&tts("restored")), VERSION) {
+        out["restored"] = v.into();
+    }
+    if one(&tts("truncated")).is_some() {
+        out["truncated"] = true.into();
+    }
+    Some(out)
+}
+
 /// What a shape is known by.
 #[derive(Clone)]
 struct Key {
