@@ -68,7 +68,7 @@ fn main() {
     // WARM=1: the columns built ahead, as `serve` does before the first query.
     if std::env::var("WARM").is_ok() {
         let t = Instant::now();
-        let n = engine.warm_range_columns(1_000_000);
+        let n = engine.warm_range_columns(1_000_000, usize::MAX);
         eprintln!(
             "{n:?} columns built ahead in {:.0} ms",
             t.elapsed().as_secs_f64() * 1000.0
