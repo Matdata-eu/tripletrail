@@ -283,3 +283,41 @@ fn a_second_value_written_later_is_seen() {
         .unwrap();
     assert_eq!(code(&other), Some(1));
 }
+
+/// A property shared with a much larger class (#1293): the small class's instances are
+/// looked up one by one rather than the property read in full, with the same answers.
+#[test]
+fn a_property_shared_with_a_larger_class_is_looked_up_per_instance() {
+    let mut nt = String::new();
+    for i in 0..3000 {
+        nt.push_str(&format!(
+            "<{EX}big{i:04}> a <{EX}Big> ; <{EX}name> \"b{i}\" .\n"
+        ));
+    }
+    for i in 0..250 {
+        nt.push_str(&format!(
+            "<{EX}one{i:03}> a <{EX}One> ; <{EX}name> \"o{i}\" .\n\
+             <{EX}two{i:03}> a <{EX}Two> ; <{EX}name> \"t{i}\" .\n"
+        ));
+    }
+    // A second name on the last of the Twos.
+    nt.push_str(&format!("<{EX}two249> <{EX}name> \"again\" .\n"));
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, nt.as_bytes()).unwrap();
+    let profile = engine.dataset_profile(ProfileOptions::default()).unwrap();
+    let name = |class: &str| {
+        profile
+            .classes
+            .iter()
+            .find(|c| c.class.as_str() == format!("{EX}{class}"))
+            .unwrap()
+            .properties
+            .iter()
+            .find(|p| p.property.as_str() == format!("{EX}name"))
+            .unwrap()
+            .max_count_all
+    };
+    assert_eq!(name("Big"), Some(1));
+    assert_eq!(name("One"), Some(1));
+    assert_eq!(name("Two"), None);
+}

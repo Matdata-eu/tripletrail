@@ -771,8 +771,10 @@ percent-encoded, so a customised set can override it by IRI) with:
   on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
   is single in the APIs and sortable on the Records page: on the tripletrail store this is one
   read of the property's quads as ids, sorted by subject (a class of a million records with
-  five such keys costs about 70 ms more), which counts every graph and what row rules hide; on
-  Oxigraph each instance is read, for classes of up to 100,000;
+  five such keys costs about 70 ms more), or, for a property with more than four quads per
+  instance (a label shared with larger classes), a lookup per instance; it counts every graph
+  (under row rules, what the caller may read); on Oxigraph each instance is read, for classes
+  of up to 100,000;
 - reader annotations in the `tts:` vocabulary (`http://w3id.org/tripletrail/shapes#`,
   [`crates/tripletrail/src/shapes/tts.ttl`](../crates/tripletrail/src/shapes/tts.ttl)): `tts:key` (a short name
   for APIs), `tts:labelPath`, `tts:labelStrip` (never generated: a regular expression, Rust

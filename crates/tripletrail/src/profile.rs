@@ -59,6 +59,9 @@ pub const MAX_LINKS_PER_NODE: usize = 4096;
 /// Instances of a class read one by one to confirm that a property has one value on each
 /// (#1293), on a store without ids to scan (Oxigraph): past this, none is confirmed.
 pub const MAX_COUNT_CHECKS: u64 = 100_000;
+/// A candidate property with more quads than this many per instance of the class is checked
+/// with a lookup per instance rather than a read of all its quads (#1293).
+const SCAN_FACTOR: u64 = 4;
 /// A literal longer than this (in bytes) among the values makes a property no code list.
 const MAX_LISTED_LENGTH: usize = 256;
 
@@ -713,9 +716,11 @@ impl Profiler<'_> {
     ///
     /// On the tripletrail store each candidate's quads are read as ids, sorted by subject: a
     /// subject with a second, different object is looked up for the class, so the read costs
-    /// one pass over the property's quads, not a lookup per instance. It reads all graphs and
-    /// what row rules hide too, so it errs towards "more than one". Elsewhere each instance's
-    /// links are read, for classes of at most [`MAX_COUNT_CHECKS`] instances.
+    /// one pass over the property's quads, not a lookup per instance. A property with more
+    /// than [`SCAN_FACTOR`] quads per instance (one shared with larger classes) is looked up
+    /// per instance instead, so the cost stays within a few reads per instance. Every graph is
+    /// read, so it errs towards "more than one". Elsewhere each instance's links are read, for
+    /// classes of at most [`MAX_COUNT_CHECKS`] instances.
     fn single_valued(
         &self,
         class: &NamedNode,
@@ -743,10 +748,19 @@ impl Profiler<'_> {
             };
             let mut read = 0u64;
             let mut single = HashSet::new();
+            // A property with far more quads than the class has instances (a label shared by
+            // many classes) is asked per instance instead, so a small class never pays for a
+            // read of a large property.
+            let mut per_instance: Vec<(NamedNode, TermId)> = Vec::new();
             for p in candidates {
                 let Some(id) = ids.term_id(p.as_ref().into()) else {
                     continue;
                 };
+                let quads = ids.estimate_ids(None, Some(id), None, GraphSelector::All) as u64;
+                if quads > instances.saturating_mul(SCAN_FACTOR) {
+                    per_instance.push((p, id));
+                    continue;
+                }
                 let mut last: Option<(TermId, TermId)> = None;
                 let mut one = true;
                 for [s, _, o, _] in ids.quad_ids_sorted(None, Some(id), None, GraphSelector::All, 0)
@@ -776,6 +790,28 @@ impl Profiler<'_> {
                 if one {
                     single.insert(p);
                 }
+            }
+            if !per_instance.is_empty() {
+                for [s, _, _, _] in
+                    ids.quad_ids_for_pattern(None, Some(kind), Some(class), GraphSelector::All)
+                {
+                    read += 1;
+                    if read.is_multiple_of(4096) {
+                        self.check()?;
+                    }
+                    per_instance.retain(|(_, id)| {
+                        let mut objects =
+                            ids.quad_ids_for_pattern(Some(s), Some(*id), None, GraphSelector::All);
+                        let Some(first) = objects.next() else {
+                            return true;
+                        };
+                        objects.all(|q| q[2] == first[2])
+                    });
+                    if per_instance.is_empty() {
+                        break;
+                    }
+                }
+                single.extend(per_instance.into_iter().map(|(p, _)| p));
             }
             return Ok(single);
         }
