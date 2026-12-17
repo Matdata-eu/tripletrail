@@ -190,6 +190,8 @@ Every resource has a page at `/ds/describe?iri=…`. Open
   **Export** (the description as Turtle, JSON-LD, N-Triples or RDF/XML).
 - **Overview** has the map of its geometries and its properties, grouped as the dataset's
   shapes say ([Make it yours: shapes](#make-it-yours-shapes)). Shapes can add tabs of their own.
+  An `rdf:List` value, such as a shape's `sh:in ( "a" "b" "c" )`, shows as its members in
+  order, with links to those that are resources; `()` shows as an empty list.
 - **All properties** lists every triple of the resource, **Incoming links** every link to it.
 - **Graph** draws its neighbourhood: what links to it on the left, its classes, links and
   values on the right. Click a node to open its page.
@@ -754,7 +756,10 @@ to all classes.
 around Brussels-Central: the station, the two sections that link to it and its geometry. The
 geometry has no IRI of its own (it is a blank node), so its node is named by the link to it and
 its WKT type, `hasGeometry · Point`; a blank node with a class shows the class instead, and
-one with a label its label. Click a node to open its links. Click S01 and then Brussels-South, and the graph grows to the sections leaving
+one with a label its label. A list (`rdf:List`) is one node named by its members,
+`(a b c)`; selecting it lists them in order in the side panel, each resource a link to start
+exploring there. A chain of list cells that loops or does not end stays a blank node.
+Click a node to open its links. Click S01 and then Brussels-South, and the graph grows to the sections leaving
 Brussels-South and the stations at their other ends. The new nodes appear around the one you
 opened; the nodes already drawn stay where they are.
 

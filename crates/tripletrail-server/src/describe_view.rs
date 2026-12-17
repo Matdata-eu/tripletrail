@@ -60,6 +60,8 @@ const MAX_CLASSES: usize = 64;
 /// Rows of a blank node, and how deep blank nodes are shown.
 const MAX_NESTED_ROWS: usize = 50;
 const MAX_DEPTH: usize = 3;
+/// The most members of an `rdf:List` shown whole; a longer list shows as its blank nodes.
+const MAX_LIST: usize = 1000;
 
 /// The label properties tried, after the shapes' `tts:labelPath`.
 const LABELS: [&str; 7] = [
@@ -207,6 +209,8 @@ pub(crate) enum Value {
     Literal(Literal),
     /// A blank node, as its own rows (property label, value).
     Blank(Vec<(Link, Value)>),
+    /// An `rdf:List`, as its members in order (#1275).
+    List(Vec<Value>),
 }
 
 pub(crate) struct Incoming {
@@ -330,6 +334,11 @@ impl Ctx<'_> {
     }
 
     fn value(&self, term: &Term, depth: usize) -> Value {
+        if depth < MAX_DEPTH
+            && let Some(members) = self.list(term)
+        {
+            return Value::List(members.iter().map(|m| self.value(m, depth + 1)).collect());
+        }
         match term {
             Term::NamedNode(n) => Value::Iri(self.link(n)),
             Term::Literal(l) => Value::Literal(l.clone()),
@@ -343,6 +352,43 @@ impl Ctx<'_> {
                     .collect(),
             ),
             other => Value::Literal(Literal::new_simple_literal(other.to_string())),
+        }
+    }
+
+    /// The members of the `rdf:List` that `term` starts, in order: `rdf:nil` is the empty
+    /// list. Each node of the chain is a blank node with one `rdf:first`, one `rdf:rest` and no
+    /// other property than `rdf:type rdf:List`; a chain that is not one, loops, or is longer
+    /// than `MAX_LIST` is not a list here.
+    fn list(&self, term: &Term) -> Option<Vec<Term>> {
+        let mut node = match term {
+            Term::NamedNode(n) if n.as_ref() == rdf::NIL => return Some(Vec::new()),
+            Term::BlankNode(b) => b.clone(),
+            _ => return None,
+        };
+        let mut members = Vec::new();
+        let mut seen = HashSet::new();
+        loop {
+            if !seen.insert(node.clone()) || members.len() >= MAX_LIST {
+                return None;
+            }
+            let (mut first, mut rest) = (None, None);
+            for q in self.quads(Some(node.as_ref().into()), None, None).take(4) {
+                let slot = match q.predicate.as_ref() {
+                    p if p == rdf::FIRST => &mut first,
+                    p if p == rdf::REST => &mut rest,
+                    p if p == rdf::TYPE && q.object == rdf::LIST.into_owned().into() => continue,
+                    _ => return None,
+                };
+                if slot.replace(q.object).is_some() {
+                    return None;
+                }
+            }
+            members.push(first?);
+            match rest? {
+                Term::NamedNode(n) if n.as_ref() == rdf::NIL => return Some(members),
+                Term::BlankNode(b) => node = b,
+                _ => return None,
+            }
         }
     }
 
@@ -1514,7 +1560,7 @@ fn viewer(named: Option<&str>, values: &[Value]) -> &'static str {
         return v;
     }
     match values.first() {
-        Some(Value::Blank(_)) => "DetailsViewer",
+        Some(Value::Blank(_) | Value::List(_)) => "DetailsViewer",
         Some(Value::Literal(_)) => "LiteralViewer",
         _ => "LabelViewer",
     }
@@ -2422,6 +2468,12 @@ fn value_json(v: &Value) -> Json {
             "type": "bnode",
             "rows": rows.iter().map(|(p, v)| json!({"property": link_json(p), "value": value_json(v)})).collect::<Vec<_>>(),
         }),
+        // A blank node still, to readers of the view that know no lists, with its members.
+        Value::List(members) => json!({
+            "type": "bnode",
+            "rows": [],
+            "list": members.iter().map(value_json).collect::<Vec<_>>(),
+        }),
     }
 }
 
@@ -2592,6 +2644,18 @@ fn html_value(out: &mut String, links: &PageLinks<'_>, v: &Value, viewer: &str) 
             }
             out.push_str("</table>");
         }
+        Value::List(members) if members.is_empty() => {
+            out.push_str("<span class=\"rdf-list empty\">empty list</span>");
+        }
+        Value::List(members) => {
+            out.push_str("<ol class=\"rdf-list\">");
+            for m in members {
+                out.push_str("<li>");
+                html_value(out, links, m, viewer_for(m));
+                out.push_str("</li>");
+            }
+            out.push_str("</ol>");
+        }
     }
 }
 
@@ -2676,7 +2740,7 @@ fn text_of(v: &Value) -> Option<&str> {
     match v {
         Value::Literal(l) => Some(l.value()),
         Value::Iri(l) => Some(l.iri.as_str()),
-        Value::Blank(_) => None,
+        Value::Blank(_) | Value::List(_) => None,
     }
 }
 
@@ -2706,7 +2770,7 @@ fn name_of(v: &Value) -> String {
             .clone()
             .unwrap_or_else(|| local_name(l.iri.as_str()).to_owned()),
         Value::Literal(l) => l.value().to_owned(),
-        Value::Blank(_) => String::new(),
+        Value::Blank(_) | Value::List(_) => String::new(),
     }
 }
 
@@ -5548,7 +5612,8 @@ ol.stops{list-style:none;padding-left:0;margin:0}ol.stops li{padding:.1rem 0}.st
 .step-chart .axis{stroke:var(--line)}.step-chart .tick{font-size:10px;fill:var(--muted)}\
 .step-chart .up{fill:#2e8540}.step-chart .down{fill:#c0392b}.step-chart .flat{fill:var(--muted)}\
 ul.tree,ul.tree ul{list-style:none;padding-left:1rem;margin:0}ul.tree{padding-left:0}.notation{font-family:monospace;color:var(--muted)}\
-table.nested{width:auto;font-size:.9rem}table.nested th{width:auto}img{max-width:20rem;max-height:14rem}\
+table.nested{width:auto;font-size:.9rem}ol.rdf-list{margin:0;padding-left:1.6rem}\
+.rdf-list.empty{color:var(--muted);font-style:italic}table.nested th{width:auto}img{max-width:20rem;max-height:14rem}\
 .more{color:var(--muted);font-size:.85rem}.unit{color:var(--muted)}\
 .badges{margin:.4rem 0}.badge{display:inline-block;border:1px solid var(--line);border-radius:.3rem;\
 padding:.05rem .5rem;margin:0 .3rem .3rem 0;font-size:.85rem}\

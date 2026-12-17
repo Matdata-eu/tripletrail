@@ -13,6 +13,11 @@
 
 window.TripleTrailExplore = (function () {
   const RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+  const RDF_FIRST = "http://www.w3.org/1999/02/22-rdf-syntax-ns#first";
+  const RDF_REST = "http://www.w3.org/1999/02/22-rdf-syntax-ns#rest";
+  const RDF_NIL = "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil";
+  /** The most list cells read for the lists of a group: past it, they stay blank nodes. */
+  const MAX_LIST_CELLS = 5000;
   const AS_WKT = "http://www.opengis.net/ont/geosparql#asWKT";
   /** WKT geometry types as a label writes them. */
   const WKT_TYPES = ["Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon", "GeometryCollection",
@@ -172,7 +177,7 @@ window.TripleTrailExplore = (function () {
     const r = near ? 80 + 12 * Math.sqrt(k) : 0;
     n = {
       id, iri: term.type === "uri" ? term.value : null, blank: term.type === "bnode",
-      label: term.type === "uri" ? shortName(term.value) : via ? shortName(via) : "blank node",
+      label: term.value === RDF_NIL && term.type === "uri" ? "empty list" : term.type === "uri" ? shortName(term.value) : via ? shortName(via) : "blank node",
       classes: [], x: (near ? near.x : 0) + r * Math.cos(angle), y: (near ? near.y : 0) + r * Math.sin(angle),
       vx: 0, vy: 0, pinned: false, fresh: true,
     };
@@ -236,7 +241,9 @@ window.TripleTrailExplore = (function () {
    */
   function describe(n, label, classes, wkt, via) {
     n.classes = [...new Set(classes)].sort();
-    if (n.blank) {
+    if (n.list) {
+      // A list keeps the name of its members.
+    } else if (n.blank) {
       const kind = n.classes.length ? shortName(n.classes[0]) : wkt;
       n.label = label || (kind ? shortName(via) + " · " + kind : shortName(via));
     } else if (label) {
@@ -244,6 +251,44 @@ window.TripleTrailExplore = (function () {
     }
     n.described = true;
   }
+  /**
+   * Finds the blank nodes `pattern` binds to ?o that start an rdf:List and draws each as one
+   * node with its members in order (#1275), instead of a chain of blank nodes. A chain with a
+   * cell of two firsts or rests, one that loops or does not end in rdf:nil stays a blank node.
+   */
+  async function readLists(pattern) {
+    const rows = await select("SELECT ?o ?c ?f ?r WHERE { { " + pattern + " } FILTER(isBlank(?o)) ?o <" + RDF_REST + ">* ?c . ?c <" +
+      RDF_FIRST + "> ?f ; <" + RDF_REST + "> ?r } LIMIT " + (MAX_LIST_CELLS + 1));
+    if (rows.length > MAX_LIST_CELLS) return;
+    const cells = new Map(); // head -> cell -> { f, r } (null for a cell read twice)
+    for (const b of rows) {
+      const head = nodeId(b.o), id = nodeId(b.c);
+      const chain = cells.get(head) || new Map();
+      cells.set(head, chain);
+      chain.set(id, chain.has(id) ? null : { f: b.f, r: b.r });
+    }
+    for (const [head, chain] of cells) {
+      const n = state.nodes.get(head);
+      if (!n || !n.blank) continue;
+      const members = [], seen = new Set();
+      let id = head, ok = false;
+      while (!seen.has(id)) {
+        seen.add(id);
+        const cell = chain.get(id);
+        if (!cell) break;
+        members.push(cell.f);
+        if (cell.r.type === "uri" && cell.r.value === RDF_NIL) { ok = true; break; }
+        if (cell.r.type !== "bnode") break;
+        id = nodeId(cell.r);
+      }
+      if (!ok) continue;
+      n.list = members;
+      n.label = "(" + members.map(memberName).join(" ") + ")";
+      n.described = true;
+    }
+  }
+  /** A member of a list as the node's name writes it. */
+  const memberName = (t) => (t.type === "uri" ? shortName(t.value) : t.type === "bnode" ? "[…]" : t.value);
   /** The optional patterns that give `?o` a label (?l), its classes (?c) and a WKT (?w). */
   const DESCRIBE_O = "OPTIONAL { VALUES ?lp { " + LABELS.map((l) => "<" + l + ">").join(" ") + " } ?o ?lp ?l } " +
     "OPTIONAL { ?o <" + RDF_TYPE + "> ?c FILTER(isIRI(?c)) } OPTIONAL { FILTER(isBlank(?o)) ?o <" + AS_WKT + "> ?w } ";
@@ -279,6 +324,7 @@ window.TripleTrailExplore = (function () {
       }
     }
     for (const g of byKey.values()) g.shown = g.count;
+    if (rows.some((b) => b.o.type === "bnode")) await readLists(branches.join(" UNION "));
   }
 
   /** Expands `node`: its groups, small ones drawn at once. */
@@ -323,6 +369,8 @@ window.TripleTrailExplore = (function () {
       }
     }
     await describeBlanks(group.node, group.dir, group.pred);
+    const x = iriRef(group.node.iri), p = iriRef(group.pred);
+    if (x && p) await readLists(group.dir === "out" ? x + " " + p + " ?o" : "?o " + p + " " + x);
     group.shown = want;
     if (group.count > INLINE) state.openGroups.set(group.key, Math.ceil(want / size));
     if (!quiet) { await describeNodes(); restart(); save(); }
@@ -749,7 +797,14 @@ window.TripleTrailExplore = (function () {
     const { el } = ui;
     const head = [
       el("h3", {}, n.label),
-      n.iri ? el("p", { class: "mono small ex-iri with-copy" }, el("span", {}, n.iri), ui.copyButton(n.iri)) : el("p", { class: "muted small" }, "A blank node: it can be shown, not expanded."),
+      n.iri ? el("p", { class: "mono small ex-iri with-copy" }, el("span", {}, n.iri), ui.copyButton(n.iri))
+        : n.list ? el("p", { class: "muted small" }, "A list of " + n.list.length.toLocaleString() + (n.list.length === 1 ? " member" : " members") + ", in order:")
+        : el("p", { class: "muted small" }, "A blank node: it can be shown, not expanded."),
+      n.list ? el("ol", { class: "ex-list" }, n.list.map((t) => el("li", {}, t.type === "uri"
+        ? el("a", { href: "/$/ui/explore/" + encodeURIComponent(state.ds) + "?iri=" + encodeURIComponent(t.value), title: t.value,
+          onclick: (e) => { e.preventDefault(); ui.go("explore/" + encodeURIComponent(state.ds) + "?iri=" + encodeURIComponent(t.value)); } }, shortName(t.value))
+        : t.type === "bnode" ? el("span", { class: "muted" }, "a blank node")
+        : el("span", {}, t.value, t["xml:lang"] ? el("span", { class: "muted small" }, " @" + t["xml:lang"]) : null)))) : null,
       n.classes.length ? el("p", { class: "small" }, "Type: ", ...n.classes.flatMap((c, i) => [i ? ", " : "", el("span", { title: c }, shortName(c))])) : null,
       el("div", { class: "toolbar" },
         n.iri ? (state.open.has(n.iri)

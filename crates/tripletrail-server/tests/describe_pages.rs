@@ -1,7 +1,7 @@
 //! Describe pages (#140): any IRI of a dataset gets a readable page, from the shapes the
 //! describe reader reads (generated from the profile, under the dataset's own DASH shapes).
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tripletrail::Engine;
 use tripletrail::oxigraph::io::RdfFormat;
 use tripletrail_server::{Options, Server};
@@ -2214,4 +2214,68 @@ fn a_page_has_tabs_a_graph_its_data_model_and_its_rdf() {
         ttl.contains("example:BE1 a example:OperationalPoint"),
         "{ttl}"
     );
+}
+
+#[test]
+fn rdf_lists_show_whole() {
+    let (base, _dir) = serve(
+        "@prefix sh: <http://www.w3.org/ns/shacl#> .\n\
+         @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .\n\
+         @prefix ex: <http://example.com/> .\n\
+         ex:S a sh:NodeShape ; sh:property [ sh:path ex:kind ; sh:in ( \"a\" \"b\" \"c\" ) ] ;\n\
+           ex:none () ; ex:links ( ex:L1 ex:L2 ) .\n\
+         ex:Loop a ex:Thing ; ex:loop _:x . _:x rdf:first \"x\" ; rdf:rest _:x .\n",
+        "lists",
+    );
+    let v = view_of(&base, "S");
+    let rows = rows_of(&v);
+    let by = |p: &str| {
+        rows.iter()
+            .find(|r| r["property"] == p)
+            .unwrap_or_else(|| panic!("no row {p} in {v}"))
+    };
+    let shape = &by("http://www.w3.org/ns/shacl#property")["values"][0]["rows"];
+    let in_ = shape
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["property"]["iri"] == "http://www.w3.org/ns/shacl#in")
+        .unwrap();
+    let members: Vec<&str> = in_["value"]["list"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no list in {in_}"))
+        .iter()
+        .map(|m| m["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(members, ["a", "b", "c"]);
+    assert_eq!(
+        by("http://example.com/none")["values"][0]["list"],
+        json!([])
+    );
+    assert_eq!(
+        by("http://example.com/links")["values"][0]["list"][1]["value"],
+        "http://example.com/L2"
+    );
+    // The page draws them as ordered lists, with links to the members that are resources.
+    let html = ureq::get(&format!(
+        "{base}/kg/describe?iri=http%3A%2F%2Fexample.com%2FS&format=html"
+    ))
+    .call()
+    .unwrap()
+    .into_string()
+    .unwrap();
+    assert!(
+        html.contains("<ol class=\"rdf-list\"><li><span class=\"lit\">a</span></li><li>"),
+        "{html}"
+    );
+    assert!(html.contains("empty list"));
+    assert!(html.contains("http%3A%2F%2Fexample.com%2FL2") || html.contains("example.com/L2"));
+    // A chain that loops is shown as its blank nodes.
+    let v = view_of(&base, "Loop");
+    let looped = &rows_of(&v)
+        .into_iter()
+        .find(|r| r["property"] == "http://example.com/loop")
+        .unwrap()["values"][0];
+    assert!(looped.get("list").is_none(), "{looped}");
+    assert_eq!(looped["type"], "bnode");
 }
