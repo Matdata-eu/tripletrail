@@ -5197,7 +5197,12 @@ curl http://localhost:7878/kg/api/openapi.json
   or with authentication a policy that may write those graphs; under row-level rules writes go
   through SPARQL only (403).
 - **`/{ds}/api/openapi.json`** (and **`openapi.yaml`**, the same as YAML) is an OpenAPI 3.1 definition made from the same shapes: a path
-  per dataset and per record, with their reads and writes, and a schema per dataset.
+  per dataset and per record, with their reads and writes, and a schema per dataset. A list
+  names every parameter it takes (`f`, `limit`, `offset`, `timeout`, `q` when the dataset
+  has a label, `bbox` when it has a geometry, and a key filter per key), its answers in each
+  format `f` names (`application/ld+json`, `application/json`, `application/geo+json` for a
+  dataset with a geometry, `text/csv`) and the `406` for a format it does not name; a record
+  the same, with `f` and `timeout` (#1305).
 - **Errors** (#659). A 4xx is `application/problem+json` (RFC 9457, the `Problem` schema):
   `type` (`about:blank`), `title`, `status` and `detail`, such as `No class Nope` or
   `No record https://example.org/rail#NOPE in Station` (the id decoded). A refused write's
