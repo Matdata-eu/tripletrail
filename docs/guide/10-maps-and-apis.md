@@ -977,6 +977,40 @@ run to run:
 <https://example.org/rail#BXC> <http://www.opengis.net/ont/geosparql#hasGeometry> _:
 ```
 
+**To query** opens the links shown as a question to ask of the whole dataset, in a new tab
+of the Query page (the tab you had stays as it was). Each node becomes a variable named after
+its label, and each link a triple pattern with its predicate. Select a node and tick **Keep this
+IRI in To query** to write that node as itself instead, or **Add its class in To query** to add
+`?x a <Class>`. The button is off until a link is shown. For Brussels-Central with S01 and S02 opened, the geometries
+hidden with **Filter**, and Brussels-Central kept, the new tab holds:
+
+<!-- test: file pattern.rq -->
+```sparql
+# The links shown on the Explore page of ds, from https://example.org/rail#BXC, as a pattern:
+# each node a variable, unless kept as its IRI.
+SELECT DISTINCT ?S02 ?S01 ?Brussels_South ?Brussels_North WHERE {
+  ?S02 <https://example.org/rail#from> <https://example.org/rail#BXC> .
+  ?S01 <https://example.org/rail#to> <https://example.org/rail#BXC> .
+  ?S01 <https://example.org/rail#from> ?Brussels_South .
+  ?S02 <https://example.org/rail#to> ?Brussels_North .
+}
+LIMIT 100
+```
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/sparql -H 'Accept: text/csv' \
+  -H 'Content-Type: application/sparql-query' --data-binary @pattern.rq
+```
+
+Its answers are every pair of sections that meets at Brussels-Central the same way, the pair
+drawn among them:
+
+<!-- test: output contains -->
+```text
+https://example.org/rail#S02,https://example.org/rail#S01,https://example.org/rail#BXS,https://example.org/rail#BXN
+```
+
 **SVG** saves the picture.
 
 **Map** shows a map beside the graph. Every node with a GeoSPARQL geometry is drawn on it:
@@ -2824,6 +2858,47 @@ curl -s -D - -o /dev/null 'http://localhost:7878/$/datasets/ds/shapes' | grep -i
 ```text
 TripleTrail-Shapes: pack rail-pack@v4.0; local; version=4
 ```
+
+### See what changed in the shapes
+
+Every change of a dataset's shapes is recorded: a save on the Shapes page, a file or set put
+through the API, a rollback, a pull from git, and a pack installed or removed. Each record is a
+PROV-O activity with who made it (the agent of the API key or sign-in), when, the note given
+with it, the version it made from which, and each shape and field that changed, with the old
+and the new value. The records are kept with the shapes, and `…/shapes/sparql` reads them as
+the graph `urn:tripletrail:shapes:history`. The packs this chapter installed, oldest first:
+
+<!-- test: file history.rq -->
+```sparql
+PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX tts: <http://w3id.org/tripletrail/shapes#>
+SELECT ?made (COUNT(?change) AS ?changes) WHERE {
+  GRAPH <urn:tripletrail:shapes:history> {
+    ?a tts:changeKind "pack" ; tts:sequence ?n ; prov:generated ?made .
+    OPTIONAL { ?change prov:wasGeneratedBy ?a }
+  }
+} GROUP BY ?made ?n ORDER BY ?n
+```
+
+<!-- test: run -->
+```sh
+curl -s 'http://localhost:7878/$/datasets/ds/shapes/sparql' -H 'Accept: text/csv' \
+  --data-urlencode query@history.rq
+```
+
+<!-- test: output -->
+```text
+made,changes
+urn:tripletrail:shapes:pack:rail@1.0,1
+urn:tripletrail:shapes:pack:rail@1.1,1
+urn:tripletrail:shapes:pack:rail-pack@v2.0,2
+urn:tripletrail:shapes:pack:rail-pack@v4.0,2
+```
+
+Release 4.0, installed by `--pack` as the server started, removed the station shape and added
+the platform one: two changes. Each change is a `tts:ShapeChange` with `tts:change` (`added`,
+`removed` or `changed`), `tts:shape` (or, for a property shape without an IRI, `tts:of` its node
+shape and `tts:path`), and, for a field, `tts:field` with `tts:oldValue` and `tts:newValue`.
 
 ### Draw a line between two features
 
