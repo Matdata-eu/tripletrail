@@ -733,6 +733,16 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-fv-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sb-fv-n { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 .sb-range-pair { display: flex; align-items: center; gap: 6px; }
+/* A number facet's bar chart (#1270): a bar per bucket, the chosen range highlighted. */
+.sb-bars { margin-bottom: 6px; }
+.sb-bars[aria-busy=true] { opacity: .6; }
+.sb-bars-row { display: flex; align-items: flex-end; gap: 2px; height: 48px; touch-action: none; user-select: none; }
+.sb-bar { flex: 1 1 0; height: 100%; display: flex; align-items: flex-end; padding: 0; border: 0; background: none; cursor: pointer; min-width: 0; }
+.sb-bar-fill { display: block; width: 100%; background: var(--border); border-radius: 2px 2px 0 0; }
+.sb-bar:hover .sb-bar-fill, .sb-bar.dragging .sb-bar-fill { background: var(--muted); }
+.sb-bar.on .sb-bar-fill { background: var(--brand-fill); }
+.sb-bar:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.sb-bars-axis { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
 .sb-range { width: 0; flex: 1 1 0; }
 .sb-other { border-top: 1px solid var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .sb-other .sb-builder { gap: 6px; }

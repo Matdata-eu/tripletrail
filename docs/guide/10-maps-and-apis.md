@@ -282,6 +282,10 @@ The **filter panel** left of the results has a facet for each property of the cl
   of them, and **no value** keeps those without one. A link's facet has a box to find a value by
   name, and **Show more** lists more values.
 - A number has a from and to pair (both ends included), and a date an after and before pair.
+  Above a number's pair, a small bar chart shows how its values spread among the results the
+  other filters leave: click a bar, or drag over several, to set the range to them (an end at
+  the lowest or highest value leaves that side open). The bars of the chosen range are
+  highlighted.
 - **Filter properties** finds a facet by its name. The first four facets are open; the others
   open with a click, and only then ask the server for their values.
 - On a narrow screen the panel folds into a **Filters (n)** button above the results.
@@ -415,6 +419,25 @@ curl -s -G http://localhost:7878/ds/search/values --data-urlencode 'm={"class": 
 "count":3,"iri":true,"label":"Brussels-South"
 "count":2,"iri":true,"label":"Brussels-North"
 "count":1,"iri":true,"label":"Brussels-Central"
+```
+
+With `buckets`, a number's values come in that many equal-width bars (at most 50) instead,
+as the facet's chart draws them: the lowest and highest value, how many results have one, and
+each bar's ends and count. Here the sections' speeds in five bars:
+
+<!-- test: run -->
+```sh
+curl -s -G http://localhost:7878/ds/search/values --data-urlencode 'm={"class": "Section"}' \
+  --data-urlencode key=maxSpeed --data-urlencode buckets=5 | grep -o '"count":[0-9]*'
+```
+
+<!-- test: output -->
+```text
+"count":2
+"count":3
+"count":6
+"count":0
+"count":1
 ```
 
 `/ds/search/classes` lists the classes and their properties with the kind of each, and
