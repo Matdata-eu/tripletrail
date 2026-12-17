@@ -3436,6 +3436,17 @@ fn serve(args: ServeArgs) -> Result<()> {
         let (alias, target) = split_pair(a, "--alias")?;
         alias_pairs.push((alias.to_owned(), target.to_owned()));
     }
+    // Every name a dataset or alias gets here passes the admin API's check (#1333): a name
+    // such as `$` would load but never be reached.
+    check_names(
+        config.as_deref(),
+        datasets
+            .iter()
+            .map(|n| ("--dataset", n.as_str()))
+            .chain(attached.iter().map(|(n, ..)| ("--attach", n.as_str())))
+            .chain(alias_pairs.iter().map(|(n, _)| ("--alias", n.as_str())))
+            .chain(packs.iter().map(|(n, _)| ("--pack", n.as_str()))),
+    )?;
     let catalog_text = match &catalog {
         Some(path) => {
             let text = std::fs::read_to_string(path)
@@ -4034,6 +4045,28 @@ fn license_command(command: LicenseCommand) -> Result<()> {
     Ok(())
 }
 
+/// Stops `serve` at the first bad dataset or alias name of `names` (option, name), naming the
+/// option and, for a name that is not on the command line itself, the configuration file
+/// (or environment variable) it came from (#1333).
+fn check_names<'a>(
+    config: Option<&std::path::Path>,
+    names: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Result<()> {
+    let argv: Vec<String> = std::env::args().collect();
+    for (flag, name) in names {
+        if let Err(e) = tripletrail_server::check_dataset_name(name) {
+            let typed = argv.iter().any(|a| a.contains(name)) && !name.is_empty();
+            let from = match config {
+                Some(c) if !typed => format!(" (from {} or the environment)", c.display()),
+                None if !typed => " (from the environment)".to_owned(),
+                _ => String::new(),
+            };
+            return Err(format!("{flag}{from}: {e}").into());
+        }
+    }
+    Ok(())
+}
+
 /// The command line, with the options of `serve --config FILE` added (#826).
 fn command_line() -> Result<Vec<std::ffi::OsString>> {
     use clap::CommandFactory;
@@ -4228,6 +4261,9 @@ fn run() -> Result<()> {
             keep_wkt_text,
             files,
         } => {
+            // A directory of the location that `serve` could reach (#1333), and never outside it.
+            tripletrail_server::check_dataset_name(&dataset)
+                .map_err(|e| format!("--dataset: {e}"))?;
             if let Some(bytes) = memory_limit {
                 tripletrail::store::Store::set_memory_limit(bytes);
             }

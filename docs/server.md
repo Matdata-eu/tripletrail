@@ -19,6 +19,13 @@ tripletrail serve --location /data/tripletrail --admin-token "$TOKEN"
 Open <http://localhost:7878/> for the web UI. Without `--dataset` or `--attach` the server
 serves one dataset named `ds`.
 
+A dataset or alias name is up to 200 letters, digits, `_`, `-` and `.`, and does not start
+with `.`, so that it is one path segment that no reserved path (`/$/`, `/~/`) takes. The same
+check applies whichever way the name comes (#1333): the admin API answers 400, and `serve`
+(`--dataset`, `--attach`, `--alias`, `--pack` or the configuration file) and `load --dataset`
+stop with a message naming the option, and the file when the name came from it:
+`Error: --alias (from tripletrail.yaml or the environment): invalid dataset name "~": …`.
+
 The image is published for linux/amd64 and linux/arm64. Each one carries an SBOM and a
 provenance attestation, and is signed with cosign, keyless, by the workflow that built it
 (images published before signing began are not). This checks one and reads its SBOM:
@@ -209,7 +216,10 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   objects are mostly numbers, dates or date-times, with up to a million distinct values each
   (#1327; the value-ordered columns that range `FILTER`s and `ORDER BY … LIMIT` read; logged
   as `{ds}: range indexes: N built in S s`, 0.76 s for 3 columns of 4 million offers, after
-  which the first such query takes 3 ms instead of 50 to 400 ms), and then makes its map in the background, one dataset
+  which the first such query takes 3 ms instead of 50 to 400 ms; they take at most half the facet indexes' budget, an eighth of the dataset's
+  `maxMemory` or of `--memory-limit` (the lower; with neither, of the machine's memory), and
+  the columns past it are left to the first query that needs them, logged as
+  `…, N left to the first query that needs them (past M MB of memory)`, #1331), and then makes its map in the background, one dataset
   after the other (#92): the map's collections (the profile of the data) and the unfiltered
   facet counts of each, the boxes of the lines a collection draws between two features
   (`tts:lineBetween`, below), then the map search's full-text index (7 s on RINF's eight
@@ -3926,9 +3936,12 @@ REST API and GraphQL pages add its origin to their `img-src`.
 empty). The banner is `{"text", "level", "link"}`, each link `{"label", "url"}`, and the
 defaults `{"dataset", "home", "theme", "mapView", "mapViews"}` (`home` is `datasets` and
 `theme` `auto` when unset; `mapViews` holds the per-dataset start views by name). It and `/$/ui/brand/…` need no credentials, also
-with [authentication](#authentication) on: they hold no data, but they do name the default
-dataset and the datasets that have their own map view, so a caller without access to those
-datasets can read their names. The About dialog keeps naming
+with [authentication](#authentication) on: they hold no data. With authentication, the
+defaults name only datasets the caller may list: `dataset` is null and `mapViews` leaves out
+the datasets the request's credentials (if any) may not read, and the answer is
+`Cache-Control: private, no-cache`. The web UI's page does the same for the browser that
+loads it, and the web UI then asks for the defaults again with its token, so a token's datasets
+count. The About dialog keeps naming
 TripleTrail, its version and the licences of what it ships, whatever the name.
 
 ## Linked Data

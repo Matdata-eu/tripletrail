@@ -213,7 +213,8 @@ dataset's IRIs and strings once, for queries with `MIN`, `MAX` or `ORDER BY` on 
 log line `ds: string ranks of N terms`), and builds the range index of each property whose
 values are numbers, dates or date-times (with up to a million distinct values), so that the
 first `FILTER(?v > 10)` or date range after a start does not wait for it (the log line
-`ds: range indexes: N built in S s`). A load, an update or new shapes make the counts
+`ds: range indexes: N built in S s`; with `--memory-limit` or a memory quota they take at
+most an eighth of it, and the line says how many were left to the first query). A load, an update or new shapes make the counts
 out of date, so the server makes the map again once the dataset has kept still for half a
 minute after one, and logs `ds: after a change, map ready: …`; a load of many batches is
 made again once, after its last batch. The map tiles away from what a write changed are kept
