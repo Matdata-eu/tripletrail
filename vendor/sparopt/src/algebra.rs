@@ -592,8 +592,9 @@ impl Add for Expression {
     type Output = Self;
 
     fn add(self, rhs: Self) -> Self {
-        let (left, right) = order_pair(self, rhs);
-        Self::Add(Box::new(left), Box::new(right))
+        // tripletrail: as sparopt 0.3.10 (#1340), the operands stay in their order: `+` is not
+        // commutative on every pair of types, so they are not ordered by hash as `*`'s are.
+        Self::Add(Box::new(self), Box::new(rhs))
     }
 }
 
@@ -1856,5 +1857,24 @@ fn lookup_term_pattern_variables<'a>(
             callback(v);
         }
         lookup_term_pattern_variables(&t.object, callback);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// tripletrail (#1340, sparopt 0.3.10): `+` keeps its operands in their order, whichever
+    /// way their hashes go; `*` may still order them.
+    #[test]
+    fn a_sum_keeps_its_operands_in_order() {
+        for (a, b) in [("a", "b"), ("b", "a"), ("d", "p"), ("x", "y"), ("start", "length")] {
+            let (a, b) = (Variable::new_unchecked(a), Variable::new_unchecked(b));
+            let sum = Expression::from(a.clone()) + Expression::from(b.clone());
+            assert_eq!(
+                sum,
+                Expression::Add(Box::new(a.into()), Box::new(b.into()))
+            );
+        }
     }
 }
