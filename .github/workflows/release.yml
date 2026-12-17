@@ -186,10 +186,10 @@ jobs:
             tar -C pkg -czf "dist/$name.tar.gz" "$name"
           done
           # The tools app as static files (#47), for a web server of its own: made by the
-          # release's own binary, for the root of a site, reading from the site itself until
+          # release's own binary (the packaged copy, which is executable), for the root of a site, reading from the site itself until
           # config.json names a server.
           tools="tripletrail-tools-$VERSION"
-          out/linux_amd64/tripletrail tools-bundle "pkg/$tools"
+          "pkg/tripletrail-$VERSION-x86_64-unknown-linux-gnu/tripletrail" tools-bundle "pkg/$tools"
           cp LICENSE NOTICE THIRD_PARTY_LICENSES.md "pkg/$tools/"
           tar -C pkg -czf "dist/$tools.tar.gz" "$tools"
           ls -l dist
