@@ -3867,7 +3867,9 @@ defaults `{"dataset", "home", "theme", "mapView", "mapViews"}` (`home` is `datas
 with [authentication](#authentication) on: they hold no data. With authentication, the
 defaults name only datasets the caller may list: `dataset` is null and `mapViews` leaves out
 the datasets the request's credentials (if any) may not read, and the answer is
-`Cache-Control: private, no-cache`. The web UI's page does the same. The About dialog keeps naming
+`Cache-Control: private, no-cache`. The web UI's page does the same for the browser that
+loads it, and the web UI then asks for the defaults again with its token, so a token's datasets
+count. The About dialog keeps naming
 TripleTrail, its version and the licences of what it ships, whatever the name.
 
 ## Linked Data
