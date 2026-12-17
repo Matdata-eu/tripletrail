@@ -331,15 +331,17 @@ fn object_counts(
 /// or date-times (#1327), so that the first range query after a start reads them rather than
 /// waiting for them: those with at most `max_values` distinct objects, half of them or more
 /// of one of those kinds, until the columns hold 4 x `max_values` values in all (each holds its
-/// literals). Answers the columns built, `None` when the store can't tell (not the
-/// tripletrail store, or its counts are not kept per predicate).
-pub(crate) fn warm(engine: &Engine, max_values: usize) -> Option<usize> {
+/// literals) and while the range columns' heap stays within `max_bytes` (#1331): a column
+/// that would take it past is left out. Answers the columns built and those left out, `None`
+/// when the store can't tell (not the tripletrail store, or its counts are not kept per
+/// predicate).
+pub(crate) fn warm(engine: &Engine, max_values: usize, max_bytes: usize) -> Option<RangeWarmUp> {
     use tripletrail_store::{GraphSelector, Kind};
     let Dataset::TripleTrail(store) = &engine.store else {
         return None;
     };
     let at = store.snapshot();
-    let (mut built, mut held) = (0, 0);
+    let (mut done, mut held) = (RangeWarmUp::default(), 0);
     for (p, ..) in at.predicate_counts()? {
         if held >= max_values.saturating_mul(4) {
             break;
@@ -377,20 +379,44 @@ pub(crate) fn warm(engine: &Engine, max_values: usize) -> Option<usize> {
             continue;
         };
         for (space, n) in by_space {
-            if n * 2 >= objects.len()
-                && engine
-                    .spatial
-                    .ranges
-                    .column_of(engine, &predicate, space, None, Some(&at))
-                    .is_some()
+            if n * 2 < objects.len() {
+                continue;
+            }
+            let ranges = &engine.spatial.ranges;
+            if ranges.heap_size().saturating_add(column_size(n)) > max_bytes {
+                done.left_out += 1;
+                continue;
+            }
+            if engine
+                .spatial
+                .ranges
+                .column_of(engine, &predicate, space, None, Some(&at))
+                .is_some()
             {
-                built += 1;
+                done.built += 1;
                 held += n;
             }
         }
     }
-    Some(built)
+    Some(done)
 }
+
+/// What [`warm`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RangeWarmUp {
+    /// The columns built.
+    pub built: usize,
+    /// The columns left out: they would have taken the range columns past the bytes allowed.
+    pub left_out: usize,
+}
+
+/// The heap of a column of `values` values, as [`RangeIndexes::heap_size`] counts it.
+fn column_size(values: usize) -> usize {
+    size_of::<NumericColumn>() + values * PER_VALUE
+}
+
+/// The heap a column's value takes: its number, its count and its literal.
+const PER_VALUE: usize = size_of::<f64>() + size_of::<u64>() + size_of::<Literal>() + 56;
 
 /// Value-ordered indexes of numeric objects, per predicate, built on first use.
 ///
@@ -591,11 +617,10 @@ impl RangeIndexes {
     /// Roughly the heap bytes of the built columns (#225): a numeric literal's lexical form
     /// is short, so each value is counted with its literal's struct and datatype IRI.
     pub(crate) fn heap_size(&self) -> usize {
-        const PER_VALUE: usize = size_of::<f64>() + size_of::<u64>() + size_of::<Literal>() + 56;
         self.columns
             .lock_unpoisoned()
             .values()
-            .map(|(_, c)| size_of::<NumericColumn>() + c.literals.len() * PER_VALUE)
+            .map(|(_, c)| column_size(c.literals.len()))
             .sum()
     }
 
@@ -1363,9 +1388,14 @@ mod tests {
                 .lock_unpoisoned()
                 .contains_key(&(p, space, None))
         };
+        let done = |built, left_out| Some(RangeWarmUp { built, left_out });
         // Past the limit of distinct values: none.
-        assert_eq!(engine.warm_range_columns(10), Some(0));
-        assert_eq!(engine.warm_range_columns(1000), Some(2));
+        assert_eq!(engine.warm_range_columns(10, usize::MAX), done(0, 0));
+        // Room for one column of 100 values, not two (#1331).
+        let one = column_size(100) + column_size(28) / 2;
+        assert_eq!(engine.warm_range_columns(1000, one), done(1, 1));
+        assert!(ranges.heap_size() <= one);
+        assert_eq!(engine.warm_range_columns(1000, usize::MAX), done(2, 0));
         assert!(held("n", Space::Number));
         assert!(held("d", Space::Date));
         assert!(!held("name", Space::Number));
