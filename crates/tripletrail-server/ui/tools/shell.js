@@ -189,10 +189,11 @@ function crossLinks(ds, iri) {
     el("span", { class: "muted small" }, "Open in"),
     el("a", { class: "btn small", href: ctx.link("explore", ds, "iri=" + enc(iri)), "data-route": "" }, "Explore"),
     el("a", { class: "btn small", href: ctx.link("map", ds, "feature=" + enc(iri)), "data-route": "" }, "Map"),
-    el("button", { class: "btn small", type: "button", onclick: () => {
+    // A DESCRIBE query only of an IRI that can stand between < and > as it is.
+    /^[a-z][a-z0-9+.-]*:[^\s<>"{}|^`\\]*$/i.test(iri) ? el("button", { class: "btn small", type: "button", onclick: () => {
       try { sessionStorage.setItem("tripletrail-open-query", `DESCRIBE <${iri}>`); } catch (e) { /* storage off */ }
       go("query/" + enc(ds));
-    } }, "Query"));
+    } }, "Query") : null);
 }
 function describe(ds) {
   const iri = new URLSearchParams(location.search).get("iri") || "";
@@ -214,6 +215,13 @@ $("#describe-form").addEventListener("submit", (e) => {
 $("#describe-frame").addEventListener("load", (e) => {
   let loc;
   try { loc = e.target.contentWindow.location; } catch (err) { return; }
+  // A link to another site opens in a new tab, not in the frame.
+  try {
+    e.target.contentDocument.addEventListener("click", (c) => {
+      const a = c.target.closest && c.target.closest("a[href]");
+      if (a && new URL(a.href, loc.href).origin !== location.origin) { a.target = "_blank"; a.rel = "noopener"; }
+    });
+  } catch (err) { /* not this site's page */ }
   if (!loc || !shownDataset) return;
   if (path(loc.pathname) !== "/" + enc(shownDataset) + "/describe") return;
   const iri = new URLSearchParams(loc.search).get("iri");
