@@ -252,7 +252,7 @@ window.TripleTrailRecords = (function () {
     const p = columnsOf(cls).find((x) => x.key === c.key);
     const o = opsOf(p ? p.kind : "").find((x) => x.op === c.op) || { says: c.op };
     const name = (p && (p.title || p.key)) || c.key;
-    return name + " " + o.says + (c.value == null ? "" : " " + (c.op === "between" ? c.value.replace("..", "–") : c.value));
+    return name + " " + o.says + (c.value == null ? "" : " " + (c.op === "between" ? c.value.replaceAll("..", "–") : c.value));
   }
 
   /** The search the grid runs: its class, the chips, the search box's text and the sort. */

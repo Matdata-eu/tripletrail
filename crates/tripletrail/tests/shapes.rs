@@ -129,7 +129,8 @@ fn generated_shapes_from_a_profile() {
     // Assets have no geometry: hidden from the map.
     let asset = shapes::generated_shape(&iri(&format!("{EX}Asset")));
     assert!(object(&g, &asset, &format!("{TTS}hiddenFrom")).is_some());
-    // A sample of part of the instances claims no cardinality.
+    // A sample of part of the instances claims no sh:minCount; sh:maxCount 1 only when every
+    // instance was read for it (#1293): each signal has one status.
     let small = engine
         .dataset_profile(ProfileOptions {
             sample: 5,
@@ -139,7 +140,13 @@ fn generated_shapes_from_a_profile() {
     let g = shapes::generate(&small);
     let status = property_shape(&g, &signal, &format!("{EX}status")).unwrap();
     assert!(object(&g, &status, &format!("{SH}minCount")).is_none());
-    assert!(object(&g, &status, &format!("{SH}maxCount")).is_none());
+    assert_eq!(
+        object(&g, &status, &format!("{SH}maxCount")),
+        Some(
+            oxigraph::model::Literal::new_typed_literal("1", oxigraph::model::vocab::xsd::INTEGER)
+                .into()
+        )
+    );
 }
 
 #[test]

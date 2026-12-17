@@ -1,0 +1,171 @@
+// The Search page's Map view (#1288): the results shown on a MapLibre map beside their list, and
+// the link that opens the same search on the Map page. Plain JavaScript like builder.js, which
+// calls TripleTrailSearchMap; the link's part has no browser in it, so node tests it.
+"use strict";
+
+(function (root, make) {
+  if (typeof module === "object" && module.exports) module.exports = make();
+  else root.TripleTrailSearchMap = make();
+})(typeof self !== "undefined" ? self : this, function () {
+  /** The Map page's link filters for a search: `{collection}.{key}=value` (repeated for any of
+   *  several), `.min`/`.max` for a range, `.text` for words, `area=` for the map area, and the
+   *  other layers hidden. `facets` is the collection's facets (/tiles/facets/{collection}),
+   *  `others` the other collections' ids. Gives `{query, left}`: the link's query, and the
+   *  conditions it cannot say, as text, to tell the reader. */
+  function mapQuery(model, collection, facets, others) {
+    const q = new URLSearchParams();
+    const left = [];
+    const facet = (key) => (facets || []).find((f) => f.key === key);
+    const say = (w) => [w.key, w.op, w.label || w.value].filter((x) => x != null && x !== "").join(" ");
+    const put = (w) => {
+      const f = facet(w.key);
+      if (!f) return false;
+      const at = collection + "." + w.key;
+      if (f.range) {
+        const n = (v) => v !== "" && Number.isFinite(Number(v));
+        if (w.op === "eq" && n(w.value)) { q.append(at + ".min", w.value); q.append(at + ".max", w.value); return true; }
+        if (w.op === "ge" && n(w.value)) { q.append(at + ".min", w.value); return true; }
+        if (w.op === "le" && n(w.value)) { q.append(at + ".max", w.value); return true; }
+        if (w.op === "between") {
+          const [lo, hi] = String(w.value || "").split("..");
+          if ((lo === "" || n(lo)) && (hi === "" || n(hi)) && (lo || hi)) {
+            if (lo) q.append(at + ".min", lo);
+            if (hi) q.append(at + ".max", hi);
+            return true;
+          }
+        }
+        return false;
+      }
+      if (f.text) {
+        if (w.op === "contains" && w.value) { q.append(at + ".text", w.value); return true; }
+        return false;
+      }
+      if (w.op === "is" && w.value != null && w.value !== "") { q.append(at, String(w.value)); return true; }
+      if (w.op === "true" || w.op === "false") { q.append(at, w.op); return true; }
+      return false;
+    };
+    for (const w of model.where || []) {
+      if (w && Array.isArray(w.any)) {
+        // Any of several values of one property: the Map page's repeated values.
+        const same = w.any.length && w.any.every((x) => x.key === w.any[0].key && (x.op === "is" || x.op === "true" || x.op === "false"));
+        const f = same && facet(w.any[0].key);
+        if (f && !f.range && !f.text) w.any.forEach(put);
+        else left.push(w.any.map(say).join(" or "));
+      } else if (w && !put(w)) left.push(say(w));
+    }
+    if (model.q) left.push(`the name search "${model.q}"`);
+    if (Array.isArray(model.area) && model.area.length === 4) {
+      const [w, s, e, n] = model.area;
+      q.set("area", `POLYGON((${w} ${s}, ${e} ${s}, ${e} ${n}, ${w} ${n}, ${w} ${s}))`);
+    }
+    const hide = (others || []).filter((id) => id !== collection);
+    if (hide.length) q.set("hide", hide.join(","));
+    return { query: q.toString(), left };
+  }
+
+  /** The OGC API path of a feature: its IRI with `%`, `#` and `?` escaped, then URL-encoded, as
+   *  the server names features. */
+  const featureId = (iri) => encodeURIComponent(iri.replace(/%/g, "%25").replace(/#/g, "%23").replace(/\?/g, "%3F"));
+
+  // ---------- the map (browser only) ----------
+  let lib = null;
+  function loadLibrary(vendor) {
+    if (lib) return Promise.resolve(lib);
+    const css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = vendor + "maplibre-gl.css";
+    document.head.append(css);
+    return import(vendor + "maplibre-gl.mjs").then((m) => (lib = m.Map ? m : m.default));
+  }
+  /** Geometries already fetched, by dataset, collection and IRI. */
+  const geometries = new Map();
+  const styles = new Map();
+
+  /** Each row's geometry from the OGC API, six at a time; a row without one gets null. */
+  async function geometriesOf(base, ds, collection, rows) {
+    const out = new Array(rows.length).fill(null);
+    let next = 0;
+    const one = async () => {
+      while (next < rows.length) {
+        const i = next++;
+        const key = ds + "\u0000" + collection + "\u0000" + rows[i].iri;
+        if (!geometries.has(key)) {
+          const url = base + "/" + encodeURIComponent(ds) + "/ogc/collections/" + encodeURIComponent(collection) + "/items/" + featureId(rows[i].iri);
+          geometries.set(key, fetch(url, { headers: { Accept: "application/geo+json" } })
+            .then((r) => (r.ok ? r.json() : null)).then((f) => (f && f.geometry) || null).catch(() => null));
+        }
+        out[i] = await geometries.get(key);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(6, rows.length) }, one));
+    return out;
+  }
+
+  /** Draws `rows` of `collection` on a map in `element`. `hover(i)` is told the row under the
+   *  pointer (or -1), `open(i)` a click on one. Gives `{highlight(i), missing}`, or null when
+   *  MapLibre cannot run. */
+  async function show(element, { base, ds, collection, rows, hover, open, accent }) {
+    const vendor = base + "/$/ui/vendor/maplibre/";
+    const [maplibre, geoms, style] = await Promise.all([
+      loadLibrary(vendor).catch(() => null),
+      geometriesOf(base, ds, collection, rows),
+      styles.get(ds) || styles.set(ds, fetch(base + "/" + encodeURIComponent(ds) + "/tiles/style.json").then((r) => (r.ok ? r.json() : {})).catch(() => ({}))).get(ds),
+    ]);
+    if (!maplibre || !maplibre.Map || !element.isConnected) return null;
+    const features = [];
+    geoms.forEach((g, i) => { if (g) features.push({ type: "Feature", id: i, geometry: g, properties: { i, label: rows[i].label || rows[i].iri } }); });
+    const b = ((style.metadata && style.metadata["tripletrail:basemaps"]) || []).find((x) => x && x.tiles);
+    const colour = accent || "#1f5fbf";
+    const on = ["boolean", ["feature-state", "hover"], false];
+    const map = new maplibre.Map({
+      container: element,
+      attributionControl: { compact: true },
+      style: {
+        version: 8,
+        sources: {
+          ...(b ? { base: { type: "raster", tiles: [b.tiles], tileSize: 256, maxzoom: b.maxzoom ?? 19, attribution: b.attribution || "" } } : {}),
+          rows: { type: "geojson", data: { type: "FeatureCollection", features } },
+        },
+        layers: [
+          { id: "background", type: "background", paint: { "background-color": "#eef2f6" } },
+          ...(b ? [{ id: "base", type: "raster", source: "base", paint: { "raster-saturation": -1, "raster-contrast": -0.1 } }] : []),
+          { id: "rows-fill", type: "fill", source: "rows", filter: ["==", ["geometry-type"], "Polygon"],
+            paint: { "fill-color": colour, "fill-opacity": ["case", on, 0.45, 0.2] } },
+          { id: "rows-line", type: "line", source: "rows", filter: ["!=", ["geometry-type"], "Point"],
+            paint: { "line-color": ["case", on, "#e8590c", colour], "line-width": ["case", on, 6, 3] } },
+          { id: "rows-point", type: "circle", source: "rows", filter: ["==", ["geometry-type"], "Point"],
+            paint: { "circle-color": ["case", on, "#e8590c", colour], "circle-radius": ["case", on, 8, 5], "circle-stroke-color": "#fff", "circle-stroke-width": 1.5 } },
+        ],
+      },
+    });
+    map.addControl(new maplibre.NavigationControl({ showCompass: false }), "top-right");
+    // The rows' extent, or Europe when none has a geometry.
+    const box = [180, 90, -180, -90];
+    const walk = (c) => { if (typeof c[0] === "number") { box[0] = Math.min(box[0], c[0]); box[1] = Math.min(box[1], c[1]); box[2] = Math.max(box[2], c[0]); box[3] = Math.max(box[3], c[1]); } else c.forEach(walk); };
+    for (const f of features) if (f.geometry.coordinates) walk(f.geometry.coordinates);
+    if (box[0] <= box[2]) map.fitBounds([[box[0], box[1]], [box[2], box[3]]], { padding: 40, maxZoom: 15, duration: 0 });
+    else map.jumpTo({ center: [8, 50], zoom: 3 });
+    let lit = -1;
+    const highlight = (i) => {
+      if (lit >= 0) map.setFeatureState({ source: "rows", id: lit }, { hover: false });
+      lit = geoms[i] ? i : -1;
+      if (lit >= 0) map.setFeatureState({ source: "rows", id: lit }, { hover: true });
+      element.dataset.lit = String(lit);
+    };
+    const layers = ["rows-fill", "rows-line", "rows-point"];
+    let ready = false;
+    let wanted = -1;
+    map.on("load", () => {
+      ready = true;
+      if (wanted >= 0) highlight(wanted);
+      for (const l of layers) {
+        map.on("mousemove", l, (e) => { map.getCanvas().style.cursor = "pointer"; const i = e.features[0].properties.i; highlight(i); hover && hover(i); });
+        map.on("mouseleave", l, () => { map.getCanvas().style.cursor = ""; highlight(-1); hover && hover(-1); });
+        map.on("click", l, (e) => open && open(e.features[0].properties.i));
+      }
+    });
+    return { map, highlight: (i) => { wanted = i; if (ready) highlight(i); }, missing: geoms.filter((g) => !g).length, drawn: features.length };
+  }
+
+  return { mapQuery, featureId, show };
+});

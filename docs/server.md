@@ -76,7 +76,8 @@ for Fuseki or oxigraph-server work unchanged:
   the binary formats are read with a scale of at most 1,000 digits. `GET`, `PUT` (replace), `POST` (append; bulk load, the
   fastest way to write millions of triples), `DELETE`. `/{ds}/get` is read only. An upload is
   parsed in full before anything is written, so a body with a syntax error is answered with
-  400 and changes nothing (`PUT` does not empty the graph). `--max-upload` (bytes) caps its size.
+  400 and changes nothing (`PUT` does not empty the graph). A triple term nested more than 128
+  levels deep is such an error, in every format (in Thrift and Protobuf, more than 64). `--max-upload` (bytes) caps its size.
   An upload of up to 100,000 quads is one transaction: a `PUT` replaces the graph at once
   (readers never see it empty), and the spatial index and cached counts are updated rather
   than rebuilt. So is a `PUT` of up to 1,000,000 quads that replaces a graph holding quads on
@@ -729,7 +730,8 @@ instances first:
 - `label`, `superclasses` (`rdfs:subClassOf`) and `labelProperties`, the label properties its
   instances use (`skos:prefLabel`, `rdfs:label`, `schema:name`, `dct:title`…);
 - `properties`, most used first: on how many sampled instances (`instances`), how many values,
-  `minCount` and `maxCount` per instance (`minCount` 0 when some have none), how many IRIs,
+  `minCount` and `maxCount` per instance (`minCount` 0 when some have none), `maxCountAll`
+  (the most on any instance of the whole class, when known; see below), how many IRIs,
   blank nodes and literals, the `datatypes`, `languages` and target `classes` of the values,
   and `distinctValues` for a code list (at most 20 values, each used twice on average);
 - `geometries`: the property paths by which instances reach a geometry literal (direct
@@ -766,7 +768,14 @@ percent-encoded, so a customised set can override it by IRI) with:
 - per property a property shape: `sh:path`, `sh:name` (the property's label, else its local
   name), `sh:nodeKind`, `sh:datatype` or `sh:class` when the values agree, `sh:in` for a code
   list, and `sh:minCount`/`sh:maxCount` as seen, only when every instance was read (a sample
-  says nothing about the others);
+  says nothing about the others). In a class larger than the sample, a property with one value
+  on every sampled instance gets `sh:maxCount 1` when no instance has two (#1293), so its key
+  is single in the APIs and sortable on the Records page: on the tripletrail store this is one
+  read of the property's quads as ids, sorted by subject (a class of a million records with
+  five such keys costs about 70 ms more), or, for a property with more than four quads per
+  instance (a label shared with larger classes), a lookup per instance; it counts every graph
+  (under row rules, what the caller may read); on Oxigraph each instance is read, for classes
+  of up to 100,000;
 - reader annotations in the `tts:` vocabulary (`http://w3id.org/tripletrail/shapes#`,
   [`crates/tripletrail/src/shapes/tts.ttl`](../crates/tripletrail/src/shapes/tts.ttl)): `tts:key` (a short name
   for APIs), `tts:labelPath`, `tts:labelStrip` (never generated: a regular expression, Rust
@@ -3682,7 +3691,7 @@ workspace:
   [`/{ds}/tiles/preview`](#previews-of-proposed-shapes) and opens the Map page on the preview
   (`/$/ui/map/{ds}?preview=ID`), under a banner that says it is not saved.
 
-  `/$/ui/workbench?configure={name}` (the **Configure with AI** link of the Map and Search pages)
+  `/$/ui/workbench?configure={name}` (the **Configure with AI** link of the Map page)
   makes a workspace "Configure {name}" holding a copy of the dataset's own shape files
   (`GET …/shapes/files`, none when it has no `--location`), and opens it on the AI tab with that
   dataset picked (`?ai={name}` on a workspace link does the same). Promote replaces the whole set,
@@ -4153,10 +4162,25 @@ in the browser's `localStorage` (`tripletrail-ui_embedding-models`).
 
 ### The search builder
 
-The web UI's **Search** page (`/$/ui/search/{ds}`) builds a search from a class and conditions
-on its properties ("Find Section where maxSpeed > 120 and from is Brussels-South"), shows the
-results with a link to each describe page, keeps the search in its link, and opens its SPARQL
-on the Query page. Three endpoints serve it, and programs; they read the same `search`
+The web UI's **Search** page (`/$/ui/search/{ds}`, the top bar's dataset when the path names
+none) opens on the largest class's results (#1265). Its classes are tabs with their `count`
+(four, the rest under **More (n)**), and a search box sets the search's `q`. A filter panel
+(#1266) has a facet per property: values with their counts (`/search/values` with the facet's
+own condition left out by `at`, and the number without a value from a `missing` search with
+`limit=1`) whose ticks make an `is` condition or an `any` group of them (`true`/`false` for
+booleans, `missing` for no value), and from/to pairs that make `between`, `ge` or `le` for numbers
+and `after` and `before` for dates. Four facets are open at first; a folded one asks nothing
+until it is opened. Other conditions ("Section where line contains 2") are edited under
+**Other conditions**. The results follow each change (after 250 ms; an older answer is
+dropped), the text and each complete condition show as chips to remove, and the search stays in
+the link (`?m=`, the JSON below), so links made before keep working. The results (#1267) show
+as a **Table**, as **Cards** or, for a class with `geometry`, on a **Map** (#1288: each row's
+geometry from the OGC API's item of the class's `collection`; **Open on the Map page** turns
+`is`, `true`/`false`, number ranges and `contains` into the Map page's link filters and `area`
+into a polygon, and names the rest) (the link's `view`, which the page keeps and does not send);
+**Columns (n)** sets `show`, a click on a header of the name or of a `single` property sets
+`sort`, and they come 50 at a time (`limit=50`, **Show 50 more** asks the next `offset`, up to
+1,000,000). Each result links to its describe page and to Explore, and **Open in Query** opens the search's SPARQL on the Query page. Three endpoints serve it, and programs; they read the same `search`
 reader's shapes, and a limited caller sees only what it can read.
 
 - `GET /{ds}/search/classes` lists the classes to search: `id` (the REST API's dataset id),
