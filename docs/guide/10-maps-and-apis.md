@@ -309,10 +309,16 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
 - **Search this area**, in a layer's **Filter** panel on the Map page, opens the Search page
   on that class within the area the map shows, as an "In the map area" chip. Its × searches
   everywhere again.
+- **Save search** keeps the search under a name, in your browser, for the dataset: the class,
+  text, conditions, columns, sort and view. **Saved (n)**, beside the class tabs, lists them:
+  click one to open it again, or **Rename** or **Remove** it. They stay in this browser only;
+  to give a search to someone else, send its link.
 - **Copy link** gives a link that opens the same search, the class, text, conditions,
   columns, sort and view included.
-- **Open in Query** puts the SPARQL of the search in a new tab of the Query page, to refine
-  it there.
+- **Download ▾ CSV** downloads the matching results with the shown columns, up to 10,000 rows
+  (the `f=csv` answer below).
+- **SPARQL ▾** shows the SPARQL of the search, with a button to copy it, and **Open in Query**
+  puts it in a new tab of the Query page, to refine it there.
 
 Programs can run the same search. It is JSON in the `m` parameter: the class, the conditions
 (`where`), extra columns (`show`) and the search box's text (`q`). This finds the fast sections leaving Brussels-South:
