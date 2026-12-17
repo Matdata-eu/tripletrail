@@ -962,6 +962,27 @@ pub(crate) fn values(
             })?,
         None => 20,
     };
+    // A number key's values in equal-width buckets, for the facet's bar chart (#1270).
+    let buckets = match params.get("buckets") {
+        Some(b) => {
+            if params.get("q").is_some() || params.get("limit").is_some() {
+                return Err(HttpError::bad_request(
+                    "buckets counts every value: it takes no q or limit",
+                ));
+            }
+            Some(
+                b.parse::<usize>()
+                    .ok()
+                    .filter(|b| (1..=MAX_BUCKETS).contains(b))
+                    .ok_or_else(|| {
+                        HttpError::bad_request(format!(
+                            "buckets is a number from 1 to {MAX_BUCKETS}"
+                        ))
+                    })?,
+            )
+        }
+        None => None,
+    };
     let sets = sets_for(state, entry, view, Reader::Search)?;
     let (set, mut pattern, _) = pattern(&sets, &m, at, Some((entry, view)))?;
     let field = set
@@ -970,6 +991,21 @@ pub(crate) fn values(
         .find(|f| f.key == *key)
         .ok_or_else(|| HttpError(422, format!("{} has no key {key}", set.title)))?;
     let (kind, _) = kind(&sets, field);
+    if let Some(n) = buckets {
+        if kind != "number" {
+            return Err(HttpError(422, format!("{key} is not a number")));
+        }
+        pattern.push(format!("?s {} ?v . FILTER(isNumeric(?v))", field.path));
+        let body = histogram(entry, &pattern, n, timeout, view)?;
+        let mut body = body;
+        body["key"] = key.into();
+        body["kind"] = kind.into();
+        return Ok(Reply::bytes(
+            200,
+            "application/json",
+            body.to_string().into_bytes(),
+        ));
+    }
     let geometry = set
         .geometry
         .as_ref()
@@ -1027,6 +1063,100 @@ pub(crate) fn values(
         "application/json",
         body.to_string().into_bytes(),
     ))
+}
+
+/// The most buckets `/search/values?buckets=` makes.
+const MAX_BUCKETS: usize = 50;
+
+/// A number key's values (`?v` of `?s` in `pattern`, numeric only) in `n` equal-width buckets
+/// (#1270): `min`, `max`, `total` (the resources with a value) and `buckets`, each
+/// `{from, to, count}`, `[from, to)` and the last `[from, to]`. A resource is counted in every
+/// bucket that holds one of its values, as `between` finds it. When every value is a whole
+/// number and the range holds fewer than `n`, a bucket per whole number (`from` = `to`).
+fn histogram(
+    entry: &Entry,
+    pattern: &[String],
+    n: usize,
+    timeout: Option<Duration>,
+    view: &View,
+) -> Result<Value, HttpError> {
+    use tripletrail::oxigraph::model::Term;
+    let number = |t: &Option<Term>| match t {
+        Some(Term::Literal(l)) => l.value().trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    let body = pattern.join("\n  ");
+    let range = crate::ogc::run(
+        entry,
+        &format!(
+            "SELECT (MIN(?v) AS ?lo) (MAX(?v) AS ?hi) (COUNT(DISTINCT ?s) AS ?t) \
+             (MIN(IF(?v = FLOOR(?v), 1, 0)) AS ?whole) WHERE {{\n  {body}\n}}"
+        ),
+        timeout,
+        view,
+    )?;
+    let empty = || Ok(json!({ "min": null, "max": null, "total": 0, "buckets": [] }));
+    let Some(row) = range.first() else {
+        return empty();
+    };
+    let (lo, hi) = match (number(&row[0]), number(&row[1])) {
+        (Some(lo), Some(hi)) if lo.is_finite() && hi.is_finite() => (lo, hi),
+        _ => return empty(),
+    };
+    let total = number(&row[2]).unwrap_or(0.0) as u64;
+    let whole = number(&row[3]) == Some(1.0);
+    let range = json!({ "min": lo, "max": hi, "total": total });
+    if lo == hi {
+        let mut out = range;
+        out["buckets"] = json!([{ "from": lo, "to": hi, "count": total }]);
+        return Ok(out);
+    }
+    // A bar per whole number when they are fewer than n.
+    let per_value = whole && hi - lo + 1.0 < n as f64;
+    let (n, width) = if per_value {
+        ((hi - lo) as usize + 1, 1.0)
+    } else {
+        (n, (hi - lo) / n as f64)
+    };
+    let lit = |x: f64| format!("({x})");
+    let found = crate::ogc::run(
+        entry,
+        &format!(
+            "SELECT ?b (COUNT(DISTINCT ?s) AS ?c) WHERE {{\n  {body}\n  \
+             BIND(IF(?v >= {hi}, {last}, FLOOR((?v - {lo}) / {width})) AS ?b)\n}}\nGROUP BY ?b",
+            hi = lit(hi),
+            last = n - 1,
+            lo = lit(lo),
+            width = lit(width),
+        ),
+        timeout,
+        view,
+    )?;
+    let mut counts = vec![0u64; n];
+    for r in &found {
+        if let (Some(b), Some(c)) = (number(&r[0]), number(&r[1])) {
+            let b = (b.max(0.0) as usize).min(n - 1);
+            counts[b] += c as u64;
+        }
+    }
+    let buckets: Vec<Value> = counts
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let from = lo + i as f64 * width;
+            let to = if per_value {
+                from
+            } else if i + 1 == n {
+                hi
+            } else {
+                lo + (i + 1) as f64 * width
+            };
+            json!({ "from": from, "to": to, "count": c })
+        })
+        .collect();
+    let mut out = range;
+    out["buckets"] = buckets.into();
+    Ok(out)
 }
 
 /// `GET /{ds}/search/sparql?m=`: the SPARQL of a search, to run or edit elsewhere.

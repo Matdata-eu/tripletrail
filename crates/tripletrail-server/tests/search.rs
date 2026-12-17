@@ -1066,3 +1066,97 @@ fn keys_of_a_class_larger_than_the_sample_are_single() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(ids(&sorted), ["S1249", "S1248"]);
 }
+
+/// A number key's values in buckets for the facet's bar chart (#1270): `buckets=N` on
+/// `/search/values` gives the range, the resources with a value, and a count per equal-width
+/// bucket, each the count a `between` of that bucket finds; with one value per resource they
+/// sum to the total. The other conditions narrow them, and a small whole-number range gets a
+/// bucket per value.
+#[test]
+fn number_values_come_in_buckets() {
+    let base = network();
+    let all = json!({"class": "Section", "where": [], "show": []});
+    let answer = suggest(&base, &all, &[("key", "maxSpeed"), ("buckets", "5")]);
+    assert_eq!(answer["kind"], "number", "{answer}");
+    assert_eq!(answer["min"], 50.0, "{answer}");
+    assert_eq!(answer["max"], 300.0, "{answer}");
+    assert_eq!(answer["total"], 12, "{answer}");
+    let buckets = answer["buckets"].as_array().unwrap();
+    assert_eq!(buckets.len(), 5);
+    let counts: Vec<u64> = buckets
+        .iter()
+        .map(|b| b["count"].as_u64().unwrap())
+        .collect();
+    assert_eq!(counts.iter().sum::<u64>(), 12, "{answer}");
+    // The other conditions narrow them.
+    let fast = json!({"class": "Section", "where": [{"key": "maxSpeed", "op": "ge", "value": "200"}], "show": []});
+    let narrowed = suggest(&base, &fast, &[("key", "maxSpeed"), ("buckets", "5")]);
+    assert_eq!(narrowed["total"], 1, "{narrowed}");
+    // ... unless `at` leaves that condition out, as a facet asks for its own key.
+    let own = suggest(
+        &base,
+        &fast,
+        &[("key", "maxSpeed"), ("buckets", "5"), ("at", "0")],
+    );
+    assert_eq!(own["total"], 12, "{own}");
+
+    // A section with two lengths counts in both their buckets, as between finds it.
+    ureq::post(&format!("{base}/net/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(
+            "PREFIX ex: <https://example.org/rail#>\nINSERT DATA { ex:S01 ex:lengthKm 63 }",
+        )
+        .unwrap();
+    let lengths = suggest(&base, &all, &[("key", "lengthKm"), ("buckets", "4")]);
+    let buckets = lengths["buckets"].as_array().unwrap();
+    let sum: u64 = buckets.iter().map(|b| b["count"].as_u64().unwrap()).sum();
+    assert_eq!(sum, lengths["total"].as_u64().unwrap() + 1, "{lengths}");
+    for (i, b) in buckets.iter().enumerate() {
+        let (from, to) = (b["from"].as_f64().unwrap(), b["to"].as_f64().unwrap());
+        // [from, to), the last [from, to]: between up to just under to, but for the last.
+        let to = if i + 1 < buckets.len() { to - 1e-9 } else { to };
+        let model = json!({"class": "Section", "where": [{"key": "lengthKm", "op": "between", "value": format!("{from}..{to}")}], "show": []});
+        let (status, found, body) = find(&base, &model, Some("1"));
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(found["count"], b["count"], "bucket {i} {b}: {body}");
+    }
+
+    // A whole-number range smaller than the buckets asked: a bucket per value.
+    let speeds = json!({"class": "Section", "where": [{"key": "maxSpeed", "op": "le", "value": "52"}], "show": []});
+    ureq::post(&format!("{base}/net/update"))
+        .set("Content-Type", "application/sparql-update")
+        .send_string(
+            "PREFIX ex: <https://example.org/rail#>\nINSERT DATA { ex:S02 ex:maxSpeed 52 }",
+        )
+        .unwrap();
+    let small = suggest(&base, &speeds, &[("key", "maxSpeed"), ("buckets", "12")]);
+    let froms: Vec<f64> = small["buckets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["from"].as_f64().unwrap())
+        .collect();
+    assert_eq!(froms, [50.0, 51.0, 52.0], "{small}");
+
+    // Refused: no number, a bad count, q or limit with it.
+    for (params, code) in [
+        (vec![("key", "line"), ("buckets", "4")], 422),
+        (vec![("key", "maxSpeed"), ("buckets", "0")], 400),
+        (vec![("key", "maxSpeed"), ("buckets", "51")], 400),
+        (vec![("key", "maxSpeed"), ("buckets", "4"), ("q", "1")], 400),
+        (
+            vec![("key", "maxSpeed"), ("buckets", "4"), ("limit", "3")],
+            400,
+        ),
+    ] {
+        let mut request =
+            ureq::get(&format!("{base}/net/search/values")).query("m", &all.to_string());
+        for (k, v) in &params {
+            request = request.query(k, v);
+        }
+        match request.call() {
+            Err(ureq::Error::Status(c, _)) => assert_eq!(c, code, "{params:?}"),
+            other => panic!("{params:?}: {other:?}"),
+        }
+    }
+}

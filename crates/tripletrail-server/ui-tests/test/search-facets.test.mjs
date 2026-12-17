@@ -197,3 +197,45 @@ test("Facets: on a narrow screen they fold into a Filters (n) button", async (t)
   assert.equal(await page.locator("#sb-facets").isVisible(), true);
   assert.equal(await btn.getAttribute("aria-expanded"), "true");
 });
+
+test("Facets: a number facet's bar chart counts the values, follows the other filters and sets the range (#1270)", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/$/ui/search/ds");
+  await count(page).filter({ hasText: "12 of 12 Section" }).waitFor();
+  await facet(page, "maxSpeed").locator("summary").click();
+  const bars = facet(page, "maxSpeed").locator(".sb-bar");
+  await bars.first().waitFor();
+  assert.equal(await bars.count(), 12);
+  const counts = async () => (await bars.evaluateAll((x) => x.map((b) => b.getAttribute("aria-label")))).map((l) => Number(/: (\d+) results$/.exec(l)[1]));
+  assert.equal((await counts()).reduce((a, b) => a + b, 0), 12);
+  assert.match(await facet(page, "maxSpeed").locator(".sb-bars-axis").innerText(), /50\s+300/);
+  // The other filters narrow the bars: only the section that is not electrified.
+  await facet(page, "electrified").getByRole("checkbox", { name: /^no, 1 results$/ }).check();
+  await count(page).filter({ hasText: "1 of 12 Section" }).waitFor();
+  await page.waitForFunction(() => [...document.querySelectorAll('.sb-facet[data-key="maxSpeed"] .sb-bar')]
+    .reduce((a, b) => a + Number(/: (\d+) results$/.exec(b.getAttribute("aria-label"))[1]), 0) === 1);
+  await facet(page, "electrified").getByRole("checkbox", { name: /^no/ }).uncheck();
+  await count(page).filter({ hasText: "12 of 12 Section" }).waitFor();
+  await page.waitForFunction(() => [...document.querySelectorAll('.sb-facet[data-key="maxSpeed"] .sb-bar')]
+    .reduce((a, b) => a + Number(/: (\d+) results$/.exec(b.getAttribute("aria-label"))[1]), 0) === 12);
+  // A bar by keyboard: its range, between its ends, and it is highlighted.
+  const fourth = bars.nth(4);
+  const [from, to] = /^([\d.,]+)–([\d.,]+):/.exec(await fourth.getAttribute("aria-label")).slice(1).map((x) => x.replace(/,/g, ""));
+  await fourth.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector('.sb-facet[data-key="maxSpeed"] .sb-bar.on'));
+  assert.deepEqual(model(page).where, [{ key: "maxSpeed", op: "between", value: `${Number(from)}..${Number(to)}` }]);
+  assert.equal(await page.inputValue('[aria-label="maxSpeed from"]'), String(Number(from)));
+  assert.equal(await facet(page, "maxSpeed").locator(".sb-bar.on").count(), 1);
+  // Dragging from a middle bar to the last: from that bar up, the top left open.
+  const box = async (i) => bars.nth(i).boundingBox();
+  const a = await box(6), z = await box(11);
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height - 2);
+  await page.mouse.down();
+  await page.mouse.move(z.x + z.width / 2, z.y + z.height - 2, { steps: 6 });
+  await page.mouse.up();
+  const start = Number(/^([\d.,]+)–/.exec(await bars.nth(6).getAttribute("aria-label"))[1].replace(/,/g, ""));
+  await page.waitForFunction((v) => JSON.parse(new URL(location.href).searchParams.get("m")).where[0]?.value === v, String(start));
+  assert.deepEqual(model(page).where, [{ key: "maxSpeed", op: "ge", value: String(start) }]);
+  assert.equal(await page.inputValue('[aria-label="maxSpeed to"]'), "");
+});

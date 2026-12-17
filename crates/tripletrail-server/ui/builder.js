@@ -329,7 +329,11 @@ window.TripleTrailSearch = (function () {
       el("summary", { class: "sb-facet-head", title: p.description || null }, p.title,
         Facets.owned(model, p).length ? el("span", { class: "sb-facet-on", "aria-label": "filtered" }, " •") : null),
       body);
-    if (kind === "range") body.append(rangeInputs(p));
+    if (kind === "range") {
+      // A number's values as bars (#1270), filled in by loadFacet.
+      if (p.kind === "number") body.append(el("div", { class: "sb-bars", role: "group", "aria-label": p.title + ": how many results each range has" }));
+      body.append(rangeInputs(p));
+    }
     else {
       if (p.kind !== "boolean") {
         // A name box for references; for text, once there are more values than shown.
@@ -362,13 +366,93 @@ window.TripleTrailSearch = (function () {
   /** Loads the values of every open facet again (after a change elsewhere). */
   function refreshFacets() {
     const c = classOf(model.class);
-    for (const p of c.properties) if (openFacets && openFacets.has(p.key) && Facets.facetKind(p) === "values") loadFacet(p);
+    for (const p of c.properties) {
+      if (!openFacets || !openFacets.has(p.key)) continue;
+      const kind = Facets.facetKind(p);
+      if (kind === "values" || (kind === "range" && p.kind === "number")) loadFacet(p);
+    }
+  }
+
+  /** Bars a number facet draws. */
+  const BARS = 12;
+  /**
+   * A number facet's bar chart (#1270): the values in equal-width buckets among the results the
+   * other conditions leave (`/search/values?buckets=`, this facet's own condition left out), the
+   * chosen range highlighted. A click on a bar, or a drag over several, sets the range; an end
+   * at the lowest or highest value leaves that side open. On an error the bars stay away and
+   * the from/to boxes still work.
+   */
+  async function loadBars(p, d) {
+    const box = d.querySelector(".sb-bars");
+    if (!box) return;
+    const mine = (facetAsked.get(p.key) || 0) + 1;
+    facetAsked.set(p.key, mine);
+    const sent = sentModel();
+    const own = Facets.owned(sent, p);
+    const at = own.length ? own[0] : null;
+    box.setAttribute("aria-busy", "true");
+    let r;
+    try {
+      r = await ui.api("GET", "/" + encodeURIComponent(shown.ds) + "/search/values?m=" + encodeURIComponent(JSON.stringify(sent)) + withPreview(),
+        { params: { key: p.key, at, buckets: BARS } });
+    } catch (e) {
+      if (facetAsked.get(p.key) !== mine) return;
+      box.removeAttribute("aria-busy");
+      box.replaceChildren();
+      box.hidden = true;
+      return;
+    }
+    if (facetAsked.get(p.key) !== mine) return;
+    box.removeAttribute("aria-busy");
+    box.hidden = !r.buckets.length;
+    const top = Math.max(1, ...r.buckets.map((b) => b.count));
+    const num = (x) => ui.fmtNum(Math.round(x * 1000) / 1000);
+    const words = (b) => b.from === b.to ? num(b.from) : num(b.from) + "–" + num(b.to);
+    // The chosen range, to highlight the bars it covers.
+    const chosen = Facets.range(model, p);
+    const lo = chosen.from === "" ? -Infinity : Number(chosen.from);
+    const hi = chosen.to === "" ? Infinity : Number(chosen.to);
+    // A bar is in the range when its middle is (neighbours share an edge).
+    const on = (b) => (chosen.from !== "" || chosen.to !== "") && (b.from + b.to) / 2 >= lo && (b.from + b.to) / 2 <= hi;
+    let start = null;
+    const pick = (i, j) => {
+      const [a, z] = i <= j ? [i, j] : [j, i];
+      // The ends as the bars name them (three decimals at most), not a bucket's raw edge.
+      const end = (x) => String(Math.round(x * 1000) / 1000);
+      const from = a === 0 ? "" : end(r.buckets[a].from);
+      const to = z === r.buckets.length - 1 ? "" : end(r.buckets[z].to);
+      Facets.setRange(model, p, from, to);
+      const [f, t] = d.querySelectorAll(".sb-range");
+      if (f) f.value = from;
+      if (t) t.value = to;
+      markFacet(p);
+      builder(); changed();
+    };
+    const bars = r.buckets.map((b, i) => el("button", {
+      type: "button", class: "sb-bar" + (on(b) ? " on" : ""), "data-i": String(i),
+      "aria-pressed": on(b) ? "true" : "false",
+      "aria-label": `${words(b)}: ${ui.fmtNum(b.count)} results`, title: `${words(b)}: ${ui.fmtNum(b.count)}`,
+      onpointerdown: (e) => { start = i; e.preventDefault(); },
+      onpointerenter: (e) => {
+        if (start == null) return;
+        for (const x of box.querySelectorAll(".sb-bar")) {
+          const k = Number(x.dataset.i);
+          x.classList.toggle("dragging", k >= Math.min(start, i) && k <= Math.max(start, i));
+        }
+      },
+      onpointerup: () => { if (start != null) { const s0 = start; start = null; pick(s0, i); } },
+      onclick: (e) => { if (e.detail === 0) pick(i, i); }, // by keyboard: Enter or Space
+    }, el("span", { class: "sb-bar-fill", style: `height:${Math.max(b.count ? 6 : 0, Math.round((b.count / top) * 100))}%` })));
+    box.onpointerleave = () => { start = null; for (const x of box.querySelectorAll(".dragging")) x.classList.remove("dragging"); };
+    box.replaceChildren(el("div", { class: "sb-bars-row" }, bars),
+      el("div", { class: "sb-bars-axis muted small", "aria-hidden": "true" }, el("span", {}, num(r.min)), el("span", {}, num(r.max))));
   }
 
   /** The values of a facet with how many results each leaves: the other conditions hold, this
    *  facet's own is left out (`at`), so its counts are what each tick alone would give. */
   async function loadFacet(p, all) {
     const d = [...document.querySelectorAll("#sb-facet-list .sb-facet")].find((x) => x.dataset.key === p.key);
+    if (d && Facets.facetKind(p) === "range") return p.kind === "number" ? loadBars(p, d) : undefined;
     const box = d && d.querySelector(".sb-facet-values");
     if (!box) return;
     const mine = (facetAsked.get(p.key) || 0) + 1;

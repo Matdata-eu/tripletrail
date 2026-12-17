@@ -4171,7 +4171,9 @@ none) opens on the largest class's results (#1265). Its classes are tabs with th
 own condition left out by `at`, and the number without a value from a `missing` search with
 `limit=1`) whose ticks make an `is` condition or an `any` group of them (`true`/`false` for
 booleans, `missing` for no value), and from/to pairs that make `between`, `ge` or `le` for numbers
-and `after` and `before` for dates. Four facets are open at first; a folded one asks nothing
+and `after` and `before` for dates. A number's pair has a bar chart above it (#1270,
+`/search/values?buckets=12` with `at`): a click or a drag over bars sets the pair, and a failed
+call only leaves the chart out. Four facets are open at first; a folded one asks nothing
 until it is opened. Other conditions ("Section where line contains 2") are edited under
 **Other conditions**. The results follow each change (after 250 ms; an older answer is
 dropped), the text and each complete condition show as chips to remove, and the search stays in
@@ -4284,6 +4286,15 @@ reader's shapes, and a limited caller sees only what it can read.
   (the one being edited); `q` keeps the values whose text, or label, contains it, case aside;
   `limit` is 20 by default and at most 100, and `more` says whether there are more. A
   geometry or embedded object has no values to list (422).
+  With `buckets=N` (1 to 50, #1270) a `number` key's values come in `N` equal-width buckets
+  instead, for the Search page's bar chart: `{"key", "kind", "min", "max", "total", "buckets":
+  [{"from", "to", "count"}]}`, with `total` the resources with a numeric value. A bucket is
+  `[from, to)`, the last `[from, to]`, and its `count` is what a `between` of it finds: a
+  resource with several values counts in each bucket that holds one, so the counts sum to
+  `total` when each has one value. When every value is a whole number and they span fewer
+  than `N`, a bucket per value (`from` = `to`); one value, one bucket; none, `min` and `max`
+  null and no buckets. `at` works as above; `q` or `limit` with it is a 400, and a key that is
+  not a number a 422. Two aggregate queries, under the request's timeout.
 
 ## OGC API – Features
 
