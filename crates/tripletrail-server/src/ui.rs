@@ -278,46 +278,7 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
             reply.headers.push(("Cache-Control", "no-cache".to_owned()));
             return Ok(reply);
         }
-        ["brand", "custom.css"] => {
-            return match &brand.css {
-                Some(css) => {
-                    let mut reply = page("text/css; charset=utf-8", css);
-                    reply.headers.push(("Cache-Control", "no-cache".to_owned()));
-                    reply
-                        .headers
-                        .push(("X-Content-Type-Options", "nosniff".to_owned()));
-                    Ok(reply)
-                }
-                None => Err(HttpError(404, "No --ui-css stylesheet".to_owned())),
-            };
-        }
-        ["brand", which] => {
-            return match brand.image(which) {
-                Some(Image::File {
-                    content_type,
-                    bytes,
-                }) => {
-                    let mut reply = Reply::bytes(200, content_type, bytes.clone());
-                    reply.headers.push(("Cache-Control", "no-cache".to_owned()));
-                    reply
-                        .headers
-                        .push(("X-Content-Type-Options", "nosniff".to_owned()));
-                    // An SVG opened on its own runs no script.
-                    reply.headers.push((
-                        "Content-Security-Policy",
-                        "default-src 'none'; style-src 'unsafe-inline'; sandbox".to_owned(),
-                    ));
-                    Ok(reply)
-                }
-                Some(Image::Url(url)) => {
-                    let mut reply = Reply::empty(302);
-                    reply.headers.push(("Location", url.clone()));
-                    Ok(reply)
-                }
-                None if *which == "favicon" => Ok(page("image/svg+xml", ICON)),
-                None => Err(HttpError(404, format!("No brand image {which}"))),
-            };
-        }
+        ["brand", ..] => return brand_file(brand, path),
         _ => {}
     }
     // Without the admin UI (`--ui tools` or `none`) nothing else here answers: the tools app
@@ -602,11 +563,14 @@ pub(crate) fn tools(
         return Ok(reply);
     }
     let may_read = |names: &[&str]| identified && crate::may_list(state, caller, names).is_some();
+    let shown = &state.options.tools_config;
+    // A dataset the app lists (`--tools-config`, #45) and the caller may read.
     let readable = |ds: &str| {
         let registry = state.registry.read_unpoisoned();
-        registry
-            .resolve(ds)
-            .is_some_and(|entry| may_read(&[ds, &entry.name]))
+        shown.shows(ds)
+            && registry
+                .resolve(ds)
+                .is_some_and(|entry| may_read(&[ds, &entry.name]))
     };
     match path {
         ["assets", version, file @ ..] if !file.is_empty() => {
@@ -622,44 +586,67 @@ pub(crate) fn tools(
         }
         // The base path (#588), which a restart may change: asked again each time.
         ["base.js"] => base_js(state),
-        ["brand", "favicon" | "logo" | "logo-dark" | "custom.css"] => serve(state, request, path),
+        // The brand's files: the tools app's own (`--tools-config`, #45) over the server's.
+        ["brand", "favicon" | "logo" | "logo-dark" | "custom.css"] => {
+            brand_file(state.options.tools_brand(), path)
+        }
         ["config.json"] => {
             let registry = state.registry.read_unpoisoned();
             let mut datasets: Vec<serde_json::Value> = Vec::new();
             for (name, entry) in &registry.datasets {
-                if may_read(&[name]) {
+                if shown.shows(name) && may_read(&[name]) {
                     datasets.push(serde_json::json!({
                         "name": name,
                         "alias": false,
                         "mode": entry.mode.as_str(),
+                        "tools": shown.tools_of(name),
                     }));
                 }
             }
             for (name, alias) in &registry.aliases {
                 let target = registry.datasets.get(&alias.target);
-                if may_read(&[name, &alias.target]) {
+                if shown.shows(name) && may_read(&[name, &alias.target]) {
                     datasets.push(serde_json::json!({
                         "name": name,
                         "alias": true,
                         "target": alias.target,
                         "mode": target.map(|e| e.mode.as_str()),
+                        "tools": shown.tools_of(name),
                     }));
                 }
             }
             drop(registry);
-            datasets.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-            let mut reply = crate::json_reply(
-                200,
-                &serde_json::json!({
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "assets": tools_assets(),
-                    "admin": state.options.ui,
-                    // Whether the request's credentials named someone (#44): the app's key
-                    // check, since a key that is not accepted gets an empty list, not a 401.
-                    "signedIn": identified && caller.is_some_and(|c| c.agent.is_some()),
-                    "datasets": datasets,
-                }),
-            );
+            // In the file's order, else by name.
+            let name = |d: &serde_json::Value| d["name"].as_str().unwrap_or_default().to_owned();
+            datasets.sort_by_key(|d| (shown.rank(&name(d)), name(d)));
+            let brand = state.options.tools_brand();
+            let default = shown
+                .default
+                .as_deref()
+                .or(brand.defaults.dataset.as_deref())
+                .filter(|d| datasets.iter().any(|x| x["name"] == *d));
+            let mut config = serde_json::json!({
+                "api": crate::tools_config::API_VERSION,
+                "version": env!("CARGO_PKG_VERSION"),
+                "site": {
+                    "title": brand.name(),
+                    "footer": brand.footer,
+                    "links": brand.links.iter().map(|(label, url)| {
+                        serde_json::json!({"label": label, "url": url})
+                    }).collect::<Vec<_>>(),
+                },
+                "default": default,
+                "assets": tools_assets(),
+                "admin": state.options.ui,
+                // Whether the request's credentials named someone (#44): the app's key
+                // check, since a key that is not accepted gets an empty list, not a 401.
+                "signedIn": identified && caller.is_some_and(|c| c.agent.is_some()),
+                "datasets": datasets,
+            });
+            if let Some(basemaps) = shown.basemaps_json() {
+                config["basemaps"] = basemaps;
+            }
+            let mut reply = crate::json_reply(200, &config);
             // What the caller may read: never kept for another.
             reply
                 .headers
@@ -671,18 +658,66 @@ pub(crate) fn tools(
             if !readable(ds) {
                 return Ok(tools_page(state, request, 404, true));
             }
+            // Its first tool: Search unless the file leaves it out.
+            let first = shown.tools_of(ds).first().copied().unwrap_or("search");
             let mut reply = Reply::empty(302);
-            reply.headers.push(("Location", format!("/~/{ds}/search")));
+            reply.headers.push(("Location", format!("/~/{ds}/{first}")));
             Ok(reply)
         }
         [ds, tool] if TOOLS.contains(tool) => {
-            if readable(ds) {
+            if readable(ds) && shown.tools_of(ds).contains(tool) {
                 Ok(tools_page(state, request, 200, false))
             } else {
                 Ok(tools_page(state, request, 404, true))
             }
         }
         _ => Ok(tools_page(state, request, 404, true)),
+    }
+}
+
+/// The brand's files (#262): the style sheet (`--ui-css`) and the images, as files or a
+/// redirect to their URL; the server's icon when there is no favicon.
+fn brand_file(brand: &Branding, path: &[&str]) -> Result<Reply, HttpError> {
+    match path {
+        ["brand", "custom.css"] => match &brand.css {
+            Some(css) => {
+                let mut reply = page("text/css; charset=utf-8", css);
+                reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+                reply
+                    .headers
+                    .push(("X-Content-Type-Options", "nosniff".to_owned()));
+                Ok(reply)
+            }
+            None => Err(HttpError(404, "No --ui-css stylesheet".to_owned())),
+        },
+        ["brand", which] => {
+            match brand.image(which) {
+                Some(Image::File {
+                    content_type,
+                    bytes,
+                }) => {
+                    let mut reply = Reply::bytes(200, content_type, bytes.clone());
+                    reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+                    reply
+                        .headers
+                        .push(("X-Content-Type-Options", "nosniff".to_owned()));
+                    // An SVG opened on its own runs no script.
+                    reply.headers.push((
+                        "Content-Security-Policy",
+                        "default-src 'none'; style-src 'unsafe-inline'; sandbox".to_owned(),
+                    ));
+                    Ok(reply)
+                }
+                Some(Image::Url(url)) => {
+                    let mut reply = Reply::empty(302);
+                    reply.headers.push(("Location", url.clone()));
+                    Ok(reply)
+                }
+                None if *which == "favicon" => Ok(page("image/svg+xml", ICON)),
+                None => Err(HttpError(404, format!("No brand image {which}"))),
+            }
+        }
+        _ => Err(HttpError(404, "Not found".to_owned())),
     }
 }
 
@@ -761,6 +796,14 @@ fn tools_csp(options: &crate::Options) -> String {
         .map_tiles
         .iter()
         .chain(options.map_basemaps.iter().map(|b| &b.tiles))
+        .chain(
+            options
+                .tools_config
+                .basemaps
+                .iter()
+                .flatten()
+                .map(|b| &b.tiles),
+        )
         .filter_map(|t| crate::tile_origin(t))
         .collect();
     tiles.sort();
@@ -772,7 +815,7 @@ fn tools_csp(options: &crate::Options) -> String {
         .and_then(origin_of)
         .map(|o| format!(" {o}"))
         .unwrap_or_default();
-    let images = options.branding.image_origins();
+    let images = options.tools_brand().image_origins();
     format!(
         "default-src 'self'; script-src 'self'{matgui}; style-src 'self' 'unsafe-inline'{matgui}; \
          font-src 'self' data:{matgui}; img-src 'self' data: blob:{tiles}{images}; \
@@ -794,7 +837,7 @@ pub(crate) fn tools_brand_paths(html: &str) -> String {
 /// which names nothing that was asked. Its `ETag` changes with the page (the version, the
 /// server's options), so a browser asks again cheaply.
 fn tools_page(state: &State, request: &Request, status: u16, missing: bool) -> Reply {
-    let brand = &state.options.branding;
+    let brand = state.options.tools_brand();
     let assets = tools_assets();
     let matgui = state
         .options
@@ -834,7 +877,15 @@ fn tools_page(state: &State, request: &Request, status: u16, missing: bool) -> R
         )
         .replace(
             "{{DEFAULT_DATASET}}",
-            &html_attribute(brand.defaults.dataset.as_deref().unwrap_or_default()),
+            &html_attribute(
+                state
+                    .options
+                    .tools_config
+                    .default
+                    .as_deref()
+                    .or(brand.defaults.dataset.as_deref())
+                    .unwrap_or_default(),
+            ),
         )
         .replace("{{ADMIN}}", if state.options.ui { "/$/ui/" } else { "" })
         .replace("{{ASSETS}}", &assets)

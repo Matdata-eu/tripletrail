@@ -61,12 +61,12 @@ is asked for as the caller. The datasets it lists come from its public config:
 
 <!-- test: run -->
 ```sh
-curl -s http://localhost:7878/~/config.json | grep -o '"datasets":\[{"alias":false,"mode":"[a-z-]*","name":"ds"}\]'
+curl -s http://localhost:7878/~/config.json | grep -o '"datasets":\[{"alias":false,"mode":"[a-z-]*","name":"ds"'
 ```
 
 <!-- test: output -->
 ```text
-"datasets":[{"alias":false,"mode":"read-write","name":"ds"}]
+"datasets":[{"alias":false,"mode":"read-write","name":"ds"
 ```
 
 Its files are at `/~/assets/` under the server's version and their digest, so a browser keeps
@@ -81,6 +81,46 @@ only, until you click **Sign out** or close the tab, and sent only to this serve
 that MatGUI sends to another endpoint goes without it. While you are signed in, MatGUI keeps no
 tabs or query history. The tools app has no admin token and no "view as": those are the admin
 UI's.
+
+### Configuring the tools app
+
+A file given with `--tools-config` names the app and chooses what it offers: its title, logo,
+accent colour, a footer line and links, which datasets it lists (in that order) with which
+tools, the one it opens on, and the base maps of its map. Every value is text or an `http(s)`
+URL, never HTML:
+
+<!-- test: file tools.yaml -->
+```yaml
+title: Belgian rail network
+footer: Sample data of the TripleTrail guide
+links:
+  - label: About
+    url: https://docs.tripletrail.eu/guide/
+datasets:
+  - name: ds
+    tools: [search, map, explore, describe, query]
+default: ds
+```
+
+<!-- test: serve -->
+```sh
+tripletrail serve --load network.ttl --ui admin,tools --tools-config tools.yaml
+```
+
+A tool that a dataset does not list is gone from the header and the links, and its page answers
+as one that does not exist; a dataset that is not listed is not in the app at all. That is
+presentation, not access control: the dataset's own endpoints answer as before. The app reads
+the result from its config:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/~/config.json | grep -o '"title":"[^"]*"'
+```
+
+<!-- test: output -->
+```text
+"title":"Belgian rail network"
+```
 
 ## The Map page
 

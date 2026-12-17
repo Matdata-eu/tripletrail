@@ -377,7 +377,11 @@ async function render(shared, args) {
 /** The base maps a viewer can pick: the server's (`tripletrail:basemaps`), the first also in
  *  grey so coloured features stand out, and none (the page's own background). */
 function basemapChoices(style) {
-  const listed = ((style.metadata && style.metadata["tripletrail:basemaps"]) || []).filter((b) => b && b.key && b.tiles);
+  // The tools app's own base maps (`--tools-config`, #45), else the server's.
+  // Their credit is text, which MapLibre would read as HTML.
+  const text = (t) => String(t || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const own = ui && Array.isArray(ui.basemaps) ? ui.basemaps.map((b) => ({ ...b, attribution: text(b.attribution) })) : null;
+  const listed = (own || (style.metadata && style.metadata["tripletrail:basemaps"]) || []).filter((b) => b && b.key && b.tiles);
   const out = [];
   listed.forEach((b, i) => {
     out.push(b);

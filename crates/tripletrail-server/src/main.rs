@@ -1452,6 +1452,11 @@ struct ServeUiArgs {
     /// Serve no web UI: the same as --ui none.
     #[arg(long, env = "TRIPLETRAIL_NO_UI", conflicts_with = "web_ui")]
     no_ui: bool,
+    /// The tools app's configuration (YAML): its title, logo, accent, footer and links, which
+    /// datasets it lists with which tools, the one it opens on, and its map's base maps (see
+    /// docs/server.md, "Configuring the tools app").
+    #[arg(long, env = "TRIPLETRAIL_TOOLS_CONFIG", value_name = "FILE")]
+    tools_config: Option<PathBuf>,
     /// Serve a Model Context Protocol endpoint at /{dataset}/mcp, for AI agents: read-only
     /// tools (SPARQL, describe, search, shapes) under the same access rules and limits as
     /// queries.
@@ -2931,6 +2936,7 @@ fn serve(args: ServeArgs) -> Result<()> {
             ServeUiArgs {
                 web_ui,
                 no_ui,
+                tools_config,
                 mcp,
                 matgui_url,
                 map_tiles,
@@ -3461,6 +3467,38 @@ fn serve(args: ServeArgs) -> Result<()> {
         only: (!index_predicates.is_empty()).then(|| index_predicates.into_iter().collect()),
         except: no_index_predicates.into_iter().collect(),
     };
+    let branding = tripletrail_server::branding::Branding::new(
+        site_name.as_deref(),
+        site_favicon.as_deref(),
+        site_logo.as_deref(),
+        site_logo_dark.as_deref(),
+        site_color.as_deref(),
+    )?
+    .with_notices(
+        banner.as_deref(),
+        banner_level.as_deref(),
+        banner_link.as_deref(),
+        &site_links,
+        support_url.as_deref(),
+        contact_email.as_deref(),
+    )?
+    .with_defaults(
+        default_dataset.as_deref(),
+        ui_home.as_deref(),
+        ui_theme.as_deref(),
+        &map_view.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?
+    .with_css(ui_css.as_deref())?
+    .with_docs(docs_url.as_deref())?;
+    // The tools app's own title, datasets and base maps (#45), over the server's branding.
+    let tools_config = match &tools_config {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("--tools-config {}: {e}", path.display()))?;
+            tripletrail_server::tools_config::ToolsConfig::parse(&text, &branding)?
+        }
+        None => tripletrail_server::tools_config::ToolsConfig::default(),
+    };
     let https = tls_cert.is_some();
     let server = Server::bind(
         &bind,
@@ -3501,29 +3539,8 @@ fn serve(args: ServeArgs) -> Result<()> {
             map_tiles: Some(map_tiles)
                 .filter(|t| !t.trim().is_empty() && !t.trim().eq_ignore_ascii_case("none")),
             map_basemaps: read_basemaps(&map_basemaps)?,
-            branding: tripletrail_server::branding::Branding::new(
-                site_name.as_deref(),
-                site_favicon.as_deref(),
-                site_logo.as_deref(),
-                site_logo_dark.as_deref(),
-                site_color.as_deref(),
-            )?
-            .with_notices(
-                banner.as_deref(),
-                banner_level.as_deref(),
-                banner_link.as_deref(),
-                &site_links,
-                support_url.as_deref(),
-                contact_email.as_deref(),
-            )?
-            .with_defaults(
-                default_dataset.as_deref(),
-                ui_home.as_deref(),
-                ui_theme.as_deref(),
-                &map_view.iter().map(String::as_str).collect::<Vec<_>>(),
-            )?
-            .with_css(ui_css.as_deref())?
-            .with_docs(docs_url.as_deref())?,
+            branding: branding.clone(),
+            tools_config,
             hide_version,
             examples: tripletrail_server::examples::Examples::read(&examples, &default_query)?,
             log_requests,
