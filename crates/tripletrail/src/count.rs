@@ -574,12 +574,16 @@ fn id_aggregates(aggregates: &[(Variable, AggregateExpression)]) -> Option<Vec<A
                 name: AggregateFunction::Sum,
                 expr,
                 distinct,
-            } if crate::idtree::value_expression(expr) => Some(Agg::Sum(expr, *distinct)),
+            } if crate::idtree::value_expression(expr) && !crate::idtree::casts_to_float(expr) => {
+                Some(Agg::Sum(expr, *distinct))
+            }
             AggregateExpression::FunctionCall {
                 name: AggregateFunction::Avg,
                 expr,
                 distinct,
-            } if crate::idtree::value_expression(expr) => Some(Agg::Avg(expr, *distinct)),
+            } if crate::idtree::value_expression(expr) && !crate::idtree::casts_to_float(expr) => {
+                Some(Agg::Avg(expr, *distinct))
+            }
             _ => None,
         })
         .collect()
