@@ -166,7 +166,12 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   a number are cast as the evaluator casts: towards zero to an integer, and a double to the
   shortest decimal that reads back as it. `xsd:decimal` keeps the text of its argument, as
   Jena's: `7` of the integer 7, `1500.0` of the double 1500; a whole decimal argument (`3` or
-  `3.0`) stays with the evaluator, and so does `xsd:double`, which keeps the text too. `IF`
+  `3.0`) stays with the evaluator, and so does `xsd:double`, which keeps the text too.
+  `xsd:float` of an integer or a decimal is computed too (#1326): the nearest float, as the
+  evaluator casts, and `+ - * /` and comparisons of a float with a float, an integer or a
+  decimal are computed in single precision, with a double in double precision (BSBM BI Q3's
+  `xsd:float(?monthCount) / ?monthBeforeCount`). A float quotient by zero stays with the
+  evaluator, and so do `SUM` and `AVG` of floats. `IF`
   and `COALESCE` are computed too: the condition of `IF` is a comparison of such values, `!`,
   `&&`, `||` (with SPARQL's errors) or `BOUND`, and only the branch taken is computed. Their
   branches may be numbers (inline ids) or any term the string kernels make
