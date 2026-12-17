@@ -5722,8 +5722,8 @@ mod tests {
         }
         assert_eq!(
             web_ui(&[]).unwrap(),
-            (true, false),
-            "the admin UI by default"
+            (true, true),
+            "the admin UI and the tools app by default (#46)"
         );
         assert_eq!(web_ui(&["--ui", "admin"]).unwrap(), (true, false));
         assert_eq!(web_ui(&["--ui", "tools"]).unwrap(), (false, true));
