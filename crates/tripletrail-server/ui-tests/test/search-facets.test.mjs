@@ -165,7 +165,8 @@ test("Facets: an old link round-trips; what no facet shows stays an editable con
   await count(page).filter({ hasText: "0 of 12 Section" }).waitFor();
   assert.equal(model(page).where[0].value, "x");
   // The column a link shows is kept by the results.
-  assert.match(await flat(page.locator("#sb-columns")), /lengthKm/);
+  assert.deepEqual(model(page).show, ["lengthKm"]);
+  assert.match(await flat(page.locator("#sb-results .sb-columns summary")), /Columns \(1\)/);
 });
 
 test("Facets: Filter properties finds a facet, and a folded facet asks nothing until it opens", async (t) => {

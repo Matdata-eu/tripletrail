@@ -4153,8 +4153,11 @@ and `after` and `before` for dates. Four facets are open at first; a folded one 
 until it is opened. Other conditions ("Section where line contains 2") are edited under
 **Other conditions**. The results follow each change (after 250 ms; an older answer is
 dropped), the text and each complete condition show as chips to remove, and the search stays in
-the link (`?m=`, the JSON below), so links made before keep working. Each result links to its
-describe page, and **Open in Query** opens the search's SPARQL on the Query page. Three endpoints serve it, and programs; they read the same `search`
+the link (`?m=`, the JSON below), so links made before keep working. The results (#1267) show
+as a **Table** or as **Cards** (the link's `view`, which the page keeps and does not send);
+**Columns (n)** sets `show`, a click on a header of the name or of a `single` property sets
+`sort`, and they come 50 at a time (`limit=50`, **Show 50 more** asks the next `offset`, up to
+1,000,000). Each result links to its describe page and to Explore, and **Open in Query** opens the search's SPARQL on the Query page. Three endpoints serve it, and programs; they read the same `search`
 reader's shapes, and a limited caller sees only what it can read.
 
 - `GET /{ds}/search/classes` lists the classes to search: `id` (the REST API's dataset id),
