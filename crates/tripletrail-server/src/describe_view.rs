@@ -372,15 +372,19 @@ impl Ctx<'_> {
                 return None;
             }
             let (mut first, mut rest) = (None, None);
-            for q in self.quads(Some(node.as_ref().into()), None, None).take(4) {
+            // Every quad of the cell is read: the first that does not fit ends it. The same
+            // triple in several graphs counts once.
+            for q in self.quads(Some(node.as_ref().into()), None, None) {
                 let slot = match q.predicate.as_ref() {
                     p if p == rdf::FIRST => &mut first,
                     p if p == rdf::REST => &mut rest,
                     p if p == rdf::TYPE && q.object == rdf::LIST.into_owned().into() => continue,
                     _ => return None,
                 };
-                if slot.replace(q.object).is_some() {
-                    return None;
+                match slot {
+                    Some(o) if *o == q.object => {}
+                    Some(_) => return None,
+                    None => *slot = Some(q.object),
                 }
             }
             members.push(first?);

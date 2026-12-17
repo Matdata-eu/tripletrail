@@ -257,9 +257,10 @@ window.TripleTrailExplore = (function () {
    * cell of two firsts or rests, one that loops or does not end in rdf:nil stays a blank node.
    */
   async function readLists(pattern) {
+    // A list is a nicer name only: when its query fails, the blank nodes stay as they are.
     const rows = await select("SELECT ?o ?c ?f ?r WHERE { { " + pattern + " } FILTER(isBlank(?o)) ?o <" + RDF_REST + ">* ?c . ?c <" +
-      RDF_FIRST + "> ?f ; <" + RDF_REST + "> ?r } LIMIT " + (MAX_LIST_CELLS + 1));
-    if (rows.length > MAX_LIST_CELLS) return;
+      RDF_FIRST + "> ?f ; <" + RDF_REST + "> ?r } LIMIT " + (MAX_LIST_CELLS + 1)).catch(() => null);
+    if (!rows || rows.length > MAX_LIST_CELLS) return;
     const cells = new Map(); // head -> cell -> { f, r } (null for a cell read twice)
     for (const b of rows) {
       const head = nodeId(b.o), id = nodeId(b.c);
@@ -324,7 +325,7 @@ window.TripleTrailExplore = (function () {
       }
     }
     for (const g of byKey.values()) g.shown = g.count;
-    if (rows.some((b) => b.o.type === "bnode")) await readLists(branches.join(" UNION "));
+    if (rows.some((b) => b.o.type === "bnode" && !state.nodes.get(nodeId(b.o))?.list)) await readLists(branches.join(" UNION "));
   }
 
   /** Expands `node`: its groups, small ones drawn at once. */
@@ -361,16 +362,19 @@ window.TripleTrailExplore = (function () {
     }
     const requests = [];
     for (let k = Math.floor(group.shown / size); k * size < want; k++) requests.push(neighbours(group.node, group.dir, group.pred, k, size));
+    let blanks = false;
     for (const terms of await Promise.all(requests)) {
       for (const term of terms) {
         const other = addNode(term, group.node, group.pred);
+        if (other.blank && !other.list) blanks = true;
         if (group.dir === "out") addEdge(group.node, group.pred, other);
         else addEdge(other, group.pred, group.node);
       }
     }
     await describeBlanks(group.node, group.dir, group.pred);
     const x = iriRef(group.node.iri), p = iriRef(group.pred);
-    if (x && p) await readLists(group.dir === "out" ? x + " " + p + " ?o" : "?o " + p + " " + x);
+    // Only when this page drew a blank node that is not a list yet: the query reads the group.
+    if (blanks && x && p) await readLists(group.dir === "out" ? x + " " + p + " ?o" : "?o " + p + " " + x);
     group.shown = want;
     if (group.count > INLINE) state.openGroups.set(group.key, Math.ceil(want / size));
     if (!quiet) { await describeNodes(); restart(); save(); }
