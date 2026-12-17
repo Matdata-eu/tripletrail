@@ -9,7 +9,7 @@
 //! arity the built-in does not take (`fn:round` with a precision) stays a custom call.
 
 use oxigraph::model::vocab::{rdf, xsd};
-use oxigraph::model::{Literal, NamedNode, Term};
+use oxigraph::model::{Literal, NamedNode, Term, Variable};
 use oxsdatatypes::{
     Date, DateTime, DayTimeDuration, Decimal, Double, Duration, Float, Integer, Time,
     TimezoneOffset,
@@ -371,7 +371,14 @@ fn expression_(e: Expression) -> Expression {
     use Expression as E;
     let b = |e: Box<E>| Box::new(expression_(*e));
     match e {
-        E::Or(l, r) => E::Or(b(l), b(r)),
+        E::Or(l, r) => {
+            let e = E::Or(l, r);
+            if let Some(e) = equalities_as_in(&e) {
+                return expression_(e);
+            }
+            let E::Or(l, r) = e else { unreachable!() };
+            E::Or(b(l), b(r))
+        }
         E::And(l, r) => E::And(b(l), b(r)),
         E::Equal(l, r) => E::Equal(b(l), b(r)),
         E::SameTerm(l, r) => E::SameTerm(b(l), b(r)),
@@ -403,6 +410,63 @@ fn expression_(e: Expression) -> Expression {
         }
         other @ (E::NamedNode(_) | E::Literal(_) | E::Variable(_) | E::Bound(_)) => other,
     }
+}
+
+/// `?v = c1 || ?v = c2 || …`, the equalities with a constant on one variable, as `?v IN (c1,
+/// c2, …)`, with the other branches kept beside it (#1276). Query builders write the chain; `IN`
+/// takes one hash lookup a row on ids, the chain one comparison per branch, and every pass below
+/// recursed once per branch. SPARQL defines `IN` as that disjunction, and `||` is associative and
+/// commutative, errors included, so results stay the same. `None` when no variable has two such
+/// equalities, so the expression it gives is never rewritten again.
+fn equalities_as_in(e: &Expression) -> Option<Expression> {
+    fn branches<'e>(e: &'e Expression, out: &mut Vec<&'e Expression>) {
+        match e {
+            Expression::Or(a, b) => {
+                branches(a, out);
+                branches(b, out);
+            }
+            _ => out.push(e),
+        }
+    }
+    fn equality(e: &Expression) -> Option<(&Variable, &Expression)> {
+        let Expression::Equal(a, b) = e else {
+            return None;
+        };
+        let constant =
+            |x: &Expression| matches!(x, Expression::NamedNode(_) | Expression::Literal(_));
+        match (&**a, &**b) {
+            (Expression::Variable(v), c) | (c, Expression::Variable(v)) if constant(c) => {
+                Some((v, c))
+            }
+            _ => None,
+        }
+    }
+    let mut all = Vec::new();
+    branches(e, &mut all);
+    // Per variable, in the order first seen, its constants.
+    let mut groups: Vec<(&Variable, Vec<&Expression>)> = Vec::new();
+    let mut rest = Vec::new();
+    for b in all {
+        match equality(b) {
+            Some((v, c)) => match groups.iter_mut().find(|(w, _)| *w == v) {
+                Some((_, list)) => list.push(c),
+                None => groups.push((v, vec![c])),
+            },
+            None => rest.push(b),
+        }
+    }
+    if groups.iter().all(|(_, list)| list.len() < 2) {
+        return None;
+    }
+    let variable = |v: &Variable| Box::new(Expression::Variable(v.clone()));
+    groups
+        .into_iter()
+        .map(|(v, list)| match list.as_slice() {
+            [c] => Expression::Equal(variable(v), Box::new((*c).clone())),
+            _ => Expression::In(variable(v), list.into_iter().cloned().collect()),
+        })
+        .chain(rest.into_iter().cloned())
+        .reduce(|x, y| Expression::Or(Box::new(x), Box::new(y)))
 }
 
 // ---------------------------------------------------------------------------------------------
