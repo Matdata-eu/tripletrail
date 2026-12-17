@@ -151,7 +151,7 @@ test("Results: Columns picks the shown properties, and Cards shows them per resu
   // Each row opens its describe page, and Explore in the Open in column.
   const first = rows(page).first();
   assert.match(await first.locator("th.name a").getAttribute("href"), /describe|\/ds\//);
-  assert.match(await first.locator(".sb-open a").getAttribute("href"), /\/explore\/ds\?iri=/);
+  assert.match(await first.locator(".sb-open a", { hasText: "Explore" }).getAttribute("href"), /\/explore\/ds\?iri=/);
   // Cards: one per result, with the class and the shown property; the link keeps the view.
   await page.getByRole("radio", { name: "Cards" }).click();
   await page.locator(".sb-cards").waitFor();
