@@ -2248,19 +2248,28 @@ window.TripleTrailShapes = (function () {
       }));
   }
   // ---------- the preview of one reader (#1226): one record as the reader shows it, with the draft ----------
+  /** A geometry as a word, by its WKT's type ("a line"), as the map draws it rather than its text (#1306). */
+  function geometryWord(wkt) {
+    const type = (/^\s*(?:<[^>]*>\s*)?([A-Za-z]+)/.exec(wkt) || [])[1];
+    const words = { POINT: "a point", LINESTRING: "a line", POLYGON: "a polygon", MULTIPOINT: "points", MULTILINESTRING: "lines",
+      MULTIPOLYGON: "polygons", GEOMETRYCOLLECTION: "a collection of geometries" };
+    return (type && words[type.toUpperCase()]) || "a geometry";
+  }
   /** One record of the shape's class: its values by predicate, fetched once per shape. */
   function sample(s, then) {
     if (state.sample && state.sample.iri === s.iri) return state.sample;
     const cls = s.classes[0];
     state.sample = { iri: s.iri, values: null, subject: null };
     if (!cls) { state.sample.values = new Map(); return state.sample; }
-    const q = "SELECT ?s ?p ?o WHERE { { SELECT ?s WHERE { ?s a <" + cls + "> FILTER(isIRI(?s)) } LIMIT 1 } ?s ?p ?o } LIMIT 500";
+    // A geometry node's WKT too, so that the preview names the geometry, not the node (#1306).
+    const q = "SELECT ?s ?p ?o ?wkt WHERE { { SELECT ?s WHERE { ?s a <" + cls + "> FILTER(isIRI(?s)) } LIMIT 1 } ?s ?p ?o" +
+      " OPTIONAL { ?o <http://www.opengis.net/ont/geosparql#asWKT> ?wkt } } LIMIT 500";
     const mine = state.sample;
     ui.api("GET", "/" + encodeURIComponent(state.ds) + "/query", { params: { query: q, format: "json" } }).then((r) => {
       const values = new Map();
       for (const b of r.results.bindings) {
         mine.subject = b.s.value;
-        const v = b.o.type === "uri" ? short(b.o.value) : b.o.value;
+        const v = b.wkt ? geometryWord(b.wkt.value) : b.o.type === "bnode" ? "a nested value" : b.o.type === "uri" ? short(b.o.value) : b.o.value;
         values.set(b.p.value, [...(values.get(b.p.value) || []), v]);
       }
       mine.values = values;

@@ -122,6 +122,10 @@ test("All readers, a cell in the inspector, one reader and its preview (#1226)",
   await preview.locator(".shapes-popup").waitFor();
   assert.match(await preview.textContent(), /Map, with the draft/);
   assert.match(await preview.textContent(), /maxSpeed/);
+  // The geometry is named as the map draws it, not by its blank node's id (#1306).
+  const geometry = preview.locator(".shapes-popup dt", { hasText: "hasGeometry" }).locator("xpath=following-sibling::dd[1]");
+  assert.equal(await geometry.textContent(), "a line");
+  assert.doesNotMatch(await preview.textContent(), /[0-9a-f]{32}/);
   // An API's preview is the fields and the values as text, said so, with no made-up envelope.
   await lens.getByRole("radio", { name: "REST" }).click();
   await preview.locator(".shapes-lens-fields").waitFor();

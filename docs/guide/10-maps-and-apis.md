@@ -2120,7 +2120,8 @@ the AI assistant and the record forms), so the tab has a **Seen by** switch:
   (untick it to hide the property from that reader) and **Also read by**, the property's other
   readers, and a preview of one record as that reader shows it with the unsaved changes: the
   map popup, the describe page, a search hit, the record form, what validation checks or what the
-  assistant reads. For the REST API, OGC API and GraphQL it is a sketch: the fields that API
+  assistant reads. A geometry is named by its kind ("a line", "a point"), as the map draws it,
+  and another nested value as "a nested value". For the REST API, OGC API and GraphQL it is a sketch: the fields that API
   gives and the record's values as text, not the API's exact answer (its types, lists and ids
   differ); open the API to see that. **Open ↗** opens the real page
   with the draft where there is one. The link keeps the reader (`?lens=map`).
