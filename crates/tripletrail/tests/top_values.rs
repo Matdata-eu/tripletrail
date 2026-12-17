@@ -277,6 +277,47 @@ fn a_top_k_inside_a_graph_reads_that_graph() {
     assert!(after[0].contains("fast"), "{after:?}");
 }
 
+#[test]
+fn a_few_rows_from_another_pattern_are_joined_whole() {
+    // Offers with prices; one product has three of them. The best prices are other products'
+    // offers, so picking prices first would read round after round before giving up (#1338).
+    let e = Engine::new_tripletrail();
+    let mut d = String::from("@prefix ex: <http://example.com/> .\n");
+    for i in 0..5000 {
+        d += &format!(
+            "ex:o{i} ex:product ex:p{} ; ex:price {} ; ex:vendor ex:v{} .\n",
+            i % 1000,
+            i,
+            i % 7
+        );
+    }
+    e.load(RdfFormat::Turtle, d.as_bytes()).unwrap();
+    for product in ["ex:p999", "ex:p0", "ex:none"] {
+        let q = |pragma: &str| {
+            format!(
+                "{pragma}SELECT DISTINCT ?o ?v WHERE {{ ?o ex:product {product} ; ex:vendor ?w ; ex:price ?v }} ORDER BY ?v LIMIT 10"
+            )
+        };
+        let got = rows(&e, &q(IDS));
+        assert_eq!(got, rows(&e, &q(ORACLE)), "{product}");
+        assert_eq!(
+            got.len(),
+            if product == "ex:none" { 0 } else { 5 },
+            "{product}"
+        );
+    }
+    // The price column was never needed.
+    assert_eq!(e.memory_use().unwrap().range_indexes, 0);
+    // Without the product, the best prices are picked first, as before.
+    rows(
+        &e,
+        &format!(
+            "{IDS}SELECT ?o ?v WHERE {{ ?o ex:vendor ?w ; ex:price ?v }} ORDER BY ?v LIMIT 10"
+        ),
+    );
+    assert!(e.memory_use().unwrap().range_indexes > 0);
+}
+
 /// Timings on a larger copy: `cargo test --release --test top_values -- --ignored --nocapture`.
 #[test]
 #[ignore]
