@@ -3558,7 +3558,15 @@ it (#549). At 760 px wide and less the tabs take a row of their own that scrolls
   the shortest path between them: TripleTrail's [path search](routing.md#path-search), at most 8
   links followed either way, over every link between IRIs but `rdf:type` and the hidden
   predicates, searched on the indexes from both ends (#819). The path is drawn highlighted and kept in the link as `paths=from|to` (at most 10
-  reopened); *Clear paths* removes the paths.
+  reopened); *Clear paths* removes the paths. *Find nearest…* (#1346) finds the nodes nearest to
+  the selected one that meet a condition (a class, a link they have, words for full-text search,
+  or a pattern over `?target`): at most 50, at most 8 links away, over every link but
+  `rdf:type` and the hidden predicates, only some links, or all but some. It runs the path
+  search's [`path:nearest`](routing.md#path-search) with the condition as a sub-select of
+  `?target` alone, before the `SERVICE`; the words option is offered when the dataset's store
+  has full-text search. The matches are listed with their distance and drawn with their paths,
+  highlighted. *Open as SPARQL* opens the query on the Query page. The link keeps the search
+  (`nearest=` and its fields as JSON) and runs it again; *Clear paths* removes it.
   *Map* opens a map beside the graph (`map=1` in the link), over the dataset's base map (that of
   its map style, without its own layers). It shows the shown nodes that have a geometry
   (`geo:asWKT`, or `geo:hasGeometry/geo:asWKT`, the first of each, as `geof:asGeoJSON`) in
