@@ -7,8 +7,11 @@
 // - The rail lists the classes with their number of records (`/search/classes`); it collapses
 //   to icons, and the browser keeps that. The dataset is the top bar's where that shows one.
 // - The grid shows a class's records, a column per key, paged, sorted and filtered on the
-//   server (`/search/results` with `offset`, `sort`, `q` and `where`), and downloads the
-//   filtered rows as CSV (`f=csv`).
+//   server (`/search/results` with `offset`, `sort`, `q` and `where`). Above it (#1261): the
+//   class and its count, Edit cells, a ⋯ menu (Download CSV of the filtered rows, `f=csv`;
+//   Import CSV; Open as SPARQL; fitting, showing and hiding columns) and + New; under that a
+//   search box (`q`) and the filters as chips (`where`), which + Filter adds. The link keeps
+//   the search (`q=`) and the chips (`f=key op value`, one each).
 // - The drawer shows one record: ↑/↓ step through the grid as it is filtered and sorted (over
 //   its pages), the name, class and IRI, Edit, Map and an Open in menu, then three tabs. Details
 //   is a small map of its geometry and the form: the shapes' groups in their order, each row
@@ -80,6 +83,8 @@ window.TripleTrailRecords = (function () {
   function writeLink() {
     const q = new URLSearchParams();
     if (state.cls) q.set("class", state.cls.id);
+    if (state.q) q.set("q", state.q);
+    for (const c of state.chips || []) q.append("f", c.key + " " + c.op + (c.value == null ? "" : " " + c.value));
     if (state.iri) q.set("iri", state.iri);
     const search = q.toString();
     history.replaceState(null, "", "/$/ui/records/" + enc(state.ds) + (search ? "?" + search : ""));
@@ -102,7 +107,8 @@ window.TripleTrailRecords = (function () {
     const asked = params.get("class");
     const cls = classes.find((c) => c.id === asked) || classes.find((c) => c.class === asked) || classes.find((c) => c.count) || classes[0] || null;
     leave();
-    state = { ds, classes, cls, iri: params.get("iri") || null, field: params.get("field") || null, q: "", table: null, filter: "", total: null };
+    state = { ds, classes, cls, iri: params.get("iri") || null, field: params.get("field") || null, q: (params.get("q") || "").trim(), table: null, filter: "", total: null,
+      chips: cls ? params.getAll("f").map((t) => chipOf(cls, t)).filter(Boolean) : [] };
     // The dataset: the top bar's picker where it shows (wide windows), else this one (#1260).
     const select = el("select", { id: "records-ds", "aria-label": "Dataset", onchange: (e) => ui.go("records/" + enc(e.target.value)) },
       datasets.map((d) => el("option", { value: d, selected: d === ds }, d)));
@@ -152,9 +158,11 @@ window.TripleTrailRecords = (function () {
       shut();
     };
     document.addEventListener("keydown", esc);
-    // A click outside the drawer's Open in menu closes it.
+    // A click outside an open menu of the page (Open in, ⋯, + Filter) closes it.
     const outside = (e) => {
-      for (const d of document.querySelectorAll("#records-record details.records-open-in[open]")) if (!d.contains(e.target)) d.open = false;
+      for (const d of document.querySelectorAll("#page-records details.records-open-in[open], #page-records details.records-more[open], #page-records details.records-add-filter[open]")) {
+        if (!d.contains(e.target)) d.open = false;
+      }
     };
     document.addEventListener("click", outside);
     listeners.push(() => document.removeEventListener("click", outside));
@@ -184,7 +192,7 @@ window.TripleTrailRecords = (function () {
           "aria-current": state.cls && c.id === state.cls.id ? "true" : null,
           onclick: () => {
             if (state.gridEdit && state.gridEdit.hasChanges()) { ui.toast("Save or discard the changes in the grid first.", "bad"); return; }
-            state.cls = c; state.iri = null; navigator(); grid(); closeRecord(); writeLink();
+            state.cls = c; state.iri = null; state.q = ""; state.chips = []; navigator(); grid(); closeRecord(); writeLink();
           } },
         el("span", { class: "records-class-icon", "aria-hidden": "true" }, (c.title || c.id || "?").slice(0, 2)),
         el("span", { class: "records-class-name" }, c.title || c.id), el("span", { class: "muted small records-class-count" }, c.count == null ? "" : ui.fmtNum(c.count))))))
@@ -198,41 +206,50 @@ window.TripleTrailRecords = (function () {
     .filter((p) => p.kind !== "geometry" && p.kind !== "object" && !(c.label && (p.path === c.label || p.path === "<" + c.label + ">")))
     .slice(0, MAX_COLUMNS);
 
-  /** A header filter's text as a search condition for a key of `kind`: numbers take `>5`,
-   *  `<=5`, `5..10` or `5`; booleans `yes` or `no`; others their text (contained). */
-  function condition(p, text) {
-    const t = String(text || "").trim();
-    if (!t) return null;
-    if (p.kind === "number") {
-      let m = /^(<=|>=|<|>|=|!=)\s*(-?\d+(\.\d+)?)$/.exec(t);
-      if (m) return { key: p.key, op: { "<": "lt", "<=": "le", ">": "gt", ">=": "ge", "=": "eq", "!=": "ne" }[m[1]], value: m[2] };
-      m = /^(-?\d+(\.\d+)?)\s*\.\.\s*(-?\d+(\.\d+)?)$/.exec(t);
-      if (m) return { key: p.key, op: "between", value: m[1] + ".." + m[3] };
-      if (/^-?\d+(\.\d+)?$/.test(t)) return { key: p.key, op: "eq", value: t };
-      return null;
-    }
-    if (p.kind === "boolean") return /^(yes|true|1)$/i.test(t) ? { key: p.key, op: "true" } : /^(no|false|0)$/i.test(t) ? { key: p.key, op: "false" } : null;
-    if (p.kind === "date") return { key: p.key, op: "on", value: t };
+  // ---------- the filters, as chips (#1261) ----------
+  /** The operators a key of `kind` takes: the search's `op`, how a chip writes it, and whether
+   *  it has a value (and what that looks like). */
+  function opsOf(kind) {
+    if (kind === "number") return [
+      { op: "eq", says: "=", hint: "120" }, { op: "ne", says: "≠", hint: "120" }, { op: "gt", says: ">", hint: "120" },
+      { op: "ge", says: "≥", hint: "120" }, { op: "lt", says: "<", hint: "120" }, { op: "le", says: "≤", hint: "120" },
+      { op: "between", says: "between", hint: "20..60" }];
+    if (kind === "boolean") return [{ op: "true", says: "is yes" }, { op: "false", says: "is no" }];
+    if (kind === "date") return [{ op: "on", says: "on", hint: "YYYY-MM-DD" }];
     // A reference or an IRI: its label or its IRI holds the text (#1217).
-    return { key: p.key, op: "contains", value: t };
+    if (kind === "reference" || kind === "iri") return [{ op: "contains", says: "contains", hint: "label or IRI" }];
+    return [{ op: "contains", says: "contains", hint: "text" }];
+  }
+  /** A chip from the link's `f` (`key op value`), checked against the class's keys; or null. */
+  function chipOf(cls, text) {
+    const m = /^(\S+)\s+(\S+)(?:\s+(.*))?$/.exec(String(text || "").trim());
+    if (!m) return null;
+    return chip(cls, m[1], m[2], m[3]);
+  }
+  /** A chip `{key, op, value}` when the key is a grid column, the op one of its kind's and the
+   *  value fits it; otherwise null. */
+  function chip(cls, key, op, value) {
+    const p = columnsOf(cls).find((x) => x.key === key);
+    const o = p && opsOf(p.kind).find((x) => x.op === op);
+    if (!o) return null;
+    if (!o.hint) return { key, op };
+    const v = String(value == null ? "" : value).trim();
+    if (!v) return null;
+    if (p.kind === "number" && !(op === "between" ? /^-?\d+(\.\d+)?\s*\.\.\s*-?\d+(\.\d+)?$/ : /^-?\d+(\.\d+)?$/).test(v)) return null;
+    return { key, op, value: op === "between" ? v.replace(/\s+/g, "") : v };
+  }
+  /** How a chip reads: "maxSpeed ≥ 120", "electrified is yes", "lengthKm between 20–60". */
+  function chipText(cls, c) {
+    const p = columnsOf(cls).find((x) => x.key === c.key);
+    const o = opsOf(p ? p.kind : "").find((x) => x.op === c.op) || { says: c.op };
+    const name = (p && (p.title || p.key)) || c.key;
+    return name + " " + o.says + (c.value == null ? "" : " " + (c.op === "between" ? c.value.replaceAll("..", "–") : c.value));
   }
 
-  /** The search the grid runs: its class, the header filters, the label text and the sort. */
-  function searchModel(filters, sorters) {
+  /** The search the grid runs: its class, the chips, the search box's text and the sort. */
+  function searchModel(sorters) {
     const keys = columnsOf(state.cls);
-    const where = [];
-    // The table's filters decide: an emptied Label filter is left out of them, so no label
-    // search then. A q from the link reaches them as the Label filter's first value.
-    let q = "";
-    for (const f of filters || []) {
-      // The Label column's filter is the label search (#1217).
-      if (f.field === "_label") { q = String(f.value || "").trim(); continue; }
-      const p = keys.find((k) => k.key === f.field);
-      const c = p && condition(p, f.value);
-      if (c) where.push(c);
-    }
-    const m = { class: state.cls.id, where, show: keys.map((p) => p.key) };
-    state.q = q || "";
+    const m = { class: state.cls.id, where: (state.chips || []).map((c) => ({ ...c })), show: keys.map((p) => p.key) };
     if (state.q) m.q = state.q;
     const s = (sorters || [])[0];
     if (s) m.sort = { key: s.field === "_label" ? "label" : s.field, desc: s.dir === "desc" };
@@ -255,16 +272,30 @@ window.TripleTrailRecords = (function () {
     const c = state.cls;
     const keys = columnsOf(c);
     const count = el("span", { class: "muted small", id: "records-count", role: "status" });
-    const csv = el("button", { type: "button", class: "btn small", id: "records-csv", title: "The filtered records as CSV (up to 10,000)" }, "CSV");
-    const sparql = el("button", { type: "button", class: "btn small", title: "Open the grid's query on the Query page" }, "Open as SPARQL");
     const holder = el("div", { class: "records-table", id: "records-table" });
-    // Fitting the columns (#1217): the header's right-click menu, and this menu for the keys.
+    // Fitting the columns (#1217): the header's right-click menu, and the ⋯ menu for the keys.
     const fit = (how) => { if (state.table) fitColumns(state.table, holder, how); };
-    const columnsMenu = el("details", { class: "records-columns" },
-      el("summary", { class: "btn small", title: "Fit the columns to the page or to their content" }, "Columns"),
-      el("div", { class: "records-columns-menu", role: "group", "aria-label": "Columns" },
-        el("button", { type: "button", class: "btn small", id: "records-fit-page", onclick: () => { fit("page"); columnsMenu.open = false; } }, "Fit columns to the page"),
-        el("button", { type: "button", class: "btn small", id: "records-fit-content", onclick: () => { fit("content"); columnsMenu.open = false; } }, "Fit to content")));
+    // The ⋯ menu (#1261): what the head had as buttons of equal weight, CSV and SPARQL first.
+    const more = el("details", { class: "records-more" });
+    const close = () => { more.open = false; more.querySelector("summary").focus(); };
+    const item = (id, text, title, run) => el("button", { type: "button", class: "btn small", id, title, onclick: () => { more.open = false; run(); } }, text);
+    const csv = item("records-csv", "Download CSV", "The filtered records as CSV (up to 10,000)", () => download());
+    const sparql = item("records-sparql", "Open as SPARQL", "Open the grid's query on the Query page", () => openSparql());
+    const shown = el("fieldset", { class: "records-more-columns" }, el("legend", { class: "small" }, "Columns shown"),
+      keys.map((p) => el("label", { class: "small" }, el("input", { type: "checkbox", checked: true, "data-key": p.key,
+        onchange: (e) => { const col = state.table && state.table.getColumn(p.key); if (col) { if (e.target.checked) col.show(); else col.hide(); } } }), " ", p.title || p.key)));
+    more.append(
+      el("summary", { class: "btn small", "aria-label": "More actions: CSV, Import CSV, Open as SPARQL, columns", title: "More: CSV, Import CSV, Open as SPARQL, columns" }, "⋯"),
+      el("div", { class: "records-more-menu", role: "group", "aria-label": "More actions" },
+        csv,
+        c.writable && window.TripleTrailRecordImport ? item("records-import", "Import CSV…", "Create or change records from a CSV file (#1155)",
+          () => window.TripleTrailRecordImport.open(ui, { ds: state.ds, cls: c, imported: () => { if (state.table && state.cls === c) state.table.setData(); } })) : null,
+        sparql,
+        el("hr"),
+        item("records-fit-page", "Fit columns to the page", "Each column in proportion, to fill the grid", () => fit("page")),
+        item("records-fit-content", "Fit to content", "Each column as wide as its values", () => fit("content")),
+        shown));
+    more.addEventListener("keydown", (e) => { if (e.key === "Escape" && more.open) { e.preventDefault(); e.stopPropagation(); close(); } });
     // Editing in the grid (#1153, records-grid.js): a writable class's cells, saved together.
     const Grid = window.TripleTrailRecordGrid;
     const canEdit = !!(c.writable && c.rest && Grid && keys.some((p) => Grid.editable(c, p)));
@@ -277,15 +308,25 @@ window.TripleTrailRecords = (function () {
         state.editing = !editing;
         grid();
       } }, editing ? "Done editing" : "Edit cells") : null;
+    // The search box and the chips (#1261), under the head.
+    const name = c.title || c.id;
+    const plural = /s$/i.test(name) ? name.toLowerCase() : name.toLowerCase() + "s";
+    let typing = null;
+    const search = el("input", { type: "search", id: "records-search", class: "records-search", value: state.q,
+      placeholder: "Search " + plural + " by name or IRI", "aria-label": "Search " + plural + " by name or IRI",
+      oninput: () => { clearTimeout(typing); typing = setTimeout(() => searchFor(search.value), 400); },
+      onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); clearTimeout(typing); searchFor(search.value); } } });
+    const chips = el("div", { class: "records-chips", id: "records-chips", role: "group", "aria-label": "Filters" });
+    const adder = filterAdder(c, keys, (made) => { state.chips = [...state.chips, made]; refilter(); });
     box.replaceChildren(
-      el("div", { class: "records-grid-head" }, el("h2", {}, c.title || c.id), count, el("span", { class: "grow" }), columnsMenu, csv, sparql,
-        c.writable && window.TripleTrailRecordImport ? el("button", { type: "button", class: "btn small", id: "records-import", title: "Create or change records from a CSV file (#1155)",
-          onclick: () => window.TripleTrailRecordImport.open(ui, { ds: state.ds, cls: c, imported: () => { if (state.table && state.cls === c) state.table.setData(); } }) }, "Import CSV") : null, toggle,
-        c.writable ? el("button", { type: "button", class: "btn small primary", id: "records-new", onclick: () => edit(null) }, "+ New") : null),
+      el("div", { class: "records-grid-head" }, el("h2", {}, name), count, el("span", { class: "grow" }), toggle, more,
+        c.writable ? el("button", { type: "button", class: "btn small primary", id: "records-new", onclick: () => edit(null) }, "+ New " + name) : null),
+      el("div", { class: "records-filter-bar" }, search, chips, adder),
       bar, holder);
+    drawChips();
     let last = null; // the search of the page shown
     // Read with the caller's token (a plain link would carry none), then saved from a blob.
-    csv.onclick = async () => {
+    const download = async () => {
       if (!last) return;
       try {
         const text = await ui.api("GET", base() + "/search/results", { params: { m: JSON.stringify(last), f: "csv", limit: "10000" } });
@@ -297,7 +338,7 @@ window.TripleTrailRecords = (function () {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       } catch (e) { ui.toast(e.message, "bad"); }
     };
-    sparql.onclick = async () => {
+    const openSparql = async () => {
       if (!last) return;
       try {
         const text = await ui.api("GET", base() + "/search/sparql?m=" + enc(JSON.stringify(last)));
@@ -309,14 +350,10 @@ window.TripleTrailRecords = (function () {
     if (state.table) { try { state.table.destroy(); } catch (e) { /* gone with its element */ } }
     const undo = state.undo && state.undo.ds === state.ds && state.undo.cls === c.id ? state.undo.batch : null;
     const cells = editing ? Grid.setup(ui, { ds: state.ds, cls: c, bar, undo, table: () => state.table,
-      keys, model: () => last || searchModel([], []),
+      keys, model: () => last || searchModel([]),
       reload: () => { if (state.table) state.table.setData(); },
       saved: (batch) => { state.undo = batch ? { ds: state.ds, cls: c.id, batch } : null; } }) : null;
     state.gridEdit = cells;
-    // Each filter box says what it takes (#1189); its name is set once the table is built.
-    const filterOf = (p) => (p.kind === "boolean" ? { headerFilter: "list", headerFilterPlaceholder: "yes / no", headerFilterParams: { values: { "": "", yes: "yes", no: "no" } } }
-      : { headerFilter: "input", headerFilterPlaceholder: p.kind === "number" ? ">5, 5..10" : p.kind === "date" ? "YYYY-MM-DD"
-        : p.kind === "reference" || p.kind === "iri" ? "label or IRI contains…" : "contains…" });
     const menu = [
       { label: "Fit columns to the page", action: () => fit("page") },
       { label: "Fit to content", action: () => fit("content") },
@@ -336,26 +373,29 @@ window.TripleTrailRecords = (function () {
       headerFilterLiveFilterDelay: 500,
       ajaxURL: base() + "/search/results",
       ajaxRequestFunc: async (url, config, params) => {
-        const m = searchModel(params.filter, params.sort);
+        const m = searchModel(params.sort);
         const rows = SIZES.includes(params.size) ? params.size : size;
         keepPageSize(rows);
         const offset = ((params.page || 1) - 1) * rows;
         const out = await ui.api("GET", url, { params: { m: JSON.stringify(m), limit: String(rows), offset: String(offset) } });
         last = m;
         state.total = out.count;
-        count.textContent = ui.fmtNum(out.count) + (out.count === 1 ? " record" : " records");
+        // "11 of 12 records" while a search or a chip narrows the class.
+        const all = m.q || m.where.length ? c.count : null;
+        count.textContent = all != null && all !== out.count
+          ? ui.fmtNum(out.count) + " of " + ui.fmtNum(all) + (all === 1 ? " record" : " records")
+          : ui.fmtNum(out.count) + (out.count === 1 ? " record" : " records");
         const data = out.rows.map((r) => ({ iri: r.iri, _label: r.label || r.iri, ...r.values }));
         return { last_page: Math.max(1, Math.ceil(out.count / rows)), data: cells ? cells.loaded(data) : data };
       },
       // In edit mode a cell is chosen with a click or the arrow keys, and edited with a
       // double-click or Enter (below); Esc cancels an edit.
       ...(editing ? { selectableRange: 1, selectableRangeColumns: false, selectableRangeRows: false, editTriggerEvent: "dblclick" } : {}),
-      initialHeaderFilter: state.q ? [{ field: "_label", value: state.q }] : [],
       // The record open in the drawer is marked in the grid (#1260).
       rowFormatter: (row) => selectRow(row),
       columnDefaults: { headerContextMenu: menu },
       columns: [
-        { title: "Label", field: "_label", frozen: !editing, headerFilter: "input", headerFilterPlaceholder: "contains…", formatter: (cell) => {
+        { title: "Label", field: "_label", frozen: !editing, formatter: (cell) => {
           const r = cell.getRow().getData();
           return el("a", { href: "/$/ui/records/" + enc(state.ds) + "?class=" + enc(c.id) + "&iri=" + enc(r.iri), title: r.iri, "data-iri": r.iri,
             onclick: (e) => { e.preventDefault(); if (!e.ctrlKey && !e.metaKey) record(r.iri); } }, r._label);
@@ -363,19 +403,13 @@ window.TripleTrailRecords = (function () {
         // Titles and cells come from the shapes and the data: Tabulator takes a string as HTML,
         // so both are given as text nodes.
         ...keys.map((p) => ({ title: p.key, titleFormatter: () => document.createTextNode(p.title || p.key),
-          field: p.key, headerSort: p.single, ...filterOf(p),
+          field: p.key, headerSort: p.single,
           hozAlign: p.kind === "number" ? "right" : "left",
           formatter: (cell) => (p.kind === "reference" || p.kind === "iri" ? iriLinks(cell.getValue()) : document.createTextNode(cellText(cell.getValue()))),
           ...(cells ? cells.column(p) : {}) })),
       ],
     });
-    // A header filter is named after its column: "Filter maxSpeed" (#1189).
     table.on("tableBuilt", () => {
-      for (const [field, name] of [["_label", "Label"], ...keys.map((p) => [p.key, p.title || p.key])]) {
-        const column = table.getColumn(field);
-        const box = column && column.getElement().querySelector(".tabulator-header-filter input, .tabulator-header-filter select");
-        if (box) box.setAttribute("aria-label", "Filter " + name);
-      }
       holder.querySelector(".tabulator-page-size")?.setAttribute("aria-label", "Records per page");
     });
     // Ctrl+click (⌘ on a Mac) on an IRI describes it in place, in the record panel, and
@@ -421,6 +455,76 @@ window.TripleTrailRecords = (function () {
     // A new page, sort or filter: the drawer's place in the grid is read again.
     table.on("dataProcessed", () => position());
     state.table = table;
+  }
+
+  // ---------- the search box and the chips (#1261) ----------
+  /** Reads the grid again from its first page, after the search or the chips changed. */
+  function refilter() {
+    writeLink();
+    drawChips();
+    const t = state.table;
+    if (!t) return;
+    if (Number(t.getPage()) > 1) t.setPage(1);
+    else t.setData();
+  }
+  function searchFor(text) {
+    const q = String(text || "").trim();
+    if (q === state.q) return;
+    state.q = q;
+    refilter();
+  }
+  /** The chips, each with × (named after what it removes). */
+  function drawChips() {
+    const box = document.getElementById("records-chips");
+    if (!box || !state.cls) return;
+    box.replaceChildren(...state.chips.map((c, i) => {
+      const text = chipText(state.cls, c);
+      return el("span", { class: "records-chip" }, el("span", {}, text),
+        el("button", { type: "button", class: "records-chip-x", "aria-label": "Remove the filter " + text, title: "Remove",
+          onclick: () => {
+            state.chips = state.chips.filter((_, j) => j !== i);
+            refilter();
+            (document.querySelector("#records-chips .records-chip-x") || document.getElementById("records-add-filter-btn"))?.focus();
+          } }, "×"));
+    }));
+  }
+  /** + Filter: a small form that picks a column, an operator fitting its kind and a value. */
+  function filterAdder(cls, keys, made) {
+    const wrap = el("details", { class: "records-add-filter", id: "records-add-filter" });
+    const key = el("select", { id: "records-filter-key", "aria-label": "Column" }, keys.map((p) => el("option", { value: p.key }, p.title || p.key)));
+    const op = el("select", { id: "records-filter-op", "aria-label": "Operator" });
+    const value = el("input", { type: "text", id: "records-filter-value", "aria-label": "Value" });
+    const said = el("span", { class: "small error", role: "status" });
+    const kindOf = () => (keys.find((p) => p.key === key.value) || {}).kind;
+    const ops = () => {
+      op.replaceChildren(...opsOf(kindOf()).map((o) => el("option", { value: o.op }, o.says)));
+      hint();
+    };
+    const hint = () => {
+      const o = opsOf(kindOf()).find((x) => x.op === op.value) || {};
+      value.hidden = !o.hint;
+      value.placeholder = o.hint || "";
+    };
+    key.onchange = ops;
+    op.onchange = hint;
+    const add = () => {
+      const c = chip(cls, key.value, op.value, value.value);
+      if (!c) { said.textContent = "Give a value that fits " + (keys.find((p) => p.key === key.value)?.title || key.value) + "."; value.focus(); return; }
+      said.textContent = "";
+      value.value = "";
+      wrap.open = false;
+      made(c);
+      wrap.querySelector("summary").focus();
+    };
+    value.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } };
+    wrap.addEventListener("keydown", (e) => { if (e.key === "Escape" && wrap.open) { e.preventDefault(); e.stopPropagation(); wrap.open = false; wrap.querySelector("summary").focus(); } });
+    wrap.addEventListener("toggle", () => { if (wrap.open) key.focus(); });
+    wrap.append(
+      el("summary", { class: "btn small ghost records-add-filter-btn", id: "records-add-filter-btn" }, "+ Filter"),
+      el("div", { class: "records-add-filter-form", role: "group", "aria-label": "Add a filter" }, key, op, value,
+        el("button", { type: "button", class: "btn small primary", id: "records-filter-add", onclick: add }, "Add filter"), said));
+    ops();
+    return wrap;
   }
 
   // ---------- the drawer's place in the grid (#1260) ----------
@@ -899,5 +1003,5 @@ window.TripleTrailRecords = (function () {
     if (state) state.gridEdit = null;
   }
 
-  return { render, leave, condition };
+  return { render, leave };
 })();

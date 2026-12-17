@@ -22,6 +22,15 @@ const bin =
   join(resolve(workspace, process.env.CARGO_TARGET_DIR ?? "target"), "debug", "tripletrail");
 const network = join(workspace, "docs", "guide", "data", "network.ttl");
 
+/** Adds a filter chip with + Filter (#1261): a column, an operator as the menu shows it, a value. */
+async function addFilter(page, column, op, value) {
+  await page.click("#records-add-filter-btn");
+  await page.selectOption("#records-filter-key", { label: column });
+  await page.selectOption("#records-filter-op", { label: op });
+  if (value != null) await page.fill("#records-filter-value", value);
+  await page.click("#records-filter-add");
+}
+
 const cleanup = [];
 let browser;
 let base;
@@ -153,14 +162,13 @@ test("previous and next follow the grid's filter and sort, across its pages", as
   });
   await rows(page).first().waitFor();
   // Filter: the sections from 120 km/h, sorted by length, longest first.
-  await page.getByLabel("Filter maxSpeed").fill(">=120");
-  await page.getByLabel("Filter maxSpeed").press("Enter");
+  await addFilter(page, "maxSpeed", "≥", "120");
   // The grid's order, as the server gives it for the same search.
   const m = { class: "Section", where: [{ key: "maxSpeed", op: "ge", value: "120" }], sort: { key: "lengthKm", desc: true }, show: ["lengthKm", "maxSpeed"] };
   const answer = await (await fetch(base + "/ds/search/results?limit=100&m=" + encodeURIComponent(JSON.stringify(m)))).json();
   const order = answer.rows.map((r) => r.iri);
   assert.ok(order.length > 25, `${order.length} sections`);
-  await page.waitForFunction((n) => document.querySelector("#records-count").textContent === n + " records", order.length);
+  await page.waitForFunction((n) => document.querySelector("#records-count")?.textContent === n + " of 42 records", order.length);
   const length = page.locator('.tabulator-col[tabulator-field="lengthKm"] .tabulator-col-title');
   await length.click();
   await length.click();
