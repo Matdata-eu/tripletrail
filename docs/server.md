@@ -3821,7 +3821,8 @@ answer. **Sign out** forgets the key. Every request of the app carries
 token prompt and no "view as". Single sign-on for the tools app is in the enterprise edition.
 
 **Accessibility (#46).** The tools app is checked against WCAG 2.1 AA in both themes by the
-browser tests (`ui-tests/a11y.mjs`: names, labels, ids, contrast, visible focus, language).
+browser tests (`ui-tests/a11y.mjs`: names, labels, ids, contrast, visible focus, language; and
+axe-core's WCAG 2.0 and 2.1 A and AA rules).
 The Map page's side panel has **Features in view**: the features drawn in view (up to 50,
 by label, with their layer), asked again when the map settles at another view, each opening
 the detail panel. The Explore graph is an SVG `role="group"` of node buttons (each named by

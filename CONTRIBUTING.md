@@ -84,7 +84,7 @@ approach; to work on an open issue, say so in a comment on it.
   A change to the web UI also passes its browser tests, which open Search, Map, Explore,
   Describe and Query in Chromium on the guide's sample network: see
   [crates/tripletrail-server/ui-tests](crates/tripletrail-server/ui-tests/README.md) (needs
-  Node.js; Playwright is a dev dependency only, never shipped).
+  Node.js; Playwright and axe-core are dev dependencies only, never shipped).
 
   The `Security` workflow also runs on every pull request:
   - gitleaks scans the pull request's commits for secrets, with `.gitleaks.toml`. A test fixture that only looks like a secret goes in its allowlist, with a reason.

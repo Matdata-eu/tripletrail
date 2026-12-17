@@ -4,6 +4,8 @@
   "description": "Browser tests of the web UI (dev and CI only, never shipped)",
   "type": "module",
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "axe-core": "4.14.1",
     "playwright": "1.65.2"
   },
   "scripts": {

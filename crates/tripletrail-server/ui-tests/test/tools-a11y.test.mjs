@@ -1,9 +1,9 @@
 // Accessibility of the tools app at /~/ (#46), against WCAG 2.1 AA: each tool and its main
 // states, in the light and the dark theme, pass the checks of ../a11y.mjs (names, labels,
-// contrast, visible focus, language); the map and the Explore graph have text alternatives
-// (the features in view, the graph as a list) that the keyboard works; and the pages work
-// by keyboard alone. `TRIPLETRAIL_BIN` names the `tripletrail` binary
-// (`target/debug/tripletrail` by default).
+// contrast, visible focus, language) and axe-core's WCAG 2.0 and 2.1 A and AA rules; the map
+// and the Explore graph have text alternatives (the features in view, the graph as a list)
+// that the keyboard works; and the pages work by keyboard alone. `TRIPLETRAIL_BIN` names the
+// `tripletrail` binary (`target/debug/tripletrail` by default).
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -15,7 +15,12 @@ import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const { chromium } = createRequire(import.meta.url)("playwright");
+const require = createRequire(import.meta.url);
+const { chromium } = require("playwright");
+// axe-core's rules of WCAG 2.0 and 2.1, levels A and AA (MPL-2.0, test-only, unmodified).
+const axe = require("@axe-core/playwright");
+const AxeBuilder = axe.AxeBuilder ?? axe.default;
+const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
 
 const here = dirname(fileURLToPath(import.meta.url));
 const workspace = join(here, "..", "..", "..", "..");
@@ -83,9 +88,17 @@ async function open(t, theme = "light") {
   return page;
 }
 
-/** Fails with every problem the check finds on the page as it is. */
-async function passes(page, where, options) {
-  const problems = [...new Set(await check(page, options))];
+/** Fails with every problem the check and axe find on the page as it is (a frame: the check only,
+ * since axe takes the page's frames along). */
+async function passes(page, where, options = {}) {
+  const { axeKnown = [], ...rest } = options;
+  const problems = [...new Set(await check(page, rest))];
+  if (typeof page.mainFrame === "function") {
+    const { violations } = await new AxeBuilder({ page }).withTags(AXE_TAGS).disableRules(axeKnown).analyze();
+    for (const v of violations) {
+      problems.push(`axe ${v.id}: ${v.help}: ` + v.nodes.slice(0, 3).map((n) => n.target.join(" ")).join(", "));
+    }
+  }
   assert.deepEqual(problems, [], where + ":\n  " + problems.join("\n  "));
 }
 
@@ -129,7 +142,8 @@ for (const theme of ["light", "dark"]) {
     // Query: MatGUI on the dataset.
     await page.goto(base + "/~/ds/query");
     await page.locator("#yasgui .CodeMirror").first().waitFor();
-    await passes(page, "query");
+    // MatGUI's own findings, open as Matdata-eu/MatGUI#285; every other rule still runs here.
+    await passes(page, "query", { axeKnown: ["aria-hidden-focus", "aria-input-field-name", "aria-required-children", "label-content-name-mismatch"] });
     // Not found, and the sign-in dialog.
     await page.goto(base + "/~/nope/map");
     await page.locator("#page-missing").waitFor();
