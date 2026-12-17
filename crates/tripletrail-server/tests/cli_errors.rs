@@ -72,3 +72,29 @@ fn a_message_error_is_not_quoted() {
     let stderr = tripletrail(&dir, &["validate"]);
     assert!(stderr.contains("Error: give --shapes files"), "{stderr}");
 }
+
+/// A file with a triple term nested far too deep is refused with a syntax error, rather than
+/// overflowing the stack and killing the process.
+#[test]
+fn load_refuses_deeply_nested_triple_terms() {
+    let dir = tripletrail_testdir::tempdir("cli-errors-nested");
+    let depth = 20_000;
+    std::fs::write(
+        dir.join("deep.nt"),
+        format!(
+            "<urn:s> <urn:p> {}<urn:o>{} .\n",
+            "<<( <urn:s> <urn:p> ".repeat(depth),
+            " )>>".repeat(depth)
+        ),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_tripletrail"))
+        .current_dir(&dir)
+        .args(["load", "--location", "db", "--dataset", "a", "deep.nt"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // A clean exit code, not a signal.
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("nested triple terms"), "{stderr}");
+}

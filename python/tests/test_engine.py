@@ -141,3 +141,15 @@ def test_prepared_query_runs_with_new_values(engine):
     assert len(list(engine.query(q))) == 2
     with pytest.raises(ValueError):
         engine.query(q, base_iri="http://example.com/")
+
+
+def test_deeply_nested_triple_terms_are_a_syntax_error(engine):
+    # Far deeper than 128 levels overflowed the stack and killed the interpreter.
+    depth = 20_000
+    deep = "<urn:s> <urn:p> " + "<<( <urn:s> <urn:p> " * depth + "<urn:o>" + " )>>" * depth + " .\n"
+    with pytest.raises(SyntaxError, match="nested triple terms"):
+        list(ox.parse(deep.encode(), ox.RdfFormat.N_TRIPLES))
+    with pytest.raises(SyntaxError, match="nested triple terms"):
+        engine.load(deep, "nt")
+    ok = "<urn:s> <urn:p> " + "<<( <urn:s> <urn:p> " * 128 + "<urn:o>" + " )>>" * 128 + " .\n"
+    assert len(list(ox.parse(ok.encode(), ox.RdfFormat.N_TRIPLES))) == 1
