@@ -779,6 +779,24 @@ product
 0.0152415787625361999
 ```
 
+Casts and comparisons follow XSD as Jena and Oxigraph do (#1272): a cast from a string ignores
+spaces at its ends, `false < true`, February 29 is a valid `xsd:gMonthDay`, and `IN ()` is
+false without looking at its left side, even when that is an error. A number outside the range
+of its type (`"300"^^xsd:byte`) is ill-typed, so arithmetic on it is an error, and only `INF`,
+`-INF` and `NaN` spell the special doubles (`xsd:double("infinity")` is an error):
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/kg/sparql -H 'Accept: text/csv' \
+  --data-urlencode 'query=PREFIX xsd: <http://www.w3.org/2001/XMLSchema#> SELECT (xsd:integer(" 12 ") AS ?int) (false < true AS ?less) (xsd:gMonthDay("--02-29") AS ?day) ((1/0) IN () AS ?in) ("300"^^xsd:byte + 0 AS ?byte) WHERE {}'
+```
+
+<!-- test: output -->
+```text
+int,less,day,in,byte
+12,true,--02-29,false,
+```
+
 `ORDER BY` over dates and times with and without a timezone reads a value without one as UTC,
 as Jena's F&O comparison does, where XSD would leave `2020-01-01T03:00:00` and
 `2020-01-01T02:00:00+02:00` unordered; values at the same instant come in the order of their

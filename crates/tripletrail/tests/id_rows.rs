@@ -3405,6 +3405,13 @@ fn integers_and_decimals_of_the_dictionary_on_ids_are_the_evaluators() {
     );
     for i in 0..1500 {
         let n = (i * 37) % 500;
+        // Within the range of each type: a byte past 127 or a positiveInteger 0 is ill-typed
+        // (#1272), which the next part checks.
+        let n = match types[i % types.len()] {
+            "byte" => n % 128,
+            "positiveInteger" => n + 1,
+            _ => n,
+        };
         let int = match i % 4 {
             0 => format!("\"+{n}\""),
             1 => format!("\"0{n}\""),
@@ -3469,6 +3476,7 @@ fn integers_and_decimals_of_the_dictionary_on_ids_are_the_evaluators() {
             "@prefix ex: <http://example.org/> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
              ex:p0 ex:j \"abc\"^^xsd:int . ex:p1 ex:j \"99999999999999999999\"^^xsd:integer .\n\
              ex:p2 ex:j \"3\"^^xsd:long . ex:p3 ex:j \"1.5\"^^xsd:float .\n\
+             ex:p6 ex:j \"300\"^^xsd:byte . ex:p7 ex:j \"0\"^^xsd:positiveInteger .\n\
              ex:p4 ex:k \"0.1234567890123456789\"^^xsd:decimal . ex:p5 ex:k \"+2\"^^xsd:decimal .\n"
                 .as_bytes(),
         )

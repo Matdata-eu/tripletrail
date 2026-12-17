@@ -301,7 +301,9 @@ impl Expression {
             AlExpression::In(left, right) => {
                 let left = Self::from_sparql_algebra(left, graph_name);
                 match right.len() {
-                    0 => Self::if_cond(left, false.into(), false.into()),
+                    // tripletrail: an empty list is false without evaluating the left side, so
+                    // also when it is an error (#1272, as Oxigraph 0.5.14 and Jena).
+                    0 => false.into(),
                     1 => Self::Equal(
                         Box::new(left),
                         Box::new(Self::from_sparql_algebra(&right[0], graph_name)),

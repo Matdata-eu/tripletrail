@@ -607,6 +607,25 @@ impl ExpressionTerm {
     }
 }
 
+/// tripletrail: whether an integer is in the value space of `datatype`, `xsd:integer` or one of
+/// the types derived from it (#1272).
+pub fn in_derived_integer_range(datatype: &str, value: i64) -> bool {
+    let range = match datatype.strip_prefix("http://www.w3.org/2001/XMLSchema#") {
+        Some("byte") => i64::from(i8::MIN)..=i64::from(i8::MAX),
+        Some("short") => i64::from(i16::MIN)..=i64::from(i16::MAX),
+        Some("int") => i64::from(i32::MIN)..=i64::from(i32::MAX),
+        Some("unsignedByte") => 0..=i64::from(u8::MAX),
+        Some("unsignedShort") => 0..=i64::from(u16::MAX),
+        Some("unsignedInt") => 0..=i64::from(u32::MAX),
+        Some("unsignedLong" | "nonNegativeInteger") => 0..=i64::MAX,
+        Some("positiveInteger") => 1..=i64::MAX,
+        Some("negativeInteger") => i64::MIN..=-1,
+        Some("nonPositiveInteger") => i64::MIN..=0,
+        _ => i64::MIN..=i64::MAX,
+    };
+    range.contains(&value)
+}
+
 fn parse_typed_literal(value: &str, datatype: &str) -> Option<ExpressionTerm> {
     Some(match datatype {
         "http://www.w3.org/2001/XMLSchema#boolean" => {
@@ -635,7 +654,13 @@ fn parse_typed_literal(value: &str, datatype: &str) -> Option<ExpressionTerm> {
         | "http://www.w3.org/2001/XMLSchema#negativeInteger"
         | "http://www.w3.org/2001/XMLSchema#nonPositiveInteger"
         | "http://www.w3.org/2001/XMLSchema#nonNegativeInteger" => {
-            ExpressionTerm::IntegerLiteral(value.parse().ok()?)
+            let integer: Integer = value.parse().ok()?;
+            // tripletrail: a value outside the range of its derived type (`"300"^^xsd:byte`) is
+            // ill-typed, so it has no numeric value (#1272, as Oxigraph 0.5.14 and Jena).
+            if !in_derived_integer_range(datatype, i64::from(integer)) {
+                return None;
+            }
+            ExpressionTerm::IntegerLiteral(integer)
         }
         "http://www.w3.org/2001/XMLSchema#dateTime"
         | "http://www.w3.org/2001/XMLSchema#dateTimeStamp" => {

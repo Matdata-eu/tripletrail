@@ -116,6 +116,16 @@ version the rest of the workspace uses).
    the whole count an error (unbound); now that row is not counted and the others are, as in
    Jena and Oxigraph, with or without `DISTINCT`. The internal-term path (`CountInternal`) already
    did this.
+18. **Casts, comparisons and derived integers follow XSD as Jena and Oxigraph 0.5.14 do** (#1272):
+   - a cast from a string reads it after whitespace collapse (`src/expression.rs`, `xsd_trim`):
+     `xsd:integer(" 12 ")` is 12;
+   - a cast to `xsd:double` or `xsd:float` takes only XSD's lexical forms (`is_double_lexical`):
+     `INF`, `+INF`, `-INF` and `NaN`, not Rust's `inf`, `infinity` or `nan`;
+   - `--02-29` casts to `xsd:gMonthDay` (`february_29`), kept as written, as oxsdatatypes 0.2.4
+     refuses it (0.2.5 fixes it; oxigraph 0.5.13 pins 0.2.4);
+   - booleans compare, `false < true` (`partial_cmp_literals`);
+   - an integer outside the range of its derived type (`"300"^^xsd:byte`) is ill-typed, with no
+     numeric value (`src/dataset.rs`, `in_derived_integer_range`, also used by the id executor).
 
 To move to a newer spareval: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test derived_datatypes`.

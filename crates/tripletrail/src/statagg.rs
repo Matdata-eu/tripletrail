@@ -137,8 +137,10 @@ pub(crate) fn number(term: &Term) -> Option<Number> {
         return Double::from_str(v).ok().map(|d| Number::Double(d.into()));
     }
     if is_integer(dt.as_str()) {
+        // An integer outside its derived type's range is ill-typed (#1272): no number.
         return oxsdatatypes::Integer::from_str(v)
             .ok()
+            .filter(|i| spareval::in_derived_integer_range(dt.as_str(), i64::from(*i)))
             .map(|i| Number::Exact(Decimal::from(i), true));
     }
     None
