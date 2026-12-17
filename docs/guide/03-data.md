@@ -223,7 +223,8 @@ The **Datasets** page of the web UI does the same with **Add data** in a dataset
 or choose files, and **Add** loads the RDF ones into the graph you give. Other files (CSV,
 JSON, XML, spreadsheets) open the **Import** page, which lifts them into RDF in their own
 vocabulary first (see [chapter 7](07-lifting.md#import-a-file-in-the-web-ui)). A file with a
-syntax error is refused as a whole, so nothing is half loaded.
+syntax error is refused as a whole, so nothing is half loaded. So is a file with an RDF 1.2
+triple term nested more than 128 levels deep (`<<( s p <<( s p … )>> )>>`).
 
 ## Named graphs
 
