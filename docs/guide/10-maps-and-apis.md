@@ -2870,7 +2870,8 @@ forms: no speed class
 The forms draw each field with the editor its shape names (`dash:editor`, such as
 `dash:TextAreaEditor` or `dash:EnumSelectEditor`), or the one that fits its values: a check
 box for a boolean, a list for `sh:in`, a date picker for a date. The web UI's pages share one
-renderer for this, `/$/ui/core/forms.js`; see [the reference](../server.md#shapes).
+renderer for this, the ES module `/$/ui/core/forms.js` (before v0.6.0, `/$/ui/forms.js`); see
+[the reference](../server.md#shapes).
 
 ### Add your own SHACL rules
 

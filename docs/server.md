@@ -1009,8 +1009,10 @@ two requests:
   `description` too: `datatype` offers the XSD and GeoSPARQL literal types (`geo:wktLiteral`…),
   each with a line on what it holds. The Shapes page builds its **Constraints** block and
   **+ Constraint** menu from these fields alone.
-  The web UI draws these, and the record forms, with one renderer, `/$/ui/core/forms.js`
-  (`window.TripleTrailForms`): editors and viewers are looked up by the local name of a field's
+  The web UI draws these, and the record forms, with one renderer, the ES module
+  `/$/ui/core/forms.js` (#41; it was the classic script `/$/ui/forms.js`, which now answers
+  404). Import it (`import * as Forms from "/$/ui/core/forms.js"`); the admin pages also find
+  it as `window.TripleTrailForms`, which `/$/ui/admin/modules.js` sets before they run. Editors and viewers are looked up by the local name of a field's
   `dash:editor` or `dash:viewer` (`BooleanSelectEditor`, `EnumSelectEditor`, `TextAreaEditor`,
   `TextAreaWithLangEditor`, `TextFieldEditor`, `DatePickerEditor`, `DateTimePickerEditor`,
   `URIEditor`; `LiteralViewer`, `URIViewer`, `LabelViewer`, `ImageViewer`), else chosen by the
