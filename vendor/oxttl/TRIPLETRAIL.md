@@ -1,0 +1,23 @@
+# oxttl, patched for TripleTrail
+
+This is [oxttl](https://crates.io/crates/oxttl) 0.2.5, Oxigraph's N-Triples, N-Quads, Turtle,
+TriG and N3 parser and serializer (MIT OR Apache-2.0, by Tpt; used here under the MIT license,
+see `LICENSE-MIT`), used through `[patch.crates-io]` in the workspace, `python/Cargo.toml` and
+`fuzz/Cargo.toml`. Every change is marked with a `tripletrail:` comment.
+
+It is vendored to take Oxigraph's "Limit triple term nesting to 128 in the parsers" (Oxigraph
+PR 2019) before an oxttl release has it (0.2.6 does not).
+
+1. **Triple terms nest at most 128 levels deep** (`src/lib.rs`: `MAX_NUMBER_OF_NESTED_TRIPLES`;
+   `src/line_formats.rs` for N-Triples and N-Quads; `src/terse.rs`,
+   `too_many_nested_triple_terms`, for Turtle and TriG): a deeper `<<( … )>>` is a syntax
+   error, "Too many nested triple terms". Much deeper terms could overflow the stack when they
+   were cloned, dropped or printed. The tests are upstream's (`nested_triple_term_limit` in
+   `src/ntriples.rs`, `src/turtle.rs`, `src/trig.rs`).
+
+`Cargo.toml` also asks for `thiserror` 2 (the version the rest of the workspace uses).
+
+To move to a newer oxttl: if its release has the nesting limit, drop this copy and the patch
+(and the `oxttl` line in `.github/dependabot.yml`); otherwise copy it over `src/`, apply the
+`tripletrail:` changes again, and run `cargo test --features rdf-12` here and the W3C Turtle
+suites (`tripletrail-testsuite --suite rdf12-turtle --suite rdf12-n-triples`).
