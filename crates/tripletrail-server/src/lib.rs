@@ -2524,6 +2524,7 @@ fn send_reply(
             elapsed,
             &context,
             client,
+            request_header(&request, "X-TripleTrail-Client"),
             bytes_in,
         );
     }
@@ -2945,11 +2946,13 @@ fn route(
         };
         let caller = match auth.identify(&header, remote) {
             Ok(caller) => caller,
-            // A browser opening the web UI without credentials signs in (#198).
+            // A browser opening the web UI or the tools app without credentials signs in
+            // (#198, enterprise#15), and comes back to the page it opened.
             #[cfg(feature = "enterprise")]
             Err(HttpError(401, _))
                 if matches!(method, Method::Get)
-                    && matches!(segments.as_slice(), [] | ["$", "ui", ..])
+                    && (matches!(segments.as_slice(), [] | ["$", "ui", ..])
+                        || (state.options.tools && matches!(segments.as_slice(), ["~", ..])))
                     && request_header(request, "Accept")
                         .is_some_and(|a| a.contains("text/html"))
                     && auth.browser_sign_in().is_some() =>
