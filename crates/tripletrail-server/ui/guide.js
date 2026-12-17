@@ -249,7 +249,7 @@
           "This server answers the SPARQL 1.1 Protocol and the Graph Store Protocol with Fuseki's URLs and admin API, ",
           "so it can replace Fuseki without changing clients."),
         el("p", {}, "New here? Take the ", linkBtn("short tour", () => { d.close(); openTour(); }),
-          ", or read the ", link(`${DOCS}/guide/`, "documentation"), " (", DOCS_SHOWN, ")."),
+          ", or read the ", link(`${DOCS}/`, "documentation"), " (", DOCS_SHOWN, ")."),
         el("p", {}, whatsNewLink(d), ": what is new, improved and fixed in each release."),
         el("h3", {}, "Feedback"),
         // --support-url and --contact-email (#262): this server's own help first.
@@ -257,9 +257,9 @@
           ? el("p", {}, "Found a bug, missing a feature or have a question? ",
             ...(SUPPORT ? ["Ask ", link(SUPPORT, SITE), CONTACT ? " or write to " : "."] : ["Write to "]),
             ...(CONTACT ? [link(`mailto:${CONTACT}`, CONTACT), "."] : []),
-            " Documentation: ", link(`${DOCS}/guide/`, DOCS_SHOWN), ". Source code: ", link(REPO, REPO.replace(/^https:\/\//, "")), ".")
+            " Documentation: ", link(`${DOCS}/`, DOCS_SHOWN), ". Source code: ", link(REPO, REPO.replace(/^https:\/\//, "")), ".")
           : el("p", {}, "Found a bug, missing a feature or have a question? Open an issue on ",
-            link(`${REPO}/issues/new`, "GitHub"), ". Documentation: ", link(`${DOCS}/guide/`, DOCS_SHOWN), ". Source code: ", link(REPO, REPO.replace(/^https:\/\//, "")), "."),
+            link(`${REPO}/issues/new`, "GitHub"), ". Documentation: ", link(`${DOCS}/`, DOCS_SHOWN), ". Source code: ", link(REPO, REPO.replace(/^https:\/\//, "")), "."),
         el("h3", {}, "Support the project"),
         el("p", {}, "tripletrail and the tools next to it, such as ", link("https://github.com/Matdata-eu/Matgui", "MatGUI"),
           " and ", link("https://github.com/Matdata-eu/rinf-atlas", "RINF Atlas"),
