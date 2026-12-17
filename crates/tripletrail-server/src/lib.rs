@@ -2367,6 +2367,10 @@ fn under_base_path_html(base: &str, html: &str) -> String {
         rest = after;
     }
     out.push_str(rest);
+    // The tools app loads its own (`/~/base.js`, #1335): it asks for nothing under `/$/`.
+    if out.contains(&format!("\"{base}/~/base.js\"")) {
+        return out;
+    }
     let script = format!("<script src=\"{base}/$/ui/base.js\"></script>");
     match head_end(&out) {
         Some(at) => out.insert_str(at, &script),
@@ -2918,10 +2922,6 @@ fn route(
                 | ["$", "ui", "config.json"]
                 | ["$", "ui", "brand", _]
         )
-        // The files the tools app loads, the same for everyone (#44).
-        && !(state.options.tools
-            && matches!(method, Method::Get | Method::Head)
-            && matches!(segments.as_slice(), ["$", "ui", rest @ ..] if ui::tools_file(rest)))
     {
         let remote = remote_addr(state, request).map(|a| a.ip());
         let header = |name: &str| {
@@ -2950,14 +2950,15 @@ fn route(
                     .push(("Location", format!("/$/sso/login?return={back}")));
                 return Ok(reply);
             }
-            // A browser opening the tools app without credentials gets the app, which asks
-            // for a key (#44); its pages say nothing of the datasets.
-            Err(HttpError(401, _))
+            // The tools app's pages, files and public config hold no data (#1335): without
+            // credentials, or with ones that are not accepted, they answer as to a caller who
+            // may read nothing.
+            Err(_)
                 if state.options.tools
-                    && matches!(method, Method::Get | Method::Head)
-                    && matches!(segments.as_slice(), ["~", ..]) =>
+                    && matches!(segments.as_slice(), ["~", ..])
+                    && matches!(method, Method::Get | Method::Head) =>
             {
-                return ui::tools(state, request, &segments[1..], &method, None, true);
+                return ui::tools(state, request, &segments[1..], &method, None, false);
             }
             Err(e) => return Err(e),
         };
@@ -3041,14 +3042,7 @@ fn route(
             // `--base-iri` that covers `/~/` loses these paths (the server warns at start).
             ["~", rest @ ..] if state.options.tools => {
                 drop(registry);
-                return ui::tools(
-                    state,
-                    request,
-                    rest,
-                    &method,
-                    context.caller.as_ref(),
-                    false,
-                );
+                return ui::tools(state, request, rest, &method, context.caller.as_ref(), true);
             }
             [".well-known", "void"] => {
                 // A dataset of which the caller reads only some graphs is described from

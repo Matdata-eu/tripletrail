@@ -54,7 +54,7 @@ test("no tool names a /$/ path: they come from the context", () => {
 
 // The page scripts that are no modules: base.js runs first on every page, and the API docs,
 // GraphQL and describe pages load their own.
-const CLASSIC = ["core/base.js", "tools/api-docs.js", "tools/graphql.js", "tools/describe.js", "tools/describe-map.js"];
+const CLASSIC = ["core/base.js", "tools/theme.js", "tools/api-docs.js", "tools/graphql.js", "tools/describe.js", "tools/describe-map.js"];
 
 test("the core and the tools are ES modules: they export, and put nothing on window", () => {
   for (const dir of ["core", "tools"]) {

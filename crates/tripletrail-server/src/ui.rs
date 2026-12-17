@@ -59,6 +59,7 @@ const TEXT_JS: &str = include_str!("../ui/core/text.js");
 const TOOLS_HTML: &str = include_str!("../ui/tools/index.html");
 const SHELL_JS: &str = include_str!("../ui/tools/shell.js");
 const SIGN_IN_JS: &str = include_str!("../ui/tools/sign-in.js");
+const THEME_JS: &str = include_str!("../ui/tools/theme.js");
 
 /// The ES modules of the web UI (#41), served under their folders (`/$/ui/tools/map.js`) so
 /// that their imports (`../core/map-share.js`) resolve as the files lie.
@@ -319,9 +320,9 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
         }
         _ => {}
     }
-    // With the tools app only (`--ui tools`, #1334), the admin pages answer 404 and the files
-    // the tools app and the describe pages load stay: the core, the tools, the vendor files.
-    if !state.options.ui && !(state.options.tools && tools_file(path)) {
+    // Without the admin UI (`--ui tools` or `none`) nothing else here answers: the tools app
+    // has its own files at `/~/assets/` (#1335).
+    if !state.options.ui {
         return Err(HttpError(
             404,
             "The admin UI is turned off (--ui)".to_owned(),
@@ -482,54 +483,50 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
         ["describe.js"] => Ok(page("text/javascript; charset=utf-8", DESCRIBE_JS)),
         // Behind a proxy under a path (`--base-path`, #588): every page loads it first, and it
         // puts the path in front of the root paths the scripts ask for.
-        ["base.js"] => Ok(page(
-            "text/javascript; charset=utf-8",
-            &BASE_JS.replacen(
-                "const BASE = \"\";",
-                &format!(
-                    "const BASE = {};",
-                    serde_json::to_string(&state.options.base_path)
-                        .map_err(|e| HttpError(500, e.to_string()))?
-                ),
-                1,
-            ),
-        )),
+        ["base.js"] => base_js(state),
         ["whats-new.json"] => Ok(page("application/json", WHATS_NEW)),
         ["icon.svg"] => Ok(page("image/svg+xml", ICON)),
         ["vendor", folder, name] => {
-            let found = if *folder == "matgui" {
-                MATGUI.iter().find(|(n, ..)| n == name)
-            } else {
-                let path = format!("{folder}/{name}");
-                WORKBENCH_VENDOR.iter().find(|(n, ..)| *n == path)
-            };
-            let Some((_, content_type, bytes, gzipped)) = found else {
-                return Err(HttpError(404, format!("No file {folder}/{name}")));
-            };
-            let accepts_gzip = request_header(request, "Accept-Encoding")
-                .is_some_and(|v| v.split(',').any(|e| e.trim().starts_with("gzip")));
-            let mut reply = if *gzipped && !accepts_gzip {
-                let mut out = Vec::new();
-                flate2::read::GzDecoder::new(*bytes)
-                    .read_to_end(&mut out)
-                    .map_err(|e| HttpError(500, e.to_string()))?;
-                Reply::bytes(200, content_type, out)
-            } else {
-                let mut reply = Reply::bytes(200, content_type, bytes.to_vec());
-                if *gzipped {
-                    reply.headers.push(("Content-Encoding", "gzip".to_owned()));
-                }
-                reply
-            };
+            let mut reply = vendor(request, folder, name)?;
             // The files never change for a given tripletrail version.
             reply
                 .headers
                 .push(("Cache-Control", "public, max-age=86400".to_owned()));
-            reply.headers.push(("Vary", "Accept-Encoding".to_owned()));
             Ok(reply)
         }
         _ => Err(HttpError(404, "No such page".to_owned())),
     }
+}
+
+/// A file of the vendor folder (`matgui`, `maplibre/…`): gzipped as kept when the client takes
+/// gzip, else unzipped.
+fn vendor(request: &Request, folder: &str, name: &str) -> Result<Reply, HttpError> {
+    let found = if folder == "matgui" {
+        MATGUI.iter().find(|(n, ..)| *n == name)
+    } else {
+        let path = format!("{folder}/{name}");
+        WORKBENCH_VENDOR.iter().find(|(n, ..)| *n == path)
+    };
+    let Some((_, content_type, bytes, gzipped)) = found else {
+        return Err(HttpError(404, format!("No file {folder}/{name}")));
+    };
+    let accepts_gzip = request_header(request, "Accept-Encoding")
+        .is_some_and(|v| v.split(',').any(|e| e.trim().starts_with("gzip")));
+    let mut reply = if *gzipped && !accepts_gzip {
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(*bytes)
+            .read_to_end(&mut out)
+            .map_err(|e| HttpError(500, e.to_string()))?;
+        Reply::bytes(200, content_type, out)
+    } else {
+        let mut reply = Reply::bytes(200, content_type, bytes.to_vec());
+        if *gzipped {
+            reply.headers.push(("Content-Encoding", "gzip".to_owned()));
+        }
+        reply
+    };
+    reply.headers.push(("Vary", "Accept-Encoding".to_owned()));
+    Ok(reply)
 }
 
 /// Where `/` (and a browser opening a dataset's endpoint) goes: the admin UI when it is on,
@@ -538,30 +535,50 @@ pub(crate) fn home(options: &crate::Options) -> &'static str {
     if options.ui { "/$/ui/" } else { "/~/" }
 }
 
-/// Whether `path` (under `/$/ui/`) is a file the tools app and the describe pages load: the
-/// core, the tools, the vendor files (#1334). The same for every caller and holding no data, they
-/// need no credentials, so that a browser without a key can load the tools app and sign in (#44).
-pub(crate) fn tools_file(path: &[&str]) -> bool {
-    matches!(
-        path,
-        ["core" | "tools" | "vendor", ..]
-            | ["app.css" | "base.js" | "describe.js" | "describe-map.js" | "icon.svg"]
-    )
-}
-
 /// The tools' pages at `/~/{ds}/{tool}` (#1334).
 const TOOLS: [&str; 5] = ["search", "map", "explore", "describe", "query"];
 
+/// Where the tools app's files are (#1335): a path of this version and of the files' own
+/// digest, so that a browser keeps them for a year and a new build (a release, or a
+/// development build that changed them under the same version) is new paths.
+pub(crate) fn tools_assets() -> String {
+    format!("/~/assets/{}/", assets_version())
+}
+
+/// `{version}-{digest}`: the crate's version and the first 12 hex digits of the SHA-256 of
+/// every file the tools app serves, made once.
+fn assets_version() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let mut all: Vec<u8> = Vec::new();
+        for (_, _, text) in MODULES {
+            all.extend_from_slice(text.as_bytes());
+        }
+        for text in [THEME_JS, DESCRIBE_JS, DESCRIBE_MAP_JS, APP_CSS, ICON] {
+            all.extend_from_slice(text.as_bytes());
+        }
+        for (name, _, bytes, _) in MATGUI.iter().chain(WORKBENCH_VENDOR) {
+            all.extend_from_slice(name.as_bytes());
+            all.extend_from_slice(bytes);
+        }
+        let digest = crate::auth::to_hex(&crate::auth::sha256(&all));
+        format!("{}-{}", env!("CARGO_PKG_VERSION"), &digest[..12])
+    })
+}
+
 /// The tools app at `/~/` (#1334): its start page and `/~/{ds}/{tool}`, one shell page that
-/// runs the tools of `ui/tools/` with a context of its own. A dataset that does not exist and
-/// one the caller may not read answer the same page, so the app tells nothing of the second.
+/// runs the tools of `ui/tools/` with a context of its own; its files at
+/// `/~/assets/{version}/` (#1335), `base.js`, the brand's images and its public config. A
+/// dataset that does not exist and one the caller may not read answer the same page, so the
+/// app tells nothing of the second. `identified` is false for a caller whose credentials,
+/// if any, were not accepted: the app answers them as one who may read nothing.
 pub(crate) fn tools(
     state: &State,
     request: &Request,
     path: &[&str],
     method: &tiny_http::Method,
     caller: Option<&crate::auth::Caller>,
-    signed_out: bool,
+    identified: bool,
 ) -> Result<Reply, HttpError> {
     if !state.options.tools {
         return Err(HttpError(
@@ -584,27 +601,75 @@ pub(crate) fn tools(
         reply.headers.push(("Location", "/~/".to_owned()));
         return Ok(reply);
     }
-    // A browser without credentials, where they are needed (#44): the page of every dataset
-    // and tool is the same shell, which asks for a key. A page load never carries the key (it
-    // is sent with the app's own requests), so the app checks the datasets itself.
-    if signed_out {
-        return Ok(match path {
-            [] | ["index.html"] | [_] => tools_page(state, 200, false),
-            [_, tool] if TOOLS.contains(tool) => tools_page(state, 200, false),
-            _ => tools_page(state, 404, true),
-        });
-    }
+    let may_read = |names: &[&str]| identified && crate::may_list(state, caller, names).is_some();
     let readable = |ds: &str| {
         let registry = state.registry.read_unpoisoned();
         registry
             .resolve(ds)
-            .is_some_and(|entry| crate::may_list(state, caller, &[ds, &entry.name]).is_some())
+            .is_some_and(|entry| may_read(&[ds, &entry.name]))
     };
     match path {
-        [] | ["index.html"] => Ok(tools_page(state, 200, false)),
+        ["assets", version, file @ ..] if !file.is_empty() => {
+            let mut reply = tools_file(request, version, file)?;
+            reply.headers.push((
+                "Cache-Control",
+                "public, max-age=31536000, immutable".to_owned(),
+            ));
+            reply
+                .headers
+                .push(("X-Content-Type-Options", "nosniff".to_owned()));
+            Ok(reply)
+        }
+        // The base path (#588), which a restart may change: asked again each time.
+        ["base.js"] => base_js(state),
+        ["brand", "favicon" | "logo" | "logo-dark" | "custom.css"] => serve(state, request, path),
+        ["config.json"] => {
+            let registry = state.registry.read_unpoisoned();
+            let mut datasets: Vec<serde_json::Value> = Vec::new();
+            for (name, entry) in &registry.datasets {
+                if may_read(&[name]) {
+                    datasets.push(serde_json::json!({
+                        "name": name,
+                        "alias": false,
+                        "mode": entry.mode.as_str(),
+                    }));
+                }
+            }
+            for (name, alias) in &registry.aliases {
+                let target = registry.datasets.get(&alias.target);
+                if may_read(&[name, &alias.target]) {
+                    datasets.push(serde_json::json!({
+                        "name": name,
+                        "alias": true,
+                        "target": alias.target,
+                        "mode": target.map(|e| e.mode.as_str()),
+                    }));
+                }
+            }
+            drop(registry);
+            datasets.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+            let mut reply = crate::json_reply(
+                200,
+                &serde_json::json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "assets": tools_assets(),
+                    "admin": state.options.ui,
+                    // Whether the request's credentials named someone (#44): the app's key
+                    // check, since a key that is not accepted gets an empty list, not a 401.
+                    "signedIn": identified && caller.is_some_and(|c| c.agent.is_some()),
+                    "datasets": datasets,
+                }),
+            );
+            // What the caller may read: never kept for another.
+            reply
+                .headers
+                .push(("Cache-Control", "private, no-cache".to_owned()));
+            Ok(reply)
+        }
+        [] | ["index.html"] => Ok(tools_page(state, request, 200, false)),
         [ds] => {
             if !readable(ds) {
-                return Ok(tools_page(state, 404, true));
+                return Ok(tools_page(state, request, 404, true));
             }
             let mut reply = Reply::empty(302);
             reply.headers.push(("Location", format!("/~/{ds}/search")));
@@ -612,19 +677,125 @@ pub(crate) fn tools(
         }
         [ds, tool] if TOOLS.contains(tool) => {
             if readable(ds) {
-                Ok(tools_page(state, 200, false))
+                Ok(tools_page(state, request, 200, false))
             } else {
-                Ok(tools_page(state, 404, true))
+                Ok(tools_page(state, request, 404, true))
             }
         }
-        _ => Ok(tools_page(state, 404, true)),
+        _ => Ok(tools_page(state, request, 404, true)),
     }
 }
 
+/// `base.js` with the server's base path (`--base-path`, #588).
+fn base_js(state: &State) -> Result<Reply, HttpError> {
+    Ok(page(
+        "text/javascript; charset=utf-8",
+        &BASE_JS.replacen(
+            "const BASE = \"\";",
+            &format!(
+                "const BASE = {};",
+                serde_json::to_string(&state.options.base_path)
+                    .map_err(|e| HttpError(500, e.to_string()))?
+            ),
+            1,
+        ),
+    ))
+}
+
+/// A file of the tools app at `/~/assets/{version}/…` (#1335): the core and the tools as ES
+/// modules, the style sheet, the describe pages' scripts and the vendor files (MapLibre,
+/// MatGUI). Another build's path is a 404: its files are not this binary's.
+fn tools_file(request: &Request, version: &str, file: &[&str]) -> Result<Reply, HttpError> {
+    if version != assets_version() {
+        return Err(HttpError(
+            404,
+            format!("This server serves the files of {}", assets_version()),
+        ));
+    }
+    let js = |text: &str| {
+        Ok(Reply::bytes(
+            200,
+            "text/javascript; charset=utf-8",
+            text.as_bytes().to_vec(),
+        ))
+    };
+    match file {
+        ["tools", "theme.js"] => js(THEME_JS),
+        [folder @ ("core" | "tools"), name] => MODULES
+            .iter()
+            .find(|(d, f, _)| d == folder && f == name)
+            .map(|(_, _, text)| {
+                Reply::bytes(
+                    200,
+                    "text/javascript; charset=utf-8",
+                    text.as_bytes().to_vec(),
+                )
+            })
+            .ok_or_else(|| HttpError(404, "not found".to_owned())),
+        ["describe.js"] => js(DESCRIBE_JS),
+        ["describe-map.js"] => js(DESCRIBE_MAP_JS),
+        ["app.css"] => Ok(Reply::bytes(
+            200,
+            "text/css; charset=utf-8",
+            APP_CSS.as_bytes().to_vec(),
+        )),
+        ["icon.svg"] => Ok(Reply::bytes(200, "image/svg+xml", ICON.as_bytes().to_vec())),
+        ["vendor", folder, name] => vendor(request, folder, name),
+        _ => Err(HttpError(404, "No such file".to_owned())),
+    }
+}
+
+/// The origin of a URL for a CSP source (`https://cdn.example`), or None for a path.
+fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    Some(format!("{}://{host}", scheme.to_ascii_lowercase()))
+}
+
+/// The tools app's `Content-Security-Policy` (#1335): everything from the server itself, with
+/// the base maps' tile hosts (`--map-tiles`, `--map-basemap`) for images and fetches, the
+/// brand's image hosts, and MatGUI's host when `--matgui-url` names one. Styles may be inline
+/// (MatGUI, MapLibre and the brand's colour set them); MapLibre's workers come from `blob:`.
+fn tools_csp(options: &crate::Options) -> String {
+    let mut tiles: Vec<String> = options
+        .map_tiles
+        .iter()
+        .chain(options.map_basemaps.iter().map(|b| &b.tiles))
+        .filter_map(|t| crate::tile_origin(t))
+        .collect();
+    tiles.sort();
+    tiles.dedup();
+    let tiles: String = tiles.iter().map(|t| format!(" {t}")).collect();
+    let matgui = options
+        .matgui_url
+        .as_deref()
+        .and_then(origin_of)
+        .map(|o| format!(" {o}"))
+        .unwrap_or_default();
+    let images = options.branding.image_origins();
+    format!(
+        "default-src 'self'; script-src 'self'{matgui}; style-src 'self' 'unsafe-inline'{matgui}; \
+         font-src 'self' data:{matgui}; img-src 'self' data: blob:{tiles}{images}; \
+         connect-src 'self'{tiles}; worker-src 'self' blob:; frame-src 'self'; \
+         object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
+    )
+}
+
+/// `html` with the brand's images and style sheet, and the icon, at the tools app's own paths
+/// (#1335): a page of the app asks for nothing under `/$/`.
+pub(crate) fn tools_brand_paths(html: &str) -> String {
+    html.replace("\"/$/ui/brand/", "\"/~/brand/").replace(
+        "\"/$/ui/icon.svg\"",
+        &format!("\"{}icon.svg\"", tools_assets()),
+    )
+}
+
 /// The tools app's page; with `missing`, its "not found or not for you" state (status 404),
-/// which names nothing that was asked.
-fn tools_page(state: &State, status: u16, missing: bool) -> Reply {
+/// which names nothing that was asked. Its `ETag` changes with the page (the version, the
+/// server's options), so a browser asks again cheaply.
+fn tools_page(state: &State, request: &Request, status: u16, missing: bool) -> Reply {
     let brand = &state.options.branding;
+    let assets = tools_assets();
     let matgui = state
         .options
         .matgui_url
@@ -636,7 +807,7 @@ fn tools_page(state: &State, status: u16, missing: bool) -> Reply {
                 format!("{u}/")
             }
         })
-        .unwrap_or_else(|| EMBEDDED_BASE.to_owned());
+        .unwrap_or_else(|| format!("{assets}vendor/matgui/"));
     let topbar = match &brand.name {
         Some(name) => format!("<b>{}</b>", html_attribute(name)),
         None => "<b>TripleTrail</b>".to_owned(),
@@ -666,19 +837,33 @@ fn tools_page(state: &State, status: u16, missing: bool) -> Reply {
             &html_attribute(brand.defaults.dataset.as_deref().unwrap_or_default()),
         )
         .replace("{{ADMIN}}", if state.options.ui { "/$/ui/" } else { "" })
-        // The files stay with the admin UI's until they move under `/~/` (#1335).
-        .replace("{{ASSETS}}", "/$/ui/")
+        .replace("{{ASSETS}}", &assets)
         .replace("{{MISSING}}", missing)
         .replace("{{SITE_NAME}}", &html_attribute(brand.name()));
-    let mut reply = page("text/html; charset=utf-8", &html);
-    reply.status = status;
-    reply.headers.push((
-        "Content-Security-Policy",
-        "frame-ancestors 'self'; base-uri 'self'; form-action 'self'".to_owned(),
-    ));
+    let html = tools_brand_paths(&html);
+    let digest = crate::auth::to_hex(&crate::auth::sha256(html.as_bytes()));
+    let etag = format!("\"{}-{}\"", status, &digest[..20]);
+    let mut reply = if request_header(request, "If-None-Match")
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*"))
+    {
+        let mut reply = Reply::empty(304);
+        reply.content_type = None;
+        reply
+    } else {
+        let mut reply = page("text/html; charset=utf-8", &html);
+        reply.status = status;
+        reply
+    };
+    reply.headers.push(("ETag", etag));
+    reply
+        .headers
+        .push(("Content-Security-Policy", tools_csp(&state.options)));
     reply
         .headers
         .push(("X-Content-Type-Options", "nosniff".to_owned()));
+    reply
+        .headers
+        .push(("Referrer-Policy", "same-origin".to_owned()));
     reply
 }
 
@@ -749,6 +934,7 @@ mod tests {
             ("tools/index.html", super::TOOLS_HTML),
             ("shell.js", super::SHELL_JS),
             ("sign-in.js", super::SIGN_IN_JS),
+            ("theme.js", super::THEME_JS),
             ("whats-new.json", super::WHATS_NEW),
         ] {
             for marker in ["<<<<<<< ", "=======\n", ">>>>>>> "] {

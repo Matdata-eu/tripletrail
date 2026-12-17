@@ -94,7 +94,7 @@ test("without anonymous reading, the tools ask for a key, refuse a wrong one and
   await page.goto(base + "/~/");
   const d = dialog(page);
   await d.waitFor();
-  assert.match(await d.textContent(), /This needs a key/);
+  assert.match(await d.textContent(), /nothing here to read without a key/);
   await d.getByLabel("API key").fill("not-a-key");
   await d.getByRole("button", { name: "Sign in" }).click();
   await d.locator(".sign-in-status.error", { hasText: "does not know that key" }).waitFor();
@@ -107,7 +107,7 @@ test("without anonymous reading, the tools ask for a key, refuse a wrong one and
   // The key is kept for the tab only, never beside the admin token.
   assert.equal(await page.evaluate(() => sessionStorage.getItem("tripletrail-tools-key")), KEY);
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((k) => /token|key/i.test(k))), []);
-  const listed = requests.filter((r) => new URL(r.url()).pathname === "/$/datasets").at(-1);
+  const listed = requests.filter((r) => new URL(r.url()).pathname === "/~/config.json").at(-1);
   const h = await listed.allHeaders();
   assert.equal(h["authorization"], "Bearer " + KEY);
   assert.equal(h["x-tripletrail-client"], "tools");
@@ -142,12 +142,19 @@ test("signed in, MatGUI keeps no query history and sends the key to this server 
   assert.equal((await asked.allHeaders())["authorization"], "Bearer " + KEY);
   assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((k) => localStorage.getItem(k).includes("COUNT(*)"))), [],
     "no tabs or history kept");
-  await page.evaluate(async () => { (await import("/$/ui/tools/query.js")).matgui().getTab().setEndpoint("http://other.example/sparql"); });
+  await page.evaluate(async () => { (await import(document.documentElement.dataset.assets + "tools/query.js")).matgui().getTab().setEndpoint("http://other.example/sparql"); });
   await page.click(".yasgui-runButton");
   for (let i = 0; i < 50 && !elsewhere.length; i++) await page.waitForTimeout(100);
-  assert.equal(elsewhere.length, 1, "the query went to the other endpoint");
-  assert.equal(elsewhere[0]["authorization"], undefined);
-  assert.equal(elsewhere[0]["x-tripletrail-client"], undefined);
+  // The app's CSP (connect-src 'self', #1335) stops the request before it leaves; were it let
+  // through, it would carry no credentials.
+  for (const h of elsewhere) {
+    assert.equal(h["authorization"], undefined);
+    assert.equal(h["x-tripletrail-client"], undefined);
+  }
+  assert.equal(await page.evaluate(async () => {
+    const { matgui } = await import(document.documentElement.dataset.assets + "tools/query.js");
+    return JSON.stringify(matgui().config.requestConfig.headers(matgui()));
+  }), "{}", "no headers for another origin's endpoint");
 });
 
 test("a refused key asks again where the page is, and describe reads with the key (#44)", async (t) => {

@@ -128,6 +128,7 @@ function loadLibrary() {
 
 /** The caller's headers for the dataset's own URLs (the admin token, "view as"). */
 const headers = () => ui.viewAs.headers();
+const sameOrigin = (url) => { try { return new URL(url, location.href).origin === location.origin; } catch (e) { return false; } };
 async function getJson(url) {
   const r = await fetch(url, { headers: { Accept: "application/json", ...headers() } });
   // The map's style, facets and search say the tile version on the way (#869).
@@ -281,7 +282,9 @@ async function render(shared, args) {
     hash: true,
     center: startOf(name) ? startOf(name).center : [0, 20],
     zoom: startOf(name) ? startOf(name).zoom : 1,
-    transformRequest: (url) => (url.startsWith(location.origin) ? { url, headers: headers() } : { url }),
+    // The caller's headers (a key, #44) only to this server: the origin compared whole, as a
+    // host that only begins with this one's text is another.
+    transformRequest: (url) => (sameOrigin(url) ? { url, headers: headers() } : { url }),
   });
   loaded = false;
   map.once("load", () => { loaded = true; });

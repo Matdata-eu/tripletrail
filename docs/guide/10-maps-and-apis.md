@@ -56,11 +56,27 @@ With `--ui tools`, `/` opens the tools app and the admin UI is not served at all
 for a public server. The describe pages' **Open in map** and **Explore** buttons open the tools
 app whenever it is served.
 
+The app's pages and files hold no data, so they open without credentials; the data they show
+is asked for as the caller. The datasets it lists come from its public config:
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/~/config.json | grep -o '"datasets":\[{"alias":false,"mode":"[a-z-]*","name":"ds"}\]'
+```
+
+<!-- test: output -->
+```text
+"datasets":[{"alias":false,"mode":"read-write","name":"ds"}]
+```
+
+Its files are at `/~/assets/` under the server's version and their digest, so a browser keeps
+them for a year and fetches new ones after an upgrade.
+
 The tools read what an anonymous caller may read. To read more, or on a server that reads
 nothing anonymously (an `--auth-config` with `"anonymous": false`, see
 [authentication](../server.md#authentication)), click **Sign in** in the header and paste an API key. The
-app asks for it by itself when the server refuses a request for want of one, and again when a
-key stops working, and you stay on the page you were on. The key is kept in that browser tab
+app asks for it by itself when there is nothing to read without one, when the server refuses a
+request for want of one, and again when a key stops working, and you stay on the page you were on. The key is kept in that browser tab
 only, until you click **Sign out** or close the tab, and sent only to this server: a query
 that MatGUI sends to another endpoint goes without it. While you are signed in, MatGUI keeps no
 tabs or query history. The tools app has no admin token and no "view as": those are the admin

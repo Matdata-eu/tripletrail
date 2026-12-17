@@ -3766,22 +3766,45 @@ app, and the server warns at start. With the tools app, the describe pages' **Op
 **Explore** open it (in the whole window, also from the app's frame); without it, the admin
 UI's pages.
 
-With `--ui tools`, the admin pages and scripts under `/$/ui/` answer 404, and the files the
-tools app and the describe pages load stay there: `/$/ui/core/`, `/$/ui/tools/`,
-`/$/ui/vendor/`, `app.css`, `base.js`, `describe.js`, `describe-map.js` and `icon.svg` (they
-move under `/~/` with #1335).
+With `--ui tools`, nothing under `/$/ui/` answers but the brand's public files and
+`/$/ui/config.json` (#262).
 
-**Sign-in (#44).** The tools read anonymously where the auth configuration allows it. Where a
-request needs credentials, the page and the files above answer without them (they are the
-same for every caller): a page load without credentials gets the app's page for every dataset
-and tool alike (200, or the 404 page for a path that is no tool), so it tells nothing of the
-datasets, and every request for data still needs credentials. The app's **Sign in** (and any
-401 on a data call) opens "Sign in with a key": the key is checked against `/$/datasets`, kept
-in `sessionStorage` (`tripletrail-tools-key`, never the admin UI's token key), and sent as
+The app asks for nothing under `/$/` but the sign-in (`/$/sso/`, #1335):
+
+| Path | What | Caching |
+|---|---|---|
+| `/~/assets/{version}-{digest}/…` | The app's files of this build: `core/` and `tools/` (ES modules), `app.css`, `icon.svg`, the describe pages' `describe.js` and `describe-map.js`, and `vendor/` (MapLibre, MatGUI). `{digest}` is the start of the files' SHA-256, so a build that changed them has new paths, also under the same version; `/~/config.json` names the path (`assets`). Another build's path answers 404. | `public, max-age=31536000, immutable` |
+| `/~/base.js` | The base path's script (`--base-path`), which the app's page loads first. | `no-cache` |
+| `/~/brand/{favicon,logo,logo-dark,custom.css}` | The brand's files, as under `/$/ui/brand/`. | `no-cache` |
+| `/~/config.json` | The datasets the caller may read (`name`, `alias`, `target`, `mode`), the version, the files' path (`assets`) and whether the admin UI is served (`admin`). | `private, no-cache` |
+| The pages | As above, with an `ETag`: a request with `If-None-Match` gets 304. | `no-cache` |
+
+With the tools app on, the describe pages load their scripts and the brand's files from these
+paths too. The pages, files and config hold no data, so they answer without credentials: a
+request without them, or with ones that are not accepted, is answered as for a caller who may
+read nothing (no datasets in the config, and the "not found" page for every dataset), never
+401. The data the tools then ask for (`/{ds}/…`) asks for credentials as it always does. Every
+page of the app sends:
+
+- `Content-Security-Policy`: `default-src 'self'`, with scripts only from the server (no inline
+  script) and from MatGUI's host with `--matgui-url`; inline styles; images and fetches also
+  from the hosts of `--map-tiles` and `--map-basemap`, and images from the brand's hosts;
+  MapLibre's workers from `blob:`; frames of the server only, and framed only by it.
+- `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`.
+
+Search by meaning needs the dataset's profile, which is under `/$/`: the tools app's Search
+page offers words only, for now.
+
+**Sign-in (#44).** The tools read anonymously where the auth configuration allows it. The
+app's **Sign in** opens "Sign in with a key", and so does a 401 on a data call, a key the
+config did not accept (`signedIn` false in `/~/config.json`), or a config with nothing to read
+without a key. The key is checked against `/~/config.json` (`signedIn`), kept in
+`sessionStorage` (`tripletrail-tools-key`, never the admin UI's token key), and sent as
 `Authorization: Bearer` only with requests to this server's origin; MatGUI sends no credentials
-to an endpoint of another origin. Signed in, the page loads again at the same address, MatGUI
-keeps no tabs or history, and the describe tool asks for the description with the key and shows
-it from that answer. **Sign out** forgets the key. Every request of the app carries
+to an endpoint of another origin. Signed in, the page loads again at the same address (a page
+load carries no key, so the app checks the dataset against its own list), MatGUI keeps no tabs
+or history, and the describe tool asks for the description with the key and shows it from that
+answer. **Sign out** forgets the key. Every request of the app carries
 `X-TripleTrail-Client: tools`, a hint for logs and not proof of anything. The app has no admin
 token prompt and no "view as". Single sign-on for the tools app is in the enterprise edition.
 

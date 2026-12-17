@@ -57,7 +57,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::ReadWrite => "read-write",
             Self::ReadOnly => "read-only",

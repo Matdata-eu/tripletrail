@@ -3,7 +3,9 @@
 // names them. It gives the tools what the admin UI gives them (`ui`), with a context of its
 // own: links between the tools stay under /~/, MatGUI keeps the tools' query tabs apart, and
 // the admin pages are linked only when the server has the admin UI. Requests carry no admin
-// token: the app shows what the caller may read. An ES module, which the page loads.
+// token: the app shows what the caller may read. It asks for nothing under /$/ (#1335): its
+// files are at /~/assets/{version}/ and its datasets in /~/config.json. An ES module, which
+// the page loads.
 import * as Context from "../core/context.js";
 import * as Kit from "../core/kit.js";
 import * as Query from "./query.js";
@@ -32,10 +34,17 @@ const ctx = Context.create({
   matgui: root.dataset.matgui || undefined,
   // MatGUI keeps no query tabs or history once a key is signed in (#44).
   queryStore: SignIn.key() ? null : "tripletrail-tools",
+  // Nothing under /$/ (#1335): the datasets come from the app's public config.
+  server: "",
+  datasets: UI + "config.json",
 });
 /** Asks for a key (#44): when a request was refused for want of one, or the key was refused. */
 function signIn(message) {
-  SignIn.dialog({ el, message, check: (k) => Kit.client({ headers: () => ({ ...SignIn.headers(), Authorization: "Bearer " + k }) })("GET", ctx.datasets) });
+  SignIn.dialog({ el, message, check: async (k) => {
+    // The app's config says whether the key named someone: one that does not gets an empty list.
+    const config = await Kit.client({ headers: () => ({ ...SignIn.headers(), Authorization: "Bearer " + k }) })("GET", ctx.datasets);
+    if (!config.signedIn) throw new Kit.ApiError(401, "Unknown API key");
+  } });
 }
 /** A 401 on a data call asks for a key again, and the page stays where it is. */
 function unauthorized() {
@@ -72,9 +81,11 @@ media.addEventListener("change", applyTheme);
 
 // ---------- the datasets the caller may read ----------
 let datasets = null;
+let signedIn = false;
 async function listDatasets() {
-  const list = (await api("GET", ctx.datasets)).datasets || [];
-  datasets = list.filter((d) => !d.name.startsWith("$"));
+  const config = await api("GET", ctx.datasets);
+  signedIn = !!config.signedIn;
+  datasets = (config.datasets || []).filter((d) => !d.name.startsWith("$"));
   return datasets;
 }
 const DEFAULT_DATASET = root.dataset.defaultDataset || "";
@@ -296,14 +307,18 @@ async function route() {
   const [ds, tool] = path().slice(UI.length).split("/").filter(Boolean).map(decodeURIComponent);
   if (datasets == null) {
     try { await listDatasets(); } catch (e) { datasets = []; fail(e); }
+    // The config answers without credentials (#1335), so it never asks for a key itself (#44):
+    // a key it did not accept, or nothing to read without one, asks here.
+    if (SignIn.key() && !signedIn) unauthorized();
+    else if (!SignIn.key() && !datasets.length) signIn("There is nothing here to read without a key: sign in to read more.");
   }
   const site = root.dataset.siteName || "TripleTrail";
   // The server answered "not found or not for you": the page says no more than that.
   // A page load carries no key (#44): signed in with one, the app's own list of what it may
   // read decides, and a dataset alone opens its search, as the server would have sent it.
-  const signedIn = !!SignIn.key();
-  if (signedIn && ds && !tool && datasets.some((d) => d.name === ds)) { go("search/" + enc(ds), true); return; }
-  const missing = (root.hasAttribute("data-missing") && !(signedIn && ds && TOOLS.includes(tool))) ||
+  const withKey = !!SignIn.key();
+  if (withKey && ds && !tool && datasets.some((d) => d.name === ds)) { go("search/" + enc(ds), true); return; }
+  const missing = (root.hasAttribute("data-missing") && !(withKey && ds && TOOLS.includes(tool))) ||
     (ds && !(TOOLS.includes(tool) && datasets.some((d) => d.name === ds)));
   root.removeAttribute("data-missing");
   if (tool !== "map") MapTool.leave();
