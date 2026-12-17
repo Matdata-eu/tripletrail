@@ -95,6 +95,24 @@ test("a new viewer lands on the map of the default dataset, dark, at the start v
   await context.close();
 });
 
+test("without --docs-url the documentation links open docs.tripletrail.eu, the guide's home at its root (#1222)", async () => {
+  const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+  await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));
+  await context.route((url) => !url.href.startsWith(base), (route) => route.abort());
+  const page = await context.newPage();
+  await page.goto(base + "/$/ui/tasks");
+  await page.locator("#tasks-intro").waitFor();
+  // The docs site serves the guide's home at / and its chapters under /guide/: there is no /guide/ page.
+  assert.equal(await page.locator("#docs-link").getAttribute("href"), "https://docs.tripletrail.eu/");
+  assert.equal(await page.locator("#tasks-intro a").getAttribute("href"), "https://docs.tripletrail.eu/guide/13-production");
+  await page.locator("#about-btn").click();
+  const about = page.locator("dialog.about-dialog");
+  await about.waitFor({ timeout: 5000 });
+  assert.equal(await about.locator("a[href='https://docs.tripletrail.eu/']").count(), 2);
+  assert.equal(await about.locator("a[href$='/guide/']").count(), 0);
+  await context.close();
+});
+
 test("the Query page offers the examples, and a first visit opens them as tabs", async () => {
   const context = await browser.newContext();
   await context.addInitScript(() => localStorage.setItem("tripletrail-tour", "9999"));

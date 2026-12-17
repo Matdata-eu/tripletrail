@@ -457,7 +457,7 @@ test("Documentation: a fixed link, page intros with their chapter, About and a t
   const page = await open(t);
   await page.goto(base + "/$/ui/tasks");
   const docs = page.getByRole("link", { name: "Documentation" });
-  assert.equal(await docs.getAttribute("href"), "https://docs.tripletrail.eu/guide/");
+  assert.equal(await docs.getAttribute("href"), "https://docs.tripletrail.eu/");
   assert.equal(await docs.getAttribute("target"), "_blank");
   // Tasks and Backups say what they are for, also with nothing in them yet.
   await page.locator("#tasks-empty").waitFor();
@@ -469,7 +469,7 @@ test("Documentation: a fixed link, page intros with their chapter, About and a t
   await page.locator("#about-btn").click();
   const about = page.locator("dialog.about-dialog");
   await about.waitFor();
-  assert.ok(await about.locator("a[href='https://docs.tripletrail.eu/guide/']").count() >= 1);
+  assert.ok(await about.locator("a[href='https://docs.tripletrail.eu/']").count() >= 1);
   assert.equal(await about.locator("a[href*='blob/main/docs']").count(), 0);
   await about.locator(".close").click();
   // The tour's last page points at the link.

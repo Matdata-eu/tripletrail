@@ -1518,8 +1518,9 @@ struct ServeUiArgs {
     #[arg(long, env = "TRIPLETRAIL_SUPPORT_URL", value_name = "URL")]
     support_url: Option<String>,
     /// Where the web UI's documentation links point (About, the Documentation link, the
-    /// pages' guide links): the site that has the user guide at /guide/, an http(s) URL or a
-    /// path on this server. https://docs.tripletrail.eu by default.
+    /// pages' guide links): the site whose home page is the user guide, with its chapters
+    /// under guide/, an http(s) URL or a path on this server. https://docs.tripletrail.eu by
+    /// default.
     #[arg(long, env = "TRIPLETRAIL_DOCS_URL", value_name = "URL")]
     docs_url: Option<String>,
     /// The e-mail address of whoever runs this server: shown in the About dialog, and the

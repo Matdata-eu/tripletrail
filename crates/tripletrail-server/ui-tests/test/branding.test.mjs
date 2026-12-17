@@ -133,7 +133,7 @@ test("every documentation link follows --docs-url (#1222)", async (t) => {
 
   await page.goto(base + "/$/ui/tasks");
   await page.locator("#tasks-intro").waitFor();
-  assert.equal(await page.locator("#docs-link").getAttribute("href"), "https://docs.example.org/tt/guide/");
+  assert.equal(await page.locator("#docs-link").getAttribute("href"), "https://docs.example.org/tt/");
   assert.equal(await page.locator("#tasks-intro a").getAttribute("href"), "https://docs.example.org/tt/guide/13-production");
   assert.equal(await page.locator("#backups-intro a").getAttribute("href"), "https://docs.example.org/tt/guide/13-production#backups");
   await page.goto(base + "/$/ui/access");
@@ -142,7 +142,7 @@ test("every documentation link follows --docs-url (#1222)", async (t) => {
   await page.locator("#about-btn").click();
   const about = page.locator("dialog.about-dialog");
   await about.waitFor({ timeout: 5000 });
-  assert.equal(await about.locator("a[href='https://docs.example.org/tt/guide/']").count(), 2);
+  assert.equal(await about.locator("a[href='https://docs.example.org/tt/']").count(), 2);
   assert.equal(await about.locator("a[href*='blob/main/docs']").count(), 0, "no GitHub docs link");
   assert.deepEqual(errors, [], "errors on the page");
 });
