@@ -1,6 +1,7 @@
 # spareval, patched for TripleTrail
 
-This is [spareval](https://crates.io/crates/spareval) 0.2.9, Oxigraph's SPARQL evaluator
+This is [spareval](https://crates.io/crates/spareval) 0.2.9 with the fixes of 0.2.10 (#1340;
+`Cargo.toml` keeps 0.2.9, as oxigraph 0.5.13 asks for `=0.2.9`), Oxigraph's SPARQL evaluator
 (MIT OR Apache-2.0, by Tpt; used here under the MIT license, see `LICENSE-MIT`), used through
 `[patch.crates-io]` in the workspace, `python/Cargo.toml` and `fuzz/Cargo.toml`. Every change
 is marked with a `tripletrail:` comment. Besides those, `Cargo.toml` asks for `thiserror` 2 (the
@@ -126,6 +127,13 @@ version the rest of the workspace uses).
    - booleans compare, `false < true` (`partial_cmp_literals`);
    - an integer outside the range of its derived type (`"300"^^xsd:byte`) is ill-typed, with no
      numeric value (`src/dataset.rs`, `in_derived_integer_range`, also used by the id executor).
+
+The fixes of spareval 0.2.10 (#1340) were here already: casts from strings collapse their
+whitespace and booleans compare (both above, #1272), and `ORDER BY` was a total order that `<`
+agrees with (#78, #148: by kind as Jena orders, numbers by exact value, durations as seconds),
+where 0.2.10 brings its own (`LiteralSortKey`). `tests/upstream_0_2_10.rs` checks both, the
+order on numbers of every type, booleans, date-times with and without a timezone, dates,
+times and durations.
 
 To move to a newer spareval: copy the new release over `src/`, apply the `tripletrail:` changes
 again, and run `cargo test -p tripletrail --test derived_datatypes`.

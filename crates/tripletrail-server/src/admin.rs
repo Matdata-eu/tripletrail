@@ -365,20 +365,11 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 
 /// A name usable in a URL path segment and as a file name.
 fn check_name(name: &str) -> Result<(), HttpError> {
-    let ok = !name.is_empty()
-        && name.len() <= 200
-        && name != "$"
-        && !name.starts_with('.')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
-    if ok {
-        Ok(())
-    } else {
-        Err(HttpError::bad_request(format!(
-            "Invalid dataset name {name:?}: use letters, digits, '_', '-' and '.'"
-        )))
-    }
+    crate::check_dataset_name(name).map_err(|e| {
+        let mut e = e;
+        e.replace_range(..1, "I");
+        HttpError::bad_request(e)
+    })
 }
 
 fn require<'a>(params: &'a Params, names: &[&str]) -> Result<&'a str, HttpError> {
@@ -1099,7 +1090,7 @@ pub(crate) fn route(
             datasets.insert(format!("/{name}"), stats_json(state, &registry, &entry));
             Ok(json_reply(200, &json!({ "datasets": datasets })))
         }
-        ["ui", ..] if get => crate::ui::serve(state, request, &rest[1..]),
+        ["ui", ..] if get => crate::ui::serve(state, request, &rest[1..], caller),
         _ => Err(HttpError(
             if get || method == Method::Post || method == Method::Delete {
                 404
