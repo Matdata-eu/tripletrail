@@ -1,0 +1,75 @@
+// The split of the web UI into core/, tools/ and admin/ (#41): the tools and the core never
+// reach into the admin UI, and the tools take the server's paths from the context
+// (core/context.js), never from a `/$/…` of their own, so they can run under another path.
+// `node --test "crates/tripletrail-server/ui/test/*.test.js"`.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const Context = require("../core/context.js");
+
+const UI = path.join(__dirname, "..");
+const files = (dir) =>
+  fs.readdirSync(path.join(UI, dir))
+    .filter((f) => /\.(js|mjs|html)$/.test(f))
+    .map((f) => ({ name: dir + "/" + f, text: fs.readFileSync(path.join(UI, dir, f), "utf8") }));
+/** `text` without its comments (`// …` to the end of a line, `/* … *\/`), roughly: enough
+ *  that a path named in a comment does not count. */
+const code = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\"'])\/\/.*$/gm, "$1");
+
+const admin = files("admin");
+// The names the admin scripts define (`window.TripleTrailShapes = …`, `root.… = …`).
+const adminGlobals = [...new Set(admin.flatMap((f) =>
+  [...f.text.matchAll(/\b(?:window|root)\.(TripleTrail[A-Za-z]*)\s*=/g)].map((m) => m[1])))];
+const adminFiles = admin.map((f) => path.basename(f.name));
+
+test("the admin UI defines the globals this test looks for", () => {
+  assert.ok(adminGlobals.includes("TripleTrailShapes"), adminGlobals.join(", "));
+  assert.ok(adminGlobals.includes("TripleTrailWorkbench"), adminGlobals.join(", "));
+});
+
+for (const dir of ["core", "tools"]) {
+  test(`nothing in ${dir}/ uses the admin UI`, () => {
+    for (const f of files(dir)) {
+      const c = code(f.text);
+      assert.doesNotMatch(c, /\.\.\/admin\/|["'/]admin\//, `${f.name} names a file of admin/`);
+      for (const g of adminGlobals) {
+        assert.ok(!new RegExp("\\b" + g + "\\b").test(c), `${f.name} uses ${g} of the admin UI`);
+      }
+      for (const a of adminFiles) {
+        assert.ok(!c.includes("/$/ui/" + a), `${f.name} loads ${a} of the admin UI`);
+      }
+    }
+  });
+}
+
+test("no tool names a /$/ path: they come from the context", () => {
+  for (const f of files("tools")) {
+    const lines = code(f.text).split("\n");
+    lines.forEach((line, i) => {
+      assert.ok(!line.includes("/$/"), `${f.name}:${i + 1} names a /$/ path: ${line.trim()}`);
+    });
+  }
+});
+
+test("the context gives the admin UI's paths by default", () => {
+  const c = Context.create();
+  assert.strictEqual(c.base, "");
+  assert.strictEqual(c.datasets, "/$/datasets");
+  assert.strictEqual(c.dataset("my ds", "profile"), "/$/datasets/my%20ds/profile");
+  assert.strictEqual(c.dataset("kg"), "/$/datasets/kg");
+  assert.strictEqual(c.vendor("maplibre/maplibre-gl.mjs"), "/$/ui/vendor/maplibre/maplibre-gl.mjs");
+  assert.strictEqual(c.link("map", "a/b"), "/$/ui/map/a%2Fb");
+  assert.strictEqual(c.link("explore", "kg", "iri=x"), "/$/ui/explore/kg?iri=x");
+  assert.strictEqual(c.link("workbench", null, "configure=kg"), "/$/ui/workbench?configure=kg");
+  assert.strictEqual(c.link("workbench"), "/$/ui/workbench");
+});
+
+test("a context under another path: the tools app, behind a base path", () => {
+  const c = Context.create({ base: "/tt", ui: "/~/", server: "/$/" });
+  // Module imports and style sheets skip base.js, so the vendor path carries the base path.
+  assert.strictEqual(c.vendor("maplibre/"), "/tt/~/vendor/maplibre/");
+  // Links and fetches get the base path from base.js.
+  assert.strictEqual(c.link("search", "kg"), "/~/search/kg");
+  assert.strictEqual(c.datasets, "/$/datasets");
+});

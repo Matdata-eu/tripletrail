@@ -104,8 +104,7 @@
   /** Draws `rows` of `collection` on a map in `element`. `hover(i)` is told the row under the
    *  pointer (or -1), `open(i)` a click on one. Gives `{highlight(i), missing}`, or null when
    *  MapLibre cannot run. */
-  async function show(element, { base, ds, collection, rows, hover, open, accent }) {
-    const vendor = base + "/$/ui/vendor/maplibre/";
+  async function show(element, { base, vendor, ds, collection, rows, hover, open, accent }) {
     const [maplibre, geoms, style] = await Promise.all([
       loadLibrary(vendor).catch(() => null),
       geometriesOf(base, ds, collection, rows),

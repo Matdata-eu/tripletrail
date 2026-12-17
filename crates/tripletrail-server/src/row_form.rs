@@ -1,5 +1,5 @@
 //! A row rule shape as the Access page's builder shows it (enterprise#119): the form that
-//! `ui/row-rules.js`'s `turtle()` turns back into the same graph. A shape outside the subset the
+//! `ui/admin/row-rules.js`'s `turtle()` turns back into the same graph. A shape outside the subset the
 //! builder writes has no form, and the page shows it only as Turtle.
 //!
 //! The subset: a node shape with at most one `sh:targetClass`, then either property shapes

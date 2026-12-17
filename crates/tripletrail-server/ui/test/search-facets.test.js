@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const F = require("../search-facets.js");
+const F = require("../tools/search-facets.js");
 
 const from = { key: "from", kind: "reference" };
 const line = { key: "line", kind: "text" };
