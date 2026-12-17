@@ -102,7 +102,8 @@ test("a describe page, its links and its Explore button stay under the base path
   assert.match(await link.getAttribute("href"), /^\/tt\/net\/describe\?iri=/);
   await Promise.all([page.waitForURL(/\/tt\/net\/describe\?iri=/), link.click()]);
   await page.goto(`${origin}/tt/net/describe?iri=${station}`, { waitUntil: "networkidle" });
-  await Promise.all([page.waitForURL(/\/tt\/\$\/ui\/explore\/net\?iri=/), page.locator("a.btn[href*='/explore/']").click()]);
+  // The tools app is served too (the --ui default, #46): Explore opens there, under the path.
+  await Promise.all([page.waitForURL(/\/tt\/~\/net\/explore\?iri=/), page.locator("a.btn[href*='/explore']").click()]);
   await page.waitForLoadState("networkidle");
   assert.equal(await page.evaluate(() => document.body.dataset.page), "explore");
 });

@@ -17,7 +17,7 @@ tripletrail serve --load network.ttl
 The web UI at `/$/ui/` is for the people who run the server: datasets, shapes, imports, access,
 backups. The people who only read the data need the tools: search, the map, Explore, the
 describe pages and queries. The tools app serves those at `/~/`, without the admin pages.
-`--ui` chooses which the server offers: `admin` (the default), `tools`, `admin,tools` or `none`.
+`--ui` chooses which the server offers: `admin`, `tools`, `admin,tools` (the default) or `none`.
 
 <!-- test: serve -->
 ```sh
@@ -81,6 +81,13 @@ only, until you click **Sign out** or close the tab, and sent only to this serve
 that MatGUI sends to another endpoint goes without it. While you are signed in, MatGUI keeps no
 tabs or query history. The tools app has no admin token and no "view as": those are the admin
 UI's.
+
+The tools app meets WCAG 2.1 AA, in the light and the dark theme. Every control works by
+keyboard and shows its focus, and the cursor starts in the search box. The map and the
+Explore graph have text beside them for a screen reader and the keyboard. On the Map page,
+**Features in view** under the layers lists what is drawn in view, and each one opens
+beside the map. On the Explore page, **The graph as a list** under the graph lists the nodes
+shown, with their links in and out, and each one opens as a click on it would.
 
 ### A tool on another site
 

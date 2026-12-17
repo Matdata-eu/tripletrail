@@ -3735,9 +3735,9 @@ instead. `--ui` chooses the web UIs (below); `--ui none`, or `--no-ui`, turns th
 
 ### The tools app at `/~/`
 
-`--ui` (`TRIPLETRAIL_UI`) chooses which web UIs the server offers (#1334): `admin` (the
-default) is the admin UI at `/$/ui/`, `tools` the tools app at `/~/`, `admin,tools` both and
-`none` neither. `--no-ui` is the same as `--ui none` and cannot be given with `--ui`. `/` goes
+`--ui` (`TRIPLETRAIL_UI`) chooses which web UIs the server offers (#1334): `admin` is the
+admin UI at `/$/ui/`, `tools` the tools app at `/~/`, `admin,tools` both (the default, #46)
+and `none` neither. `--no-ui` is the same as `--ui none` and cannot be given with `--ui`. `/` goes
 to the admin UI when it is served, else to the tools app; so does a browser that opens a
 dataset's endpoint.
 
@@ -3809,6 +3809,15 @@ or history, and the describe tool asks for the description with the key and show
 answer. **Sign out** forgets the key. Every request of the app carries
 `X-TripleTrail-Client: tools`, a hint for logs and not proof of anything. The app has no admin
 token prompt and no "view as". Single sign-on for the tools app is in the enterprise edition.
+
+**Accessibility (#46).** The tools app is checked against WCAG 2.1 AA in both themes by the
+browser tests (`ui-tests/a11y.mjs`: names, labels, ids, contrast, visible focus, language).
+The Map page's side panel has **Features in view**: the features drawn in view (up to 50,
+by label, with their layer), asked again when the map settles at another view, each opening
+the detail panel. The Explore graph is an SVG `role="group"` of node buttons (each named by
+its label and classes), with **The graph as a list** beside it: the nodes shown and their
+links in and out. The app overrides MatGUI's colours that fall short of 4.5:1 (muted text,
+the dark theme's text on filled buttons, the light editor's brackets and types).
 
 **Static bundle (#47).** `tripletrail tools-bundle DIR [--endpoint URL] [--base-path PATH]`
 writes the tools app as files: `index.html` and `404.html` (the same page, for a static host's

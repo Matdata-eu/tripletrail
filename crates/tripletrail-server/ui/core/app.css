@@ -27,6 +27,11 @@
 }
 [data-theme=dark] { --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 4px 12px rgb(0 0 0 / 35%); color-scheme: dark; }
 [data-theme=light] { color-scheme: light; }
+/* WCAG 2.1 AA contrast (#46), where MatGUI's default colours fall short; a --site-color's
+   <style> comes after and sets its own. Muted text: 5:1 on the surfaces (was 4.35:1). */
+[data-theme=light] { --yasgui-text-muted: #5f6874; }
+/* Text on a filled button in the dark theme: white on #1a73cf, 4.8:1 (dark ink was 3.8:1). */
+[data-theme=dark] { --yasgui-on-brand: #ffffff; --yasgui-brand-fill-strong: #155fae; }
 
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; }
@@ -236,7 +241,7 @@ table.grid { width: 100%; border-collapse: collapse; }
 .btn { height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--yasgui-button-text, var(--text-2)); cursor: pointer; white-space: nowrap; }
 a.btn { display: inline-flex; align-items: center; text-decoration: none; }
 .btn:hover { background: var(--surface-2); color: var(--text); }
-.btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--yasgui-endpoint-button-text, #fff); }
+.btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--yasgui-on-brand, #fff); }
 .btn.primary:hover { background: var(--brand-strong); border-color: var(--brand-strong); }
 .btn.danger { color: var(--danger); }
 .btn.danger:hover { background: color-mix(in srgb, var(--danger) 10%, var(--surface)); }
@@ -782,7 +787,7 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .sb-views { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
 .sb-view { border: 0; background: none; padding: 4px 12px; font: inherit; cursor: pointer; color: inherit; }
 .sb-view + .sb-view { border-left: 1px solid var(--border); }
-.sb-view[aria-checked=true] { background: var(--brand); color: #fff; }
+.sb-view[aria-checked=true] { background: var(--brand-fill); color: var(--yasgui-on-brand, #fff); }
 .sb-view:focus-visible, .sb-sort:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
 .sb-columns { position: relative; }
 .sb-columns > summary { list-style: none; }
@@ -875,6 +880,8 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .ex-node.pinned text { font-weight: 600; }
 .ex-node:focus-visible, .ex-group:focus-visible { outline: none; }
 .ex-node:focus-visible circle:first-child, .ex-group:focus-visible rect { stroke: var(--focus); stroke-width: 3; }
+/* A selected node already has that ring: its focus shows as a glow too (#46). */
+.ex-node:focus-visible circle:first-child { filter: drop-shadow(0 0 3px var(--focus)); }
 .ex-group { cursor: pointer; }
 .ex-group rect { fill: var(--surface-2); stroke: var(--border); }
 .ex-group:hover rect { fill: var(--brand-soft); }
@@ -922,6 +929,17 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .ex-class-count { color: var(--text-2); font-variant-numeric: tabular-nums; }
 .ex-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .ex-legend:empty { display: none; }
+.map-inview { margin-top: 10px; }
+.map-inview summary { cursor: pointer; font-weight: 600; }
+.map-inview summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.map-inview-list { list-style: none; padding: 0; margin: 4px 0; max-height: 40vh; overflow-y: auto; }
+.map-inview-list li { display: flex; align-items: baseline; gap: 6px; padding: 2px 0; }
+.ex-as-list { margin-top: 6px; }
+.ex-as-list summary { cursor: pointer; }
+.ex-as-list summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.ex-as-list-nodes { columns: 2 320px; margin: 6px 0; }
+.ex-as-list-nodes > li { break-inside: avoid; margin-bottom: 4px; }
+.ex-as-list-nodes button[aria-pressed=true] { font-weight: 600; }
 .ex-legend-item { display: inline-flex; align-items: center; }
 .ex-legend-hide { font: inherit; font-size: 14px; line-height: 1; padding: 2px 6px; margin-left: 1px; border: 0; background: none; color: var(--text-2); cursor: pointer; border-radius: 999px; }
 .ex-legend-hide:hover { color: var(--text); background: var(--surface-2); }
@@ -1194,7 +1212,7 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 /* Not the map control group's square buttons. */
 .map-tools .btn { width: auto; height: 26px; display: inline-flex; align-items: center; border: 1px solid var(--border); background: var(--surface); }
 .map-tools .btn:hover { background: var(--surface-2); }
-.map-tools .btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--yasgui-endpoint-button-text, #fff); }
+.map-tools .btn.primary { background: var(--brand-fill); border-color: var(--brand-fill); color: var(--yasgui-on-brand, #fff); }
 .map-tools .icon-btn { width: auto; height: auto; }
 .map-tools-rel { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0; }
 .map-tools-rel select { max-width: 100%; }
@@ -1519,3 +1537,14 @@ path.ex-edge { fill: none; }
 .sign-in .dlg-body { display: flex; flex-direction: column; gap: 8px; min-width: min(420px, 80vw); }
 .sign-in .dlg-body p { margin: 0; }
 .sign-in-status.error { color: var(--danger); }
+
+/* MatGUI's colours that fall short of WCAG 2.1 AA contrast (#46), until MatGUI's own change:
+   the light editor's brackets and types (on white and the active line, 4.7:1 and more), the
+   command search's hint, and the run button's shortcut (white text on its own fill). */
+.yasqe .cm-s-default span.cm-variable-3 { color: #00704a; }
+.yasqe .cm-s-default span.cm-bracket-level-0 { color: #7a6c1a; }
+.yasqe .cm-s-default span.cm-bracket-level-1 { color: #a0309c; }
+.yasqe .cm-s-default span.cm-bracket-level-2 { color: #2a7493; }
+.yasqe .cm-s-default span.cm-bracket-level-3 { color: #2e7a2e; }
+.yasgui .tabsList .yasgui-commandSearch__text { color: var(--muted); }
+.yasgui .yasgui-runButton__shortcut { background: none; box-shadow: inset 0 0 0 1px currentColor; }
