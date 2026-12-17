@@ -95,6 +95,21 @@ enum Command {
         #[arg(long, env = "TRIPLETRAIL_TLS_CERT", hide = true)]
         tls_cert: Option<PathBuf>,
     },
+    /// Writes the tools app (search, map, Explore, describe, query) as static files into a
+    /// folder, for any web server: an intranet server, nginx, Cloudflare Pages. The files ask
+    /// the server that `config.json` names (`endpoint`) for the data; that server serves the
+    /// tools app (`serve --ui tools` or `admin,tools`) and allows the site with `--cors`.
+    ToolsBundle {
+        /// The folder to write into (made when missing).
+        dir: PathBuf,
+        /// The server the tools read from (`https://data.example.org`), written into
+        /// `config.json`, which can be changed after. Default: the site the files are on.
+        #[arg(long, default_value = "")]
+        endpoint: String,
+        /// The path the files are served under (`/tools`).
+        #[arg(long, default_value = "/")]
+        base_path: String,
+    },
     /// Prints the SHA-256 hash of an API key, for the `sha256` of an `auth.apiKeys` entry in
     /// the --auth-config file. Reads the key from standard input when not given, so it stays
     /// out of the shell history.
@@ -4204,6 +4219,30 @@ fn run() -> Result<()> {
                     got.unmapped.len()
                 );
             }
+            Ok(())
+        }
+        Command::ToolsBundle {
+            dir,
+            endpoint,
+            base_path,
+        } => {
+            let endpoint = endpoint.trim().trim_end_matches('/');
+            if !(endpoint.is_empty()
+                || endpoint.starts_with("https://")
+                || endpoint.starts_with("http://"))
+            {
+                return Err(format!(
+                    "--endpoint takes a URL such as https://data.example.org, not {endpoint:?}"
+                )
+                .into());
+            }
+            let files = tripletrail_server::write_tools_bundle(&dir, endpoint, &base_path)?;
+            eprintln!(
+                "Wrote the tools app ({} files, tools API {}) into {}",
+                files.len(),
+                tripletrail_server::TOOLS_API,
+                dir.display()
+            );
             Ok(())
         }
         Command::HashKey { key } => {

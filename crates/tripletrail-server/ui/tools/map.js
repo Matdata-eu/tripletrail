@@ -128,7 +128,14 @@ function loadLibrary() {
 
 /** The caller's headers for the dataset's own URLs (the admin token, "view as"). */
 const headers = () => ui.viewAs.headers();
-const sameOrigin = (url) => { try { return new URL(url, location.href).origin === location.origin; } catch (e) { return false; } };
+/** Whether `url` goes to this server: this page's origin, or the server a static bundle of the
+ *  tools reads from (#47). */
+const sameOrigin = (url) => {
+  try {
+    const origin = new URL(url, location.href).origin;
+    return origin === location.origin || origin === window.ttServerOrigin?.();
+  } catch (e) { return false; }
+};
 async function getJson(url) {
   const r = await fetch(url, { headers: { Accept: "application/json", ...headers() } });
   // The map's style, facets and search say the tile version on the way (#869).
@@ -284,7 +291,11 @@ async function render(shared, args) {
     zoom: startOf(name) ? startOf(name).zoom : 1,
     // The caller's headers (a key, #44) only to this server: the origin compared whole, as a
     // host that only begins with this one's text is another.
-    transformRequest: (url) => (sameOrigin(url) ? { url, headers: headers() } : { url }),
+    // MapLibre's workers fetch past base.js: the request goes where the page's would (#47).
+    transformRequest: (asked) => {
+      const url = window.ttUrl?.(asked) ?? asked;
+      return sameOrigin(url) ? { url, headers: headers() } : { url };
+    },
   });
   loaded = false;
   map.once("load", () => { loaded = true; });
@@ -1220,7 +1231,7 @@ async function detail(ds, iri, title, collection) {
     return;
   }
   // Root-relative links and scripts resolve against the server.
-  const base = '<base href="' + location.origin + '/" target="_blank">';
+  const base = '<base href="' + new URL(window.ttUrl?.("/") ?? "/", location.href).href + '" target="_blank">';
   if (detailFrame !== frame) return;
   // The panel's map over the Map page's base map, the feature in its layer's colour.
   const layer = drawn.find((c) => c.id === collection);

@@ -106,8 +106,27 @@ media.addEventListener("change", applyTheme);
 // ---------- the datasets the caller may read ----------
 let datasets = null;
 let signedIn = false;
+// A static bundle of the tools (#47) reads from a server elsewhere: it says so when that
+// server does not answer, or speaks another version of the tools API.
+const BUNDLE = window.TT_BUNDLE;
+function bundleNote(text) {
+  $("#main").prepend(el("p", { class: "tools-bundle-note", role: "alert" }, text));
+}
 async function listDatasets() {
-  const config = await api("GET", ctx.datasets);
+  let config;
+  try {
+    config = await api("GET", ctx.datasets);
+  } catch (e) {
+    if (BUNDLE && e.status !== 401 && e.status !== 429) {
+      bundleNote(`The server at ${BUNDLE.endpoint} did not answer the tools (${BUNDLE.error || e.message || e}). ` +
+        `Check the endpoint in config.json, that the server serves the tools (serve --ui tools) and that it allows this site (--cors ${location.origin}).`);
+    }
+    throw e;
+  }
+  if (BUNDLE && config.toolsApi !== BUNDLE.toolsApi) {
+    bundleNote(`These tools (${BUNDLE.version}, tools API ${BUNDLE.toolsApi}) do not match the server at ${BUNDLE.endpoint} ` +
+      `(${config.version || "unknown version"}, tools API ${config.toolsApi ?? "none"}): some of them may not work. Use the tools of the server's release.`);
+  }
   signedIn = !!config.signedIn;
   datasets = (config.datasets || []).filter((d) => !d.name.startsWith("$"));
   return datasets;
@@ -285,7 +304,7 @@ async function signedFrame(frame, url) {
     if (n !== framed) return;
     if (r.status === 401) { unauthorized(); return; }
     const html = await r.text();
-    const base = `<base href="${new URL(url, location.href).href.replace(/"/g, "&quot;")}">`;
+    const base = `<base href="${new URL(window.ttUrl?.(url) ?? url, location.href).href.replace(/"/g, "&quot;")}">`;
     frame.srcdoc = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (h) => h + base) : base + html;
   } catch (e) {
     if (n === framed) fail(e);
@@ -299,7 +318,8 @@ $("#describe-form").addEventListener("submit", (e) => {
 // A link followed in the description opens another resource: the address and the links follow.
 $("#describe-frame").addEventListener("load", (e) => {
   let loc;
-  try { loc = e.target.contentWindow.location; } catch (err) { return; }
+  // A page of another origin (a static bundle's server, #47) keeps its address to itself.
+  try { loc = new URL(e.target.contentWindow.location.href); } catch (err) { return; }
   // A link to another site opens in a new tab, not in the frame.
   try {
     e.target.contentDocument.addEventListener("click", (c) => {

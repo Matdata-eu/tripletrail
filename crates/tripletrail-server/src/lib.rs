@@ -156,6 +156,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 use threads::{Deadline, run_deep, spawn_deep};
 use tiny_http::{Header, Method, Request, Response, StatusCode};
+pub use ui::{TOOLS_API, write_tools_bundle};
 pub use workspace::WorkspaceOptions;
 
 /// Where an inferred triple came from, as JSON in the one format of the workbench's "why?"
@@ -2509,7 +2510,8 @@ fn send_reply(
             ));
             headers.extend(header(
                 "Access-Control-Allow-Headers",
-                "Authorization, Content-Type, Accept, X-API-Key, If-Match, Content-Crs",
+                "Authorization, Content-Type, Accept, X-API-Key, If-Match, Content-Crs, \
+                 X-TripleTrail-Client",
             ));
         }
     }

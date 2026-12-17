@@ -55,7 +55,8 @@ const WS = "workspace:";
 const serviceOf = (name, service) => name.startsWith(WS)
   ? ui.ctx.workspace(name.slice(WS.length), service)
   : "/" + encodeURIComponent(name) + "/" + service;
-const endpointOf = (name) => location.origin + serviceOf(name, "sparql");
+// Where the endpoint is for the page (the base path, #588; a static bundle's server, #47).
+const endpointOf = (name) => new URL(window.ttUrl?.(serviceOf(name, "sparql")) ?? serviceOf(name, "sparql"), location.href).href;
 /** The endpoint MatGUI is about to query: it asks for the headers with itself (its current
  *  tab runs the query) or with the editor of the tab that runs it. */
 function endpointOfEditor(asker) {

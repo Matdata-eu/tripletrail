@@ -60,6 +60,7 @@ const TOOLS_HTML: &str = include_str!("../ui/tools/index.html");
 const SHELL_JS: &str = include_str!("../ui/tools/shell.js");
 const SIGN_IN_JS: &str = include_str!("../ui/tools/sign-in.js");
 const THEME_JS: &str = include_str!("../ui/tools/theme.js");
+const BOOT_JS: &str = include_str!("../ui/tools/boot.js");
 
 /// The ES modules of the web UI (#41), served under their folders (`/$/ui/tools/map.js`) so
 /// that their imports (`../core/map-share.js`) resolve as the files lie.
@@ -652,6 +653,8 @@ pub(crate) fn tools(
                 200,
                 &serde_json::json!({
                     "version": env!("CARGO_PKG_VERSION"),
+                    // What a static bundle of the tools checks it against (#47).
+                    "toolsApi": TOOLS_API,
                     "assets": tools_assets(),
                     "admin": state.options.ui,
                     // Whether the request's credentials named someone (#44): the app's key
@@ -795,10 +798,38 @@ pub(crate) fn tools_brand_paths(html: &str) -> String {
 /// which names nothing that was asked. Its `ETag` changes with the page (the version, the
 /// server's options), so a browser asks again cheaply.
 fn tools_page(state: &State, request: &Request, status: u16, missing: bool) -> Reply {
-    let brand = &state.options.branding;
+    let html = tools_html(&state.options, missing);
+    let digest = crate::auth::to_hex(&crate::auth::sha256(html.as_bytes()));
+    let etag = format!("\"{}-{}\"", status, &digest[..20]);
+    let mut reply = if request_header(request, "If-None-Match")
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*"))
+    {
+        let mut reply = Reply::empty(304);
+        reply.content_type = None;
+        reply
+    } else {
+        let mut reply = page("text/html; charset=utf-8", &html);
+        reply.status = status;
+        reply
+    };
+    reply.headers.push(("ETag", etag));
+    reply
+        .headers
+        .push(("Content-Security-Policy", tools_csp(&state.options)));
+    reply
+        .headers
+        .push(("X-Content-Type-Options", "nosniff".to_owned()));
+    reply
+        .headers
+        .push(("Referrer-Policy", "same-origin".to_owned()));
+    reply
+}
+
+/// The tools app's page for the server's options.
+fn tools_html(options: &crate::Options, missing: bool) -> String {
+    let brand = &options.branding;
     let assets = tools_assets();
-    let matgui = state
-        .options
+    let matgui = options
         .matgui_url
         .as_deref()
         .map(|u| {
@@ -837,35 +868,120 @@ fn tools_page(state: &State, request: &Request, status: u16, missing: bool) -> R
             "{{DEFAULT_DATASET}}",
             &html_attribute(brand.defaults.dataset.as_deref().unwrap_or_default()),
         )
-        .replace("{{ADMIN}}", if state.options.ui { "/$/ui/" } else { "" })
+        .replace("{{ADMIN}}", if options.ui { "/$/ui/" } else { "" })
         .replace("{{ASSETS}}", &assets)
         .replace("{{MISSING}}", missing)
         .replace("{{SITE_NAME}}", &html_attribute(brand.name()));
-    let html = tools_brand_paths(&html);
-    let digest = crate::auth::to_hex(&crate::auth::sha256(html.as_bytes()));
-    let etag = format!("\"{}-{}\"", status, &digest[..20]);
-    let mut reply = if request_header(request, "If-None-Match")
-        .is_some_and(|v| v.split(',').any(|t| t.trim() == etag || t.trim() == "*"))
+    tools_brand_paths(&html)
+}
+
+/// The version of what the tools app asks of the server (#47): the paths, `/~/config.json`
+/// and the answers it reads. A static bundle of the tools (`tripletrail tools-bundle`)
+/// carries the one it was made with, and says so when the server's differs. Raised when a
+/// change to the server would break an older bundle.
+pub const TOOLS_API: u32 = 1;
+
+/// Writes the tools app as static files into `dir` (#47), for any web server: `index.html`
+/// and `404.html` (the same page, for the deep links of a static host), `boot.js` (which
+/// sends the app's requests to the server), `config.json` naming the server (`endpoint`),
+/// and the app's files under `assets/{version}-{digest}/`, MatGUI unpacked. `base_path` is
+/// the path the files are served under (`/` or `/tools`). Returns the files written.
+pub fn write_tools_bundle(
+    dir: &std::path::Path,
+    endpoint: &str,
+    base_path: &str,
+) -> std::io::Result<Vec<std::path::PathBuf>> {
+    let base = base_path.trim_end_matches('/');
+    if !(base.is_empty() || base.starts_with('/'))
+        || base.contains(['"', '\'', '<', '>', '\\', ' ', '?', '#'])
     {
-        let mut reply = Reply::empty(304);
-        reply.content_type = None;
-        reply
-    } else {
-        let mut reply = page("text/html; charset=utf-8", &html);
-        reply.status = status;
-        reply
+        return Err(std::io::Error::other(format!(
+            "--base-path takes a path such as /tools, not {base_path:?}"
+        )));
+    }
+    let version = assets_version();
+    let assets = format!("assets/{version}/");
+    let mut written = Vec::new();
+    let mut put = |name: &str, bytes: &[u8]| -> std::io::Result<()> {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, bytes)?;
+        written.push(path);
+        Ok(())
     };
-    reply.headers.push(("ETag", etag));
-    reply
-        .headers
-        .push(("Content-Security-Policy", tools_csp(&state.options)));
-    reply
-        .headers
-        .push(("X-Content-Type-Options", "nosniff".to_owned()));
-    reply
-        .headers
-        .push(("Referrer-Policy", "same-origin".to_owned()));
-    reply
+    for (folder, name, text) in MODULES {
+        put(&format!("{assets}{folder}/{name}"), text.as_bytes())?;
+    }
+    put(&format!("{assets}tools/theme.js"), THEME_JS.as_bytes())?;
+    put(&format!("{assets}describe.js"), DESCRIBE_JS.as_bytes())?;
+    put(
+        &format!("{assets}describe-map.js"),
+        DESCRIBE_MAP_JS.as_bytes(),
+    )?;
+    put(&format!("{assets}app.css"), APP_CSS.as_bytes())?;
+    put(&format!("{assets}icon.svg"), ICON.as_bytes())?;
+    let vendored = MATGUI
+        .iter()
+        .map(|(name, _, bytes, gz)| (format!("matgui/{name}"), *bytes, *gz))
+        .chain(
+            WORKBENCH_VENDOR
+                .iter()
+                .map(|(name, _, bytes, gz)| ((*name).to_owned(), *bytes, *gz)),
+        );
+    for (name, bytes, gzipped) in vendored {
+        let mut out = Vec::new();
+        if gzipped {
+            flate2::read::GzDecoder::new(bytes).read_to_end(&mut out)?;
+        } else {
+            out.extend_from_slice(bytes);
+        }
+        put(&format!("{assets}vendor/{name}"), &out)?;
+    }
+    // The page: the server's, with no admin UI, whose files and boot script are the bundle's.
+    let options = crate::Options {
+        ui: false,
+        tools: true,
+        ..crate::Options::default()
+    };
+    let html = tools_html(&options, false)
+        .replace("\"/~/assets/", &format!("\"{base}/assets/"))
+        .replace("\"/~/base.js\"", &format!("\"{base}/boot.js\""));
+    put("index.html", html.as_bytes())?;
+    put("404.html", html.as_bytes())?;
+    let json = |v: &str| serde_json::to_string(v).map_err(std::io::Error::other);
+    let boot = BOOT_JS
+        .replacen(
+            "const BASE = \"\";",
+            &format!("const BASE = {};", json(base)?),
+            1,
+        )
+        .replacen(
+            "const TOOLS_API = 0;",
+            &format!("const TOOLS_API = {TOOLS_API};"),
+            1,
+        )
+        .replacen(
+            "const VERSION = \"\";",
+            &format!("const VERSION = {};", json(env!("CARGO_PKG_VERSION"))?),
+            1,
+        );
+    put("boot.js", boot.as_bytes())?;
+    let config = serde_json::json!({
+        "endpoint": endpoint,
+        "version": env!("CARGO_PKG_VERSION"),
+        "toolsApi": TOOLS_API,
+    });
+    put(
+        "config.json",
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&config).map_err(std::io::Error::other)?
+        )
+        .as_bytes(),
+    )?;
+    Ok(written)
 }
 
 /// The REST API and GraphQL pages with the server's name, favicon and colour.

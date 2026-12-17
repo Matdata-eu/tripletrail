@@ -519,3 +519,64 @@ fn frame_ancestors_takes_origins_only() {
         assert!(frame_ancestor(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn the_tools_bundle_is_the_app_as_files_under_its_own_path() {
+    // #47: `tripletrail tools-bundle` for a web server of its own, under /tools.
+    let dir = tripletrail_testdir::tempdir("tools-bundle");
+    let files =
+        tripletrail_server::write_tools_bundle(dir.path(), "https://data.example.org", "/tools/")
+            .unwrap();
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    let index = read("index.html");
+    assert_eq!(read("404.html"), index, "deep links on a static host");
+    assert!(
+        index.contains(r#"<script src="/tools/boot.js"></script>"#),
+        "{index}"
+    );
+    assert!(index.contains(r#"href="/tools/assets/"#), "{index}");
+    assert!(
+        !index.contains("/~/assets/") && !index.contains("/$/"),
+        "{index}"
+    );
+    let assets = index
+        .split(r#"data-assets=""#)
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .unwrap()
+        .trim_start_matches("/tools/")
+        .to_owned();
+    for file in [
+        "tools/shell.js",
+        "tools/sign-in.js",
+        "tools/theme.js",
+        "core/context.js",
+        "app.css",
+        "vendor/matgui/yasgui.min.js",
+        "vendor/maplibre/maplibre-gl.mjs",
+    ] {
+        assert!(
+            dir.path().join(&assets).join(file).is_file(),
+            "{assets}{file}"
+        );
+    }
+    // MatGUI is unpacked: a static host sends no Content-Encoding for a .js.
+    assert!(read(&format!("{assets}vendor/matgui/yasgui.min.js")).len() > 1000);
+    let boot = read("boot.js");
+    assert!(boot.contains(r#"const BASE = "/tools";"#), "{boot}");
+    assert!(boot.contains(&format!(
+        "const TOOLS_API = {};",
+        tripletrail_server::TOOLS_API
+    )));
+    let config: serde_json::Value = serde_json::from_str(&read("config.json")).unwrap();
+    assert_eq!(config["endpoint"], "https://data.example.org");
+    assert_eq!(config["toolsApi"], tripletrail_server::TOOLS_API);
+    assert!(files.len() > 20);
+    // The server's config says the same tools API, which the bundle checks.
+    let base = start(false, true, Options::default());
+    let (_, _, body) = ask(ureq::get(&format!("{base}/~/config.json")));
+    let served: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(served["toolsApi"], tripletrail_server::TOOLS_API);
+    // A path that is not one stops it.
+    assert!(tripletrail_server::write_tools_bundle(dir.path(), "", "tools\"><script>").is_err());
+}

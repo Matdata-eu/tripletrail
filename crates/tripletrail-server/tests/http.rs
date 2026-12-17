@@ -932,6 +932,8 @@ fn writes_need_the_update_token_and_cors_answers_listed_origins() {
         .header("Access-Control-Allow-Headers")
         .unwrap_or_default();
     assert!(allowed.contains("X-API-Key"), "{allowed}");
+    // A static bundle of the tools app on another site names itself (#47).
+    assert!(allowed.contains("X-TripleTrail-Client"), "{allowed}");
     let answer = ureq::get(&format!("{base}/ds/query?query=ASK{{}}"))
         .set("Origin", "https://ok.example")
         .call()
