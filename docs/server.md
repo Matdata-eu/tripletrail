@@ -3950,6 +3950,8 @@ the dataset's DASH shapes when it has them (#140).
   `Accept-Language`), its group (`sh:group`, with the group's `rdfs:label` and `sh:order`), its
   order (`sh:order`) and its viewer (`dash:viewer`: `LabelViewer`, `LiteralViewer`,
   `URIViewer`, `DetailsViewer`, `ValueTableViewer`, `ImageViewer`, `HTMLViewer`, ...).
+  A property shape of the dataset's own for a property, without `sh:group` (one that only adds
+  a constraint), keeps the group, key and order of the generated row of that property.
   `dash:hidden true` and `sh:deactivated true` hide a row. A path is any SHACL path: a
   property, `[ sh:inversePath p ]` (the resources linking to this one), a sequence `( p q )`,
   `sh:alternativePath`, `sh:zeroOrMorePath`, `sh:oneOrMorePath` or `sh:zeroOrOnePath`, nested.
@@ -3970,8 +3972,8 @@ the dataset's DASH shapes when it has them (#140).
   also a badge under the title (only a badge without a `sh:group`); `dash:LabelRole` gives the
   title. The rinf-describe terms load as they are: `rd:key` (as `tts:key`), `rd:unit` (written
   after the values; without it, `qudt:hasUnit` as a symbol such as `km/h`), `rd:tab` on a group (the overview first, then each tab as a heading over
-  its groups; with shapes of the dataset's own, the generic *Attributes* and *Links* groups go
-  to an *Other properties* tab), `rd:class` (only the values of that class), `rd:hidden`, and
+  its groups; with groups of the dataset's own shapes, the generic *Attributes* and *Links*
+  groups go to an *Other properties* tab), `rd:class` (only the values of that class), `rd:hidden`, and
   `rd:over` with `rd:aggregate` (`count`, `distinct-count`, `range` or `sum` of the path's
   values on the resources `rd:over` reaches, read as rinf-describe reads them: `count` counts
   those resources, a distinct count ends with `none (n)` for the ones without a value, so it
