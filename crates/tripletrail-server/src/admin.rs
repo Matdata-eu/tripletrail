@@ -1090,7 +1090,7 @@ pub(crate) fn route(
             datasets.insert(format!("/{name}"), stats_json(state, &registry, &entry));
             Ok(json_reply(200, &json!({ "datasets": datasets })))
         }
-        ["ui", ..] if get => crate::ui::serve(state, request, &rest[1..]),
+        ["ui", ..] if get => crate::ui::serve(state, request, &rest[1..], caller),
         _ => Err(HttpError(
             if get || method == Method::Post || method == Method::Delete {
                 404

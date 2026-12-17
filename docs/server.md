@@ -3864,9 +3864,10 @@ REST API and GraphQL pages add its origin to their `img-src`.
 empty). The banner is `{"text", "level", "link"}`, each link `{"label", "url"}`, and the
 defaults `{"dataset", "home", "theme", "mapView", "mapViews"}` (`home` is `datasets` and
 `theme` `auto` when unset; `mapViews` holds the per-dataset start views by name). It and `/$/ui/brand/…` need no credentials, also
-with [authentication](#authentication) on: they hold no data, but they do name the default
-dataset and the datasets that have their own map view, so a caller without access to those
-datasets can read their names. The About dialog keeps naming
+with [authentication](#authentication) on: they hold no data. With authentication, the
+defaults name only datasets the caller may list: `dataset` is null and `mapViews` leaves out
+the datasets the request's credentials (if any) may not read, and the answer is
+`Cache-Control: private, no-cache`. The web UI's page does the same. The About dialog keeps naming
 TripleTrail, its version and the licences of what it ships, whatever the name.
 
 ## Linked Data
