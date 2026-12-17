@@ -230,13 +230,17 @@
       note.textContent = "Downloading…";
       const rows = [];
       let cut = false;
-      try {
-        for (const { c } of layers) {
-          const u = new URL(ctx.items(c));
-          const box = view();
-          if (box) u.searchParams.set("bbox", box);
-          u.searchParams.set("limit", "10000");
-          let next = u.href;
+      // A layer that fails (one too heavy for the query memory, #1282) is left out and named,
+      // rather than failing the whole download.
+      const failed = [];
+      for (const { c } of layers) {
+        const u = new URL(ctx.items(c));
+        const box = view();
+        if (box) u.searchParams.set("bbox", box);
+        u.searchParams.set("limit", "10000");
+        const before = rows.length;
+        let next = u.href;
+        try {
           while (next) {
             const page = await ctx.getJson(next);
             for (const feature of page.features || []) {
@@ -247,12 +251,16 @@
             const link = (page.links || []).find((l) => l.rel === "next");
             next = link ? link.href : null;
           }
-          if (cut) break;
+        } catch (e) {
+          rows.length = before;
+          failed.push({ c, e });
         }
-      } catch (e) {
+        if (cut) break;
+      }
+      if (failed.length === layers.length) {
         note.textContent = "";
         geo.disabled = csv.disabled = false;
-        ui.fail(e);
+        ui.fail(failed[0].e);
         return;
       }
       const name = ctx.ds + "-map." + (kind === "csv" ? "csv" : "geojson");
@@ -264,7 +272,8 @@
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-      note.textContent = cut ? `The first ${fmt(MOST)} features, in ${name}: zoom in or filter for the rest.` : `${fmt(rows.length)} features in ${name}.`;
+      note.textContent = (cut ? `The first ${fmt(MOST)} features, in ${name}: zoom in or filter for the rest.` : `${fmt(rows.length)} features in ${name}.`)
+        + failed.map(({ c, e }) => ` Left out ${c.title || c.id}: ${e.message || e}`).join("");
       geo.disabled = csv.disabled = false;
     }
 

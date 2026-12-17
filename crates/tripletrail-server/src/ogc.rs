@@ -3413,25 +3413,32 @@ fn features(
     let mut properties: HashMap<&NamedNode, Map<String, Value>> =
         order.iter().map(|f| (f, Map::new())).collect();
     if !order.is_empty() && !chosen_patterns.is_empty() {
-        let values: Vec<String> = order.iter().map(|f| f.to_string()).collect();
-        let unions: Vec<String> = chosen_patterns
-            .iter()
-            .enumerate()
-            .map(|(i, (_, pattern))| format!("{{ {pattern} BIND({i} AS ?k) }}"))
-            .collect();
-        let query = format!(
-            "SELECT ?f ?k ?v WHERE {{ VALUES ?f {{ {} }} {} }}",
-            values.join(" "),
-            unions.join(" UNION ")
-        );
+        // A query per property and per [`VALUES_PAGE`] features (#1282). In one query of the
+        // page's features joined with a union of all the properties, a path to a value few
+        // triples hold (RINF's corridor, along a section's parts) was planned from that value,
+        // for every feature of the store: 3.3 s for 50 of RINF's sections of line, and from 200
+        // more rows than the query memory (503). Each alone starts from the page's features:
+        // 0.3 s together for 200.
+        let mut rows: Vec<(NamedNode, usize, Term)> = Vec::new();
+        for part in order.chunks(VALUES_PAGE) {
+            let values: Vec<String> = part.iter().map(|f| f.to_string()).collect();
+            let values = values.join(" ");
+            for (k, (_, pattern)) in chosen_patterns.iter().enumerate() {
+                let query = format!("SELECT ?f ?v WHERE {{ VALUES ?f {{ {values} }} {pattern} }}");
+                for row in run(entry, &query, timeout, view)? {
+                    if let (Some(Term::NamedNode(f)), Some(v)) = (&row[0], &row[1]) {
+                        rows.push((f.clone(), k, v.clone()));
+                    }
+                }
+            }
+        }
         let mut found: HashMap<(NamedNode, usize), Vec<Value>> = HashMap::new();
-        let rows = run(entry, &query, timeout, view)?;
         // The facets' IRI values as their labels, as the map shows them (#356).
         let labels = if *chosen == Chosen::Facets {
             let iris: Vec<String> = rows
                 .iter()
-                .filter_map(|row| match &row[2] {
-                    Some(Term::NamedNode(v)) => Some(v.as_str().to_owned()),
+                .filter_map(|(_, _, v)| match v {
+                    Term::NamedNode(v) => Some(v.as_str().to_owned()),
                     _ => None,
                 })
                 .collect();
@@ -3447,24 +3454,16 @@ fn features(
         } else {
             HashMap::new()
         };
-        for row in rows {
-            let (Some(Term::NamedNode(f)), Some(Term::Literal(k)), Some(v)) =
-                (&row[0], &row[1], &row[2])
-            else {
-                continue;
-            };
-            let Ok(k) = k.value().parse::<usize>() else {
-                continue;
-            };
-            let v = match v {
+        for (f, k, v) in rows {
+            let v = match &v {
                 Term::NamedNode(n) => labels
                     .get(n.as_str())
                     .map(|l| Value::from(l.as_str()))
-                    .or_else(|| value(v)),
-                _ => value(v),
+                    .or_else(|| value(&v)),
+                _ => value(&v),
             };
             if let Some(v) = v {
-                found.entry((f.clone(), k)).or_default().push(v);
+                found.entry((f, k)).or_default().push(v);
             }
         }
         for ((f, k), mut values) in found {
@@ -3514,6 +3513,9 @@ fn features(
         })
         .collect())
 }
+
+/// The most features one query of an items page's properties names (#1282).
+const VALUES_PAGE: usize = 1_000;
 
 /// A property value as JSON: numbers and booleans typed, IRIs and other literals as strings.
 pub(crate) fn value(term: &Term) -> Option<Value> {
