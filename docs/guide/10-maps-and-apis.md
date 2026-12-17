@@ -260,10 +260,13 @@ curl -s 'http://localhost:7878/ds/search/labels?q=leu' | grep -o '"iri":"[^"]*"'
 ## The Search page
 
 <http://localhost:7878/$/ui/search/ds> finds resources without SPARQL. It searches the dataset
-picked in the top bar's search box and opens on the dataset's largest class, with its results
-already shown:
+picked in the top bar's search box and opens on the dataset's first class, with its results
+already shown. The first class is one you wrote a shape for (in the dataset's shapes or its
+pack) that has resources, else the largest; the classes of an ontology loaded next to the data
+(`owl:Class`, `owl:AllDisjointClasses`, SKOS's and RDFS's own) come last. A link that names a
+class opens that one.
 
-- **Class tabs** at the top hold the classes with how many resources each has, largest first;
+- **Class tabs** at the top hold the classes with how many resources each has, in that order;
   the fifth and later are under **More (n)**. The arrow keys move between the tabs.
 - The **search box** ("Search Section by name") keeps the resources whose label holds the
   words you type.
@@ -446,8 +449,10 @@ an application would.
 lists its tables. On the left is a narrow rail of the classes with how many records each has;
 **⟨** collapses it to icons (the browser keeps that) and **⟩** shows the names again. On a wide
 window the dataset is the one picked in the top bar's search box, and on a narrower one the
-rail has its own picker. Pick a class, and the rest of the page shows its records in a grid, a
-column per property:
+rail has its own picker. It opens on the same class as the Search page: one with a shape of
+your own and records, else the largest, never a class of the ontology itself such as
+`owl:Class`. Pick a class, and the rest of the page shows its records in a grid, a column per
+property:
 
 Above the grid are the class's name and count, **Edit cells**, the **⋯** menu and **+ New**
 (for a class that can be written). Under them is the filter bar:

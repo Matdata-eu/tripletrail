@@ -876,8 +876,36 @@ pub(crate) fn declared(
     declared_in(&folder, reader)
 }
 
+/// The classes that a node shape of the dataset's pack or its own set targets, whoever reads
+/// it: the classes someone wrote a shape for, which the Records and Search pages open on
+/// first (#1283).
+pub(crate) fn shaped_classes(
+    state: &State,
+    entry: &Entry,
+) -> Result<std::collections::HashSet<NamedNode>, HttpError> {
+    let Ok(folder) = folder(state, entry) else {
+        return Ok(Default::default());
+    };
+    let Some(all) = layered_in(&folder)? else {
+        return Ok(Default::default());
+    };
+    let target = NamedNode::new_unchecked("http://www.w3.org/ns/shacl#targetClass");
+    Ok(all
+        .triples_for_predicate(&target)
+        .filter_map(|t| match t.object {
+            TermRef::NamedNode(c) => Some(c.into_owned()),
+            _ => None,
+        })
+        .collect())
+}
+
 /// [`declared`], of the shapes folder `folder`.
 fn declared_in(folder: &Path, reader: Reader) -> Result<Option<Graph>, HttpError> {
+    Ok(layered_in(folder)?.map(|all| shapes::project(&all, Some(reader), &[])))
+}
+
+/// The pack and the own set of the shapes folder `folder`, overlaid: `None` when it has neither.
+fn layered_in(folder: &Path) -> Result<Option<Graph>, HttpError> {
     let pack = match pack_files(folder)? {
         Some((info, files)) => Some(pack_set(&info, &files)?),
         None => None,
@@ -890,8 +918,9 @@ fn declared_in(folder: &Path, reader: Reader) -> Result<Option<Graph>, HttpError
     let Some(first) = layers.next() else {
         return Ok(None);
     };
-    let all = layers.fold(first.clone(), |all, upper| shapes::overlay(&all, upper));
-    Ok(Some(shapes::project(&all, Some(reader), &[])))
+    Ok(Some(layers.fold(first.clone(), |all, upper| {
+        shapes::overlay(&all, upper)
+    })))
 }
 
 /// Shape sets and packs this server wrote (own sets and packs of any dataset), for

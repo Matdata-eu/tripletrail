@@ -95,8 +95,9 @@ window.TripleTrailSearch = (function () {
         el("button", { class: "btn small", type: "button", onclick: () => render(shared, args) }, "Retry")));
       return;
     }
-    // The largest classes first: the first tab is the one most likely asked for.
-    classes = classes.map((c, i) => [c, i]).sort(([a, i], [b, j]) => (b.count ?? -1) - (a.count ?? -1) || i - j).map(([c]) => c);
+    // The server lists the classes as they open (#1283): those with a shape of their own and
+    // records, then the largest, and an ontology's own classes (OWL, SKOS…) last. The first tab
+    // is the one most likely asked for.
     shown = { ds, classes, total: null };
     meaning = null;
     const linked = readModel();
