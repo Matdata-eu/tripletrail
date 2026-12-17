@@ -657,6 +657,34 @@ fn file_most_specific(
     Ok(())
 }
 
+/// A node shape's name, as the Shapes page names it (#1284): its `rdfs:label`, else its
+/// `sh:name`, else its `skos:prefLabel`; a label without a language first. `None` when it has
+/// none, and the caller names it by its key.
+pub(crate) fn node_title(shapes: &Graph, node: NamedOrBlankNodeRef<'_>) -> Option<String> {
+    [
+        "http://www.w3.org/2000/01/rdf-schema#label",
+        "http://www.w3.org/ns/shacl#name",
+        "http://www.w3.org/2004/02/skos/core#prefLabel",
+    ]
+    .into_iter()
+    .find_map(|p| {
+        let p = NamedNode::new_unchecked(p);
+        let texts: Vec<_> = shapes
+            .objects_for_subject_predicate(node, &p)
+            .filter_map(|o| match o {
+                TermRef::Literal(l) if !l.value().trim().is_empty() => Some(l),
+                _ => None,
+            })
+            .collect();
+        texts
+            .iter()
+            .find(|l| l.language().is_none())
+            .or_else(|| texts.iter().find(|l| l.language() == Some("en")))
+            .or(texts.first())
+            .map(|l| l.value().to_owned())
+    })
+}
+
 /// The datasets of a projected shape graph: one per node shape with a target class, in slug
 /// order; a slug taken twice keeps the first.
 fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
@@ -711,7 +739,7 @@ fn make_sets(shapes: &Graph) -> Vec<ApiSet> {
         let fields = fields_of(shapes, &by_class, &mut memo, node, 0);
         out.push(ApiSet {
             node: node.into_owned().into(),
-            title: text(node, &sh("name")).unwrap_or_else(|| slug.clone()),
+            title: node_title(shapes, node).unwrap_or_else(|| slug.clone()),
             description: text(node, &sh("description")),
             slug,
             class: class.into_owned(),

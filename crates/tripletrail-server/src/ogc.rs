@@ -1992,7 +1992,7 @@ fn collections_of(shapes: &Graph) -> Result<Vec<Collection>, HttpError> {
         }
         out.push(Collection {
             id_base: None,
-            title: text(node, &sh("name")).unwrap_or_else(|| id.clone()),
+            title: crate::rest::node_title(shapes, node).unwrap_or_else(|| id.clone()),
             description: text(node, &sh("description")),
             id,
             class: class.into_owned(),
