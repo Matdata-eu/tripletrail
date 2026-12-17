@@ -28,8 +28,41 @@ fn pool() -> Option<&'static rayon::ThreadPool> {
 }
 
 /// Below this many rows, work stays on the calling thread: handing chunks to the pool costs
-/// more than it saves.
+/// more than it saves. The default of [`parallel_rows`].
 pub const PARALLEL_ROWS: usize = 65_536;
+
+/// A tuning setting from the environment, read once: a whole number of at least 1, else
+/// `default` (#347).
+fn tuned(name: &str, default: usize) -> usize {
+    setting(std::env::var(name).ok().as_deref(), default)
+}
+
+fn setting(value: Option<&str>, default: usize) -> usize {
+    value
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&v| v >= 1)
+        .unwrap_or(default)
+}
+
+/// The rows from which work goes to the query pool: [`PARALLEL_ROWS`], or
+/// `TRIPLETRAIL_PARALLEL_ROWS` for measuring other values (#347).
+pub fn parallel_rows() -> usize {
+    static ROWS: OnceLock<usize> = OnceLock::new();
+    *ROWS.get_or_init(|| tuned("TRIPLETRAIL_PARALLEL_ROWS", PARALLEL_ROWS))
+}
+
+/// The smallest chunk of [`chunks`]: a 16th of [`parallel_rows`], or
+/// `TRIPLETRAIL_CHUNK_ROWS` (#347).
+fn chunk_rows() -> usize {
+    static ROWS: OnceLock<usize> = OnceLock::new();
+    *ROWS.get_or_init(|| tuned("TRIPLETRAIL_CHUNK_ROWS", parallel_rows() / 16))
+}
+
+/// The chunks per thread of [`chunks_sized`]: 4, or `TRIPLETRAIL_CHUNKS_PER_THREAD` (#347).
+fn chunks_per_thread() -> usize {
+    static PARTS: OnceLock<usize> = OnceLock::new();
+    *PARTS.get_or_init(|| tuned("TRIPLETRAIL_CHUNKS_PER_THREAD", 4))
+}
 
 /// Sets the threads of the query pool (0: as many as cores; 1: queries run on their own
 /// thread only). Set it before the first query: the pool is made once, at its first use. 1
@@ -56,15 +89,15 @@ pub fn query_threads() -> usize {
 }
 
 /// `f` over consecutive chunks of `0..n`, in order: one call on the whole range below
-/// [`PARALLEL_ROWS`] rows or with one thread, else chunks of at least `PARALLEL_ROWS / 16`
-/// rows (a few per thread, so an uneven chunk doesn't hold the others up).
+/// [`parallel_rows`] rows or with one thread, else chunks of at least a 16th of that (a few
+/// per thread, so an uneven chunk doesn't hold the others up).
 ///
 /// The calling thread works through the chunks itself, and the query pool's threads only
 /// help: each takes the next chunk not yet taken, if it gets to run. When the cores are busy
 /// (the store's background work after writes), the query goes at the speed of its own
 /// thread instead of waiting for pool threads to be scheduled.
 pub fn chunks<T: Send>(n: usize, f: impl Fn(Range<usize>) -> T + Sync) -> Vec<T> {
-    chunks_sized(n, PARALLEL_ROWS, PARALLEL_ROWS / 16, f)
+    chunks_sized(n, parallel_rows(), chunk_rows(), f)
 }
 
 /// [`chunks`] for rows that cost more: one call on the whole range below `parallel` rows,
@@ -78,7 +111,9 @@ pub fn chunks_sized<T: Send>(
     if n < parallel || query_threads() == 1 {
         return vec![f(0..n)];
     }
-    let parts = ((helpers() + 1) * 4).min(n / least.max(1)).max(1);
+    let parts = ((helpers() + 1) * chunks_per_thread())
+        .min(n / least.max(1))
+        .max(1);
     let size = n.div_ceil(parts);
     // Fewer parts when the last ones would be empty (50 rows in 16 parts of 4: 13 parts).
     let parts = n.div_ceil(size);
@@ -170,13 +205,13 @@ pub fn map<T: Sync, U: Send>(
     .collect()
 }
 
-/// `v` sorted, on the query pool from [`PARALLEL_ROWS`] items, else here. Unstable, so
+/// `v` sorted, on the query pool from [`parallel_rows`] items, else here. Unstable, so
 /// for items whose equal ones can't be told apart (as `(key, row)` pairs): then the order is
 /// the same with any number of threads.
 pub fn sort_unstable<T: Ord + Send>(v: &mut [T]) {
     use rayon::slice::ParallelSliceMut;
     // The pool only when it is used: with one thread, none is made.
-    if v.len() >= PARALLEL_ROWS
+    if v.len() >= parallel_rows()
         && query_threads() > 1
         && let Some(pool) = pool()
     {
@@ -220,6 +255,15 @@ mod tests {
                 "{n}: {parts:?}"
             );
             assert_eq!(parts.last().map(|r| r.end), Some(n));
+        }
+    }
+
+    #[test]
+    fn settings_are_whole_numbers_of_at_least_one() {
+        assert_eq!(setting(None, 7), 7);
+        assert_eq!(setting(Some(" 16384 "), 7), 16_384);
+        for bad in ["", "0", "-1", "1e4", "many"] {
+            assert_eq!(setting(Some(bad), 7), 7, "{bad}");
         }
     }
 

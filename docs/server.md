@@ -515,6 +515,10 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   them all. The answers, and their order, are the same with any number. Building the
   spatial index (at start, or after a bulk load) is the store's work and uses every core. The SHACL rules of an `infer`
   step run on as many threads at once (#891); 1 runs them one at a time.
+  Work goes to the pool from 65,536 rows, in about 4 chunks per thread of at least 4,096
+  rows. `TRIPLETRAIL_PARALLEL_ROWS`, `TRIPLETRAIL_CHUNK_ROWS` and
+  `TRIPLETRAIL_CHUNKS_PER_THREAD` change these for measuring other values (#347); they are
+  read once, at the first query, and are not a setting to tune in production.
 - `--functions functions.ttl` (repeatable; `TRIPLETRAIL_FUNCTIONS`, comma-separated) loads
   SHACL-AF `sh:SPARQLFunction`s that the queries and updates of every dataset can call by their
   IRIs; see [user-defined functions](validation-and-reasoning.md#user-defined-functions).

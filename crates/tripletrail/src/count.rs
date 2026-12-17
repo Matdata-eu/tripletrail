@@ -1847,7 +1847,7 @@ impl Pass<'_> {
             Some(())
         };
         let rows = table.as_ref().map_or(0, |t| t.len());
-        let parallel = if rows >= tripletrail_store::par::PARALLEL_ROWS {
+        let parallel = if rows >= tripletrail_store::par::parallel_rows() {
             2
         } else {
             usize::MAX

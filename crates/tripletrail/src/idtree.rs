@@ -4827,7 +4827,7 @@ pub(crate) fn group_rows(t: &Table, keys: &[Variable], max_groups: usize) -> Opt
         key.extend(key_cols.iter().map(|c| c.map_or(UNBOUND, |c| row[c])));
     };
     // A large table on several cores: split by key (#4).
-    if t.len() >= tripletrail_store::par::PARALLEL_ROWS
+    if t.len() >= tripletrail_store::par::parallel_rows()
         && tripletrail_store::par::query_threads() > 1
     {
         let (index, of) = partitioned_groups(t, &key_cols, max_groups)?;
