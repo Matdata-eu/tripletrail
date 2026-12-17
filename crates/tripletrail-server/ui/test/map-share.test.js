@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const m = require("../map-share.js");
+const m = require("../core/map-share.js");
 
 test("the slider's span is the union of the extents", () => {
   assert.deepStrictEqual(m.span([["2026-01-01T00:00:00Z", null], ["2025-06-01", "2026-02-01T12:00:00Z"]], "2026-11-21"),

@@ -8,48 +8,50 @@ use crate::branding::{Branding, Image};
 use crate::{HttpError, Reply, State, request_header};
 use std::io::Read;
 use tiny_http::Request;
+use tripletrail::geo::sync::RwLockUnpoisoned;
 
-const INDEX: &str = include_str!("../ui/index.html");
-const APP_JS: &str = include_str!("../ui/app.js");
-const API_DOCS: &str = include_str!("../ui/api-docs.html");
-const API_DOCS_JS: &str = include_str!("../ui/api-docs.js");
-const GRAPHQL: &str = include_str!("../ui/graphql.html");
-const GRAPHQL_JS: &str = include_str!("../ui/graphql.js");
-const APP_CSS: &str = include_str!("../ui/app.css");
-const GUIDE_JS: &str = include_str!("../ui/guide.js");
-const WORKBENCH_JS: &str = include_str!("../ui/workbench.js");
-const ACCESS_JS: &str = include_str!("../ui/access.js");
-const DESCRIBE_MAP_JS: &str = include_str!("../ui/describe-map.js");
-const DESCRIBE_JS: &str = include_str!("../ui/describe.js");
-const MAP_JS: &str = include_str!("../ui/map.js");
-const MAP_TOOLS_JS: &str = include_str!("../ui/map-tools.js");
-const MAP_OGC_JS: &str = include_str!("../ui/map-ogc.js");
-const MAP_CONTEXT_JS: &str = include_str!("../ui/map-context.js");
-const MAP_SHARE_JS: &str = include_str!("../ui/map-share.js");
-const MAP_OVERVIEW_JS: &str = include_str!("../ui/map-overview.js");
-const SEARCH_JS: &str = include_str!("../ui/search.js");
-const SHAPES_JS: &str = include_str!("../ui/shapes.js");
-const DATASETS_TABLE_JS: &str = include_str!("../ui/datasets-table.js");
-const SHAPES_DRAFT_JS: &str = include_str!("../ui/shapes-draft.js");
-const SHAPES_LENS_JS: &str = include_str!("../ui/shapes-lens.js");
-const SHAPES_CHANGES_JS: &str = include_str!("../ui/shapes-changes.js");
-const SHAPES_DIAGRAM_JS: &str = include_str!("../ui/shapes-diagram.js");
-const SHAPES_TABLE_JS: &str = include_str!("../ui/shapes-table.js");
-const EXPLORE_JS: &str = include_str!("../ui/explore.js");
-const AI_JS: &str = include_str!("../ui/ai.js");
-const BUILDER_JS: &str = include_str!("../ui/builder.js");
-const SEARCH_FACETS_JS: &str = include_str!("../ui/search-facets.js");
-const SEARCH_MAP_JS: &str = include_str!("../ui/search-map.js");
-const IMPORT_JS: &str = include_str!("../ui/import.js");
-const RECORDS_JS: &str = include_str!("../ui/records.js");
-const RECORDS_EDIT_JS: &str = include_str!("../ui/records-edit.js");
-const RECORDS_GRID_JS: &str = include_str!("../ui/records-grid.js");
-const RECORDS_BULK_JS: &str = include_str!("../ui/records-bulk.js");
-const RECORDS_GEOMETRY_JS: &str = include_str!("../ui/records-geometry.js");
-const RECORDS_IMPORT_JS: &str = include_str!("../ui/records-import.js");
-const FORMS_JS: &str = include_str!("../ui/forms.js");
-const ROW_RULES_JS: &str = include_str!("../ui/row-rules.js");
-const BASE_JS: &str = include_str!("../ui/base.js");
+const INDEX: &str = include_str!("../ui/admin/index.html");
+const APP_JS: &str = include_str!("../ui/admin/app.js");
+const API_DOCS: &str = include_str!("../ui/tools/api-docs.html");
+const API_DOCS_JS: &str = include_str!("../ui/tools/api-docs.js");
+const GRAPHQL: &str = include_str!("../ui/tools/graphql.html");
+const GRAPHQL_JS: &str = include_str!("../ui/tools/graphql.js");
+const APP_CSS: &str = include_str!("../ui/core/app.css");
+const GUIDE_JS: &str = include_str!("../ui/admin/guide.js");
+const WORKBENCH_JS: &str = include_str!("../ui/admin/workbench.js");
+const ACCESS_JS: &str = include_str!("../ui/admin/access.js");
+const DESCRIBE_MAP_JS: &str = include_str!("../ui/tools/describe-map.js");
+const DESCRIBE_JS: &str = include_str!("../ui/tools/describe.js");
+const MAP_JS: &str = include_str!("../ui/tools/map.js");
+const MAP_TOOLS_JS: &str = include_str!("../ui/tools/map-tools.js");
+const MAP_OGC_JS: &str = include_str!("../ui/tools/map-ogc.js");
+const MAP_CONTEXT_JS: &str = include_str!("../ui/tools/map-context.js");
+const MAP_SHARE_JS: &str = include_str!("../ui/core/map-share.js");
+const MAP_OVERVIEW_JS: &str = include_str!("../ui/tools/map-overview.js");
+const SEARCH_JS: &str = include_str!("../ui/admin/search.js");
+const SHAPES_JS: &str = include_str!("../ui/admin/shapes.js");
+const DATASETS_TABLE_JS: &str = include_str!("../ui/admin/datasets-table.js");
+const SHAPES_DRAFT_JS: &str = include_str!("../ui/admin/shapes-draft.js");
+const SHAPES_LENS_JS: &str = include_str!("../ui/admin/shapes-lens.js");
+const SHAPES_CHANGES_JS: &str = include_str!("../ui/admin/shapes-changes.js");
+const SHAPES_DIAGRAM_JS: &str = include_str!("../ui/admin/shapes-diagram.js");
+const SHAPES_TABLE_JS: &str = include_str!("../ui/admin/shapes-table.js");
+const EXPLORE_JS: &str = include_str!("../ui/tools/explore.js");
+const AI_JS: &str = include_str!("../ui/tools/ai.js");
+const BUILDER_JS: &str = include_str!("../ui/tools/builder.js");
+const SEARCH_FACETS_JS: &str = include_str!("../ui/tools/search-facets.js");
+const SEARCH_MAP_JS: &str = include_str!("../ui/tools/search-map.js");
+const IMPORT_JS: &str = include_str!("../ui/admin/import.js");
+const RECORDS_JS: &str = include_str!("../ui/admin/records.js");
+const RECORDS_EDIT_JS: &str = include_str!("../ui/admin/records-edit.js");
+const RECORDS_GRID_JS: &str = include_str!("../ui/admin/records-grid.js");
+const RECORDS_BULK_JS: &str = include_str!("../ui/admin/records-bulk.js");
+const RECORDS_GEOMETRY_JS: &str = include_str!("../ui/admin/records-geometry.js");
+const RECORDS_IMPORT_JS: &str = include_str!("../ui/admin/records-import.js");
+const FORMS_JS: &str = include_str!("../ui/core/forms.js");
+const ROW_RULES_JS: &str = include_str!("../ui/admin/row-rules.js");
+const BASE_JS: &str = include_str!("../ui/core/base.js");
+const CONTEXT_JS: &str = include_str!("../ui/core/context.js");
 /// Release notes for the What's new dialog, newest first.
 pub(crate) const WHATS_NEW: &str = include_str!("../ui/whats-new.json");
 const ICON: &str = include_str!("../ui/icon.svg");
@@ -234,13 +236,71 @@ fn page(content_type: &str, body: &str) -> Reply {
     reply
 }
 
-pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<Reply, HttpError> {
+/// Whether the web UI may name dataset or alias `name` to `caller`: always without
+/// authentication, else when the caller may list it (read it, or some of its graphs).
+fn may_list(state: &State, caller: Option<&crate::auth::Caller>, name: &str) -> bool {
+    if state.auth.is_none() {
+        return true;
+    }
+    let Some(caller) = caller else {
+        return false;
+    };
+    let registry = state.registry.read_unpoisoned();
+    let target = registry.resolve(name).map(|e| e.name.clone());
+    drop(registry);
+    let mut names = vec![name];
+    if let Some(t) = &target {
+        names.push(t);
+    }
+    crate::may_list(state, Some(caller), &names).is_some()
+}
+
+pub(crate) fn serve(
+    state: &State,
+    request: &Request,
+    path: &[&str],
+    caller: Option<&crate::auth::Caller>,
+) -> Result<Reply, HttpError> {
     let brand = &state.options.branding;
     // The brand's images and settings are public, for the other HTML pages too (#262).
     match path {
         ["config.json"] => {
-            let mut reply = crate::json_reply(200, &brand.config_json());
-            reply.headers.push(("Cache-Control", "no-cache".to_owned()));
+            let mut config = brand.config_json();
+            // It answers without credentials (#262): with authentication, the default dataset
+            // and the map views name only datasets the caller may list, so it tells no one
+            // the name of a dataset they may not see.
+            let private = state.auth.is_some();
+            if let Some(auth) = &state.auth {
+                let header = |name: &str| {
+                    request
+                        .headers()
+                        .iter()
+                        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+                        .map(|h| h.value.as_str().to_owned())
+                };
+                let remote = crate::remote_addr(state, request).map(|a| a.ip());
+                let caller = auth.identify(&header, remote).ok();
+                let defaults = &mut config["site"]["defaults"];
+                if defaults["dataset"]
+                    .as_str()
+                    .is_some_and(|d| !may_list(state, caller.as_ref(), d))
+                {
+                    defaults["dataset"] = serde_json::Value::Null;
+                }
+                if let Some(views) = defaults["mapViews"].as_object_mut() {
+                    views.retain(|name, _| may_list(state, caller.as_ref(), name));
+                }
+            }
+            let mut reply = crate::json_reply(200, &config);
+            reply.headers.push((
+                "Cache-Control",
+                if private {
+                    "private, no-cache"
+                } else {
+                    "no-cache"
+                }
+                .to_owned(),
+            ));
             return Ok(reply);
         }
         ["brand", "custom.css"] => {
@@ -326,6 +386,17 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
                 Some(name) => format!("<b>{}</b>", html_attribute(name)),
                 None => "<b>TripleTrail</b> server".to_owned(),
             };
+            // Only the datasets the caller may list (as in config.json).
+            let default_dataset = brand
+                .defaults
+                .dataset
+                .as_deref()
+                .filter(|d| may_list(state, caller, d))
+                .unwrap_or_default();
+            let mut map_views = brand.map_views_json();
+            if let Some(views) = map_views.as_object_mut() {
+                views.retain(|name, _| may_list(state, caller, name));
+            }
             // The operator's text goes in last, so that it is never read as a placeholder.
             let html = INDEX
                 .replace("{{MATGUI}}", &html_attribute(&base))
@@ -346,20 +417,14 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
                 )
                 .replace("{{DOCS}}", &html_attribute(brand.docs()))
                 .replace("{{CUSTOM_CSS}}", brand.css_link())
-                .replace(
-                    "{{MAP_VIEWS}}",
-                    &html_attribute(&brand.map_views_json().to_string()),
-                )
+                .replace("{{MAP_VIEWS}}", &html_attribute(&map_views.to_string()))
                 .replace("{{UI_HOME}}", brand.defaults.home.unwrap_or("datasets"))
                 .replace("{{UI_THEME}}", brand.defaults.theme.unwrap_or("auto"))
                 .replace(
                     "{{MAP_VIEW}}",
                     brand.defaults.map_view.as_deref().unwrap_or_default(),
                 )
-                .replace(
-                    "{{DEFAULT_DATASET}}",
-                    &html_attribute(brand.defaults.dataset.as_deref().unwrap_or_default()),
-                )
+                .replace("{{DEFAULT_DATASET}}", &html_attribute(default_dataset))
                 .replace("{{SITE_NAME}}", &html_attribute(brand.name()));
             let mut reply = page("text/html; charset=utf-8", &html);
             reply.headers.push((
@@ -448,6 +513,7 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
         ["records-geometry.js"] => Ok(page("text/javascript; charset=utf-8", RECORDS_GEOMETRY_JS)),
         ["records-import.js"] => Ok(page("text/javascript; charset=utf-8", RECORDS_IMPORT_JS)),
         ["forms.js"] => Ok(page("text/javascript; charset=utf-8", FORMS_JS)),
+        ["context.js"] => Ok(page("text/javascript; charset=utf-8", CONTEXT_JS)),
         ["row-rules.js"] => Ok(page("text/javascript; charset=utf-8", ROW_RULES_JS)),
         ["describe-map.js"] => Ok(page("text/javascript; charset=utf-8", DESCRIBE_MAP_JS)),
         ["describe.js"] => Ok(page("text/javascript; charset=utf-8", DESCRIBE_JS)),
@@ -562,6 +628,7 @@ mod tests {
             ("forms.js", super::FORMS_JS),
             ("row-rules.js", super::ROW_RULES_JS),
             ("base.js", super::BASE_JS),
+            ("context.js", super::CONTEXT_JS),
             ("whats-new.json", super::WHATS_NEW),
         ] {
             for marker in ["<<<<<<< ", "=======\n", ">>>>>>> "] {

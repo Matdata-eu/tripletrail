@@ -430,6 +430,23 @@ with no parse or transform, a geographic geometry's own box and a projected one'
 map page and the area filter, which need the geometry itself in longitude/latitude, transform it
 through the same module.
 
+### 9.1b Web UI: core, tools and admin
+The web UI (`crates/tripletrail-server/ui/`, embedded in the binary and served at `/$/ui/`) is
+plain JavaScript in three folders (#41, tracker #39):
+
+- `core/`: what every page shares: `base.js` (the base path, #588), `context.js` (the
+  context the tools take their paths from), the style sheet, the form module and the map's
+  time, scale bar and citation.
+- `tools/`: the pages that read data: Search and its builder, Map, Explore, describe pages,
+  the AI assistant, and the GraphQL and API docs pages.
+- `admin/`: the pages that manage the server, and the shell (`index.html`, `app.js`): Datasets,
+  Shapes, Records, Import, Workbench, Access, Tasks, Server, the tour and "view as".
+
+Nothing in `core/` or `tools/` uses `admin/`, and no tool names a `/$/…` path: each takes the
+server's resources, the vendor files and the links to other pages from the context it is given
+(`ui.ctx`), so the tools can also run under another path. `ui/test/modules.test.js` checks both.
+`vendor/` holds the embedded libraries and `test/` the unit tests (`node --test`).
+
 ### 9.2 Python ✅
 tripletrail wraps `Engine` and has pyoxigraph's term, I/O and result classes itself (vendored
 in `python/src/ox`), so it needs no pyoxigraph. Target (✅ #55): `bulk_load`,

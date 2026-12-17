@@ -80,12 +80,12 @@ window.TripleTrailSearch = (function () {
     followTopBar();
     const root = page();
     let datasets = [];
-    try { datasets = (await ui.api("GET", "/$/datasets")).datasets.map((d) => d.name); } catch (e) { ui.fail(e); }
+    try { datasets = (await ui.api("GET", ui.ctx.datasets)).datasets.map((d) => d.name); } catch (e) { ui.fail(e); }
     let ds = args[0] ? decodeURIComponent(args[0]) : null;
     if (!ds || !datasets.includes(ds)) ds = shown && datasets.includes(shown.ds) ? shown.ds : datasets.includes(topDataset()) ? topDataset() : ui.preferred(datasets);
     if (!ds) { root.replaceChildren(el("p", { class: "muted loading" }, "No dataset to search yet.")); return; }
     if (decodeURIComponent(((window.ttPath?.() ?? location.pathname).split("/")[4] || "")) !== ds) {
-      history.replaceState(null, "", "/$/ui/search/" + encodeURIComponent(ds) + location.search);
+      history.replaceState(null, "", ui.ctx.link("search", ds) + location.search);
     }
     root.replaceChildren(el("p", { class: "muted loading", role: "status" }, "Loading the classes…"));
     let classes;
@@ -108,7 +108,7 @@ window.TripleTrailSearch = (function () {
         el("div", { class: "sb-saved", id: "sb-saved" }),
         el("span", { class: "grow" }),
         previewId() ? el("span", { class: "map-preview", role: "status" }, "Preview of proposed shapes, not saved. ",
-          el("a", { href: "/$/ui/search/" + encodeURIComponent(ds), "data-route": "" }, "The dataset's own search")) : null,
+          el("a", { href: ui.ctx.link("search", ds), "data-route": "" }, "The dataset's own search")) : null,
         el("span", { class: "muted small sb-ds" }, "in ", el("b", {}, ds), " (the top bar's dataset)")),
       el("div", { class: "sb-body" },
         el("aside", { class: "card sb-facets", id: "sb-facets", "aria-label": "Filters" },
@@ -146,13 +146,18 @@ window.TripleTrailSearch = (function () {
     if (!classes.length) {
       for (const x of root.querySelectorAll(".sb-facets, .sb-searchbox, .sb-chips-row")) x.hidden = true;
       document.getElementById("sb-results").replaceChildren(el("p", { class: "muted sb-none" }, "This dataset has no classes to search yet. ",
-        el("a", { href: "/$/ui/datasets/" + encodeURIComponent(ds), "data-route": "" }, "Add data on the Datasets page"), "."));
+        el("a", { href: ui.ctx.link("datasets", ds), "data-route": "" }, "Add data on the Datasets page"), "."));
       return;
     }
     draw();
     run();
     refreshFacets();
-    document.getElementById("sb-q").focus();
+    // Not while the viewer is typing elsewhere: they may already be in the top bar's search
+    // box while the classes load (#1374). A link or button that was clicked to come here
+    // gives the cursor up as before.
+    const had = document.activeElement;
+    const typing = had && (had.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(had.tagName));
+    if (!typing) document.getElementById("sb-q").focus();
   }
 
   /** Redraws what follows the model: tabs, the box's placeholder, chips and conditions. */
@@ -728,14 +733,14 @@ window.TripleTrailSearch = (function () {
     if (more) parts.push(el("span", { class: "muted small" }, ` and ${ui.fmtNum(more)} more`));
     return parts;
   }
-  const exploreLink = (row) => el("a", { href: "/$/ui/explore/" + encodeURIComponent(shown.ds) + "?iri=" + encodeURIComponent(row.iri), "data-route": true,
+  const exploreLink = (row) => el("a", { href: ui.ctx.link("explore", shown.ds, "iri=" + encodeURIComponent(row.iri)), "data-route": true,
     title: "Walk the graph from " + (row.label || row.iri) }, "Explore");
   const nameLink = (row, cls) => el("a", { class: cls, href: row.describe, title: row.iri }, row.label || short(row.iri));
 
   // ---------- the Map view (#1288) ----------
   const SearchMap = window.TripleTrailSearchMap;
-  const base = () => window.TT_BASE || "";
-  const mapLink = (row) => el("a", { href: "/$/ui/map/" + encodeURIComponent(shown.ds) + "?feature=" + encodeURIComponent(row.iri), "data-route": true,
+  const base = () => ui.ctx.base;
+  const mapLink = (row) => el("a", { href: ui.ctx.link("map", shown.ds, "feature=" + encodeURIComponent(row.iri)), "data-route": true,
     title: "Show " + (row.label || row.iri) + " on the Map page" }, "Map");
   /** The facets and the collections of the Map page, once per dataset and collection. */
   const mapFacts = new Map();
@@ -754,11 +759,11 @@ window.TripleTrailSearch = (function () {
   function mapPageLink(c) {
     const ds = shown.ds;
     const sent = sentModel();
-    const a = el("a", { class: "btn small", id: "sb-map-page", href: "/$/ui/map/" + encodeURIComponent(ds), "data-route": true }, "Open on the Map page");
+    const a = el("a", { class: "btn small", id: "sb-map-page", href: ui.ctx.link("map", ds), "data-route": true }, "Open on the Map page");
     const note = el("span", { class: "muted small sb-map-left" });
     facts(ds, c.collection).then(({ facets, others }) => {
       const { query, left } = SearchMap.mapQuery(sent, c.collection, facets, others);
-      a.href = "/$/ui/map/" + encodeURIComponent(ds) + (query ? "?" + query : "");
+      a.href = ui.ctx.link("map", ds, query);
       if (left.length) {
         note.textContent = "Without " + left.join(", ");
         a.title = "The Map page's filters cannot say " + left.join(", ") + ", so it shows more";
@@ -776,7 +781,7 @@ window.TripleTrailSearch = (function () {
     const status = el("p", { class: "muted small sb-map-status", "aria-live": "polite" }, "Drawing the results…");
     const lit = (i) => { for (const li of list.children) li.classList.toggle("sb-lit", Number(li.dataset.i) === i); };
     const accent = getComputedStyle(document.documentElement).getPropertyValue("--brand").trim();
-    SearchMap.show(canvas, { base: base(), ds: shown.ds, collection: c.collection, rows, accent, hover: lit,
+    SearchMap.show(canvas, { base: base(), vendor: ui.ctx.vendor("maplibre/"), ds: shown.ds, collection: c.collection, rows, accent, hover: lit,
       open: (i) => { location.href = rows[i].describe; } }).then((m) => {
       if (!canvas.isConnected) { m && m.map.remove(); return; }
       if (!m) { status.textContent = "The map cannot be drawn in this browser."; return; }
@@ -846,7 +851,7 @@ window.TripleTrailSearch = (function () {
   async function similar(ds) {
     let props = [];
     try {
-      const profile = await ui.api("GET", "/$/datasets/" + encodeURIComponent(ds) + "/profile", { params: { sample: 1000 } });
+      const profile = await ui.api("GET", ui.ctx.dataset(ds, "profile"), { params: { sample: 1000 } });
       const seen = new Map();
       for (const c of profile.classes || []) for (const p of c.properties || []) {
         const n = ((p.datatypes || []).find((d) => d.datatype === VECTOR) || {}).count || 0;
@@ -883,7 +888,7 @@ window.TripleTrailSearch = (function () {
       el("label", {}, "Vectors in ", property),
       el("label", {}, "AI service ", service),
       el("label", {}, "Embedding model ", embModel),
-      services.length ? null : el("a", { class: "small", href: "/$/ui/workbench", "data-route": "" }, "Set up an AI service"));
+      services.length ? null : el("a", { class: "small", href: ui.ctx.link("workbench"), "data-route": "" }, "Set up an AI service"));
     sw.hidden = false;
     settings.hidden = false;
     mode();

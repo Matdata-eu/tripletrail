@@ -139,6 +139,27 @@ fn attach_query_swap_and_detach() {
             .unwrap();
         assert_eq!(r.status(), 200);
     }
+    // A name no URL would reach is refused, for a dataset and for an alias alike (#1333).
+    for name in ["$", "~", ".x", "a/b", "a b", ""] {
+        for alias in [false, true] {
+            let r = s.admin("POST", "/$/datasets").query("name", name);
+            let r = if alias {
+                r.query("alias-of", "assets_v1")
+            } else {
+                r.query("dbType", "mem")
+            };
+            match r.call() {
+                Err(ureq::Error::Status(400, r)) => {
+                    let body = r.into_string().unwrap();
+                    assert!(
+                        body.contains("Invalid dataset name") || body.contains("Missing the name"),
+                        "{name:?}: {body}"
+                    );
+                }
+                other => panic!("{name:?} alias {alias}: {other:?}"),
+            }
+        }
+    }
     // Fuseki's form body works too, here for an alias.
     let r = s
         .admin("POST", "/$/datasets")
@@ -2391,8 +2412,11 @@ fn the_web_ui_and_its_embedded_matgui() {
     assert_eq!(status(get(&base, "/$/ui/vendor/codemirror/nope.js")), 404);
     // Tabulator inserts a string a formatter returns as HTML: every formatter of the Workbench
     // returns a DOM node for text from the data (textCell, termNode), or fixed or numeric text.
-    let script =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/ui/workbench.js")).unwrap();
+    let script = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/ui/admin/workbench.js"
+    ))
+    .unwrap();
     for (i, line) in script.lines().enumerate() {
         for part in line.split("formatter:").skip(1) {
             let safe = [

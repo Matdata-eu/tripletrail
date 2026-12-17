@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const { geometry: g, featureNumber } = require("../map-tools.js");
+const { geometry: g, featureNumber } = require("../tools/map-tools.js");
 
 const close = (a, b, tolerance, what) => assert.ok(Math.abs(a - b) <= tolerance, `${what}: ${a} is not ${b} ± ${tolerance}`);
 

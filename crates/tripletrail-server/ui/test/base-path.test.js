@@ -9,7 +9,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const SOURCE = fs.readFileSync(path.join(__dirname, "..", "base.js"), "utf8");
+const SOURCE = fs.readFileSync(path.join(__dirname, "..", "core", "base.js"), "utf8");
 
 /** The script with `base` written in, run on a page of https://demo.example; its window. */
 function load(base) {

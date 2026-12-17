@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const Changes = require("../shapes-changes.js");
+const Changes = require("../admin/shapes-changes.js");
 
 const S = "urn:s";
 const shapes = [{

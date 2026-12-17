@@ -533,6 +533,7 @@ window.TripleTrailExplore = (function () {
     if (!frame) frame = requestAnimationFrame(tick);
     draw();
     updateMap();
+    updateToQuery();
   }
   function tick() {
     frame = null;
@@ -747,7 +748,7 @@ window.TripleTrailExplore = (function () {
     if (state.hiddenClasses.size) q.set("hideClasses", [...state.hiddenClasses].join(" "));
     if (state.showMap) q.set("map", "1");
     if (state.paths.length) q.set("paths", state.paths.map(([a, b]) => a + "|" + b).join(" "));
-    const url = "/$/ui/explore/" + encodeURIComponent(state.ds) + "?" + q;
+    const url = ui.ctx.link("explore", state.ds, q);
     if (url !== location.pathname + location.search) history.replaceState(null, "", url);
   }
   const words = (q, k) => (q.get(k) || "").split(" ").filter(Boolean);
@@ -805,11 +806,17 @@ window.TripleTrailExplore = (function () {
         : n.list ? el("p", { class: "muted small" }, "A list of " + n.list.length.toLocaleString() + (n.list.length === 1 ? " member" : " members") + ", in order:")
         : el("p", { class: "muted small" }, "A blank node: it can be shown, not expanded."),
       n.list ? el("ol", { class: "ex-list" }, n.list.map((t) => el("li", {}, t.type === "uri"
-        ? el("a", { href: "/$/ui/explore/" + encodeURIComponent(state.ds) + "?iri=" + encodeURIComponent(t.value), title: t.value,
+        ? el("a", { href: ui.ctx.link("explore", state.ds, "iri=" + encodeURIComponent(t.value)), title: t.value,
           onclick: (e) => { e.preventDefault(); ui.go("explore/" + encodeURIComponent(state.ds) + "?iri=" + encodeURIComponent(t.value)); } }, shortName(t.value))
         : t.type === "bnode" ? el("span", { class: "muted" }, "a blank node")
         : el("span", {}, t.value, t["xml:lang"] ? el("span", { class: "muted small" }, " @" + t["xml:lang"]) : null)))) : null,
       n.classes.length ? el("p", { class: "small" }, "Type: ", ...n.classes.flatMap((c, i) => [i ? ", " : "", el("span", { title: c }, shortName(c))])) : null,
+      // How To query writes the node (#1110).
+      el("div", { class: "ex-query-node small" },
+        n.iri && iriRef(n.iri) ? el("label", { title: "To query writes this node as its IRI, not as a variable" },
+          el("input", { type: "checkbox", class: "ex-keep-iri", checked: !!n.keep, onchange: (ev) => { n.keep = ev.target.checked; } }), " Keep this IRI in To query") : null,
+        n.classes.length ? el("label", { title: "To query adds this node's classes to the pattern" },
+          el("input", { type: "checkbox", class: "ex-add-class", checked: !!n.typed, onchange: (ev) => { n.typed = ev.target.checked; } }), " Add its class in To query") : null),
       el("div", { class: "toolbar" },
         n.iri ? (state.open.has(n.iri)
           ? el("button", { class: "btn small", onclick: () => collapse(n) }, "Collapse")
@@ -1104,7 +1111,7 @@ window.TripleTrailExplore = (function () {
       if (isIri(text)) go(text);
       else box.input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
     } }, picker, box.element, el("button", { class: "btn primary", type: "submit" }, "Explore"));
-    const datasets = ui.api("GET", "/$/datasets").then((r) => {
+    const datasets = ui.api("GET", ui.ctx.datasets).then((r) => {
       const names = r.datasets.map((d) => d.name).filter((n) => !n.startsWith("$"));
       const chosen = ds && names.includes(ds) ? ds : ui.preferred(names);
       picker.replaceChildren(...names.map((n) => el("option", { value: n, selected: n === chosen }, n)));
@@ -1185,6 +1192,72 @@ window.TripleTrailExplore = (function () {
   }
 
   // ---------- page ----------
+  /**
+   * A SELECT whose pattern is the links shown (#1110): each node a variable named after its
+   * label, unless it is marked "keep this IRI", and each edge a triple pattern with its
+   * predicate; a node marked "add its class" gets `?x a <Class>` too. For the user to edit
+   * and run: the answers are the drawn combination and every other that fits.
+   * `nodes` are `{ id, iri, label, classes, keep, typed }`, `edges` `{ from, pred, to }` (ids).
+   */
+  function patternQuery(nodes, edges, ds, start) {
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const names = new Map(); // node id -> its term in the query
+    const taken = new Set();
+    const vars = [];
+    const term = (n) => {
+      if (names.has(n.id)) return names.get(n.id);
+      let t = n.keep && n.iri ? iriRef(n.iri) : null;
+      if (!t) {
+        // A SPARQL variable name: ASCII letters, digits and _, never empty, never twice.
+        const base = (n.label || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+          .replace(/[^A-Za-z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || (n.iri ? "node" : "blank");
+        let name = base, i = 1;
+        while (taken.has(name.toLowerCase())) name = base + "_" + ++i;
+        taken.add(name.toLowerCase());
+        t = "?" + name;
+        vars.push(t);
+      }
+      names.set(n.id, t);
+      return t;
+    };
+    const lines = [];
+    const seen = new Set();
+    const add = (line) => { if (!seen.has(line)) { seen.add(line); lines.push(line); } };
+    for (const e of edges) {
+      const from = byId.get(e.from), to = byId.get(e.to), p = iriRef(e.pred);
+      if (!from || !to || !p) continue;
+      add(term(from) + " " + (e.pred === RDF_TYPE ? "a" : p) + " " + term(to) + " .");
+    }
+    for (const n of nodes) {
+      if (!n.typed || !names.has(n.id)) continue;
+      for (const c of n.classes || []) if (iriRef(c)) add(term(n) + " a " + iriRef(c) + " .");
+    }
+    return "# The links shown on the Explore page of " + ds + ", from " + start + ", as a pattern:\n" +
+      "# each node a variable, unless kept as its IRI.\n" +
+      "SELECT DISTINCT " + (vars.length ? vars.join(" ") : "*") + " WHERE {\n" +
+      lines.map((l) => "  " + l).join("\n") + "\n}\nLIMIT 100\n";
+  }
+  /** The pattern of the links shown, as `patternQuery` writes it. */
+  function shownPattern() {
+    const edges = visibleEdges();
+    const nodes = visibleNodes(edges).map((n) => ({ id: n.id, iri: n.iri, label: n.label, classes: n.classes, keep: !!n.keep, typed: !!n.typed }));
+    return patternQuery(nodes, edges.map((e) => ({ from: e.from.id, pred: e.pred, to: e.to.id })), state.ds, state.start);
+  }
+  /** Opens the pattern of the links shown in a new tab of the Query page (#1110). */
+  function toQuery() {
+    if (!visibleEdges().length) return;
+    try { sessionStorage.setItem("tripletrail-open-query", shownPattern()); } catch (e) { /* the query page opens empty */ }
+    ui.go("query/" + encodeURIComponent(state.ds));
+  }
+  /** The To query button: off while no link is shown. */
+  function updateToQuery() {
+    const b = page() && page().querySelector(".ex-to-query");
+    if (!b || !state) return;
+    const none = !visibleEdges().length;
+    b.disabled = none;
+    b.title = none ? "Expand a node first: the query is made from the links shown"
+      : "Open the links shown as a query pattern on the Query page: each node a variable, unless you keep its IRI";
+  }
   function render(shared, args) {
     ui = shared;
     const { el } = ui;
@@ -1223,6 +1296,7 @@ window.TripleTrailExplore = (function () {
         el("button", { class: "btn ex-map-btn", "aria-pressed": "false", onclick: toggleMap, title: "Show the nodes that have a geometry on a map beside the graph" }, "Map"),
         el("button", { class: "btn", onclick: exportSvg }, "SVG"),
         el("button", { class: "btn", onclick: () => download("explore.rq", "application/sparql-query", constructQuery()) }, "CONSTRUCT"),
+        el("button", { class: "btn ex-to-query", disabled: true, onclick: toQuery }, "To query"),
         el("span", { class: "muted small ex-status" })),
       el("div", { class: "ex-body" }, el("div", { class: "ex-canvas card" }, svg),
         el("div", { class: "ex-map card", hidden: true }), panel),
@@ -1260,7 +1334,7 @@ window.TripleTrailExplore = (function () {
     updateMap();
   }
   async function startMap(box) {
-    const VENDOR = (window.TT_BASE || "") + "/$/ui/vendor/maplibre/";
+    const VENDOR = ui.ctx.vendor("maplibre/");
     if (!document.querySelector('link[href="' + VENDOR + 'maplibre-gl.css"]')) {
       document.head.append(Object.assign(document.createElement("link"), { rel: "stylesheet", href: VENDOR + "maplibre-gl.css" }));
     }
@@ -1414,5 +1488,5 @@ window.TripleTrailExplore = (function () {
     frame = null;
   }
 
-  return { render, leave, constructQuery: () => (state ? constructQuery() : null) };
+  return { render, leave, constructQuery: () => (state ? constructQuery() : null), patternQuery, shownPattern: () => (state ? shownPattern() : null) };
 })();

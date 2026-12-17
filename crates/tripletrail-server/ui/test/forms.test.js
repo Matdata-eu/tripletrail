@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const forms = require("../forms.js");
+const forms = require("../core/forms.js");
 
 /** An element maker like the page's, building plain objects. */
 const el = (tag, attrs = {}, ...children) => ({ tag, attrs, children: children.flat().filter((c) => c != null) });

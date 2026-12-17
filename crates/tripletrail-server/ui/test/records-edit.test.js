@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const edit = require("../records-edit.js");
+const edit = require("../admin/records-edit.js");
 
 test("language maps are rows and back, empty texts left out", () => {
   const rows = edit.langRows({ en: "Line", fr: ["Ligne", "Voie"] });
