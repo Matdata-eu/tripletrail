@@ -2539,7 +2539,7 @@ dataset's own set: **Take out of labels** (`tts:labelStrip`, a regular expressio
 whose matches the map leaves out of its labels), **Most specific class only**
 (`tts:mostSpecificOnly`: an instance is listed under its most specific class only), **Hide the
 generated shapes from** (`tts:hidesGenerated`: the readers that show only the set's own
-classes) and **Quality report graphs** (`tts:qualityReport`, a graph IRI a line, each with a
+classes, a box for each, named as **Seen by** names them: Map, Search, OGC…) and **Quality report graphs** (`tts:qualityReport`, a graph IRI a line, each with a
 stored validation report that the map shows as a data-quality facet). They are saved with the
 other changes, on the set's node, and the edit request takes them as `"set": {...}`.
 

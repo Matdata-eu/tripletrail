@@ -208,16 +208,19 @@ test("the set's own settings are edited, undone and saved (#1168)", async (t) =>
   await strip.fill("^Station \n\n (old)$");
   await strip.press("Tab");
   await page.locator("#shapes-set-mostSpecificOnly").check();
-  await page.locator("#shapes-set-hidesGenerated").getByLabel("search").check();
-  await page.locator("#shapes-set-hidesGenerated").getByLabel("map").check();
+  // The readers by the names Seen by gives them, not their keys (#1307).
+  assert.deepEqual((await page.locator("#shapes-set-hidesGenerated label").allTextContents()).map((s) => s.trim()),
+    ["Validation", "Map", "Describe", "Search", "OGC", "REST", "GraphQL", "AI", "Forms"]);
+  await page.locator("#shapes-set-hidesGenerated").getByLabel("Search", { exact: true }).check();
+  await page.locator("#shapes-set-hidesGenerated").getByLabel("Map", { exact: true }).check();
   const save = page.locator("#shapes-save");
   assert.equal(await refused.count(), 0);
   assert.equal(await strip.getAttribute("aria-invalid"), null);
   assert.equal(await save.textContent(), "Save 3 changes");
   // Undo takes the last change back.
   await page.locator("#shapes-undo").click();
-  assert.equal(await page.locator("#shapes-set-hidesGenerated").getByLabel("map").isChecked(), false);
-  await page.locator("#shapes-set-hidesGenerated").getByLabel("map").check();
+  assert.equal(await page.locator("#shapes-set-hidesGenerated").getByLabel("Map", { exact: true }).isChecked(), false);
+  await page.locator("#shapes-set-hidesGenerated").getByLabel("Map", { exact: true }).check();
   await save.click();
   await page.getByText(/Saved as version 2/).waitFor();
   const o = await (await fetch(base + "/$/datasets/ds/shapes/outline")).json();
@@ -227,7 +230,7 @@ test("the set's own settings are edited, undone and saved (#1168)", async (t) =>
   });
   // Read back into the panel.
   assert.equal(await page.locator("#shapes-set-mostSpecificOnly").isChecked(), true);
-  assert.equal(await page.locator("#shapes-set-hidesGenerated").getByLabel("search").isChecked(), true);
+  assert.equal(await page.locator("#shapes-set-hidesGenerated").getByLabel("Search", { exact: true }).isChecked(), true);
 });
 
 test("a range facet's colour classes are added, edited and saved (#1168)", async (t) => {
