@@ -889,6 +889,7 @@ body[data-page=workbench] main { max-width: none; padding: 8px 12px; }
 .ex-values dd { overflow-wrap: anywhere; }
 .ex-list { margin: 4px 0 10px; padding-left: 22px; }
 .ex-list li { overflow-wrap: anywhere; }
+.ex-query-node { display: flex; flex-direction: column; gap: 2px; margin: 4px 0; }
 .ex-groups { width: 100%; border-collapse: collapse; font-size: 12px; }
 .ex-groups td { padding: 2px 4px; border-top: 1px solid var(--border); }
 .ex-far .ex-edge-label, .ex-very-far .ex-node text { display: none; }

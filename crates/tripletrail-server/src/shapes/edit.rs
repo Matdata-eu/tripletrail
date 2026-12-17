@@ -1536,6 +1536,7 @@ pub(crate) fn edit(
     folder: &Path,
     params: &Params,
     body: &Value,
+    by: Option<&str>,
 ) -> Result<Value, HttpError> {
     let empty = Vec::new();
     let declared = body["profiles"].as_array().unwrap_or(&empty);
@@ -1997,7 +1998,8 @@ pub(crate) fn edit(
         }
         return Ok(answer);
     }
-    let version = write_version(folder, &files, None)?;
+    let change = super::history::Change::new("edit", by).with_note(body["note"].as_str());
+    let version = write_version(folder, &files, None, change)?;
     let mut answer = json!({ "version": version, "changed": names });
     if !removed.is_empty() {
         answer["removed"] = json!(removed);
