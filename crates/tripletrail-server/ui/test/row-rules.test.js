@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const rows = require("../row-rules.js");
+const rows = require("../admin/row-rules.js");
 
 const EX = "http://example.org/";
 

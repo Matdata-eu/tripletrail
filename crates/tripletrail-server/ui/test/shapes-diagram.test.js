@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const Dgm = require("../shapes-diagram.js");
+const Dgm = require("../admin/shapes-diagram.js");
 
 // The same outline as the server's test in src/shapes/diagram.rs: the same model and Mermaid.
 const shapes = [

@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const r = require("../records-import.js");
+const r = require("../admin/records-import.js");
 
 test("a CSV's header is read as the server reads it", () => {
   assert.deepStrictEqual(r.headerOf("id,Name,Code\n1,2,3\n"), ["id", "Name", "Code"]);

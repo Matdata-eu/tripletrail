@@ -3,7 +3,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const bulk = require("../records-bulk.js");
+const bulk = require("../admin/records-bulk.js");
 
 test("find as typed is a has condition and replaces every occurrence literally", () => {
   const f = bulk.finder("line", "L.1", false);

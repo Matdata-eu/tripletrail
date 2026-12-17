@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const m = require("../map-context.js");
+const m = require("../tools/map-context.js");
 
 const fakeMap = { easeTo() {}, getZoom: () => 12.6, getMaxZoom: () => 22 };
 const ui = { copyText() {}, toast() {} };

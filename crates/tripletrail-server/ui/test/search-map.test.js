@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { mapQuery, featureId } = require("../search-map.js");
+const { mapQuery, featureId } = require("../tools/search-map.js");
 
 const facets = [
   { key: "electrified", values: [] },

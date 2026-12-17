@@ -3,7 +3,7 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const T = require("../shapes-table.js");
+const T = require("../admin/shapes-table.js");
 
 test("every view starts with the shape, and a reader's view has whether it reads it", () => {
   for (const [view] of T.VIEWS) {
