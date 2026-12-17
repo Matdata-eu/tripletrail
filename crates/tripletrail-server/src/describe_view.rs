@@ -1816,6 +1816,25 @@ pub(crate) fn build(
     // The dataset's own property shapes of every node shape first, then the generated ones
     // (which a projection can also put under an own node shape, from a superclass).
     let generated = |p: &NamedOrBlankNode| p.to_string().starts_with("<urn:tripletrail:shape:");
+    // The generated property shape of a property: a property shape of the dataset's own with
+    // that path and no `sh:group` (one that only adds a constraint) keeps its group, key and
+    // order, so the form does not change with it (#1065).
+    let property_iri = sh("property");
+    let generated_of = |property: &NamedNode| -> Option<NamedNodeRef<'_>> {
+        nodes
+            .iter()
+            .flat_map(|n| shapes.objects_for_subject_predicate(n.as_ref(), &property_iri))
+            .find_map(|t| match t {
+                TermRef::NamedNode(n)
+                    if n.as_str().starts_with("urn:tripletrail:shape:")
+                        && shapes.object_for_subject_predicate(n, &sh("path"))
+                            == Some(property.as_ref().into()) =>
+                {
+                    Some(n)
+                }
+                _ => None,
+            })
+    };
     for (node, generated_pass) in [false, true]
         .into_iter()
         .flat_map(|pass| nodes.iter().map(move |n| (n, pass)))
@@ -1857,6 +1876,18 @@ pub(crate) fn build(
             let over = shapes
                 .object_for_subject_predicate(p, &rd("over"))
                 .and_then(|t| ShPath::read(shapes, t));
+            let inherits = match &path {
+                Some(ShPath::Property(n, false))
+                    if !generated_pass
+                        && over.is_none()
+                        && shapes
+                            .object_for_subject_predicate(p, &sh("group"))
+                            .is_none() =>
+                {
+                    generated_of(n)
+                }
+                _ => None,
+            };
             let kind = ctx
                 .shape_text(p, &rd("aggregate"))
                 .unwrap_or_else(|| "distinct-count".to_owned());
@@ -1866,6 +1897,13 @@ pub(crate) fn build(
                     Some(TermRef::Literal(l)) => Some(l.value().to_owned()),
                     _ => None,
                 }
+            });
+            let explicit = explicit.or_else(|| match inherits {
+                Some(g) => match shapes.object_for_subject_predicate(g, &tts("key")) {
+                    Some(TermRef::Literal(l)) => Some(l.value().to_owned()),
+                    _ => None,
+                },
+                None => None,
             });
             // A row of the dataset's own shapes without a key is also known by its name, as
             // rinf-describe keys it (`"Part of"` is `part-of`), so a superclass's row of that
@@ -2030,7 +2068,10 @@ pub(crate) fn build(
                     &dash(r),
                 ))
             };
-            let group = match shapes.object_for_subject_predicate(p, &sh("group")) {
+            let group = match shapes
+                .object_for_subject_predicate(p, &sh("group"))
+                .or_else(|| shapes.object_for_subject_predicate(inherits?, &sh("group")))
+            {
                 Some(TermRef::NamedNode(g)) => Some(g.into_owned()),
                 _ => None,
             };
@@ -2163,7 +2204,10 @@ pub(crate) fn build(
             let row = Row {
                 path: simple.is_none().then(|| path.sparql(false)),
                 viewer: viewer(named.as_deref(), &values),
-                order: ctx.shape_number(p, &sh("order")).unwrap_or(f64::MAX),
+                order: ctx
+                    .shape_number(p, &sh("order"))
+                    .or_else(|| ctx.shape_number(inherits?.into(), &sh("order")))
+                    .unwrap_or(f64::MAX),
                 property,
                 inverse,
                 label,
@@ -2311,19 +2355,24 @@ pub(crate) fn build(
         g.rows.sort_by(|a, b| a.order.total_cmp(&b.order));
     }
     groups.sort_by(|a, b| a.order.total_cmp(&b.order).then(a.label.cmp(&b.label)));
-    // With shapes of the dataset's own, the generic groups are a tab after theirs.
-    if nodes
-        .iter()
-        .any(|n| !n.to_string().starts_with("<urn:tripletrail:shape:"))
-    {
+    // With groups of the dataset's own shapes, the generic groups are a tab after theirs. Own
+    // shapes that only add constraints leave the rows where they were (#1065).
+    let generic = |g: &Group| {
+        g.iri.as_ref().is_some_and(|i| {
+            matches!(
+                i.as_str().strip_prefix(TTS),
+                Some("Group-Attributes" | "Group-Links")
+            )
+        })
+    };
+    let status = |g: &Group| {
+        g.iri
+            .as_ref()
+            .is_some_and(|i| i.as_str().strip_prefix(TTS) == Some("Group-DataStatus"))
+    };
+    if groups.iter().any(|g| !generic(g) && !status(g)) {
         for g in &mut groups {
-            let generic = g.iri.as_ref().is_some_and(|i| {
-                matches!(
-                    i.as_str().strip_prefix(TTS),
-                    Some("Group-Attributes" | "Group-Links")
-                )
-            });
-            if generic && g.tab.is_none() {
+            if generic(g) && g.tab.is_none() {
                 g.tab = Some("Other properties".to_owned());
             }
         }

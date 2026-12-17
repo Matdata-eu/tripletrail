@@ -532,7 +532,9 @@ other tools. Three tabs follow:
 
 - **Details** shows a small map of the record's geometry, with its WKT one click away under
   it, and the record as a form drawn from the shapes: their groups in their order, as headed
-  sections, each property with its viewer (`dash:viewer`).
+  sections, each property with its viewer (`dash:viewer`). A property shape of your own without
+  `sh:group`, such as one that only adds `sh:maxInclusive`, leaves its property in the group it
+  had; only `sh:group` moves it.
 - **Linked from** lists the resources that link to the record, with how many on the tab.
 - **Triples** lists the record's own triples, as **Open as SPARQL** would find them.
 
