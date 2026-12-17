@@ -36,7 +36,7 @@ async function serve() {
     { stdio: ["ignore", "pipe", "pipe"] });
   cleanup.push(async () => {
     server.kill();
-    await new Promise((r) => (server.exitCode === null ? server.on("exit", r) : r()));
+    await new Promise((r) => (server.exitCode === null && server.signalCode === null ? server.on("exit", r) : r()));
     rmSync(dir, { recursive: true, force: true });
   });
   const base = await new Promise((done, fail) => {
