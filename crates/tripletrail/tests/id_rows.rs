@@ -120,6 +120,13 @@ const PATTERNS: &[&str] = &[
     "?s ex:label ?l . FILTER(?l NOT IN (\"plain3\", \"l5\"@en-gb))",
     "?s ex:p ?o . FILTER(?o IN (ex:o1, ex:o2, ex:o3, ex:missing, ex:o650, ex:o699, ex:o700))",
     "?s ex:p ?o . OPTIONAL { ?s ex:r ?b } FILTER(?b IN (ex:o1, ex:o2) || !BOUND(?b))",
+    // A chain of equalities on one variable is that IN (#1276), errors and other branches kept.
+    "?s ex:val ?x . FILTER(?x = 3.0 || ?x = ex:missing || \"3\" = ?x || ?x = true)",
+    "?s ex:val ?x . FILTER(?x = 3 || isBlank(?x) || ?x = ex:o1 || ?x = \"abc\"^^xsd:integer)",
+    "?s ex:val ?x . FILTER(?s = ex:s1 || ?x = 300 || ?s = ex:s2 || ?x = -7 || ?x = \"x\"^^ex:dt)",
+    "?s ex:val ?x . FILTER(!(?x = 3e0 || ?x = -7 || ?x = ex:o1))",
+    "?s ex:p ?o . OPTIONAL { ?s ex:r ?b } FILTER(?b = ex:o1 || ?b = ex:o2 || !BOUND(?b))",
+    "?s ex:label ?l . FILTER(?l = \"l5\"@en || ?l = \"plain3\" || ?l = \"l70\"@EN)",
     "?s ex:p ?o . OPTIONAL { ?o ex:q ?v } FILTER(?v NOT IN (\"v1\", \"v2\", ex:o1))",
     "?s ex:p ?o . OPTIONAL { ?s ex:r ?b } FILTER(!BOUND(?b))",
     "?s ex:p ?o . OPTIONAL { ?s ex:r ?b } FILTER(BOUND(?b) || ?o = ex:o3)",
@@ -2297,6 +2304,111 @@ fn rows_evaluated_on_ids_are_the_evaluators() {
         )
         .unwrap();
     check(&engine);
+}
+
+/// An equality chain answers as the same chain the rewrite cannot see (each branch in a
+/// `COALESCE`), as a filter and as a value, errors and unbound values included (#1276).
+#[test]
+fn equality_chains_answer_as_written() {
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            r#"@prefix ex: <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            ex:a ex:v 3 . ex:b ex:v "3" . ex:c ex:v 3.0 . ex:d ex:v "abc"^^xsd:integer .
+            ex:e ex:v ex:o1 . ex:f ex:v "x"@en . ex:g ex:v true . ex:h ex:v "NaN"^^xsd:double .
+            ex:i ex:v -7 . ex:j ex:v "x"^^ex:dt . ex:k ex:w 1 ."#
+                .as_bytes(),
+        )
+        .unwrap();
+    let chains = [
+        "?x = 3 || ?x = -7",
+        "?x = 3e0 || ?x = \"x\"@en || ?x = ex:o1 || 3 = ?x",
+        "?x = true || ?x = \"abc\"^^xsd:integer || ?x = \"NaN\"^^xsd:double",
+        "?x = 3 || isIRI(?s) && ?s = ex:k || ?x = \"y\"^^ex:dt || ?x = ex:missing",
+        "?x = \"3\" || ?y = 1 || ?x = -7 || ?y = 2",
+    ];
+    for executor in [
+        "",
+        "#pragma tt.executor spareval\n#pragma tt.id-rewrites off\n",
+    ] {
+        for chain in chains {
+            let hidden = chain
+                .split(" || ")
+                .map(|b| format!("COALESCE({b})"))
+                .collect::<Vec<_>>()
+                .join(" || ");
+            let q = |e: &str| {
+                format!(
+                    "{executor}PREFIX ex: <http://example.org/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+                     SELECT ?s ?r WHERE {{ ?s ?p [] OPTIONAL {{ ?s ex:v ?x }} OPTIONAL {{ ?s ex:w ?y }}
+                     BIND(({e}) AS ?r) }} ORDER BY ?s"
+                )
+            };
+            assert_eq!(
+                ordered(&engine, &q(chain)),
+                ordered(&engine, &q(&hidden)),
+                "{chain}"
+            );
+            let f = |e: &str| {
+                format!(
+                    "{executor}PREFIX ex: <http://example.org/> PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+                     SELECT ?s WHERE {{ ?s ?p [] OPTIONAL {{ ?s ex:v ?x }} OPTIONAL {{ ?s ex:w ?y }}
+                     FILTER({e}) }} ORDER BY ?s"
+                )
+            };
+            assert_eq!(
+                ordered(&engine, &f(chain)),
+                ordered(&engine, &f(&hidden)),
+                "{chain}"
+            );
+        }
+    }
+}
+
+/// A long chain of `?v = constant || …` is the `IN` of those constants (#1276): the same count,
+/// in about the same time, not one comparison per branch.
+#[test]
+fn long_equality_chains_are_in_lists() {
+    let mut ttl = String::from("@prefix ex: <http://example.org/> .\n");
+    for i in 0..60_000 {
+        ttl.push_str(&format!("ex:s{i} ex:v {} .\n", i % 5000));
+    }
+    let engine = Engine::new_tripletrail();
+    engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+    let count = |q: &str| {
+        let QueryResults::Solutions(mut s) = engine.query(q).unwrap() else {
+            panic!()
+        };
+        s.next().unwrap().unwrap().get("n").unwrap().to_string()
+    };
+    let values: Vec<String> = (0..2000).map(|i| (i * 3).to_string()).collect();
+    let list = format!(
+        "SELECT (COUNT(*) AS ?n) WHERE {{ ?s <http://example.org/v> ?v FILTER(?v IN ({})) }}",
+        values.join(", ")
+    );
+    let chain = format!(
+        "SELECT (COUNT(*) AS ?n) WHERE {{ ?s <http://example.org/v> ?v FILTER({}) }}",
+        values
+            .iter()
+            .map(|v| format!("?v = {v}"))
+            .collect::<Vec<_>>()
+            .join(" || ")
+    );
+    assert_eq!(count(&list), count(&chain));
+    let time = |q: &str| {
+        let start = std::time::Instant::now();
+        for _ in 0..3 {
+            count(q);
+        }
+        start.elapsed()
+    };
+    let (fast, slow) = (time(&list), time(&chain));
+    // One comparison per branch took over 100 times the IN.
+    assert!(
+        slow < fast * 4 + std::time::Duration::from_millis(100),
+        "OR chain {slow:?}, IN {fast:?}"
+    );
 }
 
 /// A long `IN` list of IRIs is one hash lookup per row (#63), not one comparison per item: it
