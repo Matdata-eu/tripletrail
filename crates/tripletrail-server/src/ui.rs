@@ -683,7 +683,9 @@ pub(crate) fn tools(
         }
         // The base path (#588), which a restart may change: asked again each time.
         ["base.js"] => base_js(state),
-        ["brand", "favicon" | "logo" | "logo-dark" | "custom.css"] => serve(state, request, path),
+        ["brand", "favicon" | "logo" | "logo-dark" | "custom.css"] => {
+            serve(state, request, path, None)
+        }
         ["config.json"] => {
             let registry = state.registry.read_unpoisoned();
             let mut datasets: Vec<serde_json::Value> = Vec::new();
