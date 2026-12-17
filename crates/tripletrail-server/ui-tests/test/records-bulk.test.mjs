@@ -22,6 +22,15 @@ const bin =
   join(resolve(workspace, process.env.CARGO_TARGET_DIR ?? "target"), "debug", "tripletrail");
 const network = join(workspace, "docs", "guide", "data", "network.ttl");
 
+/** Adds a filter chip with + Filter (#1261): a column, an operator as the menu shows it, a value. */
+async function addFilter(page, column, op, value) {
+  await page.click("#records-add-filter-btn");
+  await page.selectOption("#records-filter-key", { label: column });
+  await page.selectOption("#records-filter-op", { label: op });
+  if (value != null) await page.fill("#records-filter-value", value);
+  await page.click("#records-filter-add");
+}
+
 const cleanup = [];
 let browser;
 after(async () => {
@@ -114,8 +123,8 @@ test("Set value reaches every filtered record, past the page shown, and is saved
     assert.deepEqual(errors, [], "errors on the page");
   });
   // The grid keeps the 80 sections at 80 km/h: two pages of 50.
-  await page.locator('.tabulator-col[tabulator-field="maxSpeed"] input').pressSequentially("80");
-  await page.locator("#records-count", { hasText: /^80 records$/ }).waitFor();
+  await addFilter(page, "maxSpeed", "=", "80");
+  await page.locator("#records-count", { hasText: /^80 of \d+ records$/ }).waitFor();
   await page.click("#records-set-all");
   await page.selectOption("#records-bulk-key", "line");
   await page.fill("#records-bulk-value", "Y");
