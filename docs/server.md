@@ -209,7 +209,10 @@ tripletrail serve --store oxigraph --location /data/tripletrail --dataset kg
   objects are mostly numbers, dates or date-times, with up to a million distinct values each
   (#1327; the value-ordered columns that range `FILTER`s and `ORDER BY … LIMIT` read; logged
   as `{ds}: range indexes: N built in S s`, 0.76 s for 3 columns of 4 million offers, after
-  which the first such query takes 3 ms instead of 50 to 400 ms), and then makes its map in the background, one dataset
+  which the first such query takes 3 ms instead of 50 to 400 ms; they take at most half the facet indexes' budget, an eighth of the dataset's
+  `maxMemory` or of `--memory-limit` (the lower; with neither, of the machine's memory), and
+  the columns past it are left to the first query that needs them, logged as
+  `…, N left to the first query that needs them (past M MB of memory)`, #1331), and then makes its map in the background, one dataset
   after the other (#92): the map's collections (the profile of the data) and the unfiltered
   facet counts of each, the boxes of the lines a collection draws between two features
   (`tts:lineBetween`, below), then the map search's full-text index (7 s on RINF's eight
