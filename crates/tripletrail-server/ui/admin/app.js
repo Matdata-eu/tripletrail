@@ -581,6 +581,8 @@
   let limitsWritten = null;
   async function showLimits(ds) {
     const form = $("#limits-form"), note = $("#limits-note");
+    // Shown once this dataset's values are in it: never another's, nor empty ones.
+    form.hidden = true;
     let mine;
     try {
       mine = await api("GET", "/$/limits/" + encodeURIComponent(ds.name));
