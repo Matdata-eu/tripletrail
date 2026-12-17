@@ -139,6 +139,27 @@ fn attach_query_swap_and_detach() {
             .unwrap();
         assert_eq!(r.status(), 200);
     }
+    // A name no URL would reach is refused, for a dataset and for an alias alike (#1333).
+    for name in ["$", "~", ".x", "a/b", "a b", ""] {
+        for alias in [false, true] {
+            let r = s.admin("POST", "/$/datasets").query("name", name);
+            let r = if alias {
+                r.query("alias-of", "assets_v1")
+            } else {
+                r.query("dbType", "mem")
+            };
+            match r.call() {
+                Err(ureq::Error::Status(400, r)) => {
+                    let body = r.into_string().unwrap();
+                    assert!(
+                        body.contains("Invalid dataset name") || body.contains("Missing the name"),
+                        "{name:?}: {body}"
+                    );
+                }
+                other => panic!("{name:?} alias {alias}: {other:?}"),
+            }
+        }
+    }
     // Fuseki's form body works too, here for an alias.
     let r = s
         .admin("POST", "/$/datasets")
