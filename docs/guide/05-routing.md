@@ -668,8 +668,34 @@ Leuven,1
 ```
 
 Any pattern over the variable works as the condition: a class, a predicate it must have
-(`?end ex:operatedBy []`), a full-text match (`(?end ?score) text:query (rdfs:label
-"brussel*")`). `path:predicate` keeps the walk to some links. When several ends tie at the last
+(`?end ex:operatedBy []`). Full-text search is not allowed inside a `SERVICE`, so a full-text
+match goes in a sub-select before it, which gives the target its values the same way. The
+nearest place whose name holds a word starting with "brussel", from the section `S05`:
+
+<!-- test: query -->
+```sparql
+PREFIX ex:   <https://example.org/rail#>
+PREFIX path: <http://w3id.org/tripletrail/path#>
+PREFIX rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX tt:   <http://w3id.org/tripletrail/fn#>
+SELECT ?place ?hops WHERE {
+  { SELECT ?end WHERE { ?end tt:search "brussel*" } }
+  SERVICE <http://w3id.org/tripletrail/path> {
+    [] path:source ex:S05 ; path:target ?end ; path:direction "both" ;
+       path:exceptPredicate rdf:type ; path:nearest 1 ; path:length ?hops .
+  }
+  ?end rdfs:label ?place .
+}
+```
+
+<!-- test: output -->
+```text
+place,hops
+Brussels-North,1
+```
+
+`path:predicate` keeps the walk to some links. When several ends tie at the last
 distance kept, which of them come is not specified; sort the rows to make it stable.
 
 ## Faster on big networks

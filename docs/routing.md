@@ -815,8 +815,9 @@ whole dataset (#819). When several shortest paths tie, it may give another of th
 search from the source alone would.
 
 The nearest things that meet a condition, when the target is not known: the condition is the
-target's sub-select, any pattern over the variable (a class, a predicate it has, a `text:query`
-match), and `path:nearest` stops the search once it has that many:
+target's sub-select, any pattern over the variable (a class, a predicate it has; a `text:query`
+match goes in a sub-select before the `SERVICE`, as full-text search is not allowed inside one),
+and `path:nearest` stops the search once it has that many:
 
 ```sparql
 # The 3 stations nearest to the signal, along network links only.
