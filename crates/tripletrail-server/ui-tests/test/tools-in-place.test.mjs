@@ -69,15 +69,21 @@ after(async () => {
 /** A page whose requests to the site go to the test's server, as through a proxy; errors on it fail the test. */
 async function open(t) {
   const context = await browser.newContext({ viewport: { width: 1400, height: 950 } });
+  let closed = false;
   await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== SITE) return route.abort();
-    const response = await route.fetch({
-      url: base + url.pathname + url.search,
-      headers: { ...route.request().headers(), "x-forwarded-host": "data.example.org", "x-forwarded-proto": "https" },
-      maxRedirects: 0,
-    });
-    await route.fulfill({ response });
+    try {
+      const response = await route.fetch({
+        url: base + url.pathname + url.search,
+        headers: { ...route.request().headers(), "x-forwarded-host": "data.example.org", "x-forwarded-proto": "https" },
+        maxRedirects: 0,
+      });
+      await route.fulfill({ response });
+    } catch (e) {
+      // A request still in flight when the test closes its context: nothing is waiting for it.
+      if (!closed) throw e;
+    }
   });
   const page = await context.newPage();
   const errors = [];
@@ -89,6 +95,7 @@ async function open(t) {
   });
   page.on("response", (r) => { if (r.status() >= 400) errors.push(`${r.status()} ${new URL(r.url()).pathname}`); });
   t.after(async () => {
+    closed = true;
     await context.close();
     assert.deepEqual(errors, [], "errors on the page");
   });
