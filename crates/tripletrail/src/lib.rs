@@ -5790,20 +5790,23 @@ impl SpatialContext for Engine {
         variables: &[Variable],
         rows: tripletrail_store::IdRows,
     ) -> Option<spargebra::algebra::GraphPattern> {
-        use spargebra::term::{TermPattern, TriplePattern};
-        let predicates = tripletrail_store::register_table(rows)?;
-        let row = oxigraph::model::BlankNode::default();
-        Some(spargebra::algebra::GraphPattern::Bgp {
-            patterns: variables
-                .iter()
-                .zip(predicates)
-                .map(|(v, p)| TriplePattern {
-                    subject: TermPattern::BlankNode(row.clone()),
-                    predicate: p.into(),
-                    object: v.clone().into(),
-                })
-                .collect(),
-        })
+        table_pattern(variables, tripletrail_store::register_table(rows)?)
+    }
+
+    fn table_with_terms(
+        &self,
+        variables: &[Variable],
+        rows: tripletrail_store::IdRows,
+        terms: Vec<Term>,
+    ) -> Option<spargebra::algebra::GraphPattern> {
+        table_pattern(
+            variables,
+            tripletrail_store::register_table_with_terms(rows, terms)?,
+        )
+    }
+
+    fn takes_terms(&self) -> bool {
+        true
     }
 
     fn rows_of(
@@ -5813,6 +5816,26 @@ impl SpatialContext for Engine {
     ) -> Option<Vec<Vec<Option<oxigraph::model::Term>>>> {
         self.rows_in(pattern, variables, None, None)
     }
+}
+
+/// The pattern that reads a registered table's columns (`predicates`) into `variables`.
+fn table_pattern(
+    variables: &[Variable],
+    predicates: Vec<oxigraph::model::NamedNode>,
+) -> Option<spargebra::algebra::GraphPattern> {
+    use spargebra::term::{TermPattern, TriplePattern};
+    let row = oxigraph::model::BlankNode::default();
+    Some(spargebra::algebra::GraphPattern::Bgp {
+        patterns: variables
+            .iter()
+            .zip(predicates)
+            .map(|(v, p)| TriplePattern {
+                subject: TermPattern::BlankNode(row.clone()),
+                predicate: p.into(),
+                object: v.clone().into(),
+            })
+            .collect(),
+    })
 }
 
 /// What `tt:search` reads (#188).

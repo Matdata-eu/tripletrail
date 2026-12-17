@@ -94,7 +94,7 @@ pub use id::{DateTimeValue, Kind, Numeric, TermId};
 pub use ranks::StringRanks;
 pub use rows::{RowFilter, SharedHidden};
 pub use steps::LoadStep;
-pub use table::{is_table_column, register_table, table_scope};
+pub use table::{is_table_column, register_table, register_table_with_terms, table_scope};
 pub use update::{
     PrepareWhere, RowGuard, RowsOn, RunWhere, STORED_DEFAULT_GRAPH, UpdateError, WhereRead,
     WhereRows, read_stored_default_graph,
@@ -5732,7 +5732,8 @@ impl<'a> QueryableDataset<'a> for Snapshot {
         // only in the query's own groups, never in `GRAPH`, so a named graph asked for is the
         // one graph of a dataset's default graph (a caller who may read one graph, #203).
         if let Some(p) = predicate.filter(|p| p.kind() == Kind::Column) {
-            let rows = table::quads(&self.tables, *p, subject.copied(), object.copied());
+            let made = |terms: &[Term]| self.finish_ids(self.prepare_ids(terms.iter().cloned()));
+            let rows = table::quads(&self.tables, *p, subject.copied(), object.copied(), &made);
             let p = *p;
             return Either::Left(Either::Left(rows.into_iter().map(move |(s, o)| {
                 Ok(InternalQuad {

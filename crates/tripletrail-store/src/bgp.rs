@@ -1181,7 +1181,15 @@ impl Snapshot {
         // when that is the union of all graphs (#784).
         if seed.is_none()
             && matches!(graph, GraphSelector::Default | GraphSelector::All)
-            && let Some(rows) = crate::table::whole_rows(&self.tables, triples, width, count_last)
+            && let Some(rows) = crate::table::whole_rows(
+                &self.tables,
+                triples,
+                width,
+                count_last,
+                &|terms: &[oxigraph::model::Term]| {
+                    self.finish_ids(self.prepare_ids(terms.iter().cloned()))
+                },
+            )
         {
             return Some(match rows {
                 Ok(rows) => Joined::Rows(rows),

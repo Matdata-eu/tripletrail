@@ -205,6 +205,23 @@ pub trait SpatialContext: Sync {
         let _ = (variables, rows);
         None
     }
+    /// [`Self::table`] with one more column, `terms` (one per row), read by the last of
+    /// `variables`: values the rewrite computed (the distances a join measured, #1016), which
+    /// the evaluation gives ids as it does its own. `None` (the default) if the context does
+    /// not offer it, which [`Self::takes_terms`] then says.
+    fn table_with_terms(
+        &self,
+        variables: &[Variable],
+        rows: IdRows,
+        terms: Vec<Term>,
+    ) -> Option<GraphPattern> {
+        let _ = (variables, rows, terms);
+        None
+    }
+    /// Whether [`Self::table_with_terms`] makes tables (false, the default, if not).
+    fn takes_terms(&self) -> bool {
+        false
+    }
     /// About how many triples match `pattern` (its variables and blank nodes match anything),
     /// in the default graph or, with `all_graphs`, in any graph. Must be cheap: it is asked
     /// while planning. `None` (the default) turns the cost model off: the rewrite then makes
@@ -592,21 +609,35 @@ impl Plan {
 
     /// Whether the test holds with each variable bound to the geometry `bind` gives it.
     fn accepts<'g>(&'g self, bind: &dyn Fn(&Variable) -> &'g Geom) -> bool {
+        self.passes(bind).is_some()
+    }
+
+    /// The value of the tested function (a distance, 1 for a relation that holds) with each
+    /// variable bound to the geometry `bind` gives it, if the test holds.
+    fn passes<'g>(&'g self, bind: &dyn Fn(&Variable) -> &'g Geom) -> Option<f64> {
         let geometry = |s: &'g Slot| match s {
             Slot::Var(v) => Some(bind(v)),
             Slot::Const(_, g) => g.as_deref(),
         };
-        let (Some(a), Some(b)) = (geometry(&self.args[0]), geometry(&self.args[1])) else {
-            return false;
-        };
-        let Some(v) = (self.pred)(a, b, &self.extra) else {
-            return false;
-        };
+        let (a, b) = (geometry(&self.args[0])?, geometry(&self.args[1])?);
+        let v = (self.pred)(a, b, &self.extra)?;
         match self.cmp {
             Cmp::True => v == 1.0,
             Cmp::Less(d) => v < d,
             Cmp::LessOrEqual(d) => v <= d,
         }
+        .then_some(v)
+    }
+
+    /// The distance call this plan compares (`geof:distance(?a, ?b, unit) < d`), if it is one.
+    fn distance_call(&self) -> Option<&Expression> {
+        let call = match &self.conjunct {
+            Expression::Less(a, _) | Expression::LessOrEqual(a, _) => a,
+            Expression::Greater(_, b) | Expression::GreaterOrEqual(_, b) => b,
+            _ => return None,
+        };
+        matches!(&**call, Expression::FunctionCall(f, _) if custom(f).is_some_and(is_distance))
+            .then_some(&**call)
     }
 
     /// [`Plan::accepts`] with every variable bound to `g` (a test against a constant).
@@ -1628,8 +1659,9 @@ struct Refine<'a> {
     load_probe: &'a (dyn Fn(TermId) -> Option<Arc<Geom>> + Send + Sync),
     /// Parses a geometry of the other side, not kept.
     read_other: &'a (dyn Fn(TermId) -> Option<Arc<Geom>> + Send + Sync),
-    /// The join's test, probe geometry first.
-    test: &'a (dyn Fn(&Geom, &Geom) -> bool + Sync),
+    /// The join's test, probe geometry first: the value of its function for a pair that
+    /// passes (its distance, say), `None` for one that does not.
+    test: &'a (dyn Fn(&Geom, &Geom) -> Option<f64> + Sync),
     cancelled: &'a (dyn Fn() -> bool + Sync),
     /// When the join started, for [`note_slow`].
     started: Instant,
@@ -1641,8 +1673,12 @@ struct Refine<'a> {
 /// as the sweep finds them, keeping every parsed geometry until the join ends.
 const MAX_CANDIDATES: usize = 64 << 20;
 
-/// The pairs `(probe at, other at)` of geometries whose boxes meet (the probe's grown by
-/// `margin`) and that pass the test, in that order.
+/// A pair `(probe at, other at, value)` that passes a join's test, with the value of its
+/// function (see [`Refine::test`]).
+type Found = (u32, u32, f64);
+
+/// The pairs `(probe at, other at, value)` of geometries whose boxes meet (the probe's grown
+/// by `margin`) and that pass the test, in that order.
 ///
 /// The sweep only reads boxes and the probe side's geometries (the smaller side): a pair is
 /// a candidate when a part of the probe (a point, or a segment of a line) comes near the
@@ -1661,7 +1697,7 @@ fn sweep_lazy(
     accepts: &(dyn Fn(&Lazy<'_>, &Lazy<'_>) -> bool + Sync),
     refine: &Refine<'_>,
     max_candidates: usize,
-) -> Option<Vec<(u32, u32)>> {
+) -> Option<Vec<Found>> {
     // Where a geometry is swept: in the coordinates of its own CRS (a geographic one in the
     // lon/lat frame, key `None`), where its parts refine the candidates. For a test with no
     // margin between geometries of several CRSs, a projected one goes into the frame by the
@@ -1738,7 +1774,7 @@ fn sweep_lazy(
         out.extend(join.pairs(probe, &other)?);
     }
     // In the same order whichever worker tested which pair.
-    out.sort_unstable();
+    out.sort_unstable_by_key(|&(p, o, _)| (p, o));
     Some(out)
 }
 
@@ -1759,7 +1795,7 @@ struct Join<'r> {
 
 impl Join<'_> {
     /// The pairs of `probe` and `other` that pass the test (`None` when cancelled).
-    fn pairs(&self, probe: Side<'_, '_>, other: &Side<'_, '_>) -> Option<Vec<(u32, u32)>> {
+    fn pairs(&self, probe: Side<'_, '_>, other: &Side<'_, '_>) -> Option<Vec<Found>> {
         let refine = self.refine;
         let ((pl, pb), (ol, ob)) = (probe, other);
         let near = |i: usize, j: usize| {
@@ -1845,12 +1881,19 @@ impl Join<'_> {
             &|i, j| (self.accepts)(pl[i], ol[j]),
             refine.cancelled,
         )?;
-        Some(
-            found
-                .into_iter()
-                .map(|(i, j)| (pl[i].at, ol[j].at))
-                .collect(),
-        )
+        // With the values of the test, the other geometry read again.
+        let mut out = Vec::with_capacity(found.len());
+        for (i, j) in found {
+            let (p, o) = (pl[i], ol[j]);
+            if let (Some(g), Some(other_geom)) = (
+                p.geom(refine.load_probe),
+                (refine.read_other)(o.geometry.id),
+            ) && let Some(v) = (refine.test)(g, &other_geom)
+            {
+                out.push((p.at, o.at, v));
+            }
+        }
+        Some(out)
     }
 
     /// Tests the candidate pairs `(probe, other)` grouped by the other side's geometry, in id
@@ -1860,7 +1903,7 @@ impl Join<'_> {
         pl: &[&Lazy<'_>],
         ol: &[&Lazy<'_>],
         candidates: Vec<(usize, usize)>,
-    ) -> Vec<(u32, u32)> {
+    ) -> Vec<Found> {
         let (refine, threads) = (self.refine, self.threads);
         let mut candidates: Vec<(u32, u32)> = candidates
             .into_iter()
@@ -1897,16 +1940,16 @@ impl Join<'_> {
                     for &(_, i) in run {
                         let p = pl[i as usize];
                         if let Some(g) = p.geom(refine.load_probe)
-                            && (refine.test)(g, &other_geom)
+                            && let Some(v) = (refine.test)(g, &other_geom)
                         {
-                            found.push((p.at, o.at));
+                            found.push((p.at, o.at, v));
                         }
                     }
                 }
             }
         };
         // On the query pool (#728), which keeps the query's CRS setting (#564).
-        let parts: Vec<Vec<(u32, u32)>> = if threads <= 1 || cuts.len() <= 2 {
+        let parts: Vec<Vec<Found>> = if threads <= 1 || cuts.len() <= 2 {
             vec![work()]
         } else {
             tripletrail_store::par::workers(threads.min(cuts.len() - 1), work)
@@ -2127,6 +2170,12 @@ struct Rewriter<'a> {
     /// bound, so relation triples become plain geometry lookups and a test there, without the
     /// index (whose candidates would be found once per row, for the whole store).
     exists: usize,
+    /// The distance `BIND`s of the FILTER being rewritten, as `(variable, call)` with the
+    /// call as the FILTER reads it (#1016): a join on term ids whose test compares one of
+    /// these calls binds its variable to the distances it measured, and sets
+    /// `distance_bound` to it, so that the `BIND` is dropped.
+    distance_binds: Vec<(Variable, Expression)>,
+    distance_bound: Option<Variable>,
 }
 
 /// How often each variable name is written in `query`.
@@ -2195,6 +2244,8 @@ impl<'a> Rewriter<'a> {
             side_rows: HashMap::new(),
             mentions: HashMap::new(),
             exists: 0,
+            distance_binds: Vec::new(),
+            distance_bound: None,
         }
     }
 
@@ -2553,6 +2604,18 @@ impl<'a> Rewriter<'a> {
         self.stats.sides_evaluated += 2;
         let mut ids: Vec<TermId> = Vec::new();
         let mut variables: Option<Vec<Variable>> = None;
+        // A distance BIND of this FILTER computing the call the plan compares, if the
+        // context takes a column of distances: the join hands it the ones it measured.
+        let bound = plan
+            .distance_call()
+            .filter(|_| self.ctx.takes_terms())
+            .and_then(|call| {
+                self.distance_binds
+                    .iter()
+                    .find(|(_, c)| c == call)
+                    .map(|(v, _)| v.clone())
+            });
+        let mut distances: Option<Vec<Term>> = bound.as_ref().map(|_| Vec::new());
         let (mut streamed_rows, mut pairs, mut total) = (0usize, 0usize, 0usize);
         // `Some(None)`: cancelled; `None`: given up (the table too large, say).
         let mut outcome: Option<Option<()>> = Some(Some(()));
@@ -2567,7 +2630,15 @@ impl<'a> Rewriter<'a> {
                         v.extend(side_b.variables.iter().cloned());
                         variables = Some(v);
                     }
-                    match self.pairs_on_ids(plan, (a, b), (side_a, side_b), left, start, &mut ids) {
+                    match self.pairs_on_ids(
+                        plan,
+                        (a, b),
+                        (side_a, side_b),
+                        left,
+                        start,
+                        &mut ids,
+                        distances.as_mut(),
+                    ) {
                         Some(Some((p, r))) => {
                             pairs += p;
                             total += r;
@@ -2577,7 +2648,12 @@ impl<'a> Rewriter<'a> {
                             return false;
                         }
                     }
-                    let bytes = held_bytes + side_bytes(&part) + ids.len() * size_of::<TermId>();
+                    // A distance a row: a literal of about 20 characters (#1016).
+                    let measured = distances
+                        .as_ref()
+                        .map_or(0, |d| d.len() * (size_of::<Term>() + 24));
+                    let bytes =
+                        held_bytes + side_bytes(&part) + ids.len() * size_of::<TermId>() + measured;
                     if budget.is_some_and(|b| bytes > b) {
                         over = true;
                         return false;
@@ -2610,9 +2686,21 @@ impl<'a> Rewriter<'a> {
         };
         let probe_var = if hold_a { a } else { b };
         let width = variables.as_ref().map_or(0, Vec::len);
-        let variables = variables.unwrap_or_default();
+        let mut variables = variables.unwrap_or_default();
         self.stats.joins += 1;
-        let table = self.ctx.table(&variables, IdRows { width, ids });
+        let table = match (bound, distances) {
+            (Some(var), Some(distances)) => {
+                variables.push(var.clone());
+                let table = self
+                    .ctx
+                    .table_with_terms(&variables, IdRows { width, ids }, distances);
+                if table.is_some() {
+                    self.distance_bound = Some(var);
+                }
+                table
+            }
+            _ => self.ctx.table(&variables, IdRows { width, ids }),
+        };
         note_slow(start, || format!("a table of {total} rows"));
         self.stats.lookup += start.elapsed();
         let table = table?;
@@ -2657,6 +2745,7 @@ impl<'a> Rewriter<'a> {
         left: &[(&Plan, Variable)],
         start: Instant,
         ids: &mut Vec<TermId>,
+        mut distances: Option<&mut Vec<Term>>,
     ) -> Option<Option<(usize, usize)>> {
         // Rows and geometries are numbered in 32 bits below.
         if [&side_a, &side_b]
@@ -2747,7 +2836,7 @@ impl<'a> Rewriter<'a> {
         };
         let pairing = Instant::now();
         let test = |probe_geom: &Geom, other_geom: &Geom| {
-            plan.accepts(&|v: &Variable| {
+            plan.passes(&|v: &Variable| {
                 if v == probe_var {
                     probe_geom
                 } else {
@@ -2789,7 +2878,7 @@ impl<'a> Rewriter<'a> {
         );
         let (wa, wb) = (side_a.rows.width, side_b.rows.width);
         let width = wa + wb;
-        let pair = |&(p, o): &(u32, u32)| if probe_a { (p, o) } else { (o, p) };
+        let pair = |&(p, o, _): &Found| if probe_a { (p, o) } else { (o, p) };
         let mut total = 0usize;
         for f in &found {
             let (ga, gb) = pair(f);
@@ -2799,15 +2888,24 @@ impl<'a> Rewriter<'a> {
             return None;
         }
         ids.reserve(total * width);
+        if let Some(d) = distances.as_mut() {
+            d.reserve(total);
+        }
         for f in &found {
             let (ga, gb) = pair(f);
             let rb = rows_b.of(gb);
+            // The distance as the BIND would give it: an `xsd:double` (see `double` in
+            // tripletrail-geo's functions), the same for every row of the pair.
+            let distance = Term::from(Literal::from(f.2));
             for &x in rows_a.of(ga) {
                 let x = x as usize;
                 for &y in rb {
                     let y = y as usize;
                     ids.extend_from_slice(&side_a.rows.ids[x * wa..(x + 1) * wa]);
                     ids.extend_from_slice(&side_b.rows.ids[y * wb..(y + 1) * wb]);
+                    if let Some(d) = distances.as_mut() {
+                        d.push(distance.clone());
+                    }
                 }
             }
         }
@@ -3703,8 +3801,27 @@ impl<'a> Rewriter<'a> {
                         inner = *i;
                     }
                 }
+                // A distance BIND among them whose call a join on term ids compares: the join
+                // binds its variable to the distances it measured, and the BIND is dropped
+                // rather than computing them again (#1016).
+                let distance_binds = binds
+                    .iter()
+                    .filter_map(|(v, e)| {
+                        let call = fixed.distances.get(v).filter(|c| *c == e)?;
+                        Some((v.clone(), fixed.substitute(call)))
+                    })
+                    .collect();
+                let outer = (
+                    std::mem::replace(&mut self.distance_binds, distance_binds),
+                    self.distance_bound.take(),
+                );
                 let mut out = self.filter_below_optionals(expr, inner);
+                let bound = std::mem::replace(&mut self.distance_bound, outer.1);
+                self.distance_binds = outer.0;
                 for (variable, expression) in binds.into_iter().rev() {
+                    if bound.as_ref() == Some(&variable) {
+                        continue;
+                    }
                     out = G::Extend {
                         inner: b(out),
                         variable,
@@ -4399,11 +4516,12 @@ mod tests {
         };
         let load = |id: TermId| Some(geoms[id.0 as usize].clone());
         let test = |a: &Geom, b: &Geom| a.geometry.intersects(&b.geometry);
+        let value = |a: &Geom, b: &Geom| test(a, b).then_some(1.0);
         let cancelled = || false;
         let refine = Refine {
             load_probe: &load,
             read_other: &load,
-            test: &test,
+            test: &value,
             cancelled: &cancelled,
             started: Instant::now(),
         };
@@ -4437,6 +4555,8 @@ mod tests {
                     &refine,
                     cap,
                 );
+                let found: Option<Vec<(u32, u32)>> =
+                    found.map(|f| f.into_iter().map(|(p, o, _)| (p, o)).collect());
                 assert_eq!(
                     found.as_deref(),
                     Some(&expected[..]),

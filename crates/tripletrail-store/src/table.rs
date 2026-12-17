@@ -6,13 +6,17 @@
 //! A table is registered on the thread that rewrites the query and taken by every snapshot
 //! made on that thread afterwards (the query's evaluation), until the outermost
 //! [`table_scope`] ends.
+//!
+//! A table may also hold a column of terms computed outside the store (the distances a
+//! spatial join measured, #1016): each view that takes the table gives them ids of its own,
+//! as it does to the terms its evaluation makes, the first time it reads the table's values.
 
 use crate::bgp::IdRows;
 use crate::id::{Kind, TermId};
-use oxigraph::model::NamedNode;
+use oxigraph::model::{NamedNode, Term};
 use std::cell::{Cell, RefCell};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
 
 const PREFIX: &str = "urn:tripletrail:table:";
 /// Rows per table, as row ids carry the row in 36 bits.
@@ -20,7 +24,46 @@ const ROW_BITS: u32 = 36;
 /// Bits of a table's number: a row id carries it above the row, in the payload of a table id
 /// ([`crate::id::TABLE_PAYLOAD_BITS`]), so numbers wrap past this many bits.
 const TABLE_BITS: u32 = crate::id::TABLE_PAYLOAD_BITS - ROW_BITS;
-pub(crate) type Tables = Arc<[(u32, Arc<IdRows>)]>;
+pub(crate) type Tables = Arc<[(u32, Table)]>;
+
+/// A registered table, as one view holds it.
+pub(crate) struct Table {
+    rows: Arc<IdRows>,
+    /// A column of terms, one per row, whose cells in `rows` are left unbound.
+    terms: Option<Arc<TermColumn>>,
+    /// `rows` with the ids this view gave the terms, made on first read.
+    made: OnceLock<Arc<IdRows>>,
+}
+
+pub(crate) struct TermColumn {
+    column: usize,
+    values: Vec<Term>,
+}
+
+/// The ids of terms, as the view reading a table gives them (see [`Table::rows`]).
+pub(crate) type MakeIds<'a> = &'a dyn Fn(&[Term]) -> Vec<TermId>;
+
+impl Table {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The rows, with the ids `ids` gives the terms of a term column.
+    fn rows(&self, ids: MakeIds<'_>) -> &IdRows {
+        let Some(terms) = &self.terms else {
+            return &self.rows;
+        };
+        self.made.get_or_init(|| {
+            let mut rows = IdRows::clone(&self.rows);
+            for (r, id) in ids(&terms.values).into_iter().enumerate() {
+                rows.ids[r * rows.width + terms.column] = id;
+            }
+            Arc::new(rows)
+        })
+    }
+}
+
+type Pending = (u32, Arc<IdRows>, Option<Arc<TermColumn>>);
 /// `(row, value)` pairs of a column: one looked up, or a whole column.
 pub(crate) type ColumnQuads = rayon::iter::Either<
     std::option::IntoIter<(TermId, TermId)>,
@@ -28,7 +71,7 @@ pub(crate) type ColumnQuads = rayon::iter::Either<
 >;
 
 thread_local! {
-    static PENDING: RefCell<Vec<(u32, Arc<IdRows>)>> = const { RefCell::new(Vec::new()) };
+    static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
     static DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -80,12 +123,37 @@ pub fn is_table_column(iri: &str) -> bool {
 /// that read its columns, one per column. `None` outside a [`table_scope`] or for a table too
 /// large to address.
 pub fn register_table(rows: IdRows) -> Option<Vec<NamedNode>> {
+    register(rows, None)
+}
+
+/// [`register_table`] with one more column, of `terms` (one per row), that each view taking
+/// the table gives ids of its own (#1016): terms the store may not hold, such as computed
+/// numbers. The predicate of that column comes last. `None` also when `terms` has another
+/// number of rows than `rows`.
+pub fn register_table_with_terms(rows: IdRows, terms: Vec<Term>) -> Option<Vec<NamedNode>> {
+    if terms.len() != rows.len() {
+        return None;
+    }
+    let (width, len) = (rows.width + 1, rows.len());
+    let mut ids = Vec::with_capacity(len * width);
+    for row in rows.ids.chunks_exact(rows.width.max(1)).take(len) {
+        ids.extend_from_slice(row);
+        ids.push(TermId(0));
+    }
+    let column = TermColumn {
+        column: width - 1,
+        values: terms,
+    };
+    register(IdRows { width, ids }, Some(Arc::new(column)))
+}
+
+fn register(rows: IdRows, terms: Option<Arc<TermColumn>>) -> Option<Vec<NamedNode>> {
     if DEPTH.with(Cell::get) == 0 || rows.len() as u64 >= 1 << ROW_BITS || rows.width > 0xffff {
         return None;
     }
     let n = next_table();
     let width = rows.width;
-    PENDING.with_borrow_mut(|p| p.push((n, Arc::new(rows))));
+    PENDING.with_borrow_mut(|p| p.push((n, Arc::new(rows), terms)));
     Some(
         (0..width)
             .map(|c| NamedNode::new_unchecked(format!("{PREFIX}{n}:{c}")))
@@ -93,8 +161,21 @@ pub fn register_table(rows: IdRows) -> Option<Vec<NamedNode>> {
     )
 }
 
+/// The tables registered on this thread, for a new view: it makes the ids of their terms
+/// afresh.
 pub(crate) fn pending() -> Tables {
-    PENDING.with_borrow(|p| p.iter().cloned().collect())
+    PENDING.with_borrow(|p| {
+        p.iter()
+            .map(|(n, rows, terms)| {
+                let table = Table {
+                    rows: Arc::clone(rows),
+                    terms: terms.clone(),
+                    made: OnceLock::new(),
+                };
+                (*n, table)
+            })
+            .collect()
+    })
 }
 
 /// The table and column a predicate IRI reads, if it is one of `tables`.
@@ -103,10 +184,10 @@ pub(crate) fn column(tables: &Tables, iri: &str) -> Option<TermId> {
     let (n, c) = rest.split_once(':')?;
     let (n, c): (u32, u64) = (n.parse().ok()?, c.parse().ok()?);
     let (_, t) = tables.iter().find(|(m, _)| *m == n)?;
-    (c < t.width as u64).then(|| TermId::new(Kind::Column, (u64::from(n) << 16) | c))
+    (c < t.rows.width as u64).then(|| TermId::new(Kind::Column, (u64::from(n) << 16) | c))
 }
 
-fn table(tables: &Tables, n: u32) -> Option<&Arc<IdRows>> {
+fn table(tables: &Tables, n: u32) -> Option<&Table> {
     tables.iter().find(|(m, _)| *m == n).map(|(_, t)| t)
 }
 
@@ -117,6 +198,7 @@ pub(crate) fn quads(
     predicate: TermId,
     subject: Option<TermId>,
     object: Option<TermId>,
+    ids: MakeIds<'_>,
 ) -> ColumnQuads {
     use rayon::iter::Either::{Left, Right};
     let (n, c) = (
@@ -126,6 +208,7 @@ pub(crate) fn quads(
     let Some(t) = table(tables, n) else {
         return Left(None.into_iter());
     };
+    let t = t.rows(ids);
     let row_id = |r: usize| TermId::new(Kind::Row, (u64::from(n) << ROW_BITS) | r as u64);
     let value = |r: usize| t.ids[r * t.width + c];
     // Id 0 (the default graph, never a value) is an unbound cell: the row has no triple.
@@ -163,8 +246,10 @@ pub(crate) fn whole_rows(
     triples: &[crate::bgp::IdTriple],
     width: usize,
     count: bool,
+    ids: MakeIds<'_>,
 ) -> Option<Result<IdRows, u64>> {
     let (n, t, row_var, cols) = shape(tables, triples, width)?;
+    let t = t.rows(ids);
     let bound = |r: usize| {
         cols.iter()
             .all(|&(c, _)| t.ids[r * t.width + c] != TermId(0))
@@ -199,7 +284,7 @@ fn shape<'a>(
     tables: &'a Tables,
     triples: &[crate::bgp::IdTriple],
     width: usize,
-) -> Option<(u32, &'a Arc<IdRows>, usize, Vec<(usize, usize)>)> {
+) -> Option<(u32, &'a Table, usize, Vec<(usize, usize)>)> {
     use crate::bgp::IdSlot;
     let first = triples.first()?;
     let IdSlot::Var(row_var) = first.s else {
@@ -244,6 +329,10 @@ pub(crate) fn estimate(tables: &Tables, predicate: TermId, subject_bound: bool) 
 mod tests {
     use super::*;
 
+    fn no_terms(_: &[Term]) -> Vec<TermId> {
+        unreachable!("no term column")
+    }
+
     fn rows() -> IdRows {
         IdRows {
             width: 1,
@@ -275,11 +364,51 @@ mod tests {
             let p = register_table(rows()).expect("in a scope");
             let tables = pending();
             let column = column(&tables, p[0].as_str()).expect("a column");
-            let found: Vec<_> = quads(&tables, column, None, None).collect();
+            let found: Vec<_> = quads(&tables, column, None, None, &no_terms).collect();
             assert_eq!(found.len(), 1);
             let (row, value) = found[0];
             assert_eq!(value, TermId::integer(7).expect("small"));
-            assert_eq!(quads(&tables, column, Some(row), None).count(), 1);
+            assert_eq!(
+                quads(&tables, column, Some(row), None, &no_terms).count(),
+                1
+            );
+        });
+    }
+
+    /// A column of terms gets the ids the view reading it makes, once per view, after the
+    /// table's own columns (#1016).
+    #[test]
+    fn a_term_column_gets_the_ids_its_view_makes() {
+        table_scope(|| {
+            let rows = IdRows {
+                width: 1,
+                ids: vec![TermId::integer(1).expect("small"), TermId(0)],
+            };
+            let terms = vec![Term::from(oxigraph::model::Literal::from(0.5)); 2];
+            assert!(register_table_with_terms(rows.clone(), terms[..1].to_vec()).is_none());
+            let p = register_table_with_terms(rows, terms).expect("in a scope");
+            assert_eq!(p.len(), 2);
+            let tables = pending();
+            let made = std::cell::Cell::new(0);
+            let ids = |t: &[Term]| {
+                made.set(made.get() + 1);
+                vec![TermId::integer(9).expect("small"); t.len()]
+            };
+            let column = |i: usize| column(&tables, p[i].as_str()).expect("a column");
+            let values = |c| {
+                quads(&tables, c, None, None, &ids)
+                    .map(|(_, v)| v)
+                    .collect::<Vec<_>>()
+            };
+            // The first column's unbound cell has no value; the terms all have one.
+            assert_eq!(values(column(0)), [TermId::integer(1).expect("small")]);
+            assert_eq!(values(column(1)), [TermId::integer(9).expect("small"); 2]);
+            assert_eq!(made.get(), 1);
+            // Another view makes them again.
+            let again = pending();
+            let c = super::column(&again, p[1].as_str()).expect("a column");
+            assert_eq!(quads(&again, c, None, None, &ids).count(), 2);
+            assert_eq!(made.get(), 2);
         });
     }
 

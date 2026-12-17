@@ -168,3 +168,39 @@ fn the_distance_of_a_bind_is_returned() {
     );
     assert!(indexed && n > 3, "{n}");
 }
+
+/// Whether the plan of `q` still computes a distance in a `BIND`.
+fn binds_a_distance(e: &Engine, q: &str) -> bool {
+    let plan = e.explain(&format!("{PREFIXES}{q}")).unwrap();
+    plan.contains("Extend(<http://www.opengis.net/def/function/geosparql/distance>")
+}
+
+/// A distance BIND of the call the join compares takes the distances the join measured
+/// (#1016), the same values as a scan computes; a BIND of another call (another unit, the
+/// geometries the other way round) computes its own.
+#[test]
+fn a_distance_bind_takes_the_distances_the_join_measured() {
+    let e = engine();
+    for body in [
+        "BIND(geof:distance(?wa, ?wb, uom:metre) AS ?d) FILTER(?d < 60)",
+        "BIND(geof:distance(?wa, ?wb, uom:metre) AS ?d) FILTER(60 >= ?d)",
+        "FILTER(geof:distance(?wa, ?wb, uom:metre) < 60) BIND(geof:distance(?wa, ?wb, uom:metre) AS ?d)",
+        "BIND(uom:metre AS ?u) BIND(geof:distance(?wa, ?wb, ?u) AS ?d) FILTER(?d < 60)",
+        "BIND(geof:distance(?wa, ?wb, uom:kilometre) AS ?d) FILTER(?d < 0.06)",
+        "BIND(geof:distance(?wa, ?wb) AS ?d) FILTER(?d < 60)",
+    ] {
+        let q = format!("SELECT ?a ?b ?d WHERE {{ {JOIN} {body} }}");
+        let (n, indexed) = check(&e, &q);
+        assert!(indexed && n > 400, "{body}: {n}");
+        assert!(!binds_a_distance(&e, &q), "{body}");
+    }
+    for body in [
+        "BIND(geof:distance(?wa, ?wb, uom:kilometre) AS ?d) FILTER(geof:distance(?wa, ?wb, uom:metre) < 60)",
+        "BIND(geof:distance(?wb, ?wa, uom:metre) AS ?d) FILTER(geof:distance(?wa, ?wb, uom:metre) < 60)",
+    ] {
+        let q = format!("SELECT ?a ?b ?d WHERE {{ {JOIN} {body} }}");
+        let (n, indexed) = check(&e, &q);
+        assert!(indexed && n > 400, "{body}: {n}");
+        assert!(binds_a_distance(&e, &q), "{body}");
+    }
+}
