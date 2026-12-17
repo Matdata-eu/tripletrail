@@ -52,6 +52,13 @@ Others use the data (issue #153):
    from the path over all 516,000 geometries, not from the 16,000 tunnels. A closure (`+`, `*`,
    `?`, bounded) keeps the guesses: its factor of 1,000 is for them, and a step sized from the
    data, on average over the rows, counts a hub's edges for every start.
+10b. **A sequence path is sized in the direction the evaluator walks it** (issue #1319): from
+   its start, unless only its end is bound (spareval's `eval_open`, `eval_from` and `eval_to`).
+   It was sized in the cheaper of the two directions, so with both ends free
+   `?x (:partOfTENT/:corridor | :corridor) ?v` looked 5 rows (a corridor of 5 triples) while
+   the evaluator reads every `:partOfTENT` triple. A `UNION` branch looked up for each section
+   of a page started from it, not from the bound section: 2.7 s for 50 RINF sections of line,
+   now 3 ms.
 
 And one about large `VALUES` blocks (issue #110):
 
