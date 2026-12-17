@@ -692,6 +692,27 @@ impl Handle {
         ))
     }
 
+    /// Builds the value-ordered columns that range FILTERs on numbers and dates read, for the
+    /// dataset `name`'s predicates of such values with at most a million distinct ones, ahead
+    /// of the first query that needs them (#1327; `serve`, unless `--no-warm-up`). Answers what
+    /// was done, `None` when nothing was.
+    pub fn warm_ranges(&self, name: &str) -> Option<String> {
+        const MAX_VALUES: usize = 1_000_000;
+        let entry = self
+            .state
+            .registry
+            .read_unpoisoned()
+            .datasets
+            .get(name)
+            .cloned()?;
+        let started = std::time::Instant::now();
+        let columns = entry.engine.warm_range_columns(MAX_VALUES)?;
+        Some(format!(
+            "range indexes: {columns} built in {:.2} s",
+            started.elapsed().as_secs_f64()
+        ))
+    }
+
     /// Makes the map of the dataset `name` ahead of its first visitor (#92, `serve`, unless
     /// `--no-warm-up`): its collections and their unfiltered facet counts, kept in the caches
     /// requests read, each facet query under the dataset's timeout and the whole in at most

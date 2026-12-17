@@ -3752,6 +3752,9 @@ fn serve(args: ServeArgs) -> Result<()> {
                             if let Some(done) = handle.warm_ranks(name) {
                                 eprintln!("{name}: {done}");
                             }
+                            if let Some(done) = handle.warm_ranges(name) {
+                                eprintln!("{name}: {done}");
+                            }
                             // Read before the warm-up: a write during it is warmed after.
                             watches.push(handle.map_watch(name));
                             match handle.warm_map(name) {

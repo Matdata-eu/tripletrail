@@ -73,8 +73,9 @@ evaluated as nested lookups, rather than in written order as hash joins over the
 for every row (Oxigraph's optimizer does not reorder inside `EXISTS`).
 
 A numeric range `FILTER(?km >= a && ?km <= b)` on a variable bound by `?x ex:km ?km` is answered
-from a value-ordered index of `ex:km`'s numeric objects, built on first use and dropped by
-writes to `ex:km`: the literals in the range become a `VALUES` block the pattern starts from,
+from a value-ordered index of `ex:km`'s numeric objects, built on first use (from the store's
+count of quads per object, #1327: 50 ms for 4 million offers) or ahead by
+`Engine::warm_range_columns(max_values)`, and patched by writes to `ex:km`: the literals in the range become a `VALUES` block the pattern starts from,
 when the range is small next to the rest of the pattern (`explain` lists the decision). On 313 k
 line references, "between km 100 and 100.2 on any line" takes 1.6 ms instead of 556 ms, and
 "km above 199.9" 0.6 ms instead of 86 ms; with a selective line constant the pattern keeps

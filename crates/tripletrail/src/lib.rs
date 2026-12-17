@@ -5032,6 +5032,15 @@ impl Engine {
         self.build_index_in_background();
     }
 
+    /// Builds ahead the value-ordered columns that range FILTERs on numbers and dates read
+    /// (#1327), for the default graph's predicates whose objects are mostly such values and
+    /// have at most `max_values` distinct ones: the first such query after a start then does
+    /// not wait for them. Answers how many were built; `None` when the store can't tell which
+    /// predicates hold such values (not the tripletrail store, or its counts not kept).
+    pub fn warm_range_columns(&self, max_values: usize) -> Option<usize> {
+        range::warm(self, max_values)
+    }
+
     fn build_index_in_background(&self) {
         if self.spatial.building.swap(true, Ordering::AcqRel) {
             return;

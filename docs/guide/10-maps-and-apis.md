@@ -143,7 +143,10 @@ dataset they take memory: they hold at most a quarter of `--memory-limit` or of 
 not fit is read with queries (the log says
 `The facet index of building needs more than … MB`). Before the map it sorts the
 dataset's IRIs and strings once, for queries with `MIN`, `MAX` or `ORDER BY` on them (the
-log line `ds: string ranks of N terms`). A load, an update or new shapes make the counts
+log line `ds: string ranks of N terms`), and builds the range index of each property whose
+values are numbers, dates or date-times (with up to a million distinct values), so that the
+first `FILTER(?v > 10)` or date range after a start does not wait for it (the log line
+`ds: range indexes: N built in S s`). A load, an update or new shapes make the counts
 out of date, so the server makes the map again once the dataset has kept still for half a
 minute after one, and logs `ds: after a change, map ready: …`; a load of many batches is
 made again once, after its last batch. The map tiles away from what a write changed are kept
@@ -170,11 +173,13 @@ waits. `--no-warm-up` leaves it all to the first visitor:
 tripletrail serve --load network.ttl --bind 127.0.0.1:7879 2> serve.log &
 for i in $(seq 100); do grep -q 'map ready' serve.log && break; sleep 0.1; done
 kill $!
+grep -o 'ds: range indexes: [0-9]* built' serve.log
 grep -o 'ds: map ready: [0-9]* collections' serve.log
 ```
 
 <!-- test: output -->
 ```text
+ds: range indexes: 2 built
 ds: map ready: 2 collections
 ```
 

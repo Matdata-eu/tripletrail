@@ -116,21 +116,38 @@ impl NumericColumn {
         };
         let g = graph.map_or(GraphNameRef::DefaultGraph, |g| g.as_ref().into());
         let (p, g) = (Some(predicate.as_ref()), Some(g));
-        match at {
-            Some(at) => at
+        // On the tripletrail store, the predicate's objects with their numbers of quads, in one
+        // pass over its object-sorted index, and each value decoded once (#1327): decoding every
+        // quad took 5 s at 50 M triples, on the first range query after a start.
+        // Each literal comes once there (a literal has one id), so they need no map.
+        let counted = at.and_then(|at| object_counts(at, predicate, graph));
+        let mut entries: Vec<(f64, Literal, u64)> = Vec::new();
+        match (at, counted) {
+            (_, Some(objects)) => {
+                for (literal, n) in objects {
+                    total += n;
+                    if let Some(l) = literal
+                        && let Some(v) = value(space, &l)
+                    {
+                        entries.push((v, l, n));
+                    }
+                }
+            }
+            (Some(at), None) => at
                 .quads_for_pattern(None, p, None, g)
                 .for_each(|q| count(q.object)),
-            None => {
+            (None, None) => {
                 for quad in engine.store.quads_for_pattern(None, p, None, g) {
                     count(quad.ok()?.object);
                 }
             }
         }
-        let mut entries: Vec<(f64, Literal, u64)> = counts
-            .into_iter()
-            .filter_map(|(l, n)| Some((value(space, &l)?, l, n)))
-            .filter(|(v, _, _)| !v.is_nan())
-            .collect();
+        entries.extend(
+            counts
+                .into_iter()
+                .filter_map(|(l, n)| Some((value(space, &l)?, l, n))),
+        );
+        entries.retain(|(v, _, _)| !v.is_nan());
         entries.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut before = Vec::with_capacity(entries.len() + 1);
         let mut sum = 0;
@@ -273,6 +290,106 @@ fn widen(bound: f64, direction: f64) -> f64 {
         return bound;
     }
     bound + direction * (bound.abs() * 1e-12 + f64::MIN_POSITIVE)
+}
+
+/// The objects of `predicate` in `graph` (`None`: the default graph) in `at`, each with its
+/// number of quads, read in object order from the store's counts: literals decoded, other
+/// terms (which no column holds) as `None`. `None` when the store can't count them so.
+fn object_counts(
+    at: &Snapshot,
+    predicate: &NamedNode,
+    graph: Option<&NamedNode>,
+) -> Option<Vec<(Option<Literal>, u64)>> {
+    use tripletrail_store::{GraphSelector, Kind};
+    let Some(p) = at.term_id(predicate.as_ref().into()) else {
+        return Some(Vec::new());
+    };
+    let graph = match graph {
+        None => GraphSelector::Default,
+        Some(g) => match at.term_id(g.as_ref().into()) {
+            Some(g) => GraphSelector::Graph(g),
+            None => return Some(Vec::new()),
+        },
+    };
+    let counts = at.value_counts(None, Some(p), None, graph, 2, usize::MAX, &|| false)?;
+    counts
+        .into_iter()
+        .map(|(id, n)| {
+            let literal = match id.kind() {
+                Kind::Iri | Kind::Blank | Kind::Triple => None,
+                _ => match at.term(id).ok()? {
+                    Term::Literal(l) => Some(l),
+                    _ => None,
+                },
+            };
+            Some((literal, n))
+        })
+        .collect()
+}
+
+/// Builds ahead the columns of the default graph's predicates whose objects are numbers, dates
+/// or date-times (#1327), so that the first range query after a start reads them rather than
+/// waiting for them: those with at most `max_values` distinct objects, half of them or more
+/// of one of those kinds, until the columns hold 4 x `max_values` values in all (each holds its
+/// literals). Answers the columns built, `None` when the store can't tell (not the
+/// tripletrail store, or its counts are not kept per predicate).
+pub(crate) fn warm(engine: &Engine, max_values: usize) -> Option<usize> {
+    use tripletrail_store::{GraphSelector, Kind};
+    let Dataset::TripleTrail(store) = &engine.store else {
+        return None;
+    };
+    let at = store.snapshot();
+    let (mut built, mut held) = (0, 0);
+    for (p, ..) in at.predicate_counts()? {
+        if held >= max_values.saturating_mul(4) {
+            break;
+        }
+        let Some(objects) = at.value_counts(
+            None,
+            Some(p),
+            None,
+            GraphSelector::Default,
+            2,
+            max_values,
+            &|| false,
+        ) else {
+            continue;
+        };
+        // The spaces of the objects, by their ids' kinds: inline numbers and date-times, and
+        // the other typed literals decoded.
+        let mut by_space: HashMap<Space, usize> = HashMap::new();
+        for &(id, _) in &objects {
+            let space = match id.kind() {
+                Kind::Integer | Kind::Double | Kind::Decimal => Some(Space::Number),
+                Kind::DateTime | Kind::Typed => match at.term(id) {
+                    Ok(Term::Literal(l)) => [Space::Number, Space::Date, Space::DateTime]
+                        .into_iter()
+                        .find(|&s| value(s, &l).is_some()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(space) = space {
+                *by_space.entry(space).or_default() += 1;
+            }
+        }
+        let Ok(Term::NamedNode(predicate)) = at.term(p) else {
+            continue;
+        };
+        for (space, n) in by_space {
+            if n * 2 >= objects.len()
+                && engine
+                    .spatial
+                    .ranges
+                    .column_of(engine, &predicate, space, None, Some(&at))
+                    .is_some()
+            {
+                built += 1;
+                held += n;
+            }
+        }
+    }
+    Some(built)
 }
 
 /// Value-ordered indexes of numeric objects, per predicate, built on first use.
@@ -1183,5 +1300,81 @@ mod tests {
                 .lock_unpoisoned()
                 .contains_key(&(km.clone(), Space::Number, None))
         );
+    }
+
+    #[test]
+    fn a_column_from_the_counts_equals_one_from_the_quads() {
+        let engine = Engine::new_tripletrail();
+        let mut ttl = String::from(
+            "@prefix ex: <http://example.org/> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n",
+        );
+        for i in 0..300 {
+            let day = 1 + i % 28;
+            ttl += &format!(
+                "ex:s{i} ex:v {} , \"{}.5\"^^xsd:decimal , \"{i}e0\"^^xsd:double , \"0{}\"^^xsd:int ; \
+                 ex:at \"2026-01-{day:02}T10:00:00Z\"^^xsd:dateTime , \"2026-02-{day:02}\"^^xsd:date .\n",
+                i % 40,
+                i % 13,
+                i % 7,
+            );
+        }
+        ttl += "ex:t ex:v \"text\" , ex:iri , \"NaN\"^^xsd:double , \"INF\"^^xsd:double .\n";
+        ttl += "ex:g { ex:g1 ex:v 5 , 6 , 6.0 . ex:g2 ex:v 6 . }\n";
+        engine.load(RdfFormat::TriG, ttl.as_bytes()).unwrap();
+        let at = now(&engine);
+        let g = NamedNode::new("http://example.org/g").unwrap();
+        for p in ["v", "at", "none"] {
+            let p = NamedNode::new(format!("http://example.org/{p}")).unwrap();
+            for space in [Space::Number, Space::Date, Space::DateTime] {
+                for graph in [None, Some(&g)] {
+                    let counted =
+                        NumericColumn::build(&engine, &p, space, graph, Some(&at)).unwrap();
+                    // Without a snapshot: every quad read and decoded.
+                    let scanned = NumericColumn::build(&engine, &p, space, graph, None).unwrap();
+                    assert_eq!(
+                        entries(&counted),
+                        entries(&scanned),
+                        "{p} {space:?} {graph:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn warm_builds_the_columns_of_numbers_and_dates() {
+        let engine = Engine::new_tripletrail();
+        let mut ttl = String::from(
+            "@prefix ex: <http://example.org/> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n",
+        );
+        for i in 0..100 {
+            ttl += &format!(
+                "ex:s{i} ex:n {i} ; ex:d \"2026-01-{:02}\"^^xsd:date ; ex:name \"s{i}\" ; ex:to ex:s{} .\n",
+                1 + i % 28,
+                (i + 1) % 100,
+            );
+        }
+        engine.load(RdfFormat::Turtle, ttl.as_bytes()).unwrap();
+        let ranges = &engine.spatial.ranges;
+        let held = |p: &str, space| {
+            let p = NamedNode::new(format!("http://example.org/{p}")).unwrap();
+            ranges
+                .columns
+                .lock_unpoisoned()
+                .contains_key(&(p, space, None))
+        };
+        // Past the limit of distinct values: none.
+        assert_eq!(engine.warm_range_columns(10), Some(0));
+        assert_eq!(engine.warm_range_columns(1000), Some(2));
+        assert!(held("n", Space::Number));
+        assert!(held("d", Space::Date));
+        assert!(!held("name", Space::Number));
+        // A range query reads the column built ahead.
+        assert_eq!(ranges.heap_size(), {
+            engine
+                .query("PREFIX ex: <http://example.org/> SELECT ?s { ?s ex:n ?n FILTER(?n > 90) }")
+                .unwrap();
+            ranges.heap_size()
+        });
     }
 }
