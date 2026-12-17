@@ -72,7 +72,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       # The third-party list runs `cargo fetch`; the light runner has no Rust of its own.
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.97.0"
       - id: version
@@ -117,7 +117,7 @@ jobs:
       # A CycloneDX SBOM of the server binary's dependencies and one of the Python package's,
       # published with the release (#441). From the lock files as committed: the run fails if
       # cargo-cyclonedx would change one, since it resolves without `--locked`.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-cyclonedx@0.5.10
       - name: SBOMs
@@ -335,7 +335,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           # A release builds from a clean slate: no cache another run could have written.
@@ -379,7 +379,7 @@ jobs:
           (cd dist && sha256sum * > SHA256SUMS)
           cat dist/SHA256SUMS
           cat notes.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       # Each file gets `<file>.sigstore.json`, then is checked against this run's identity:
       # the workflow file at the tag (or, on a dry run, the branch).
       - name: Sign
@@ -539,7 +539,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           registry-url: https://registry.npmjs.org
