@@ -8,6 +8,7 @@ use crate::branding::{Branding, Image};
 use crate::{HttpError, Reply, State, request_header};
 use std::io::Read;
 use tiny_http::Request;
+use tripletrail::geo::sync::RwLockUnpoisoned;
 
 const INDEX: &str = include_str!("../ui/admin/index.html");
 const APP_JS: &str = include_str!("../ui/admin/app.js");
@@ -55,6 +56,8 @@ const KIT_JS: &str = include_str!("../ui/core/kit.js");
 const QUERY_JS: &str = include_str!("../ui/tools/query.js");
 const MODULES_JS: &str = include_str!("../ui/admin/modules.js");
 const TEXT_JS: &str = include_str!("../ui/core/text.js");
+const TOOLS_HTML: &str = include_str!("../ui/tools/index.html");
+const SHELL_JS: &str = include_str!("../ui/tools/shell.js");
 
 /// The ES modules of the web UI (#41), served under their folders (`/$/ui/tools/map.js`) so
 /// that their imports (`../core/map-share.js`) resolve as the files lie.
@@ -75,6 +78,7 @@ const MODULES: &[(&str, &str, &str)] = &[
     ("tools", "search-facets.js", SEARCH_FACETS_JS),
     ("tools", "search-map.js", SEARCH_MAP_JS),
     ("tools", "explore.js", EXPLORE_JS),
+    ("tools", "shell.js", SHELL_JS),
     ("admin", "modules.js", MODULES_JS),
 ];
 
@@ -313,10 +317,17 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
         }
         _ => {}
     }
-    if !state.options.ui {
+    // With the tools app only (`--ui tools`, #1334), the admin pages answer 404 and the files
+    // the tools app and the describe pages load stay: the core, the tools, the vendor files.
+    let tools_file = matches!(
+        path,
+        ["core" | "tools" | "vendor", ..]
+            | ["app.css" | "base.js" | "describe.js" | "describe-map.js" | "icon.svg"]
+    );
+    if !state.options.ui && !(state.options.tools && tools_file) {
         return Err(HttpError(
             404,
-            "The web UI is turned off (--no-ui)".to_owned(),
+            "The admin UI is turned off (--ui)".to_owned(),
         ));
     }
     // Relative links need the trailing slash.
@@ -524,6 +535,134 @@ pub(crate) fn serve(state: &State, request: &Request, path: &[&str]) -> Result<R
     }
 }
 
+/// Where `/` (and a browser opening a dataset's endpoint) goes: the admin UI when it is on,
+/// else the tools app (#1334).
+pub(crate) fn home(options: &crate::Options) -> &'static str {
+    if options.ui { "/$/ui/" } else { "/~/" }
+}
+
+/// The tools' pages at `/~/{ds}/{tool}` (#1334).
+const TOOLS: [&str; 5] = ["search", "map", "explore", "describe", "query"];
+
+/// The tools app at `/~/` (#1334): its start page and `/~/{ds}/{tool}`, one shell page that
+/// runs the tools of `ui/tools/` with a context of its own. A dataset that does not exist and
+/// one the caller may not read answer the same page, so the app tells nothing of the second.
+pub(crate) fn tools(
+    state: &State,
+    request: &Request,
+    path: &[&str],
+    method: &tiny_http::Method,
+    caller: Option<&crate::auth::Caller>,
+) -> Result<Reply, HttpError> {
+    if !state.options.tools {
+        return Err(HttpError(
+            404,
+            "The tools app is turned off (--ui)".to_owned(),
+        ));
+    }
+    if !matches!(method, tiny_http::Method::Get | tiny_http::Method::Head) {
+        return Err(HttpError(405, format!("{method} is not allowed here")));
+    }
+    // Relative links need the trailing slash.
+    if path.is_empty()
+        && request
+            .url()
+            .split('?')
+            .next()
+            .is_some_and(|u| u.ends_with("/~"))
+    {
+        let mut reply = Reply::empty(302);
+        reply.headers.push(("Location", "/~/".to_owned()));
+        return Ok(reply);
+    }
+    let readable = |ds: &str| {
+        let registry = state.registry.read_unpoisoned();
+        registry
+            .resolve(ds)
+            .is_some_and(|entry| crate::may_list(state, caller, &[ds, &entry.name]).is_some())
+    };
+    match path {
+        [] | ["index.html"] => Ok(tools_page(state, 200, false)),
+        [ds] => {
+            if !readable(ds) {
+                return Ok(tools_page(state, 404, true));
+            }
+            let mut reply = Reply::empty(302);
+            reply.headers.push(("Location", format!("/~/{ds}/search")));
+            Ok(reply)
+        }
+        [ds, tool] if TOOLS.contains(tool) => {
+            if readable(ds) {
+                Ok(tools_page(state, 200, false))
+            } else {
+                Ok(tools_page(state, 404, true))
+            }
+        }
+        _ => Ok(tools_page(state, 404, true)),
+    }
+}
+
+/// The tools app's page; with `missing`, its "not found or not for you" state (status 404),
+/// which names nothing that was asked.
+fn tools_page(state: &State, status: u16, missing: bool) -> Reply {
+    let brand = &state.options.branding;
+    let matgui = state
+        .options
+        .matgui_url
+        .as_deref()
+        .map(|u| {
+            if u.ends_with('/') {
+                u.to_owned()
+            } else {
+                format!("{u}/")
+            }
+        })
+        .unwrap_or_else(|| EMBEDDED_BASE.to_owned());
+    let topbar = match &brand.name {
+        Some(name) => format!("<b>{}</b>", html_attribute(name)),
+        None => "<b>TripleTrail</b>".to_owned(),
+    };
+    let missing = if missing { " data-missing" } else { "" };
+    let html = TOOLS_HTML
+        .replace("{{MATGUI}}", &html_attribute(&matgui))
+        .replace("{{FAVICON}}", brand.favicon_href())
+        .replace("{{BRAND_STYLE}}", &brand.style())
+        .replace("{{LOGO}}", &brand.logo_html())
+        .replace("{{TOPBAR_NAME}}", &topbar)
+        .replace("{{BANNER}}", &brand.banner_html())
+        .replace("{{FOOTER}}", &brand.footer_html())
+        .replace("{{DOCS}}", &html_attribute(brand.docs()))
+        .replace("{{CUSTOM_CSS}}", brand.css_link())
+        .replace(
+            "{{MAP_VIEWS}}",
+            &html_attribute(&brand.map_views_json().to_string()),
+        )
+        .replace("{{UI_THEME}}", brand.defaults.theme.unwrap_or("auto"))
+        .replace(
+            "{{MAP_VIEW}}",
+            brand.defaults.map_view.as_deref().unwrap_or_default(),
+        )
+        .replace(
+            "{{DEFAULT_DATASET}}",
+            &html_attribute(brand.defaults.dataset.as_deref().unwrap_or_default()),
+        )
+        .replace("{{ADMIN}}", if state.options.ui { "/$/ui/" } else { "" })
+        // The files stay with the admin UI's until they move under `/~/` (#1335).
+        .replace("{{ASSETS}}", "/$/ui/")
+        .replace("{{MISSING}}", missing)
+        .replace("{{SITE_NAME}}", &html_attribute(brand.name()));
+    let mut reply = page("text/html; charset=utf-8", &html);
+    reply.status = status;
+    reply.headers.push((
+        "Content-Security-Policy",
+        "frame-ancestors 'self'; base-uri 'self'; form-action 'self'".to_owned(),
+    ));
+    reply
+        .headers
+        .push(("X-Content-Type-Options", "nosniff".to_owned()));
+    reply
+}
+
 /// The REST API and GraphQL pages with the server's name, favicon and colour.
 fn branded(template: &str, brand: &Branding) -> String {
     template
@@ -588,6 +727,8 @@ mod tests {
             ("query.js", super::QUERY_JS),
             ("modules.js", super::MODULES_JS),
             ("text.js", super::TEXT_JS),
+            ("tools/index.html", super::TOOLS_HTML),
+            ("shell.js", super::SHELL_JS),
             ("whats-new.json", super::WHATS_NEW),
         ] {
             for marker in ["<<<<<<< ", "=======\n", ">>>>>>> "] {

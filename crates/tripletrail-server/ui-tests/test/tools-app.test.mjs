@@ -1,0 +1,153 @@
+// The tools app at /~/ (#1334) as a reader sees it, on a server with the tools only
+// (`--ui tools`): the start page finds a resource, and each tool opens from it, with the header's
+// cross-links, on the guide's sample network. `TRIPLETRAIL_BIN` names the `tripletrail` binary
+// (`target/debug/tripletrail` of the workspace by default).
+
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+// require() also finds a Playwright installed globally (NODE_PATH), which import does not.
+const { chromium } = createRequire(import.meta.url)("playwright");
+
+const here = dirname(fileURLToPath(import.meta.url));
+const workspace = join(here, "..", "..", "..", "..");
+const bin =
+  process.env.TRIPLETRAIL_BIN ??
+  join(resolve(workspace, process.env.CARGO_TARGET_DIR ?? "target"), "debug", "tripletrail");
+const network = join(workspace, "docs", "guide", "data", "network.ttl");
+const EX = "https://example.org/rail#";
+
+let server;
+let browser;
+let base;
+
+before(async () => {
+  assert.ok(existsSync(bin), `no tripletrail binary at ${bin}: cargo build -p tripletrail-server`);
+  server = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", network, "--ui", "tools"], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  base = await new Promise((resolve, reject) => {
+    let seen = "";
+    const look = (chunk) => {
+      seen += chunk;
+      const m = seen.match(/listening on (https?:\/\/[^/\s]+)\//);
+      if (m) resolve(m[1]);
+    };
+    server.stdout.on("data", look);
+    server.stderr.on("data", look);
+    server.on("exit", (code) => reject(new Error(`tripletrail exited (${code}): ${seen}`)));
+  });
+  let ready = false;
+  for (let i = 0; i < 1200 && !ready; i++) {
+    const r = await fetch(base + "/$/ready").catch(() => null);
+    ready = !!(r && r.ok && (await r.json()).ready);
+    if (!ready) await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(ready, "the server was not ready after 120 s");
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  await browser?.close();
+  server?.kill();
+});
+
+/** A page of a fresh context that reaches only the test's server; errors on it, console errors (but the base map's refused tiles)
+ *  and failed requests other than the ones a test expects fail the test. */
+async function open(t, { allow = [] } = {}) {
+  const context = await browser.newContext({ viewport: { width: 1400, height: 950 } });
+  await context.route("**/*", (route) =>
+    route.request().url().startsWith(base) ? route.continue() : route.abort());
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource|AJAXError/.test(m.text())) errors.push(m.text()); });
+  page.on("response", (r) => {
+    const p = new URL(r.url()).pathname;
+    if (r.status() >= 400 && r.url().startsWith(base) && !allow.includes(p)) errors.push(`${r.status()} ${p}`);
+  });
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  return page;
+}
+
+test("with the tools only, / opens the tools app and the admin UI answers 404", async () => {
+  const root = await fetch(base + "/", { redirect: "manual" });
+  assert.equal(root.status, 302);
+  assert.equal(root.headers.get("location"), "/~/");
+  assert.equal((await fetch(base + "/$/ui/")).status, 404);
+  assert.equal((await fetch(base + "/$/ui/datasets")).status, 404);
+  // What the tools load stays.
+  assert.equal((await fetch(base + "/$/ui/tools/shell.js")).status, 200);
+});
+
+test("the start page: focus in the search box, a native dataset picker, a name finds its resource", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/");
+  await page.waitForURL(base + "/~/");
+  await page.locator("#start-q").waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), "start-q");
+  assert.equal(await page.locator("#start-ds").evaluate((e) => e.tagName), "SELECT");
+  assert.equal(await page.locator("#start-ds").inputValue(), "ds");
+  await page.fill("#start-q", "Brussels-South");
+  await page.press("#start-q", "Enter");
+  const hit = page.locator("#start-results a", { hasText: "Brussels-South" }).first();
+  await hit.waitFor();
+  await hit.click();
+  await page.waitForURL(base + "/~/ds/describe?iri=" + encodeURIComponent(EX + "BXS"));
+  // The server's describe page of the resource, under the header.
+  const frame = page.frameLocator("#describe-frame");
+  await frame.getByText("Brussels-South").first().waitFor();
+  assert.equal(await page.locator("#tools-tabs a[aria-current=page]").textContent(), "Describe");
+  assert.match(await page.title(), /^Describe · ds · /);
+});
+
+test("each tool opens from /~/: describe's cross-links, then the header's tabs", async (t) => {
+  const page = await open(t);
+  await page.goto(base + "/~/ds/describe?iri=" + encodeURIComponent(EX + "BXS"));
+  await page.frameLocator("#describe-frame").getByText("Brussels-South").first().waitFor();
+  // Explore, from the describe page's cross-links.
+  await page.click("#describe-cross >> text=Explore");
+  await page.waitForURL(base + "/~/ds/explore?iri=" + encodeURIComponent(EX + "BXS"));
+  await page.locator(".ex-node", { hasText: "S01" }).first().waitFor();
+  // Map, from the header.
+  await page.click("#tools-tabs >> text=Map");
+  await page.waitForURL(base + "/~/ds/map");
+  await page.locator("#map-layers").getByText("Station").waitFor();
+  assert.ok(await page.locator("#map-canvas canvas").count(), "the map draws on a canvas");
+  // Search.
+  await page.click("#tools-tabs >> text=Search");
+  await page.waitForURL(base + "/~/ds/search");
+  await page.locator("#sb-q").waitFor();
+  await page.locator("#sb-results tbody tr").first().waitFor();
+  // Query: MatGUI on the dataset's endpoint, with the tools' own tabs.
+  await page.click("#tools-tabs >> text=Query");
+  await page.waitForURL(base + "/~/ds/query");
+  await page.locator("#yasgui .CodeMirror").first().waitFor();
+  assert.ok(await page.evaluate(() => Object.keys(localStorage).some((k) => k.includes("tripletrail-tools"))),
+    "MatGUI keeps the tools app's tabs under their own name");
+  // Back to the start page by the brand.
+  await page.click(".topbar .brand");
+  await page.waitForURL(base + "/~/");
+  await page.locator("#start-q").waitFor();
+});
+
+test("an unknown dataset, and an unknown tool, show the not-found page", async (t) => {
+  const page = await open(t, { allow: ["/~/nope/map", "/~/ds/nothing"] });
+  const r = await page.goto(base + "/~/nope/map");
+  assert.equal(r.status(), 404);
+  await page.getByRole("heading", { name: "Not found, or not for you" }).waitFor();
+  const r2 = await page.goto(base + "/~/ds/nothing");
+  assert.equal(r2.status(), 404);
+  await page.getByRole("heading", { name: "Not found, or not for you" }).waitFor();
+  await page.click("text=Back to the tools");
+  await page.waitForURL(base + "/~/");
+  await page.locator("#start-q").waitFor();
+});

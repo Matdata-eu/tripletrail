@@ -3731,7 +3731,46 @@ returning browser gets a dot on About when a release it has not seen is out.
 The admin token is asked for when a change needs it and kept in the browser's local storage.
 MatGUI 6.15.0 (MIT) is built into the binary, so the UI works without internet access;
 `--matgui-url https://cdn.jsdelivr.net/npm/@matdata/yasgui@6.15.0/build/` loads it from a CDN
-instead. `--no-ui` turns the UI off.
+instead. `--ui` chooses the web UIs (below); `--ui none`, or `--no-ui`, turns them off.
+
+### The tools app at `/~/`
+
+`--ui` (`TRIPLETRAIL_UI`) chooses which web UIs the server offers (#1334): `admin` (the
+default) is the admin UI at `/$/ui/`, `tools` the tools app at `/~/`, `admin,tools` both and
+`none` neither. `--no-ui` is the same as `--ui none` and cannot be given with `--ui`. `/` goes
+to the admin UI when it is served, else to the tools app; so does a browser that opens a
+dataset's endpoint.
+
+The tools app is for the people who read the data: the tools of the admin UI, without its
+admin pages and without the admin token. Its pages are one page that the server answers
+`GET` and `HEAD` for (other methods: 405):
+
+| Path | What |
+|---|---|
+| `/~/` | Start page: a dataset picker (a native select of the datasets the caller may read) and a search box (`/{ds}/search/labels`), whose results link to Describe, Explore and Map. With no dataset to read it says so. |
+| `/~/{ds}` | Redirects to `/~/{ds}/search`. |
+| `/~/{ds}/search` | The Search page. |
+| `/~/{ds}/map` | The Map page (`?feature=` selects one). |
+| `/~/{ds}/explore?iri=` | The Explore page. |
+| `/~/{ds}/describe?iri=` | The resource's describe page (`/{ds}/describe?iri=`) under the app's header, with links to open it in Explore, Map and Query; a link followed in it changes the address. |
+| `/~/{ds}/query` | MatGUI on the dataset; its tabs are kept apart from the admin UI's (`tripletrail-tools`). |
+
+The header names the tools and holds the dataset picker; links between the tools stay in the
+app, and the admin UI is linked when the server serves it. A dataset that does not exist, one
+the caller may not read, a tool that does not exist and a deeper path all answer 404 with the
+same "Not found, or not for you" page, which names nothing that was asked.
+
+`/~/` is matched before the datasets and the Linked Data lookup. A `--base-iri` whose IRIs can
+start with `/~/` on this server (its path is `/`, `/~` or below `/~/`) loses those IRIs to the
+app, and the server warns at start. With the tools app, the describe pages' **Open in map** and
+**Explore** open it (in the whole window, also from the app's frame); without it, the admin
+UI's pages.
+
+With `--ui tools`, the admin pages and scripts under `/$/ui/` answer 404, and the files the
+tools app and the describe pages load stay there: `/$/ui/core/`, `/$/ui/tools/`,
+`/$/ui/vendor/`, `app.css`, `base.js`, `describe.js`, `describe-map.js` and `icon.svg` (they
+move under `/~/` with #1335). The app asks for credentials as the API does; a sign-in page of
+its own is #44.
 
 ### Importing files
 
@@ -3945,7 +3984,7 @@ the dataset's DASH shapes when it has them (#140).
   specific class; also as a table and as a Mermaid `classDiagram`) and `rdf` (the
   description as Turtle in the page when it has at most 5,000 triples and 1 MiB, the other
   formats fetched on a click). With the web UI, `/$/ui/describe.js` makes the sections tabs
-  and the buttons work; without it (`--no-ui`), or without script, the sections follow each
+  and the buttons work; without it (`--ui none`), or without script, the sections follow each
   other and only the links work.
 
 - **From the shapes.** The page reads the shapes of the describe reader: the dataset's own
@@ -4113,7 +4152,7 @@ the dataset's DASH shapes when it has them (#140).
   first geometry's CRS, with a link to OpenStreetMap at their centre and extent for
   longitude/latitude coordinates. Geometries of many points are thinned to about 50,000
   points, keeping their shape; a short ring or line keeps 4 points at least, so it stays
-  visible next to a long one. With the web UI on (not `--no-ui`), the page also loads
+  visible next to a long one. With a web UI on (not `--ui none`), the page also loads
   `/$/ui/describe-map.js`, which shows the geometries on an interactive map with MapLibre
   GL JS 6.16.0 (served by the server at `/$/ui/vendor/maplibre/`, BSD-3-Clause) and hides
   the drawing. The map gets every geometry put in longitude/latitude (a CRS that cannot be

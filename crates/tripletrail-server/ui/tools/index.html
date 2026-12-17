@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en" data-site-name="{{SITE_NAME}}" data-docs-url="{{DOCS}}" data-ui-theme="{{UI_THEME}}" data-default-dataset="{{DEFAULT_DATASET}}" data-map-view="{{MAP_VIEW}}" data-map-views="{{MAP_VIEWS}}" data-admin="{{ADMIN}}" data-assets="{{ASSETS}}" data-matgui="{{MATGUI}}"{{MISSING}}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{SITE_NAME}}</title>
+<link rel="icon" href="{{FAVICON}}">
+<link rel="stylesheet" href="{{MATGUI}}yasgui.min.css">
+<link rel="stylesheet" href="{{ASSETS}}app.css">
+{{CUSTOM_CSS}}
+{{BRAND_STYLE}}
+<script>
+  // Apply the stored theme before anything paints (same key and values as MatGUI).
+  (function () {
+    var pref = document.documentElement.getAttribute("data-ui-theme") || "auto";
+    try { pref = localStorage.getItem("tripletrail-theme") || pref; } catch (e) {}
+    var dark = pref === "dark" || (pref === "auto" && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+  })();
+</script>
+<!-- The tools app (#1334): the tools of tools/ with a context of their own, at /~/. -->
+<script type="module" src="{{ASSETS}}tools/shell.js"></script>
+</head>
+<body class="tools-app">
+<a class="skip-link" href="#main">Skip to the content</a>
+<header class="topbar">
+  <a class="brand" data-route href="/~/">{{LOGO}}<span>{{TOPBAR_NAME}}</span></a>
+  <nav class="tabs" aria-label="Tools" id="tools-tabs">
+    <a href="/~/" data-route data-tool="search">Search</a>
+    <a href="/~/" data-route data-tool="map">Map</a>
+    <a href="/~/" data-route data-tool="explore">Explore</a>
+    <a href="/~/" data-route data-tool="describe">Describe</a>
+    <a href="/~/" data-route data-tool="query">Query</a>
+  </nav>
+  <div class="top-right">
+    <label class="tools-ds" id="tools-ds-box" hidden><span>Dataset</span> <select id="tools-ds"></select></label>
+    <a class="btn small" id="tools-admin" href="{{ADMIN}}" hidden>Admin</a>
+    <a class="icon-btn docs-link" id="docs-link" target="_blank" rel="noopener" title="Documentation: the user guide, in a new tab" aria-label="Documentation">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>
+    </a>
+    <button class="icon-btn" id="theme-btn" type="button" title="Theme: auto" aria-label="Theme">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg>
+    </button>
+  </div>
+</header>
+{{BANNER}}
+
+<main id="main">
+  <section class="page tools-start" id="page-start" hidden>
+    <h1>Find what is in the data</h1>
+    <form class="tools-find" id="start-form" role="search">
+      <label class="field">Dataset <select id="start-ds" name="ds"></select></label>
+      <label class="field grow">Search by name <input type="search" id="start-q" name="q" autocomplete="off" spellcheck="false" placeholder="A name, a label"></label>
+      <button class="btn primary" type="submit">Search</button>
+    </form>
+    <p class="muted" id="start-status" role="status"></p>
+    <ul class="tools-results" id="start-results"></ul>
+    <p class="muted tools-empty" id="start-empty" hidden>There is no dataset here that you may read.</p>
+  </section>
+
+  <section class="page page-query" id="page-query" hidden>
+    <div class="query-bar">
+      <label hidden>Dataset <select id="query-ds"></select></label>
+      <span class="chip" id="query-mode"></span>
+      <select id="query-examples" aria-label="Example queries" title="Open an example query in a new tab" hidden></select>
+      <span class="grow"></span>
+    </div>
+    <div id="yasgui"><p class="muted loading">Loading MatGUI…</p></div>
+  </section>
+  <section class="page page-map" id="page-map" hidden></section>
+  <section class="page page-search" id="page-search" hidden></section>
+  <section class="page page-explore" id="page-explore" hidden></section>
+  <section class="page page-describe" id="page-describe" hidden>
+    <form class="tools-find" id="describe-form">
+      <label class="field grow">IRI <input type="url" id="describe-iri" name="iri" autocomplete="off" spellcheck="false" placeholder="https://…" required></label>
+      <button class="btn primary" type="submit">Describe</button>
+    </form>
+    <nav class="tools-cross" id="describe-cross" aria-label="Open this resource in" hidden></nav>
+    <iframe class="describe-frame" id="describe-frame" title="The resource's description" hidden></iframe>
+  </section>
+  <section class="page tools-missing" id="page-missing" hidden>
+    <h1>Not found, or not for you</h1>
+    <p>There is nothing here by that name, or you may not read it.</p>
+    <p><a href="/~/" data-route>Back to the tools</a></p>
+  </section>
+</main>
+{{FOOTER}}
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<noscript><p class="noscript">The TripleTrail tools need JavaScript. The SPARQL endpoints work without it.</p></noscript>
+</body>
+</html>

@@ -128,6 +128,8 @@ pub fn routes() -> Vec<String> {
             .chain(RDF4J)
             .map(|s| (*s).to_owned()),
     );
+    // The tools app (`--ui tools`, #1334), before the datasets.
+    all.push("/~/**".to_owned());
     // Any other path, a dataset's own IRI under its `--base-iri` (Linked Data, #141).
     all.push("/**".to_owned());
     all
