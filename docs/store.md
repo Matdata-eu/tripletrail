@@ -485,7 +485,10 @@ there: `Engine::new_oxigraph()` or `TRIPLETRAIL_STORE=oxigraph`, `tripletrail se
   - A checkpoint larger than 1 GiB is mapped without being read, and its files are checked
     against their sums in the background (#436). The check pauses while the store is being
     written, rests after each read as long as the read took, and tells the kernel to drop the
-    pages it read, so that it does not push the store's own pages out of memory (#437).
+    pages it read, so that it does not push the store's own pages out of memory (#437). It
+    keeps the pages that were in memory before it started (#1058): a store just loaded or
+    copied stays in the page cache, where dropping them made its first queries read the
+    indexes from disk.
 - **Memory counted.** `Store::memory_use()` gives roughly the heap bytes of the dictionary, the
   quads in memory (segments in a mapped checkpoint are files, not heap), the parsed geometries,
   the union default graph's copies and, once built, the string ranks (#392: 4 bytes per term
