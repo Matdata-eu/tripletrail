@@ -1778,13 +1778,43 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
             "responses": { "200": { "description": "The datasets", "content": { JSON: { "schema": { "type": "object" } } } } },
         }}),
     );
-    let format = param(
-        "f",
+    // Asked with a format the API has not: 406 (#1305).
+    let unsupported = json!({ "description": "A format f does not name (RFC 9457)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } });
+    let timeout = param(
+        "timeout",
         "query",
-        json!({ "type": "string", "enum": ["jsonld", "json", "geojson", "csv"] }),
-        "jsonld (the default); json, without @context; geojson, for datasets with a geometry; csv",
+        json!({ "type": "string", "examples": ["30", "500ms", "2m"] }),
+        "How long the request may take: seconds, or with ms, s or m; never more than the server's timeout",
     );
     for set in sets {
+        // GeoJSON only for a dataset with a geometry (else 400).
+        let format = if set.geometry.is_some() {
+            param(
+                "f",
+                "query",
+                json!({ "type": "string", "enum": ["jsonld", "json", "geojson", "csv"] }),
+                "jsonld (the default); json, without @context; geojson; csv",
+            )
+        } else {
+            param(
+                "f",
+                "query",
+                json!({ "type": "string", "enum": ["jsonld", "json", "csv"] }),
+                "jsonld (the default); json, without @context; csv",
+            )
+        };
+        // The answers in the formats besides JSON(-LD): GeoJSON and CSV (#1305).
+        let others = |geojson: &str| {
+            let mut m = Map::new();
+            if set.geometry.is_some() {
+                m.insert(
+                    GEOJSON.into(),
+                    json!({ "schema": { "type": "object", "description": geojson } }),
+                );
+            }
+            m.insert("text/csv".into(), json!({ "schema": { "type": "string", "description": "A header row of id, type and the keys, then a row per record" } }));
+            m
+        };
         let name = schema_name(&set.slug);
         let mut properties = Map::new();
         properties.insert("id".into(), json!({ "type": "string", "format": "uri" }));
@@ -1817,6 +1847,7 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
                 "Records to skip",
             ),
         ];
+        list_params.push(timeout.clone());
         if set.label.is_some() {
             list_params.push(param(
                 "q",
@@ -1851,6 +1882,15 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
                 "prev": { "type": "string", "format": "uri" },
             },
         });
+        let mut page_content = Map::new();
+        page_content.insert(JSON_LD.into(), json!({ "schema": page }));
+        page_content.insert(JSON.into(), json!({ "schema": page }));
+        page_content.extend(others("A FeatureCollection of the page's records"));
+        let mut one_content = Map::new();
+        let one = json!({ "$ref": format!("#/components/schemas/{name}") });
+        one_content.insert(JSON_LD.into(), json!({ "schema": one }));
+        one_content.insert(JSON.into(), json!({ "schema": one }));
+        one_content.extend(others("The record as a Feature"));
         let if_match = param(
             "If-Match",
             "header",
@@ -1871,8 +1911,9 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
                     "summary": format!("{}: records", set.title),
                     "parameters": list_params,
                     "responses": {
-                        "200": { "description": "A page of records", "content": { JSON_LD: { "schema": page }, JSON: { "schema": page } } },
+                        "200": { "description": "A page of records", "content": page_content },
                         "400": error,
+                        "406": unsupported,
                     },
                 },
                 "post": {
@@ -1896,13 +1937,12 @@ fn openapi(entry: &Entry, base: &str, sets: &[ApiSet]) -> Value {
                 "parameters": [
                     param("id", "path", json!({ "type": "string" }), "The record's IRI, percent-encoded"),
                     format,
+                    timeout,
                 ],
                 "responses": {
-                    "200": { "description": "The record", "content": {
-                        JSON_LD: { "schema": { "$ref": format!("#/components/schemas/{name}") } },
-                        JSON: { "schema": { "$ref": format!("#/components/schemas/{name}") } },
-                    } },
+                    "200": { "description": "The record", "content": one_content },
                     "404": error,
+                    "406": unsupported,
                 },
             },
             "put": {

@@ -348,6 +348,59 @@ fn records_from_the_shapes() {
     for name in ["limit", "offset", "q", "bbox", "country", "hasOperator"] {
         assert!(names.contains(&name), "{name}: {names:?}");
     }
+    // The definition's parameters are those the endpoint takes, as its own 400 lists them
+    // (#1305): q and timeout too.
+    // An error comes back as its text.
+    let refused: Value = serde_json::from_str(
+        get(&format!("{api}/v1/Station?colour=red"))
+            .2
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let detail = refused["detail"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{refused}"));
+    let takes: std::collections::BTreeSet<&str> = detail
+        .split("this resource takes ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{detail}"))
+        .split(", ")
+        .collect();
+    let defined_params: std::collections::BTreeSet<&str> = names.iter().copied().collect();
+    assert_eq!(defined_params, takes);
+    // Every format f names has its content type, and a format it does not name is 406.
+    let content: Vec<&str> = list["responses"]["200"]["content"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    for kind in [
+        "application/ld+json",
+        "application/json",
+        "application/geo+json",
+        "text/csv",
+    ] {
+        assert!(content.contains(&kind), "{kind}: {content:?}");
+    }
+    assert!(list["responses"]["406"].is_object(), "{list}");
+    let one = &openapi["paths"]["/v1/Station/{id}"]["get"];
+    assert!(one["responses"]["406"].is_object(), "{one}");
+    assert!(
+        one["responses"]["200"]["content"]["text/csv"].is_object(),
+        "{one}"
+    );
+    // Without a geometry, no GeoJSON.
+    let operators = &openapi["paths"]["/v1/Operator"]["get"];
+    assert!(
+        operators["responses"]["200"]["content"]["application/geo+json"].is_null(),
+        "{operators}"
+    );
+    assert_eq!(
+        operators["parameters"][0]["schema"]["enum"],
+        serde_json::json!(["jsonld", "json", "csv"])
+    );
     let schema = &openapi["components"]["schemas"]["Station"]["properties"];
     assert_eq!(schema["tracks"]["type"], "integer");
     assert_eq!(
