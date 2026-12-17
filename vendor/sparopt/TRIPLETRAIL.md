@@ -1,6 +1,7 @@
 # sparopt, patched for TripleTrail
 
-This is [sparopt](https://crates.io/crates/sparopt) 0.3.9, Oxigraph's SPARQL optimizer
+This is [sparopt](https://crates.io/crates/sparopt) 0.3.9 with the fixes of 0.3.10 (#1340, item
+27; `Cargo.toml` keeps 0.3.9, as oxigraph 0.5.13 asks for `=0.3.9`), Oxigraph's SPARQL optimizer
 (MIT OR Apache-2.0, by Tpt; used here under the MIT license, see `LICENSE-MIT`), used through `[patch.crates-io]` in the workspace and in
 `python/Cargo.toml`. Every change is marked with an `tripletrail:` comment in `src/optimizer.rs`
 (and `src/type_inference.rs`).
@@ -198,3 +199,6 @@ again, and check the tests.
 26. **`IN ()` is false** (#1272, in `src/algebra.rs`): an empty list is false without evaluating
     the left side, as Jena and Oxigraph 0.5.14 have it; upstream gave an error when the left
     side was one.
+27. **`+` keeps its operands in order** (#1340, from sparopt 0.3.10, in `src/algebra.rs`): the
+    normalizer ordered them by hash, as for `*`, but `+` is not commutative on every pair of
+    types. The rest of 0.3.10 is a comment's formatting.

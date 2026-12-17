@@ -313,7 +313,9 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:7878/rail_v1/query \
   [operations](../server.md#operations). A write that finds a dataset over its memory
   quota first drops the indexes its queries built (full-text, spatial, range), which the
   next query that needs one builds again; only when the data alone is over the quota are
-  writes refused.
+  writes refused. The range indexes that `serve` builds at start take at most an eighth of
+  the dataset's memory quota or of `--memory-limit`; it leaves the rest to the queries that
+  need them, and its log line says how many it left.
 - With a limits file, the **Limits** section of a dataset's dialog on the Datasets page of
   the web UI sets that dataset's limits: requests at once, the queue, timeouts, rows, upload
   size, query memory and the disk and memory quotas, with the dataset's memory and disk use
