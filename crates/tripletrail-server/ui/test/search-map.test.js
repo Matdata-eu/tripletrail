@@ -2,7 +2,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { mapQuery, featureId } = require("../search-map.js");
+const { mapQuery, leftNote, featureId } = require("../search-map.js");
 
 const facets = [
   { key: "electrified", values: [] },
@@ -50,4 +50,13 @@ test("mapQuery: what the Map page cannot say is named, not dropped silently", ()
 test("featureId: the OGC API's feature path of an IRI", () => {
   assert.equal(featureId("https://example.org/rail#S01"), "https%3A%2F%2Fexample.org%2Frail%2523S01");
   assert.equal(featureId("https://x.org/a?b=1%"), "https%3A%2F%2Fx.org%2Fa%253Fb%3D1%2525");
+});
+
+test("leftNote: says the Map page shows more, then what it can't filter by (#1380)", () => {
+  assert.equal(leftNote([]), "");
+  assert.equal(leftNote(["from is Brussels-South or from is Mechelen"]),
+    "The Map page can't filter by this, so it shows more: from is Brussels-South or from is Mechelen");
+  assert.equal(leftNote(["from is Mechelen", 'the name search "S0"']),
+    `The Map page can't filter by these, so it shows more: from is Mechelen; the name search "S0"`);
+  assert.doesNotMatch(leftNote(["x is 1"]), /^Without/);
 });
