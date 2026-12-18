@@ -313,7 +313,9 @@ Above the results, **Table**, **Cards** and **Map** switch how they show:
   the properties with one value per result sort; the arrow shows which.
 - **Cards** show each result's name, its class and the shown properties, for a few results with
   long values.
-- **Map**, for a class with geometry, lists the results beside a map of them: pointing at one
+- **Map**, for a class the Map page has a layer of, lists the results beside a map of them
+  (also a class drawn with a linked feature's geometry, such as masts drawn with the section
+  they stand on; the link itself, `onSection`, is a facet and a column like any other): pointing at one
   in the list lights it up on the map, and the other way round, and a click on the map opens its
   describe page. **Open on the Map page** opens the class's layer alone there with the filters
   that page can say (ticked values, number ranges, words in a text, the map area); what it
