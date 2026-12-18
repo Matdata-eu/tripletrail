@@ -857,6 +857,18 @@ itself is not lent (`import-atlas --hidden-from` hides the facets as well as the
 the map's track facets do not reach the describe pages of sidings). `profile=` (IRIs, repeated or comma-separated) keeps only the node
 shapes `tts:inProfile` one of them, and those in no profile, which are in all.
 
+<a id="profiles-on-the-readers"></a>The readers take `profile=` too (#1367): `/{ds}/search/…`
+and the describe pages (`/{ds}/describe` and the Linked Data pages) lay out what they show
+with the shapes of the profiles asked for, and the links they make (to describe pages, from
+search results and from a describe page to other resources) keep `profile=`, as they keep
+`preview=`. A profile the shapes neither declare (`a tts:Profile`) nor name (`tts:inProfile`)
+is `400 Unknown profile <iri>` (with `preview=`, a profile the preview's files declare is known
+too), and so is a profile that is not an IRI. A profile chooses
+shapes only: it never hides data that SPARQL gives the same caller, and never shows what the
+caller may not read. What the server keeps from the shapes (a search's classes and their
+properties, and its class counts) is kept per profile. The map (tiles, `style.json`, facets) and Explore do not take
+it yet.
+
 #### Validity
 
 A node shape of a pack or of the dataset's own set says where the validity of its classes'
@@ -4111,7 +4123,8 @@ curl -H 'Accept: text/turtle' https://data.example.org/op/BE123
 - **Any IRI.** `/{ds}/describe?iri=<iri>` describes any resource, also outside the base
   IRIs, with the same formats. With `preview=<id>`, a preview's shapes (`POST
   /{ds}/tiles/preview`) lay out the page in place of the dataset's own, and its links to other
-  resources keep the preview; an unknown or expired id is `404`.
+  resources keep the preview; an unknown or expired id is `404`. With `profile=<iri>`, the
+  page uses the shapes of that [profile](#profiles-on-the-readers) and its links keep it.
 
 A dataset name or a service path (`/kg`, `/sparql`, `/$/...`) answers as before, so keep
 those out of your IRIs' first path segment. Datasets are also found by their VoID description
@@ -4436,6 +4449,9 @@ reader's shapes, and a limited caller sees only what it can read.
   They come from the profile of what the caller may read (1,000 instances of each class), so a
   property only on untyped resources is not listed, and `count` is that sample's.
   `timeout=` asks for a shorter time than the dataset's query timeout.
+- Every `/{ds}/search/…` endpoint takes `profile=` (IRIs, repeated or comma-separated, #1367):
+  the classes and properties come from the shapes of those [profiles](#profiles-on-the-readers),
+  and the `describe` links keep it.
 - `GET /{ds}/search/classes` lists the classes to search, in the order the **Records** and
   **Search** pages open on the first of (#1283): the classes a node shape of the dataset's own
   set or its pack targets (`shaped`: true) and that have instances, then the others, then
