@@ -1062,8 +1062,10 @@ two requests:
   `description` too: `datatype` offers the XSD and GeoSPARQL literal types (`geo:wktLiteral`…),
   each with a line on what it holds. The Shapes page builds its **Constraints** block and
   **+ Constraint** menu from these fields alone.
-  The web UI draws these, and the record forms, with one renderer, `/$/ui/forms.js`
-  (`window.TripleTrailForms`): editors and viewers are looked up by the local name of a field's
+  The web UI draws these, and the record forms, with one renderer, the ES module
+  `/$/ui/core/forms.js` (#41; it was the classic script `/$/ui/forms.js`, which now answers
+  404). Import it (`import * as Forms from "/$/ui/core/forms.js"`); the admin pages also find
+  it as `window.TripleTrailForms`, which `/$/ui/admin/modules.js` sets before they run. Editors and viewers are looked up by the local name of a field's
   `dash:editor` or `dash:viewer` (`BooleanSelectEditor`, `EnumSelectEditor`, `TextAreaEditor`,
   `TextAreaWithLangEditor`, `TextFieldEditor`, `DatePickerEditor`, `DateTimePickerEditor`,
   `URIEditor`; `LiteralViewer`, `URIViewer`, `LabelViewer`, `ImageViewer`), else chosen by the
@@ -4842,7 +4844,7 @@ zooms in to its `minZoom`, and a funnel that opens its filters, with the number 
 on. On the map, under the zoom buttons: **Zoom to all the data** (the collections' extents
 from the OGC API), the **Base map** menu (the base maps above, the first also in grey, and
 none), **Tools**, **Time**, **Export**, **Cite this map** and **Fullscreen**, which takes the
-layer list and the detail panel along. **Time** (`/$/ui/map-share.js`, #37), shown when a
+layer list and the detail panel along. **Time** (`/$/ui/core/map-share.js`, #37), shown when a
 collection has a `tts:time`, sets `datetime` from two sliders over the span of the
 collections' temporal extents (an open end up to today), or from dates typed; it goes into the
 page's link and the tiles', facets' and OGC API links' requests. **Export** downloads the map as
@@ -4851,7 +4853,7 @@ a PNG with a title, a scale bar, a north arrow, the legend of the layers shown a
 map** gives a text with the dataset, its data version, the day, the page's link, the time, and
 per layer shown its OGC API items and the SPARQL of its features under the filters (`query` of
 its facet counts).
-**Tools** (`/$/ui/map-tools.js`, #33) draws an area every layer is filtered by (a rectangle
+**Tools** (`/$/ui/tools/map-tools.js`, #33) draws an area every layer is filtered by (a rectangle
 or polygon as a `POLYGON`, a circle as its centre with `rel=dwithin` and its radius as
 `dist`, a corridor as a `LINESTRING` with `rel=dwithin`, or the geometry of the feature open
 in the detail panel by its IRI, with **Filter by it**, or the features of another layer as its

@@ -444,6 +444,10 @@ plain JavaScript in three folders (#41, tracker #39):
 - `admin/`: the pages that manage the server, and the shell (`index.html`, `app.js`): Datasets,
   Shapes, Records, Import, Workbench, Access, Tasks, Server, the tour and "view as".
 
+The core and the tools are ES modules, served under their folders (`/$/ui/tools/map.js`), so
+that their imports resolve as the files lie; the admin pages are classic scripts, and
+`admin/modules.js` hands them what they use of the modules on `window`. The tools' text is in
+one table, `core/text.js` (English only for now; the Query tool's strings so far).
 Nothing in `core/` or `tools/` uses `admin/`, and no tool names a `/$/…` path: each takes the
 server's resources, the vendor files and the links to other pages from the context it is given
 (`ui.ctx`), so the tools can also run under another path. `ui/test/modules.test.js` checks both.

@@ -18,25 +18,17 @@
     document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
   })();
 </script>
-<script src="/$/ui/context.js" defer></script>
-<script src="/$/ui/kit.js" defer></script>
-<script src="/$/ui/ai.js" defer></script>
+<!-- The core and the tools are ES modules (#41): this hands the admin pages theirs first. -->
+<script type="module" src="/$/ui/admin/modules.js"></script>
 <script src="/$/ui/workbench.js" defer></script>
 <script src="/$/ui/access.js" defer></script>
 <script src="/$/ui/row-rules.js" defer></script>
-<script src="/$/ui/forms.js" defer></script>
 <script src="/$/ui/shapes-draft.js" defer></script>
 <script src="/$/ui/shapes-lens.js" defer></script>
 <script src="/$/ui/shapes-changes.js" defer></script>
 <script src="/$/ui/shapes-diagram.js" defer></script>
 <script src="/$/ui/shapes-table.js" defer></script>
 <script src="/$/ui/shapes.js" defer></script>
-<script src="/$/ui/map-tools.js" defer></script>
-<script src="/$/ui/map-ogc.js" defer></script>
-<script src="/$/ui/map-context.js" defer></script>
-<script src="/$/ui/map-share.js" defer></script>
-<script src="/$/ui/map-overview.js" defer></script>
-<script src="/$/ui/map.js" defer></script>
 <script src="/$/ui/search.js" defer></script>
 <script src="/$/ui/import.js" defer></script>
 <script src="/$/ui/records.js" defer></script>
@@ -45,12 +37,7 @@
 <script src="/$/ui/records-bulk.js" defer></script>
 <script src="/$/ui/records-geometry.js" defer></script>
 <script src="/$/ui/records-import.js" defer></script>
-<script src="/$/ui/explore.js" defer></script>
-<script src="/$/ui/search-facets.js" defer></script>
-<script src="/$/ui/search-map.js" defer></script>
-<script src="/$/ui/builder.js" defer></script>
 <script src="/$/ui/datasets-table.js" defer></script>
-<script src="/$/ui/query.js" defer></script>
 <script src="/$/ui/app.js" defer data-matgui="{{MATGUI}}"></script>
 <script src="/$/ui/guide.js" defer data-matgui="{{MATGUI}}" data-version="{{VERSION}}"></script>
 </head>

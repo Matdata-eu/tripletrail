@@ -54,6 +54,31 @@ const BASE_JS: &str = include_str!("../ui/core/base.js");
 const CONTEXT_JS: &str = include_str!("../ui/core/context.js");
 const KIT_JS: &str = include_str!("../ui/core/kit.js");
 const QUERY_JS: &str = include_str!("../ui/tools/query.js");
+const MODULES_JS: &str = include_str!("../ui/admin/modules.js");
+const TEXT_JS: &str = include_str!("../ui/core/text.js");
+
+/// The ES modules of the web UI (#41), served under their folders (`/$/ui/tools/map.js`) so
+/// that their imports (`../core/map-share.js`) resolve as the files lie.
+const MODULES: &[(&str, &str, &str)] = &[
+    ("core", "context.js", CONTEXT_JS),
+    ("core", "kit.js", KIT_JS),
+    ("core", "text.js", TEXT_JS),
+    ("core", "forms.js", FORMS_JS),
+    ("core", "map-share.js", MAP_SHARE_JS),
+    ("tools", "ai.js", AI_JS),
+    ("tools", "query.js", QUERY_JS),
+    ("tools", "map.js", MAP_JS),
+    ("tools", "map-tools.js", MAP_TOOLS_JS),
+    ("tools", "map-ogc.js", MAP_OGC_JS),
+    ("tools", "map-context.js", MAP_CONTEXT_JS),
+    ("tools", "map-overview.js", MAP_OVERVIEW_JS),
+    ("tools", "builder.js", BUILDER_JS),
+    ("tools", "search-facets.js", SEARCH_FACETS_JS),
+    ("tools", "search-map.js", SEARCH_MAP_JS),
+    ("tools", "explore.js", EXPLORE_JS),
+    ("admin", "modules.js", MODULES_JS),
+];
+
 /// Release notes for the What's new dialog, newest first.
 pub(crate) const WHATS_NEW: &str = include_str!("../ui/whats-new.json");
 const ICON: &str = include_str!("../ui/icon.svg");
@@ -476,6 +501,11 @@ pub(crate) fn serve(
                 .push(("X-Content-Type-Options", "nosniff".to_owned()));
             Ok(reply)
         }
+        [folder @ ("core" | "tools" | "admin"), file] => MODULES
+            .iter()
+            .find(|(d, f, _)| d == folder && f == file)
+            .map(|(_, _, text)| page("text/javascript; charset=utf-8", text))
+            .ok_or_else(|| HttpError(404, "not found".to_owned())),
         ["graphql.js"] => Ok(page("text/javascript; charset=utf-8", GRAPHQL_JS)),
         ["api-docs.js"] => Ok(page("text/javascript; charset=utf-8", API_DOCS_JS)),
         ["app.js"] => Ok(page("text/javascript; charset=utf-8", APP_JS)),
@@ -483,12 +513,6 @@ pub(crate) fn serve(
         ["guide.js"] => Ok(page("text/javascript; charset=utf-8", GUIDE_JS)),
         ["workbench.js"] => Ok(page("text/javascript; charset=utf-8", WORKBENCH_JS)),
         ["access.js"] => Ok(page("text/javascript; charset=utf-8", ACCESS_JS)),
-        ["map.js"] => Ok(page("text/javascript; charset=utf-8", MAP_JS)),
-        ["map-tools.js"] => Ok(page("text/javascript; charset=utf-8", MAP_TOOLS_JS)),
-        ["map-ogc.js"] => Ok(page("text/javascript; charset=utf-8", MAP_OGC_JS)),
-        ["map-context.js"] => Ok(page("text/javascript; charset=utf-8", MAP_CONTEXT_JS)),
-        ["map-share.js"] => Ok(page("text/javascript; charset=utf-8", MAP_SHARE_JS)),
-        ["map-overview.js"] => Ok(page("text/javascript; charset=utf-8", MAP_OVERVIEW_JS)),
         ["search.js"] => Ok(page("text/javascript; charset=utf-8", SEARCH_JS)),
         ["shapes.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_JS)),
         ["datasets-table.js"] => Ok(page("text/javascript; charset=utf-8", DATASETS_TABLE_JS)),
@@ -497,16 +521,11 @@ pub(crate) fn serve(
         ["shapes-changes.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_CHANGES_JS)),
         ["shapes-diagram.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_DIAGRAM_JS)),
         ["shapes-table.js"] => Ok(page("text/javascript; charset=utf-8", SHAPES_TABLE_JS)),
-        ["explore.js"] => Ok(page("text/javascript; charset=utf-8", EXPLORE_JS)),
-        ["ai.js"] => Ok(page("text/javascript; charset=utf-8", AI_JS)),
         // The `tts:` vocabulary, which the AI assistant (#146) gives its model.
         ["tts.ttl"] => Ok(page(
             "text/turtle; charset=utf-8",
             tripletrail::shapes::VOCABULARY,
         )),
-        ["builder.js"] => Ok(page("text/javascript; charset=utf-8", BUILDER_JS)),
-        ["search-facets.js"] => Ok(page("text/javascript; charset=utf-8", SEARCH_FACETS_JS)),
-        ["search-map.js"] => Ok(page("text/javascript; charset=utf-8", SEARCH_MAP_JS)),
         ["import.js"] => Ok(page("text/javascript; charset=utf-8", IMPORT_JS)),
         ["records.js"] => Ok(page("text/javascript; charset=utf-8", RECORDS_JS)),
         ["records-edit.js"] => Ok(page("text/javascript; charset=utf-8", RECORDS_EDIT_JS)),
@@ -514,10 +533,6 @@ pub(crate) fn serve(
         ["records-bulk.js"] => Ok(page("text/javascript; charset=utf-8", RECORDS_BULK_JS)),
         ["records-geometry.js"] => Ok(page("text/javascript; charset=utf-8", RECORDS_GEOMETRY_JS)),
         ["records-import.js"] => Ok(page("text/javascript; charset=utf-8", RECORDS_IMPORT_JS)),
-        ["forms.js"] => Ok(page("text/javascript; charset=utf-8", FORMS_JS)),
-        ["context.js"] => Ok(page("text/javascript; charset=utf-8", CONTEXT_JS)),
-        ["kit.js"] => Ok(page("text/javascript; charset=utf-8", KIT_JS)),
-        ["query.js"] => Ok(page("text/javascript; charset=utf-8", QUERY_JS)),
         ["row-rules.js"] => Ok(page("text/javascript; charset=utf-8", ROW_RULES_JS)),
         ["describe-map.js"] => Ok(page("text/javascript; charset=utf-8", DESCRIBE_MAP_JS)),
         ["describe.js"] => Ok(page("text/javascript; charset=utf-8", DESCRIBE_JS)),
@@ -635,6 +650,8 @@ mod tests {
             ("context.js", super::CONTEXT_JS),
             ("kit.js", super::KIT_JS),
             ("query.js", super::QUERY_JS),
+            ("modules.js", super::MODULES_JS),
+            ("text.js", super::TEXT_JS),
             ("whats-new.json", super::WHATS_NEW),
         ] {
             for marker in ["<<<<<<< ", "=======\n", ">>>>>>> "] {

@@ -2336,7 +2336,17 @@ fn the_web_ui_and_its_embedded_matgui() {
     assert_eq!(status(get(&base, "/$/ui/vendor/matgui/nope.js")), 404);
     // The Map page (#139): its page and script.
     let page = get(&base, "/$/ui/map/kg").unwrap().into_string().unwrap();
-    assert!(page.contains("/$/ui/map.js") && page.contains("id=\"page-map\""));
+    assert!(page.contains("/$/ui/admin/modules.js") && page.contains("id=\"page-map\""));
+    // The tools are ES modules under their folder (#41), so that their imports resolve.
+    let map = get(&base, "/$/ui/tools/map.js").unwrap();
+    assert_eq!(map.content_type(), "text/javascript");
+    assert!(
+        map.into_string()
+            .unwrap()
+            .contains("from \"../core/map-share.js\"")
+    );
+    assert_eq!(status(get(&base, "/$/ui/tools/nope.js")), 404);
+    assert_eq!(status(get(&base, "/$/ui/admin/app.js")), 404);
     // A shared link holds the hidden layers and filters in its query.
     let shared = get(&base, "/$/ui/map/kg?hide=Track&Station.kind=a%20b")
         .unwrap()
@@ -2353,35 +2363,41 @@ fn the_web_ui_and_its_embedded_matgui() {
     ] {
         assert_eq!(get(&base, link).unwrap().into_string().unwrap(), page);
     }
+    let map = get(&base, "/$/ui/tools/map.js")
+        .unwrap()
+        .into_string()
+        .unwrap();
+    assert!(map.contains("export { render, leave }"));
+    // The map's tools (#33), which the map imports.
+    assert!(map.contains("from \"./map-tools.js\""));
     assert!(
-        get(&base, "/$/ui/map.js")
+        get(&base, "/$/ui/tools/map-tools.js")
             .unwrap()
             .into_string()
             .unwrap()
-            .contains("TripleTrailMap")
+            .contains("export { panel")
     );
-    // The map's tools (#33), loaded before the map.
-    let index = get(&base, "/$/ui/map/kg").unwrap().into_string().unwrap();
-    assert!(index.find("/$/ui/map-tools.js").unwrap() < index.find("/$/ui/map.js").unwrap());
-    assert!(
-        get(&base, "/$/ui/map-tools.js")
-            .unwrap()
-            .into_string()
-            .unwrap()
-            .contains("TripleTrailMapTools")
-    );
+    // The flat paths of the modules are gone: they would not find their imports.
+    assert_eq!(status(get(&base, "/$/ui/map.js")), 404);
     // The Explore page (#226): its page, with the start and opened nodes in the query.
     let page = get(&base, "/$/ui/explore/kg?iri=urn%3Aa&open=urn%3Ab")
         .unwrap()
         .into_string()
         .unwrap();
-    assert!(page.contains("/$/ui/explore.js") && page.contains("id=\"page-explore\""));
+    assert!(page.contains("/$/ui/admin/modules.js") && page.contains("id=\"page-explore\""));
     assert!(
-        get(&base, "/$/ui/explore.js")
+        get(&base, "/$/ui/admin/modules.js")
             .unwrap()
             .into_string()
             .unwrap()
-            .contains("TripleTrailExplore")
+            .contains("from \"../tools/explore.js\"")
+    );
+    assert!(
+        get(&base, "/$/ui/tools/explore.js")
+            .unwrap()
+            .into_string()
+            .unwrap()
+            .contains("export { render, leave")
     );
     // The Workbench (#402): its page, script, and vendored editor and tables.
     let page = get(&base, "/$/ui/workbench/abc/shapes/a.ttl")

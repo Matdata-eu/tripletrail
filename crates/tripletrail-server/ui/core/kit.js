@@ -1,127 +1,124 @@
 // What every page of the web UI shares (#41): storage that survives blocked site data, number
 // and time formats, elements, toasts, copy buttons and the API client. Taken out of app.js
-// as it was; the tools get these through the `ui` the shell gives them. Plain JavaScript:
-// `window.TripleTrailKit`.
-"use strict";
+// as it was; the tools get these through the `ui` the shell gives them. An ES module;
+// the admin pages read it as `window.TripleTrailKit` (admin/modules.js).
 
-(function () {
-  const $ = (sel, root = document) => root.querySelector(sel);
+const $ = (sel, root = document) => root.querySelector(sel);
 
-  // ---------- storage (may be unavailable: private windows, blocked site data) ----------
-  const store = {
-    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
-    set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) { /* ignore */ } },
-  };
+// ---------- storage (may be unavailable: private windows, blocked site data) ----------
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) { /* ignore */ } },
+};
 
-  // ---------- formatting ----------
-  const nf = new Intl.NumberFormat();
-  const fmtNum = (n) => (n == null ? "–" : nf.format(n));
-  function fmtBytes(n) {
-    if (n == null) return "–";
-    const u = ["B", "KB", "MB", "GB", "TB"];
-    let i = 0;
-    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-    return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + " " + u[i];
+// ---------- formatting ----------
+const nf = new Intl.NumberFormat();
+const fmtNum = (n) => (n == null ? "–" : nf.format(n));
+function fmtBytes(n) {
+  if (n == null) return "–";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + " " + u[i];
+}
+function fmtTime(s) {
+  if (!s) return "–";
+  const d = new Date(s);
+  return isNaN(d) ? s : d.toLocaleString();
+}
+/** A time (ms since 1970) as "5 min ago", "3 h ago", "2 days ago"; a date once older. */
+function fmtAgo(ms) {
+  const sec = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (sec < 60) return "just now";
+  if (sec < 3600) return Math.round(sec / 60) + " min ago";
+  if (sec < 86400) return Math.round(sec / 3600) + " h ago";
+  if (sec < 30 * 86400) return Math.round(sec / 86400) + " days ago";
+  return new Date(ms).toLocaleDateString();
+}
+function fmtDuration(sec) {
+  if (sec == null) return "–";
+  const d = Math.floor(sec / 86400), h = Math.floor(sec / 3600) % 24, m = Math.floor(sec / 60) % 60;
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m ${sec % 60}s` : `${sec}s`;
+}
+function el(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? "" : v);
   }
-  function fmtTime(s) {
-    if (!s) return "–";
-    const d = new Date(s);
-    return isNaN(d) ? s : d.toLocaleString();
+  for (const c of children.flat()) if (c != null) e.append(c.nodeType ? c : String(c));
+  return e;
+}
+function toast(message, kind = "") {
+  const t = el("div", { class: "toast " + kind, role: kind === "bad" ? "alert" : "status" }, message);
+  $("#toasts").append(t);
+  setTimeout(() => t.remove(), kind === "bad" ? 8000 : 4000);
+}
+
+// ---------- copy and share ----------
+/** Puts `text` on the clipboard, and says so: `what` names it ("IRI", "Link"). Pages served
+ *  over plain HTTP (not localhost) have no Clipboard API: a hidden text area does it there. */
+async function copyText(text, what = "Text") {
+  let done = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); done = true; }
+  } catch (e) { /* the fallback below */ }
+  if (!done) {
+    const area = el("textarea", { readonly: true, "aria-hidden": "true", style: "position:fixed;top:0;left:0;opacity:0;pointer-events:none" });
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    try { done = document.execCommand("copy"); } catch (e) { done = false; }
+    area.remove();
   }
-  /** A time (ms since 1970) as "5 min ago", "3 h ago", "2 days ago"; a date once older. */
-  function fmtAgo(ms) {
-    const sec = Math.max(0, Math.round((Date.now() - ms) / 1000));
-    if (sec < 60) return "just now";
-    if (sec < 3600) return Math.round(sec / 60) + " min ago";
-    if (sec < 86400) return Math.round(sec / 3600) + " h ago";
-    if (sec < 30 * 86400) return Math.round(sec / 86400) + " days ago";
-    return new Date(ms).toLocaleDateString();
-  }
-  function fmtDuration(sec) {
-    if (sec == null) return "–";
-    const d = Math.floor(sec / 86400), h = Math.floor(sec / 3600) % 24, m = Math.floor(sec / 60) % 60;
-    return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m ${sec % 60}s` : `${sec}s`;
-  }
-  function el(tag, attrs = {}, ...children) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs)) {
-      if (v == null || v === false) continue;
-      if (k === "class") e.className = v;
-      else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
-      else e.setAttribute(k, v === true ? "" : v);
+  if (done) toast(what + " copied");
+  else prompt("Copy the " + what.toLowerCase() + ":", text);
+  return done;
+}
+const COPY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const DONE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5 10 17l9-10"/></svg>';
+/** A small button that copies `text` (an IRI, by default) to the clipboard. */
+function copyButton(text, what = "IRI") {
+  const b = el("button", { type: "button", class: "copy-btn", title: "Copy the " + what.toLowerCase() + ": " + text, "aria-label": "Copy the " + what.toLowerCase() });
+  b.innerHTML = COPY_ICON;
+  b.addEventListener("click", async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (await copyText(text, what)) {
+      b.innerHTML = DONE_ICON;
+      b.classList.add("done");
+      setTimeout(() => { b.innerHTML = COPY_ICON; b.classList.remove("done"); }, 1500);
     }
-    for (const c of children.flat()) if (c != null) e.append(c.nodeType ? c : String(c));
-    return e;
-  }
-  function toast(message, kind = "") {
-    const t = el("div", { class: "toast " + kind, role: kind === "bad" ? "alert" : "status" }, message);
-    $("#toasts").append(t);
-    setTimeout(() => t.remove(), kind === "bad" ? 8000 : 4000);
-  }
+  });
+  return b;
+}
+/** `text` (an IRI, an endpoint) followed by its copy button. */
+const withCopy = (text, what) => el("span", { class: "with-copy" }, el("span", { class: "mono" }, text), copyButton(text, what));
 
-  // ---------- copy and share ----------
-  /** Puts `text` on the clipboard, and says so: `what` names it ("IRI", "Link"). Pages served
-   *  over plain HTTP (not localhost) have no Clipboard API: a hidden text area does it there. */
-  async function copyText(text, what = "Text") {
-    let done = false;
-    try {
-      if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); done = true; }
-    } catch (e) { /* the fallback below */ }
-    if (!done) {
-      const area = el("textarea", { readonly: true, "aria-hidden": "true", style: "position:fixed;top:0;left:0;opacity:0;pointer-events:none" });
-      area.value = text;
-      document.body.append(area);
-      area.select();
-      try { done = document.execCommand("copy"); } catch (e) { done = false; }
-      area.remove();
-    }
-    if (done) toast(what + " copied");
-    else prompt("Copy the " + what.toLowerCase() + ":", text);
-    return done;
+// ---------- API ----------
+class ApiError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+/** An API client: `api(method, path, {params, form, body, type, signal})` gives the answer's
+ *  JSON (or text), or throws an ApiError. `headers()` adds the caller's (a token);
+ *  `unauthorized()` is told of a 401 before the error is thrown. */
+const client = ({ headers: extra = () => ({}), unauthorized = () => {} } = {}) => async function api(method, path, { params, form, body, type, signal } = {}) {
+  const url = new URL(path, location.origin);
+  if (params) for (const [k, v] of Object.entries(params)) if (v != null && v !== "") url.searchParams.set(k, v);
+  // The UI's own requests: a workspace's history leaves them out.
+  const headers = { "X-TripleTrail-Client": "ui", ...extra() };
+  let payload = body;
+  if (form) { payload = new URLSearchParams(form); headers["Content-Type"] = "application/x-www-form-urlencoded"; }
+  if (type) headers["Content-Type"] = type;
+  const r = await fetch(url, { method, headers, body: payload, signal });
+  const text = await r.text();
+  if (!r.ok) {
+    if (r.status === 401) unauthorized();
+    throw new ApiError(r.status, text.trim() || r.statusText);
   }
-  const COPY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-  const DONE_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5 10 17l9-10"/></svg>';
-  /** A small button that copies `text` (an IRI, by default) to the clipboard. */
-  function copyButton(text, what = "IRI") {
-    const b = el("button", { type: "button", class: "copy-btn", title: "Copy the " + what.toLowerCase() + ": " + text, "aria-label": "Copy the " + what.toLowerCase() });
-    b.innerHTML = COPY_ICON;
-    b.addEventListener("click", async (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (await copyText(text, what)) {
-        b.innerHTML = DONE_ICON;
-        b.classList.add("done");
-        setTimeout(() => { b.innerHTML = COPY_ICON; b.classList.remove("done"); }, 1500);
-      }
-    });
-    return b;
-  }
-  /** `text` (an IRI, an endpoint) followed by its copy button. */
-  const withCopy = (text, what) => el("span", { class: "with-copy" }, el("span", { class: "mono" }, text), copyButton(text, what));
+  try { return JSON.parse(text); } catch (e) { return text; }
+};
 
-  // ---------- API ----------
-  class ApiError extends Error {
-    constructor(status, message) { super(message); this.status = status; }
-  }
-  /** An API client: `api(method, path, {params, form, body, type, signal})` gives the answer's
-   *  JSON (or text), or throws an ApiError. `headers()` adds the caller's (a token);
-   *  `unauthorized()` is told of a 401 before the error is thrown. */
-  const client = ({ headers: extra = () => ({}), unauthorized = () => {} } = {}) => async function api(method, path, { params, form, body, type, signal } = {}) {
-    const url = new URL(path, location.origin);
-    if (params) for (const [k, v] of Object.entries(params)) if (v != null && v !== "") url.searchParams.set(k, v);
-    // The UI's own requests: a workspace's history leaves them out.
-    const headers = { "X-TripleTrail-Client": "ui", ...extra() };
-    let payload = body;
-    if (form) { payload = new URLSearchParams(form); headers["Content-Type"] = "application/x-www-form-urlencoded"; }
-    if (type) headers["Content-Type"] = type;
-    const r = await fetch(url, { method, headers, body: payload, signal });
-    const text = await r.text();
-    if (!r.ok) {
-      if (r.status === 401) unauthorized();
-      throw new ApiError(r.status, text.trim() || r.statusText);
-    }
-    try { return JSON.parse(text); } catch (e) { return text; }
-  };
-
-  window.TripleTrailKit = { store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client };
-})();
+export { store, fmtNum, fmtBytes, fmtTime, fmtAgo, fmtDuration, el, toast, copyText, copyButton, withCopy, ApiError, client };
