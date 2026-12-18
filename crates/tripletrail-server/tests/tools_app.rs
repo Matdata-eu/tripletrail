@@ -465,6 +465,140 @@ fn the_config_says_whether_a_key_was_accepted() {
     assert_eq!(page.0, 200);
 }
 
+/// `--tools-config` (#45): the app's title, logo, footer and links, the datasets it lists with
+/// their tools, the one it opens on and its base maps, in its pages and its config.
+#[test]
+fn the_tools_configuration_names_the_app_its_datasets_tools_and_base_maps() {
+    let file = r##"
+title: Rail <network>
+logo: https://brand.example/logo.svg
+accent: "#0b5394"
+footer: © Example Rail & partners
+links:
+  - {label: Privacy, url: https://example.org/privacy}
+datasets:
+  - name: rinf
+    tools: [map, search]
+default: rinf
+basemaps:
+  - title: Grey
+    tiles: https://tiles.example/{z}/{x}/{y}.png
+    attribution: <b>Tiles</b> by Example
+"##;
+    let branding = tripletrail_server::branding::Branding::default();
+    let base = start(
+        false,
+        true,
+        Options {
+            tools_config: tripletrail_server::tools_config::ToolsConfig::parse(file, &branding)
+                .unwrap(),
+            ..Options::default()
+        },
+    );
+    let config: serde_json::Value = serde_json::from_str(&get(&base, "/~/config.json").2).unwrap();
+    assert_eq!(config["api"], 1);
+    assert_eq!(config["site"]["title"], "Rail <network>");
+    assert_eq!(config["site"]["footer"], "© Example Rail & partners");
+    assert_eq!(
+        config["site"]["links"],
+        serde_json::json!([{"label": "Privacy", "url": "https://example.org/privacy"}])
+    );
+    // Only the datasets listed, with their tools; kg is left out of the app.
+    assert_eq!(
+        config["datasets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| (d["name"].as_str().unwrap(), d["tools"].clone()))
+            .collect::<Vec<_>>(),
+        [("rinf", serde_json::json!(["search", "map"]))]
+    );
+    assert_eq!(config["default"], "rinf");
+    assert_eq!(config["basemaps"][0]["key"], "map");
+    assert_eq!(
+        config["basemaps"][0]["attribution"],
+        "<b>Tiles</b> by Example"
+    );
+    // The pages: a tool that is off, or a dataset left out, answers as one that is not there.
+    assert_eq!(get(&base, "/~/rinf/map").0, 200);
+    assert_eq!(get(&base, "/~/rinf/query").0, 404);
+    assert_eq!(get(&base, "/~/rinf/query"), get(&base, "/~/kg/map"));
+    assert_eq!(get(&base, "/~/rinf").1.as_deref(), Some("/~/rinf/search"));
+    // The title and footer are text in the page, never HTML.
+    let (_, headers, page) = head(&base, "/~/", &[]);
+    let page = String::from_utf8(page).unwrap();
+    assert!(page.contains("Rail &lt;network&gt;"), "{page}");
+    assert!(!page.contains("Rail <network>"), "{page}");
+    assert!(page.contains("© Example Rail &amp; partners"), "{page}");
+    assert!(
+        page.contains(r#"href="https://example.org/privacy""#),
+        "{page}"
+    );
+    // The page, the same for every caller, names no dataset: the config gives the default
+    // to a caller who may read it.
+    assert!(!page.contains("rinf"), "{page}");
+    let csp = header(&headers, "content-security-policy").unwrap();
+    assert!(csp.contains("https://tiles.example"), "{csp}");
+    assert!(csp.contains("https://brand.example"), "{csp}");
+    // The logo is the app's.
+    assert_eq!(
+        get(&base, "/~/brand/logo").1.as_deref(),
+        Some("https://brand.example/logo.svg")
+    );
+}
+
+/// The app's page is the same for every caller, so it names no dataset: the default dataset
+/// and the per-dataset map views come from `/~/config.json`, of the datasets the caller may
+/// read (#45).
+#[test]
+fn the_page_names_no_dataset_the_config_gives_the_readable_default() {
+    let hash = |key: &str| to_hex(&sha256(key.as_bytes()));
+    let dir = tripletrail_testdir::tempdir("tools-app-default");
+    let path = dir.into_path_of("guard.json");
+    std::fs::write(
+        &path,
+        format!(
+            r#"{{"auth": {{"apiKeys": [{{"sha256": "{}", "agent": "https://example.org/people/reader"}}], "anonymous": false}}}}"#,
+            hash("reader-key"),
+        ),
+    )
+    .unwrap();
+    let branding = tripletrail_server::branding::Branding::default()
+        .with_defaults(Some("rinf"), None, None, &["rinf=7/50.8/4.4"])
+        .unwrap();
+    let base = start(
+        false,
+        true,
+        Options {
+            auth_config: Some(path.to_path_buf()),
+            branding,
+            ..Options::default()
+        },
+    );
+    let (status, _, page) = get(&base, "/~/");
+    assert_eq!(status, 200);
+    assert!(!page.contains("rinf"), "{page}");
+    let config: serde_json::Value = serde_json::from_str(
+        &ureq::get(&format!("{base}/~/config.json"))
+            .set("Authorization", "Bearer reader-key")
+            .call()
+            .unwrap()
+            .into_string()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(config["default"], "rinf");
+    assert_eq!(
+        config["mapViews"],
+        serde_json::json!({"rinf": "7/50.8/4.4"})
+    );
+    // Without credentials the config names nothing either.
+    let anonymous: serde_json::Value =
+        serde_json::from_str(&get(&base, "/~/config.json").2).unwrap();
+    assert_eq!(anonymous["default"], serde_json::Value::Null);
+    assert_eq!(anonymous["mapViews"], serde_json::json!({}));
+}
+
 /// A resource's IRI under `--base-iri`, asked for by a browser, as if through a proxy for
 /// `https://data.example.org`.
 fn resource(base: &str, path: &str, accept: &str) -> (u16, Vec<(String, String)>, String) {

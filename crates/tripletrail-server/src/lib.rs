@@ -116,6 +116,7 @@ mod threads;
 mod tiles;
 #[cfg(feature = "tls")]
 mod tls;
+pub mod tools_config;
 mod ui;
 mod validators;
 mod void;
@@ -304,6 +305,8 @@ pub struct Options {
     pub map_attribution: Option<String>,
     /// More base maps the Map page offers besides `map_tiles` (`--map-basemap`).
     pub map_basemaps: Vec<Basemap>,
+    /// The tools app's title, footer, datasets, tools and base maps (`--tools-config`, #45).
+    pub tools_config: tools_config::ToolsConfig,
     /// The name, favicon, logo and colour of the pages (`--site-*`, #262).
     pub branding: branding::Branding,
     /// The Query page's example queries and default query text (`--examples`,
@@ -424,6 +427,14 @@ impl Options {
 }
 
 impl Options {
+    /// The branding of the tools app: `--tools-config`'s over the server's (#45).
+    pub(crate) fn tools_brand(&self) -> &branding::Branding {
+        self.tools_config
+            .branding
+            .as_ref()
+            .unwrap_or(&self.branding)
+    }
+
     /// The `--text-properties` of the dataset `name`: its own and those given for `*`.
     pub fn text_properties_of(&self, name: &str) -> Vec<tripletrail::oxigraph::model::NamedNode> {
         let mut out: Vec<tripletrail::oxigraph::model::NamedNode> = Vec::new();
@@ -478,6 +489,7 @@ impl Default for Options {
             map_tiles: None,
             map_attribution: None,
             map_basemaps: Vec::new(),
+            tools_config: tools_config::ToolsConfig::default(),
             branding: branding::Branding::default(),
             examples: examples::Examples::default(),
             log_requests: false,

@@ -86,9 +86,20 @@ async function listDatasets() {
   const config = await api("GET", ctx.datasets);
   signedIn = !!config.signedIn;
   datasets = (config.datasets || []).filter((d) => !d.name.startsWith("$"));
+  // The map's base maps, when the tools configuration names them (#45).
+  shared.basemaps = Array.isArray(config.basemaps) ? config.basemaps : null;
+  shared.mapViews = config.mapViews || {};
+  DEFAULT_DATASET = config.default || "";
   return datasets;
 }
-const DEFAULT_DATASET = root.dataset.defaultDataset || "";
+/** Whether dataset `ds` has `tool` in the app (`--tools-config`, #45): every tool unless the
+ *  configuration names its tools. */
+function has(ds, tool) {
+  const d = (datasets || []).find((x) => x.name === ds);
+  return !!d && (!Array.isArray(d.tools) || d.tools.includes(tool));
+}
+// The dataset to open on, from the config: only one the caller may read (#45).
+let DEFAULT_DATASET = "";
 /** The dataset a page opens on when its link names none: the last one opened, else the
  *  server's --default-dataset, else the first. */
 function preferred(names) {
@@ -158,6 +169,7 @@ function header(ds, tool) {
   select.replaceChildren(...names.map((n) => el("option", { value: n, selected: n === shown }, n)));
   for (const a of $$("#tools-tabs a")) {
     const t = a.dataset.tool;
+    a.hidden = !!shown && !has(shown, t);
     a.href = shown ? ctx.link(t, shown) : UI;
     if (t === tool) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     if (shown) a.removeAttribute("aria-disabled"); else a.setAttribute("aria-disabled", "true");
@@ -166,7 +178,10 @@ function header(ds, tool) {
 $("#tools-ds").addEventListener("change", (e) => {
   const tool = document.body.dataset.page;
   store.set(DS_KEY, e.target.value);
-  if (TOOLS.includes(tool)) go(tool + "/" + enc(e.target.value));
+  const next = e.target.value;
+  // The same tool on the other dataset, or its first.
+  const tool2 = has(next, tool) ? tool : TOOLS.find((t) => has(next, t));
+  if (TOOLS.includes(tool) && tool2) go(tool2 + "/" + enc(next));
   else header(e.target.value, null);
 });
 
@@ -184,11 +199,13 @@ async function find(ds, q) {
     const results = r.results || [];
     status.textContent = results.length ? `${results.length} found in ${ds}` : `Nothing found in ${ds}`;
     list.replaceChildren(...results.map((x) => el("li", {},
-      el("a", { href: ctx.link("describe", ds, "iri=" + enc(x.iri)), "data-route": "", title: x.iri }, x.label || x.iri),
+      has(ds, "describe")
+        ? el("a", { href: ctx.link("describe", ds, "iri=" + enc(x.iri)), "data-route": "", title: x.iri }, x.label || x.iri)
+        : el("span", { title: x.iri }, x.label || x.iri),
       el("span", { class: "muted small" }, " ", x.classTitle || x.class || ""),
       el("span", { class: "tools-cross small" },
-        el("a", { href: ctx.link("explore", ds, "iri=" + enc(x.iri)), "data-route": "" }, "Explore"),
-        el("a", { href: ctx.link("map", ds, "feature=" + enc(x.iri)), "data-route": "" }, "Map")))));
+        has(ds, "explore") ? el("a", { href: ctx.link("explore", ds, "iri=" + enc(x.iri)), "data-route": "" }, "Explore") : null,
+        has(ds, "map") ? el("a", { href: ctx.link("map", ds, "feature=" + enc(x.iri)), "data-route": "" }, "Map") : null))));
   } catch (e) {
     if (n !== asked) return;
     status.textContent = "The search failed: " + e.message;
@@ -221,10 +238,10 @@ function crossLinks(ds, iri) {
   if (!iri) { nav.replaceChildren(); return; }
   nav.replaceChildren(
     el("span", { class: "muted small" }, "Open in"),
-    el("a", { class: "btn small", href: ctx.link("explore", ds, "iri=" + enc(iri)), "data-route": "" }, "Explore"),
-    el("a", { class: "btn small", href: ctx.link("map", ds, "feature=" + enc(iri)), "data-route": "" }, "Map"),
+    has(ds, "explore") ? el("a", { class: "btn small", href: ctx.link("explore", ds, "iri=" + enc(iri)), "data-route": "" }, "Explore") : null,
+    has(ds, "map") ? el("a", { class: "btn small", href: ctx.link("map", ds, "feature=" + enc(iri)), "data-route": "" }, "Map") : null,
     // A DESCRIBE query only of an IRI that can stand between < and > as it is.
-    /^[a-z][a-z0-9+.-]*:[^\s<>"{}|^`\\]*$/i.test(iri) ? el("button", { class: "btn small", type: "button", onclick: () => {
+    has(ds, "query") && /^[a-z][a-z0-9+.-]*:[^\s<>"{}|^`\\]*$/i.test(iri) ? el("button", { class: "btn small", type: "button", onclick: () => {
       try { sessionStorage.setItem("tripletrail-open-query", `DESCRIBE <${iri}>`); } catch (e) { /* storage off */ }
       go("query/" + enc(ds));
     } }, "Query") : null);
@@ -330,9 +347,12 @@ async function route() {
   // A page load carries no key (#44): signed in with one, the app's own list of what it may
   // read decides, and a dataset alone opens its search, as the server would have sent it.
   const withKey = !!SignIn.key();
-  if (withKey && ds && !tool && datasets.some((d) => d.name === ds)) { go("search/" + enc(ds), true); return; }
+  if (withKey && ds && !tool && datasets.some((d) => d.name === ds)) {
+    const first = TOOLS.find((t) => has(ds, t));
+    if (first) { go(first + "/" + enc(ds), true); return; }
+  }
   const missing = (root.hasAttribute("data-missing") && !(withKey && ds && TOOLS.includes(tool))) ||
-    (ds && !(TOOLS.includes(tool) && datasets.some((d) => d.name === ds)));
+    (ds && !(TOOLS.includes(tool) && has(ds, tool)));
   root.removeAttribute("data-missing");
   if (tool !== "map") MapTool.leave();
   if (tool !== "explore") Explore.leave();
