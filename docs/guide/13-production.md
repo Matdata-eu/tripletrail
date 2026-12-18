@@ -561,16 +561,19 @@ tripletrail serve --bind 127.0.0.1:7879 --dataset rail --load network.ttl --base
 until curl -s 'http://localhost:7879/$/ready' | grep '"ready":true' > /dev/null; do sleep 0.1; done
 curl -s -H 'Accept: text/html' \
   'http://localhost:7879/rail/describe?iri=https%3A%2F%2Fexample.org%2Frail%23BXC' \
-  | grep -o 'src="/tt/[^"]*"' | sort -u
+  | grep -o 'src="/tt/[^"]*"' | sed -E 's#/assets/[^/]+/#/assets/{version}/#' | sort -u
 kill %1
 ```
 
 <!-- test: output -->
 ```text
 src="/tt/$/ui/base.js"
-src="/tt/$/ui/describe-map.js"
-src="/tt/$/ui/describe.js"
+src="/tt/~/assets/{version}/describe-map.js"
+src="/tt/~/assets/{version}/describe.js"
 ```
+
+(With the tools app off, `--ui admin`, the describe pages load their scripts from
+`/tt/$/ui/` too.)
 
 Requests go to the server without the path: `/rail/describe`, not `/tt/rail/describe`. The
 web UI's scripts load `/$/ui/base.js` first, which adds the path to the requests they make.

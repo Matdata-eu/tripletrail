@@ -966,6 +966,7 @@ function draw() {
       class: "ex-node" + (n.id === state.selected ? " selected" : "") + (n.pinned ? " pinned" : "") + (n.id === state.start ? " start" : "") +
         (state.highlight !== null && (n.classes[0] || "") !== state.highlight ? " ex-dim" : ""),
       transform: "translate(" + n.x + "," + n.y + ")", tabindex: "0", role: "button",
+      "aria-label": n.label + (n.classes.length ? ", " + n.classes.map(className).join(", ") : ""),
     });
     g.dataset.node = n.id;
     g.append(svgEl("circle", { r: (n.id === state.start ? 11 : 8) * scale, fill: colourOf(n), "stroke-dasharray": n.blank ? "2 2" : null }));
@@ -983,6 +984,34 @@ function draw() {
   const status = page().querySelector(".ex-status");
   if (status) status.textContent = nodes.length.toLocaleString() + " nodes, " + edges.length.toLocaleString() + " links shown";
   legend(nodes);
+  listed = { nodes, edges };
+  const first = state.nodes.get(state.start);
+  svg.setAttribute("aria-label", "The graph around " + (first ? first.label : shortName(state.start)));
+  if (page().querySelector(".ex-as-list")?.open) listView();
+}
+
+// ---------- the graph as a list (#46) ----------
+let listed = { nodes: [], edges: [] };
+/** Lists the nodes drawn, each with its links out, in the open "The graph as a list". */
+function listView() {
+  const list = page().querySelector(".ex-as-list-nodes");
+  if (!list) return;
+  const { el } = ui;
+  const { nodes, edges } = listed;
+  list.replaceChildren(...nodes.map((n) => {
+    const out = edges.filter((e) => e.from.id === n.id);
+    const into = edges.filter((e) => e.to.id === n.id);
+    const open = () => {
+      select_(n);
+      if (n.iri && !state.open.has(n.iri)) expand(n).then(() => { if (state.selected === n.id) select_(n); }).catch(ui.fail);
+    };
+    return el("li", {},
+      el("button", { type: "button", class: "link-btn", "aria-pressed": String(n.id === state.selected), onclick: open }, n.label),
+      n.classes.length ? el("span", { class: "muted small" }, " " + n.classes.map(className).join(", ")) : null,
+      out.length || into.length ? el("ul", {},
+        out.map((e) => el("li", {}, el("span", { class: "muted" }, shortName(e.pred) + " → "), e.to.label)),
+        into.map((e) => el("li", {}, el("span", { class: "muted" }, "← " + shortName(e.pred) + " of "), e.from.label))) : null);
+  }));
 }
 
 // ---------- link ----------
@@ -1554,7 +1583,8 @@ function render(shared, args) {
   // The classes' names as the shapes give them, for the legend.
   classesOf(ds).then((list) => { if (state && state.ds === ds) { state.classTitles = new Map(list.map((c) => [c.class, c.title])); draw(); } }).catch(() => {});
   const { form } = startForm(ds);
-  svg = svgEl("svg", { class: "ex-graph", role: "img", "aria-label": "The graph around " + start });
+  // A group, not an image: its nodes are buttons that a screen reader reaches (#46).
+  svg = svgEl("svg", { class: "ex-graph", role: "group", "aria-label": "The graph" });
   const defs = svgEl("defs");
   const marker = svgEl("marker", { id: "ex-arrow", viewBox: "0 0 10 10", refX: "18", refY: "5", markerWidth: "6", markerHeight: "6", orient: "auto-start-reverse" });
   marker.append(svgEl("path", { d: "M 0 0 L 10 5 L 0 10 z", class: "ex-arrow" }));
@@ -1575,6 +1605,10 @@ function render(shared, args) {
     el("div", { class: "ex-body" }, el("div", { class: "ex-canvas card" }, svg),
       el("div", { class: "ex-map card", hidden: true }), panel),
     el("div", { class: "ex-legend", role: "group", "aria-label": "Classes on the canvas" }),
+    // The graph as text (#46): the nodes shown and their links, for a screen reader and the
+    // keyboard; a node opens as a click on it does.
+    el("details", { class: "ex-as-list", ontoggle: (e) => { if (e.target.open) listView(); } },
+      el("summary", {}, "The graph as a list"), el("ul", { class: "ex-as-list-nodes" })),
     el("p", { class: "muted small ex-map-status" }));
   interact();
   const box = svg.getBoundingClientRect();

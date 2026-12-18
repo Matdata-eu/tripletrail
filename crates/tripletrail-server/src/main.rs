@@ -1454,13 +1454,13 @@ struct ServeQueryArgs {
 #[derive(clap::Args)]
 struct ServeUiArgs {
     /// Which web UIs to serve: admin (the admin UI at /$/ui/), tools (the tools app at /~/:
-    /// search, map, explore, describe and query, for readers), both (admin,tools) or none.
-    /// With tools only, / opens the tools app.
+    /// search, map, explore, describe and query, for readers), both (admin,tools, the
+    /// default) or none. With tools only, / opens the tools app.
     #[arg(
         long = "ui",
         env = "TRIPLETRAIL_UI",
         value_name = "admin,tools|tools|admin|none",
-        default_value = "admin",
+        default_value = "admin,tools",
         value_parser = parse_ui
     )]
     web_ui: WebUi,
@@ -5775,8 +5775,8 @@ mod tests {
         }
         assert_eq!(
             web_ui(&[]).unwrap(),
-            (true, false),
-            "the admin UI by default"
+            (true, true),
+            "the admin UI and the tools app by default (#46)"
         );
         assert_eq!(web_ui(&["--ui", "admin"]).unwrap(), (true, false));
         assert_eq!(web_ui(&["--ui", "tools"]).unwrap(), (false, true));

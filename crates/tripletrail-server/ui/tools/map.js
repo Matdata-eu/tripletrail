@@ -243,7 +243,13 @@ async function render(shared, args) {
       el("button", { type: "button", class: "btn", id: "map-ogc-btn", title: "Use this map's layers in QGIS and other GIS tools (OGC API – Features)",
         onclick: () => MapOgc.open({ ui, ds: name, shown: () => (ogcShown ? ogcShown() : []) }) }, "OGC API"),
       el("a", { class: "btn", href: ui.ctx.link("workbench", null, "configure=" + encodeURIComponent(name)), "data-route": "", title: "Change what the map shows by asking an AI model, with your own key, in a new workspace" }, "Configure with AI")),
-    el("div", { class: "map-wrap" }, el("aside", { class: "map-side card" }, views, el("h3", {}, "Layers"), layers), canvas,
+    el("div", { class: "map-wrap" }, el("aside", { class: "map-side card" }, views, el("h3", {}, "Layers"), layers,
+      // The map as text (#46): the features drawn in view, for a screen reader and the
+      // keyboard; one opens beside the map as a click on it does.
+      el("details", { class: "map-inview", id: "map-inview", ontoggle: (e) => { if (e.target.open) inView(); } },
+        el("summary", {}, "Features in view"),
+        el("p", { class: "muted small map-inview-status", role: "status" }),
+        el("ul", { class: "map-inview-list" }))), canvas,
       el("aside", { class: "map-detail card", id: "map-detail", hidden: true })));
   let style;
   try {
@@ -381,6 +387,8 @@ async function render(shared, args) {
     map.getCanvas().style.cursor = hits.length ? "pointer" : "";
   });
   map.on("click", (e) => { if (!(tools && tools.click(e))) pick(name, e, collections, pickable()); });
+  inViewOf = { ds: name, collections, layers: pickable };
+  map.on("idle", () => inView());
   // Right-click or long press: a menu for that place (map-context.js, #1216).
   MapContext.attach({ map, ui, tools, busy: () => !!(tools && tools.busy()),
     hasFeatures: (point) => map.queryRenderedFeatures(box(point, 4), { layers: pickable() }).length > 0,
@@ -1138,6 +1146,45 @@ const featureNumber = (iri) => MapTools.featureNumber(iri);
 /** A style filter for feature `iri`: by `iri`, or in a generalised layer by its number. */
 const isFeature = (iri) => ["any", ["==", ["get", "iri"], iri], ["==", ["id"], featureNumber(iri)]];
 
+/** What "Features in view" lists from: the dataset, its collections and the drawn layers. */
+let inViewOf = null;
+let inViewKey = "";
+const MAX_IN_VIEW = 50;
+/** Lists the features drawn in view, when "Features in view" is open (#46): by label, with
+ *  their layer, each opening beside the map. Asked again when the map has settled at
+ *  another view or with other layers. */
+async function inView() {
+  const box = document.getElementById("map-inview");
+  if (!box || !box.open || !map || !inViewOf) return;
+  const { ds, collections, layers } = inViewOf;
+  const shownLayers = layers();
+  const key = [ds, map.getCenter().toArray().join(), map.getZoom(), shownLayers.join()].join("|");
+  if (key === inViewKey) return;
+  inViewKey = key;
+  const status = box.querySelector(".map-inview-status");
+  const list = box.querySelector(".map-inview-list");
+  const byId = new Map(collections.map((c) => [c.id, c]));
+  const seen = new Map();
+  for (const [iri, layer] of await featureIris(ds, map.queryRenderedFeatures({ layers: shownLayers }))) {
+    if (!seen.has(iri)) seen.set(iri, byId.get(layer) || { id: layer, title: layer, color: "#888" });
+  }
+  if (inViewKey !== key) return;
+  const picked = [...seen].slice(0, MAX_IN_VIEW);
+  let named = new Map();
+  try { named = new Map(await labels(ds, picked.map(([iri]) => iri))); } catch (e) { /* short names */ }
+  if (inViewKey !== key) return;
+  status.textContent = !seen.size ? "No feature is drawn in view." :
+    seen.size > MAX_IN_VIEW ? `${seen.size.toLocaleString()} features in view; the first ${MAX_IN_VIEW}. Zoom in for the rest.` :
+      `${seen.size.toLocaleString()} feature${seen.size === 1 ? "" : "s"} in view.`;
+  list.replaceChildren(...picked.map(([iri, c]) => {
+    const label = named.get(iri) || short(iri);
+    return el("li", {},
+      el("span", { class: "map-swatch", style: "background:" + c.color, "aria-hidden": "true" }),
+      el("button", { type: "button", class: "link-btn", title: iri, onclick: () => detail(ds, iri, label, c.id) }, label),
+      el("span", { class: "muted small" }, " " + c.title));
+  }));
+}
+
 /** The IRIs of tile features: `iri`, or for those of a generalised low-zoom layer, which
  *  carry only a number, what `/{ds}/tiles/iris/{collection}` says (#261). */
 async function featureIris(ds, hits) {
@@ -1389,6 +1436,8 @@ async function labels(ds, iris) {
 
 /** Called when another page opens: the map stops. */
 function leave() {
+  inViewOf = null;
+  inViewKey = "";
   // Removing the map removes its controls, the tools' key listener with them.
   if (map) { map.remove(); map = null; }
   stopVersion();

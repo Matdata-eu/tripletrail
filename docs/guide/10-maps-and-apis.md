@@ -17,7 +17,7 @@ tripletrail serve --load network.ttl
 The web UI at `/$/ui/` is for the people who run the server: datasets, shapes, imports, access,
 backups. The people who only read the data need the tools: search, the map, Explore, the
 describe pages and queries. The tools app serves those at `/~/`, without the admin pages.
-`--ui` chooses which the server offers: `admin` (the default), `tools`, `admin,tools` or `none`.
+`--ui` chooses which the server offers: `admin`, `tools`, `admin,tools` (the default) or `none`.
 
 <!-- test: serve -->
 ```sh
@@ -89,6 +89,14 @@ app's describe page of it, and the address stays the IRI: links to it, in a mail
 dataset, open in the app. A resource you follow in it opens at its own IRI too. Programs still
 get the data in the format they ask for, and `?format=html` (or the `.html` document) is the
 plain describe page.
+
+The tools app is built for WCAG 2.1 AA and checked against it in the light and the dark
+theme: names and labels, contrast, visible focus and the page's language. Every control works by
+keyboard and shows its focus, and the cursor starts in the search box. The map and the
+Explore graph have text beside them for a screen reader and the keyboard. On the Map page,
+**Features in view** under the layers lists what is drawn in view, and each one opens
+beside the map. On the Explore page, **The graph as a list** under the graph lists the nodes
+shown, with their links in and out, and each one opens as a click on it would.
 
 ### Configuring the tools app
 
