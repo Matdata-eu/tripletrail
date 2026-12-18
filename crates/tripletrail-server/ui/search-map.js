@@ -77,6 +77,14 @@
     document.head.append(css);
     return import(vendor + "maplibre-gl.mjs").then((m) => (lib = m.Map ? m : m.default));
   }
+  /** What the note beside Open on the Map page says about the conditions the Map page cannot
+   *  filter by (#1380): that it shows more, then those conditions; "" when there are none. Never
+   *  "Without …", which reads as a filter that leaves them out. */
+  function leftNote(left) {
+    if (!left || !left.length) return "";
+    return `The Map page can't filter by ${left.length === 1 ? "this" : "these"}, so it shows more: ${left.join("; ")}`;
+  }
+
   /** Geometries already fetched, by dataset, collection and IRI. */
   const geometries = new Map();
   const styles = new Map();
@@ -167,5 +175,5 @@
     return { map, highlight: (i) => { wanted = i; if (ready) highlight(i); }, missing: geoms.filter((g) => !g).length, drawn: features.length };
   }
 
-  return { mapQuery, featureId, show };
+  return { mapQuery, leftNote, featureId, show };
 });

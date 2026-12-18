@@ -759,15 +759,13 @@ window.TripleTrailSearch = (function () {
   function mapPageLink(c) {
     const ds = shown.ds;
     const sent = sentModel();
-    const a = el("a", { class: "btn small", id: "sb-map-page", href: "/$/ui/map/" + encodeURIComponent(ds), "data-route": true }, "Open on the Map page");
-    const note = el("span", { class: "muted small sb-map-left" });
+    const note = el("span", { class: "muted small sb-map-left", id: "sb-map-left" });
+    // The note is the link's description, read out with it (#1380).
+    const a = el("a", { class: "btn small", id: "sb-map-page", href: "/$/ui/map/" + encodeURIComponent(ds), "data-route": true, "aria-describedby": "sb-map-left" }, "Open on the Map page");
     facts(ds, c.collection).then(({ facets, others }) => {
       const { query, left } = SearchMap.mapQuery(sent, c.collection, facets, others);
       a.href = "/$/ui/map/" + encodeURIComponent(ds) + (query ? "?" + query : "");
-      if (left.length) {
-        note.textContent = "Without " + left.join(", ");
-        a.title = "The Map page's filters cannot say " + left.join(", ") + ", so it shows more";
-      }
+      note.textContent = SearchMap.leftNote(left);
     });
     return el("span", { class: "sb-map-to" }, note, a);
   }
