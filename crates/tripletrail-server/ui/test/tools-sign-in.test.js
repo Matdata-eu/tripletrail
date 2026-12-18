@@ -35,3 +35,11 @@ test("a sign-in is not tried again from the same page at once: no loop", () => {
   assert.strictEqual(SignIn.away("/~/kg/map", "/$/sso/login?issuer=0"), true);
   assert.strictEqual(went.length, 2);
 });
+
+test("an embedded view never leaves for a sign-in (#1362)", () => {
+  stored.clear();
+  went.length = 0;
+  SignIn.disable();
+  assert.strictEqual(SignIn.away("/~/kg/search?embed=1", "/$/sso/login?issuer=0"), false);
+  assert.deepStrictEqual(went, []);
+});
