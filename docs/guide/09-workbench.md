@@ -141,7 +141,7 @@ ID=$(curl -s -X POST $W -H 'Content-Type: application/json' -d '{"name": "schema
 curl -s -X POST $W/$ID/sample -H 'Content-Type: application/json' \
   -d '{"dataset": "ds", "classes": ["https://example.org/rail#Section"]}' > /dev/null
 curl -s -X PUT $W/$ID/files/data/schema.ttl --data-binary @schema.ttl
-curl -s -X POST "$W/$ID/reason?regime=rdfs&limit=1" | grep -o '"count":[0-9]*' | head -n 1
+curl -s -X POST "$W/$ID/reason?regime=rdfs&limit=1" | grep -o '"count":[0-9]*' | sed -n 1p
 curl -s -X POST "$W/$ID/reason/why" --data-urlencode 'subject=<https://example.org/rail#BXS>' \
   --data-urlencode 'predicate=<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>' \
   --data-urlencode 'object=<https://example.org/rail#NetworkElement>' -G \

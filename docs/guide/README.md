@@ -77,6 +77,10 @@ matches what the guide shows. A code block runs when an HTML comment right befor
 | `<!-- test: enterprise DIRECTIVE -->` | any directive above, for an example of an enterprise feature: run only by `cargo test -p tripletrail-server --features enterprise --test guide` |
 | `<!-- test: open DIRECTIVE -->` | any directive above, for what only the open build answers (such as its edition): skipped by the enterprise build |
 
+A `run` block runs under `set -euo pipefail`, so never end a pipe with a command that stops
+reading early (`grep -q`, `grep -m`, `head`): the command writing into it can then fail at
+random, and the test refuses them. Read all of it instead: `grep … > /dev/null`, `sed -n 1p`.
+
 Each chapter starts in an empty folder holding a copy of `data/`. `GUIDE_CHAPTER=04 cargo test
 -p tripletrail-server --test guide` runs one chapter. See
 [`crates/tripletrail-server/tests/guide.rs`](../../crates/tripletrail-server/tests/guide.rs).

@@ -558,7 +558,7 @@ of the URLs in its answers, so the describe pages and the whole web UI work unde
 <!-- test: run -->
 ```sh
 tripletrail serve --bind 127.0.0.1:7879 --dataset rail --load network.ttl --base-path /tt >/dev/null 2>&1 &
-until curl -s 'http://localhost:7879/$/ready' | grep -q '"ready":true'; do sleep 0.1; done
+until curl -s 'http://localhost:7879/$/ready' | grep '"ready":true' > /dev/null; do sleep 0.1; done
 curl -s -H 'Accept: text/html' \
   'http://localhost:7879/rail/describe?iri=https%3A%2F%2Fexample.org%2Frail%23BXC' \
   | grep -o 'src="/tt/[^"]*"' | sort -u
@@ -684,7 +684,7 @@ Take a [store backup](#backups) of each dataset, and wait until it is written:
 T='Authorization: Bearer adm1n'
 task=$(curl -s -X POST -H "$T" 'http://localhost:7878/$/backup/rail_v1?kind=store' \
   | grep -o '"taskId":"[^"]*"' | cut -d'"' -f4)
-until curl -s -H "$T" "http://localhost:7878/\$/tasks/$task" | grep -q '"success":true'; do
+until curl -s -H "$T" "http://localhost:7878/\$/tasks/$task" | grep '"success":true' > /dev/null; do
   sleep 0.2
 done
 ls data/backups | grep '\.store$'

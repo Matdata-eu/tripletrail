@@ -529,7 +529,7 @@ tripletrail convert network.ttl --output network.rj
 tripletrail convert --count network.rj
 curl -s http://localhost:7878/ds/query -H 'Accept: application/rdf+json' \
   --data-urlencode 'query=CONSTRUCT { ?s ?p ?o } WHERE { ?s <https://example.org/rail#code> "ANT" ; ?p ?o }' \
-  | head -2
+  | sed -n 1,2p
 ```
 
 <!-- test: output contains -->
