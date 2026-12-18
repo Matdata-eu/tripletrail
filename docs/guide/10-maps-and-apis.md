@@ -683,8 +683,9 @@ The link keeps the search and the filters (`q=` and an `f=` per chip, such as
   instead of scrolling** in the **⋯** menu pages through the records 50 at a time, with a box at
   the foot for 25, 100 or 500; the browser keeps both choices. The server does the sorting, the
   filtering and the paging, so a class of a million records stays quick.
-- Right-click a column's header for **Fit columns to the page** and **Fit to content**, as in
-  the **⋯** menu.
+- Each column starts as wide as its values, with empty space after the last one, so a record
+  opened beside the grid leaves them in view. Right-click a column's header for **Fit columns
+  to the page** and **Fit to content**, as in the **⋯** menu.
 - A resource in a cell links to its describe page; a plain click on it opens the row's record, as a
   click on the row does. Ctrl+click it (⌘+click on a Mac) to describe it in the record drawer,
   and Ctrl+Shift+click to open the drawer at the resources that link to it, as the
