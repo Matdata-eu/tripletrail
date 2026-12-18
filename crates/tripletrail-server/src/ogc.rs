@@ -632,29 +632,56 @@ impl Collection {
     /// settings: a shapes profile's collection that the dataset's own indexes and caches can
     /// serve (#1406).
     pub(crate) fn reads_same(&self, other: &Collection) -> bool {
-        self.id == other.id
-            && self.class == other.class
-            && self.title == other.title
-            && self.description == other.description
-            && self.geometry == other.geometry
-            && self.properties == other.properties
-            && self.filters == other.filters
-            && self.facets == other.facets
-            && self.schemas == other.schemas
-            && self.min_zoom == other.min_zoom
-            && self.merge_below == other.merge_below
-            && self.draw_order == other.draw_order
-            && self.order == other.order
-            && self.color == other.color
-            && self.instances == other.instances
-            && self.time == other.time
-            && self.validity == other.validity
-            && self.views == other.views
-            && self.id_base == other.id_base
-            && self.label_strip.as_ref().map(regex::Regex::as_str)
+        // Every field by name, with no `..`: a field added to `Collection` does not compile
+        // until it is compared here, so the dataset's caches never serve a profile that
+        // reads otherwise.
+        let Collection {
+            id,
+            class,
+            title,
+            description,
+            geometry,
+            properties,
+            filters,
+            facets,
+            schemas,
+            min_zoom,
+            merge_below,
+            draw_order,
+            order,
+            color,
+            instances,
+            time,
+            validity,
+            views,
+            id_base,
+            label_strip,
+            most_specific,
+            excludes,
+        } = self;
+        *id == other.id
+            && *class == other.class
+            && *title == other.title
+            && *description == other.description
+            && *geometry == other.geometry
+            && *properties == other.properties
+            && *filters == other.filters
+            && *facets == other.facets
+            && *schemas == other.schemas
+            && *min_zoom == other.min_zoom
+            && *merge_below == other.merge_below
+            && *draw_order == other.draw_order
+            && *order == other.order
+            && *color == other.color
+            && *instances == other.instances
+            && *time == other.time
+            && *validity == other.validity
+            && *views == other.views
+            && *id_base == other.id_base
+            && label_strip.as_ref().map(regex::Regex::as_str)
                 == other.label_strip.as_ref().map(regex::Regex::as_str)
-            && self.most_specific == other.most_specific
-            && self.excludes == other.excludes
+            && *most_specific == other.most_specific
+            && *excludes == other.excludes
     }
 
     /// Whether the shapes say when the features are valid (`tts:time` or `tts:validity`),
