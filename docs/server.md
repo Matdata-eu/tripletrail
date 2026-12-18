@@ -3850,7 +3850,8 @@ page of the app sends:
 - `Content-Security-Policy`: `default-src 'self'`, with scripts only from the server (no inline
   script) and from MatGUI's host with `--matgui-url`; inline styles; images and fetches also
   from the hosts of `--map-tiles` and `--map-basemap`, and images from the brand's hosts;
-  MapLibre's workers from `blob:`; frames of the server only, and framed only by it.
+  MapLibre's workers from `blob:`; frames of the server only, and framed only by it and the
+  origins of `--frame-ancestors`.
 - `X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`.
 
 With `--base-iri`, a resource's IRI opened as HTML (no suffix, no query string) answers with
@@ -3880,6 +3881,15 @@ answer. The page in its frame asks with the key too, through the app and only fo
 that answer) and a base map of this server's own. **Sign out** forgets the key. Every request of the app carries
 `X-TripleTrail-Client: tools`, a hint for logs and not proof of anything. The app has no admin
 token prompt and no "view as". Single sign-on for the tools app is in the enterprise edition.
+
+**Embedding (#47).** `--frame-ancestors ORIGIN[,ORIGIN…]` (`TRIPLETRAIL_FRAME_ANCESTORS`) names
+the other sites that may show the tools app and the describe pages in a frame: their
+`Content-Security-Policy` says `frame-ancestors 'self'` and those origins. An origin is
+`http(s)://host[:port]`, and its host may start with `*.` for its subdomains; anything else
+(a path, a keyword, another scheme) stops the server at start. With `?embed=1` the app hides
+its header, footer and banner, keeps `embed=1` on every address it goes to (another page, such
+as an admin page, opens in a new tab), reads anonymously (no key is read, sent or asked for, and
+MatGUI keeps no tabs) and shows a request refused for want of a key as a message.
 
 #### Configuring the tools app
 

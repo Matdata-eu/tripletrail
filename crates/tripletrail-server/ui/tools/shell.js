@@ -25,6 +25,19 @@ const UI = "/~/";
 const DS_KEY = "tripletrail-tools-dataset"; // the dataset last opened
 const THEME_KEY = "tripletrail-theme";
 
+// An embedded view (`?embed=1`, #47), framed by another site that --frame-ancestors names:
+// no header or footer, anonymous (no key is read, sent or asked for), and every link the app
+// follows keeps the view embedded.
+const EMBED = root.hasAttribute("data-embed");
+if (EMBED) SignIn.disable();
+/** `url`, an address of this app's, with `embed=1` in its query; other addresses as they are. */
+function embedded(url) {
+  const u = new URL(String(url), location.href);
+  if (u.origin !== location.origin || u.searchParams.get("embed") === "1") return url;
+  u.searchParams.set("embed", "1");
+  return u.pathname + u.search + u.hash;
+}
+
 const ctx = Context.create({
   base: window.TT_BASE || "",
   app: "tools",
@@ -33,11 +46,20 @@ const ctx = Context.create({
   assets: root.dataset.assets || undefined,
   matgui: root.dataset.matgui || undefined,
   // MatGUI keeps no query tabs or history once a key is signed in (#44).
-  queryStore: SignIn.key() ? null : "tripletrail-tools",
+  // An embedded view keeps none either: it shows what its link says.
+  queryStore: SignIn.key() || EMBED ? null : "tripletrail-tools",
   // Nothing under /$/ (#1335): the datasets come from the app's public config.
   server: "",
   datasets: UI + "config.json",
+  embed: EMBED,
 });
+if (EMBED) {
+  // The tools also write their state into the address themselves: it stays embedded.
+  for (const name of ["pushState", "replaceState"]) {
+    const write = history[name].bind(history);
+    history[name] = (state, title, url) => write(state, title, url == null ? url : embedded(url));
+  }
+}
 /** Asks for a key (#44): when a request was refused for want of one, or the key was refused. */
 function signIn(message) {
   SignIn.dialog({ el, message, check: async (k) => {
@@ -48,6 +70,8 @@ function signIn(message) {
 }
 /** A 401 on a data call asks for a key again, and the page stays where it is. */
 function unauthorized() {
+  // An embedded view reads anonymously and asks for no key.
+  if (EMBED) { toast("This needs a key, so it cannot be shown here.", "bad"); return; }
   signIn(SignIn.key() ? "This server refused your key: it may have expired. Sign in again." : "This needs a key: sign in to read it.");
 }
 const api = Kit.client({ headers: SignIn.headers, unauthorized });
@@ -116,7 +140,7 @@ if (root.dataset.admin) {
 // Signed in with a key, or not.
 {
   const b = $("#tools-sign-in");
-  b.hidden = false;
+  b.hidden = EMBED;
   if (SignIn.key()) {
     b.textContent = "Sign out";
     b.title = "Forget the key and read anonymously";
@@ -132,9 +156,13 @@ if (root.dataset.admin) {
 function go(where, replace) {
   const [p, q] = String(where).split("?");
   const [page, ds] = p.split("/").filter(Boolean);
-  const url = ctx.link(page, ds ? decodeURIComponent(ds) : null, q);
+  let url = ctx.link(page, ds ? decodeURIComponent(ds) : null, q);
   if (!url) return;
-  if (!TOOLS.includes(page) && url !== UI) { location.assign(url); return; }
+  if (!TOOLS.includes(page) && url !== UI) {
+    // Another page (the admin UI's) is not for a frame: it opens in a tab of its own.
+    if (EMBED) window.open(url, "_blank", "noopener"); else location.assign(url);
+    return;
+  }
   if (url !== path() + location.search) history[replace ? "replaceState" : "pushState"](null, "", url);
   route();
 }
@@ -302,8 +330,11 @@ $("#describe-frame").addEventListener("load", (e) => {
         go("describe/" + enc(shownDataset) + "?iri=" + enc(iri));
         return;
       }
-      // A resource's own IRI (#43) or a page of the app opens in the whole window.
-      if (!/\/describe$/.test(path(to.pathname)) && !a.target) a.target = "_top";
+      // A resource's own IRI (#43) or a page of the app opens in the whole window: embedded
+      // (#47), the app's own window, never the site that frames it, and it stays embedded.
+      if (!/\/describe$/.test(path(to.pathname)) && !a.target) {
+        if (EMBED) { a.href = new URL(embedded(to.href), to).href; a.target = "_parent"; } else a.target = "_top";
+      }
     });
   } catch (err) { /* not this site's page */ }
   if (!loc || !shownDataset) return;
@@ -340,7 +371,7 @@ async function route() {
     // The config answers without credentials (#1335), so it never asks for a key itself (#44):
     // a key it did not accept, or nothing to read without one, asks here.
     if (SignIn.key() && !signedIn) unauthorized();
-    else if (!SignIn.key() && !datasets.length) signIn("There is nothing here to read without a key: sign in to read more.");
+    else if (!SignIn.key() && !datasets.length && !EMBED) signIn("There is nothing here to read without a key: sign in to read more.");
   }
   const site = root.dataset.siteName || "TripleTrail";
   // The server answered "not found or not for you": the page says no more than that.
