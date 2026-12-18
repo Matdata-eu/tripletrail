@@ -212,6 +212,12 @@
     point: "Click a point to copy it as WKT.",
   };
   const END = "Backspace takes the last point back, Esc stops.";
+  /** On a narrow screen (a phone) the panel folds to a strip while a tool is on, so the whole
+   *  map is there to draw on (#1381). */
+  const NARROW = "(max-width: 768px)";
+  const narrow = () => typeof matchMedia === "function" && matchMedia(NARROW).matches;
+  /** The drawings that take more than one click and end when told to. */
+  const OPEN_ENDED = new Set(["polygon", "corridor", "distance", "measure-area"]);
 
   /** The tools' map control and panel. `ctx`: {map, ui, icon(name), getArea(), setArea(area
    *  or null), layers: [{id, title}], sparql(query): the dataset's answer as SPARQL JSON}, the area being {area, rel, dist}. Returns {control, attach(), click(e),
@@ -236,6 +242,8 @@
     const EPSG_KEY = "tripletrail-map-epsg";
     let epsg = (() => { try { return localStorage.getItem(EPSG_KEY) || ""; } catch (e) { return ""; } })();
     let projecting = null;
+    /** The panel is folded to a strip while the tool draws (a narrow screen, #1381). */
+    let folded = false;
 
     const wrap = el("div", { class: "maplibregl-ctrl maplibregl-ctrl-group map-ctrl map-tools-wrap" });
     const box = el("div", { class: "map-tools card", id: "map-tools", role: "region", "aria-label": "Map tools", hidden: true });
@@ -260,6 +268,7 @@
       if (mode && mode.kind === kind) return stop();
       mode = { kind, pts: [], hover: null };
       if (kind === "distance" || kind === "measure-area") measured = null;
+      folded = narrow();
       map.doubleClickZoom.disable();
       map.getCanvas().style.cursor = "crosshair";
       draw();
@@ -267,6 +276,7 @@
     }
     function stop() {
       mode = null;
+      folded = false;
       map.doubleClickZoom.enable();
       map.getCanvas().style.cursor = "";
       draw();
@@ -471,9 +481,39 @@
       return "An area of " + geometry.fmtArea(geometry.ringArea(g.coordinates[0])) + ".";
     }
 
+    /** The panel folded to a strip while a tool draws: what to do, and buttons to finish,
+     *  stop or open the whole panel again (#1381). */
+    function fillFolded() {
+      const close = el("button", { type: "button", class: "icon-btn close", title: "Close the tools", "aria-label": "Close the tools", onclick: () => { show(false); toggle.focus(); } }, "✕");
+      const unfold = el("button", { type: "button", class: "btn small", id: "map-tools-unfold", "aria-expanded": "false", "aria-controls": "map-tools",
+        title: "Show the whole Tools panel", onclick: () => { folded = false; fill(); box.querySelector("button[aria-pressed=true]")?.focus(); } }, "Show tools");
+      liveResults = el("div", { class: "map-tools-results", "aria-live": "polite" });
+      liveCoords = null;
+      liveProjected = null;
+      box.replaceChildren(
+        el("div", { class: "map-tools-head" }, el("strong", {}, "Tools"), close),
+        el("p", { class: "map-tools-hint small", role: "status" }, HINTS[mode.kind]),
+        liveResults,
+        el("div", { class: "map-tools-row" },
+          OPEN_ENDED.has(mode.kind) ? el("button", { type: "button", class: "btn small primary", onclick: () => finish() }, "Finish") : null,
+          OPEN_ENDED.has(mode.kind) ? el("button", { type: "button", class: "btn small", title: "Take the last point back", onclick: () => { if (mode && mode.pts.length) { mode.pts.pop(); draw(); live(); } } }, "Undo point") : null,
+          el("button", { type: "button", class: "btn small", onclick: () => stop() }, "Stop"),
+          unfold));
+      live();
+      return unfold;
+    }
+
     /** The panel, from the area and the tool that is on. */
     function fill() {
       if (box.hidden) return;
+      box.classList.toggle("folded", !!(folded && mode));
+      if (folded && mode) {
+        // The button that started the tool is gone: the focus goes to the strip.
+        const had = box.contains(document.activeElement);
+        const unfold = fillFolded();
+        if (had) unfold.focus();
+        return;
+      }
       const a = ctx.getArea();
       const rel = a ? a.rel || "intersects" : pref.rel;
       const dist = a && a.rel === "dwithin" ? a.dist : pref.dist;
