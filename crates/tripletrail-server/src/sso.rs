@@ -52,7 +52,10 @@ pub(crate) fn route(
             let (location, flow) = sign_in
                 .start(
                     issuer,
-                    params.get("return").unwrap_or("/$/ui/"),
+                    // Back to the page that asked; else the web UI the server has.
+                    params
+                        .get("return")
+                        .unwrap_or(crate::ui::home(&state.options)),
                     crate::client_address(state, request),
                 )
                 .map_err(|e| HttpError(502, e))?;

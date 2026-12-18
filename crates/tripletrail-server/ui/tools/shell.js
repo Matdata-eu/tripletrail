@@ -60,20 +60,34 @@ if (EMBED) {
     history[name] = (state, title, url) => write(state, title, url == null ? url : embedded(url));
   }
 }
-/** Asks for a key (#44): when a request was refused for want of one, or the key was refused. */
+/** Asks for a key (#44): when a request was refused for want of one, or the key was refused.
+ *  With browser sign-in (single sign-on, enterprise#15), the dialog offers it too, and when it
+ *  is the only way in and no key is in use, the browser goes through it at once. */
 function signIn(message) {
-  SignIn.dialog({ el, message, check: async (k) => {
+  // An embedded view signs in nowhere (#1362), single sign-on included.
+  if (EMBED) return;
+  if (!SignIn.key() && sso.length === 1 && !session && SignIn.away(here(), sso[0].login)) return;
+  SignIn.dialog({ el, message, sso: sso.map((c) => ({ name: c.name, href: SignIn.loginUrl(c.login, here()) })), check: async (k) => {
     // The app's config says whether the key named someone: one that does not gets an empty list.
     const config = await Kit.client({ headers: () => ({ ...SignIn.headers(), Authorization: "Bearer " + k }) })("GET", ctx.datasets);
     if (!config.signedIn) throw new Kit.ApiError(401, "Unknown API key");
   } });
 }
-/** A 401 on a data call asks for a key again, and the page stays where it is. */
+/** A 401 on a data call asks for a key again, and the page stays where it is; signed in with
+ *  single sign-on, the session has ended: the browser signs in again and comes back here. */
 function unauthorized() {
   // An embedded view reads anonymously and asks for no key.
   if (EMBED) { toast("This needs a key, so it cannot be shown here.", "bad"); return; }
+  if (session && !SignIn.key() && sso.length && SignIn.away(here(), sso[0].login)) return;
   signIn(SignIn.key() ? "This server refused your key: it may have expired. Sign in again." : "This needs a key: sign in to read it.");
 }
+/** The page's address, to come back to after signing in. */
+const here = () => location.pathname + location.search + location.hash;
+// The server's browser sign-ins, from the config (enterprise#15), and whether this browser
+// is signed in with one.
+let sso = [];
+let session = false;
+let signOutUrl = "";
 const api = Kit.client({ headers: SignIn.headers, unauthorized });
 const fail = (e) => (e && e.status === 401 ? unauthorized() : toast(e.message || String(e), "bad"));
 /** `p` (the page's own path by default) without the base path. */
@@ -109,6 +123,10 @@ let signedIn = false;
 async function listDatasets() {
   const config = await api("GET", ctx.datasets);
   signedIn = !!config.signedIn;
+  sso = Array.isArray(config.signIn) ? config.signIn : [];
+  session = !!config.session && !!config.signOut;
+  signOutUrl = config.signOut || "";
+  signInButton();
   datasets = (config.datasets || []).filter((d) => !d.name.startsWith("$"));
   // The map's base maps, when the tools configuration names them (#45).
   shared.basemaps = Array.isArray(config.basemaps) ? config.basemaps : null;
@@ -137,18 +155,25 @@ $("#docs-link").href = docs("guide/");
 if (root.dataset.admin) {
   $("#tools-admin").hidden = false;
 }
-// Signed in with a key, or not.
-{
+// Signed in with a key or with single sign-on, or not.
+function signInButton() {
   const b = $("#tools-sign-in");
   b.hidden = EMBED;
   if (SignIn.key()) {
     b.textContent = "Sign out";
     b.title = "Forget the key and read anonymously";
-    b.addEventListener("click", SignIn.signOut);
+    b.onclick = SignIn.signOut;
+  } else if (session) {
+    b.textContent = "Sign out";
+    b.title = "End this browser's sign-in";
+    b.onclick = () => SignIn.endSession(window.ttUrl?.(signOutUrl) ?? signOutUrl);
   } else {
-    b.addEventListener("click", () => signIn());
+    b.textContent = "Sign in";
+    b.title = sso.length ? "Sign in with your organisation's account, or with an API key" : "Read with an API key";
+    b.onclick = () => signIn();
   }
 }
+signInButton();
 
 // ---------- navigation ----------
 /** Where a tool asks to go, as the admin UI's `page/ds?query`: a tool of the app here,
