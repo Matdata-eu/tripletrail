@@ -204,7 +204,8 @@ pub(crate) struct ProfileScope(());
 impl ProfileScope {
     /// The scope of `params`' `profile=` for `entry`, if it has one. A profile that the
     /// dataset's shapes neither declare (`a tts:Profile`) nor put a shape in is a 400, so that
-    /// a typo does not quietly show only the shapes in no profile.
+    /// a typo does not quietly show only the shapes in no profile; with `preview=`, whose
+    /// files may declare their own, it is not checked.
     pub(crate) fn of(
         state: &State,
         entry: &Entry,
@@ -216,6 +217,11 @@ impl ProfileScope {
         }
         asked.sort();
         asked.dedup();
+        // A preview's files may declare profiles of their own, which the dataset's do not.
+        if params.get("preview").is_some() {
+            PROFILES.with(|p| *p.borrow_mut() = asked);
+            return Ok(Some(Self(())));
+        }
         let known = match folder(state, entry) {
             Ok(folder) => layered_in(&folder)?
                 .map(|all| known_profiles(&all))
