@@ -100,6 +100,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notes
+          retention-days: 3
           path: notes.md
       # One list for every platform, packaged with each binary and published with the release.
       - name: Third-party licenses
@@ -137,14 +138,17 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sbom
+          retention-days: 3
           path: sbom/*.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: third-party
+          retention-days: 3
           path: THIRD_PARTY_LICENSES.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: third-party-python
+          retention-days: 3
           path: python-third-party/THIRD_PARTY_LICENSES.md
 
   # Both Linux binaries from the Dockerfile's build stage, cross-compiled on one machine and
@@ -196,6 +200,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
+          retention-days: 3
           path: dist/*
 
   macos:
@@ -233,6 +238,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
+          retention-days: 3
           path: dist/*
 
   windows:
@@ -266,6 +272,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
+          retention-days: 3
           path: dist/*
 
   # Python wheels: one per platform (abi3, so every Python from 3.9), with on-disk stores
@@ -331,6 +338,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-wheels-${{ matrix.os }}-${{ matrix.target }}
+          retention-days: 3
           path: python/dist/*.whl
 
   # The JavaScript client as npm would publish it, kept as `matdata-tripletrail-client-<version>.tgz`.
@@ -356,6 +364,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm
+          retention-days: 3
           path: clients/js/*.tgz
 
   release:
@@ -425,6 +434,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dry-run
+          retention-days: 7
           path: |
             dist/*
             notes.md
@@ -494,6 +504,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: upgrade-fixture
+          retention-days: 7
           path: |
             crates/tripletrail-server/tests/upgrade/fixtures/${{ needs.check.outputs.version }}
             crates/tripletrail-server/tests/upgrade/formats.tsv
