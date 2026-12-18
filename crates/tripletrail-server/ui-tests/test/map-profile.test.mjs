@@ -97,6 +97,18 @@ test("the Map page draws the collections of the profile in its link", async (t) 
   assert.ok(tiles.some((u) => u.includes("/style.json?profile=" + riders)), tiles.join("\n"));
   // The link keeps the profile as the page writes its state.
   assert.ok(new URL(page.url()).searchParams.getAll("profile").includes(EX + "Riders"), page.url());
+  // A feature's Explore link keeps the profile, beside the feature's IRI.
+  const find = page.getByPlaceholder("Find a feature by name…");
+  await find.fill("Leuven");
+  await page.locator("#map-found li").first().waitFor();
+  await find.press("Enter");
+  const explore = page.locator("#map-detail a", { hasText: "Explore" });
+  await explore.waitFor();
+  await explore.click();
+  await page.waitForURL((u) => u.pathname.includes("/explore/"));
+  const at = new URL(page.url()).searchParams;
+  assert.equal(at.get("iri"), EX + "LV", page.url());
+  assert.deepEqual(at.getAll("profile"), [EX + "Riders"], page.url());
 });
 
 test("Explore asks for the classes of the profile in its link", async (t) => {

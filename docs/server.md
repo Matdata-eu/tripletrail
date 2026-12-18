@@ -869,7 +869,11 @@ shapes only: it never hides data that SPARQL gives the same caller, and never sh
 caller may not read. What the server keeps from the shapes (a search's classes and their
 properties, and its class counts) is kept per profile. The map's collections of a profile are
 kept apart from the dataset's own, and like a preview's, nothing drawn from them is kept: its
-tiles are drawn with queries, and `style.json`'s tile URL carries `profile=`. The **Map** and
+tiles are drawn with queries, and `style.json`'s tile URL carries `profile=`. That costs time:
+on 250,000 features, a z8 tile took 441 ms with a profile against 2 ms without, a z14 tile
+0.9 ms against 0.3 ms, and a layer's facets 30 to 51 ms against under 4 ms (warm, p50). A
+preview's tiles (`/{ds}/tiles/preview/{id}/…`) take no `profile=`: they draw all of the
+preview's shapes. The **Search** and **Records** pages do not take `profile=` from their link yet. The **Map** and
 **Explore** pages take `profile=` in their link and pass it on to these and to the describe
 pages they link to.
 
