@@ -998,6 +998,40 @@ run to run:
 <https://example.org/rail#BXC> <http://www.opengis.net/ont/geosparql#hasGeometry> _:
 ```
 
+**To query** opens the links shown as a question to ask of the whole dataset, in a new tab
+of the Query page (the tab you had stays as it was). Each node becomes a variable named after
+its label, and each link a triple pattern with its predicate. Select a node and tick **Keep this
+IRI in To query** to write that node as itself instead, or **Add its class in To query** to add
+`?x a <Class>`. The button is off until a link is shown. For Brussels-Central with S01 and S02 opened, the geometries
+hidden with **Filter**, and Brussels-Central kept, the new tab holds:
+
+<!-- test: file pattern.rq -->
+```sparql
+# The links shown on the Explore page of ds, from https://example.org/rail#BXC, as a pattern:
+# each node a variable, unless kept as its IRI.
+SELECT DISTINCT ?S02 ?S01 ?Brussels_South ?Brussels_North WHERE {
+  ?S02 <https://example.org/rail#from> <https://example.org/rail#BXC> .
+  ?S01 <https://example.org/rail#to> <https://example.org/rail#BXC> .
+  ?S01 <https://example.org/rail#from> ?Brussels_South .
+  ?S02 <https://example.org/rail#to> ?Brussels_North .
+}
+LIMIT 100
+```
+
+<!-- test: run -->
+```sh
+curl -s http://localhost:7878/ds/sparql -H 'Accept: text/csv' \
+  -H 'Content-Type: application/sparql-query' --data-binary @pattern.rq
+```
+
+Its answers are every pair of sections that meets at Brussels-Central the same way, the pair
+drawn among them:
+
+<!-- test: output contains -->
+```text
+https://example.org/rail#S02,https://example.org/rail#S01,https://example.org/rail#BXS,https://example.org/rail#BXN
+```
+
 **SVG** saves the picture.
 
 **Map** shows a map beside the graph. Every node with a GeoSPARQL geometry is drawn on it:
