@@ -7,9 +7,581 @@ versions may change the store format and the API; the release notes say how to u
 
 ## [Unreleased]
 
-Changes for 1.1.0. Fixes that also ship in 0.4.0 are backported to `release/0.4.x`. Until the
-release, its entries are files in [`changelog.d/`](changelog.d/README.md), one per change;
-`.github/scripts/changelog.py show` prints them as they will stand here.
+Fixes for 0.5.x, backported from `main`. Until a release, its entries are files in
+[`changelog.d/`](changelog.d/README.md), one per change; `.github/scripts/changelog.py show`
+prints them as they will stand here.
+
+## 0.5.0 - 2026-12-18
+
+The web UI for managing shapes and records. The Shapes page edits every SHACL Core constraint of a shape, keeps unsaved changes as a draft with undo, shows what each reader (map, search, APIs, forms) makes of a shape, lists all shapes in one table and as a diagram you can edit, and previews validation before a save. The Records page edits cells in its grid, sets or replaces values across a filter, imports CSV and edits geometries on a map, all through the new batch API in one transaction. The Search page has facets, table and card views, saved searches and a map, and the Map page an Overview, an OGC API panel and a context menu. QGIS edits a dataset as a layer through OGC API – Features Part 4. SHACL 1.2 Core is nearly complete (163 of 173 W3C tests), validity periods are declared once in the shapes, route compatibility says why an edge is left out, and `/{ds}/why-empty` says why a query has no results. Some answers change to match SHACL 1.2, Jena and Oxigraph: read the upgrade notes first.
+
+### Upgrading from 0.4.x
+
+Read this first.
+
+- **Store format.** Unchanged: 0.5.0 opens 0.4.x datasets as they are, with no upgrade step.
+- **Answers that change.** Check your shapes, queries and exports for these:
+  - `sh:defaultValue` takes part in validation, as SHACL 1.2 says (#858): a property with `sh:minCount 1` and a default no longer reports a missing value, and a default that breaks another constraint now reports it.
+  - `COUNT(expr)` skips the rows where `expr` is an error instead of answering unbound for the whole group (#1271), and casts and comparisons follow XSD as Jena and Oxigraph do (#1272): `xsd:integer(" 12 ")` is 12, `"300"^^xsd:byte` is ill-typed.
+  - Belgian Lambert 72 converts through the built-in BD72 grid (#1033), 10 to 30 cm away from the 7-parameter shift; `--bd72-grid none` keeps the old conversion. See below.
+  - GeoParquet export writes GeoParquet 2.0 (#530); readers that only know 1.1 may need an update. Import reads a column with `crs: null` as an unknown CRS, not CRS84.
+  - A misspelt `tt:` function in an update's `WHERE` answers `400` (#723), where the update wrote nothing; a misspelt routing parameter is named as unknown (#467).
+  - OGC API feature ids percent-encode `%`, `#` and `?` (#1087).
+  - `serve` and `load` refuse a dataset name the admin API would refuse, such as `$` or `a/b` (#1333).
+  - The Query page's own **Explain** button and the Search page's **Find similar** card are gone (#1212, #1269): use MatGUI's **Explain** tab and the search box's **Meaning** switch.
+- With the BD72 grid built in (#1033), a store that holds Belgian Lambert 72 (EPSG:31370)
+  geometries and was made without `--bd72-grid` derives the lon/lat boxes of its projected
+  geometries and its spatial index again, once, at its first open, and saves them at the next
+  checkpoint; it says so on standard error, and answers as a fresh load would. Stores with no Lambert 72 geometry keep what they saved: their stamp names no
+  grid (`no BD72 geometry` in `tripletrail disk-usage`). To keep the 7-parameter shift, and
+  every saved box, start with `--bd72-grid none`. See [spatial](docs/spatial.md).
+- A shape set customised before 0.5.0 holds copies of the value lists and counts the data had
+  then, and writes are now checked against them (#1196): a record written with a value the data
+  did not have is flagged "Fails sh:in". Remove those constraints on the Shapes page
+  (**Remove** in the property's Constraints), or customise the set again (`force=true`), to
+  let them follow the data.
+
+### What you can do now
+
+- **Manage shapes in the web UI**: edit every SHACL Core constraint, groups and reader settings (#1136, #1137, #1098, #1168), undo and redo (#1138), keep a draft across reloads (#1224), see a shape as each reader does (#1226), edit all shapes in one table (#1227) or on a diagram (#1106, #1229), review the changes (#1228) and preview validation before saving (#1165, #1166). See [the Shapes page](docs/guide/10-maps-and-apis.md#the-shapes-page).
+- **Edit records in bulk**: edit cells in the Records grid (#1153), set a value or find and replace across a filter (#1154), import a CSV file (#1155), edit a geometry on a map (#1156), and write up to 1,000 records in one transaction with `POST /{ds}/api/batch` (#1152). See [the Records page](docs/guide/10-maps-and-apis.md#the-records-page).
+- **Search with facets**: a filter panel per property (#1266), table and card views (#1267), saved searches and CSV download (#1268), number histograms (#1270) and a map of the results (#1288). See [the Search page](docs/guide/10-maps-and-apis.md#the-search-page).
+- **Edit a layer in QGIS** through OGC API – Features Part 4 (#1087, #1097), and find the addresses in the Map page's OGC API panel (#1215). See [Edit a layer in QGIS](docs/guide/10-maps-and-apis.md#edit-a-layer-in-qgis).
+- **Look around the map**: an Overview of what the view holds, with GeoJSON and CSV download (#1214), and a context menu (#1216).
+- **Say when things are valid**: declare validity once in the shapes and query it with `tt:validAt`, `tt:validDuring` and `tt:validity` (#302). See [Valid on a day](docs/guide/03-data.md#valid-on-a-day).
+- **Check SHACL 1.2 Core**: list, pair, targeting, RDF 1.2 and severity constraints (#725, #852-#858).
+- **Find out why**: `rail:compatibilityReport` says why routing leaves an edge out, also along a route (#951-#954), and `/{ds}/why-empty` why a query has no results (#724).
+- **Fail over on Kubernetes** with a `Lease` instead of etcd (#780), load `.rete` files (#505), page through long MCP answers (#495), and see a request's steps with `--slow-query-ms` (#885).
+
+### Added
+
+- An entity's validity declared once in the shapes (#302): `tts:validity` on a node shape gives the path to its classes' temporal entity, or `tts:start` and `tts:end` paths (the map's `tts:time` marks say the same), and the property functions `?x tt:validAt ?t`, `?x tt:validDuring ?p` and `?x tt:validity ?p` keep what is valid on a day, at an instant or in a period, and give the periods. Without a declaration they read `time:hasTime`, `dcat:`/`schema:` `startDate`/`endDate` and `schema:validFrom`/`validThrough`. See [validity](docs/server.md#validity) and the guide's [Valid on a day](docs/guide/03-data.md#valid-on-a-day).
+- `tts:orderedPeriod true` on a property shape (#313) reports the temporal entities its path
+  leads to that `tt:hasPeriod` cannot read: an interval that does not begin before it ends, and
+  an instant written twice (say as a date and as a date-time) with values that do not agree.
+  See [validation](docs/validation-and-reasoning.md#shacl-validation).
+- MCP paging (#495): a `sparql_query` SELECT answer with more rows than it shows ends with a handle, and the new `result_rows` tool reads the next rows with it, 1,000 at a time. The rows are kept for 10 minutes, for the same caller on the same dataset (at most 100,000 rows or 16 MB per answer, 64 MB in all).
+- `tripletrail load` reads `.rete` files (#505), the single-file RDF format of the
+  [rete](https://github.com/caviri/rete) project (formats `0x07` and `0x08`), as it reads
+  N-Quads: named graphs keep their names, `--from-graph` loads one of them, and the dictionary
+  is read a chunk at a time so memory stays bounded. Graph Store uploads and the web UI's
+  "Add data" take them too, known by their first bytes, up to a limit on their N-Quads text
+  (413 past it). See [server.md](docs/server.md) and
+  the guide's chapter 3.
+- `tripletrail disk-usage` shows which transformations (conversion version and BD72 grid) built a dataset's derived spatial data, and opening a dataset built with other ones says on standard error that its lon/lat boxes and spatial index are built again (#523). The transformations' pinned test also covers the `proj4rs` and `crs-definitions` versions. See [spatial](docs/spatial.md).
+- `serve --bd72-grid FILE` (`TRIPLETRAIL_BD72_GRID`, read by every command) converts Belgian
+  Lambert 72 (EPSG:31370) through the BD72 → ETRS89 grid (EPSG:8369): about 1 cm instead of the
+  7-parameter datum shift's 10 to 30 cm, matching PROJ to 0.01 mm. NTv2 `.gsb` files and PROJ's
+  GeoTIFF grids are read in Rust (#527); the grid is also built in (#1033). See
+  [spatial.md](docs/spatial.md).
+- GeoParquet export writes GeoParquet 2.0: geometry columns of Parquet's `GEOMETRY` type with their CRS, which DuckDB, GDAL and other readers take as the column type (#530). `export --split-crs` writes a variable whose geometries are in several CRSs as one column per CRS, `--crs` transforms every geometry to one CRS, and `--epoch` writes the coordinate epoch; import keeps a column's epoch on its geometries and reads files that have only the native `GEOMETRY` type. Also in Python (`crs`, `split_crs`, `epoch`). See [GeoParquet](docs/geoparquet.md).
+- `/{ds}/why-empty` says why a query has no results (#724): a predicate that is not in the data (with the nearest one that is) or only in a named graph, a literal of another datatype or language, subject and object swapped, patterns that match apart but not together, a `FILTER` or `HAVING` condition that is never true. It runs only when asked, and its probes see only what the caller may read. The rules are `tripletrail::why_empty::explain` in the library.
+- SHACL 1.2 list constraints (#725): `sh:memberShape`, `sh:minListLength`, `sh:maxListLength`
+  and `sh:uniqueMembers` check values that are RDF lists, and only a well-formed list passes
+  them. Shapes graphs can now be checked against the SHACL 1.2 draft's SHACL-for-SHACL shapes,
+  and ten more W3C SHACL 1.2 tests pass (124 of 173). See
+  [SHACL validation](docs/validation-and-reasoning.md#shacl-validation) and the guide's
+  [Check lists](docs/guide/06-validation-and-reasoning.md#check-lists).
+- Automatic failover on Kubernetes (#780): `--failover kubernetes` keeps each dataset's lease in
+  a `coordination.k8s.io/v1` `Lease` (`NAME-DATASET` in the pod's namespace, the epoch in its
+  `leaseTransitions`, every change a compare-and-swap on its `resourceVersion`), and the leader
+  labels its pod `tripletrail.eu/leader-DATASET`. The Helm chart's `failover.enabled` runs three
+  members in a StatefulSet, with a Service per dataset that reaches its leader and the RBAC for
+  the `Lease`. Under `--failover`, `--follow` may list the member's own URL, which it skips, so
+  every member can be given the same list. See [the lease in
+  Kubernetes](docs/server.md#the-lease-in-kubernetes).
+- `sh:datatype`, `sh:nodeKind` and `sh:class` take a list too, as in SHACL 1.2: a value then
+  needs one of the datatypes, node kinds or classes (#852). Four more SHACL 1.2 Core tests
+  pass. See [validation](docs/validation-and-reasoning.md#shacl-validation).
+- SHACL 1.2 property pair constraints with a path (#853): `sh:equals`, `sh:disjoint`,
+  `sh:lessThan` and `sh:lessThanOrEquals` take any property path as the other side, and
+  `sh:subsetOf` checks that each value is also a value of another path. Seven more SHACL 1.2
+  Core tests pass. See [validation](docs/validation-and-reasoning.md#shacl-validation).
+- The other SHACL 1.2 Core constraints (#854): `sh:rootClass` (values within a class
+  hierarchy), `sh:singleLine` (no line breaks), `sh:someValue` (at least one value conforms to
+  a shape) and `sh:uniqueValuesFor` (a key among the shape's targets). Ten more SHACL 1.2 Core
+  tests pass. See [validation](docs/validation-and-reasoning.md#shacl-validation).
+- SHACL 1.2 Core for RDF 1.2 data (#855): `sh:reifierShape` and `sh:reificationRequired`
+  check the reifiers of the statements a property shape reads, `sh:nodeKind sh:TripleTerm`
+  accepts triple terms, and `sh:uniqueLang` keeps a base direction apart (`@ar--ltr` and
+  `@ar--rtl`). Five more SHACL 1.2 Core tests pass (155 of 173 with #856). See
+  [validation](docs/validation-and-reasoning.md#shacl-validation).
+- SHACL 1.2 targets and shape typing (#856): `sh:targetWhere` (the nodes that conform to a
+  shape), `sh:shape` in the data (a node naming the shape it should conform to),
+  `sh:ShapeClass` (a class that is also a node shape, targeting its instances) and
+  `sh:closed sh:ByTypes` (closed over the properties of the node's types and their shapes).
+  SHACL 1.2 Core conformance goes from 145 to 150 of 173 tests. See
+  [SHACL validation](docs/validation-and-reasoning.md#shacl-validation).
+- SHACL 1.2 Core severities (#857): one constraint can have its own `sh:severity` or be
+  `sh:deactivated` through an RDF 1.2 annotation of its triple
+  (`sh:datatype xsd:integer {| sh:severity sh:Warning |}`), results of severity `sh:Debug` or
+  `sh:Trace` leave the data conforming, and `ReportWriter::with_conformance_disallows` writes
+  `sh:conformanceDisallows`. Six more SHACL 1.2 Core tests pass (161 of 173 with #855 and
+  #856). See [validation](docs/validation-and-reasoning.md#shacl-validation).
+- SHACL 1.2 `sh:values` with constant values (#858): it adds IRIs and literals to a property
+  shape's value nodes, next to the ones the path reaches. Two more SHACL 1.2 Core tests pass,
+  with the `sh:defaultValue` change below. See
+  [validation](docs/validation-and-reasoning.md#shacl-validation).
+- `--slow-query-ms` also logs slow map, OGC API, REST, GraphQL and search requests (#885): a
+  `slow_request` JSON line on standard error with the request's path, parameters, status and
+  time, and its steps: each query it ran inside with its time and hash, and steps such as
+  `count facets`, `facet index build` and `draw from index`. The queries' texts are written
+  only with `--slow-query-texts`. See [operations](docs/server.md#operations).
+- `--stats` gives the time each targeted shape took to validate (#938):
+  `ttsh:validationMilliseconds` in the report, `validationMilliseconds` in the server's JSON
+  answer, `validation_milliseconds` in Python and `ShapeCount::validation_time` in Rust, with
+  the shapes it reaches and without writing its results. See
+  [validation](docs/validation-and-reasoning.md#shacl-validation).
+- Compiled vehicle compatibility shapes keep their rule (#951): each `compat:Rule`'s shapes
+  carry an `sh:message` from the rule and the vehicle's values (`Maximum height: the vehicle
+  needs at least 4`), so `rail:compatibilityShapes` shows why a shape is there; in
+  `tripletrail-shacl`, `compat::Compiled::source_of` maps a validation result back to its rule
+  and `Validator::report_foci` reports on a list of focus nodes. First step of the route
+  compatibility report (#864). See [routing](docs/routing.md#compatibility-shacl).
+- `rail:compatibilityReport` says why routing leaves an edge out (#952): with the same rules
+  and edge sub-select as the filter (`pgr:vehicle` with `pgr:rules`, `pgr:shapes`,
+  `pgr:constraint`), one row per failing check with the edge, the rule, the path, the edge's and
+  the vehicle's values and a message; it stops at the query's `LIMIT`. `pgr:vehicle` can be a
+  variable, one report (or route) per vehicle. See
+  [routing](docs/routing.md#why-an-edge-is-left-out-railcompatibilityreport).
+- `rail:compatibilityReport` route mode (#953): with `pgr:start_vid` and `pgr:end_vid`, or two or more `pgr:via`, it routes without the rules and `pgr:constraint` and checks the route's edges step by step, with the new columns `pgr:seq`, `pgr:agg_cost` and `pgr:conforms`.
+- The routing chapter of the guide works through vehicle compatibility on a small network in the RINF vocabulary: `rail:route` with `pgr:vehicle` detours, and `rail:compatibilityReport` lists the blocking section with the rule and both values (#954).
+- Dataset descriptions on the Datasets page (#1083): the title and description the `--catalog` file gives a dataset (`<rail/void#dataset> dct:description "…"`) show under its name in the web UI's Datasets page and in its dialog, and `/$/datasets` answers them as `title` and `description`. See the guide's [Publish to a data portal](docs/guide/13-production.md#publish-to-a-data-portal).
+- OGC API – Features Part 4 (#1087): `POST`, `PUT`, `PATCH` and `DELETE` on a collection's
+  features, `OPTIONS` with the methods the caller may use, and an `ETag` per feature that
+  `If-Match` checks (412), so QGIS 3.32 or later edits a dataset as a layer. A write is a REST
+  API write (same keys, access checks, shape checks, audit log, `dry=true`), and the geometry is
+  written through the shape's first geometry way in the CRS of the literal it replaces. See
+  [OGC API – Features](docs/server.md#ogc-api--features) and
+  [Edit a layer in QGIS](docs/guide/10-maps-and-apis.md#edit-a-layer-in-qgis).
+- The OGC API queryables mark `"readOnly": true` on each property a Part 4 write cannot change
+  (#1097): one whose path is not one predicate or its inverse, and every property of a class
+  the REST API does not have. QGIS then neither offers those fields for editing nor sends them
+  on save, where a changed value was refused with 422. See
+  [OGC API – Features](docs/server.md#ogc-api--features).
+- Shapes page: the node shape's form sets the **IRI template** of new records (`tts:iriTemplate`, checked against the shape's keys), **Searchable** and **Merge small features below zoom**, and a property's form **Colour by order** and **Ordered periods**; `POST …/shapes/edit` takes them as `iriTemplate`, `searchable`, `mergeBelow`, `colorBy` and `orderedPeriod`. A setting the server refuses is shown next to its field (#1098).
+- Web UI: the Shapes page has a **Diagram** page that draws every node shape as a class diagram,
+  with filters by layer and area, boxes you move, and SVG, PNG and Mermaid export;
+  `GET /$/datasets/{name}/shapes/diagram` gives the same diagram as JSON or Mermaid (#1106).
+- Explore start page (#1108): `/$/ui/explore/{ds}` without a start IRI offers a search box with type-ahead, grouped by class, and a chip per class with its number of instances, named as the shapes name it; a chip lists that class's resources. Under the graph, a legend gives each class drawn its colour and count, highlights its nodes on a click and hides it. See the guide's [The Explore page](docs/guide/10-maps-and-apis.md#the-explore-page).
+- The shapes edit API sets and removes SHACL Core constraints (#1136): `POST
+  /$/datasets/{name}/shapes/edit` takes `{"shape", "path", "constraint": "minCount", "value":
+  1}` beside the reader settings, for every SHACL Core constraint of a property shape, the
+  severity and message of a node or property shape, and `sh:closed` with
+  `sh:ignoredProperties`. Lists are JSON arrays, `null` removes a constraint, and a wrong value
+  answers `400` naming it. A pack's or generated shape is changed in the dataset's own refining
+  file only, so its other constraints still apply. The outline gives each shape's constraints,
+  and `…/shapes/form` their fields with help text. See
+  [the shapes editor](docs/server.md#the-shapes-editor).
+- The Shapes page edits a shape's SHACL Core constraints (#1137): the forms of a property and
+  of the node shape end in a Constraints block, with a **+ Constraint** menu built from the
+  editor shapes, a Datatype pick list of the XSD and GeoSPARQL literal types with a line on
+  each, the server's message next to a value it refuses, and keyboard use throughout. Property
+  groups are made, renamed and ordered under the table: `POST /$/datasets/{name}/shapes/edit`
+  takes `groups`, and the outline lists them. See
+  [the shapes editor](docs/server.md#the-shapes-editor).
+- The Shapes page undoes and redoes the changes not saved yet (#1138): **Undo** and **Redo**
+  buttons, Ctrl+Z and Ctrl+Shift+Z (or Ctrl+Y; ⌘ on a Mac), for settings, constraints, groups
+  and new profiles in the order they were made. A text box being typed in keeps its own undo,
+  and a save clears the history.
+- REST batch writes (#1152): `POST /{ds}/api/batch` creates, replaces, changes and deletes up to 1,000 records in one transaction, each checked as its own request would be, all or nothing, with a status per operation (and `424` for the others when one fails); `?dry=true` checks the batch without writing. See the guide's [REST API](docs/guide/10-maps-and-apis.md#the-rest-api) section and `docs/server.md`.
+- The Records page edits cells in its grid (**Edit cells**): arrow keys and Enter to edit, Esc to
+  cancel, the form's editors per key, a bar with the pending changes, Save with a diff preview
+  first, then one batch through `POST /{ds}/api/batch` (each record under its ETag, refused rows
+  marked with the server's words), and Undo of the last save (#1153).
+- The Records grid sets one key on every record of its filter (**Set value…**) and finds and
+  replaces a text in one key, as typed or as a regular expression (**Find and replace…**), each
+  after a preview of the count and of five records. The changes join the grid's pending ones,
+  saved in one batch and undone like them. `/search/results` takes `has` and `matches`
+  conditions (#1154).
+- Records: **Import CSV** creates or changes records of a class from a CSV file (#1155): map
+  its columns to the class's keys, **Check** says per row what would be created, changed or
+  rejected and what would break the shapes, and **Import** writes every row in one transaction.
+  The page uses the new `POST /{ds}/api/import` (`?dry=true` for the check). See
+  [the Records page](docs/guide/10-maps-and-apis.md#edit-a-record).
+- Records page: a record's geometry is edited as WKT with a map, on which a point, line or polygon is drawn and its vertices moved, added or deleted; it is written through the OGC API in the CRS of the literal it replaces. `/{ds}/search/classes` names the class's OGC `collection` (#1156).
+- The Shapes page opens the shape that targets a class with `/$/ui/shapes/{ds}?class=IRI`, and on the Records page `?iri=…&field=…` opens a record's form at that field (a key or its property's IRI), with a check against the shapes offered after the save (#1157).
+- Shapes: `POST /$/datasets/{ds}/shapes/edit?dry=true&validate=true` validates unsaved shape changes and saves nothing: how many results are new and gone, by shape, with the first of each. `shape=` validates one node shape, `graph=` chooses the data and `inferred=true` adds the kept entailment. It runs within the dataset's query time limit, and the quads a union of several graphs copies must fit a quarter of its memory limit (`maxMemory` or `--memory-limit`); one graph is validated in place, and the default graph is shared, not copied (#1165).
+- Shapes page: **Preview validation** shows the new and gone validation results of the unsaved changes, by shape, with the first of each linked to its describe page; **Validate this shape** validates the shape shown alone, with or without unsaved changes; **Data to validate** picks the graphs and the inferred triples. Nothing is saved. `POST …/shapes/edit?dry=true&validate=true` with no changes validates the shapes as they are (`current: true`) (#1166).
+- Shapes page: **Label from** and **Valid from and until** pick a node shape's `tts:labelPath` and `tts:validity` (`tts:start`, `tts:end`) among its properties; `POST …/shapes/edit` takes them as `labelPath` and `validity`, and refuses a path the shape has not (#1168).
+- Shapes page: **Colour classes** edits a range facet's `tts:colorClasses` as a table of upper bounds and labels; `POST …/shapes/edit` takes them as `colorClasses` and refuses classes out of order (#1168).
+- Shapes page: **Settings of the set** edits the own set's `tts:labelStrip`, `tts:mostSpecificOnly`, `tts:hidesGenerated` and `tts:qualityReport`; `POST …/shapes/edit` takes them as `"set": {...}` and `GET …/shapes/outline` gives them as `set` (#1168).
+- The Map page has an Overview: what the layers shown hold in the map's view, under the filters,
+  the area and the time, with a count per layer and per facet value and the span of each range,
+  counted from the facet index as you pan, zoom or filter. It downloads the listed features as
+  GeoJSON or CSV (with WKT), through the OGC API's items, and opens as a bottom sheet on a phone
+  (#1214).
+- An OGC API panel on the Map page (#1215): its **OGC API** button shows the dataset's OGC API – Features address with a copy button, the address of each layer in view, short QGIS steps, and whether you may edit each layer from QGIS (Part 4). The addresses come from the server, so they hold behind a `--base-path` proxy. See the guide's [The Map page](docs/guide/10-maps-and-apis.md#the-map-page).
+- A context menu on the Map page (#1216): right-click the map, or press long on a touch screen, to copy the place's coordinates (latitude, longitude, WKT, or the Tools panel's EPSG code), list the features there and open their describe pages, measure from there, show only what lies near there, centre or zoom in there, or open the place in OpenStreetMap. Shift+right-click keeps the browser's own menu. See the guide's [The Map page](docs/guide/10-maps-and-apis.md#the-map-page).
+- Web UI: the Records grid shows 25, 50, 100 or 500 records a page, has a filter on every column
+  (Label, and references by their label or IRI), fits its columns to the page or to their content
+  from a header menu, and describes an IRI on Ctrl+click (Ctrl+Shift+click: what links to it);
+  the search's `contains` on a reference also looks in its label (#1217).
+- Web UI: Explore has a **View** menu, as the Query page's graph view: edges straight or curved, edge
+  labels as names, symbols or none, node labels on or off and the node size, kept in the browser;
+  Ctrl+click (or Ctrl+Enter) on a node describes it without opening its links (#1219).
+- The web UI links its documentation: a Documentation (book) button in the top bar with a tour
+  step for it, a line on what the Access, Tasks and Backups pages are for with their chapter of
+  the guide, and About points at the documentation site instead of GitHub. `--docs-url`
+  (`TRIPLETRAIL_DOCS_URL`) sets where all these links go, `https://docs.tripletrail.eu` by
+  default (#1222).
+- The Server page of the web UI shows more of what the server already keeps: memory in use
+  against `--memory-limit`, free disk, requests now and per minute, result cache hits, and a row
+  per dataset with its triples, size on disk and in memory, requests per minute, cache hits,
+  spatial index, last write and last backup. Each figure has a unit and a one-line explanation,
+  and the page refreshes every 10 seconds while it is shown. `GET /$/server` adds
+  `requestsInFlight`, `threads`, `slowQueryMs`, `residentBytes`, `memoryLimit` and
+  `freeDiskBytes`; `GET /$/stats` adds `resultCache` per dataset (#1223).
+- The Shapes page keeps your unsaved changes as one draft per dataset (#1224): it stays when you
+  pick another shape and, in the browser's storage per dataset and signed-in user, across a
+  reload, which asks first. A bar shows **Showing: draft** with the number of unsaved changes,
+  and switches to the **Saved version**, read-only, with the draft kept aside. **Save** and
+  **Discard** empty it. See [the Shapes page](docs/guide/10-maps-and-apis.md#the-shapes-page).
+- The Shapes page's Properties tab has a **Seen by** switch (#1226): **All readers** shows every
+  property shape against every reader (validation, map, describe, search, OGC API, REST API,
+  GraphQL, AI, forms) with how each reader uses it; one reader shows its settings, a Read box per
+  property, "Also read by" and a preview of one record as that reader shows it with the draft
+  (for the APIs, a sketch of their fields with the values as text).
+  The inspector keeps the data part, read by every reader, apart from a part per reader. See
+  [The Shapes page](docs/guide/10-maps-and-apis.md#the-shapes-page).
+- The Shapes page's Table (#1227): every node shape in one table, with a view per reader whose
+  columns are the settings that reader reads (and whether it reads the shape), sorted and
+  filtered on every column, cells edited with the Records grid's keys into the draft, and one
+  save bar for all. See [The Shapes page](docs/guide/10-maps-and-apis.md#the-shapes-page).
+- Web UI: the Shapes page's **Diagram** changes the shapes: drag a node shape or a property from
+  the palette, drag between two boxes to link them, rename, delete, and edit a property in the
+  same panel as the Properties tab, all in the draft; `POST …/shapes/edit` takes `shapes` and
+  `properties` to make and delete them (#1229).
+- A filter panel on the Search page (#1266): each property of the class is a facet, with its
+  values and how many results each leaves (ticked values are "any of", **no value** included),
+  or a from/to range for numbers and dates. **Filter properties** finds a facet, folded facets
+  load when opened, and on a narrow screen the panel is a **Filters (n)** button. Conditions no
+  facet shows stay editable under **Other conditions**. See
+  [the Search page](docs/guide/10-maps-and-apis.md#the-search-page).
+- The Search page shows its results as a **Table** or as **Cards**. A click on a column's
+  header sorts by it, **Columns (n)** picks the shown properties, and the results come 50 at a
+  time with **Show 50 more**; the view, sort and columns stay in the page's link (#1267).
+- The Search page's results have **Save search** (#1268): a name for the search, kept per
+  dataset in the browser and listed under **Saved (n)** beside the class tabs, to open again,
+  rename or remove. **Download ▾ CSV** downloads the matching results with the shown columns,
+  and **SPARQL ▾** shows the search's SPARQL with a copy button next to **Open in Query**. See
+  [the guide](docs/guide/10-maps-and-apis.md#the-search-page).
+- The Search page's number facets show a small bar chart of the values among the results the
+  other filters leave; a click or a drag over bars sets the range. `/{ds}/search/values` takes
+  `buckets=N` (1 to 50) and answers a number key's range, total and per-bucket counts (#1270).
+- Describe pages show an `rdf:List` value, such as a shape's `sh:in ( "a" "b" "c" )`, as its
+  members in order, and Explore draws a list as one node named by its members, with the members
+  in order in its side panel, instead of a chain of blank nodes.
+- The Search page shows the results of a class with geometry on a **Map** beside their list,
+  each lit up on the map as you point at it, and **Open on the Map page** opens the same search
+  there with the filters that page can say (#1288).
+
+### Changed
+
+- The OGC API's and the map's `datetime` filter keeps the features `tt:validDuring` keeps (#302): it reads `tts:validity` as well as `tts:time`, and values and bounds without a timezone are read at the dataset's `--time-offset` (UTC by default, as before), so `datetime=` and `tt:validAt` give the same features.
+- A misspelt routing parameter names itself as unknown, with the nearest parameter (#467):
+  `pgr:start_vd ex:a` answered 400 `unexpected IRI for pgr:start_vd`, which read as if the
+  vertex were wrong; it now says `unknown parameter pgr:start_vd; did you mean
+  pgr:start_vid?`. A misspelt result column names the nearest column too. See
+  [routing](docs/routing.md).
+- GeoParquet import reads a geometry column with `crs: null` as an unknown CRS, as the specification says, not as CRS84: its geometries are tagged `<http://www.opengis.net/def/crs/OGC/0/unknown>` and `load` warns (#530). `query --data` and the other commands that load a `.parquet` file without `load`'s options no longer fail on its non-geometry columns.
+- GeoParquet export writes GeoParquet 2.0.0 (final since November 2026) instead of 1.1 (#530): geometry columns are of Parquet's `GEOMETRY` logical type, not plain binary, and the `geo` metadata's `version` is `2.0.0`. Readers that only know the 1.1 layout may need an update; import reads both. See [GeoParquet](docs/geoparquet.md).
+- A misspelt TripleTrail function or property function in the `WHERE` of an update answers `400` with the nearest name too (#723), as in queries since 0.4.0: such a name made the update write nothing. See [the function matrix](docs/function-matrix.md#d-not-in-the-plan-added-since).
+- `sh:defaultValue` now takes part in validation, as SHACL 1.2 says (#858): it is a property
+  shape's value node when the path reaches none and `sh:values` gives none. In SHACL 1.0 it was
+  only a hint for forms, so a shape that has one can report differently: a property with
+  `sh:minCount 1` and a default no longer reports a missing value, and a default that breaks
+  another constraint of the shape (`sh:datatype`, `sh:maxInclusive`, …) now reports it. See
+  [validation](docs/validation-and-reasoning.md#shacl-validation).
+- A first visit gets one tour, the server's (#899). MatGUI's own five-page tour no longer opens
+  over the Query page's editor and its **Run** button; the server's tour covers that page, and
+  MatGUI's stays in its help menu ("How MatGUI works"). See [the web UI](docs/server.md).
+- Belgian Lambert 72 (EPSG:31370) converts through the BD72 → ETRS89 grid by default (#1033):
+  PROJ-data's `be_ign_bd72lb72_etrs89lb08.tif` ("(c)2014-2016 Grid created by Nicolas SIMON",
+  IGN Belgium, CC BY 4.0, credited in NOTICE and THIRD_PARTY_LICENSES.md) is built in, so
+  conversions agree with PROJ and its grid to 0.01 mm instead of the 7-parameter shift's 10 to
+  30 cm. `--bd72-grid FILE` / `TRIPLETRAIL_BD72_GRID` still give another copy, and `none` the
+  7-parameter shift. See [spatial](docs/spatial.md) and Upgrading.
+- Compatibility messages read as a person would write them (#1055): `pgr:message` of
+  `rail:compatibilityReport` names the rule by its `rdfs:label` (or else its paths) and gives
+  the vehicle's value and the edge's, such as `Nominal track gauge: the vehicle needs 1435, the
+  edge has 1668`; a rule's own `sh:message` is used as it is. `pgr:value` and
+  `pgr:vehicle_value` are unchanged. See [routing](docs/routing.md#compatibility-shacl).
+- OGC API Features ids (#1087): `%`, `#` and `?` in a feature's id are percent-encoded
+  (`https://example.org/rail%23LV`), so a client that appends the id to the items' URL as it
+  is, as QGIS does to edit a feature, no longer loses the IRI's fragment. See
+  [OGC API – Features](docs/server.md#ogc-api--features).
+- The image tag `main` is published on every merge to `main` (#1089), so it always holds the
+  next release as it stands. See [Running the TripleTrail server](docs/server.md#quick-start).
+- The Map page opens on a dataset with something to map (#1115): without a dataset in its address and without `--default-dataset`, `/$/ui/map` skips the datasets that have no layer, and a dataset without a geometry links to the datasets that have layers.
+- The Shapes page's validation results name shapes, properties and constraints as the page does (*Section › maxSpeed*, *Minimum*) and show values as plain text, with the IRIs and literals as written in the tooltips, instead of encoded IRIs, SHACL component names and raw literals (#1185).
+- The Datasets page's table reads as a table you can scan (#1210). The title and the description
+  have columns of their own, and each row starts with **Query** and **Map**. A search box
+  narrows the table to the datasets whose name, title or description holds what you type, and
+  **All**, **Read-write**, **Read-only** and **Aliases** keep one kind. Every column sorts from
+  its header, with the order shown and announced. **Columns** shows and hides graphs, memory
+  mapped, queries, updates, failed requests, spatial index, store, attached time and location,
+  and the choice is kept in the browser. The table keeps to the page width at 1280 px and up,
+  whatever columns are shown. See [the web UI](docs/guide/02-first-steps.md#look-around-in-the-web-ui).
+- The dataset dialog on the Datasets page is grouped by task (#1211): a header with the name,
+  mode, title and description, an "Open in" row (Query, Map, Search, Records, Explore, Shapes)
+  with the SPARQL endpoint to copy, and a section menu: Overview, Connect (every endpoint with its
+  clients), Add data, Limits and Maintenance, or for an alias Swap target and Remove alias. The
+  section is in the link (`?section=`). See
+  [Look around in the web UI](docs/guide/02-first-steps.md#look-around-in-the-web-ui).
+- The Query page no longer has an **Explain** button of its own above the editor (#1212): the
+  **Explain** tab of MatGUI's results shows the same plan TripleTrail ran. The plan stays
+  available from `/ds/explain` and from the Workbench's **Explain**.
+- The Shapes page groups node shapes in a tree by area (group, own file, own set, pack,
+  generated), worked with the arrow keys and searched by shape, class or property, with a picker
+  on phones; a shape opens on tabs Overview, Properties, Diagram, Turtle and Used by, kept in the
+  link (`?tab=`) and while other shapes are picked (#1225). `GET …/shapes?shape=IRI` answers one
+  node shape with its property shapes. See [The Shapes page](docs/guide/10-maps-and-apis.md#the-shapes-page)
+  and [Shapes](docs/server.md#shapes).
+- The Shapes page has a **Changes** page beside Browse and Table (`?mode=changes`, #1228): what
+  the draft changes, item by item with the saved and the new value and a link to where it was
+  changed, the previews per reader (map, describe page, search, REST API), validation before
+  and after, and Save, Propose, Export Turtle and Discard. The bar under Browse and Table keeps
+  Undo, Redo, Save, Review the changes and Discard; the preview and validation buttons moved to
+  Changes. A refused save opens the field it is about. See
+  [The Shapes page](docs/guide/10-maps-and-apis.md#the-shapes-page).
+- The Records page (#1260) gives the grid the whole width beside a narrow class rail, which
+  collapses to icons, and opens a record in a drawer over the grid's right side, so the grid's
+  columns stay as they are. The drawer steps to the previous and next record of the grid as it
+  is filtered and sorted (↑/↓, across pages), names the record once with its class and IRI, has
+  **Edit**, **Map** and an **Open in** menu (Describe, Explore, Open as SPARQL), and three tabs:
+  **Details** with a small map of the geometry, **Linked from** (formerly Referenced by) and
+  **Triples**. Esc or × closes it; on a phone it covers the page. See
+  [The Records page](docs/guide/10-maps-and-apis.md#the-records-page).
+- The Records page's grid has a new head: a search box, filters as chips added with **+ Filter**
+  (column, operator, value) in place of a filter box under every column, and a **⋯** menu with
+  Download CSV, Import CSV, Open as SPARQL, the fit actions and the columns to show. The link
+  keeps the search and the filters (`q=`, `f=`), and the count says how many records are left
+  (#1261).
+- The Records grid and record drawer show values as text people read: a record without a label
+  by its IRI's local name, links to other records as chips with their names, booleans as Yes
+  or No, and numbers with the unit the shapes give (`rd:unit`, or `qudt:hasUnit` as a symbol
+  such as km/h). `/{ds}/search/classes` gives each property's `unit`, the OGC API queryables
+  give it as `x-ogc-unit`, and the describe view falls back to `qudt:hasUnit` (#1262).
+- The Records grid loads more records as you scroll, 100 at a time and up to 20,000, with a
+  light footer of what is loaded in place of the paging bar; a sort, search or filter starts
+  again from the top, and the record drawer's ↓ loads the next records. **Pages instead of
+  scrolling** in the grid's ⋯ menu brings paging back, and the browser keeps the choice (#1263).
+- The Search page opens on the largest class's results (#1265): classes are tabs with their
+  counts (**More (n)** for the rest), a search box narrows by name, results follow each change
+  without a **Search** button, and the text and conditions show as chips with × and **Clear
+  all**. It searches the top bar's dataset, and links made before open with the same results.
+  See [the Search page](docs/guide/10-maps-and-apis.md#the-search-page).
+- The Search page's **Find similar** card is gone: the search box has a **Words · Meaning**
+  switch instead, shown when the dataset has `tt:vector` values, whose nearest resources show
+  in the results card and whose settings sit under ⚙ next to it (#1269).
+
+### Performance
+
+Spatial distance joins written with `BIND` or `VALUES` use the spatial index (past a 15 s timeout before), `tt:hasPeriod` is about five times faster and ordered-period checks validate 1.5 million intervals in 30 s instead of almost 5 minutes, an idle connection takes 35 KB instead of 490 KB, OGC API items pages with many facets answer in 0.1 s instead of 11 s, and the first range filter after a start no longer waits seconds for its index.
+
+<details>
+<summary>Every performance change (15)</summary>
+
+- Distance joins and selections written with `BIND` or `VALUES` use the spatial index (#727):
+  `BIND(geof:distance(?a, ?b, uom:metre) AS ?d) FILTER(?d < 30)`, and a bound, unit or point
+  from a `BIND` of a constant or a one-row `VALUES` block. On 40,000 points they ran past a 15 s
+  timeout; now they take the time of the inline `FILTER`. See
+  [the spatial index](docs/spatial-index.md#how-it-works).
+- The layers of a busy low-zoom `all` tile are drawn at once on the `--query-threads` pool
+  (#922), with the same bytes. RINF's eight countries, no tile cache, 4 cores: the p95 of the
+  z5 tiles of every class from 39 ms to 26 ms, of the z6 tiles from 22 ms to 17 ms. See
+  [vector tiles](docs/server.md#vector-tiles).
+- A distance join written with a `BIND` of the distance (`BIND(geof:distance(?wa, ?wb, uom:metre)
+  AS ?d) FILTER(?d < 30)`) now returns the distances the join measured instead of computing each
+  row's distance again: about 3x faster on 40,000 points, about as fast as the inline `FILTER`
+  (#1016).
+- `tt:hasPeriod` over many subjects is about five times faster (#1029): the id executor groups
+  each entity's writings on term ids and reads a stored `xsd:date` from its id, instead of
+  packing every writing into text and parsing it back. `SELECT ?x ?p` over
+  `?x ex:validity/tt:hasPeriod ?p` with 1.5 million generated intervals went from 63 s to
+  11.2 s on 4 cores.
+  See [the temporal functions](docs/function-matrix.md#d4-temporal-300).
+- `tt:hasPeriod` after a `VALUES` block or another pattern that binds its subject reads only
+  those subjects' periods, and `tts:orderedPeriod` reads the periods of its focus nodes through
+  the query engine when the data graph is the store's default graph (#1032). One focus node of
+  a 200,000-interval store validates in about 40 ms instead of 22 s; 1.5 million intervals
+  validate in 30 s instead of 4 min 50 s. See
+  [validation](docs/validation-and-reasoning.md#shacl-validation).
+- An idle connection takes about 35 KB instead of about 490 KB (#1051): on Linux the threads
+  that read connections take their memory from a small pool without transparent huge pages,
+  while the threads that answer requests keep them. 1,000 idle connections took 531 MB and now
+  take 79 MB; queries and loads stay within 10% of their speed. See
+  [main options](docs/server.md#main-options).
+- The background check of a large store's files (over 1 GiB) leaves in memory the pages that
+  were there before it read them, and drops only those it brought in. It dropped them all, so a
+  store just loaded went cold within seconds of opening and its first queries read the indexes
+  from disk: BSBM explore Q7, Q8 and Q10 at 100M triples took 15 to 35 ms on average against
+  2 ms at their fastest (#1058).
+- The Explore page opens a node in two or three requests however many kinds of links it has,
+  where it made one or two per kind, one after another (#1107). A shared link reopens its
+  nodes a level at a time, six side by side, and the nodes already drawn stay where they are
+  when another opens: only the new ones settle around it. See
+  [the Explore page](docs/guide/10-maps-and-apis.md#the-explore-page).
+- A `GRAPH ?g { … }` after a `VALUES` block, with a filter on the graph name such as
+  `FILTER(!STRSTARTS(STR(?g), "urn:…"))`, is looked up from the block's rows in each graph
+  (#1200), instead of read over every named graph first. On 6 million quads in 101 graphs it
+  went from 0.9 s (`?f a ?c`) and 4.2 s (`?f ?p ?o`) to 0.25 s, the same as with
+  `#pragma tt.id-rewrites off`.
+- A filter written as a chain of equalities on one variable, `?v = 1 || ?v = 2 || …`, runs as
+  the `IN` list it is: one hash lookup a row instead of one comparison per branch (about 200
+  times faster at 2,000 branches), and long chains no longer risk a stack overflow (#1276).
+- OGC API items pages read each property of their features in a query of its own. A collection
+  with many facets, one of them along a path to a value few features share, read that facet for
+  every feature of the store: a page of 200 RINF sections of line needed more than the default
+  512 MiB of query memory (503) and a page of 100 took 11 s; now 0.1 s, and 1,000 in 0.5 s
+  (#1282).
+- The query planner sizes a property path with both ends free from its start, as it is read,
+  not from its rarer end. A `UNION` branch looked up for each row of a `VALUES` block, such as
+  `?f (ex:hasPart|^ex:isPartOf)/(ex:tent/ex:corridor|ex:corridor) ?v` with a rare corridor,
+  started from that end for every row: 2.7 s for 50 RINF sections of line, now 3 ms (#1319).
+- `xsd:float(…)` of a number, and arithmetic and comparisons on the floats it gives, now run on
+  the id executor instead of sending the whole query to the evaluator (#1326). BSBM BI Q3,
+  which orders products by `xsd:float(?monthCount) / ?monthBeforeCount`, answers about 2.4x
+  faster warm (270 → 110 ms on 1.5 million reviews).
+- The first numeric, date or date-time range `FILTER` (or `ORDER BY … LIMIT`) on a property after
+  a start no longer waits seconds for its range index (#1327): the index is built from the store's
+  count of quads per value instead of decoding every quad (5.7 s → 50 ms for 4 million offers),
+  and `serve` builds the indexes of such properties at start, before the map (logged as
+  `ds: range indexes: N built in S s`; `--no-warm-up` leaves them to the first query).
+- `ORDER BY ?v LIMIT k` no longer reads the best values first when another triple pattern with a
+  constant matches only a few triples, such as the offers of one product sorted by price
+  (BSBM Q10): those few rows are joined and sorted, 8.4 ms → ~1 ms on a 50M-triple store (#1338).
+
+</details>
+
+### Fixed
+
+- Under `--base-path`, the web UI no longer puts the path in front of `/cdn-cgi/` (#588): a
+  CDN such as Cloudflare answers that path at the root of the site, and its Web Analytics
+  beacon posted to `/tt/cdn-cgi/rum`, which answered `404` and lost the page view. See
+  [the server](docs/server.md#under-a-path---base-path).
+- Records and Describe: a property shape of your own without `sh:group`, such as one that only
+  adds `sh:maxInclusive`, leaves its property in the generated group it had, with the same key
+  and order, and no longer moves the *Attributes* and *Links* groups to an *Other properties*
+  tab. Only `sh:group` moves a property.
+- Changing a property of a generated shape on the Shapes page no longer freezes the value list and
+  counts the generator found in the data (`sh:in`, `minCount`, `maxCount`) into the own shapes:
+  the own file gets only the changed constraint, the readers keep taking the profile from the
+  generated shape (a single-valued key stays single), and the page marks those constraints as
+  found in the data (#1186). Own files saved before keep the lists and counts they copied: remove
+  them on the Shapes page (**Remove** in the property's Constraints) to let them follow the data
+  again.
+- Explore: with a class chosen, typing finds its resources without a label by the name the list
+  shows for them (the last part of the IRI), not only by labels (#1187).
+- The Shapes page fits a phone's screen (the property table and wide fields scroll in their own
+  box), keeps the bar with Save, Undo and the previews at the foot of the window while there are
+  unsaved changes, and turns Discard off when there is nothing to discard (#1188).
+- The Records grid's filter boxes have an accessible name ("Filter maxSpeed") and a hint of what
+  each takes ("contains…", "yes / no", ">5, 5..10") (#1189).
+- The Access page of a server without `--auth-config` says that access control is off, with a
+  link to the guide's chapter on it, instead of an error (#1190).
+- Writes to records are checked against a generated property refined on the Shapes page or in a
+  customised set: every constraint the set's files state counts (a minimum set on the Shapes
+  page is flagged now), the value list and counts found in the data do not (#1196). Customising
+  no longer copies those (`sh:in`, `minCount`, `maxCount`) into the files; the readers keep
+  taking them from the data, and the Shapes page shows them without **Remove**.
+- The Map page draws its layers behind a proxy that ends TLS and passes the request on as plain
+  HTTP (#1213): the style named the tiles `http://` on an `https://` page, which browsers block,
+  so the layers listed their counts but drew nothing. Tiles of the page's own host are now asked
+  by the page's own scheme. See [the server](docs/server.md#linked-data).
+- The web UI's Documentation link, About and the tour open the documentation site's home page
+  (`https://docs.tripletrail.eu/`, or the `--docs-url` base), where the user guide starts; they
+  opened `guide/`, which the site does not have (#1222).
+- Map: the menu that a long press opens on a phone stays open when the finger lifts, and opening
+  the map again no longer adds a key listener each time (#1255).
+- The Datasets page is laid out as a table again (#1257). Since the dataset pop-up was grouped
+  by task, its styles also reached the page: each row's **Query** and **Map** stacked in a narrow
+  column, rows grew tall and the tools wrapped. **Query** and **Map** now sit side by side in one
+  size and colour, and the search, the mode buttons and **Columns** share one height.
+- `COUNT(expr)` and `COUNT(DISTINCT expr)` count the rows where `expr` has a value and skip
+  those where it is an error, as Jena and Oxigraph do, instead of answering unbound for the
+  whole group (#1271).
+- Casts and comparisons follow XSD as Jena and Oxigraph do (#1272): a cast from a string
+  ignores whitespace at its ends (`xsd:integer(" 12 ")` is 12), `false < true` is true,
+  `xsd:gMonthDay("--02-29")` is valid, and `(1/0) IN ()` is false. A number outside the range
+  of its derived type (`"300"^^xsd:byte`) is ill-typed, so `"300"^^xsd:byte + 0` is an error,
+  and `xsd:double("infinity")` is an error: only `INF`, `+INF`, `-INF` and `NaN` spell the
+  special doubles. See [the guide](docs/guide/11-fuseki.md#small-differences).
+- Map → Overview: a layer whose features cannot be read is left out of the GeoJSON or CSV
+  download and named in the note, rather than failing the whole download (#1282).
+- The Records and Search pages open on a class you wrote a shape for, else the largest, and no
+  longer on a class of an ontology loaded next to the data (`owl:AllDisjointClasses`,
+  `owl:Class`, …), which now comes last. `/{ds}/search/classes` lists the classes in that order
+  and marks them `shaped` and `meta` (#1283).
+- A class has one name across the tools: a node shape named by `rdfs:label` (or
+  `skos:prefLabel`) and keyed with `tts:key`, as packs often are, is called by its label in
+  Explore, the Map's layers, Records, Search, `/{ds}/search/classes` and the OGC API's
+  collections, as on the Shapes page, instead of by its key (#1284).
+- Generated shapes give `sh:maxCount 1` in a class larger than the profile's sample when no
+  instance has two values of the property, so such keys are single in the REST API and the edit
+  forms and sort on the Records page. On the tripletrail store the check is one id scan per
+  property (about 70 ms more for a million records with five keys); the dataset profile gives
+  it as `maxCountAll` (#1293).
+- A range bound (`minInclusive`, `minExclusive`, `maxInclusive`, `maxExclusive`) set through
+  `POST /$/datasets/{ds}/shapes/edit` or the Shapes page must be a value of the property's
+  datatype: `"abc"` on an `xsd:integer` answers `400` naming the constraint and saves nothing,
+  instead of flagging every record. A good bound is written typed (`"200"` as `200`). The Shapes
+  page shows the message under the box and keeps the value out of the draft (#1304).
+- The REST API's OpenAPI definition (`/{ds}/api/openapi.json`) lists all a list or a record
+  takes and answers: the `timeout` parameter, the GeoJSON and CSV answers (`f=geojson` only for
+  a dataset with a geometry) and the `406` for an unknown format, so generated clients and
+  validators match the API (#1305).
+- The Shapes page's reader preview (**Seen by**) names a record's geometry by its kind ("a
+  line", "a point") instead of showing its blank node's id, and any other nested value as "a
+  nested value" (#1306).
+- The Shapes page's **Hide the generated shapes from** names the readers as **Seen by** does
+  (Map, Search, OGC, REST…), not by their internal keys (`ogc-features`, `rest-api`) (#1307).
+- The range indexes that `serve` builds at start (#1327) now stay within an eighth of the
+  dataset's `maxMemory` or of `--memory-limit` (#1331). The indexes past it are left to the
+  first query that needs them, and the log line says how many were left.
+- A dataset or alias name from `serve`'s `--dataset`, `--attach`, `--alias`, `--pack` or its
+  configuration file, or from `load --dataset`, now goes through the admin API's name check
+  (#1333). A name such as `$`, `~` or `a/b` used to load a dataset that no URL reached, and
+  `load --dataset ../x` wrote outside the location. Now `serve` and `load` stop with a
+  message that names the option and, for a name from the file, the file.
+- The query optimizer no longer swaps the operands of `+` (#1340, as sparopt 0.3.10): `+` is
+  not commutative for every pair of types. The other fixes of spareval 0.2.10 (whitespace in
+  casts, `<` on booleans, an `ORDER BY` that agrees with `<`) were already in.
+- The dataset dialog's Limits section shows its form only once the dataset's limits are read,
+  never empty or with another dataset's values.
+- The Search page no longer moves the cursor to its own box when it finishes loading while the
+  cursor is already elsewhere, such as the top bar's search box, so text typed there early stays
+  there (#1374).
+- A link that leads to a class's geometry (a mast drawn with the section it stands on) is a
+  reference again on the Records and Search pages: a column, a filter and a facet. Search shows
+  the Map view for every class the Map page has a layer of, also for callers who cannot write;
+  `/search/classes` names that layer as `map` (#1378).
+- Records: each column of the grid starts as wide as its values, with empty space after the last,
+  so the values of a class with few columns stay in view beside an open record (#1379).
+- The note beside **Open on the Map page** on the Search page says that the Map page shows more,
+  then the conditions it can't filter by, instead of "Without …", which read as a filter; screen
+  readers read it with the link (#1380).
+- On a phone, the Map page's Tools panel folds to a strip once a drawing tool is picked, with
+  Finish, Stop and Show tools, so the whole map is there to draw on; the Base map menu opens
+  above the panel (#1381).
+- Records and Search: a class counts and lists only its members with an IRI, so a class of
+  blank nodes (such as an `owl:AllDisjointClasses` axiom) no longer says *1 record* next to
+  *No records*: it shows *0 records* and says its members are blank nodes (#1382).
+- The Shapes page's diagram keeps the focus on a box when the superclasses arrive after its first
+  drawing, so Enter or the arrow keys pressed right away act on that box (#1383).
+- Turtle and TriG no longer write prefixed names with escaped local names (#1397): an IRI
+  whose local name would need a `\` escape (a `/`, `%` or `#` in it, a final `.`) is written
+  as the full IRI, so a describe page shows `<http://data.europa.eu/949/habd/a>` instead of
+  `era:habd\/a`. A more specific prefix that fits without escapes is still used. See
+  [Linked Data](docs/server.md#linked-data).
+- A triple term nested more than 128 levels deep (`<<( s p <<( … )>> )>>`) is a syntax error in
+  N-Triples, N-Quads, Turtle, TriG and RDF/XML uploads, `tripletrail load`, the Python `parse`
+  and `Engine.load`, and in the JSON and XML answers of `SERVICE` endpoints, the same limit as
+  Oxigraph's. Much deeper terms could overflow the stack. oxttl is vendored for this until a
+  release has the limit. See [the Graph Store endpoint](docs/server.md#endpoints).
+- With authentication, `/$/ui/config.json` and the web UI's page name a default dataset and
+  per-dataset map views only for datasets the caller may list; the others are left out.
 
 ## 0.4.1 - 2026-12-12
 

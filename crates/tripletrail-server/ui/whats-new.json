@@ -1,5 +1,27 @@
 [
   {
+    "version": "0.5.0",
+    "date": "2026-12-18",
+    "new": [
+      "The Shapes page edits every SHACL Core constraint, keeps a draft with undo, shows what each reader makes of a shape, and has a table and an editable diagram of all shapes.",
+      "Preview validation: see the results your unsaved shape changes would add or remove before you save.",
+      "The Records page edits cells, sets or replaces values across a filter, imports CSV and edits geometries on a map, in one transaction.",
+      "The Search page has a facet per property, table and card views, saved searches, CSV download and a map.",
+      "QGIS edits a dataset as a layer through OGC API Features Part 4; the Map page shows the addresses.",
+      "The Map page has an Overview of what the view holds and a context menu."
+    ],
+    "improved": [
+      "SHACL 1.2 Core: 163 of 173 W3C tests pass.",
+      "Validity periods are declared once in the shapes and queried with tt:validAt and tt:validDuring.",
+      "Route compatibility says why an edge is left out, and why-empty says why a query has no results.",
+      "Distance joins with BIND use the spatial index, and idle connections take a fourteenth of the memory."
+    ],
+    "fixed": [
+      "COUNT and XSD casts answer as Jena and Oxigraph do.",
+      "Turtle writes the full IRI where a prefixed name would need escapes."
+    ]
+  },
+  {
     "version": "0.4.0",
     "date": "2026-12-06",
     "new": [
