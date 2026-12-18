@@ -130,6 +130,39 @@ curl -s http://localhost:7878/~/config.json | grep -o '"title":"[^"]*"'
 "title":"Belgian rail network"
 ```
 
+### A tool on another site
+
+Another site of yours, an intranet or a portal, can show a tool in a frame. Name its origin
+with `--frame-ancestors` (several separated by commas, or `TRIPLETRAIL_FRAME_ANCESTORS`):
+
+<!-- test: serve -->
+```sh
+tripletrail serve --load network.ttl --ui tools --frame-ancestors https://intranet.example.org
+```
+
+The app's pages and the describe pages then let that site frame them:
+
+<!-- test: run -->
+```sh
+curl -s -D - -o /dev/null http://localhost:7878/~/ds/map | grep -o "frame-ancestors [^;]*"
+```
+
+<!-- test: output -->
+```text
+frame-ancestors 'self' https://intranet.example.org
+```
+
+Add `embed=1` to the address of the tool the frame shows: the view has no header or footer,
+and keeps `embed=1` as you move to another tool from it. It reads only what an anonymous caller
+may read, and never asks for a key:
+
+```html
+<iframe src="https://data.example.org/~/ds/map?embed=1" width="100%" height="600"
+        title="The network on a map"></iframe>
+```
+
+Without `--frame-ancestors`, only the server's own pages may frame its pages.
+
 ## The Map page
 
 <http://localhost:7878/$/ui/map/ds> draws the dataset on OpenStreetMap, a layer per class with

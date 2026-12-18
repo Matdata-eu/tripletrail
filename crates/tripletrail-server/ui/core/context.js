@@ -18,13 +18,19 @@ const TOOLS = ["search", "map", "explore", "describe", "query"];
  *  (the vendor folder), the pages' path unless told otherwise. `datasets` is where the list
  *  of datasets is: the server's (`{server}datasets`) unless told otherwise; the tools app's is
  *  its public config (#1335). With `server` "", the server's own resources are not asked for
- *  (the tools app, which asks for nothing under `/$/`): `dataset` and `workspace` are null. */
-function create({ base = "", ui = "/$/ui/", server = "/$/", matgui = "/$/ui/vendor/matgui/", queryStore = "tripletrail-ui", app = "admin", admin = "", assets = ui, datasets = server + "datasets" } = {}) {
+ *  (the tools app, which asks for nothing under `/$/`): `dataset` and `workspace` are null.
+ *  `embed` (the tools app framed by another site, #47) keeps `embed=1` on its own pages. */
+function create({ base = "", ui = "/$/ui/", server = "/$/", matgui = "/$/ui/vendor/matgui/", queryStore = "tripletrail-ui", app = "admin", admin = "", assets = ui, datasets = server + "datasets", embed = false } = {}) {
   const query = (q) => (q ? "?" + q : "");
+  // An embedded view of the tools app (#47): its own pages keep `embed=1`.
+  const embedded = (q) => {
+    const s = q ? String(q) : "";
+    return !embed || /(^|&)embed=1(&|$)/.test(s) ? query(s) : "?" + (s ? s + "&" : "") + "embed=1";
+  };
   const named = (ds) => ds != null && ds !== "";
   const adminLink = (page, ds, q) => ui + page + (named(ds) ? "/" + enc(ds) : "") + query(q);
   const toolsLink = (page, ds, q) => {
-    if (TOOLS.includes(page)) return named(ds) ? ui + enc(ds) + "/" + page + query(q) : ui;
+    if (TOOLS.includes(page)) return named(ds) ? ui + enc(ds) + "/" + page + embedded(q) : ui + embedded("");
     return admin ? admin + page + (named(ds) ? "/" + enc(ds) : "") + query(q) : null;
   };
   return Object.freeze({
