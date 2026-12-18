@@ -2692,6 +2692,23 @@ curl -s 'http://localhost:7878/$/datasets/ds/shapes/outline' | grep -o '"profile
 "profiles":[{"iri":"urn:tripletrail:profile:maintenance","label":"Maintenance","shapes":1}]
 ```
 
+The Search endpoints and the describe pages take the same `profile=` (their links to other
+describe pages keep it). Here both classes stay, since the sections are in no profile and so in
+every one; a profile the shapes do not know is refused:
+
+<!-- test: run -->
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' 'http://localhost:7878/ds/search/classes?profile=urn:tripletrail:profile:maintenance'
+curl -s 'http://localhost:7878/ds/search/classes?profile=urn:tripletrail:profile:planning'
+echo
+```
+
+<!-- test: output -->
+```text
+200
+Unknown profile <urn:tripletrail:profile:planning>
+```
+
 The same request changes what validation checks: a change names a SHACL Core `constraint` in
 place of a `setting`. On a property shape (`path`), every constraint of SHACL Core:
 `minCount`, `datatype`, `pattern`, `in` and the rest; on a node shape and a property shape

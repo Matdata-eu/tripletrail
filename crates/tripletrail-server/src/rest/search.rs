@@ -100,7 +100,7 @@ pub(crate) fn labels(
             "label": label,
             "class": set.slug,
             "classTitle": set.title,
-            "describe": format!("{origin}/{ds}/describe?iri={}", encode(iri.as_str())),
+            "describe": describe_link(origin, ds, iri.as_str()),
             "record": format!("{origin}/{ds}/api/v1/{}/{}", set.slug, encode(iri.as_str())),
         }));
     }
@@ -484,6 +484,18 @@ fn kind(sets: &[ApiSet], f: &Field) -> (&'static str, Option<String>) {
         (_, Some("uri")) => ("iri", None),
         _ => ("text", None),
     }
+}
+
+/// The describe page of `iri`, with the request's profiles (#1367), so that it shows the
+/// resource with the shapes the search used.
+fn describe_link(origin: &str, ds: &str, iri: &str) -> String {
+    let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    let mut link = format!("{origin}/{ds}/describe?iri={}", encode(iri));
+    for p in crate::shapes::asked_profiles(Reader::Search) {
+        link.push_str("&profile=");
+        link.push_str(&encode(p.as_str()));
+    }
+    link
 }
 
 /// Rows a search answers at most (one more is read to know there are more).
@@ -1273,7 +1285,6 @@ pub(crate) fn results(
         Some(Term::Literal(l)) => l.value().parse::<u64>().unwrap_or(0),
         _ => 0,
     };
-    let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let shown: Vec<(&NamedNode, &Vec<Option<Term>>)> = found
         .iter()
         .take(limit)
@@ -1376,7 +1387,7 @@ pub(crate) fn results(
         Some(Term::NamedNode(n)) => {
             let mut v = json!({
                 "iri": n.as_str(),
-                "describe": format!("{origin}/{ds}/describe?iri={}", encode(n.as_str())),
+                "describe": describe_link(origin, ds, n.as_str()),
             });
             if let Some(l) = label {
                 v["label"] = l.as_str().into();
@@ -1442,7 +1453,7 @@ pub(crate) fn results(
             let mut row = json!({
                 "iri": s.as_str(),
                 "label": label,
-                "describe": format!("{origin}/{ds}/describe?iri={}", encode(s.as_str())),
+                "describe": describe_link(origin, ds, s.as_str()),
                 "values": values,
             });
             if !left_out.is_empty() {
