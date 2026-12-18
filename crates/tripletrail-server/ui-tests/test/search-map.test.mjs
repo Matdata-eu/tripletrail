@@ -145,5 +145,14 @@ test("Map view: the same rows as the table, and Open on the Map page carries the
   // A condition the Map page cannot say is named beside the link.
   await page.goto(link({ class: "Section", q: "S0" }));
   await count(page).filter({ hasText: "9 of 12 Section" }).waitFor();
-  await page.locator(".sb-map-left", { hasText: 'Without the name search "S0"' }).waitFor();
+  await page.locator(".sb-map-left", { hasText: `The Map page can't filter by this, so it shows more: the name search "S0"` }).waitFor();
+  // Two values of a link the Map page has no filter for: what happens, then what it can't say,
+  // and the note describes the link (#1380).
+  await page.goto(link({ class: "Section", where: [{ any: [
+    { key: "from", op: "is", value: EX + "BXS", label: "Brussels-South" },
+    { key: "from", op: "is", value: EX + "MEC", label: "Mechelen" }] }] }));
+  const note = page.locator(".sb-map-left", { hasText: "The Map page" });
+  await note.waitFor();
+  assert.equal(await note.innerText(), "The Map page can't filter by this, so it shows more: from is Brussels-South or from is Mechelen");
+  assert.equal(await page.locator("#sb-map-page").getAttribute("aria-describedby"), await note.getAttribute("id"));
 });
