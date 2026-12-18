@@ -1,0 +1,183 @@
+// Sign-in for the tools app at /~/ (#44), on a server that reads nothing anonymously: the
+// "Sign in with a key" dialog, the key kept for the tab and sent only to this server, no query
+// history in MatGUI once signed in, a refused key asking again where the page is, and sign-out.
+// `TRIPLETRAIL_BIN` names the `tripletrail` binary (`target/debug/tripletrail` by default).
+
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+
+const here = dirname(fileURLToPath(import.meta.url));
+const workspace = join(here, "..", "..", "..", "..");
+const bin =
+  process.env.TRIPLETRAIL_BIN ??
+  join(resolve(workspace, process.env.CARGO_TARGET_DIR ?? "target"), "debug", "tripletrail");
+const network = join(workspace, "docs", "guide", "data", "network.ttl");
+const EX = "https://example.org/rail#";
+const KEY = "reader-key-0123456789";
+
+let server;
+let browser;
+let base;
+let dir;
+
+before(async () => {
+  assert.ok(existsSync(bin), `no tripletrail binary at ${bin}: cargo build -p tripletrail-server`);
+  dir = mkdtempSync(join(tmpdir(), "ui-tools-sign-in-"));
+  const auth = join(dir, "auth.json");
+  const sha256 = createHash("sha256").update(KEY).digest("hex");
+  writeFileSync(auth, JSON.stringify({ auth: { apiKeys: [{ sha256, agent: "https://example.org/people/reader" }], anonymous: false } }));
+  server = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", network, "--ui", "tools", "--auth-config", auth], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  base = await new Promise((done, fail) => {
+    let seen = "";
+    const look = (chunk) => {
+      seen += chunk;
+      const m = seen.match(/listening on (https?:\/\/[^/\s]+)\//);
+      if (m) done(m[1]);
+    };
+    server.stdout.on("data", look);
+    server.stderr.on("data", look);
+    server.on("exit", (code) => fail(new Error(`tripletrail exited (${code}): ${seen}`)));
+  });
+  for (let i = 0; i < 600; i++) {
+    const r = await fetch(base + "/$/ready").catch(() => null);
+    if (r && r.ok && (await r.json()).ready) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  await browser?.close();
+  server?.kill();
+  if (server) await new Promise((r) => (server.exitCode === null && server.signalCode === null ? server.on("exit", r) : r()));
+  if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A page that reaches only the test's server; the requests to it, with their headers. */
+async function open(t) {
+  const context = await browser.newContext({ viewport: { width: 1400, height: 950 } });
+  await context.route("**/*", (route) =>
+    route.request().url().startsWith(base) ? route.continue() : route.abort());
+  const page = await context.newPage();
+  const errors = [];
+  const requests = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("request", (r) => { if (r.url().startsWith(base)) requests.push(r); });
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], "errors on the page");
+  });
+  return { page, requests };
+}
+const dialog = (page) => page.getByRole("dialog", { name: "Sign in with a key" });
+async function signIn(page) {
+  await page.goto(base + "/~/");
+  await dialog(page).waitFor();
+  await dialog(page).getByLabel("API key").fill(KEY);
+  await dialog(page).getByRole("button", { name: "Sign in" }).click();
+  await page.locator("#tools-sign-in", { hasText: "Sign out" }).waitFor();
+}
+
+test("without anonymous reading, the tools ask for a key, refuse a wrong one and read with the right one (#44)", async (t) => {
+  const { page, requests } = await open(t);
+  await page.goto(base + "/~/");
+  const d = dialog(page);
+  await d.waitFor();
+  assert.match(await d.textContent(), /nothing here to read without a key/);
+  await d.getByLabel("API key").fill("not-a-key");
+  await d.getByRole("button", { name: "Sign in" }).click();
+  await d.locator(".sign-in-status.error", { hasText: "does not know that key" }).waitFor();
+  await d.getByLabel("API key").fill(KEY);
+  await d.getByRole("button", { name: "Sign in" }).click();
+  // Signed in, the page loads again where it was and lists what the key may read.
+  await page.locator("#tools-sign-in", { hasText: "Sign out" }).waitFor();
+  assert.equal(page.url(), base + "/~/");
+  await page.locator("#start-ds option[value=ds]").waitFor({ state: "attached" });
+  // The key is kept for the tab only, never beside the admin token.
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("tripletrail-tools-key")), KEY);
+  assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((k) => /token|key/i.test(k))), []);
+  const listed = requests.filter((r) => new URL(r.url()).pathname === "/~/config.json").at(-1);
+  const h = await listed.allHeaders();
+  assert.equal(h["authorization"], "Bearer " + KEY);
+  assert.equal(h["x-tripletrail-client"], "tools");
+  assert.ok(!Object.keys(h).some((k) => k.startsWith("x-tripletrail-view-as")), Object.keys(h).join(", "));
+  // Sign out: anonymous again, and asked again.
+  await page.locator("#tools-sign-in").click();
+  await dialog(page).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("tripletrail-tools-key")), null);
+});
+
+test("signed in, MatGUI keeps no query history and sends the key to this server only (#44)", async (t) => {
+  const { page, requests } = await open(t);
+  // Another endpoint typed in a tab gets the query without the key.
+  const elsewhere = [];
+  await page.route("http://other.example/**", async (route) => {
+    elsewhere.push(await route.request().allHeaders());
+    await route.fulfill({ status: 200, contentType: "application/sparql-results+json", body: '{"head":{"vars":[]},"results":{"bindings":[]}}' });
+  });
+  await signIn(page);
+  await page.goto(base + "/~/ds/query");
+  await page.locator("#yasgui .CodeMirror").first().waitFor();
+  await page.evaluate(() => {
+    const cm = [...document.querySelectorAll("#yasgui .CodeMirror")].at(-1).CodeMirror;
+    cm.setValue("SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }");
+  });
+  const skip = page.getByRole("button", { name: "Skip" });
+  await page.locator(".yasgui-runButton").waitFor();
+  await skip.first().waitFor({ timeout: 2000 }).then(() => skip.first().click(), () => {});
+  await page.click(".yasgui-runButton");
+  await page.waitForFunction(() => document.querySelectorAll(".yasr .tabulator-row").length === 1);
+  const asked = requests.filter((r) => new URL(r.url()).pathname === "/ds/sparql" && r.method() === "POST").at(-1);
+  assert.equal((await asked.allHeaders())["authorization"], "Bearer " + KEY);
+  assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((k) => localStorage.getItem(k).includes("COUNT(*)"))), [],
+    "no tabs or history kept");
+  await page.evaluate(async () => { (await import(document.documentElement.dataset.assets + "tools/query.js")).matgui().getTab().setEndpoint("http://other.example/sparql"); });
+  await page.click(".yasgui-runButton");
+  for (let i = 0; i < 50 && !elsewhere.length; i++) await page.waitForTimeout(100);
+  // The app's CSP (connect-src 'self', #1335) stops the request before it leaves; were it let
+  // through, it would carry no credentials.
+  for (const h of elsewhere) {
+    assert.equal(h["authorization"], undefined);
+    assert.equal(h["x-tripletrail-client"], undefined);
+  }
+  assert.equal(await page.evaluate(async () => {
+    const { matgui } = await import(document.documentElement.dataset.assets + "tools/query.js");
+    return JSON.stringify(matgui().config.requestConfig.headers(matgui()));
+  }), "{}", "no headers for another origin's endpoint");
+});
+
+test("a refused key asks again where the page is, and describe reads with the key (#44)", async (t) => {
+  const { page } = await open(t);
+  await signIn(page);
+  // The describe tool shows the description asked for with the key, and follows its links.
+  await page.goto(base + "/~/ds/describe?iri=" + encodeURIComponent(EX + "BXS"));
+  const frame = page.frameLocator("#describe-frame");
+  await frame.getByText("Brussels-South").first().waitFor();
+  await frame.getByText("Incoming links").first().click();
+  await frame.locator(`a[href*="${encodeURIComponent(EX + "S01")}"]:visible`).first().click();
+  await page.waitForURL(base + "/~/ds/describe?iri=" + encodeURIComponent(EX + "S01"));
+  await frame.getByText("S01").first().waitFor();
+  // The key stops working: the next data call asks for one again, and the address stays.
+  await page.evaluate(() => sessionStorage.setItem("tripletrail-tools-key", "expired-key"));
+  await page.click("#describe-cross >> text=Explore");
+  const url = base + "/~/ds/explore?iri=" + encodeURIComponent(EX + "S01");
+  await page.waitForURL(url);
+  await dialog(page).waitFor();
+  assert.match(await dialog(page).textContent(), /refused your key/);
+  assert.equal(page.url(), url);
+  await dialog(page).getByLabel("API key").fill(KEY);
+  await dialog(page).getByRole("button", { name: "Sign in" }).click();
+  await page.locator(".ex-node", { hasText: "BXS" }).first().waitFor();
+  assert.equal(page.url(), url);
+});

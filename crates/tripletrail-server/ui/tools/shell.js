@@ -12,6 +12,7 @@ import * as Query from "./query.js";
 import * as MapTool from "./map.js";
 import * as Search from "./builder.js";
 import * as Explore from "./explore.js";
+import * as SignIn from "./sign-in.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -31,13 +32,26 @@ const ctx = Context.create({
   admin: root.dataset.admin || "",
   assets: root.dataset.assets || undefined,
   matgui: root.dataset.matgui || undefined,
-  queryStore: "tripletrail-tools",
+  // MatGUI keeps no query tabs or history once a key is signed in (#44).
+  queryStore: SignIn.key() ? null : "tripletrail-tools",
   // Nothing under /$/ (#1335): the datasets come from the app's public config.
   server: "",
   datasets: UI + "config.json",
 });
-const api = Kit.client();
-const fail = (e) => toast(e.message || String(e), "bad");
+/** Asks for a key (#44): when a request was refused for want of one, or the key was refused. */
+function signIn(message) {
+  SignIn.dialog({ el, message, check: async (k) => {
+    // The app's config says whether the key named someone: one that does not gets an empty list.
+    const config = await Kit.client({ headers: () => ({ ...SignIn.headers(), Authorization: "Bearer " + k }) })("GET", ctx.datasets);
+    if (!config.signedIn) throw new Kit.ApiError(401, "Unknown API key");
+  } });
+}
+/** A 401 on a data call asks for a key again, and the page stays where it is. */
+function unauthorized() {
+  signIn(SignIn.key() ? "This server refused your key: it may have expired. Sign in again." : "This needs a key: sign in to read it.");
+}
+const api = Kit.client({ headers: SignIn.headers, unauthorized });
+const fail = (e) => (e && e.status === 401 ? unauthorized() : toast(e.message || String(e), "bad"));
 /** `p` (the page's own path by default) without the base path. */
 const path = (p = location.pathname) => (window.ttPath?.(p) ?? p);
 
@@ -67,9 +81,11 @@ media.addEventListener("change", applyTheme);
 
 // ---------- the datasets the caller may read ----------
 let datasets = null;
+let signedIn = false;
 async function listDatasets() {
-  const list = (await api("GET", ctx.datasets)).datasets || [];
-  datasets = list.filter((d) => !d.name.startsWith("$"));
+  const config = await api("GET", ctx.datasets);
+  signedIn = !!config.signedIn;
+  datasets = (config.datasets || []).filter((d) => !d.name.startsWith("$"));
   return datasets;
 }
 const DEFAULT_DATASET = root.dataset.defaultDataset || "";
@@ -85,6 +101,18 @@ const docs = (p) => DOCS + "/" + String(p || "").replace(/^\/+/, "");
 $("#docs-link").href = docs("guide/");
 if (root.dataset.admin) {
   $("#tools-admin").hidden = false;
+}
+// Signed in with a key, or not.
+{
+  const b = $("#tools-sign-in");
+  b.hidden = false;
+  if (SignIn.key()) {
+    b.textContent = "Sign out";
+    b.title = "Forget the key and read anonymously";
+    b.addEventListener("click", SignIn.signOut);
+  } else {
+    b.addEventListener("click", () => signIn());
+  }
 }
 
 // ---------- navigation ----------
@@ -112,10 +140,11 @@ document.addEventListener("click", (e) => {
 window.addEventListener("popstate", () => route());
 
 const shared = {
-  ctx, listDatasets, requestHeaders: () => ({}), applyTheme, preferred, docs, api, el, toast, fail, go,
+  // The tools' own headers: the client hint and the key; no admin token, no "view as".
+  ctx, listDatasets, requestHeaders: (url) => (url != null && SignIn.ours(url) ? SignIn.headers() : {}), applyTheme, preferred, docs, api, el, toast, fail, go,
   copyText: Kit.copyText, copyButton: Kit.copyButton, withCopy: Kit.withCopy, store,
   // No admin token and no "view as" in the tools app.
-  viewAs: { get: () => null, headers: () => ({}) }, TOKEN_KEY: "tripletrail-tools-token",
+  viewAs: { get: () => null, headers: SignIn.headers }, TOKEN_KEY: null,
   ApiError: Kit.ApiError, fmtNum: Kit.fmtNum, fmtBytes: Kit.fmtBytes, fmtTime: Kit.fmtTime,
 };
 
@@ -207,8 +236,31 @@ function describe(ds, iri = new URLSearchParams(location.search).get("iri") || "
   frame.hidden = !iri;
   const src = "/" + enc(ds) + "/describe?iri=" + enc(iri);
   if (!iri) frame.removeAttribute("src");
-  else if (frame.dataset.src !== src) { frame.dataset.src = src; frame.src = window.ttUrl?.(src) ?? src; }
+  else if (frame.dataset.src !== src) {
+    frame.dataset.src = src;
+    if (SignIn.key()) signedFrame(frame, window.ttUrl?.(src) ?? src);
+    else frame.src = window.ttUrl?.(src) ?? src;
+  }
   if (!iri) $("#describe-iri").focus();
+}
+/**
+ * Signed in with a key, the description is asked for with it (a frame's own request cannot
+ * carry it) and shown from that answer; its links to other descriptions open in the tool (#44).
+ */
+let frameRun = 0;
+async function signedFrame(frame, url) {
+  const n = ++frameRun;
+  frame.removeAttribute("src");
+  try {
+    const r = await fetch(url, { headers: { Accept: "text/html", ...SignIn.headers() } });
+    if (n !== frameRun) return;
+    if (r.status === 401) { unauthorized(); return; }
+    const html = await r.text();
+    const base = `<base href="${new URL(url, location.href).href.replace(/"/g, "&quot;")}">`;
+    frame.srcdoc = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, (h) => h + base) : base + html;
+  } catch (e) {
+    if (n === frameRun) fail(e);
+  }
 }
 $("#describe-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -225,9 +277,16 @@ $("#describe-frame").addEventListener("load", (e) => {
       const a = c.target.closest && c.target.closest("a[href]");
       if (!a) return;
       const to = new URL(a.href, loc.href);
-      if (to.origin !== location.origin) { a.target = "_blank"; a.rel = "noopener"; }
+      if (to.origin !== location.origin) { a.target = "_blank"; a.rel = "noopener"; return; }
+      // Signed in with a key, the frame shows an answer, not a page it can follow links from.
+      const iri = to.searchParams.get("iri");
+      if (SignIn.key() && shownDataset && iri && path(to.pathname) === "/" + enc(shownDataset) + "/describe" && !c.defaultPrevented) {
+        c.preventDefault();
+        go("describe/" + enc(shownDataset) + "?iri=" + enc(iri));
+        return;
+      }
       // A resource's own IRI (#43) or a page of the app opens in the whole window.
-      else if (!/\/describe$/.test(path(to.pathname)) && !a.target) a.target = "_top";
+      if (!/\/describe$/.test(path(to.pathname)) && !a.target) a.target = "_top";
     });
   } catch (err) { /* not this site's page */ }
   if (!loc || !shownDataset) return;
@@ -261,10 +320,19 @@ async function route() {
     : path().slice(UI.length).split("/").filter(Boolean).map(decodeURIComponent);
   if (datasets == null) {
     try { await listDatasets(); } catch (e) { datasets = []; fail(e); }
+    // The config answers without credentials (#1335), so it never asks for a key itself (#44):
+    // a key it did not accept, or nothing to read without one, asks here.
+    if (SignIn.key() && !signedIn) unauthorized();
+    else if (!SignIn.key() && !datasets.length) signIn("There is nothing here to read without a key: sign in to read more.");
   }
   const site = root.dataset.siteName || "TripleTrail";
   // The server answered "not found or not for you": the page says no more than that.
-  const missing = root.hasAttribute("data-missing") || (ds && !(TOOLS.includes(tool) && datasets.some((d) => d.name === ds)));
+  // A page load carries no key (#44): signed in with one, the app's own list of what it may
+  // read decides, and a dataset alone opens its search, as the server would have sent it.
+  const withKey = !!SignIn.key();
+  if (withKey && ds && !tool && datasets.some((d) => d.name === ds)) { go("search/" + enc(ds), true); return; }
+  const missing = (root.hasAttribute("data-missing") && !(withKey && ds && TOOLS.includes(tool))) ||
+    (ds && !(TOOLS.includes(tool) && datasets.some((d) => d.name === ds)));
   root.removeAttribute("data-missing");
   if (tool !== "map") MapTool.leave();
   if (tool !== "explore") Explore.leave();

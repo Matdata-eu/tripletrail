@@ -125,3 +125,17 @@ test("the text table has every key the tools ask for, and no other", () => {
   assert.strictEqual(t("no.such.key"), "no.such.key");
   assert.strictEqual(t("query.matguiFailed"), "MatGUI could not be loaded from {url}");
 });
+
+test("the tools never name the admin token's key or the view-as header (#44)", () => {
+  for (const dir of ["core", "tools"]) {
+    for (const f of files(dir)) {
+      const c = code(f.text);
+      assert.ok(!c.includes("tripletrail-admin-token"), `${f.name} names the admin token's key`);
+      assert.ok(!/X-TripleTrail-View-As/i.test(c), `${f.name} names the view-as header`);
+    }
+  }
+  // The tools app keeps its key for the tab only.
+  const signIn = files("tools").find((f) => f.name === "tools/sign-in.js");
+  assert.match(code(signIn.text), /sessionStorage/);
+  assert.doesNotMatch(code(signIn.text), /localStorage/);
+});

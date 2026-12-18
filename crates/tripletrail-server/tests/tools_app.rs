@@ -411,6 +411,60 @@ fn under_a_base_path_the_app_loads_its_own_base_script() {
     assert!(script.contains(r#"const BASE = "/tt";"#), "{script}");
 }
 
+#[test]
+fn the_config_says_whether_a_key_was_accepted() {
+    // #44: `/~/config.json` answers without credentials and with a wrong key alike (an empty
+    // list, never a 401), so the app's key check reads `signedIn`.
+    let hash = |key: &str| to_hex(&sha256(key.as_bytes()));
+    let dir = tripletrail_testdir::tempdir("tools-app-sign-in");
+    let path = dir.into_path_of("guard.json");
+    std::fs::write(
+        &path,
+        format!(
+            r#"{{"auth": {{"apiKeys": [{{"sha256": "{}", "agent": "https://example.org/people/reader"}}], "anonymous": false}}}}"#,
+            hash("reader-key"),
+        ),
+    )
+    .unwrap();
+    let base = start(
+        true,
+        true,
+        Options {
+            auth_config: Some(path.to_path_buf()),
+            ..Options::default()
+        },
+    );
+    let config = |key: Option<&str>| {
+        let mut r = ureq::get(&format!("{base}/~/config.json"));
+        if let Some(k) = key {
+            r = r.set("Authorization", &format!("Bearer {k}"));
+        }
+        let (status, _, body) = ask(r);
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()
+    };
+    assert_eq!(config(None)["signedIn"], false);
+    assert_eq!(config(Some("not-a-key"))["signedIn"], false);
+    let signed = config(Some("reader-key"));
+    assert_eq!(signed["signedIn"], true);
+    assert_eq!(signed["datasets"].as_array().unwrap().len(), 2);
+    // The shell itself loads without credentials, and asks for a key there.
+    assert!(get(&base, "/~/").2.contains("tools-sign-in"));
+    // Too many unknown keys: the config says 429, so the dialog can say "wait", not "wrong
+    // key", while the pages still load.
+    for _ in 0..12 {
+        let _ =
+            ask(ureq::get(&format!("{base}/~/config.json")).set("Authorization", "Bearer guess"));
+    }
+    let throttled =
+        ask(ureq::get(&format!("{base}/~/config.json")).set("Authorization", "Bearer reader-key"));
+    assert_eq!(throttled.0, 429, "{}", throttled.2);
+    let page = ask(ureq::get(&format!("{base}/~/"))
+        .set("Accept", "text/html")
+        .set("Authorization", "Bearer reader-key"));
+    assert_eq!(page.0, 200);
+}
+
 /// A resource's IRI under `--base-iri`, asked for by a browser, as if through a proxy for
 /// `https://data.example.org`.
 fn resource(base: &str, path: &str, accept: &str) -> (u16, Vec<(String, String)>, String) {

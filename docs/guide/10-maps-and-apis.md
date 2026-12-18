@@ -72,6 +72,16 @@ curl -s http://localhost:7878/~/config.json | grep -o '"datasets":\[{"alias":fal
 Its files are at `/~/assets/` under the server's version and their digest, so a browser keeps
 them for a year and fetches new ones after an upgrade.
 
+The tools read what an anonymous caller may read. To read more, or on a server that reads
+nothing anonymously (an `--auth-config` with `"anonymous": false`, see
+[authentication](../server.md#authentication)), click **Sign in** in the header and paste an API key. The
+app asks for it by itself when there is nothing to read without one, when the server refuses a
+request for want of one, and again when a key stops working, and you stay on the page you were on. The key is kept in that browser tab
+only, until you click **Sign out** or close the tab, and sent only to this server: a query
+that MatGUI sends to another endpoint goes without it. While you are signed in, MatGUI keeps no
+tabs or query history. The tools app has no admin token and no "view as": those are the admin
+UI's.
+
 When the server publishes its IRIs as Linked Data (`--base-iri`, see
 [Linked Data](../server.md#linked-data)), a browser that opens a resource's IRI gets the tools
 app's describe page of it, and the address stays the IRI: links to it, in a mail or another

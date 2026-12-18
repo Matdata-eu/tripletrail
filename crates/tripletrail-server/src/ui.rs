@@ -58,6 +58,7 @@ const MODULES_JS: &str = include_str!("../ui/admin/modules.js");
 const TEXT_JS: &str = include_str!("../ui/core/text.js");
 const TOOLS_HTML: &str = include_str!("../ui/tools/index.html");
 const SHELL_JS: &str = include_str!("../ui/tools/shell.js");
+const SIGN_IN_JS: &str = include_str!("../ui/tools/sign-in.js");
 const THEME_JS: &str = include_str!("../ui/tools/theme.js");
 
 /// The ES modules of the web UI (#41), served under their folders (`/$/ui/tools/map.js`) so
@@ -80,6 +81,7 @@ const MODULES: &[(&str, &str, &str)] = &[
     ("tools", "search-map.js", SEARCH_MAP_JS),
     ("tools", "explore.js", EXPLORE_JS),
     ("tools", "shell.js", SHELL_JS),
+    ("tools", "sign-in.js", SIGN_IN_JS),
     ("admin", "modules.js", MODULES_JS),
 ];
 
@@ -717,6 +719,9 @@ pub(crate) fn tools(
                     "version": env!("CARGO_PKG_VERSION"),
                     "assets": tools_assets(),
                     "admin": state.options.ui,
+                    // Whether the request's credentials named someone (#44): the app's key
+                    // check, since a key that is not accepted gets an empty list, not a 401.
+                    "signedIn": identified && caller.is_some_and(|c| c.agent.is_some()),
                     "datasets": datasets,
                 }),
             );
@@ -1019,6 +1024,7 @@ mod tests {
             ("text.js", super::TEXT_JS),
             ("tools/index.html", super::TOOLS_HTML),
             ("shell.js", super::SHELL_JS),
+            ("sign-in.js", super::SIGN_IN_JS),
             ("theme.js", super::THEME_JS),
             ("whats-new.json", super::WHATS_NEW),
         ] {
