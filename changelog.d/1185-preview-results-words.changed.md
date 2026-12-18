@@ -1,1 +1,0 @@
-- The Shapes page's validation results name shapes, properties and constraints as the page does (*Section › maxSpeed*, *Minimum*) and show values as plain text, with the IRIs and literals as written in the tooltips, instead of encoded IRIs, SHACL component names and raw literals (#1185).
