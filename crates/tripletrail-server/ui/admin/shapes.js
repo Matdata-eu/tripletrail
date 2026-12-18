@@ -1352,7 +1352,7 @@ window.TripleTrailShapes = (function () {
   }
 
   // ---------- the shape's page: its tabs (#1225) ----------
-  const TABS = [["overview", "Overview"], ["properties", "Properties"], ["diagram", "Diagram"], ["turtle", "Turtle"], ["usedby", "Used by"]];
+  const TABS = [["overview", "Overview"], ["properties", "Properties"], ["diagram", "Diagram"], ["turtle", "Turtle"], ["usedby", "Used by"], ["history", "History"]];
   /** The readers that read a node shape: all but those it is hidden from, or only those it is for. */
   function readersOf(s) {
     if (value(s, "deactivated", null, s.iri) === true) return [];
@@ -1471,6 +1471,7 @@ window.TripleTrailShapes = (function () {
         case "diagram": return diagram(shape);
         case "turtle": return turtleTab(shape);
         case "usedby": return usedBy(shape);
+        case "history": return historyTab(shape);
         default: return overview(shape);
       }
     };
@@ -2033,6 +2034,92 @@ window.TripleTrailShapes = (function () {
     state.inspect = null;
     draw();
   }
+  // ---------- the saved changes (#1349): who changed what, when, newest first ----------
+  /** A field's name on the form, from its predicate: a constraint's, else a setting's. */
+  const fieldName = (iri) => {
+    const n = short(iri);
+    const c = nameOf("constraint", n);
+    return c !== n ? c : nameOf("setting", n);
+  };
+  const shapeName = (iri) => {
+    const sh = state.outline.shapes.find((x) => x.iri === iri);
+    return sh ? title(sh) : short(iri);
+  };
+  /** Opens a shape's History tab on Browse. */
+  function openHistory(iri) {
+    state.mode = "browse";
+    state.selected = iri;
+    state.tab = "history";
+    state.focus = "shapes-tab-history";
+    draw();
+  }
+  /**
+   * The saved changes as a table, newest first, `PAGE` at a time with "Show older": of one
+   * shape (and its property shapes) when `shape` is given, else of the whole set, where each
+   * shape opens its own history. Loading, empty and error each say so.
+   */
+  function historyTable(shape, id) {
+    const PAGE = 20;
+    const out = el("div", { class: "shapes-history", id, "aria-live": "polite", "aria-busy": "true" }, el("p", { class: "muted" }, "Loading the history…"));
+    const tbody = el("tbody", {});
+    const head = ["When", "Who", "What", ...(shape ? [] : ["Shape"]), "Change", "Before", "After"];
+    const table = el("div", { class: "table-wrap" }, el("table", { class: "grid shapes-history-table" },
+      el("caption", { class: "visually-hidden" }, shape ? "Saved changes to " + shapeName(shape) + ", newest first" : "Saved changes to the shapes, newest first"),
+      el("thead", {}, el("tr", {}, head.map((h) => el("th", { scope: "col" }, h)))), tbody));
+    const more = el("button", { type: "button", class: "btn small", id: id + "-more" }, "Show older changes");
+    const tag = (k) => el("span", { class: "shapes-change-kind " + k.toLowerCase() }, k);
+    const add = (e) => {
+      const rows = Changes.historyRows(e, { title: shapeName, label: fieldName });
+      const when = e.at ? new Date(e.at) : null;
+      const what = [Changes.historyWhat(e), e.version != null ? ", version " + e.version : "", e.truncated ? " (only the first changes are kept)" : ""].join("");
+      const first = [
+        el("td", { rowspan: String(Math.max(rows.length, 1)) }, when ? el("time", { datetime: e.at, title: e.at }, when.toLocaleString()) : "—"),
+        el("td", { rowspan: String(Math.max(rows.length, 1)) }, e.by ? el("span", { title: e.by }, short(e.by)) : el("span", { class: "muted" }, "unknown")),
+        el("td", { rowspan: String(Math.max(rows.length, 1)) }, what, e.note ? el("div", { class: "shapes-history-note" }, "“", e.note, "”") : null),
+      ];
+      if (!rows.length) {
+        tbody.append(el("tr", { "data-seq": String(e.seq) }, first, el("td", { colspan: String(head.length - 3), class: "muted" }, "Nothing changed")));
+        return;
+      }
+      rows.forEach((r, i) => tbody.append(el("tr", { "data-seq": String(e.seq) }, i ? null : first,
+        shape ? null : el("th", { scope: "row" }, r.shape ? el("button", { type: "button", class: "link", title: "The history of this shape", onclick: () => openHistory(r.shape) }, r.item) : r.item),
+        el("td", {}, tag(r.kind), " ", shape ? el("span", {}, r.item === shapeName(shape) ? "" : r.item + ": ") : null, r.what),
+        el("td", {}, r.before && r.before !== "none" ? el("s", { class: "muted" }, r.before) : el("span", { class: "muted" }, "none")),
+        el("td", {}, r.turtle ? el("details", { class: "shapes-history-turtle" }, el("summary", {}, r.kind === "Removed" ? "Turtle it had" : "Turtle"), el("pre", { class: "small" }, r.turtle))
+          : r.after && r.after !== "none" ? el("b", {}, r.after) : el("span", { class: "muted" }, "none")))));
+    };
+    const load = async (before) => {
+      out.setAttribute("aria-busy", "true");
+      try {
+        const params = { limit: String(PAGE) };
+        if (shape) params.shape = shape;
+        if (before != null) params.before = String(before);
+        const r = await ui.api("GET", base(state.ds) + "/history", { params });
+        r.changes.forEach(add);
+        if (before == null) {
+          fill(out, r.changes.length ? table : el("p", { class: "muted shapes-history-empty" }, shape
+            ? "No saved changes to this shape yet. Changes are kept from the first save on this version of TripleTrail."
+            : "No saved changes yet. Changes are kept from the first save on this version of TripleTrail."));
+        }
+        const last = r.changes.length ? r.changes[r.changes.length - 1].seq : null;
+        if (r.more && last != null) {
+          more.onclick = () => { more.remove(); load(last); };
+          out.append(more);
+        }
+      } catch (e) {
+        if (before == null) fill(out, el("p", { class: "error", role: "alert" }, "The history could not be read: ", e.message));
+        else out.append(el("p", { class: "error", role: "alert" }, "Older changes could not be read: ", e.message));
+      } finally { out.setAttribute("aria-busy", "false"); }
+    };
+    load(null);
+    return out;
+  }
+  function historyTab(s) {
+    return el("div", {},
+      el("p", { class: "muted small" }, "Who saved what on this shape and its properties, and when, newest first. ",
+        el("button", { type: "button", class: "link", onclick: () => { state.mode = "changes"; draw(); } }, "All saved changes")),
+      historyTable(s.iri, "shapes-history"));
+  }
   function changesView() {
     const o = state.outline;
     const rows = Changes ? Changes.summarize(toDraft(), o.shapes, { label: nameOf, title: (x) => value(x, "name", null, x.iri) || title(x), groupName, newGroups: state.newGroups }) : [];
@@ -2067,7 +2154,9 @@ window.TripleTrailShapes = (function () {
             card("shapes-describe", "Describe page", forShape ? "One " + forShape + " with the draft." : "Pick a shape with a class on Browse first.", previewDescribe, !forShape),
             card("shapes-search", "Search", forShape ? "Search on " + forShape + " with the draft." : "Search with the draft.", previewSearch),
             card("shapes-api", "REST API", "The API's documentation with the draft.", previewApi)),
-          el("div", { id: "shapes-out" })),
+          el("div", { id: "shapes-out" }),
+          el("h4", { id: "shapes-saved-title" }, "Saved changes"),
+          historyTable(null, "shapes-saved")),
         el("aside", { class: "shapes-changes-side" },
           el("section", { class: "card shapes-changes-box" },
             el("h4", {}, "Validation"),
@@ -2078,6 +2167,9 @@ window.TripleTrailShapes = (function () {
             dataChoice()),
           el("section", { class: "card shapes-changes-box" },
             el("h4", {}, "Make it live"),
+            canSave ? el("label", { for: "shapes-note", class: "small" }, "Note (optional)") : null,
+            canSave ? el("input", { type: "text", id: "shapes-note", maxlength: "500", value: state.note || "", placeholder: "Why, for the history",
+              oninput: (e) => { state.note = e.target.value; } }) : null,
             canSave ? el("button", { type: "button", class: "btn primary", id: "shapes-save", disabled: !n, onclick: save }, saveText()) : null,
             proposing() ? el("button", { type: "button", class: "btn", id: "shapes-propose", disabled: !n, onclick: proposeForm }, "Propose as a pull request…") : null,
             el("button", { type: "button", class: "btn", id: "shapes-preview", disabled: !n, onclick: preview }, "Export Turtle"),
@@ -2385,7 +2477,11 @@ window.TripleTrailShapes = (function () {
     // The field edited last keeps the focus after the save, as the page is drawn again.
     const focus = state.lastField;
     try {
-      const r = await ui.api("POST", base(state.ds) + "/edit", { body: editBody(), type: "application/json" });
+      const body = JSON.parse(editBody());
+      // The note goes with the change into the history (#1349).
+      if (state.note && state.note.trim()) body.note = state.note.trim();
+      const r = await ui.api("POST", base(state.ds) + "/edit", { body: JSON.stringify(body), type: "application/json" });
+      state.note = "";
       if (storage()) Draft.drop(storage(), state.ds, state.who);
       state.view = "draft";
       state.focus = focus;

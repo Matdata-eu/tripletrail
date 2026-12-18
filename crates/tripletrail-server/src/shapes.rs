@@ -1581,6 +1581,32 @@ pub(crate) fn route(
         (Method::Get | Method::Head | Method::Post, ["sparql"]) => {
             sparql(state, entry, request, params)
         }
+        // The record of the shapes' writes (#1348), newest first.
+        (Method::Get | Method::Head, ["history"]) => {
+            let limit = match params.get("limit") {
+                None => 50,
+                Some(l) => l
+                    .trim()
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|l| (1..=history::MAX_LIMIT).contains(l))
+                    .ok_or_else(|| {
+                        HttpError::bad_request(format!(
+                            "limit is a number from 1 to {}",
+                            history::MAX_LIMIT
+                        ))
+                    })?,
+            };
+            let before = match params.get("before") {
+                None => None,
+                Some(b) => Some(
+                    b.trim()
+                        .parse::<u64>()
+                        .map_err(|_| HttpError::bad_request("before is the seq of a change"))?,
+                ),
+            };
+            ok(history::listed(&folder, params.get("shape"), limit, before))
+        }
         (Method::Get | Method::Head, ["files"]) => {
             let own = own_files(&folder)?;
             ok(json!({
