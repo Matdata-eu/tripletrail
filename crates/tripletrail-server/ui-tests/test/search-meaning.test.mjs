@@ -39,7 +39,7 @@ let plainBase;
 
 /** Starts `tripletrail serve` with the sample network on a free port, and waits until it is ready. */
 async function start(data = network) {
-  const child = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", data], {
+  const child = spawn(bin, ["serve", "--bind", "127.0.0.1:0", "--load", data, "--ui", "admin,tools"], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   const address = await new Promise((resolve, reject) => {
@@ -168,4 +168,30 @@ test("Meaning: without vectors in the dataset, no switch", async (t) => {
   await page.waitForTimeout(500);
   assert.equal(await page.locator("#sb-mode").isVisible(), false);
   assert.equal(await page.locator("#sb-facets").evaluate((x) => x.inert), false);
+});
+
+test("Meaning in the tools app: offered from the dataset's own search, with nothing asked under /$/ (#1354)", async (t) => {
+  const page = await open(t);
+  const asked = [];
+  page.on("request", (r) => {
+    const u = new URL(r.url());
+    if (r.url().startsWith(base) && u.pathname.startsWith("/$/")) asked.push(u.pathname);
+  });
+  await page.goto(base + "/~/ds/search");
+  const mode = page.getByRole("radiogroup", { name: "Search by" });
+  await mode.waitFor();
+  await mode.getByRole("radio", { name: "Meaning" }).click();
+  await page.locator("#sb-q").fill("https://example.org/rail#BXS");
+  await page.locator("#sb-q").press("Enter");
+  await count(page).filter({ hasText: "3 nearest by meaning" }).waitFor();
+  assert.deepEqual(await names(page), ["Brussels-South", "Ghent-Sint-Pieters", "Antwerp-Central"]);
+  assert.equal(await page.locator("#sb-meaning-property").inputValue(), "https://example.org/rail#embedding");
+  assert.deepEqual(asked, [], "the tools app asks for nothing under /$/");
+});
+
+test("Meaning stays hidden in the tools app for a dataset without vectors (#1354)", async (t) => {
+  const page = await open(t);
+  await page.goto(plainBase + "/~/ds/search");
+  await count(page).filter({ hasText: "of 12 Section" }).waitFor();
+  assert.equal(await page.getByRole("radiogroup", { name: "Search by" }).isVisible(), false);
 });
