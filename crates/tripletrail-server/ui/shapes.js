@@ -1539,7 +1539,11 @@ window.TripleTrailShapes = (function () {
     state.dparents = new Map();
     ui.api("GET", base(state.ds) + "/diagram").then((r) => {
       state.dparents = new Map(r.shapes.map((s) => [s.iri, s.parents]));
-      if (state.mode === "diagram") draw();
+      if (state.mode !== "diagram") return;
+      // The drawing is drawn again: a box (or anything else) focused meanwhile keeps the focus (#1383).
+      const had = document.activeElement;
+      if (had && had.id && page().contains(had)) state.focus = state.focus || had.id;
+      draw();
     }).catch(() => {});
     return state.dparents;
   }
