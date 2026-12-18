@@ -58,6 +58,7 @@ let shown = null; // the dataset on the map
 let tools = null; // the map's tools (map-tools.js): the area drawn, measuring
 let when = ""; // the time shown (`datetime`, map-share.js), or "" for every time
 let preview = null; // the id of proposed shapes it is drawn with (/{ds}/tiles/preview/{id}), or null
+let profiles = []; // the shapes profiles it is drawn with (`profile=`, #1367), or none: every shape
 let labelStrip = null; // what the shapes take out of labels (tts:labelStrip), or null
 let overview = null; // what the layers hold in view (map-overview.js, #1214)
 let ogcShown = null; // the collections in view, for the OGC API panel (map-ogc.js)
@@ -94,8 +95,13 @@ function stopVersion() {
   document.removeEventListener("visibilitychange", versionCheck.check);
   versionCheck = null;
 }
-/** A path under the dataset's tiles, or under the preview's. */
-const tilesPath = (rest) => (preview ? "tiles/preview/" + preview + "/" : "tiles/") + rest;
+/** `path` with the page's shapes profiles (`profile=`, #1367). */
+const withProfiles = (path) => profiles.length
+  ? path + (path.includes("?") ? "&" : "?") + profiles.map((p) => "profile=" + encodeURIComponent(p)).join("&")
+  : path;
+
+/** A path under the dataset's tiles, or under the preview's, with the page's profiles. */
+const tilesPath = (rest) => withProfiles((preview ? "tiles/preview/" + preview + "/" : "tiles/") + rest);
 const page = () => document.getElementById("page-map");
 const el = (...a) => ui.el(...a);
 /** An icon of ICONS, hidden from screen readers (its button has a label). */
@@ -201,10 +207,14 @@ async function render(shared, args) {
   // Proposed shapes to draw with instead of the dataset's own (#146), from the Workbench.
   const wanted = new URLSearchParams(location.search).get("preview");
   const previewId = wanted && /^[0-9a-f]{32}$/.test(wanted) ? wanted : null;
-  if (name === shown && previewId === preview && map && root.querySelector(".map-canvas")) return;
+  // The shapes profiles to draw with (#1367): the server refuses one it does not know.
+  const wantedProfiles = new URLSearchParams(location.search).getAll("profile").filter(Boolean);
+  if (name === shown && previewId === preview && wantedProfiles.join(" ") === profiles.join(" ")
+    && map && root.querySelector(".map-canvas")) return;
   leave();
   shown = name;
   preview = previewId;
+  profiles = wantedProfiles;
   const select = el("select", { id: "map-ds", onchange: (e) => ui.go("map/" + encodeURIComponent(e.target.value)) },
     datasets.map((d) => el("option", { value: d, selected: d === name }, d)));
   const status = el("span", { class: "muted small", id: "map-status" });
@@ -652,6 +662,7 @@ function writeState({ hidden, chosen, colors, area, view, basemap, defaultBasema
   if (view) q.set("view", view);
   if (basemap && basemap !== defaultBasemap) q.set("basemap", basemap);
   if (preview) q.set("preview", preview);
+  for (const p of profiles) q.append("profile", p);
   const open = new URLSearchParams(location.search).get("feature");
   if (open) q.set("feature", open);
   const search = q.toString();
@@ -1130,7 +1141,7 @@ async function featureIris(ds, hits) {
   for (const [layer, ids] of numbered) {
     const query = [...ids].slice(0, 1000).map((n) => "id=" + n).join("&");
     try {
-      const found = await getJson(service(ds, "tiles/iris/" + encodeURIComponent(layer) + "?" + query));
+      const found = await getJson(service(ds, withProfiles("tiles/iris/" + encodeURIComponent(layer) + "?" + query)));
       for (const n of ids) for (const iri of found[n] || []) out.push([iri, layer]);
     } catch (e) { /* those features stay out of the list */ }
   }
@@ -1180,7 +1191,7 @@ function setFeature(iri) {
   if (url.href !== location.href) history.replaceState(history.state, "", url.pathname + url.search + url.hash);
 }
 
-const describeUrl = (ds, iri) => service(ds, "describe?iri=" + encodeURIComponent(iri));
+const describeUrl = (ds, iri) => service(ds, withProfiles("describe?iri=" + encodeURIComponent(iri)));
 
 /** The detail panel: the feature's describe page beside the map, fetched with the caller's
  *  headers (so it works on datasets that need a key), its links to other resources opening
@@ -1205,7 +1216,7 @@ async function detail(ds, iri, title, collection) {
       el("strong", { class: "map-name", title: iri }, title),
       ui.copyButton(iri),
       el("a", { class: "btn small", href: describeUrl(ds, iri), target: "_blank", rel: "noopener" }, "Open page"),
-      el("a", { class: "btn small", href: ui.ctx.link("explore", ds, "iri=" + encodeURIComponent(iri)), "data-route": true,
+      el("a", { class: "btn small", href: ui.ctx.link("explore", ds, new URLSearchParams([["iri", iri], ...profiles.map((p) => ["profile", p])]).toString()), "data-route": true,
         title: "Walk the graph from this feature" }, "Explore"),
       tools ? el("button", { type: "button", class: "btn small", title: "Filter the map by this feature's geometry (the Tools panel sets how)",
         onclick: (e) => tools.useFeature(iri, e.target.closest(".map-detail-head").querySelector("strong").textContent) }, "Filter by it") : null,

@@ -100,7 +100,7 @@ pub(crate) fn labels(
             "label": label,
             "class": set.slug,
             "classTitle": set.title,
-            "describe": format!("{origin}/{ds}/describe?iri={}", encode(iri.as_str())),
+            "describe": describe_link(origin, ds, iri.as_str()),
             "record": format!("{origin}/{ds}/api/v1/{}/{}", set.slug, encode(iri.as_str())),
         }));
     }
@@ -326,15 +326,16 @@ impl Counting {
 
 /// The fill for the data version, and the last finished fill of an older one.
 type CountCache = HashMap<
-    (u64, Option<u64>),
+    (u64, Option<u64>, Vec<String>),
     (
         crate::ogc::DataVersion,
         Arc<Counting>,
         Option<Arc<Counting>>,
     ),
 >;
-/// The records of each class per (dataset, grants' fingerprint), with the data version they
-/// were counted for.
+/// The records of each class per (dataset, grants' fingerprint, shapes profiles), with the
+/// data version they were counted for: a fill counts the classes of the request that started
+/// it, which a profile chooses (#1367).
 static COUNTS: std::sync::Mutex<Option<CountCache>> = std::sync::Mutex::new(None);
 /// Sets of grants whose counts are kept, over all datasets.
 const COUNTS_KEPT: usize = 64;
@@ -367,7 +368,11 @@ fn counts(
             .map(|s| s.instances.map(|n| (n, false)))
             .collect();
     };
-    let key = (entry.id, view.fingerprint());
+    let profiles = crate::shapes::asked_profiles(Reader::Search)
+        .into_iter()
+        .map(NamedNode::into_string)
+        .collect();
+    let key = (entry.id, view.fingerprint(), profiles);
     let (counting, previous, started) = {
         let mut cache = COUNTS.lock().unwrap_or_else(|e| e.into_inner());
         let cache = cache.get_or_insert_with(HashMap::new);
@@ -484,6 +489,18 @@ fn kind(sets: &[ApiSet], f: &Field) -> (&'static str, Option<String>) {
         (_, Some("uri")) => ("iri", None),
         _ => ("text", None),
     }
+}
+
+/// The describe page of `iri`, with the request's profiles (#1367), so that it shows the
+/// resource with the shapes the search used.
+fn describe_link(origin: &str, ds: &str, iri: &str) -> String {
+    let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    let mut link = format!("{origin}/{ds}/describe?iri={}", encode(iri));
+    for p in crate::shapes::asked_profiles(Reader::Search) {
+        link.push_str("&profile=");
+        link.push_str(&encode(p.as_str()));
+    }
+    link
 }
 
 /// Rows a search answers at most (one more is read to know there are more).
@@ -1273,7 +1290,6 @@ pub(crate) fn results(
         Some(Term::Literal(l)) => l.value().parse::<u64>().unwrap_or(0),
         _ => 0,
     };
-    let encode = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let shown: Vec<(&NamedNode, &Vec<Option<Term>>)> = found
         .iter()
         .take(limit)
@@ -1376,7 +1392,7 @@ pub(crate) fn results(
         Some(Term::NamedNode(n)) => {
             let mut v = json!({
                 "iri": n.as_str(),
-                "describe": format!("{origin}/{ds}/describe?iri={}", encode(n.as_str())),
+                "describe": describe_link(origin, ds, n.as_str()),
             });
             if let Some(l) = label {
                 v["label"] = l.as_str().into();
@@ -1442,7 +1458,7 @@ pub(crate) fn results(
             let mut row = json!({
                 "iri": s.as_str(),
                 "label": label,
-                "describe": format!("{origin}/{ds}/describe?iri={}", encode(s.as_str())),
+                "describe": describe_link(origin, ds, s.as_str()),
                 "values": values,
             });
             if !left_out.is_empty() {
