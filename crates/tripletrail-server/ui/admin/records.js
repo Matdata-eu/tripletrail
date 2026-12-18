@@ -383,7 +383,10 @@ window.TripleTrailRecords = (function () {
       // column put its right-aligned numbers under the record drawer.
       layout: "fitData",
       height: "100%",
-      placeholder: "No records",
+      // A class whose members are all blank nodes (#1382): none has an IRI to list or open.
+      placeholder: c.blankNodes
+        ? "No records: this class's members are blank nodes, which have no IRI to list. Describe shows them on the resources they belong to."
+        : "No records",
       index: "iri",
       ...(pages
         ? { pagination: true, paginationMode: "remote", paginationSize: size, paginationSizeSelector: SIZES }
