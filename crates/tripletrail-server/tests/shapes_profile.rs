@@ -409,7 +409,7 @@ fn the_map_draws_the_collections_of_the_profile() {
         .as_str()
         .unwrap();
     assert!(
-        tiles.ends_with(&format!("?profile={}", profile("Public"))),
+        tiles.ends_with(&format!("&profile={}", profile("Public"))),
         "{tiles}"
     );
     // The same tile under two profiles: two answers, neither kept for the other.
@@ -421,9 +421,18 @@ fn the_map_draws_the_collections_of_the_profile() {
         std::io::Read::read_to_end(&mut r.into_reader(), &mut bytes).unwrap();
         bytes
     };
+    let made = || {
+        let (_, body) = get(&format!("{base}/$/stats/kg"));
+        let stats: Value = serde_json::from_str(&body).unwrap();
+        stats["datasets"]["/kg"]["mapTilesMade"].as_u64().unwrap()
+    };
     let whole = tile("");
+    // The profiles' collections read as the dataset's own do: its kept layers serve them
+    // (#1406), and no layer is drawn again.
+    let before = made();
     let of_public = tile(&format!("?profile={}", profile("Public")));
     let of_ops = tile(&format!("?profile={}", profile("Ops")));
+    assert_eq!(made(), before);
     assert_ne!(of_public, of_ops);
     assert_ne!(of_public, whole);
     assert_eq!(tile(&format!("?profile={}", profile("Public"))), of_public);
@@ -439,4 +448,71 @@ fn the_map_draws_the_collections_of_the_profile() {
         profile("Typo")
     ));
     assert_eq!(code, 400, "{body}");
+}
+
+#[test]
+fn a_profile_whose_collection_reads_otherwise_is_read_on_its_own() {
+    let dir = tripletrail_testdir::tempdir("shapes-profile-own");
+    let engine = Engine::new_tripletrail();
+    engine
+        .load(
+            RdfFormat::Turtle,
+            br#"@prefix ex: <http://example.com/> .
+                @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+                @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+                ex:Depot rdfs:subClassOf ex:Station .
+                ex:s1 a ex:Station ; geo:hasGeometry ex:g1 .
+                ex:g1 geo:asWKT "POINT(4.35 50.85)"^^geo:wktLiteral .
+                ex:d1 a ex:Station, ex:Depot ; geo:hasGeometry ex:g2 .
+                ex:g2 geo:asWKT "POINT(4.40 50.80)"^^geo:wktLiteral ."#
+                .as_slice(),
+        )
+        .unwrap();
+    let server = Server::bind(
+        "127.0.0.1:0",
+        [("kg".to_owned(), engine)],
+        Options {
+            threads: 2,
+            location: Some(dir.join("data")),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.address());
+    server.spawn();
+    // Each feature under its most specific class: the depot is no station while the depots'
+    // collection is shown, which the public profile leaves out.
+    let shapes = r##"@prefix sh: <http://www.w3.org/ns/shacl#> .
+        @prefix tts: <http://w3id.org/tripletrail/shapes#> .
+        @prefix geo: <http://www.opengis.net/ont/geosparql#> .
+        @prefix ex: <http://example.com/> .
+        <urn:my:set> a tts:ShapeSet ; tts:hidesGenerated tts:Reader-Map ; tts:mostSpecificOnly true .
+        ex:Public a tts:Profile .
+        ex:Works a tts:Profile .
+        ex:StationShape a sh:NodeShape ; sh:targetClass ex:Station ;
+            tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] .
+        ex:DepotShape a sh:NodeShape ; sh:targetClass ex:Depot ; tts:inProfile ex:Works ;
+            tts:geometry [ sh:path ( geo:hasGeometry geo:asWKT ) ] ."##;
+    let r = ureq::put(&format!("{base}/$/datasets/kg/shapes/files/profiles.ttl"))
+        .set("Content-Type", "text/turtle")
+        .send_string(shapes);
+    assert!(r.is_ok(), "{r:?}");
+    let listed = |query: &str| {
+        let (code, body) = get(&format!(
+            "{base}/kg/tiles/features?collection=Station{query}"
+        ));
+        assert_eq!(code, 200, "{body}");
+        let answer: Value = serde_json::from_str(&body).unwrap();
+        answer
+    };
+    let own = listed("");
+    let public = listed(&format!("&profile={}", enc(&format!("{EX}Public"))));
+    assert!(
+        own.to_string().contains("s1") && !own.to_string().contains("d1"),
+        "{own}"
+    );
+    assert!(
+        public.to_string().contains("s1") && public.to_string().contains("d1"),
+        "{public}"
+    );
 }

@@ -867,12 +867,16 @@ is `400 Unknown profile <iri>` (with `preview=`, a profile the preview's files d
 too), and so is a profile that is not an IRI. A profile chooses
 shapes only: it never hides data that SPARQL gives the same caller, and never shows what the
 caller may not read. What the server keeps from the shapes (a search's classes and their
-properties, and its class counts) is kept per profile. The map's collections of a profile are
-kept apart from the dataset's own, and like a preview's, nothing drawn from them is kept: its
-tiles are drawn with queries, and `style.json`'s tile URL carries `profile=`. That costs time:
-on 250,000 features, a z8 tile took 441 ms with a profile against 2 ms without, a z14 tile
-0.9 ms against 0.3 ms, and a layer's facets 30 to 51 ms against under 4 ms (warm, p50). A
-preview's tiles (`/{ds}/tiles/preview/{id}/…`) take no `profile=`: they draw all of the
+properties, and its class counts) is kept per profile. The map's collections of a profile that read
+the same as the dataset's own (the same features, properties, facets and map settings: a node
+shape that the profile leaves out changes none of them) are served by the dataset's own
+indexes and kept tiles, narrowed to the profile's (#1406), as fast as the dataset's own map.
+When one reads otherwise (in a set with `tts:mostSpecificOnly`, a class's collection leaves
+out the instances of a subclass's collection only while that one is shown), the
+profile's collections are kept apart from the dataset's own and, like a preview's, nothing
+drawn from them is kept: its tiles are drawn with queries (on 250,000 features, a z8 tile took
+441 ms against 2 ms, and a layer's facets 30 to 51 ms against under 4 ms). `style.json`'s tile
+URL carries `profile=`. A preview's tiles (`/{ds}/tiles/preview/{id}/…`) take no `profile=`: they draw all of the
 preview's shapes. The **Search** and **Records** pages do not take `profile=` from their link yet. The **Map** and
 **Explore** pages take `profile=` in their link and pass it on to these and to the describe
 pages they link to.
