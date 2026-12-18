@@ -42,7 +42,8 @@ use yaml_rust2::{Yaml, YamlLoader};
 /// The tools of a dataset in the app, in the order of its header.
 pub(crate) const TOOLS: [&str; 5] = ["search", "map", "explore", "describe", "query"];
 
-/// The version of the app's `config.json`, for a client that reads it.
+/// The version of the app's `config.json`, for a client that reads it: a static bundle of the
+/// tools (#47) checks it as `ui::TOOLS_API`.
 pub(crate) const API_VERSION: u32 = 1;
 
 /// One dataset the app lists, and the tools it has there.

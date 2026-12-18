@@ -33,7 +33,11 @@ function headers() {
 }
 /** Whether `url` goes to this server, the only one the key is sent to. */
 function ours(url) {
-  try { return new URL(url, location.href).origin === location.origin; } catch (e) { return false; }
+  try {
+    const origin = new URL(url, location.href).origin;
+    // A static bundle of the tools (#47) reads from a server elsewhere: the key goes there.
+    return origin === location.origin || origin === window.ttServerOrigin?.();
+  } catch (e) { return false; }
 }
 
 /** The address of a browser sign-in (single sign-on, enterprise#15) that comes back to `back`. */

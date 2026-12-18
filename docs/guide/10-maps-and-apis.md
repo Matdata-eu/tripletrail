@@ -234,6 +234,41 @@ may read, and never asks for a key:
 
 Without `--frame-ancestors`, only the server's own pages may frame its pages.
 
+### The tools on a web server of your own
+
+The tools app also comes as plain files, for an intranet web server, nginx or Cloudflare Pages,
+that read from your TripleTrail server elsewhere. Each release has them as
+`tripletrail-tools-<version>.tar.gz`, and `tripletrail tools-bundle` writes them:
+
+<!-- test: run -->
+```sh
+tripletrail tools-bundle tools --endpoint https://data.example.org
+grep -o '"endpoint": "[^"]*"' tools/config.json
+```
+
+<!-- test: output contains -->
+```text
+"endpoint": "https://data.example.org"
+```
+
+`config.json` names the server, and you can change it after: the files of the release name none
+until you do. Serve the folder at the root of a site; for a path such as `/tools`, write it with
+`--base-path /tools`. A deep link (`/ds/map`) needs the web server to answer `index.html` for a
+path it does not have: `404.html` is that page for hosts that use one (Cloudflare Pages, GitHub
+Pages), and for nginx `try_files $uri /index.html;`.
+
+The server serves the tools app (`--ui tools` or `admin,tools`) and lets the site ask it with
+`--cors`, and let it frame the describe pages with `--frame-ancestors`:
+
+```sh
+tripletrail serve --location data --ui tools \
+  --cors https://tools.example.org --frame-ancestors https://tools.example.org
+```
+
+The files check the server's version of the tools API in its `/~/config.json`. Files of another
+release that it does not match say so at the top of the page, as they do when the server does
+not answer.
+
 ## The Map page
 
 <http://localhost:7878/$/ui/map/ds> draws the dataset on OpenStreetMap, a layer per class with

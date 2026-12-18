@@ -3930,6 +3930,21 @@ that answer) and a base map of this server's own. **Sign out** forgets the key. 
 `X-TripleTrail-Client: tools`, a hint for logs and not proof of anything. The app has no admin
 token prompt and no "view as". Single sign-on for the tools app is in the enterprise edition.
 
+**Static bundle (#47).** `tripletrail tools-bundle DIR [--endpoint URL] [--base-path PATH]`
+writes the tools app as files: `index.html` and `404.html` (the same page, for a static host's
+deep links), `boot.js`, `config.json` (`endpoint`, `version`, `api`) and the files under
+`assets/{version}-{digest}/`, MatGUI unpacked. The release attaches them as
+`tripletrail-tools-<version>.tar.gz` (no endpoint, at the root of a site). `boot.js` takes the
+place of `base.js`: the app's pages (`/~/…`) are the bundle's paths under `--base-path`, and
+`/~/config.json` and every data path go to `endpoint` (empty: the bundle's own site), by
+`fetch`, `XMLHttpRequest`, `EventSource`, MapLibre's requests and the links and frames the
+scripts add. A key signed in with goes to that server's origin. The server's `/~/config.json`
+says `api` (now 1), raised when a change would break an older bundle; a bundle whose
+`api` differs, or whose server does not answer (the endpoint, `--ui tools`, `--cors`), says
+so at the top of the page. The describe tool shows the server's page in its frame (allow the
+site with `--frame-ancestors`); links followed in it stay in the frame, and the address does
+not follow them. The CORS preflight allows `X-TripleTrail-Client`, the app's request header.
+
 **Embedding (#47).** `--frame-ancestors ORIGIN[,ORIGIN…]` (`TRIPLETRAIL_FRAME_ANCESTORS`) names
 the other sites that may show the tools app and the describe pages in a frame: their
 `Content-Security-Policy` says `frame-ancestors 'self'` and those origins. An origin is

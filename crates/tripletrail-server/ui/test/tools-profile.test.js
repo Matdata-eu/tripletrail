@@ -53,3 +53,19 @@ test("the fetcher sends what profiled gives", async () => {
     globalThis.fetch = real;
   }
 });
+
+test("a static bundle's server counts as this page's server, with its path (#47)", () => {
+  globalThis.TT_BUNDLE = { endpoint: "https://tt.example.net/data" };
+  try {
+    // The server's own answers name its origin: a style's tiles, a describe page.
+    assert.strictEqual(profiled("https://tt.example.net/data/kg/tiles/1/2/3.pbf"),
+      "https://tt.example.net/data/kg/tiles/1/2/3.pbf?profile=" + encodeURIComponent(P));
+    // Another path on that origin is not the server's; nor is another site.
+    assert.strictEqual(profiled("https://tt.example.net/kg/tiles/1/2/3.pbf"), "https://tt.example.net/kg/tiles/1/2/3.pbf");
+    assert.strictEqual(profiled("https://tiles.example/kg/1/2/3.png"), "https://tiles.example/kg/1/2/3.png");
+    // The bundle's own paths still go as before (boot.js sends them to the server after).
+    assert.strictEqual(profiled("/kg/search/classes"), "/kg/search/classes?profile=" + encodeURIComponent(P));
+  } finally {
+    delete globalThis.TT_BUNDLE;
+  }
+});

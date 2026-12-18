@@ -133,9 +133,12 @@ function profiled(url, profileOf, base = "") {
   if (!profileOf || url == null) return url;
   let u;
   try { u = new URL(String(url), location.href); } catch (e) { return url; }
-  if (u.origin !== location.origin || u.searchParams.has("profile")) return url;
+  const prefix = serverPath(u, base);
+  if (prefix == null || u.searchParams.has("profile")) return url;
+  // The bundle's server: only its own paths, under its endpoint's.
+  if (u.origin !== location.origin && prefix && !u.pathname.startsWith(prefix + "/")) return url;
   let path = u.pathname;
-  if (base && path.startsWith(base + "/")) path = path.slice(base.length);
+  if (prefix && path.startsWith(prefix + "/")) path = path.slice(prefix.length);
   const [, first = "", service = ""] = path.split("/");
   let ds = "";
   try { ds = decodeURIComponent(first); } catch (e) { return url; }
@@ -144,6 +147,17 @@ function profiled(url, profileOf, base = "") {
   u.searchParams.set("profile", profile);
   // A path stays a path: the page's own requests keep their form.
   return String(url).startsWith("/") ? u.pathname + u.search + u.hash : u.href;
+}
+/** The path in front of the datasets when `u` is this page's server, else null: `base` on the
+ *  page's own origin, and the endpoint's path on the server a static bundle of the tools reads
+ *  from (`TT_BUNDLE`, #47), whose answers (a style's tiles) name that server's origin. */
+function serverPath(u, base) {
+  if (u.origin === location.origin) return base;
+  const endpoint = globalThis.TT_BUNDLE?.endpoint;
+  if (!endpoint) return null;
+  let server;
+  try { server = new URL(endpoint, location.href); } catch (e) { return null; }
+  return u.origin === server.origin ? server.pathname.replace(/\/+$/, "") : null;
 }
 /** `fetch` for the tools: every request to a dataset carries its profile (#1401). */
 const fetcher = (profileOf, base = "") => (url, opts) => fetch(profiled(url, profileOf, base), opts);

@@ -404,6 +404,10 @@ cli test --junit
 cli test --record
 cli test --timeout [default: 300]
 cli test <dir> [default: .]
+cli tools-bundle
+cli tools-bundle --base-path [default: /]
+cli tools-bundle --endpoint [default: ]
+cli tools-bundle <dir>
 cli update
 cli update --data
 cli update --dataset [default: ds]

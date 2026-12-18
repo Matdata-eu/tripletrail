@@ -67,6 +67,8 @@ h3 { font-size: 13px; font-weight: 600; margin: 16px 0 6px; }
 .site-footer { display: flex; flex-wrap: wrap; gap: 16px; padding: 6px 16px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
 .site-footer a { color: var(--muted); }
 :root:has(.site-footer) { --footer-h: 30px; }
+/* A static bundle of the tools (#47) that cannot use its server as it is. */
+.tools-bundle-note { margin: 12px 16px; padding: 8px 12px; border: 1px solid var(--warn); border-radius: 6px; background: color-mix(in srgb, var(--warn) 14%, var(--surface)); }
 /* An embedded view of the tools app (?embed=1, #47): the framing site has its own header. */
 :root[data-embed] .topbar, :root[data-embed] .site-footer, :root[data-embed] .site-banner, :root[data-embed] .skip-link { display: none; }
 :root[data-embed] { --top-h: 0px !important; --banner-h: 0px !important; --footer-h: 0px !important; }
