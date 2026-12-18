@@ -1,1 +1,0 @@
-- The Shapes page opens the shape that targets a class with `/$/ui/shapes/{ds}?class=IRI`, and on the Records page `?iri=…&field=…` opens a record's form at that field (a key or its property's IRI), with a check against the shapes offered after the save (#1157).
