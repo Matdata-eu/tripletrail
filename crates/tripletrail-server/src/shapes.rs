@@ -210,27 +210,42 @@ impl ProfileScope {
         entry: &Entry,
         params: &Params,
     ) -> Result<Option<Self>, HttpError> {
-        let mut asked = profiles(params)?;
+        let asked = asked(state, entry, params)?;
         if asked.is_empty() {
             return Ok(None);
-        }
-        asked.sort();
-        asked.dedup();
-        let known = match folder(state, entry) {
-            Ok(folder) => layered_in(&folder)?
-                .map(|all| known_profiles(&all))
-                .unwrap_or_default(),
-            Err(_) => Vec::new(),
-        };
-        if let Some(unknown) = asked.iter().find(|p| !known.contains(p)) {
-            return Err(HttpError::bad_request(format!(
-                "Unknown profile <{}>",
-                unknown.as_str()
-            )));
         }
         PROFILES.with(|p| *p.borrow_mut() = asked);
         Ok(Some(Self(())))
     }
+}
+
+/// The profiles `params` ask for (`profile=`, IRIs, repeated or comma-separated), sorted and
+/// once each. A profile that the dataset's shapes neither declare (`a tts:Profile`) nor put a
+/// shape in is a 400, so that a typo does not quietly show only the shapes in no profile.
+pub(crate) fn asked(
+    state: &State,
+    entry: &Entry,
+    params: &Params,
+) -> Result<Vec<NamedNode>, HttpError> {
+    let mut asked = profiles(params)?;
+    if asked.is_empty() {
+        return Ok(asked);
+    }
+    asked.sort();
+    asked.dedup();
+    let known = match folder(state, entry) {
+        Ok(folder) => layered_in(&folder)?
+            .map(|all| known_profiles(&all))
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    if let Some(unknown) = asked.iter().find(|p| !known.contains(p)) {
+        return Err(HttpError::bad_request(format!(
+            "Unknown profile <{}>",
+            unknown.as_str()
+        )));
+    }
+    Ok(asked)
 }
 
 impl Drop for ProfileScope {
@@ -994,6 +1009,24 @@ pub(crate) fn projected(
     view: &View,
 ) -> Result<Graph, HttpError> {
     Ok(active(state, entry, &reader_params(reader), view, None)?.graph)
+}
+
+/// The shapes `reader` reads of `profiles` (none: every shape), whatever the request asked:
+/// for the map, whose collections are kept per profile apart from its own (#1367).
+pub(crate) fn projected_in(
+    state: &State,
+    entry: &Entry,
+    reader: Reader,
+    view: &View,
+    profiles: &[NamedNode],
+) -> Result<Graph, HttpError> {
+    let mut params = vec![("reader".to_owned(), reader.name().to_owned())];
+    params.extend(
+        profiles
+            .iter()
+            .map(|p| ("profile".to_owned(), p.as_str().to_owned())),
+    );
+    Ok(active(state, entry, &Params(params), view, None)?.graph)
 }
 
 /// The shapes `reader` reads of the layers the dataset was given, its pack and its own set,

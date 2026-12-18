@@ -1049,6 +1049,10 @@ pub(crate) struct OgcCaches {
     visible: Mutex<HashMap<(Reader, u64), (DataVersion, Collections)>>,
     /// The collections per reader, with the data version they were made for.
     collections: Mutex<HashMap<Reader, (DataVersion, Collections)>>,
+    /// The map's collections of a shapes profile (#1367), by the profiles' IRIs and the
+    /// grants' fingerprint, with the data version they were made for: apart from the
+    /// dataset's own, so that no profile's collections answer for another's.
+    profiled: Mutex<HashMap<(Vec<String>, Option<u64>), (DataVersion, Collections)>>,
     /// The readers whose collections are being made again in the background.
     rebuilding: Mutex<HashSet<Reader>>,
     /// The number of features of each collection unfiltered, by collection and grants'
@@ -1628,9 +1632,60 @@ fn make_collections(
     reader: Reader,
     view: &View,
 ) -> Result<Vec<Collection>, HttpError> {
-    let shapes = crate::shapes::projected(state, entry, reader, view)?;
+    make_collections_in(state, entry, reader, view, &[])
+}
+
+/// The map's collections of the shapes of `profiles` that `view` may read (#1367), kept per
+/// profiles and grants for the data version they were made for. Nothing made from them is
+/// kept (the tiles route treats them as a preview's).
+pub(crate) fn profile_collections(
+    state: &State,
+    entry: &Entry,
+    profiles: &[NamedNode],
+    view: &View,
+) -> Result<Collections, HttpError> {
+    let key = (
+        profiles
+            .iter()
+            .map(|p| p.as_str().to_owned())
+            .collect::<Vec<_>>(),
+        view.fingerprint(),
+    );
+    let version = data_version(state, entry);
+    if let Some(version) = version
+        && let Some((made_for, kept)) = lock(&entry.map.ogc.profiled).get(&key)
+        && *made_for == version
+    {
+        return Ok(Arc::clone(kept));
+    }
+    let made = make_collections_in(state, entry, Reader::Map, view, profiles)?;
+    let made: Collections = Arc::new(if view.fingerprint().is_some() {
+        readable(entry, view, made)
+    } else {
+        made
+    });
+    view.check()?;
+    if let Some(version) = version {
+        let mut cache = lock(&entry.map.ogc.profiled);
+        if cache.len() >= VISIBLE_KEPT {
+            cache.clear();
+        }
+        cache.insert(key, (version, Arc::clone(&made)));
+    }
+    Ok(made)
+}
+
+/// The collections `reader` reads of the shapes of `profiles` (none: every shape).
+fn make_collections_in(
+    state: &State,
+    entry: &Entry,
+    reader: Reader,
+    view: &View,
+    profiles: &[NamedNode],
+) -> Result<Vec<Collection>, HttpError> {
+    let shapes = crate::shapes::projected_in(state, entry, reader, view, profiles)?;
     let mut collections = collections_of(&shapes)?;
-    if reader == Reader::Map && view.fingerprint().is_none() {
+    if reader == Reader::Map && view.fingerprint().is_none() && profiles.is_empty() {
         index_text_facets(state, entry);
     }
     // The later geometry ways, for the instances the earlier ones leave without (#259).
