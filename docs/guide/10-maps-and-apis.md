@@ -483,8 +483,10 @@ lists its tables. On the left is a narrow rail of the classes with how many reco
 window the dataset is the one picked in the top bar's search box, and on a narrower one the
 rail has its own picker. It opens on the same class as the Search page: one with a shape of
 your own and records, else the largest, never a class of the ontology itself such as
-`owl:Class`. Pick a class, and the rest of the page shows its records in a grid, a column per
-property:
+`owl:Class`. A record is a resource with an IRI: a blank node has no address to open, so it is
+neither listed nor counted, and a class whose members are all blank nodes (an
+`owl:AllDisjointClasses` axiom, say) shows *0 records* and says so. Pick a class, and the rest
+of the page shows its records in a grid, a column per property:
 
 Above the grid are the class's name and count, **Edit cells**, the **⋯** menu and **+ New**
 (for a class that can be written). Under them is the filter bar:
